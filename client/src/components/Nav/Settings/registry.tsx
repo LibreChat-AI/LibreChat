@@ -60,7 +60,7 @@ import { showThinkingAtom } from '~/store/showThinking';
 import ProviderKeys from '../SettingsTabs/ProviderKeys';
 import { STTEndpoints, TTSEndpoints } from '~/common';
 import { showLiaAtom } from '~/components/Lia/store';
-import { autoScrollAtom } from '~/store/autoScroll';
+import { autoScrollAtom, followResponseAtom } from '~/store/autoScroll';
 import Avatar from '../SettingsTabs/Account/Avatar';
 import CodeEnvironments from './CodeEnvironments';
 import About from '../SettingsTabs/About/About';
@@ -507,6 +507,17 @@ export const registry: SettingEntry[] = [
       stateAtom: autoScrollAtom,
       localizationKey: 'com_nav_auto_scroll',
       switchId: 'autoScroll',
+    }),
+  },
+  {
+    id: 'followResponse',
+    tab: CHAT,
+    section: 'conversations',
+    labelKey: 'com_nav_follow_response',
+    Component: toggleControl({
+      stateAtom: followResponseAtom,
+      localizationKey: 'com_nav_follow_response',
+      switchId: 'followResponse',
     }),
   },
   {
