@@ -22,10 +22,10 @@ import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcut
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
+import { useLocalize, useLocalizedConfig } from '~/hooks';
 import { CustomMenu as Menu } from './CustomMenu';
 import { isModelSelectorShown } from './shown';
 import DialogManager from './DialogManager';
-import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 function activateSelectorCatalogs(open: boolean) {
@@ -57,6 +57,7 @@ export function ModelSelectorContent({
   resolving?: boolean;
 } = {}) {
   const localize = useLocalize();
+  const getLocalizedValue = useLocalizedConfig();
   const modelSelectorHint = useShortcutHint('openModelSelector', localize('com_ui_select_model'));
   const modelSelectorAriaKey = useShortcutAriaKey('openModelSelector');
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -98,12 +99,13 @@ export function ModelSelectorContent({
     () =>
       getDisplayValue({
         localize,
+        getLocalizedValue,
         agentsMap,
         modelSpecs,
         selectedValues,
         mappedEndpoints,
       }),
-    [localize, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
+    [localize, getLocalizedValue, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
   );
 
   const showSkeleton = !field && resolving;

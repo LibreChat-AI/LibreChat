@@ -4,7 +4,7 @@ import { CheckCircle2 } from 'lucide-react';
 import { MorphIcon } from '@librechat/client';
 import { VisuallyHidden } from '@ariakit/react';
 import type { TModelSpec } from 'librechat-data-provider';
-import { useFavorites, useLocalize, useIsActiveItem } from '~/hooks';
+import { useFavorites, useLocalize, useIsActiveItem, useLocalizedConfig } from '~/hooks';
 import { useModelSelectorContext } from '../ModelSelectorContext';
 import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
@@ -22,6 +22,7 @@ interface ModelSpecItemProps {
 
 export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpecItemProps) {
   const localize = useLocalize();
+  const getLocalizedValue = useLocalizedConfig();
   const { handleSelectSpec, endpointsConfig, agentsMap } = useModelSelectorContext();
   const { isFavoriteSpec, toggleFavoriteSpec } = useFavorites();
   const { showIconInMenu = true } = spec;
@@ -30,6 +31,9 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
   const { ref: itemRef, isActive } = useIsActiveItem<HTMLDivElement>();
 
   const isFavorite = isFavoriteSpec(spec.name);
+  const label = getLocalizedValue(spec.label, spec.name) || spec.name;
+  const description =
+    spec.description != null ? getLocalizedValue(spec.description, '') || undefined : undefined;
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -38,7 +42,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
 
   return (
     <OverflowTooltip
-      description={spec.label}
+      description={label}
       side="top"
       focusOutline="hidden"
       tabIndex={-1}
@@ -54,7 +58,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
           <div
             className={cn(
               'flex w-full min-w-0 gap-2 px-1 py-1',
-              spec.description ? 'items-start' : 'items-center',
+              description ? 'items-start' : 'items-center',
             )}
           >
             {showIconInMenu && (
@@ -68,9 +72,9 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
             )}
             <div className="flex min-w-0 flex-col items-start gap-1">
               <span data-overflow-target="" dir="auto" className="max-w-full truncate">
-                {spec.label}
+                {label}
               </span>
-              <SpecDescription description={spec.description} />
+              <SpecDescription description={description} />
             </div>
           </div>
           <button
