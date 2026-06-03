@@ -19,6 +19,9 @@ import { Tools } from './types/tools';
 
 export const isUUID = z.guid();
 
+export const localizedStringSchema = z.union([z.string(), z.record(z.string(), z.string())]);
+export type LocalizedString = z.infer<typeof localizedStringSchema>;
+
 export enum AuthType {
   OVERRIDE_AUTH = 'override_auth',
   USER_PROVIDED = 'user_provided',

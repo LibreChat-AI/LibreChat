@@ -5,9 +5,10 @@ import type {
   TModelSpec,
   TAgentsMap,
   TAssistantsMap,
+  LocalizedString,
   TEndpointsConfig,
 } from 'librechat-data-provider';
-import type { useLocalize } from '~/hooks';
+import type { useLocalize, useLocalizedConfig } from '~/hooks';
 import SpecIcon from '~/components/Chat/Menus/Endpoints/components/SpecIcon';
 import { resolveProviderIcon } from '~/hooks/Endpoint/useProviderIcon';
 import { createEndpointIcon } from '~/hooks/Endpoint/useEndpoints';
@@ -16,7 +17,7 @@ import { getSpecAgentAvatarURL } from '~/utils';
 
 export function filterItems<
   T extends {
-    label: string;
+    label: LocalizedString;
     name?: string;
     value?: string;
     hasModels?: boolean;
@@ -41,8 +42,17 @@ export function filterItems<
       return false;
     }
 
+    const labelMatches =
+      typeof item.label === 'string'
+        ? item.label.toLowerCase().includes(searchTermLower)
+        : item.label != null &&
+          typeof item.label === 'object' &&
+          Object.values(item.label).some(
+            (v) => typeof v === 'string' && v.toLowerCase().includes(searchTermLower),
+          );
+
     const itemMatches =
-      item.label.toLowerCase().includes(searchTermLower) ||
+      labelMatches ||
       (item.name && item.name.toLowerCase().includes(searchTermLower)) ||
       (item.value && item.value.toLowerCase().includes(searchTermLower)) ||
       item.searchAliases?.some((alias) => alias.toLowerCase().includes(searchTermLower)) ||
@@ -196,12 +206,14 @@ export function getSelectedIcon({
 
 export const getDisplayValue = ({
   localize,
+  getLocalizedValue,
   mappedEndpoints,
   selectedValues,
   modelSpecs,
   agentsMap,
 }: {
   localize: ReturnType<typeof useLocalize>;
+  getLocalizedValue?: ReturnType<typeof useLocalizedConfig>;
   selectedValues: SelectedValues;
   mappedEndpoints: Endpoint[];
   modelSpecs: TModelSpec[];
@@ -209,7 +221,18 @@ export const getDisplayValue = ({
 }) => {
   if (selectedValues.modelSpec) {
     const spec = modelSpecs.find((s) => s.name === selectedValues.modelSpec);
-    return spec?.label || spec?.name || localize('com_ui_select_model');
+    if (!spec) {
+      return localize('com_ui_select_model');
+    }
+    let label: string;
+    if (getLocalizedValue) {
+      label = getLocalizedValue(spec.label, spec.name);
+    } else if (typeof spec.label === 'string') {
+      label = spec.label;
+    } else {
+      label = spec.label?.['en'] || Object.values(spec.label ?? {})[0] || spec.name;
+    }
+    return label || spec.name || localize('com_ui_select_model');
   }
 
   if (selectedValues.model && selectedValues.endpoint) {

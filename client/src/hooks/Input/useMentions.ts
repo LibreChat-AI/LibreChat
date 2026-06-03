@@ -26,6 +26,7 @@ import { EndpointIcon } from '~/components/Endpoints';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { filterMentionEndpoints } from './mentions';
 import useModelSpecs from '~/hooks/Agents/specs';
+import { useLocalizedConfig } from '~/hooks';
 
 const defaultInterface = getConfigDefaults().interface;
 
@@ -61,6 +62,7 @@ export default function useMentions({
   assistantMap: TAssistantsMap;
   includeAssistants: boolean;
 }) {
+  const getLocalizedValue = useLocalizedConfig();
   const agentsReady = useCatalogReady('agents');
   const hasAgentAccess = useHasAccess({
     permissionType: PermissionTypes.AGENTS,
@@ -180,8 +182,11 @@ export default function useMentions({
     const mentions = [
       ...(modelSpecs.length > 0 ? modelSpecs : []).map((modelSpec) => ({
         value: modelSpec.name,
-        label: modelSpec.label,
-        description: modelSpec.description,
+        label: getLocalizedValue(modelSpec.label, modelSpec.name) || modelSpec.name,
+        description:
+          modelSpec.description != null
+            ? getLocalizedValue(modelSpec.description, '') || undefined
+            : undefined,
         icon: EndpointIcon({
           conversation: {
             ...modelSpec.preset,
@@ -252,6 +257,7 @@ export default function useMentions({
     endpointsConfig,
     assistantListMap,
     includeAssistants,
+    getLocalizedValue,
     interfaceConfig.presets,
     interfaceConfig.modelSelect,
   ]);
