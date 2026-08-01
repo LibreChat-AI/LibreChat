@@ -361,6 +361,33 @@ describe('useGetMessagesByConvoId', () => {
     unmount();
   });
 
+  it('aborts the history request when the last observer unmounts', async () => {
+    const conversationId = 'cancelled-history';
+    const queryClient = new QueryClient();
+    const mockGet = jest.mocked(dataService.getMessagesByConvoId);
+    const onAbort = jest.fn();
+    mockGet.mockImplementationOnce((_id, options) => {
+      const request = deferred<TMessage[]>();
+      const signal = options?.signal;
+      signal?.addEventListener('abort', () => {
+        onAbort();
+        request.reject(signal.reason);
+      });
+      return request.promise;
+    });
+
+    const { unmount } = renderHook(() => useGetMessagesByConvoId(conversationId), {
+      wrapper: createWrapper(queryClient, `/c/${conversationId}`),
+    });
+    await waitFor(() => expect(mockGet).toHaveBeenCalled());
+    unmount();
+
+    expect(onAbort).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState([QueryKeys.messages, conversationId])?.fetchStatus).toBe(
+      'idle',
+    );
+  });
+
   it('loads server history after a cleared empty cache is removed', async () => {
     const conversationId = 'convo-id';
     const queryClient = new QueryClient({
@@ -384,7 +411,10 @@ describe('useGetMessagesByConvoId', () => {
       expect(result.current.data).toEqual(serverMessages);
     });
     expect(mockGetMessagesByConvoId).toHaveBeenCalledTimes(1);
-    expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+    expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(
+      conversationId,
+      expect.objectContaining({ toolPreviews: true }),
+    );
 
     unmount();
   });
@@ -409,7 +439,10 @@ describe('useGetMessagesByConvoId', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(
+        conversationId,
+        expect.objectContaining({ toolPreviews: true }),
+      );
     });
 
     act(() => {
@@ -455,7 +488,10 @@ describe('useGetMessagesByConvoId', () => {
     const refetchPromise = result.current.refetch();
 
     await waitFor(() => {
-      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(
+        conversationId,
+        expect.objectContaining({ toolPreviews: true }),
+      );
     });
 
     act(() => {
@@ -532,7 +568,10 @@ describe('useGetMessagesByConvoId', () => {
     const refetchPromise = result.current.refetch();
 
     await waitFor(() => {
-      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(
+        conversationId,
+        expect.objectContaining({ toolPreviews: true }),
+      );
     });
 
     act(() => {
@@ -591,9 +630,10 @@ describe('useGetMessagesByConvoId', () => {
     await waitFor(() => {
       expect(result.current.data).toBe(currentMessages);
     });
-    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(conversationId, {
-      toolPreviews: true,
-    });
+    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(
+      conversationId,
+      expect.objectContaining({ toolPreviews: true }),
+    );
     expect(queryClient.getQueryData([QueryKeys.messages, conversationId])).toBe(currentMessages);
 
     unmount();
@@ -637,9 +677,10 @@ describe('useGetMessagesByConvoId', () => {
     await waitFor(() => {
       expect(result.current.data).toBe(currentMessages);
     });
-    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(conversationId, {
-      toolPreviews: true,
-    });
+    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(
+      conversationId,
+      expect.objectContaining({ toolPreviews: true }),
+    );
     expect(queryClient.getQueryData([QueryKeys.messages, conversationId])).toBe(currentMessages);
     expect(logger.warn).toHaveBeenCalledWith(
       'messages',
@@ -836,7 +877,10 @@ describe('usePrefetchConversationMessages', () => {
       await Promise.resolve();
     });
     expect(mockGet).toHaveBeenCalledTimes(1);
-    expect(mockGet).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+    expect(mockGet).toHaveBeenCalledWith(
+      conversationId,
+      expect.objectContaining({ toolPreviews: true }),
+    );
   });
 
   it('keeps the prefetch for the view when another observer of the conversation mounts inside it', async () => {

@@ -91,8 +91,11 @@ export function shouldPreserveMessagesOnNotFound({
  * as bounded previews. Every writer of that cache uses this, so the cache never flips between
  * preview and full payloads; a reader that needs every byte (export) asks for a full load.
  */
-export function fetchConversationMessages(conversationId: string): Promise<t.TMessage[]> {
-  return dataService.getMessagesByConvoId(conversationId, { toolPreviews: true });
+export function fetchConversationMessages(
+  conversationId: string,
+  signal?: AbortSignal,
+): Promise<t.TMessage[]> {
+  return dataService.getMessagesByConvoId(conversationId, { toolPreviews: true, signal });
 }
 
 /**
@@ -202,7 +205,11 @@ const prefetched = new Set<string>();
 export async function loadConversationMessages(
   queryClient: QueryClient,
   id: string,
-  { pathname, isStreaming }: { pathname: string; isStreaming: () => boolean },
+  {
+    pathname,
+    isStreaming,
+    signal,
+  }: { pathname: string; isStreaming: () => boolean; signal?: AbortSignal },
 ): Promise<t.TMessage[]> {
   const queryKey = [QueryKeys.messages, id];
   const messagesAtRequestStart = queryClient.getQueryData<t.TMessage[]>(queryKey);
@@ -218,8 +225,13 @@ export async function loadConversationMessages(
   );
   let result: t.TMessage[];
   try {
-    result = await fetchConversationMessages(id);
+    result = await fetchConversationMessages(id, signal);
+    signal?.throwIfAborted();
   } catch (error) {
+    if (signal?.aborted) {
+      completeMessagesReplyFetch(queryClient, id, request, false);
+      throw error;
+    }
     const currentMessages = queryClient.getQueryData<t.TMessage[]>(queryKey);
     if (
       messagesAtRequestStart != null &&
@@ -299,8 +311,9 @@ export const useGetMessagesByConvoId = <TData = t.TMessage[]>(
 
   const query = useQuery<t.TMessage[], unknown, TData>(
     [QueryKeys.messages, id],
-    () =>
+    ({ signal }) =>
       loadConversationMessages(queryClient, id, {
+        signal,
         pathname: location.pathname,
         isStreaming: () => isStreamingRef.current,
       }),
@@ -368,8 +381,9 @@ export function usePrefetchConversationMessages(conversationId: string, enabled:
       prefetched.add(conversationId);
       queryClient.prefetchQuery(
         queryKey,
-        () =>
+        ({ signal }) =>
           loadConversationMessages(queryClient, conversationId, {
+            signal,
             pathname: pathnameRef.current,
             isStreaming: () => false,
           }),
