@@ -1,5 +1,4 @@
 import { Constants } from 'librechat-data-provider';
-import type { TMessage } from 'librechat-data-provider';
 import type { StreamStatusResponse } from './host';
 import type { TerminalContext } from './terminal';
 import {
@@ -11,6 +10,7 @@ import {
 } from './terminal';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
 import { isInitialNewConversation } from './messages';
+import { readTerminalHistory } from './history';
 import { getRecoverySteerId } from './start';
 
 /**
@@ -114,31 +114,16 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
     });
   }
 
-  let persistedMessages: TMessage[] | undefined;
-  if (convoId) {
-    try {
-      await host.cache.invalidateMessages(convoId, 'none');
-      if (!sub.isCurrent()) {
-        return;
-      }
-      // The first stream can finish before CREATED mounts the saved-chat query.
-      const fetched = await host.cache.fetchMessages(convoId, true);
-      if (!sub.isCurrent()) {
-        return;
-      }
-      if (Array.isArray(fetched)) {
-        persistedMessages = fetched;
-      }
-    } catch (error) {
-      if (!sub.isCurrent()) {
-        return;
-      }
-      host.logger.warn('ResumableSSE', 'Could not reconcile persisted messages after 404', {
-        conversationId: convoId,
-        error,
-      });
-    }
-  }
+  const outcome = status?.terminalOutcome?.status ?? status?.status;
+  const history = convoId
+    ? await readTerminalHistory(ctx, convoId, {
+        fallback: true,
+        retry: status?.active === false && outcome !== 'aborted' && outcome !== 'error',
+        epoch: status?.createdAt ?? status?.terminalOutcome?.createdAt ?? generationCreatedAt,
+      })
+    : undefined;
+  if (history?.deferred || !sub.isCurrent()) return;
+  const persistedMessages = history?.messages;
   const reconciledIds = new Set(persistedMessages ? host.steers.appliedIds(persistedMessages) : []);
   if (persistedMessages) {
     host.steers.settleApplied(recoveryConvoId, persistedMessages);

@@ -1,0 +1,85 @@
+import type { TMessage } from 'librechat-data-provider';
+import type { TerminalContext } from './terminal';
+import { supportsGenerationProtocolV2, GENERATION_PROTOCOL_VERSION } from '../protocol';
+import { handoffToReplacement } from './terminal';
+
+const HISTORY_RETRY_MS = 30_000;
+const HISTORY_RETRIES = 2;
+
+/** Closing the transport leaves reconciliation alive. Leaving the pane cancels its wait. */
+function waitForHistoryRetry({ sub }: TerminalContext): Promise<void> {
+  const {
+    signal,
+    run: { scheduler },
+  } = sub;
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      scheduler.clearTimeout(timer);
+      resolve();
+    };
+    const timer = scheduler.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, HISTORY_RETRY_MS);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) {
+      signal.removeEventListener('abort', onAbort);
+      onAbort();
+    }
+  });
+}
+
+/** Read durable messages under the attachment that owns reconciliation. The terminal receipt
+ * stays local while status is checked again. It cannot replace a live or newer generation. */
+export async function readTerminalHistory(
+  ctx: TerminalContext,
+  conversationId: string,
+  { fallback, retry, epoch }: { fallback?: boolean; retry: boolean; epoch?: number },
+): Promise<{ deferred: boolean; messages?: TMessage[] }> {
+  const { sub, host } = ctx;
+  for (let attempt = 0; attempt <= HISTORY_RETRIES; attempt++) {
+    if (!sub.isCurrent()) return { deferred: true };
+    if (attempt > 0) {
+      await waitForHistoryRetry(ctx);
+      if (!sub.isCurrent()) return { deferred: true };
+      try {
+        const status = await host.fetchStatus(conversationId);
+        if (!sub.isCurrent()) return { deferred: true };
+        const reportedEpoch = status.createdAt ?? status.terminalOutcome?.createdAt;
+        const outcome = status.terminalOutcome?.status ?? status.status;
+        if (
+          status.active !== false ||
+          outcome === 'aborted' ||
+          outcome === 'error' ||
+          (reportedEpoch != null && reportedEpoch !== epoch) ||
+          (sub.generationProtocolVersion === GENERATION_PROTOCOL_VERSION &&
+            !supportsGenerationProtocolV2(status))
+        ) {
+          const handedOff = await handoffToReplacement(ctx, conversationId, status);
+          if (!handedOff && sub.isCurrent()) sub.scheduleReattach(250);
+          return { deferred: true };
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    try {
+      await host.cache.invalidateMessages(conversationId, 'none');
+      if (!sub.isCurrent()) return { deferred: true };
+      const messages = await host.cache.fetchMessages(conversationId, fallback);
+      if (!sub.isCurrent()) return { deferred: true };
+      if (Array.isArray(messages)) return { deferred: false, messages };
+    } catch (error) {
+      if (!sub.isCurrent()) return { deferred: true };
+      host.logger.warn('ResumableSSE', 'Could not reconcile terminal messages', {
+        conversationId,
+        error,
+      });
+    }
+    if (!retry || attempt === HISTORY_RETRIES) break;
+    // Ignore foreground reconnects while this attachment owns the bounded retry.
+    sub.finalReceived = true;
+  }
+  return { deferred: false };
+}

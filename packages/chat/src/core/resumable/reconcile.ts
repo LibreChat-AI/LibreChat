@@ -1,5 +1,5 @@
 import { Constants } from 'librechat-data-provider';
-import type { TMessage, ChatFinalFrame } from 'librechat-data-provider';
+import type { ChatFinalFrame } from 'librechat-data-provider';
 import type { StreamStatusResponse } from './host';
 import type { TerminalContext } from './terminal';
 import {
@@ -9,6 +9,7 @@ import {
 } from './terminal';
 import { completedResponseMessageId, isInitialNewConversation } from './messages';
 import { supportsGenerationProtocolV2 } from '../protocol';
+import { readTerminalHistory } from './history';
 import { settleStoredSteers } from './steers';
 import { getRecoverySteerId } from './start';
 
@@ -65,33 +66,12 @@ export async function reconcileGenerationLifecycle(
   run.reconnectAttempt = Math.max(run.reconnectAttempt, 1);
   sub.close();
   host.events.clearStepMaps();
-  let persistedMessages: TMessage[] | undefined;
-  try {
-    /** Force a fetch through the already-registered messages query and
-     *  use its returned value. Merely awaiting invalidateQueries and
-     *  reading the cache can mistake stale pre-run history for a
-     *  successful reconciliation because React Query normally swallows
-     *  refetch errors. */
-    await host.cache.invalidateMessages(reconciliationConvoId, 'none');
-    if (!sub.isCurrent()) {
-      return;
-    }
-    const fetched = await host.cache.fetchMessages(reconciliationConvoId);
-    if (!sub.isCurrent()) {
-      return;
-    }
-    if (Array.isArray(fetched)) {
-      persistedMessages = fetched;
-    }
-  } catch (error) {
-    if (!sub.isCurrent()) {
-      return;
-    }
-    host.logger.warn('ResumableSSE', 'Could not refetch synthesized terminal state', {
-      conversationId: reconciliationConvoId,
-      error,
-    });
-  }
+  const history = await readTerminalHistory(ctx, reconciliationConvoId, {
+    retry: event.terminalStatus === 'complete',
+    epoch: event.generationCreatedAt ?? generationCreatedAt,
+  });
+  if (history.deferred || !sub.isCurrent()) return;
+  const persistedMessages = history.messages;
   try {
     await host.cache.refreshConversation(reconciliationConvoId);
     if (!sub.isCurrent()) {
