@@ -1,0 +1,122 @@
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { QueryKeys, dataService } from 'librechat-data-provider';
+import type { StreamStatusResponse } from '@librechat/chat';
+import { fetchStreamStatus, streamStatusQueryKey } from '~/data-provider/SSE/queries';
+import { fetchConversationMessages } from '~/data-provider/Messages/queries';
+import { isNotFoundError } from '~/utils';
+
+const VERIFY_DELAY_MS = 1_000;
+
+function hasRecoverableRun(status: StreamStatusResponse): boolean {
+  return (
+    status.active !== false ||
+    status.status === 'running' ||
+    status.status === 'requires_action' ||
+    status.pendingAction != null ||
+    status.resumeState?.pendingAction != null ||
+    (status.unrecoveredSteers?.length ?? 0) > 0 ||
+    (status.resumeState?.pendingSteers?.length ?? 0) > 0
+  );
+}
+
+/** Observe the existing history request without becoming an observer that changes its
+ * prefetch or retry policy. Check a settled 404 before treating a selected route as missing. */
+export default function useMissingHistory(conversationId: string, enabled: boolean) {
+  const client = useQueryClient();
+  const messagesKey = useMemo(() => [QueryKeys.messages, conversationId], [conversationId]);
+  const statusKey = useMemo(() => streamStatusQueryKey(conversationId), [conversationId]);
+  const readError = useCallback(() => {
+    const state = client.getQueryState(messagesKey);
+    return enabled &&
+      state?.status === 'error' &&
+      state.fetchStatus === 'idle' &&
+      state.data == null
+      ? state.error
+      : null;
+  }, [client, enabled, messagesKey]);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      client.getQueryCache().subscribe(({ query }) => {
+        if (query.queryKey[0] === QueryKeys.messages && query.queryKey[1] === conversationId) {
+          listener();
+        }
+      }),
+    [client, conversationId],
+  );
+  const error = useSyncExternalStore(subscribe, readError, readError);
+  const [verified, setVerified] = useState<{ id: string; error: unknown }>();
+  const [retryingId, setRetryingId] = useState<string>();
+
+  useEffect(() => {
+    if (!isNotFoundError(error)) return;
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && readError() === error;
+
+    async function verify() {
+      try {
+        const messages = await fetchConversationMessages(conversationId);
+        if (isCurrent()) client.setQueryData(messagesKey, messages);
+        return;
+      } catch (failure) {
+        if (!isCurrent() || !isNotFoundError(failure)) return;
+      }
+
+      try {
+        const [record, status] = await Promise.all([
+          dataService.getConversationIfFound(conversationId, controller.signal),
+          fetchStreamStatus(conversationId),
+        ]);
+        if (!isCurrent()) return;
+        const latest = client.getQueryData<StreamStatusResponse>(statusKey);
+        if (status.active === true) {
+          client.setQueryData(statusKey, (current: StreamStatusResponse | undefined) =>
+            (current?.askedAt ?? 0) > (status.askedAt ?? 0) ? current : status,
+          );
+        }
+        if (
+          record === null &&
+          !hasRecoverableRun(status) &&
+          (!latest || !hasRecoverableRun(latest))
+        ) {
+          setVerified({ id: conversationId, error });
+        }
+      } catch {
+        // A failed check leaves the route and cache intact, with manual retry available.
+      }
+    }
+
+    const timer = setTimeout(() => void verify(), VERIFY_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [client, conversationId, error, messagesKey, readError, statusKey]);
+
+  const isConfirmedMissing = () => {
+    const latest = client.getQueryData<StreamStatusResponse>(statusKey);
+    return (
+      error != null &&
+      readError() === error &&
+      verified?.id === conversationId &&
+      verified.error === error &&
+      (!latest || !hasRecoverableRun(latest))
+    );
+  };
+
+  const retry = () => {
+    setRetryingId(conversationId);
+    setVerified(undefined);
+    void client.refetchQueries({ queryKey: messagesKey, exact: true }).finally(() => {
+      setRetryingId((current) => (current === conversationId ? undefined : current));
+    });
+  };
+
+  return {
+    confirmedMissing: isConfirmedMissing(),
+    isConfirmedMissing,
+    failed: error != null,
+    retrying: retryingId === conversationId,
+    retry,
+  };
+}

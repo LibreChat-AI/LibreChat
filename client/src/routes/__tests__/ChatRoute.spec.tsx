@@ -25,6 +25,8 @@ const mockSend = jest.fn();
 const mockFetchConversation = jest.fn();
 const mockGetIfFound = jest.fn();
 const mockPrefetchMessages = jest.fn();
+const mockFetchMessages = jest.fn();
+const mockFetchStreamStatus = jest.fn();
 const mockHasSetConversation = { current: true };
 let mockConversation: Partial<TConversation> | null = { conversationId: 'chat-a' };
 const mockConfig = {};
@@ -102,6 +104,13 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 /** The app's provider requests the roles; here the harness does, and hands them down the same way. */
+jest.mock('~/data-provider/Messages/queries', () => ({
+  fetchConversationMessages: (id: string) => mockFetchMessages(id),
+}));
+jest.mock('~/data-provider/SSE/queries', () => ({
+  fetchStreamStatus: (id: string) => mockFetchStreamStatus(id),
+  streamStatusQueryKey: (id: string) => ['streamStatus', id],
+}));
 jest.mock('~/hooks/AuthContext', () => ({
   AuthContext: jest.requireActual<typeof import('react')>('react').createContext(undefined),
 }));
@@ -153,7 +162,7 @@ jest.mock('~/utils', () => {
     findConversationInInfinite: jest.requireActual('~/utils/convos').findConversationInInfinite,
     acceptRunningConversation: jest.requireActual('~/utils/convos').acceptRunningConversation,
     toSidebarConversation: jest.requireActual('~/utils/conversation').toSidebarConversation,
-    isNotFoundError: () => false,
+    isNotFoundError: jest.requireActual('~/utils/errors').isNotFoundError,
     isTemporaryConversation: () => false,
     clearMessagesCache: jest.fn(),
     logger: { log: jest.fn() },
@@ -248,6 +257,119 @@ it('reconciles Back and Forward with each route, including new chat', async () =
     await router.navigate(1);
   });
   await waitFor(() => expect(screen.getByTestId('composer')).toHaveTextContent('chat-b'));
+});
+
+describe('missing history on an already selected route', () => {
+  const notFound = { status: 404 };
+  const id = 'chat-a';
+  const queryKey = [QueryKeys.messages, id];
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    mockNewConversation.mockClear();
+    mockFetchMessages.mockReset();
+    mockGetIfFound.mockReset();
+    mockFetchStreamStatus.mockReset();
+    mockFetchMessages.mockRejectedValue(notFound);
+    mockGetIfFound.mockResolvedValue(null);
+    mockFetchStreamStatus.mockResolvedValue({ active: false });
+  });
+
+  afterEach(() => jest.useRealTimers());
+
+  async function failHistory(client: QueryClient, error: unknown = notFound) {
+    await act(async () => {
+      await client.fetchQuery(queryKey, () => Promise.reject(error)).catch(() => undefined);
+    });
+  }
+
+  async function verifyHistory() {
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1_000);
+    });
+  }
+
+  it('offers retry and replaces a route only after confirming the record and history are missing', async () => {
+    const { client } = setup();
+    await failHistory(client);
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeVisible();
+    expect(mockNewConversation).not.toHaveBeenCalled();
+
+    await verifyHistory();
+
+    expect(mockFetchMessages).toHaveBeenCalledWith(id);
+    expect(mockGetIfFound).toHaveBeenCalledWith(id);
+    expect(mockFetchStreamStatus).toHaveBeenCalledWith(id);
+    expect(mockNewConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ replaceNavigation: true, keepComposerState: true }),
+    );
+  });
+
+  it('restores messages if the history becomes readable', async () => {
+    const { client } = setup();
+    const rows = [{ messageId: 'message-saved-after-404', conversationId: id }];
+    mockFetchMessages.mockResolvedValueOnce(rows);
+    await failHistory(client);
+    await verifyHistory();
+
+    expect(client.getQueryData(queryKey)).toEqual(rows);
+    expect(mockGetIfFound).not.toHaveBeenCalled();
+    expect(mockNewConversation).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['an active generation', null, { active: true, createdAt: 123 }],
+    ['recoverable steers', null, { active: false, unrecoveredSteers: [{ steerId: 'saved' }] }],
+    ['a saved record', { conversationId: id }, { active: false }],
+  ])('keeps the route when it has %s', async (_label, record, status) => {
+    const { client } = setup();
+    mockGetIfFound.mockResolvedValueOnce(record);
+    mockFetchStreamStatus.mockResolvedValueOnce(status);
+    await failHistory(client);
+    await verifyHistory();
+
+    expect(mockNewConversation).not.toHaveBeenCalled();
+    if (status.active) expect(client.getQueryData(['streamStatus', id])).toEqual(status);
+  });
+
+  it('offers manual retry on a transient error without treating the route as missing', async () => {
+    const { client } = setup();
+    const read = jest.fn().mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce([]);
+    await act(async () => {
+      await client.fetchQuery(queryKey, read).catch(() => undefined);
+    });
+    await verifyHistory();
+    expect(mockFetchMessages).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(mockNewConversation).not.toHaveBeenCalled();
+  });
+
+  it('ignores a verification that completes after navigation', async () => {
+    const { client, router } = setup();
+    let finish!: (value: null) => void;
+    mockGetIfFound.mockImplementationOnce(
+      () =>
+        new Promise<null>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await failHistory(client);
+    await verifyHistory();
+    await act(async () => {
+      await router.navigate('/c/chat-b');
+    });
+    await act(async () => {
+      finish(null);
+    });
+
+    expect(mockNewConversation).not.toHaveBeenCalledWith(
+      expect.objectContaining({ replaceNavigation: true }),
+    );
+  });
 });
 
 it('starts loading the routed conversation messages before the conversation record resolves', async () => {
