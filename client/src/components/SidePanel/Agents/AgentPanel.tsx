@@ -49,6 +49,8 @@ import {
   createProviderOption,
   getAvailableAgentSelection,
   getDefaultAgentFormValues,
+  getApiErrorAgentIds,
+  getApiErrorMessage,
 } from '~/utils';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
@@ -918,10 +920,13 @@ export default function AgentPanel() {
         return;
       }
       const error = err as Error;
+      const agentIds = getApiErrorAgentIds(err);
       showToast({
         message: `${localize('com_agents_update_error')}${
-          error.message ? ` ${localize('com_ui_error')}: ${error.message}` : ''
-        }`,
+          error.message
+            ? ` ${localize('com_ui_error')}: ${getApiErrorMessage(err, error.message)}`
+            : ''
+        }${agentIds ? ` (${agentIds.join(', ')})` : ''}`,
         status: 'error',
       });
     },
@@ -967,10 +972,13 @@ export default function AgentPanel() {
         return;
       }
       const error = err as Error;
+      const agentIds = getApiErrorAgentIds(err);
       showToast({
         message: `${localize('com_agents_create_error')}${
-          error.message ? ` ${localize('com_ui_error')}: ${error.message}` : ''
-        }`,
+          error.message
+            ? ` ${localize('com_ui_error')}: ${getApiErrorMessage(err, error.message)}`
+            : ''
+        }${agentIds ? ` (${agentIds.join(', ')})` : ''}`,
         status: 'error',
       });
     },
