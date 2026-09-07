@@ -3017,6 +3017,9 @@ export const agentsEndpointSchema = baseEndpointSchema
         .array(z.nativeEnum(AgentCapabilities))
         .optional()
         .default(defaultAgentCapabilities),
+      /** MCP tools added to an agent in the Agent Builder start with Defer Loading on. Only a
+       *  starting value, and without effect when the `deferred_tools` capability is off. */
+      defaultDeferLoading: z.boolean().optional().default(false),
       builder: agentBuilderConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
@@ -3719,6 +3722,7 @@ export const agentsEndpointSchema = baseEndpointSchema
   .prefault({
     disableBuilder: false,
     capabilities: defaultAgentCapabilities,
+    defaultDeferLoading: false,
     maxCitations: 30,
     maxCitationsPerFile: 7,
     minRelevanceScore: 0.45,
