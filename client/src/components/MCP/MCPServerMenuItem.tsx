@@ -1,6 +1,6 @@
 import { Check } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
-import { MCPIcon, CustomIcon } from '@librechat/client';
+import { MCPIcon, CustomIcon, TooltipAnchor } from '@librechat/client';
 import type { MCPServerDefinition } from '~/hooks/MCP/useMCPServerManager';
 import type { MCPServerStatusIconProps } from './MCPServerStatusIcon';
 import {
@@ -92,7 +92,13 @@ export default function MCPServerMenuItem({
           <span className="text-text-primary truncate text-sm font-medium">{displayName}</span>
         </div>
         {server.config?.description && (
-          <p className="text-text-secondary truncate text-xs">{server.config.description}</p>
+          <TooltipAnchor
+            description={server.config.description}
+            side="bottom"
+            role="note"
+            className="text-text-secondary cursor-pointer text-xs max-sm:line-clamp-2 sm:truncate"
+            render={<p>{server.config.description}</p>}
+          />
         )}
       </div>
 

@@ -152,7 +152,16 @@ export default function MCPServerCard({
   const info = (
     <div className="min-w-0 flex-1 text-start">
       <div className="text-text-primary truncate text-sm font-medium">{displayName}</div>
-      {description && <p className="text-text-secondary truncate text-xs">{description}</p>}
+      {description && (
+        <TooltipAnchor
+          description={description}
+          side="bottom"
+          role="note"
+          tabIndex={0}
+          className="text-text-secondary cursor-default text-xs max-sm:line-clamp-2 sm:truncate"
+          render={<p>{description}</p>}
+        />
+      )}
     </div>
   );
 
