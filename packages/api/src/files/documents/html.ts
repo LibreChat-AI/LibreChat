@@ -1602,6 +1602,7 @@ const OFFICE_EXTENSIONS: Record<string, OfficeHtmlBucket> = {
   xlsx: 'spreadsheet',
   xlsm: 'spreadsheet',
   xls: 'spreadsheet',
+  xlsb: 'spreadsheet',
   ods: 'spreadsheet',
   pptx: 'presentation',
   potx: 'presentation',

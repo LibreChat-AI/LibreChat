@@ -246,6 +246,9 @@ describe('inferMimeType', () => {
     expect(inferMimeType('sheet.xlsx', '')).toBe(
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
+    expect(inferMimeType('workbook.xlsb', '')).toBe(
+      'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    );
     expect(inferMimeType('deck.pptx', '')).toBe(
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     );
@@ -276,6 +279,7 @@ describe('inferMimeType', () => {
       ),
     ).toBe(true);
     expect(baseFileConfig.checkType('application/vnd.ms-excel.sheet.macroenabled.12')).toBe(true);
+    expect(baseFileConfig.checkType(inferMimeType('workbook.xlsb', ''))).toBe(true);
   });
 
   it.each(['records.jsonl', 'records.ndjson', 'RECORDS.JSONL', 'RECORDS.NDJSON'])(

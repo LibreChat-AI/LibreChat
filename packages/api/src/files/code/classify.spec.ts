@@ -47,6 +47,7 @@ describe('classifyCodeArtifact', () => {
       ['data.xlsx', 'application/octet-stream'],
       ['macros.xlsm', 'application/octet-stream'],
       ['legacy.xls', 'application/octet-stream'],
+      ['workbook.xlsb', 'application/octet-stream'],
       ['sheet.ods', 'application/octet-stream'],
       ['notes.odt', 'application/octet-stream'],
     ])('classifies %s as document', (name, mime) => {
@@ -79,6 +80,12 @@ describe('classifyCodeArtifact', () => {
       ).toBe('document');
       expect(
         classifyCodeArtifact('unknown', 'application/vnd.ms-excel.sheet.macroenabled.12'),
+      ).toBe('document');
+    });
+
+    it('classifies xlsb mime', () => {
+      expect(
+        classifyCodeArtifact('unknown', 'application/vnd.ms-excel.sheet.binary.macroenabled.12'),
       ).toBe('document');
     });
 
