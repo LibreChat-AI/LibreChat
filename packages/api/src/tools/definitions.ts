@@ -25,7 +25,7 @@ import { DEFAULT_LOOKUP_CONCURRENCY } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
 import { buildToolClassification } from './classification';
 import { getToolDefinition } from './registry/definitions';
-import { toolkitExpansion } from './toolkits/mapping';
+import { toolkitExpansion, toolkitParent } from './toolkits/mapping';
 import { isMCPAllPlaceholder } from '~/mcp/utils';
 
 export interface MCPServerTool {
@@ -360,7 +360,7 @@ export async function loadToolDefinitions(
 
   for (const { toolName, serverKey: parsed } of selectedTools) {
     if (parsed == null) {
-      if (!isBuiltInTool(toolName)) {
+      if (!isBuiltInTool(toolName) && !toolkitParent[toolName]) {
         continue;
       }
       const registryDef = getToolDefinition(toolName);
