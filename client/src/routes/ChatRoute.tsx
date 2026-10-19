@@ -16,6 +16,7 @@ import type { TPreset, TAgentsMap, TSubmission } from 'librechat-data-provider';
 import {
   defaultSpecAwaitsAgents,
   mergeQuerySettingsWithSpec,
+  getPinnedNewChatPreset,
   processValidSettings,
   getDefaultModelSpec,
   getModelSpecPreset,
@@ -190,7 +191,13 @@ export default function ChatRoute() {
     if (storedAgentQuery.data) return { [storedAgentQuery.data.id]: storedAgentQuery.data };
     return storedAgentGone ? {} : undefined;
   }, [storedAgentQuery.data, storedAgentGone]);
-  const presetsQuery = useGetPresetsQuery({ enabled: isAuthenticated });
+  /** Presets can only be pinned where the header shows the presets menu. Start the query
+   * while startupConfig is still loading so cold loads do not pay a serial round trip. */
+  const pinsEnabled =
+    startupConfig?.interface?.presets === true && startupConfig.interface.modelSelect === true;
+  const presetsQuery = useGetPresetsQuery({
+    enabled: isAuthenticated && (startupConfig == null || pinsEnabled),
+  });
 
   const isTemporaryChat = isTemporaryConversation(conversation);
   const forceTemporaryChat = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
@@ -254,7 +261,26 @@ export default function ChatRoute() {
       return;
     }
 
+    /** A bare new chat starts from the user's pinned preset before any spec default, so the
+     * first one waits for the presets list; a URL naming its own settings never does. */
+    const bareNewConvo = isNewConvo && Object.keys(querySettings).length === 0;
+    const presetsPending =
+      presetsQuery.data == null && !presetsQuery.isFetched && !presetsQuery.isError;
+    if (bareNewConvo && pinsEnabled && presetsPending) {
+      return;
+    }
+    const pinnedPreset = pinsEnabled
+      ? getPinnedNewChatPreset(
+          presetsQuery.data?.find((preset) => preset.defaultPreset === true),
+          startupConfig,
+        )
+      : undefined;
+    const newConvoPinnedPreset = bareNewConvo ? pinnedPreset : undefined;
+
     const getNewConvoPreset = () => {
+      if (newConvoPinnedPreset) {
+        return newConvoPinnedPreset;
+      }
       /** A spec named in the URL is an explicit selection: it must resolve to its own
        * full preset, or stale last-selection state (endpoint/agent) fills the gaps.
        * Names absent from the client config (e.g. `showInMenu: false`) stay in the
@@ -275,15 +301,8 @@ export default function ChatRoute() {
       if (specPreset) {
         return specPreset;
       }
-      return presetsQuery.data?.find((preset) => preset.defaultPreset) ?? storedSelection;
+      return storedSelection;
     };
-
-    const hasPresetSelection =
-      hasModelSelection(querySettings) ||
-      getDefaultModelSpec(startupConfig, endpointsQuery.data, agentsMap) != null;
-    if (isNewConvo && !hasPresetSelection && !presetsQuery.isFetched) {
-      return;
-    }
 
     if (isNewConvo && endpointsQuery.data) {
       const preset = getNewConvoPreset();
@@ -294,6 +313,7 @@ export default function ChatRoute() {
         keepComposerState: true,
         template: projectTemplate,
         ...(preset ? { preset } : {}),
+        ...(newConvoPinnedPreset ? { disableParams: true } : {}),
       });
 
       hasSetConversation.current = true;
@@ -330,9 +350,11 @@ export default function ChatRoute() {
         'ChatRoute initialConvoQuery isNotFoundError',
         initialConvoQuery.error,
       );
+      const fallbackPreset = pinnedPreset ?? (spec ? getModelSpecPreset(spec) : undefined);
       newConversation({
         keepComposerState: true,
-        ...(spec ? { preset: getModelSpecPreset(spec) } : {}),
+        ...(fallbackPreset ? { preset: fallbackPreset } : {}),
+        ...(pinnedPreset ? { disableParams: true } : {}),
       });
       hasSetConversation.current = true;
     }
@@ -348,8 +370,10 @@ export default function ChatRoute() {
     storedAgentQuery.isFetched,
     storedAgentQuery.isError,
     awaitsStoredAgent,
+    pinsEnabled,
     presetsQuery.data,
     presetsQuery.isFetched,
+    presetsQuery.isError,
     startupConfig,
     initialConvoQuery.data,
     initialConvoQuery.isError,

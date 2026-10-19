@@ -31,6 +31,7 @@ import type {
 import type { NewConversationOptions } from './Chat/contract';
 import {
   getLocalStorageItems,
+  getPinnedNewChatPreset,
   isNotFoundError,
   getDefaultModelSpec,
   getDefaultEndpoint,
@@ -426,7 +427,12 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         updatedAt: '',
       };
 
-      let preset = _preset;
+      /** A bare new chat starts from the user's pinned preset before any spec default. */
+      let preset =
+        _preset ??
+        (hasModelSelection(_template)
+          ? undefined
+          : getPinnedNewChatPreset(defaultPreset, startupConfig));
       const result = getDefaultModelSpec(startupConfig, endpointsConfig, agentsMap);
       const defaultModelSpec = result?.default ?? result?.last ?? result?.softDefault;
       const shouldApplyModelSpec =
@@ -605,6 +611,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
       agentsMap,
       saveDrafts,
       mutateAsync,
+      defaultPreset,
       startupConfig,
       endpointsConfig,
       getConversation,
