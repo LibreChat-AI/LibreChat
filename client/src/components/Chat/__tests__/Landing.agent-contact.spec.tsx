@@ -3,6 +3,7 @@ import { RecoilRoot } from 'recoil';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import store from '~/store/language';
 import Landing from '../Landing';
 
 let mockConversation: Record<string, unknown> | null = null;
@@ -42,6 +43,11 @@ jest.mock('~/Providers', () => ({
   useAgentsMapContext: () => mockAgentsMap,
 }));
 
+jest.mock('~/store', () => ({
+  __esModule: true,
+  default: jest.requireActual('~/store/language').default,
+}));
+
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => mockStartupQuery ?? { data: { interface: mockInterfaceConfig } },
   useGetEndpointsQuery: () => ({ data: {} }),
@@ -50,6 +56,7 @@ jest.mock('~/data-provider', () => ({
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: mockUser }),
   useGreeting: () => 'Welcome',
+  useLocalizedConfig: jest.requireActual('~/hooks/useLocalizedConfig').default,
   useLocalize: () => (key: string) => {
     const translations: Record<string, string> = {
       com_agents_contact: 'Contact',
@@ -92,7 +99,7 @@ function renderLanding({
   lang,
 }: { isTemporary?: boolean; lang?: string } = {}) {
   return render(
-    <RecoilRoot>
+    <RecoilRoot initializeState={({ set }) => lang != null && set(store.lang, lang)}>
       <ChatSettingsContext.Provider value={{ ...defaultChatSettings, isTemporary, lang }}>
         <Landing centerFormOnLanding={false} />
       </ChatSettingsContext.Provider>
@@ -289,6 +296,19 @@ describe('Landing heading', () => {
 
     expect(screen.getByText('Hello there')).toBeInTheDocument();
     expect(screen.queryByText('Data Analyst')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['es-AR', { en: 'Hello', es: 'Hola' }, 'Hola'],
+    ['en-US', { en: 'Hello', es: 'Hola' }, 'Hello'],
+    ['fr', { en: 'Hello', es: 'Hola' }, 'Hello'],
+    ['fr', {}, 'Welcome'],
+  ])('greets a %s interface from the welcome map %j', (lang, customWelcome, expected) => {
+    mockInterfaceConfig = { landingHeading: 'greeting', customWelcome };
+
+    renderLanding({ lang });
+
+    expect(screen.getByText(expected)).toBeInTheDocument();
   });
 
   it('reserves full width on the outer landing container while keeping the content box shrink-to-fit', () => {
