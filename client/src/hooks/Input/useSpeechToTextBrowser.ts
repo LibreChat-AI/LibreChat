@@ -194,6 +194,12 @@ const useSpeechToTextBrowser = (
         showToast({ message: localize('com_ui_speech_in_use'), status: 'warning' });
         return;
       }
+
+      /* The library clears its transcript on start only when not continuous, so
+         with Auto-transcribe on every take would open with the previous one. */
+      lastTranscript.current = null;
+      lastInterim.current = null;
+      resetTranscript();
       setOwns(true);
       SpeechRecognition.startListening({
         language: languageSTT,
@@ -208,6 +214,7 @@ const useSpeechToTextBrowser = (
       isMicrophoneAvailable,
       languageSTT,
       localize,
+      resetTranscript,
       showToast,
       sttExternal,
     ],
