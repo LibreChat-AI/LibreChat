@@ -3,7 +3,7 @@ import { logger } from '@librechat/data-schemas';
 import { exhibitsConfigSchema } from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { Router } from 'express';
-import type { OboTokenResolver, OboTrustChecker } from '~/mcp/oauth/obo';
+import type { OboConfig, OboTokenResolver, OboTrustChecker } from '~/mcp/oauth/obo';
 import type { BackgroundSignInTokens } from '~/auth/background/service';
 import type { RemoteTokenSource } from '~/auth/background/http';
 import type { LimitedExchange } from '~/mcp/oauth/exchange';
@@ -16,6 +16,7 @@ import type { TicketLedger } from './ledger';
 import { createRunAsker, RunRefusal, runQuestion } from './question';
 import { createAuthIdentityContext } from '~/utils/identity';
 import { forwardsIdToken } from '~/middleware/openid';
+import { oboExchangeOptions } from '~/mcp/oauth/obo';
 import { DEFAULT_GRAPH_SCOPES } from '~/utils/oidc';
 import { getOpenIDCredential } from '~/mcp/utils';
 import { digestToken } from './ticket';
@@ -118,16 +119,16 @@ export function createRunSignInSwitch(): RunSignInSwitch {
     client: () => remote,
     exchangeVia:
       (local) =>
-      (user, assertion, scopes, fromCache = true, identityContext, server) =>
+      (user, assertion, scopes, fromCache = true, identityContext, server, options) =>
         remote
           ? remote.exchange({ assertion, server, fresh: !fromCache })
-          : local(user, assertion, scopes, fromCache, identityContext, server),
+          : local(user, assertion, scopes, fromCache, identityContext, server, options),
     limitedVia: (local) => (retrySeconds) => {
       const exchange = local(retrySeconds);
-      return (user, assertion, scopes, fromCache = true, identityContext, server) =>
+      return (user, assertion, scopes, fromCache = true, identityContext, server, options) =>
         remote
           ? remote.exchange({ assertion, server, fresh: !fromCache, limited: true })
-          : exchange(user, assertion, scopes, fromCache, identityContext, server);
+          : exchange(user, assertion, scopes, fromCache, identityContext, server, options);
     },
   };
 }
@@ -201,12 +202,12 @@ export function addRunSignInCalls(
     return rest;
   }
 
-  async function scopesOf(user: IUser, name?: string): Promise<string | undefined> {
-    if (!name) return deps.env.GRAPH_API_SCOPES?.trim() || DEFAULT_GRAPH_SCOPES;
+  async function oboOf(user: IUser, name?: string): Promise<OboConfig | undefined> {
+    if (!name) return { scopes: deps.env.GRAPH_API_SCOPES?.trim() || DEFAULT_GRAPH_SCOPES };
     const { [name]: server } = await deps.resolveServers(user.id, user);
     if (!server?.obo) return;
     const { source, author, dbId } = server;
-    return (await deps.isTrusted({ source, author, dbId })) ? server.obo.scopes : undefined;
+    return (await deps.isTrusted({ source, author, dbId })) ? server.obo : undefined;
   }
 
   /** How long a refusal counts is this deployment's setting for the user, as for their pages. */
@@ -222,16 +223,24 @@ export function addRunSignInCalls(
   ): Promise<object> {
     const { runId, userId, tenantId } = run;
     const caller = assertion ? { access_token: assertion } : undefined;
-    const [resolve, scopes, tokens] = await Promise.all([
+    const [resolve, obo, tokens] = await Promise.all([
       limited ? limitedFor(user) : deps.exchange,
-      scopesOf(user, server),
+      oboOf(user, server),
       issueRunTokens(deps, run, user, { issued: assertion, caller }),
     ]);
-    if (!scopes) throw new RunRefusal('exchange_not_configured', runId);
+    if (!obo) throw new RunRefusal('exchange_not_configured', runId);
     if (!tokens) throw new RunRefusal('no_sign_in', runId);
     logger.info("[agent host] A run exchanges its user's token", { runId, userId, server });
     const context = createAuthIdentityContext({ user, requestUser: user, tenantId });
-    return resolve(user, tokens.access_token, scopes, !fresh, context, server);
+    return resolve(
+      user,
+      tokens.access_token,
+      obo.scopes ?? '',
+      !fresh,
+      context,
+      server,
+      oboExchangeOptions(obo),
+    );
   }
 
   router.post('/token', answer(tokenRequest, give));

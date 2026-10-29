@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { IUser } from '@librechat/data-schemas';
-import type { OboTokenResolver, OboTrustChecker, UpstreamTokenProvider } from './obo';
+import type { OboConfig, OboTokenResolver, OboTrustChecker, UpstreamTokenProvider } from './obo';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { ParsedServerConfig } from '../types';
@@ -30,7 +30,7 @@ export interface ServerTokenRequest {
   /** The server the token is for. Undefined for Microsoft Graph. */
   serverName?: string;
   server: { source?: string; author?: string; dbId?: string };
-  scopes: string;
+  obo: OboConfig;
   resolver: OboTokenResolver;
   trustChecker?: OboTrustChecker;
   upstreamTokenProvider?: UpstreamTokenProvider;
@@ -48,7 +48,7 @@ export interface ServerTokenRequest {
 export async function getServerToken({
   user,
   server,
-  scopes,
+  obo,
   signal,
   resolver,
   serverName,
@@ -70,7 +70,7 @@ export async function getServerToken({
   return awaitOboOperation(
     resolveOboToken(
       user,
-      { scopes, mcpServer: serverName },
+      { ...obo, mcpServer: serverName },
       resolver,
       upstreamTokenProvider,
       identityContext,
@@ -83,7 +83,7 @@ export async function getServerToken({
 /** What a server is given in place of the sign-in itself, by the scopes it is made with. */
 export interface ExchangedScopes {
   /** For the `Authorization` header. */
-  obo?: string;
+  obo?: OboConfig;
   /** For the headers that ask for a token of Microsoft Graph. */
   graph?: string;
 }
@@ -107,7 +107,7 @@ export function getExchangedScopes(
     return 'refused';
   }
   return {
-    ...(config.obo && { obo: config.obo.scopes }),
+    ...(config.obo && { obo: config.obo }),
     ...(hasGraph && { graph: getGraphScopes() }),
   };
 }
@@ -120,11 +120,13 @@ export interface ExchangedTokens {
 
 export async function exchangeAll(
   { obo, graph }: ExchangedScopes,
-  request: Omit<ServerTokenRequest, 'scopes'>,
+  request: Omit<ServerTokenRequest, 'obo'>,
 ): Promise<ExchangedTokens> {
   const [forServer, forGraph] = await Promise.all([
-    obo ? getServerToken({ ...request, scopes: obo }) : undefined,
-    graph ? getServerToken({ ...request, serverName: undefined, scopes: graph }) : undefined,
+    obo ? getServerToken({ ...request, obo }) : undefined,
+    graph
+      ? getServerToken({ ...request, serverName: undefined, obo: { scopes: graph } })
+      : undefined,
   ]);
   const held = forGraph?.access_token;
   return {
@@ -216,14 +218,19 @@ export function limitExchanges(resolve: OboTokenResolver): LimitedExchange {
   };
 
   return (retrySeconds) =>
-    async (user, accessToken, scopes, fromCache = true, identityContext, mcpServer) => {
+    async (user, accessToken, scopes, fromCache = true, identityContext, mcpServer, options) => {
       const pause = () => Date.now() + retrySeconds * 1_000;
       const identity = createOpenIDOboIdentityTuple({ user, identityContext });
       if (!identity) {
-        return resolve(user, accessToken, scopes, fromCache, identityContext, mcpServer);
+        return resolve(user, accessToken, scopes, fromCache, identityContext, mcpServer, options);
       }
       const signIn = createHash('sha256').update(accessToken).digest('hex');
-      const key = JSON.stringify([serializeAuthIdentityTuple(identity), scopes, signIn]);
+      const key = JSON.stringify([
+        serializeAuthIdentityTuple(identity),
+        scopes,
+        options ?? {},
+        signIn,
+      ]);
       const last = recent.get(key);
       const known = last && last.until > Date.now() ? last : undefined;
       if (known?.isRefused) {
@@ -233,13 +240,19 @@ export function limitExchanges(resolve: OboTokenResolver): LimitedExchange {
         return known.work;
       }
       const isNew = !fromCache && !known;
-      const work = resolve(user, accessToken, scopes, !isNew, identityContext, mcpServer).catch(
-        (error) => {
-          throw isAbortError(error) || isRefusal(error)
-            ? error
-            : failed('The identity provider could not be asked.', true);
-        },
-      );
+      const work = resolve(
+        user,
+        accessToken,
+        scopes,
+        !isNew,
+        identityContext,
+        mcpServer,
+        options,
+      ).catch((error) => {
+        throw isAbortError(error) || isRefusal(error)
+          ? error
+          : failed('The identity provider could not be asked.', true);
+      });
       const entry = isNew ? remember(key, pause(), { work }) : last;
       /** What another call has found out meanwhile is newer. */
       const isLatest = () => recent.get(key) === entry;

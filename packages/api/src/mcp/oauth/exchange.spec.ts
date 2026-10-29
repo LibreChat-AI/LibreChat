@@ -96,6 +96,16 @@ describe('an exchange for a page', () => {
     expect(await next).toBe('new');
   });
 
+  it('asks again for another audience', async () => {
+    const resolve = jest.fn(async () => ({ access_token: 'token' }));
+    const exchange = limitExchanges(resolve)(300);
+    const audience = (name: string) => ({ grantType: 'token-exchange' as const, audience: name });
+    await exchange(user, 'one', '', false, undefined, 'a', audience('a'));
+    await exchange(user, 'one', '', false, undefined, 'b', audience('b'));
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(resolve.mock.calls[1]).toContainEqual(audience('b'));
+  });
+
   it('passes on the end of the request itself', async () => {
     const error = Object.assign(new Error('gone'), { name: 'AbortError' });
     const resolve = limitExchanges(() => Promise.reject(error))(300);
@@ -108,7 +118,7 @@ describe('the scopes that a server gets a token for', () => {
   const url = 'https://mcp.example.com';
   it.each<[string, object, unknown]>([
     ['none', { headers: { 'x-key': 'a' } }, undefined],
-    ['its own', { obo: { scopes: 'read' } }, { obo: 'read' }],
+    ['its own', { obo: { scopes: 'read' } }, { obo: { scopes: 'read' } }],
     ['Graph', { headers: { a: graph } }, { graph: expect.any(String) }],
     ['Graph in the address', { url: `${url}/{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}` }, 'refused'],
     ['both, in a header and the address', { headers: { a: graph }, url: graph }, 'refused'],

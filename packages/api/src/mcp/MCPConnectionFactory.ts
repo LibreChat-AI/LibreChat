@@ -73,7 +73,11 @@ import {
   normalizeExpiresAt,
   isFlowCancelled,
 } from '~/flow/manager';
-import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
+import {
+  createLazyOboUpstreamTokenProvider,
+  awaitOboOperation,
+  describeOboConfig,
+} from '~/mcp/oauth/obo';
 import { isStdioOptions, readProgramValues } from './program';
 import { IssuerError, getIssuerPolicy } from './oauth/issuer';
 import { refuseUnattendedOAuth } from './oauth/unattended';
@@ -874,7 +878,7 @@ export class MCPConnectionFactory {
       this.upstreamTokenProvider = createLazyOboUpstreamTokenProvider(
         this.upstreamTokenProviderResolver,
         this.signal,
-        { mcpServer: this.serverName, scopes: oboConfig.scopes },
+        { mcpServer: this.serverName, scopes: oboConfig.scopes ?? '' },
       );
     }
     if (!this.upstreamTokenProvider) {
@@ -902,11 +906,11 @@ export class MCPConnectionFactory {
       }
     }
 
-    logger.info(`${this.logPrefix} Resolving OBO token for scopes: ${oboConfig.scopes}`);
+    logger.info(`${this.logPrefix} Resolving OBO token: ${describeOboConfig(oboConfig)}`);
     return awaitOboOperation(
       resolveOboToken(
         this.user,
-        { mcpServer: this.serverName, scopes: oboConfig.scopes },
+        { ...oboConfig, mcpServer: this.serverName },
         this.oboTokenResolver,
         this.upstreamTokenProvider,
         this.oboIdentityContext,

@@ -10,10 +10,38 @@ import { extractOpenIDTokenInfo, isOpenIDTokenValid } from '~/utils/oidc';
 import { getSafeErrorMetadata, isAbortError } from '~/utils/errors';
 import { detachOnAbort } from '~/utils/promises';
 
-export interface OboConfig {
-  scopes: string;
+export type OboConfig = (
+  | { scopes: string; grant_type?: 'jwt-bearer' }
+  | { grant_type: 'token-exchange'; audience: string; resource?: string; scopes?: string }
+) & {
   /** The server the token is for. */
   mcpServer?: string;
+};
+
+/** How the downstream token is obtained; omitted means Entra's jwt-bearer On-Behalf-Of grant. */
+export interface OboExchangeOptions {
+  grantType?: 'jwt-bearer' | 'token-exchange';
+  audience?: string;
+  resource?: string;
+}
+
+/** The exchange options an OBO config implies. */
+export function oboExchangeOptions(oboConfig: OboConfig): OboExchangeOptions {
+  if (oboConfig.grant_type === 'token-exchange') {
+    return {
+      grantType: 'token-exchange',
+      audience: oboConfig.audience,
+      resource: oboConfig.resource,
+    };
+  }
+  return {};
+}
+
+/** A log-friendly description of what an OBO config requests. */
+export function describeOboConfig(oboConfig: OboConfig): string {
+  return oboConfig.grant_type === 'token-exchange'
+    ? `token exchange for audience ${oboConfig.audience}`
+    : `jwt-bearer for scopes ${oboConfig.scopes}`;
 }
 
 /**
@@ -23,11 +51,13 @@ export interface OboConfig {
 export type OboTokenResolver = (
   user: IUser,
   accessToken: string,
+  /** Empty for a token exchange configured without scopes. */
   scopes: string,
   fromCache?: boolean,
   identityContext?: AuthIdentityContext,
   /** Undefined for Microsoft Graph, whose scopes the deployment sets once. */
   mcpServer?: string,
+  options?: OboExchangeOptions,
 ) => Promise<{ access_token: string; expires_in?: number; expires_at?: number }>;
 
 /**
@@ -52,6 +82,7 @@ export type UpstreamTokenProvider = (options?: {
 /** Target resolved from server configuration after the OBO trust check. Scopes are not an audience. */
 export interface UpstreamTokenTarget {
   readonly mcpServer: string;
+  /** Empty for a token exchange configured without scopes. */
   readonly scopes: string;
 }
 
@@ -350,10 +381,11 @@ export async function resolveOboToken(
     const response = await oboTokenResolver(
       user,
       tokenInfo.accessToken,
-      oboConfig.scopes,
+      oboConfig.scopes ?? '',
       !forceRefresh,
       identityContext,
       oboConfig.mcpServer,
+      oboExchangeOptions(oboConfig),
     );
 
     if (!response?.access_token) {

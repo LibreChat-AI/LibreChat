@@ -243,6 +243,7 @@ describe('resolveOboToken', () => {
       true,
       undefined,
       undefined,
+      {},
     );
     expect(result.access_token).toBe('exchanged-mcp-token');
   });
@@ -269,6 +270,7 @@ describe('resolveOboToken', () => {
       false,
       undefined,
       undefined,
+      {},
     );
   });
 
@@ -362,6 +364,7 @@ describe('resolveOboToken', () => {
       true,
       undefined,
       undefined,
+      {},
     );
 
     expect(result.access_token).toBe('exchanged-mcp-token');
@@ -443,6 +446,25 @@ describe('resolveOboToken', () => {
     });
   });
 
+  it('passes an RFC 8693 token-exchange config through to the resolver', async () => {
+    const exchangeConfig = {
+      scopes: 'openid profile',
+      grant_type: 'token-exchange' as const,
+      audience: 'mcp-server',
+    };
+    await resolveOboToken(mockUser as IUser, exchangeConfig, mockResolver, liveProvider);
+
+    expect(mockResolver).toHaveBeenCalledWith(
+      mockUser,
+      'live-access-token',
+      'openid profile',
+      true,
+      undefined,
+      undefined,
+      { grantType: 'token-exchange', audience: 'mcp-server', resource: undefined },
+    );
+  });
+
   it('uses the scopes from oboConfig and names the server they are for', async () => {
     const customConfig = {
       mcpServer: 'other-app',
@@ -457,6 +479,7 @@ describe('resolveOboToken', () => {
       true,
       undefined,
       'other-app',
+      {},
     );
   });
 
@@ -482,6 +505,7 @@ describe('resolveOboToken', () => {
       true,
       identityContext,
       undefined,
+      {},
     );
   });
 

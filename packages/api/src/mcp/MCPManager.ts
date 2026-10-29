@@ -2162,7 +2162,7 @@ export class MCPManager extends UserConnectionManager {
             oboUpstreamTokenProvider = createLazyOboUpstreamTokenProvider(
               upstreamTokenProviderResolver,
               options?.signal,
-              { mcpServer: serverName, scopes: oboConfig.scopes },
+              { mcpServer: serverName, scopes: oboConfig.scopes ?? '' },
             );
           }
           let oboTokens: MCPOAuthTokens;
@@ -2172,7 +2172,7 @@ export class MCPManager extends UserConnectionManager {
               serverName,
               forceRefresh,
               server: rawConfig,
-              scopes: oboConfig.scopes,
+              obo: oboConfig,
               resolver: oboTokenResolver,
               trustChecker: oboTrustChecker,
               identityContext: oboIdentityContext,

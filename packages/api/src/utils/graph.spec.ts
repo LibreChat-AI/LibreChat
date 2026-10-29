@@ -270,7 +270,7 @@ describe('Graph Token Utilities', () => {
         headers: { both: 'resolved-graph-token resolved-graph-token', number: 123 },
       });
       expect(jest.mocked(mockGraphTokenResolver).mock.calls).toEqual([
-        [mockUser, 'access-token', 'Mail.Read', true, undefined],
+        [mockUser, 'access-token', 'Mail.Read', true, undefined, undefined, {}],
       ]);
     });
 

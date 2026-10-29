@@ -308,7 +308,7 @@ describe('an exchange for a live artifact', () => {
     const asked = jest.fn(async () => exchanged);
     const exchange = createRunSignInSwitch().limitedVia(() => asked)(60);
     await expect(exchange(account, 'a', 'b')).resolves.toEqual(exchanged);
-    expect(asked).toHaveBeenCalledWith(account, 'a', 'b', true, undefined, undefined);
+    expect(asked).toHaveBeenCalledWith(account, 'a', 'b', true, undefined, undefined, undefined);
   });
 });
 
@@ -488,6 +488,28 @@ describe('a token exchanged for an MCP server', () => {
       false,
       expect.objectContaining({ appUserId: 'user-1', tenantId: 'tenant-1' }),
       'warehouse',
+      {},
+    );
+  });
+
+  it('asks for the audience of a server that uses RFC 8693 token exchange', async () => {
+    deps.resolveServers.mockResolvedValue({
+      ledger: {
+        type: 'streamable-http',
+        url: 'https://ledger.example.test',
+        source: 'yaml',
+        obo: { grant_type: 'token-exchange', audience: 'ledger-mcp' },
+      },
+    });
+    await run(() => client.exchange({ server: 'ledger' }));
+    expect(deps.exchange).toHaveBeenCalledWith(
+      user,
+      'stored-token',
+      '',
+      true,
+      expect.anything(),
+      'ledger',
+      { grantType: 'token-exchange', audience: 'ledger-mcp', resource: undefined },
     );
   });
 
@@ -535,7 +557,15 @@ describe('the switch between the two processes', () => {
     const exchange = signIn.exchangeVia(local);
 
     expect(await exchange(account, 'token', 'scopes')).toEqual({ access_token: 'local' });
-    expect(local).toHaveBeenCalledWith(account, 'token', 'scopes', true, undefined, undefined);
+    expect(local).toHaveBeenCalledWith(
+      account,
+      'token',
+      'scopes',
+      true,
+      undefined,
+      undefined,
+      undefined,
+    );
     signIn.use(remote);
     expect(await exchange(account, 'token', 'scopes', false, undefined, 's')).toEqual({
       access_token: 'web',
