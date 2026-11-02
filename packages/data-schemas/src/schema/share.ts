@@ -64,7 +64,6 @@ const shareSchema: Schema<ISharedLink> = new Schema(
     spec: { type: String, select: false },
     user: {
       type: String,
-      index: true,
     },
     playgroundFence: { type: Number, select: false },
     playgroundSnapshot: {
