@@ -89,6 +89,7 @@ const {
   validateResponseRequest,
   bindStoredClientResults,
   formatResponseMessages,
+  mergeLeadingSystemMessages,
   buildAggregatedResponse,
   buildResponsesUsage,
   createResponseAggregator,
@@ -956,7 +957,11 @@ const executeResponse = async (envelope, { req, res }) => {
       const actuallyStreaming = isStreaming && !streamingDisabled;
 
       // Merge previous messages with new input
-      const allMessages = [...previousMessages, ...submitted];
+      const { messages: allMessages, instructions } = mergeLeadingSystemMessages(
+        [...previousMessages, ...submitted],
+        primaryConfig.instructions,
+      );
+      primaryConfig.instructions = instructions;
 
       /** The caller's function tools: declared to the model with no server-side
        *  executor, handed back when the model calls one, and reported on the
