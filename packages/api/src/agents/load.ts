@@ -35,6 +35,20 @@ import { mapWithConcurrency } from '~/utils/promise';
 const { mcp_all, mcp_delimiter } = Constants;
 type ModelParametersWithPromptPrefix = AgentModelParameters & { promptPrefix?: string | null };
 
+/** These OpenAI model families require Responses for reasoning-enabled tool turns. */
+const RESPONSES_TOOL_MODEL_PATTERN =
+  /^gpt-(?:5\.6(?:-|$)|6(?:\.\d+)?-(?:astra|sol|luna|terra))(?:-|$)/i;
+
+export function requiresResponsesApiForImageGeneration({
+  model,
+  enabled,
+}: {
+  model?: string | null;
+  enabled: boolean;
+}): boolean {
+  return enabled && RESPONSES_TOOL_MODEL_PATTERN.test(model ?? '');
+}
+
 export interface LoadAgentDeps {
   /** Resolves the agent without its `versions` history; `version` carries the count. */
   getAgent: (searchParameter: {
@@ -159,6 +173,12 @@ export async function loadEphemeralAgent(
   const requestPromptPrefix = req.body?.promptPrefix;
   const { promptPrefix: modelPromptPrefix, ...safeModelParameters } =
     model_parameters as ModelParametersWithPromptPrefix;
+  const resolvedModelParameters = requiresResponsesApiForImageGeneration({
+    model,
+    enabled: ephemeralAgent?.image_generation === true,
+  })
+    ? { ...safeModelParameters, useResponsesApi: true }
+    : safeModelParameters;
   const instructions =
     typeof modelPromptPrefix === 'string' ? modelPromptPrefix : requestPromptPrefix;
 
@@ -192,7 +212,7 @@ export async function loadEphemeralAgent(
     id: ephemeralId,
     instructions,
     provider: endpoint,
-    model_parameters: safeModelParameters as AgentModelParameters,
+    model_parameters: resolvedModelParameters as AgentModelParameters,
     model,
     tools,
   };

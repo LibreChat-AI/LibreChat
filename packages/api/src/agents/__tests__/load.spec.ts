@@ -819,6 +819,34 @@ describe('loadAgent', () => {
     );
 
     expect(result?.tools).toContain('image_gen_oai');
+    expect(result?.model_parameters).not.toHaveProperty('useResponsesApi', true);
+  });
+
+  test.each([
+    'gpt-5.6',
+    'gpt-5.6-terra',
+    'gpt-5.6-sol',
+    'gpt-5.6-luna',
+    'gpt-6-astra',
+    'gpt-6.1-terra',
+    'gpt-6.1-sol',
+    'gpt-6.1-luna',
+  ])('should route image generation on %s through the Responses API', async (model) => {
+    const result = await loadAgent(
+      {
+        req: {
+          user: { id: 'user123' },
+          body: { ephemeralAgent: { image_generation: true } },
+        },
+        agent_id: Constants.EPHEMERAL_AGENT_ID as string,
+        endpoint: 'Yoda OpenAI',
+        model_parameters: { model } as unknown as AgentModelParameters,
+      },
+      deps,
+    );
+
+    expect(result?.tools).toContain('image_gen_oai');
+    expect(result?.model_parameters).toHaveProperty('useResponsesApi', true);
   });
 
   test('should ignore request subagents when added agent mirrors ephemeral primary tools', async () => {
@@ -1128,6 +1156,58 @@ describe('loadAgent', () => {
     );
 
     expect(result?.tools).toContain('image_gen_oai');
+    expect(result?.model_parameters).not.toHaveProperty('useResponsesApi', true);
+  });
+
+  test('should route added GPT-6 Terra image generation through the Responses API', async () => {
+    const result = await loadAddedAgent(
+      {
+        req: {
+          user: { id: 'user123' },
+          config: {
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+          },
+        },
+        conversation: {
+          endpoint: 'Yoda OpenAI',
+          model: 'gpt-6.1-terra',
+          ephemeralAgent: { image_generation: true },
+        } as unknown as TConversation,
+      },
+      deps,
+    );
+
+    expect(result?.tools).toContain('image_gen_oai');
+    expect(result?.model_parameters).toHaveProperty('useResponsesApi', true);
+  });
+
+  test('should route a mirrored GPT-6 Terra image tool through Responses API', async () => {
+    const result = await loadAddedAgent(
+      {
+        req: {
+          user: { id: 'user123' },
+          config: {
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+          },
+        },
+        conversation: {
+          endpoint: 'Yoda OpenAI',
+          model: 'gpt-6.1-terra',
+        } as unknown as TConversation,
+        primaryAgent: {
+          id: Constants.EPHEMERAL_AGENT_ID,
+          tools: ['image_gen_oai'],
+        } as LibreChatAgent,
+      },
+      deps,
+    );
+
+    expect(result?.tools).toContain('image_gen_oai');
+    expect(result?.model_parameters).toHaveProperty('useResponsesApi', true);
   });
 
   test('should handle ephemeral agent with undefined ephemeralAgent in body', async () => {

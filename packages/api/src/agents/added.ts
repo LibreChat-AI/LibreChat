@@ -22,6 +22,7 @@ import { ASK_USER_QUESTION_TOOL_NAME } from '~/agents/hitl/askUserQuestionTool';
 import { resolveMCPClientCapabilityProfile } from '~/mcp/capabilities';
 import { synthesizeBackgroundToolOptions } from '~/agents/background';
 import { mergeSynthesizedToolOptions } from '~/agents/selection';
+import { requiresResponsesApiForImageGeneration } from './load';
 import { synthesizeIntentToolOptions } from '~/agents/intent';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { getCustomEndpointConfig } from '~/app/config';
@@ -123,6 +124,7 @@ export async function loadAddedAgent(
       execute_code?: boolean;
       file_search?: boolean;
       web_search?: boolean;
+      image_generation?: boolean;
       artifacts?: unknown;
       memory?: boolean;
     };
@@ -144,6 +146,7 @@ export async function loadAddedAgent(
         execute_code?: boolean;
         file_search?: boolean;
         web_search?: boolean;
+        image_generation?: boolean;
         artifacts?: unknown;
         memory?: boolean;
         ask_user_question?: boolean;
@@ -175,12 +178,19 @@ export async function loadAddedAgent(
       modelDisplayLabel: endpointConfig?.modelDisplayLabel as string | undefined,
     });
     const ephemeralId = encodeEphemeralAgentId({ endpoint, model, sender, index: 1 });
+    const hasImageTool =
+      primaryAgent.tools.includes('image_gen_oai') || primaryAgent.tools.includes('image_edit_oai');
 
     const result: Record<string, unknown> = {
       id: ephemeralId,
       instructions: promptPrefix || '',
       provider: endpoint,
-      model_parameters: {},
+      model_parameters: requiresResponsesApiForImageGeneration({
+        model,
+        enabled: hasImageTool,
+      })
+        ? { useResponsesApi: true }
+        : {},
       model,
       tools: [...primaryAgent.tools],
     };
@@ -286,6 +296,14 @@ export async function loadAddedAgent(
     if ((rest as Record<string, unknown>)[key] != null) {
       model_parameters[key] = (rest as Record<string, unknown>)[key];
     }
+  }
+  if (
+    requiresResponsesApiForImageGeneration({
+      model,
+      enabled: ephemeralAgent?.image_generation === true,
+    })
+  ) {
+    model_parameters.useResponsesApi = true;
   }
 
   let endpointConfig = (appConfig?.endpoints as Record<string, unknown> | undefined)?.[endpoint] as
