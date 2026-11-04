@@ -804,6 +804,23 @@ describe('loadAgent', () => {
     expect(result?.subagents).toBeUndefined();
   });
 
+  test('should equip image generation for ephemeral agents', async () => {
+    const result = await loadAgent(
+      {
+        req: {
+          user: { id: 'user123' },
+          body: { ephemeralAgent: { image_generation: true } },
+        },
+        agent_id: Constants.EPHEMERAL_AGENT_ID as string,
+        endpoint: 'openai',
+        model_parameters: { model: 'gpt-4' } as unknown as AgentModelParameters,
+      },
+      deps,
+    );
+
+    expect(result?.tools).toContain('image_gen_oai');
+  });
+
   test('should ignore request subagents when added agent mirrors ephemeral primary tools', async () => {
     const { EPHEMERAL_AGENT_ID } = Constants;
 
@@ -1088,6 +1105,29 @@ describe('loadAgent', () => {
     );
 
     expect(result?.tools).toContain('ask_user_question');
+  });
+
+  test('should equip image generation for added agents from the ephemeralAgent flag', async () => {
+    const result = await loadAddedAgent(
+      {
+        req: {
+          user: { id: 'user123' },
+          config: {
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+          },
+        },
+        conversation: {
+          endpoint: 'openai',
+          model: 'gpt-4',
+          ephemeralAgent: { image_generation: true },
+        } as unknown as TConversation,
+      },
+      deps,
+    );
+
+    expect(result?.tools).toContain('image_gen_oai');
   });
 
   test('should handle ephemeral agent with undefined ephemeralAgent in body', async () => {

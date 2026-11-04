@@ -19,6 +19,7 @@ interface BadgeRowContextType {
   skills: ReturnType<typeof useToolToggle>;
   memory: ReturnType<typeof useToolToggle>;
   webSearch: ReturnType<typeof useToolToggle>;
+  imageGeneration: ReturnType<typeof useToolToggle>;
   artifacts: ReturnType<typeof useToolToggle>;
   fileSearch: ReturnType<typeof useToolToggle>;
   codeInterpreter: ReturnType<typeof useToolToggle>;
@@ -100,6 +101,7 @@ export default function BadgeRowProvider({
 
       const codeToggleKey = `${LocalStorageKeys.LAST_CODE_TOGGLE_}${storageSuffix}`;
       const webSearchToggleKey = `${LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_}${storageSuffix}`;
+      const imageGenerationToggleKey = `${LocalStorageKeys.LAST_IMAGE_GENERATION_TOGGLE_}${storageSuffix}`;
       const fileSearchToggleKey = `${LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_}${storageSuffix}`;
       const artifactsToggleKey = `${LocalStorageKeys.LAST_ARTIFACTS_TOGGLE_}${storageSuffix}`;
       const skillsToggleKey = `${LocalStorageKeys.LAST_SKILLS_TOGGLE_}${storageSuffix}`;
@@ -107,6 +109,7 @@ export default function BadgeRowProvider({
 
       const codeToggleValue = getTimestampedValue(codeToggleKey);
       const webSearchToggleValue = getTimestampedValue(webSearchToggleKey);
+      const imageGenerationToggleValue = getTimestampedValue(imageGenerationToggleKey);
       const fileSearchToggleValue = getTimestampedValue(fileSearchToggleKey);
       const artifactsToggleValue = getTimestampedValue(artifactsToggleKey);
       const skillsToggleValue = getTimestampedValue(skillsToggleKey);
@@ -127,6 +130,14 @@ export default function BadgeRowProvider({
           initialValues[Tools.web_search] = JSON.parse(webSearchToggleValue);
         } catch (e) {
           console.error('Failed to parse web search toggle value:', e);
+        }
+      }
+
+      if (imageGenerationToggleValue !== null) {
+        try {
+          initialValues.image_generation = JSON.parse(imageGenerationToggleValue);
+        } catch (e) {
+          console.error('Failed to parse image generation toggle value:', e);
         }
       }
 
@@ -236,6 +247,14 @@ export default function BadgeRowProvider({
     },
   });
 
+  const imageGeneration = useToolToggle({
+    conversationId,
+    storageContextKey,
+    toolKey: 'image_generation',
+    localStorageKey: LocalStorageKeys.LAST_IMAGE_GENERATION_TOGGLE_,
+    isAuthenticated: true,
+  });
+
   /** FileSearch hook */
   const fileSearch = useToolToggle({
     conversationId,
@@ -289,6 +308,7 @@ export default function BadgeRowProvider({
       skills,
       memory,
       webSearch,
+      imageGeneration,
       artifacts,
       fileSearch,
       agentsConfig,
@@ -302,6 +322,7 @@ export default function BadgeRowProvider({
       skills,
       memory,
       webSearch,
+      imageGeneration,
       artifacts,
       fileSearch,
       agentsConfig,

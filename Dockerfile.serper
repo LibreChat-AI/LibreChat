@@ -2,7 +2,7 @@ ARG BASE_IMAGE=registry.librechat.ai/librechat-ai/librechat-dev@sha256:fefb2c64c
 FROM ${BASE_IMAGE} AS build
 USER root
 RUN npm install --prefix /opt/serper --no-audit --no-fund \
-    tsdown@0.22.2 @rollup/plugin-replace@6.0.2 \
+  tsdown@0.22.2 @tsdown/css@0.22.2 @rollup/plugin-replace@6.0.2 \
     jest@30.2.0 babel-jest@30.2.0 @babel/preset-env@7 @babel/preset-typescript@7 \
     babel-plugin-replace-ts-export-assignment@0.0.2 \
     @types/js-yaml@4.0.9 openapi-types@12.1.3 @types/bun@1.2.15 @types/multer@1.4.12 \
@@ -17,13 +17,21 @@ RUN npm install --prefix /opt/serper --no-audit --no-fund \
 COPY packages/data-provider/src /app/packages/data-provider/src
 COPY packages/data-schemas/src /app/packages/data-schemas/src
 COPY packages/api/src /app/packages/api/src
+COPY packages/client/src /app/packages/client/src
+COPY packages/chat/src /app/packages/chat/src
+COPY client/src /app/client/src
 RUN cd /app/packages/data-provider && /opt/serper/node_modules/.bin/tsdown && \
   node /app/node_modules/typescript/bin/tsc -p tsconfig.build.json && \
     cd /app/packages/data-schemas && /opt/serper/node_modules/.bin/tsdown && \
-    cd /app/packages/api && /opt/serper/node_modules/.bin/tsdown
+    cd /app/packages/api && /opt/serper/node_modules/.bin/tsdown && \
+    cd /app/packages/client && /opt/serper/node_modules/.bin/tsdown && \
+    cd /app/packages/chat && /opt/serper/node_modules/.bin/tsdown
+RUN npm install --workspace client --include=dev --no-audit --no-fund && \
+    NODE_OPTIONS=--max-old-space-size=8192 npm run build:client
 
 FROM ${BASE_IMAGE}
 COPY --from=build /app/packages/data-provider/dist /app/packages/data-provider/dist
 COPY --from=build /app/packages/data-schemas/dist /app/packages/data-schemas/dist
 COPY --from=build /app/packages/api/dist /app/packages/api/dist
+COPY --from=build /app/client/dist /app/client/dist
 COPY api/app/clients/tools/util/handleTools.js /app/api/app/clients/tools/util/handleTools.js

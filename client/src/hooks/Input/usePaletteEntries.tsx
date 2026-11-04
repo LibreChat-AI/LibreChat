@@ -10,6 +10,7 @@ import {
   Settings,
   X,
   FolderSearch,
+  Image as ImageIcon,
   WandSparkles,
   SquareChevronRight,
 } from 'lucide-react';
@@ -181,6 +182,7 @@ export default function usePaletteEntries({
 
   const {
     codeEnabled,
+    toolsEnabled: agentToolsEnabled,
     memoryEnabled,
     webSearchEnabled,
     artifactsEnabled,
@@ -333,6 +335,21 @@ export default function usePaletteEntries({
               },
             ]
           : undefined,
+      );
+    }
+
+    if (toolsEnabled && agentToolsEnabled) {
+      pushTool(
+        'image_generation',
+        localize('com_ui_tool_name_image_gen'),
+        <ImageIcon className="icon-md" aria-hidden="true" />,
+        context.imageGeneration.toggleState === true,
+        context.imageGeneration.isPinned === true,
+        () =>
+          context.imageGeneration.debouncedChange({
+            value: context.imageGeneration.toggleState !== true,
+          }),
+        () => context.imageGeneration.setIsPinned(false),
       );
     }
 
@@ -612,6 +629,7 @@ export default function usePaletteEntries({
     canUseMcp,
     canRunCode,
     codeEnabled,
+    agentToolsEnabled,
     allSkills,
     isActive,
     toggleSkill,
@@ -623,6 +641,7 @@ export default function usePaletteEntries({
     skillsListable,
     canUseWebSearch,
     webSearchEnabled,
+    context?.imageGeneration,
     artifactsEnabled,
     canUseFileSearch,
     fileSearchEnabled,

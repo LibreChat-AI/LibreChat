@@ -264,6 +264,18 @@ describe('File Search deferred upload effects', () => {
 });
 
 describe('BadgeRowProvider', () => {
+  it('persists image generation toggle state across reloads', () => {
+    localStorage.clear();
+    const first = renderProvider();
+    act(() => first.getValue()?.imageGeneration.setToggleState(true));
+    first.unmount();
+
+    const reloaded = renderProvider();
+    expect(reloaded.getValue()?.imageGeneration.isToolEnabled).toBe(true);
+    reloaded.unmount();
+    localStorage.clear();
+  });
+
   it('recovers completed explicit uploads on reload without overriding a later disable', () => {
     localStorage.clear();
     beginFileSearchUpload('upload-id', 'convo-badge-row');

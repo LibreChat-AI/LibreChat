@@ -72,6 +72,7 @@ interface ToggleFixture {
 
 interface ContextFixture {
   webSearch: ToggleFixture;
+  imageGeneration: ToggleFixture;
   codeInterpreter: ToggleFixture;
   artifacts: ToggleFixture;
   mcpServerManager: {
@@ -87,6 +88,7 @@ interface ContextFixture {
 
 const fullContext = (): ContextFixture => ({
   webSearch: toggle(false),
+  imageGeneration: toggle(false),
   codeInterpreter: toggle(false),
   fileSearch: toggle(false),
   skills: toggle(false),
@@ -112,6 +114,7 @@ const allPermissions = {
 };
 
 const allCapabilities = {
+  toolsEnabled: false,
   codeEnabled: true,
   memoryEnabled: true,
   webSearchEnabled: true,
@@ -252,6 +255,11 @@ describe('usePaletteEntries', () => {
       expect(keysOf(entries().result)).not.toContain(key);
     });
 
+    it('withholds image generation when the tools capability is disabled', () => {
+      mockCapabilities = { ...allCapabilities, toolsEnabled: false };
+      expect(keysOf(entries().result)).not.toContain('builtin:image_generation');
+    });
+
     it.each([
       ['webSearchEnabled', 'builtin:web_search'],
       ['codeEnabled', 'builtin:execute_code'],
@@ -283,6 +291,14 @@ describe('usePaletteEntries', () => {
       expect(listed.find((item) => item.key === 'builtin:execute_code')?.active).toBe(false);
     });
 
+    it('reflects image generation state from its own toggle', () => {
+      mockCapabilities = { ...allCapabilities, toolsEnabled: true };
+      mockContext = { ...fullContext(), imageGeneration: toggle(true) };
+      expect(
+        entries().result.current.find((item) => item.key === 'builtin:image_generation')?.active,
+      ).toBe(true);
+    });
+
     it('marks a server on when it is among the selected values', () => {
       const context = fullContext();
       context.mcpServerManager.mcpValues = ['spotify'];
@@ -309,6 +325,15 @@ describe('usePaletteEntries', () => {
       const listed = entries().result.current;
       act(() => listed.find((item) => item.key === 'builtin:web_search')?.onSelect());
       expect(context.webSearch.debouncedChange).toHaveBeenCalledWith({ value: false });
+    });
+
+    it('enables image generation from its palette row', () => {
+      mockCapabilities = { ...allCapabilities, toolsEnabled: true };
+      const context = fullContext();
+      mockContext = context;
+      const listed = entries().result.current;
+      act(() => listed.find((item) => item.key === 'builtin:image_generation')?.onSelect());
+      expect(context.imageGeneration.debouncedChange).toHaveBeenCalledWith({ value: true });
     });
 
     it('returns a mode pill to the default when it is already the stored mode', () => {
