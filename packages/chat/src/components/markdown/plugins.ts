@@ -4,6 +4,7 @@ import supersub from 'remark-supersub';
 import type { Pluggable, PluggableList } from 'unified';
 import type { HighlightOptions, RehypeModules } from '../../react/parts/rehype';
 import { remarkSingleDollarMath } from '../../core/markdown/latex';
+import { rehypeSafeBreaks } from '../../core/markdown/breaks';
 import { remarkApproxTilde } from '../../core/markdown/tilde';
 import { toRehypePlugins } from '../../react/parts/rehype';
 
@@ -22,15 +23,16 @@ export const MATH_REMARK: PluggableList = [
 ];
 
 /**
- * The math and highlighting plugins as `react-markdown` takes them, or none until they have
- * loaded. Both are typed against the `unified` they were published with; this is the one place
- * their list meets the processor that runs them.
+ * Convert bare breaks before math and highlighting expand the tree. The lazy plugins are
+ * typed against the versions of `unified` they shipped with, so adapt the list here.
  */
 export function rehypeList(
   modules: RehypeModules | null,
   highlight?: HighlightOptions,
 ): PluggableList {
-  return toRehypePlugins(modules, highlight) as unknown as PluggableList;
+  const plugins = toRehypePlugins(modules, highlight) as unknown as PluggableList;
+  plugins.unshift(rehypeSafeBreaks);
+  return plugins;
 }
 
 /**
