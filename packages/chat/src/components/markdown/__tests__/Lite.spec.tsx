@@ -2,9 +2,10 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import type { MessagePartsHost } from '../../../react/host';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { getLoadedRehypeModules } from '../../../react/parts/rehype';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import MarkdownErrorBoundary from '../Boundary';
@@ -41,16 +42,25 @@ describe('MarkdownLite', () => {
     expect(container).toHaveTextContent('about ∼50% of ∼200 rows');
   });
 
-  it('hands its fences to the host as executable, unless the card turns execution off', () => {
+  it('hands its fences to the host as executable, unless the card turns execution off', async () => {
     const renderCodeBlock = jest.fn(() => <div data-testid="block" />);
-    const text = '```python\nprint(1)\n```\n';
-    const { rerender } = render(under({ renderCodeBlock }, <MarkdownLite content={text} />));
+    const text = 'first<br>second\n\n```python\nprint(1)\n```\n';
+    const { container, rerender } = render(
+      under({ renderCodeBlock }, <MarkdownLite content={text} />),
+    );
+    await waitFor(() => expect(getLoadedRehypeModules()?.rehypeHighlight).toBeDefined());
+    expect(container.querySelector('p')?.innerHTML).toBe('first<br>second');
     expect(renderCodeBlock).toHaveBeenLastCalledWith(expect.objectContaining({ executable: true }));
 
     rerender(under({ renderCodeBlock }, <MarkdownLite content={text} codeExecution={false} />));
     expect(renderCodeBlock).toHaveBeenLastCalledWith(
       expect.objectContaining({ executable: false }),
     );
+  });
+
+  it('renders bare line breaks without doubling a following newline', () => {
+    const { container } = render(under({}, <MarkdownLite content={'line1<br />\nline2'} />));
+    expect(container.querySelector('p')?.innerHTML).toBe('line1<br>line2');
   });
 
   it('draws nothing for empty content', () => {
@@ -78,13 +88,14 @@ describe('MarkdownErrorBoundary', () => {
     render(
       under(
         { onBoundaryError },
-        <MarkdownErrorBoundary content="**still** readable">
+        <MarkdownErrorBoundary content="**still**<br>readable">
           <Throws fail={true} />
         </MarkdownErrorBoundary>,
       ),
     );
     expect(screen.queryByTestId('rich')).not.toBeInTheDocument();
     expect(screen.getByText('still').tagName).toBe('STRONG');
+    expect(screen.getByText('still').nextElementSibling?.tagName).toBe('BR');
     expect(onBoundaryError).toHaveBeenCalledWith(
       'markdown',
       expect.objectContaining({ message: 'a plugin threw' }),
