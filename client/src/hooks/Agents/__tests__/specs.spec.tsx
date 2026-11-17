@@ -6,6 +6,7 @@ import { dataService, PermissionBits, QueryKeys, EModelEndpoint } from 'librecha
 import type { AgentListResponse, TStartupConfig } from 'librechat-data-provider';
 import { activateCatalog, resetCatalogWarmup } from '~/hooks/useCatalogWarmup';
 import useModelSpecs, { getCachedVisibleAgentMap } from '../specs';
+import { withAgentAccess } from 'test/agentAccess';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -41,11 +42,11 @@ function setup() {
     logger: { log: console.log, warn: console.warn, error: () => {} },
   });
   client.setQueryData([QueryKeys.endpoints], { agents: { order: 0 } });
-  const wrapper = ({ children }: { children: React.ReactNode }) => (
+  const wrapper = withAgentAccess(({ children }: { children: React.ReactNode }) => (
     <RecoilRoot>
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     </RecoilRoot>
-  );
+  ));
   return { client, ...renderHook(() => useModelSpecs(config), { wrapper }) };
 }
 beforeEach(() => {
