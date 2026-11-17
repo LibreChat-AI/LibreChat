@@ -14,6 +14,7 @@ const {
   getProxyDispatcher,
   EMPTY_IMAGE_MESSAGE,
   applyAxiosProxyConfig,
+  getImageGenClientOptions,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFiles } = require('~/models');
@@ -127,16 +128,8 @@ function createOpenAIImageTools(fields = {}) {
       runnableConfig,
     ) => {
       assertImagePrompt(prompt);
-      const clientConfig = { ...closureConfig };
-      const proxyDispatcher = getProxyDispatcher();
-      if (proxyDispatcher) {
-        clientConfig.fetchOptions = {
-          dispatcher: proxyDispatcher,
-        };
-      }
-
       /** @type {OpenAI} */
-      const openai = new OpenAI(clientConfig);
+      const openai = new OpenAI({ ...closureConfig, ...getImageGenClientOptions(req?.config) });
       let output_format = imageOutputType;
       if (
         background === 'transparent' &&
