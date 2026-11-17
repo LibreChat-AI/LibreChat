@@ -6,6 +6,7 @@ import { METAFILE_KEY_JS, extractPptxMetafileSvgs, isPptxMetafileEntry } from '.
 import { tryLibreOfficePreview } from './libreoffice';
 import { assertSafeZipSize } from './zipSafety';
 import { emfMetafileConverter } from './emf';
+import { trimSheetRange } from './sheet';
 
 export interface OfficeHtmlOptions {
   metafileConverter?: MetafileConverter;
@@ -666,6 +667,7 @@ async function renderWorkbookSheets(
   const sheets: RenderedSheet[] = [];
   for (const sheetName of workbook.SheetNames) {
     const ws = workbook.Sheets[sheetName];
+    trimSheetRange(ws, XLSX.utils);
     const ref = ws['!ref'];
     let totalRows = 0;
     let truncated = false;
