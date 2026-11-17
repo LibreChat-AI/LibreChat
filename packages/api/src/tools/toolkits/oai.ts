@@ -1,4 +1,8 @@
+import type { AppConfig } from '@librechat/data-schemas';
+import type { Dispatcher } from 'undici';
 import type { ExtendedJsonSchema } from '../registry/schema';
+import { getDirectDispatcher, getEnvProxyDispatcher } from '~/utils/proxy';
+import { getOutboundTimeoutMs } from '~/utils/timeouts';
 
 /** Default descriptions for image generation tool  */
 const DEFAULT_IMAGE_GEN_DESCRIPTION =
@@ -183,4 +187,24 @@ export function getImageData(
   response?: { data?: Array<{ b64_json?: string | null }> | null } | null,
 ): string | undefined {
   return response?.data?.[0]?.b64_json ?? undefined;
+}
+
+type ImageGenClientOptions = {
+  timeout: number;
+  fetchOptions: { dispatcher: Dispatcher };
+};
+
+/** OpenAI client options for `image_gen_oai`, bounded by `timeouts.imageGenerationMs`. */
+export function getImageGenClientOptions(
+  appConfig?: Pick<AppConfig, 'timeouts'> | null,
+): ImageGenClientOptions {
+  const timeout = getOutboundTimeoutMs(appConfig, 'imageGenerationMs');
+  /** undici's default 300 s headers/body timeouts would otherwise end a longer request first */
+  const transport = { headersTimeout: timeout, bodyTimeout: timeout };
+  return {
+    timeout,
+    fetchOptions: {
+      dispatcher: getEnvProxyDispatcher(transport) ?? getDirectDispatcher(transport),
+    },
+  };
 }
