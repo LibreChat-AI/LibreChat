@@ -1,11 +1,16 @@
 import jwt from 'jsonwebtoken';
 import { hashToken, REFRESH_TOKEN_ROTATED, DEFAULT_SESSION_EXPIRY } from '@librechat/data-schemas';
 import {
+  OPENID_SESSION_ENDED,
   AUTH_SESSION_CHECK_UNAVAILABLE,
   TWO_FACTOR_ENROLLMENT_REQUIRED_CODE,
 } from 'librechat-data-provider';
 import type { ISession, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import type {
+  ProviderSessionAuthorizeInput,
+  ProviderSessionAuthorizeOutcome,
+} from './openid/providerSession';
 import type { TwoFactorConfigReader, TokenIssuance, TwoFactorAccount } from './twoFactor';
 import {
   generateTwoFactorSetupToken,
@@ -17,6 +22,7 @@ import {
   readTwoFactorConfig,
 } from './twoFactor';
 import { clearSessionHintCookie, setLocalSessionCookies } from '~/oauth/csrf';
+import { isProviderSessionUnavailableError } from './openid/providerSession';
 import { math } from '~/utils/math';
 
 const EXPIRED_REFRESH_MESSAGE = 'Refresh token expired or not found for this user';
@@ -47,7 +53,10 @@ type RefreshUser = Pick<
   | 'credentialsChangedAt'
 >;
 
-type RefreshSession = Pick<ISession, 'expiration' | 'previousRefreshTokens' | 'authMethod'> & {
+type RefreshSession = Pick<
+  ISession,
+  'expiration' | 'previousRefreshTokens' | 'providerSession' | 'authMethod'
+> & {
   _id: UserIdentifier;
 };
 type SessionDeletionResult = { deletedCount?: number };
@@ -72,6 +81,11 @@ interface LocalRefreshDependencies {
     user: RefreshUser,
     scope: { userId: string },
   ) => void;
+  /** The provider-session authorizer's `authorize` method, checked before this refresh rotates or
+   *  reuses the credential. */
+  authorizeProviderSession: (
+    input: ProviderSessionAuthorizeInput,
+  ) => Promise<ProviderSessionAuthorizeOutcome>;
   deleteSession: (query: { sessionId: string }) => Promise<SessionDeletionResult>;
   deleteAllUserSessions: (query: { userId: string }) => Promise<SessionDeletionResult>;
   clearCloudFrontCookies: (
@@ -107,6 +121,22 @@ export function sanitizeUserForAuthResponse<T extends object>(
     ...safeUser
   } = source as AuthResponseSource;
   return safeUser as Partial<T>;
+}
+
+/** `null` only for a non-OpenID login with no provider-session ref; no back-channel-logout check applies then. */
+function buildProviderSessionAuthorizeInput(
+  session: RefreshSession,
+  user: RefreshUser,
+): ProviderSessionAuthorizeInput | null {
+  const ref = session.providerSession ?? null;
+  if (ref == null) {
+    const isOpenIDCredential =
+      session.authMethod === 'openid' || (session.authMethod == null && user.provider === 'openid');
+    if (!isOpenIDCredential) {
+      return null;
+    }
+  }
+  return { ref, expiresAt: session.expiration, legacy: ref == null };
 }
 
 /** Handles only the local refresh branch after OpenID ownership has been resolved. */
@@ -226,6 +256,25 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
 
       const session = await findSession(userId, refreshToken);
       if (session && session.expiration > new Date()) {
+        /** Checked before 2FA enrollment so an ended provider session cannot still obtain a
+         *  setup token. */
+        const authorizeInput = buildProviderSessionAuthorizeInput(session, user);
+        if (authorizeInput) {
+          let providerSessionCheck: ProviderSessionAuthorizeOutcome;
+          try {
+            providerSessionCheck = await deps.authorizeProviderSession(authorizeInput);
+          } catch (error) {
+            if (!isProviderSessionUnavailableError(error)) {
+              throw error;
+            }
+            return res.status(503).send({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
+          }
+          if (!providerSessionCheck.ok) {
+            await deps.deleteSession({ sessionId: session._id.toString() });
+            return res.status(401).send({ code: OPENID_SESSION_ENDED });
+          }
+        }
+
         if (requiresEnrollment(user)) {
           const config = await readTwoFactorConfig(deps.getAppConfig);
           await deps.deleteSession({ sessionId: session._id.toString() });
