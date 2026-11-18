@@ -1,5 +1,6 @@
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Dispatcher } from 'undici';
+import type FormData from 'form-data';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
@@ -93,6 +94,42 @@ const imageQualitySchema: ExtendedJsonSchema = {
     : 'The quality of the image. One of auto (default), high, medium, or low.',
 };
 
+export const resolveImageOutputFormat = (background: string, outputFormat: string): string => {
+  if (background === 'transparent' && outputFormat !== 'png' && outputFormat !== 'webp') {
+    return 'png';
+  }
+  return outputFormat;
+};
+
+export const appendImageEditOptions = (
+  formData: FormData,
+  options: {
+    background?: string;
+    configuredOutputFormat: string;
+    quality?: string;
+    size?: string;
+  },
+): string => {
+  const { background = 'auto', configuredOutputFormat, quality = 'auto', size = 'auto' } = options;
+  const outputFormat = resolveImageOutputFormat(background, configuredOutputFormat);
+
+  if (background !== 'auto') {
+    formData.append('background', background);
+  }
+  formData.append('output_format', outputFormat);
+  formData.append('quality', quality);
+  formData.append('size', size);
+
+  return outputFormat;
+};
+
+const imageBackgroundSchema: ExtendedJsonSchema = {
+  type: 'string',
+  enum: ['transparent', 'opaque', 'auto'],
+  description:
+    'Sets transparency for the background. Must be one of transparent, opaque or auto (default). When transparent, the output format defaults to PNG unless PNG or WebP is configured.',
+};
+
 const imageGenOaiJsonSchema: ExtendedJsonSchema = {
   type: 'object',
   properties: {
@@ -100,12 +137,7 @@ const imageGenOaiJsonSchema: ExtendedJsonSchema = {
       type: 'string',
       description: getImageGenPromptDescription(),
     },
-    background: {
-      type: 'string',
-      enum: ['transparent', 'opaque', 'auto'],
-      description:
-        'Sets transparency for the background. Must be one of transparent, opaque or auto (default). When transparent, the output format should be png or webp.',
-    },
+    background: imageBackgroundSchema,
     quality: imageQualitySchema,
     size: {
       type: 'string',
@@ -135,6 +167,7 @@ Guidelines:
       type: 'string',
       description: getImageEditPromptDescription(),
     },
+    background: imageBackgroundSchema,
     quality: imageQualitySchema,
     size: {
       type: 'string',
