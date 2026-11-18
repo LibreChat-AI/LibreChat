@@ -120,7 +120,7 @@ describe('Telemetry wiring', () => {
       "app.use('/api/agents/chat', agentStartupIngressMiddleware);",
     );
     const jsonParserIndex = source.indexOf(
-      "app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));",
+      "app.use(excludeBackchannelLogoutBodyParser(excludeRumBodyParser(express.json({ limit: '3mb' }))));",
     );
     const recorderIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupTelemetryMiddleware);",
@@ -142,15 +142,13 @@ describe('Agent event ingress wiring', () => {
 
   it('mounts signed deliveries before every body parser and the session-guarded routes', () => {
     const ingressIndex = source.indexOf("app.use('/api/agents/events/in', routes.ingress);");
-    const jsonParserIndex = source.indexOf(
-      "app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));",
-    );
-    const formParserIndex = source.indexOf(
-      "app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));",
-    );
+    const jsonParserIndex = source.indexOf("express.json({ limit: '3mb' })");
+    const formParserIndex = source.indexOf("express.urlencoded({ extended: true, limit: '3mb' })");
     const eventsIndex = source.indexOf("app.use('/api/agents/events', routes.events);");
 
     expect(ingressIndex).toBeGreaterThan(-1);
+    expect(jsonParserIndex).toBeGreaterThan(-1);
+    expect(formParserIndex).toBeGreaterThan(-1);
     expect(ingressIndex).toBeLessThan(jsonParserIndex);
     expect(ingressIndex).toBeLessThan(formParserIndex);
     expect(ingressIndex).toBeLessThan(eventsIndex);
