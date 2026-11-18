@@ -9,11 +9,8 @@ LibreChat enforces the logout at the session's next renewal, not on every reques
 An access token already issued stays valid until it expires (`SESSION_EXPIRY`, default 15 minutes).
 When the browser client's renewal request is denied, it signs the user out.
 
-The check covers sessions that renew through LibreChat's own refresh token. With
-`OPENID_REUSE_TOKENS` enabled, an OpenID login renews through the provider's refresh token
-instead; LibreChat does not bind or check those sessions. Admin-panel sessions are not covered
-either: an admin-panel OpenID login gets no LibreChat refresh token, and it renews, if at all,
-through the provider's refresh token.
+Admin-panel sessions are not covered: an admin-panel OpenID login gets no LibreChat refresh
+token, and it renews, if at all, through the provider's refresh token.
 
 A login whose provider session has a `sid` is refused when its callback arrives more than
 `callbackGraceMs` after the login started. `callbackGraceMs` is never shorter than the OAuth state
