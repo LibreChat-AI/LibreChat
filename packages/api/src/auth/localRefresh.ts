@@ -44,7 +44,7 @@ type RefreshUser = Pick<
   | 'credentialsChangedAt'
 >;
 
-type RefreshSession = Pick<ISession, 'expiration' | 'previousRefreshTokens'> & {
+type RefreshSession = Pick<ISession, 'expiration' | 'previousRefreshTokens' | 'authMethod'> & {
   _id: UserIdentifier;
 };
 type SessionDeletionResult = { deletedCount?: number };
@@ -230,7 +230,12 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
             storageRegion: user.storageRegion,
           });
           /** The setup token outranks the refresh credential that bought it. */
-          const tempToken = mintSetupToken(userId, process.env.JWT_SECRET ?? '', config);
+          const tempToken = mintSetupToken(
+            userId,
+            process.env.JWT_SECRET ?? '',
+            config,
+            session.authMethod,
+          );
           if (await isCredentialRetired(userId, credential)) {
             return withdrawSession(res, user, userId);
           }
