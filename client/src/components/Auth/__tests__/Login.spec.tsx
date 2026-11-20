@@ -265,6 +265,10 @@ describe('OAuth rejection redirects', () => {
     ['auth_failed', 'Authentication failed. Please check your login method and try again.'],
     ['OPENID_SESSION_ENDED', 'Your sign-in session ended or expired. Please sign in again.'],
     ['OPENID_LOGIN_EXPIRED', 'Sign-in took too long to complete. Please sign in again.'],
+    [
+      'OPENID_SESSION_ID_MISSING',
+      "Sign-in couldn't be completed because your identity provider didn't send a session ID. Contact your administrator.",
+    ],
     ['AUTH_SESSION_CHECK_UNAVAILABLE', "We couldn't complete your sign-in. Please try again."],
   ])('surfaces a localized toast for %s and clears the query', async (code, message) => {
     enterAt(`?redirect=false&error=${code}`);
