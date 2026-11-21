@@ -475,7 +475,8 @@ export function createImageAuthorizationMiddleware(
     next: NextFunction,
   ): Promise<void> {
     try {
-      const imagePath = parseImagePath(req.originalUrl, deps.getBasePath());
+      const imagePath =
+        parseImagePath(req.originalUrl, deps.getBasePath()) ?? parseImagePath(req.originalUrl, '');
       if (!imagePath) {
         if (options.secureImageLinks === false) {
           // Public assets may live outside owner directories. Only forward a path
