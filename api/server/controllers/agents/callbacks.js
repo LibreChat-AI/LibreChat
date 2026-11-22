@@ -52,6 +52,7 @@ const {
   stampSkillId,
   writeGuarded,
   getReplacer,
+  getRemoteAgentFileUrl,
 } = require('@librechat/api');
 const { processFileCitations } = require('~/server/services/Files/Citations');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
@@ -1466,7 +1467,7 @@ function createResponsesToolEndCallback({
                 file_id: fileMetadata.file_id,
                 filename: fileMetadata.filename,
                 type: fileMetadata.type,
-                url: fileMetadata.filepath,
+                url: getRemoteAgentFileUrl(fileMetadata.file_id),
                 width: fileMetadata.width,
                 height: fileMetadata.height,
                 tool_call_id: output.tool_call_id,
