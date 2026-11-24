@@ -321,13 +321,17 @@ export function createCodeSetupRouter(deps: SetupRouterDependencies): Router {
   router.use(browser);
 
   // The timer only schedules work. Mongo owns intent, deadlines, leases and retry progress.
+  // Without a readable deployment policy there is nothing to reconcile against,
+  // so the sweep falls back to the slowest cadence an operator can configure
+  // (reconcileIntervalMs max, 60_000) instead of the 10s default.
+  const UNAVAILABLE_SETUP_SWEEP_INTERVAL_MS = 60_000;
   const timer = setInterval(() => {
     if (sweeping || !deps.backend.isConnected() || Date.now() < nextSweep) return;
     sweeping = true;
     void runAsSystem(async () => {
       const current = getRuntime();
       // Cleanup must keep running after an operator withdraws the capability.
-      let interval = 10_000;
+      let interval = UNAVAILABLE_SETUP_SWEEP_INTERVAL_MS;
       try {
         interval = (await current.policy.deployment({ existing: true, refresh: false })).config
           .reconcileIntervalMs;

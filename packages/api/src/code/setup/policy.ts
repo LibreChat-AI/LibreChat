@@ -136,10 +136,10 @@ export function createSetupPolicy(deps: SetupPolicyDependencies): {
       assertTerms(effective, owner);
       const settings = sessions(effective)?.principalWorkers;
       const maxOwned = resolveCodeWorkerEnrollmentLimit({ maxPerUser: base.maxOwned }, settings);
-      const allowed = new Set(planes(effective).map((plane) => plane.id));
-      const authorized = base.planes.filter((plane) => allowed.has(plane.id));
-      if (settings?.browserSetup?.enabled === false || maxOwned === 0 || authorized.length === 0)
-        throw new SetupPolicyError('POLICY_WITHDRAWN');
+      const allowed = new Set(planes(effective, true).map((plane) => plane.id));
+      const authorized = planes(base, true).filter((plane) => allowed.has(plane.id));
+      const settings = sessions(base)?.principalWorkers?.browserSetup;
+      // Enrollment toggles and capacity govern new trust, not an existing redeemed identity.
       return {
         ...base,
         user: owner,
@@ -155,7 +155,7 @@ export function createSetupPolicy(deps: SetupPolicyDependencies): {
     if (!deps.principalAuthEnabled()) throw new SetupPolicyError('POLICY_WITHDRAWN');
     return await tenantStorage.run({ tenantId: owner.tenantId, userId: owner.id }, async () => {
       const [base, effective] = await Promise.all([
-        deps.getAppConfig({ baseOnly: true, refresh: true, failClosed: true }),
+        deployment(),
         deps.getAppConfig({
           ...getAppConfigOptionsFromUser(owner),
           refresh: true,

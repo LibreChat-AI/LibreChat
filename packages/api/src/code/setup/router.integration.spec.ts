@@ -1,6 +1,6 @@
 import express from 'express';
 import request from 'supertest';
-import mongoose from 'mongoose';
+import mongoose from 'mongodb-memory-server';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createMethods, createModels, createBrowserSetupBackend } from '@librechat/data-schemas';
@@ -105,6 +105,7 @@ describe('browser setup HTTP protocol boundary', () => {
   let base: AppConfig;
   let support = true;
   let refreshCount = 0;
+  let configCallCount = 0;
   const lifetimes: AbortController[] = [];
   let approval: BrowserEnrollmentApproval | undefined;
   let completed = false;
@@ -135,6 +136,7 @@ describe('browser setup HTTP protocol boundary', () => {
       role: 'USER',
     });
     refreshCount = 0;
+    configCallCount = 0;
     owner = user._id.toString();
     base = config();
     support = true;
@@ -214,6 +216,7 @@ describe('browser setup HTTP protocol boundary', () => {
         backend,
         signal: lifetime.signal,
         getAppConfig: async (options) => {
+          configCallCount++;
           if (options.refresh) refreshCount++;
           return base;
         },
@@ -387,27 +390,6 @@ describe('browser setup HTTP protocol boundary', () => {
     expect(refreshCount).toBe(admitted);
   });
 
-  test('deployment policy accepts explicit refresh option and suppresses reload on sweeps', async () => {
-    refreshCount = 0;
-    const policy = createSetupPolicy({
-      getAppConfig: async (options) => {
-        if (options.refresh) refreshCount++;
-        return base;
-      },
-      getUser: async () => null,
-      userIsBanned: async () => false,
-      principalAuthEnabled: () => true,
-      principalAuthReady: () => undefined,
-    });
-    const deployed = await policy.deployment({ refresh: false });
-    expect(deployed.config.instance).toBe(
-      base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!.browserSetup!.instance,
-    );
-    expect(refreshCount).toBe(0);
-    await policy.deployment();
-    expect(refreshCount).toBe(1);
-  });
-
   function watchSweeps(targetCount: number) {
     const calls: Array<{ baseOnly?: boolean; failClosed?: boolean; refresh?: boolean }> = [];
     const realBackend = createBrowserSetupBackend(mongoose);
@@ -471,7 +453,48 @@ describe('browser setup HTTP protocol boundary', () => {
     expect(sweep.calls.length).toBeGreaterThanOrEqual(2);
     expect(sweep.calls.every((options) => options.refresh === false)).toBe(true);
     expect(refreshCount).toBe(0);
-  }, 10_000);
+  });
+
+  test('deployment policy accepts explicit refresh option and suppresses reload on sweeps', async () => {
+    refreshCount = 0;
+    const policy = createSetupPolicy({
+      getAppConfig: async (options) => {
+        if (options.refresh) refreshCount++;
+        return base;
+      },
+      getUser: async () => null,
+      userIsBanned: async () => false,
+      principalAuthEnabled: () => true,
+      principalAuthReady: () => undefined,
+    });
+    const deployed = await policy.deployment({ refresh: false });
+    expect(deployed.config.instance).toBe(
+      base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!.browserSetup!.instance,
+    );
+    expect(refreshCount).toBe(0);
+    await policy.deployment();
+    expect(refreshCount).toBe(1);
+  });
+
+  test('background sweep never forces a configuration reload', async () => {
+    app();
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    // The sweep ticks every second and reads its interval from the cached
+    // config, so sweeps run without a single forced reload.
+    expect(configCallCount).toBeGreaterThan(0);
+    expect(refreshCount).toBe(0);
+  });
+
+  test('background sweep backs off when browser setup is withdrawn', async () => {
+    base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!.browserSetup!.enabled = false;
+    app();
+    // Unpatched code re-reads the interval (and the whole base config) every
+    // 10s once the policy is unreadable; patched code falls back to the 60s
+    // schema maximum, so only the first sweep runs in this window.
+    await new Promise((resolve) => setTimeout(resolve, 14000));
+    expect(configCallCount).toBe(1);
+    expect(refreshCount).toBe(0);
+  });
 
   test('capabilities fail closed when the required unique registration indexes cannot be enforced', async () => {
     const response = await request(app({ registrationUnavailable: true })).get(
