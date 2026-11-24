@@ -40,28 +40,19 @@ export interface ResolvedRefreshTokenBridge {
 
 type IdentityInput = Partial<RefreshTokenBridgeIdentity>;
 
-export interface RefreshTokenFlightKeyInput {
-  oldRefreshToken?: string;
-  userId?: string;
-  tenantId?: string;
-  openidIssuer?: string;
-}
-
 export interface RefreshTokenBridgeService {
   OPENID_REFRESH_BRIDGE_GRACE_MS: number;
   /**
-   * Key of the flight that publishes or recovers the result replacing `oldRefreshToken`. The
-   * browser publication and bridge recovery, and the admin's bridged grant, share it. With
-   * `signIn`, keys the publication of a sign-in that issued the token instead, which no refresh of
-   * that token can join.
+   * Keys the publication of the refresh that consumed `oldRefreshToken`. With `signIn`, keys the
+   * publication of a sign-in that issued it instead, which no refresh of that token can join.
    */
-  createRefreshTokenBridgeFlightKey: (
-    args: RefreshTokenFlightKeyInput & { signIn?: boolean },
-  ) => string | null;
-  /** Key of the flight that records an admin refresh grant made with `oldRefreshToken`. It is a
-   *  separate namespace because a browser can complete the bridge flight of a token that the IdP
-   *  has not spent yet (for example the login publication when `OPENID_REUSE_TOKENS` is on). */
-  createAdminRefreshGrantFlightKey: (args: RefreshTokenFlightKeyInput) => string | null;
+  createRefreshTokenBridgeFlightKey: (args: {
+    oldRefreshToken?: string;
+    userId?: string;
+    tenantId?: string;
+    openidIssuer?: string;
+    signIn?: boolean;
+  }) => string | null;
   deleteAllRefreshTokenBridges: (args: {
     userId?: string;
     tenantId?: string;
@@ -109,15 +100,24 @@ export function createRefreshTokenBridgeService(
   const hashRefreshToken = (refreshToken: string) =>
     crypto.createHash('sha256').update(refreshToken).digest('hex');
 
-  function createRefreshTokenFlightKey(
-    namespace: string,
-    { oldRefreshToken, userId, tenantId, openidIssuer }: RefreshTokenFlightKeyInput,
-  ): string | null {
+  function createRefreshTokenBridgeFlightKey({
+    oldRefreshToken,
+    userId,
+    tenantId,
+    openidIssuer,
+    signIn = false,
+  }: {
+    oldRefreshToken?: string;
+    userId?: string;
+    tenantId?: string;
+    openidIssuer?: string;
+    signIn?: boolean;
+  }) {
     const identity = resolveBridgeIdentity({ userId, tenantId, openidIssuer });
     if (!oldRefreshToken || !identity) return null;
     return hashRefreshToken(
       [
-        namespace,
+        signIn ? 'openid-sign-in' : 'bridge-recovery',
         identity.userId,
         identity.tenantId ?? '',
         identity.openidIssuer ?? '',
@@ -125,14 +125,6 @@ export function createRefreshTokenBridgeService(
       ].join('\x1f'),
     );
   }
-
-  const createRefreshTokenBridgeFlightKey = ({
-    signIn = false,
-    ...input
-  }: RefreshTokenFlightKeyInput & { signIn?: boolean }) =>
-    createRefreshTokenFlightKey(signIn ? 'openid-sign-in' : 'bridge-recovery', input);
-  const createAdminRefreshGrantFlightKey = (input: RefreshTokenFlightKeyInput) =>
-    createRefreshTokenFlightKey('admin-refresh-grant', input);
 
   async function storeRefreshTokenBridge({
     oldRefreshToken,
@@ -244,7 +236,6 @@ export function createRefreshTokenBridgeService(
   return {
     OPENID_REFRESH_BRIDGE_GRACE_MS,
     createRefreshTokenBridgeFlightKey,
-    createAdminRefreshGrantFlightKey,
     deleteAllRefreshTokenBridges,
     deleteRefreshTokenBridges,
     storeRefreshTokenBridge,
