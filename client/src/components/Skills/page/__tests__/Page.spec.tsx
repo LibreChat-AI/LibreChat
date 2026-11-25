@@ -10,6 +10,7 @@ let mockCreating = false;
 let mockSkillError = false;
 let mockSkill: TSkill | undefined;
 let mockCanEdit = true;
+const mockSkillOpened = jest.fn();
 
 const skill = {
   _id: 'abc',
@@ -44,6 +45,9 @@ jest.mock('~/hooks', () => ({
   }),
 }));
 
+jest.mock('~/hooks/Skills/useSkillOpened', () => ({
+  useSkillOpened: (...args: unknown[]) => mockSkillOpened(...args),
+}));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({ __esModule: true, default: () => null }));
 
@@ -53,6 +57,7 @@ jest.mock('~/data-provider', () => ({
     data: mockSkill,
     isLoading: false,
     isError: mockSkillError,
+    isSuccess: !mockSkillError && mockSkill != null,
     refetch: jest.fn(),
   }),
   useCreateSkillMutation: () => ({
@@ -101,6 +106,15 @@ describe('SkillPage', () => {
     mockCanEdit = true;
     mockCreating = false;
     mockSkillError = false;
+    mockSkillOpened.mockClear();
+  });
+
+  it('reports a loaded stored skill as opened, and a new one as not loaded', () => {
+    mount('abc');
+    expect(mockSkillOpened).toHaveBeenLastCalledWith('abc', skill, true);
+    mockSkill = undefined;
+    mount('new');
+    expect(mockSkillOpened).toHaveBeenLastCalledWith('new', undefined, false);
   });
 
   it('keeps the editor and its edits when a refresh fails over a loaded skill', async () => {
