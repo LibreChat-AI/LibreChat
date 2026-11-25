@@ -207,3 +207,4 @@ export * from './sessions/start';
 
 export * from './sessions/budget';
 export * from './sessions/spend';
+export { withProductModelCallbacks } from './product';
