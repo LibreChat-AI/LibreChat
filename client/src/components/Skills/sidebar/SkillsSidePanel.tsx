@@ -1,8 +1,10 @@
 import { useState, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useLocation } from 'react-router-dom';
 import type { TSkillListResponse } from 'librechat-data-provider';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { useSkillsOpened } from '~/hooks/useProductObservation';
 import { PanelContent, ListLoading } from '~/components/ui';
 import SkillListSkeleton from '../lists/SkillListSkeleton';
 import { useSkillsInfiniteQuery } from '~/data-provider';
@@ -27,6 +29,7 @@ interface SkillsSidePanelProps {
 export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
   const [params] = useSearchParams();
   const activeSkillId = params.get('skill') ?? undefined;
+  const location = useLocation();
   const [searchTerm, setSearchTerm] = useState('');
   const [sectionOpen, setSectionOpen] = useState(true);
   const debouncedSearch = useDebounce(searchTerm, 250);
@@ -45,6 +48,11 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
   /** A collapsed sidebar keeps this panel mounted, so stop draining pages into it */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
   const workspace = useWorkspace();
+  /** The workspace renders this panel as the skills page, so its opens count as route opens */
+  useSkillsOpened(
+    workspace ? 'route' : 'sidebar',
+    workspace || (sidebarExpanded && !isPagePath(location.pathname, INSIGHTS_PATH)),
+  );
 
   const { containerRef } = useNavScrolling<TSkillListResponse>({
     nextCursor,
