@@ -56,6 +56,7 @@ export default function History({
     }
     makeProduction.mutate({
       id: prompt._id,
+      deployment: 'explicit',
       groupId: group._id ?? '',
       productionPrompt: { prompt: prompt.prompt },
     });
