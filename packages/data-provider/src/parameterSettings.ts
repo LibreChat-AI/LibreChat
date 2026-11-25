@@ -28,9 +28,10 @@ import {
 } from './bedrock';
 import {
   isGeminiHelium,
-  supportsGoogleThinkingLevel,
   isGeminiCarbon,
+  isGeminiLongDecodeModel,
   getGeminiForegroundLimits,
+  supportsGoogleThinkingLevel,
   supportsGeminiXHighThinking,
 } from './gemini';
 import {
@@ -1911,12 +1912,15 @@ function applyModelFamilyDefaults(
           )
           .map((setting) => {
             if (setting.key === 'maxOutputTokens') {
-              const max = googleSettings.maxOutputTokens.reset(model);
+              const defaultOutput = googleSettings.maxOutputTokens.reset(model);
+              const maxOutput = googleSettings.maxOutputTokens.limit(model);
               return {
                 ...setting,
-                default: max,
-                ...(getGeminiForegroundLimits(model) &&
-                  setting.range && { range: { ...setting.range, max, modelSpecific: true } }),
+                default: defaultOutput,
+                ...(isGeminiLongDecodeModel(model) &&
+                  setting.range && {
+                    range: { ...setting.range, max: maxOutput, modelSpecific: true },
+                  }),
               };
             }
             if (setting.key === 'thinkingLevel' && levelsOnly) {
