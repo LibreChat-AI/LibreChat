@@ -6,3 +6,4 @@ export * from './receive';
 export * from './route';
 export * from './settings';
 export * from './github';
+export * from './watch';
