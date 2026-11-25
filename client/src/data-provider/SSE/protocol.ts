@@ -67,6 +67,7 @@ export async function postGenerationRequest<T>(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...options?.headers,
         ...generationProtocolHeaders(),
         ...options?.headers,
       },
