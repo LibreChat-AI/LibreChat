@@ -60,14 +60,14 @@ describe('Gemini 4 Neon request contract', () => {
       expect(result.llmConfig).not.toHaveProperty('thinkingConfig.thinkingBudget');
     });
 
-    it('clamps admin output and normalizes an unspecified thinking level', () => {
+    it('keeps an admin long-decode budget and normalizes an unspecified thinking level', () => {
       const { llmConfig } = getGoogleConfig(credentials, {
         modelOptions: { model: 'gemini-4-neon' },
         defaultParams: { thinkingLevel: 'THINKING_LEVEL_UNSPECIFIED' },
-        addParams: { maxOutputTokens: 1000000 },
+        addParams: { maxOutputTokens: 524288 },
       });
       expect(llmConfig).toMatchObject({
-        maxOutputTokens: 65536,
+        maxOutputTokens: 524288,
         thinkingConfig: { thinkingLevel: 'HIGH' },
       });
     });
@@ -87,7 +87,7 @@ describe('Gemini 4 Neon request contract', () => {
   it('reserves the configured or default response inside the shared window', () => {
     expect(getGoogleInputTokenLimit('gemini-4-neon')).toBe(983040);
     expect(getGoogleInputTokenLimit('models/gemini-4-neon-001', 4096)).toBe(1044480);
-    expect(getGoogleInputTokenLimit('gemini-4-neon', 1000000)).toBe(983040);
+    expect(getGoogleInputTokenLimit('gemini-4-neon', 524288)).toBe(983040);
   });
 
   it.each([
