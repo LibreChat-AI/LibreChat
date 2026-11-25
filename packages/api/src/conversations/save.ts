@@ -5,8 +5,10 @@ import type { TConversation } from 'librechat-data-provider';
 import type { AnchorStoreDb, PendingContextAnchor } from '~/agents/turnContext/store';
 import type { ResolvedChatProjectContext } from '~/projects/context';
 import type { PersistedReply } from './announce';
+import type { ServerRequest } from '~/types';
 import { storePendingContextAnchor } from '~/agents/turnContext/store';
 import { readSessionStartTitle } from '~/agents/sessions/origin';
+import { trackRequestProductFact } from '~/tracking/request';
 import { readEventBinding } from '~/agents/chat/origin';
 import { readChatTurnState } from '~/agents/chat/state';
 import { isAnnounceableReply } from './announce';
@@ -24,7 +26,8 @@ export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
 };
 
 /** The request state a turn's conversation writes read and update. */
-export interface TurnConversationRequest {
+export interface TurnConversationRequest
+  extends Pick<ServerRequest, 'productTracker' | 'productTracking' | 'productTrackingContext'> {
   user?: { id?: string };
   body?: { isTemporary?: boolean; newConversationId?: string };
   config?: { interfaceConfig?: AppConfig['interfaceConfig'] };
@@ -115,6 +118,16 @@ export function getConversationWriteContext(
     ...(title &&
       newConversationId && { initialSession: { conversationId: newConversationId, title } }),
     ...(revision && { messageHistoryRevision: revision }),
+    ...(req?.productTracking?.enabled === true
+      ? {
+          onCreated: (conversationId: string) =>
+            trackRequestProductFact(req, {
+              name: 'librechat.chat.conversation.started',
+              feature: 'chat',
+              conversationId,
+            }),
+        }
+      : {}),
     isTemporary: retention?.isTemporary ?? resolved?.isTemporary ?? req?.body?.isTemporary,
     expiredAt: retention?.expiredAt ?? resolved?.expiredAt ?? undefined,
     interfaceConfig: req?.config?.interfaceConfig,

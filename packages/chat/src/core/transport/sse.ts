@@ -1,5 +1,5 @@
 import { SSE } from 'sse.js';
-import { request } from 'librechat-data-provider';
+import { request, getProductTrackingHeaders } from 'librechat-data-provider';
 import type {
   ChatFrame,
   ChatEvent,
@@ -124,13 +124,14 @@ export function createSSETransport({
       if (options.signal.aborted) {
         return;
       }
+      const tracking = getProductTrackingHeaders(request.productTrackingContext);
       if (!headers) {
-        post(request, options, jsonHeaders(token));
+        post(request, options, { ...jsonHeaders(token), ...tracking });
         return;
       }
       withHeaders(headers, options.signal, {
         connect: (host) =>
-          post(request, options, merge(host, { 'Content-Type': 'application/json' })),
+          post(request, options, merge(host, { 'Content-Type': 'application/json', ...tracking })),
         fail: () => options.onEvent({ type: 'error', data: headersFailure }),
         cancel: () => options.onEvent({ type: 'abort' }),
       });
@@ -172,7 +173,7 @@ export function createSSETransport({
   };
 
   function post(
-    { server, payload }: ChatTransportRequest,
+    { server, payload, productTrackingContext }: ChatTransportRequest,
     { signal, onEvent }: ChatTransportOptions,
     fields: Record<string, string>,
   ): void {
@@ -206,7 +207,10 @@ export function createSSETransport({
           return;
         }
         if (refreshedToken) {
-          sse.headers = jsonHeaders(refreshedToken);
+          sse.headers = {
+            ...jsonHeaders(refreshedToken),
+            ...getProductTrackingHeaders(productTrackingContext),
+          };
           request.dispatchTokenUpdatedEvent(refreshedToken);
           sse.stream();
           return;
@@ -220,7 +224,7 @@ export function createSSETransport({
         console.error(error);
         console.log(e);
       }
-      onEvent({ type: 'error', data });
+      onEvent({ type: 'error', data, status: e.responseCode });
     });
 
     sse.addEventListener('cancel', () => {

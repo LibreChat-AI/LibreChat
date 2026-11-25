@@ -292,6 +292,10 @@ jest.mock('@librechat/api', () => ({
   requestProjectReader: (...args) =>
     jest.requireActual('@librechat/api').requestProjectReader(...args),
   toEphemeralRun: (...args) => jest.requireActual('@librechat/api').toEphemeralRun(...args),
+  bindProductSubmissionContext: (...args) =>
+    jest
+      .requireActual('../../../../../packages/api/src/tracking/request')
+      .bindProductSubmissionContext(...args),
   completedOutcome: (...args) => jest.requireActual('@librechat/api').completedOutcome(...args),
   getTrustedNewConversationId: (...args) =>
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
