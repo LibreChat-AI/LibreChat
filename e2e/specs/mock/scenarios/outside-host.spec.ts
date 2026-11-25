@@ -76,15 +76,6 @@ const restyles = (difference: Difference, properties: string[]): boolean =>
 /** What the package cannot draw today. Delete an entry when the change it names lands. */
 const GAPS: Gap[] = [
   {
-    id: 'message-icon',
-    why: "The author line's icon is the messages host slot `renderMessageIcon`, which draws nothing by default. Closed by a default icon from the endpoint and model.",
-    matches: (difference) =>
-      difference.row === 1 &&
-      difference.part === 'header' &&
-      difference.key === 'icon' &&
-      difference.kind === 'missing',
-  },
-  {
     id: 'run-code',
     why: 'A code block runs code only through the parts host slot `renderCodeBlock`. LibreChat supplies the run button and its output; without it the block copies and downloads. A capability of the host, listed so the check notices if the default changes.',
     matches: elements('prose', {
