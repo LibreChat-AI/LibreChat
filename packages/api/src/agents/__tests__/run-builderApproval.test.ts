@@ -1,5 +1,5 @@
 import { Run, executeHooks } from '@librechat/agents';
-import { CREATE_AGENT_TOOL_NAME } from 'librechat-data-provider';
+import { CREATE_AGENT_TOOL_NAME, UPDATE_AGENT_TOOL_NAME } from 'librechat-data-provider';
 import type {
   AgentInputs,
   HookRegistry,
@@ -7,6 +7,7 @@ import type {
   SubagentResolveContext,
 } from '@librechat/agents';
 import type { AgentBuilderField, TToolApprovalPolicy } from 'librechat-data-provider';
+import type { AgentBuilderWrites } from '~/agents/builder';
 import { registerAgentBuilderTools, GET_AGENT_TOOL_NAME } from '~/agents/builder';
 import { showsApprovalCard } from '~/agents/authority/pause';
 import { createRun } from '~/agents/run';
@@ -39,13 +40,19 @@ const FIELDS: AgentBuilderField[] = ['name', 'provider', 'model'];
 /** Number of `PreToolUse` matchers, where the approval policy registers. */
 const approvalHooks = (config: RunConfig) => config.hooks?.getMatchers('PreToolUse').length ?? 0;
 
-/** An agent whose initialization registered the builder tools, create_agent included. */
-function makeAgent(overrides: Record<string, unknown> = {}, writes = true) {
+/** Each write tool with the builder config that offers it; both follow one rule. */
+const WRITE_TOOLS: [string, AgentBuilderWrites][] = [
+  [CREATE_AGENT_TOOL_NAME, { create: FIELDS }],
+  [UPDATE_AGENT_TOOL_NAME, { update: FIELDS }],
+];
+
+/** An agent whose initialization registered the builder tools, with `writes` among them. */
+function makeAgent(overrides: Record<string, unknown> = {}, writes: AgentBuilderWrites = {}) {
   const toolRegistry: LCToolRegistry = new Map();
   const { toolDefinitions } = registerAgentBuilderTools({
     toolRegistry,
     toolDefinitions: [],
-    writes: writes ? { create: FIELDS } : {},
+    writes,
   });
   return {
     id: 'agent_1',
@@ -62,7 +69,13 @@ function makeAgent(overrides: Record<string, unknown> = {}, writes = true) {
   };
 }
 
-describe('createRun with Agent Builder write tools', () => {
+describe.each(WRITE_TOOLS)('createRun with the Agent Builder %s tool', (writeTool, writes) => {
+  const builderConfig = Object.fromEntries(
+    Object.keys(writes).map((operation) => [operation, { fields: FIELDS }]),
+  );
+  const agentWith = (overrides: Record<string, unknown> = {}, held = true) =>
+    makeAgent(overrides, held ? writes : {});
+
   let create: jest.SpyInstance;
   const captured = () => create.mock.calls[0][0] as RunConfig;
 
@@ -73,7 +86,7 @@ describe('createRun with Agent Builder write tools', () => {
     agent?: ReturnType<typeof makeAgent>;
     builder?: boolean;
   }) {
-    const { toolApproval, agent = makeAgent(), builder = true, ...rest } = options;
+    const { toolApproval, agent = agentWith(), builder = true, ...rest } = options;
     create.mockClear();
     await createRun({
       agents: [agent],
@@ -82,7 +95,7 @@ describe('createRun with Agent Builder write tools', () => {
       streamUsage: true,
       appConfig: {
         endpoints: {
-          agents: { builder: builder ? { create: { fields: FIELDS } } : undefined, toolApproval },
+          agents: { builder: builder ? builderConfig : undefined, toolApproval },
         },
       },
       ...rest,
@@ -95,11 +108,7 @@ describe('createRun with Agent Builder write tools', () => {
     };
   }
 
-  async function decide(
-    config: RunConfig,
-    toolName = CREATE_AGENT_TOOL_NAME,
-    executingAgentId = 'agent_1',
-  ) {
+  async function decide(config: RunConfig, toolName = writeTool, executingAgentId = 'agent_1') {
     if (!config.hooks) {
       return undefined;
     }
@@ -125,10 +134,10 @@ describe('createRun with Agent Builder write tools', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  it('asks before create_agent in a chat with no toolApproval block', async () => {
+  it('asks before the tool in a chat with no toolApproval block', async () => {
     const { config, names } = await build({ approvalCard: true, hitlCapable: true });
 
-    expect(names).toContain(CREATE_AGENT_TOOL_NAME);
+    expect(names).toContain(writeTool);
     expect(config.humanInTheLoop).toEqual({ enabled: true });
     expect(await decide(config)).toBe('ask');
     expect(await decide(config, GET_AGENT_TOOL_NAME)).toBe('allow');
@@ -144,14 +153,14 @@ describe('createRun with Agent Builder write tools', () => {
     expect(await decide(config)).toBe('ask');
   });
 
-  it('does not ask when the admin names create_agent in allow', async () => {
+  it('does not ask when the admin names the tool in allow', async () => {
     const { config, names } = await build({
       approvalCard: true,
       hitlCapable: true,
-      toolApproval: { enabled: true, allow: [CREATE_AGENT_TOOL_NAME] },
+      toolApproval: { enabled: true, allow: [writeTool] },
     });
 
-    expect(names).toContain(CREATE_AGENT_TOOL_NAME);
+    expect(names).toContain(writeTool);
     expect(await decide(config)).toBe('allow');
   });
 
@@ -159,7 +168,11 @@ describe('createRun with Agent Builder write tools', () => {
     const { config } = await build({
       approvalCard: true,
       hitlCapable: true,
-      toolApproval: { enabled: true, allow: [CREATE_AGENT_TOOL_NAME], deny: ['create_*'] },
+      toolApproval: {
+        enabled: true,
+        allow: [writeTool],
+        deny: [writeTool.replace('_agent', '_*')],
+      },
     });
 
     expect(await decide(config)).toBe('deny');
@@ -169,17 +182,14 @@ describe('createRun with Agent Builder write tools', () => {
     ['the Agents API', { approvalCard: false, hitlCapable: true }],
     ['a headless caller', { approvalCard: false, hitlCapable: false }],
     ['a chat that cannot pause', { approvalCard: true, hitlCapable: false }],
-  ])(
-    'removes create_agent from %s, so it can neither be shown nor run',
-    async (_label, options) => {
-      const { agent, config, names } = await build(options);
+  ])('removes the tool from %s, so it can neither be shown nor run', async (_label, options) => {
+    const { agent, config, names } = await build(options);
 
-      expect(names).not.toContain(CREATE_AGENT_TOOL_NAME);
-      expect(names).toContain(GET_AGENT_TOOL_NAME);
-      expect(agent.toolRegistry.has(CREATE_AGENT_TOOL_NAME)).toBe(false);
-      expect(approvalHooks(config)).toBe(0);
-    },
-  );
+    expect(names).not.toContain(writeTool);
+    expect(names).toContain(GET_AGENT_TOOL_NAME);
+    expect(agent.toolRegistry.has(writeTool)).toBe(false);
+    expect(approvalHooks(config)).toBe(0);
+  });
 
   it('changes nothing for a run that holds no builder write tool', async () => {
     const pick = (config: RunConfig) => ({
@@ -190,8 +200,8 @@ describe('createRun with Agent Builder write tools', () => {
       compileOptions: config.graphConfig.compileOptions,
     });
     const chat = { approvalCard: true, hitlCapable: true };
-    const configured = await build({ ...chat, agent: makeAgent({}, false) });
-    const unconfigured = await build({ ...chat, agent: makeAgent({}, false), builder: false });
+    const configured = await build({ ...chat, agent: agentWith({}, false) });
+    const unconfigured = await build({ ...chat, agent: agentWith({}, false), builder: false });
 
     expect(pick(configured.config)).toEqual(pick(unconfigured.config));
     expect(approvalHooks(configured.config)).toBe(0);
@@ -200,13 +210,13 @@ describe('createRun with Agent Builder write tools', () => {
     expect(configured.config.graphConfig.compileOptions).toBeUndefined();
   });
 
-  it('removes create_agent from a subagent that brings it only after the run started', async () => {
-    const child = makeAgent({ id: 'child' });
+  it('removes the tool from a subagent that brings it only after the run started', async () => {
+    const child = agentWith({ id: 'child' });
     const resolve = jest.fn().mockResolvedValue(child);
     const { config } = await build({
       approvalCard: true,
       hitlCapable: true,
-      agent: makeAgent(
+      agent: agentWith(
         {
           subagents: { enabled: true, allowSelf: false, agent_ids: ['child'] },
           lazySubagentConfigs: [{ id: 'child', configId: 'child:1', resolve }],
@@ -226,16 +236,16 @@ describe('createRun with Agent Builder write tools', () => {
       'list_agents',
       GET_AGENT_TOOL_NAME,
     ]);
-    expect(child.toolRegistry.has(CREATE_AGENT_TOOL_NAME)).toBe(false);
+    expect(child.toolRegistry.has(writeTool)).toBe(false);
   });
 
-  it('asks before a late subagent create_agent once the run started with one', async () => {
-    const child = makeAgent({ id: 'child' });
+  it('asks before a late subagent tool once the run started with one', async () => {
+    const child = agentWith({ id: 'child' });
     const resolve = jest.fn().mockResolvedValue(child);
     const { config } = await build({
       approvalCard: true,
       hitlCapable: true,
-      agent: makeAgent({
+      agent: agentWith({
         subagents: { enabled: true, allowSelf: false, agent_ids: ['child'] },
         lazySubagentConfigs: [{ id: 'child', configId: 'child:1', resolve }],
       }),
@@ -246,17 +256,17 @@ describe('createRun with Agent Builder write tools', () => {
       signal: new AbortController().signal,
     } as SubagentResolveContext);
 
-    expect(childInput.toolDefinitions?.map((def) => def.name)).toContain(CREATE_AGENT_TOOL_NAME);
-    expect(await decide(config, CREATE_AGENT_TOOL_NAME, 'child')).toBe('ask');
+    expect(childInput.toolDefinitions?.map((def) => def.name)).toContain(writeTool);
+    expect(await decide(config, writeTool, 'child')).toBe('ask');
   });
 
-  it('keeps an allow-listed create_agent where no card can be shown', async () => {
+  it('keeps an allow-listed tool where no card can be shown', async () => {
     const { names } = await build({
       approvalCard: false,
-      toolApproval: { allow: [CREATE_AGENT_TOOL_NAME] },
+      toolApproval: { allow: [writeTool] },
     });
 
-    expect(names).toContain(CREATE_AGENT_TOOL_NAME);
+    expect(names).toContain(writeTool);
   });
 });
 

@@ -104,6 +104,8 @@ export interface UpdateAgentDeps
     options: {
       updatingUserId: string;
       expectedMCPAccess: { names: string[]; updatedAt?: Date };
+      /** Set when the write changes tools: the stored list must still equal the one read. */
+      expectedTools?: string[];
     },
   ) => Promise<UpdatableAgent | null>;
   instructionsPromptAccess: Pick<
@@ -464,6 +466,7 @@ async function runUpdateAgent(
             names: existingAgent.mcpServerNames ?? [],
             updatedAt: existingAgent.updatedAt,
           },
+          ...(write.tools !== undefined && { expectedTools: existingAgent.tools ?? [] }),
         })
       : existingAgent;
   if (!saved) {
