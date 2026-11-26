@@ -137,6 +137,7 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -167,7 +168,6 @@ import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
 import { admitCurrentFileBudget } from './files/budget';
 import { allowsFileResource } from '~/files/consumers';
-import { registerAgentBuilderTools } from './builder';
 import { applyDeferredToolLoading } from './deferral';
 import { applyTurnDelivery } from './files/delivery';
 import { generateArtifactsPrompt } from '~/prompts';
@@ -2660,10 +2660,19 @@ export async function initializeAgent(
   }
 
   if (agentBuilderEnabled === true) {
+    const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
+    const builderConfig = agentsConfig?.builder;
     const builderResult = registerAgentBuilderTools({
       toolRegistry,
       toolDefinitions,
-      config: appConfig?.endpoints?.agents?.builder,
+      config: builderConfig,
+      writes: await resolveAgentBuilderWrites({
+        config: builderConfig,
+        toolApproval: agentsConfig?.toolApproval,
+        req: params.req as Request | undefined,
+        user,
+        getRoleByName: db.getRoleByName,
+      }),
     });
     toolDefinitions = builderResult.toolDefinitions;
     recordCapabilityToolNames(AgentCapabilities.agent_builder, builderResult.toolNames);
