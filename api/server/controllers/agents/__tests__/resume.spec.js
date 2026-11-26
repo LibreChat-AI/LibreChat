@@ -3486,6 +3486,23 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
     });
 
+    it('approves a builder write once without storing it', async () => {
+      const job = withAllowAlways(makeToolApprovalJob());
+      requestConfigOverrides.endpoints.agents.builder = {
+        create: { fields: ['name', 'provider', 'model'] },
+      };
+      job.metadata.pendingAction.payload.action_requests[0].name = 'create_agent';
+      mockGenerationJobManager.getJob.mockResolvedValue(job);
+      const client = makeClient();
+      mockInitializeClient.mockResolvedValue({ client, userMCPAuthMap: {} });
+      const res = await post(allowAlwaysBody());
+      await settled;
+      await flush();
+      expect(res.status).toBe(200);
+      expect(mockAddConvoToolApprovalAllows).not.toHaveBeenCalled();
+      expect(client.resumeCompletion).toHaveBeenCalledTimes(1);
+    });
+
     it('approves once without storing when a hook registered after the pause applies', async () => {
       const { setPluginHookSource } = jest.requireActual('@librechat/api');
       const hasToolApprovalHooks = jest.fn(() => true);

@@ -145,6 +145,7 @@ import {
 import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
+import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
@@ -2478,6 +2479,7 @@ export async function createRun({
   activityPhase,
   eventActorCheckpointing = false,
   hitlCapable = false,
+  approvalCard = false,
   pauseGap,
   resolvedToolApprovalHooks,
   toolApprovalStorage,
@@ -2643,6 +2645,11 @@ export async function createRun({
    */
   hitlCapable?: boolean;
   /**
+   * Whether a person follows this run and sees its approval cards (`showsApprovalCard`).
+   * Builder write tools that ask are offered only then, and only with `hitlCapable`.
+   */
+  approvalCard?: boolean;
+  /**
    * What a scheduled run that could pause is missing on this deployment, from
    * `resolveScheduledPause`. Such a run arrives with `hitlCapable` off and starts anyway:
    * its ask-user tool is left out and a call that needs approval is refused. Only that
@@ -2782,6 +2789,14 @@ export async function createRun({
   for (const agent of codeFileAgents.values()) {
     prepareQueuedCodeFileContext(agent, codeFileAgents.values(), user?.id);
   }
+
+  /** Builder writes ask before each call, only in a run that holds one now and shows cards. */
+  const builderApproval = resolveAgentBuilderRunApproval({
+    config: appConfig?.endpoints?.[EModelEndpoint.agents],
+    agents: [...codeFileAgents.values()],
+    approvalCard: approvalCard && hitlCapable && grantExecution == null,
+  });
+  removeAgentBuilderTools([...codeFileAgents.values()], builderApproval.removed);
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
   const buildAgentInput = (agent: RunAgent, opts: { isSubagent?: boolean } = {}): AgentInputs => {
@@ -3242,6 +3257,7 @@ export async function createRun({
     endpoint: agentsEndpointConfig?.toolApproval,
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
+    asks: builderApproval.asks,
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
   // AgentClient supports pause/resume; the SDK blocks `ask` without HITL enabled.
@@ -3313,6 +3329,8 @@ export async function createRun({
     ? createRunPolicy(grantExecution, agents, agents[0].edges ?? [], recordGrantDenial)
     : undefined;
   registerResolvedMCPToolAliases = (resolvedAgent) => {
+    /** The policy was fixed at run start; a write tool it does not ask about cannot arrive. */
+    removeAgentBuilderTools([resolvedAgent], builderApproval.removed);
     /**
      * The machine policy hook exists only if a machine was known when the run was built,
      * and adding to its collections below does nothing without it. An agent that reaches a
