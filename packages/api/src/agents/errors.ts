@@ -4,6 +4,7 @@ import {
   parseLangChainErrorCode,
   stripLangChainTroubleshootingUrl,
 } from 'librechat-data-provider';
+import type { ZodIssue } from 'zod';
 import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
@@ -441,4 +442,60 @@ export function getAgentErrorMetadata(
       ? { code: candidate.code }
       : {}),
   };
+}
+
+/**
+ * Agent write conflicts whose messages are fixed, user-safe text: an agent changed while
+ * it was written, or a code environment it references is being removed. Both come from
+ * `@librechat/data-schemas` with `statusCode: 409` and a constructor-set `name`.
+ */
+const APPROVED_AGENT_CONFLICT_ERRORS = new Set([
+  'AgentRevisionConflictError',
+  'CodeEnvironmentReferenceError',
+]);
+
+function readErrorField(error: unknown, field: 'name' | 'message' | 'statusCode'): unknown {
+  return error != null && typeof error === 'object'
+    ? (error as Record<string, unknown>)[field]
+    : undefined;
+}
+
+/**
+ * Maps an unexpected failure on an agent write route to the response it sends. An approved
+ * conflict keeps 409 with its own message; any other error is 500 with `fallbackMessage`,
+ * so thrown diagnostics never reach the client.
+ */
+export function getAgentRouteErrorResponse(
+  error: unknown,
+  fallbackMessage: string,
+): { status: 409 | 500; body: { error: string } } {
+  const name = readErrorField(error, 'name');
+  const message = readErrorField(error, 'message');
+  if (
+    typeof name === 'string' &&
+    APPROVED_AGENT_CONFLICT_ERRORS.has(name) &&
+    readErrorField(error, 'statusCode') === 409 &&
+    typeof message === 'string'
+  ) {
+    return { status: 409, body: { error: message } };
+  }
+  return { status: 500, body: { error: fallbackMessage } };
+}
+
+/** The part of a validation issue a log may keep. */
+export interface ValidationIssueSummary {
+  code: string;
+  field?: string;
+}
+
+/**
+ * Reduces validation issues to their codes and top-level field names for a log. An issue's
+ * message, deeper path segments, record keys and received values can repeat submitted text,
+ * so none of them are kept.
+ */
+export function summarizeValidationIssues(issues: readonly ZodIssue[]): ValidationIssueSummary[] {
+  return issues.map(({ code, path }) => {
+    const field = path[0];
+    return typeof field === 'string' ? { code, field } : { code };
+  });
 }
