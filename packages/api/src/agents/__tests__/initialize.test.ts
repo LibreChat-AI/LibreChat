@@ -60,6 +60,7 @@ import type {
   Agent,
   TFile,
   TModelSpec,
+  AgentBuilderField,
   FiltersConfig,
   AgentInstructionsPrompt,
 } from 'librechat-data-provider';
@@ -73,6 +74,8 @@ import { getMCPRequestContext } from '~/mcp/request';
 import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
+import { resolveToolApprovalPolicy } from '../hitl/policy';
+import { resolveAgentBuilderRunApproval } from '../builder';
 import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
 
 // Mock logger — `format` must be a callable factory so @librechat/data-schemas
@@ -7757,12 +7760,16 @@ describe('initializeAgent — agent_builder marker', () => {
   async function initialize(
     toolOptions: Agent['tool_options'],
     agentBuilderEnabled: boolean,
-    config?: ServerRequest['config'],
+    options: { builder?: unknown; agentsCreate?: boolean; toolApproval?: unknown } = {},
   ): Promise<Awaited<ReturnType<typeof initializeAgent>>> {
     const { agent, req, res, loadTools, db } = createMocks();
-    if (config) {
-      req.config = config;
-    }
+    req.user = { id: 'user-1', role: 'USER' } as never;
+    req.config = {
+      endpoints: { agents: { builder: options.builder, toolApproval: options.toolApproval } },
+    } as never;
+    db.getRoleByName = jest.fn().mockResolvedValue({
+      permissions: { AGENTS: { USE: true, CREATE: options.agentsCreate ?? true } },
+    });
     agent.tools = [AgentCapabilities.agent_builder];
     agent.tool_options = toolOptions;
     loadTools.mockResolvedValue({
@@ -7810,13 +7817,135 @@ describe('initializeAgent — agent_builder marker', () => {
   });
 
   it('sizes list_agents pages from endpoints.agents.builder', async () => {
-    const config = {
-      endpoints: { agents: { builder: { list: { defaultLimit: 4, maxLimit: 8 } } } },
-    } as ServerRequest['config'];
-    const listAgents = byName(await initialize(undefined, true, config)).get('list_agents');
+    const builder = { list: { defaultLimit: 4, maxLimit: 8 } };
+    const listAgents = byName(await initialize(undefined, true, { builder })).get('list_agents');
     const { limit } = (listAgents?.parameters as { properties: Record<string, object> }).properties;
 
     expect(limit).toMatchObject({ maximum: 8, description: 'Page size, default 4.' });
+  });
+
+  it('offers no write tool without a builder block', async () => {
+    const tools = byName(await initialize(undefined, true));
+
+    expect(tools.has('create_agent')).toBe(false);
+  });
+
+  it('offers create_agent with the listed fields when configured and the role may create', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const tools = byName(await initialize(undefined, true, { builder }));
+
+    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'create_agent']);
+    expect(Object.keys(tools.get('create_agent')?.parameters?.properties ?? {})).toEqual([
+      'name',
+      'provider',
+      'model',
+    ]);
+  });
+
+  it('keeps create_agent direct-only even when tool options allow code callers', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const tools = byName(
+      await initialize(
+        {
+          '*': { allowed_callers: ['code_execution'] },
+          [AgentCapabilities.agent_builder]: { allowed_callers: ['code_execution'] },
+          create_agent: { allowed_callers: ['code_execution'] },
+        },
+        true,
+        { builder },
+      ),
+    );
+
+    expect(tools.get('create_agent')?.allowed_callers).toEqual(['direct']);
+  });
+
+  it('offers no write tool when the role lacks AGENTS CREATE', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const tools = byName(await initialize(undefined, true, { builder, agentsCreate: false }));
+
+    expect(tools.has('create_agent')).toBe(false);
+    expect(tools.has('list_agents')).toBe(true);
+  });
+
+  it('offers no create_agent where toolApproval turns approval off, unless it allows it', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    for (const toolApproval of [{ enabled: false }, { enabled: true, mode: 'bypass' }]) {
+      const tools = byName(await initialize(undefined, true, { builder, toolApproval }));
+      expect(tools.has('create_agent')).toBe(false);
+      expect(tools.has('list_agents')).toBe(true);
+    }
+    const allowed = byName(
+      await initialize(undefined, true, {
+        builder,
+        toolApproval: { enabled: false, allow: ['create_agent'] },
+      }),
+    );
+    expect(allowed.has('create_agent')).toBe(true);
+  });
+
+  it('offers no create_agent that toolApproval denies', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const toolApproval = { enabled: true, allow: ['create_agent'], deny: ['create_agent'] };
+    const tools = byName(await initialize(undefined, true, { builder, toolApproval }));
+
+    expect(tools.has('create_agent')).toBe(false);
+  });
+
+  it('asks before a create_agent that only a skill brought into the turn', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const fields: AgentBuilderField[] = ['name', 'provider', 'model'];
+    const agentsConfig = { builder: { create: { fields } } };
+    req.user = { id: 'user-1', role: 'USER' } as never;
+    req.config = { endpoints: { agents: agentsConfig } } as never;
+    db.getRoleByName = jest.fn().mockResolvedValue({
+      permissions: { AGENTS: { USE: true, CREATE: true } },
+    });
+    agent.tools = [];
+    loadTools.mockImplementation(async ({ tools }: { tools: string[] }) => ({
+      tools: [],
+      toolContextMap: {},
+      toolRegistry: new Map(),
+      toolDefinitions: [],
+      hasDeferredTools: false,
+      agentBuilderEnabled: tools.includes(AgentCapabilities.agent_builder),
+    }));
+    const getSkillByName = jest.fn().mockResolvedValue({
+      _id: skillId,
+      name: 'builder-skill',
+      body: 'Build agents.',
+      author: { toString: () => 'user-1' },
+      allowedTools: [AgentCapabilities.agent_builder],
+    });
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        accessibleSkillIds: [skillId],
+        manualSkills: ['builder-skill'],
+      },
+      {
+        ...db,
+        listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        getSkillByName,
+      },
+    );
+
+    expect(byName(result).has('create_agent')).toBe(true);
+    const { asks } = resolveAgentBuilderRunApproval({
+      config: agentsConfig,
+      agents: [result],
+      approvalCard: true,
+    });
+    const policy = resolveToolApprovalPolicy({ asks });
+    expect(policy).toMatchObject({ enabled: true, mode: 'bypass', ask: ['create_agent'] });
   });
 
   it('registers nothing when the loader dropped the marker', async () => {

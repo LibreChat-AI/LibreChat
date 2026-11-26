@@ -1417,6 +1417,69 @@ describe('AgentClient - interrupt discovery persistence', () => {
     expect(stored).not.toContain('private-session');
   });
 
+  it('does not offer Always allow for a builder write that asks on each call', async () => {
+    const streamId = 'conversation-builder-allow-always';
+    const job = await GenerationJobManager.createJob(streamId, 'user-123', streamId);
+    const client = new AgentClient({
+      req: {
+        user: { id: 'user-123' },
+        body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
+        config: {
+          endpoints: {
+            [EModelEndpoint.agents]: {
+              toolApproval: { enabled: true, allowAlways: true },
+              builder: { create: { fields: ['name', 'provider', 'model'] } },
+            },
+          },
+        },
+      },
+      res: {},
+      agent: {
+        id: 'agent-123',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gpt-4' },
+      },
+      contentParts: [],
+      collectedUsage: [],
+      artifactPromises: [],
+    });
+    client.conversationId = streamId;
+    client.responseMessageId = 'response-builder-allow-always';
+    client.jobCreatedAt = job.createdAt;
+
+    const names = ['create_agent', 'search_mcp_github'];
+    await client.handleRunInterrupt(
+      {
+        getInterrupt: () => ({
+          interruptId: 'builder-interrupt',
+          threadId: streamId,
+          payload: {
+            type: 'tool_approval',
+            action_requests: names.map((name, i) => ({
+              name,
+              arguments: {},
+              tool_call_id: `tc${i}`,
+            })),
+            review_configs: names.map((name, i) => ({
+              action_name: name,
+              tool_call_id: `tc${i}`,
+              allowed_decisions: ['approve', 'reject'],
+            })),
+          },
+        }),
+        getDiscoveredTools: () => [],
+        getRunMessages: () => [],
+      },
+      streamId,
+    );
+
+    const paused = await GenerationJobManager.getJob(streamId);
+    expect(
+      paused?.metadata.pendingAction.payload.review_configs.map((config) => config.allow_always),
+    ).toEqual([undefined, true]);
+  });
+
   it('makes the run context meta durable when the run pauses', async () => {
     const streamId = 'conversation-context-meta-pause';
     const job = await GenerationJobManager.createJob(streamId, 'user-123', streamId);
