@@ -1243,6 +1243,8 @@ type UpdateAgentOptions = {
   /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
   preserveMCPAccess?: boolean;
   expectedMCPAccess?: ExpectedMCPAccess;
+  /** The tool list the caller read; the write lands only while the stored list equals it. */
+  expectedTools?: string[];
 };
 
 /** With `expectedMCPAccess`, a missing or changed agent throws `AgentRevisionConflictError`,
@@ -1749,7 +1751,10 @@ export function createAgentMethods(
     let suppressedVersionEntry = false;
 
     const currentAgent = await Agent.findOne(searchParameter);
-    if (!currentAgent && (options.preserveMCPAccess || options.expectedMCPAccess)) {
+    const fenced = Boolean(
+      options.preserveMCPAccess || options.expectedMCPAccess || options.expectedTools,
+    );
+    if (!currentAgent && fenced) {
       throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
     }
     const currentRevision = (currentAgent as (IAgent & { updatedAt: Date }) | null)?.updatedAt;
@@ -1949,6 +1954,16 @@ export function createAgentMethods(
         ],
       };
     }
+    if (options.expectedTools) {
+      /** Two saves in one millisecond pass the `updatedAt` check; the tool list does not. */
+      const tools = options.expectedTools;
+      updateFilter = {
+        $and: [
+          updateFilter,
+          tools.length > 0 ? { tools } : { $or: [{ tools: [] }, { tools: null }] },
+        ],
+      };
+    }
     if (currentAgent?.author != null) {
       await holdFiles(
         mongoose,
@@ -1978,7 +1993,7 @@ export function createAgentMethods(
       },
     );
 
-    if (currentAgent && (options.preserveMCPAccess || options.expectedMCPAccess) && !updatedAgent) {
+    if (currentAgent && fenced && !updatedAgent) {
       throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
     }
 

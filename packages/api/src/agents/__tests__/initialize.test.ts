@@ -7881,11 +7881,46 @@ describe('initializeAgent — agent_builder marker', () => {
     expect(tools.get('create_agent')?.allowed_callers).toEqual(['direct']);
   });
 
+  it('offers update_agent with id, the listed fields and tool changes when configured', async () => {
+    const builder = { update: { fields: ['description', 'tools'] } };
+    const tools = byName(await initialize(undefined, true, { builder }));
+
+    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'update_agent']);
+    expect(tools.get('update_agent')?.allowed_callers).toEqual(['direct']);
+    expect(Object.keys(tools.get('update_agent')?.parameters?.properties ?? {})).toEqual([
+      'id',
+      'description',
+      'add_tools',
+      'remove_tools',
+    ]);
+  });
+
+  it('keeps update_agent direct-only even when tool options allow code callers', async () => {
+    const builder = { update: { fields: ['description'] } };
+    const tools = byName(
+      await initialize(
+        {
+          '*': { allowed_callers: ['code_execution'] },
+          [AgentCapabilities.agent_builder]: { allowed_callers: ['code_execution'] },
+          update_agent: { allowed_callers: ['code_execution'] },
+        },
+        true,
+        { builder },
+      ),
+    );
+
+    expect(tools.get('update_agent')?.allowed_callers).toEqual(['direct']);
+  });
+
   it('offers no write tool when the role lacks AGENTS CREATE', async () => {
-    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const builder = {
+      create: { fields: ['name', 'provider', 'model'] },
+      update: { fields: ['description'] },
+    };
     const tools = byName(await initialize(undefined, true, { builder, agentsCreate: false }));
 
     expect(tools.has('create_agent')).toBe(false);
+    expect(tools.has('update_agent')).toBe(false);
     expect(tools.has('list_agents')).toBe(true);
   });
 
@@ -7913,12 +7948,15 @@ describe('initializeAgent — agent_builder marker', () => {
     expect(tools.has('create_agent')).toBe(false);
   });
 
-  it('asks before a create_agent that only a skill brought into the turn', async () => {
+  it.each([
+    ['create_agent', 'create'],
+    ['update_agent', 'update'],
+  ])('asks before %s when only a skill brought it into the turn', async (toolName, operation) => {
     const { agent, req, res, loadTools, db } = createMocks();
     const { Types } = await import('mongoose');
     const skillId = new Types.ObjectId();
     const fields: AgentBuilderField[] = ['name', 'provider', 'model'];
-    const agentsConfig = { builder: { create: { fields } } };
+    const agentsConfig = { builder: { [operation]: { fields } } };
     req.user = { id: 'user-1', role: 'USER' } as never;
     req.config = { endpoints: { agents: agentsConfig } } as never;
     db.getRoleByName = jest.fn().mockResolvedValue({
@@ -7960,14 +7998,14 @@ describe('initializeAgent — agent_builder marker', () => {
       },
     );
 
-    expect(byName(result).has('create_agent')).toBe(true);
+    expect(byName(result).has(toolName)).toBe(true);
     const { asks } = resolveAgentBuilderRunApproval({
       config: agentsConfig,
       agents: [result],
       approvalCard: true,
     });
     const policy = resolveToolApprovalPolicy({ asks });
-    expect(policy).toMatchObject({ enabled: true, mode: 'bypass', ask: ['create_agent'] });
+    expect(policy).toMatchObject({ enabled: true, mode: 'bypass', ask: [toolName] });
   });
 
   it('registers nothing when the loader dropped the marker', async () => {
