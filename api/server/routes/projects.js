@@ -1,5 +1,10 @@
 const express = require('express');
-const { createProjectHandlers, isRagEnabled } = require('@librechat/api');
+const { Permissions } = require('librechat-data-provider');
+const {
+  createProjectHandlers,
+  isRagEnabled,
+  requireProjectsPermission,
+} = require('@librechat/api');
 const { configMiddleware, requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
 
@@ -17,9 +22,13 @@ const handlers = createProjectHandlers({
   getProjectFiles: db.getProjectFiles,
   getAvailableProjectFiles: db.getAvailableProjectFiles,
 });
+const checkProjectsUse = requireProjectsPermission(Permissions.USE, db);
+const checkProjectsCreate = requireProjectsPermission(Permissions.CREATE, db);
+
 router.use(requireJwtAuth);
+router.use(checkProjectsUse);
 router.get('/', handlers.listProjects);
-router.post('/', configMiddleware, handlers.createProject);
+router.post('/', checkProjectsCreate, configMiddleware, handlers.createProject);
 router.put('/conversations/:conversationId', handlers.assignConversationToProject);
 router.get('/:projectId/files/available', handlers.listAvailableProjectFiles);
 router.get('/:projectId/files', handlers.listProjectFiles);
