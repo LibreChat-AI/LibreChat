@@ -6,7 +6,14 @@ import type { ReactNode } from 'react';
 import { clearAllDrafts } from '~/utils/drafts';
 import useDraftUndo from '../useDraftUndo';
 
-const chip = { file_id: 'staged', filename: 'notes.txt', size: 5, progress: 1 };
+const chip = {
+  preview: 'blob:old',
+  filepath: '/files/staged',
+  file_id: 'staged',
+  filename: 'notes.txt',
+  size: 5,
+  progress: 1,
+};
 const other = { ...chip, file_id: 'second' };
 const files = [chip, other];
 
@@ -43,7 +50,7 @@ it('restores only acknowledged chips and preserves later edits to the same draft
   const later = { ...chip, file_id: 'later' };
   act(() => store.set(pane, new Map([[later.file_id, later]])));
   act(() => reattach([chip.file_id]));
-  expect([...store.get(pane).values()]).toEqual([later, chip]);
+  expect([...store.get(pane).values()]).toEqual([later, { ...chip, preview: undefined }]);
 });
 
 it.each(['switched', 'sent', 'cleared'])('leaves a %s draft alone', async (event) => {

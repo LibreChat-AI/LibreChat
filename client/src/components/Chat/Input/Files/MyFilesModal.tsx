@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useContext, useRef, useState } from 'react';
 import * as Toast from '@radix-ui/react-toast';
 import { FileContext } from 'librechat-data-provider';
 import {
@@ -13,7 +13,7 @@ import {
 import type { TFile } from 'librechat-data-provider';
 import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 import type { RestoreAttachments } from '~/hooks/Files/useDraftUndo';
-import useDraftUndo from '~/hooks/Files/useDraftUndo';
+import { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { useGetFiles } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -33,7 +33,7 @@ export function MyFilesModal({
   const [trash, setTrash] = useState(false);
   const [removed, setRemoved] = useState<string[]>([]);
   const undo = useFileTrash('restoreFile');
-  const capture = useDraftUndo();
+  const capture = useContext(DraftUndoContext);
   const reattach = useRef<RestoreAttachments>();
   const onTrashed: OnTrashed = (ids, restoreAttachments) => {
     reattach.current = restoreAttachments;

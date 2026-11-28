@@ -1,15 +1,18 @@
-import { useLayoutEffect, useRef } from 'react';
+import { createContext, useLayoutEffect, useRef } from 'react';
 import { useStore } from 'jotai';
 import { useMatch } from 'react-router-dom';
 import { filesFamily, isSubmittingFamily, submissionStartFamily } from '@librechat/chat/react';
 import type { TFile } from 'librechat-data-provider';
 import { getComposerDraftId, watchDraftDiscard } from '~/utils/drafts';
 import useSetFilesToDelete from './useSetFilesToDelete';
+import { cachePreview } from '~/utils/previewCache';
 
 export type RestoreAttachments = (restored: string[]) => void;
 export type CaptureAttachments = (
   files: Pick<TFile, 'file_id' | 'temp_file_id'>[],
 ) => RestoreAttachments;
+
+export const DraftUndoContext = createContext<CaptureAttachments | undefined>(undefined);
 
 /** Capture only the chips present in this pane before the request. The toast
  * may restore them after the server acknowledges Undo on the same draft. */
@@ -52,7 +55,14 @@ export default function useDraftUndo(): CaptureAttachments {
       const current = store.get(pane);
       const next = new Map(current);
       for (const { id, key, entry } of snapshot) {
-        if (ids.has(id) && !next.has(id) && !next.has(key)) next.set(key, entry);
+        if (!ids.has(id) || next.has(id) || next.has(key)) continue;
+        if (!entry.preview?.startsWith('blob:')) {
+          next.set(key, entry);
+          continue;
+        }
+        const preview = !entry.filepath && entry.file ? URL.createObjectURL(entry.file) : undefined;
+        if (preview) cachePreview(entry.file_id, preview);
+        next.set(key, { ...entry, preview });
       }
       if (next.size === current.size) return;
       store.set(pane, next);

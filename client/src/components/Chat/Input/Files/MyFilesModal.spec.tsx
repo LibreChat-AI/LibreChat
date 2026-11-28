@@ -17,8 +17,6 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-jest.mock('~/hooks/Files/useDraftUndo', () => () => jest.fn());
-
 const mockRestore = jest.fn();
 const mockReattach = jest.fn();
 jest.mock('~/hooks/Files/useFileTrash', () => () => ({
@@ -100,4 +98,20 @@ it('reattaches only the files the server restored through toast Undo', async () 
   fireEvent.click(await screen.findByRole('button', { name: 'com_files_undo' }));
   expect(mockRestore).toHaveBeenCalledWith(['one', 'two']);
   await waitFor(() => expect(mockReattach).toHaveBeenCalledWith(['two']));
+});
+
+it('completes an accepted Undo when the file manager closes during restore', async () => {
+  let resolve!: (result: { changed: string[]; failed: string[] }) => void;
+  const pending = new Promise<{ changed: string[]; failed: string[] }>((done) => {
+    resolve = done;
+  });
+  mockGetFiles.mockReturnValue({ data: [] });
+  mockReattach.mockClear();
+  mockRestore.mockReturnValue(pending);
+  const modal = render(<MyFilesModal open onOpenChange={jest.fn()} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Trash selected' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'com_files_undo' }));
+  modal.unmount();
+  resolve({ changed: ['one'], failed: ['two'] });
+  await waitFor(() => expect(mockReattach).toHaveBeenCalledWith(['one']));
 });
