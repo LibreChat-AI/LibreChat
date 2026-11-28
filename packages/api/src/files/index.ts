@@ -43,3 +43,4 @@ export * from './access';
 export { SpreadsheetBusyError } from './upload/errors';
 export { SpreadsheetLimitError } from './documents/workbook';
 export * from './trash';
+export * from './trashAccess';

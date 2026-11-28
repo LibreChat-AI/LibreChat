@@ -6,6 +6,8 @@ const {
   getSafeErrorMetadata,
   getApprovalTtlMs,
   createTrashHandlers,
+  getDeletionCandidates,
+  getActivePreview,
   checkTrashedCodeOutput,
   handleFileListRequest,
   refreshS3FileUrls,
@@ -224,9 +226,7 @@ router.delete('/', async (req, res) => {
     }
 
     const fileIds = files.map((file) => file.file_id);
-    const dbFiles = await db.getFiles({ file_id: { $in: fileIds } }, null, null, null, {
-      includeTrashed: true,
-    });
+    const dbFiles = await getDeletionCandidates(fileIds, db.getFiles);
 
     if (req.body.agent_id && req.body.tool_resource) {
       if (!isAgentToolResourceKey(req.body.tool_resource)) {
@@ -527,7 +527,7 @@ router.get('/:file_id/preview', fileAccess, async (req, res) => {
     const status = file.status ?? 'ready';
     const payload = { file_id, status };
     if (status === 'ready') {
-      const withText = await db.findFileById(file_id, { _id: file._id, trashedAt: null });
+      const withText = await getActivePreview(file_id, file._id, db.findFileById);
       if (withText?.text != null) {
         payload.text = withText.text;
         payload.textFormat = withText.textFormat ?? null;
