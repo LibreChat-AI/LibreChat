@@ -6,6 +6,7 @@ import { SystemCapabilities, CapabilityImplications } from '~/admin/capabilities
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { normalizePrincipalId } from '~/utils/principal';
 import { getSafeErrorFields } from '~/utils/errors';
+import { settleWrites } from '~/utils/writes';
 import logger from '~/config/winston';
 
 /**
@@ -645,6 +646,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       principalId,
       capability: { $in: [...new Set(grants.map((grant) => grant.capability))] },
     })
+      .read('primary')
       .select('capability tenantId')
       .lean<Array<Pick<ISystemGrant, 'capability' | 'tenantId'>>>();
     return new Set(held.map(grantScopeKey));
@@ -677,7 +679,9 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       principalId: source,
       ...(options?.ids && { _id: { $in: options.ids } }),
       ...grantScope(options?.tenantId),
-    }).lean<ISystemGrant[]>();
+    })
+      .read('primary')
+      .lean<ISystemGrant[]>();
     if (grants.length === 0) {
       return { moved: [], superseded: [] };
     }
@@ -767,7 +771,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       return;
     }
     const heldKeys = await findHeldScopes(principalType, target, move.superseded);
-    await Promise.all(
+    await settleWrites(
       move.superseded
         .filter((grant) => heldKeys.has(grantScopeKey(grant)))
         .map((grant) =>

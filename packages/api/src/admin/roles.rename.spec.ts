@@ -336,6 +336,23 @@ describe('interrupted role authorization cascades', () => {
     expect(await keyedBy('editor')).toEqual(nothing);
   });
 
+  it('@scenario:primary-deletion reads the initial and recovered deletion identity from the primary', async () => {
+    await seedRole('editor');
+    await interrupt();
+    await expire();
+    const read = jest.spyOn(mongoose.models.Role.collection, 'findOne');
+    try {
+      expect((await methods.getRoleForDeletion('writer'))?.name).toBe('writer');
+      const lookups = read.mock.calls.filter(([filter]) => filter?.name === 'writer');
+      expect(lookups).toHaveLength(2);
+      for (const [, options] of lookups) {
+        expect(options?.readPreference).toMatchObject({ mode: 'primary' });
+      }
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it('@scenario:recover-before-delete finishes recovery before deletion takes its dependent snapshots', async () => {
     await seedRole('editor');
     await interrupt();
@@ -366,10 +383,15 @@ describe('interrupted role authorization cascades', () => {
       }
       return original(...args);
     });
+    const invalidate = jest.fn().mockRejectedValue(new Error('cache unavailable'));
     try {
       await expect(
-        dataSchemas.createMethods(mongoose).createRoleByName({ name: 'editor' }),
+        dataSchemas
+          .createMethods(mongoose)
+          .withRoleRecovery(invalidate)
+          .createRoleByName({ name: 'editor' }),
       ).rejects.toThrow('simulated process exit');
+      expect(invalidate).toHaveBeenCalledWith(undefined);
     } finally {
       failure.mockRestore();
     }

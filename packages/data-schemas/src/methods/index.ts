@@ -1,4 +1,5 @@
 import { createPermissionPrincipalMethods, type PermissionPrincipalStorage } from './provisioning';
+import { settleWrites } from '~/utils/writes';
 export type {
   PermissionPrincipalStorage,
   PermissionPrincipalChange,
@@ -542,7 +543,7 @@ export function createMethods(
     return createRoleMethods(mongoose, {
       getCache: deps.getCache,
       async invalidateRecoveredRole(tenantId) {
-        await Promise.all([invalidate?.(tenantId), promptAccessInvalidator.current?.()]);
+        await settleWrites([invalidate?.(tenantId), promptAccessInvalidator.current?.()]);
       },
     });
   }

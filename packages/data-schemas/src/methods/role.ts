@@ -18,6 +18,7 @@ import { createAclEntryMethods } from './aclEntry';
 import { isConfigMoveRefused } from '~/app/store';
 import { createConfigMethods } from './config';
 import { escapeRegExp } from '~/utils/string';
+import { settleWrites } from '~/utils/writes';
 import logger from '~/config/winston';
 
 const systemRoleValues = new Set<string>(Object.values(SystemRoles));
@@ -972,6 +973,7 @@ export function createRoleMethods(
       names: reservationKey(name),
       'rename.expires': { $lte: new Date() },
     })
+      .read('primary')
       .select('+rename')
       .lean();
     if (!role?.rename) {
@@ -997,16 +999,26 @@ export function createRoleMethods(
       }
       throw new RoleConflictError(`Role "${name}" already exists`);
     }
-    await settleRoleRename(role.rename.token, false, role.rename.ttlMs, role.rename.expires);
+    try {
+      await settleRoleRename(role.rename.token, false, role.rename.ttlMs, role.rename.expires);
+    } catch (error) {
+      await invalidateRecovery(role.rename.from, role.rename.to, role.tenantId).catch(() =>
+        logger.warn('[roles] Cache invalidation failed after an interrupted rename recovery', {
+          roleId: String(role._id),
+        }),
+      );
+      throw error;
+    }
   }
 
   async function getRoleForDeletion(name: string): Promise<IRole | null> {
     const Role = mongoose.models.Role as Model<IRole>;
     const filter = roleDocumentFilter(name, 'getRoleForDeletion');
-    const role = await Role.findOne(filter).select('+rename').lean<IRole>();
+    const role = await Role.findOne(filter).read('primary').select('+rename').lean<IRole>();
     if (!role?.rename) return role;
     await recoverRoleRename(name);
     const settled = await Role.findOne({ ...filter, _id: role._id })
+      .read('primary')
       .select('+rename')
       .lean<IRole>();
     if (settled?.rename) throw new RoleConflictError('Role rename is in progress');
@@ -1055,7 +1067,7 @@ export function createRoleMethods(
       'rename.token': token,
       'rename.owner': null,
     };
-    const role = await Role.findOne(filter).select('+rename').lean();
+    const role = await Role.findOne(filter).read('primary').select('+rename').lean();
     if (!role?.rename || role.name !== role.rename.from) {
       throw new RoleConflictError('Role rename changed concurrently');
     }
@@ -1085,15 +1097,19 @@ export function createRoleMethods(
       name === BASE_CONFIG_PRINCIPAL_ID
         ? null
         : mongoose.models.Config.findOne({ ...source, ...scope })
+            .read('primary')
             .select('_id')
             .lean<{ _id: string }>(),
       mongoose.models.SystemGrant.find({
         ...source,
         tenantId: tenantId || { $exists: false },
       })
+        .read('primary')
         .select('_id capability')
         .lean<{ _id: string; capability: string }[]>(),
-      mongoose.models.AclEntry.find({ ...source, ...scope }).distinct('_id'),
+      mongoose.models.AclEntry.find({ ...source, ...scope })
+        .read('primary')
+        .distinct('_id'),
     ]);
     return {
       profile: profile ? String(profile._id) : null,
@@ -1149,15 +1165,21 @@ export function createRoleMethods(
   ): Promise<boolean> {
     const config = createConfigMethods(mongoose);
     const type = PrincipalType.ROLE;
-    const [origin, target] = await Promise.all([
-      config.findConfigByPrincipal(type, from, { includeInactive: true }),
-      config.findConfigByPrincipal(type, to, { includeInactive: true }),
-    ]);
-    const ownsOrigin = origin != null && origin._id === profile;
-    let conflict = target != null && target._id !== profile && (!confirmed || ownsOrigin);
+    const profiles = await mongoose.models.Config.find({
+      ...tenantPartitionFilter('recoverProfile'),
+      principalType: type,
+      principalId: { $in: [from, to] },
+    })
+      .read('primary')
+      .select('_id principalId')
+      .lean<Array<{ _id: string; principalId: string }>>();
+    const origin = profiles.find((entry) => entry.principalId === from);
+    const target = profiles.find((entry) => entry.principalId === to);
+    const ownsOrigin = origin != null && String(origin._id) === profile;
+    let conflict = target != null && String(target._id) !== profile && (!confirmed || ownsOrigin);
     if (!conflict && !target && ownsOrigin) {
       try {
-        await config.moveRoleProfile(type, from, to, { identity: origin._id });
+        await config.moveRoleProfile(type, from, to, { identity: String(origin._id) });
       } catch (error) {
         if (!isConfigMoveRefused(error, 'CONFIG_PRINCIPAL_EXISTS')) throw error;
         conflict = true;
@@ -1181,7 +1203,7 @@ export function createRoleMethods(
         principalType: PrincipalType.ROLE,
         principalId: to,
         _id: journal.profile,
-      });
+      }).read('primary');
       if (moved) throw new RoleConflictError('Both role names have independently edited profiles');
     }
     const role = await mongoose.models.Role.updateOne(current, {
@@ -1198,7 +1220,7 @@ export function createRoleMethods(
         identity: remaining.profile,
       });
     }
-    await Promise.all([
+    await settleWrites([
       createSystemGrantMethods(mongoose).moveGrantsToPrincipal(PrincipalType.ROLE, from, to, {
         tenantId: tenantId || undefined,
         ids: remaining.grants,
@@ -1225,6 +1247,7 @@ export function createRoleMethods(
       capability: { $in: capabilities },
       tenantId: tenantId || { $exists: false },
     })
+      .read('primary')
       .select('principalId capability')
       .lean<{ principalId: string; capability: string }[]>();
     const restored = new Set(
@@ -1246,21 +1269,30 @@ export function createRoleMethods(
         ...remaining,
         ...(journal && { _id: { $in: journal.grants } }),
         tenantId: tenantId || { $exists: false },
-      }),
+      }).read('primary'),
       mongoose.models.AclEntry.exists({
         ...remaining,
         ...tenantPartitionFilter('settleRoleRename'),
         ...(journal && { _id: { $in: journal.entries } }),
-      }),
+      }).read('primary'),
       source !== BASE_CONFIG_PRINCIPAL_ID &&
         (!journal || journal.profile) &&
         mongoose.models.Config.exists({
           ...remaining,
           ...tenantPartitionFilter('settleRoleRename'),
           ...(journal && { _id: journal.profile }),
-        }),
+        }).read('primary'),
     ]);
     if (grant || entry || profile) throw new RoleConflictError('Role rename changed concurrently');
+  }
+
+  async function invalidateRecovery(from: string, to: string, tenantId?: string): Promise<void> {
+    const cache = deps.getCache?.(CacheKeys.ROLES);
+    await settleWrites([
+      cache?.set(scopedCacheKey(from), null),
+      cache?.set(scopedCacheKey(to), null),
+      deps.invalidateRecoveredRole?.(tenantId),
+    ]);
   }
 
   async function settleRoleRename(
@@ -1351,7 +1383,7 @@ export function createRoleMethods(
       if (!forward && journal.profile && from !== BASE_CONFIG_PRINCIPAL_ID) {
         await config.moveRoleProfile(type, to, from, { identity: journal.profile });
       }
-      await Promise.all([
+      await settleWrites([
         createSystemGrantMethods(mongoose).moveGrantsToPrincipal(type, source, destination, {
           tenantId: role.tenantId || undefined,
           ids: journal.grants,
@@ -1377,12 +1409,7 @@ export function createRoleMethods(
         );
       }
       if (expired) {
-        const cache = deps.getCache?.(CacheKeys.ROLES);
-        await Promise.all([
-          cache?.set(scopedCacheKey(from), null),
-          cache?.set(scopedCacheKey(to), null),
-          deps.invalidateRecoveredRole?.(role.tenantId),
-        ]);
+        await invalidateRecovery(from, to, role.tenantId);
       }
       const checked = await Role.updateOne(current, { $set: { 'rename.pending': false } });
       if (!checked.matchedCount) throw new RoleConflictError('Role rename changed concurrently');
@@ -1426,7 +1453,7 @@ export function createRoleMethods(
       ...roleMembersFilter(oldRole, 'migrateRoleMembers'),
       ...(fromToken == null ? {} : { roleToken: fromToken }),
     };
-    const users = await User.find(filter).select({ _id: 1, roleToken: 1 }).lean();
+    const users = await User.find(filter).read('primary').select({ _id: 1, roleToken: 1 }).lean();
     for (let offset = 0; offset < users.length; offset += REASSIGN_BATCH_SIZE) {
       const batch = users.slice(offset, offset + REASSIGN_BATCH_SIZE);
       if (!(await isCurrent())) {
