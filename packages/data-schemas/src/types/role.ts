@@ -2,6 +2,14 @@ import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { DeepPartial } from 'librechat-data-provider';
 import type { Document } from 'mongoose';
 
+/** Records the identities a role rename can move in its tenant partition. */
+export interface RoleRenameJournal {
+  profile: string | null;
+  description: string;
+  grants: string[];
+  entries: string[];
+}
+
 export interface IRole extends Document {
   name: string;
   description?: string;
@@ -15,6 +23,10 @@ export interface IRole extends Document {
     ttlMs?: number;
     owner?: string;
     pending?: boolean;
+    warned?: boolean;
+    profileConfirmed?: boolean;
+    updatedDescription?: string;
+    journal?: RoleRenameJournal;
   };
   permissions: {
     [PermissionTypes.BOOKMARKS]?: {

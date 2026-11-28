@@ -324,7 +324,9 @@ export {
   AgentQueuedTurnLaneRetiredError,
 };
 
-export type AllMethods = PermissionPrincipalStorage &
+export type AllMethods = {
+  withRoleRecovery: (invalidate: (tenantId?: string) => Promise<void>) => RoleMethods;
+} & PermissionPrincipalStorage &
   SubagentContentMethods &
   ToolApprovalGrantStorage &
   UserMethods &
@@ -536,12 +538,19 @@ export function createMethods(
   // are created before prompt methods so prompt methods can resolve ACL principals.
   // The membership hook is late-bound: prompt methods do not exist yet here.
   const promptAccessInvalidator: { current?: () => Promise<void> } = {};
-  const roleDeps: RoleDeps = { getCache: deps.getCache };
+  function withRoleRecovery(invalidate?: (tenantId?: string) => Promise<void>): RoleMethods {
+    return createRoleMethods(mongoose, {
+      getCache: deps.getCache,
+      async invalidateRecoveredRole(tenantId) {
+        await Promise.all([invalidate?.(tenantId), promptAccessInvalidator.current?.()]);
+      },
+    });
+  }
   const userGroupDeps: UserGroupDeps = {
     getCache: deps.getCache,
     onMemberGroupsInvalidated: () => promptAccessInvalidator.current?.(),
   };
-  const roleMethods = createRoleMethods(mongoose, roleDeps);
+  const roleMethods = withRoleRecovery();
   const userGroupMethods = createUserGroupMethods(mongoose, userGroupDeps);
 
   const promptDeps: PromptDeps = {
@@ -589,6 +598,7 @@ export function createMethods(
     ...createResourceLockMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
     ...createPasskeyMethods(mongoose),
+    withRoleRecovery,
     ...roleMethods,
     ...createKeyMethods(mongoose),
     ...createFileMethods(mongoose),

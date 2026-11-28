@@ -149,7 +149,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     principalType: PrincipalType,
     fromPrincipalId: string | Types.ObjectId,
     toPrincipalId: string | Types.ObjectId,
-    options?: { tenantId?: string },
+    options?: { tenantId?: string; ids?: readonly string[] },
   ) => Promise<SystemGrantMove>;
   restoreMovedGrants: (
     principalType: PrincipalType,
@@ -668,13 +668,14 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     principalType: PrincipalType,
     fromPrincipalId: string | Types.ObjectId,
     toPrincipalId: string | Types.ObjectId,
-    options?: { tenantId?: string },
+    options?: { tenantId?: string; ids?: readonly string[] },
   ): Promise<SystemGrantMove> {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
     const source = normalizePrincipalId(fromPrincipalId, principalType);
     const grants = await SystemGrant.find({
       principalType,
       principalId: source,
+      ...(options?.ids && { _id: { $in: options.ids } }),
       ...grantScope(options?.tenantId),
     }).lean<ISystemGrant[]>();
     if (grants.length === 0) {

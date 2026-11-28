@@ -12,18 +12,21 @@ const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
 const requireReadRoles = requireCapability(SystemCapabilities.READ_ROLES);
 const requireManageRoles = requireCapability(SystemCapabilities.MANAGE_ROLES);
 
+const roles = db.withRoleRecovery(invalidateConfigCaches);
 const handlers = createAdminRolesHandlers({
   listRoles: db.listRoles,
   countRoles: db.countRoles,
   getRoleByName: db.getPartitionRole,
-  createRoleByName: db.createRoleByName,
+  createRoleByName: roles.createRoleByName,
   updateRoleByName: db.updateRoleByName,
   updateAccessPermissions: db.updateAccessPermissions,
-  deleteRoleByName: db.deleteRoleByName,
+  deleteRoleByName: roles.deleteRoleByName,
   findUser: db.findUser,
   updateUser: db.updateUser,
   prepareRoleMembers: db.prepareRoleMembers,
-  reserveRoleRename: db.reserveRoleRename,
+  confirmRoleProfile: db.confirmRoleProfile,
+  prepareRoleRename: db.prepareRoleRename,
+  reserveRoleRename: roles.reserveRoleRename,
   settleRoleRename: db.settleRoleRename,
   listUsersByRole: db.listUsersByRole,
   countUsersByRole: db.countUsersByRole,
@@ -33,7 +36,7 @@ const handlers = createAdminRolesHandlers({
   restoreConfig: db.restoreConfig,
   findConfigByPrincipal: db.findConfigByPrincipal,
   findGrantsForPrincipal: db.findGrantsForPrincipal,
-  renameConfigPrincipal: db.renameConfigPrincipal,
+  renameConfigPrincipal: db.moveRoleProfile,
   moveGrantsToPrincipal: db.moveGrantsToPrincipal,
   restoreMovedGrants: db.restoreMovedGrants,
   moveAclEntriesToPrincipal: db.moveAclEntriesToPrincipal,

@@ -105,6 +105,20 @@ const roleSchema: Schema<IRole> = new Schema({
         ttlMs: Number,
         owner: String,
         pending: Boolean,
+        warned: Boolean,
+        profileConfirmed: Boolean,
+        updatedDescription: String,
+        journal: {
+          type: new Schema(
+            {
+              profile: { type: String, default: null },
+              description: String,
+              grants: [String],
+              entries: [String],
+            },
+            { _id: false },
+          ),
+        },
       },
       { _id: false },
     ),

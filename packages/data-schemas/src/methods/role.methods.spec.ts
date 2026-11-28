@@ -13,6 +13,7 @@ import { createRoleMethods, RoleDeletionError, RoleConflictError } from './role'
 import { _resetStrictCache } from '../models/plugins/tenantIsolation';
 import { tenantStorage } from '~/config/tenantContext';
 import { createModels } from '../models';
+import logger from '~/config/winston';
 
 jest.mock('~/config/winston', () => ({
   error: jest.fn(),
@@ -1914,6 +1915,51 @@ describe('role tokens of a rename', () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  it('@scenario:interrupted-role-rename finishes the cascade after the role document commits', async () => {
+    const methods = createRoleMethods(mongoose);
+    await Role.init();
+    await methods.createRoleByName({ name: 'editor' });
+    const token = await methods.reserveRoleRename('editor', 'writer');
+    if (!token) throw new Error('Missing rename reservation');
+    await methods.prepareRoleRename(token);
+    await methods.updateRoleByName('editor', { name: 'writer' }, { renameToken: token });
+    await Role.updateOne({ name: 'writer' }, { $set: { 'rename.expires': new Date(0) } });
+
+    const restarted = createRoleMethods(mongoose);
+    await expect(restarted.createRoleByName({ name: 'editor' })).resolves.toMatchObject({
+      name: 'editor',
+    });
+    expect(await Role.findOne({ name: 'writer' }).select('+rename').lean()).not.toHaveProperty(
+      'rename',
+    );
+  });
+
+  it('@scenario:legacy-rename warns once and retains both reserved names across retries', async () => {
+    const methods = createRoleMethods(mongoose);
+    await methods.createRoleByName({ name: 'editor' });
+    const token = await methods.reserveRoleRename('editor', 'writer');
+    if (!token) throw new Error('Missing rename reservation');
+    await methods.updateRoleByName('editor', { name: 'writer' }, { renameToken: token });
+    await Role.updateOne({ name: 'writer' }, { $set: { 'rename.expires': new Date(0) } });
+    const warn = jest.mocked(logger.warn);
+    warn.mockClear();
+
+    const attempts = await Promise.allSettled(
+      ['editor', 'writer', 'editor'].map((name) =>
+        createRoleMethods(mongoose).createRoleByName({ name }),
+      ),
+    );
+    for (const result of attempts) {
+      expect(result).toMatchObject({ status: 'rejected', reason: expect.any(RoleConflictError) });
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('config profile, capability grants and ACL entries'),
+      expect.objectContaining({ from: 'editor', to: 'writer' }),
+    );
+    expect((await Role.findOne({ name: 'writer' }).select('+names').lean())?.names).toHaveLength(2);
   });
 
   it('@scenario:confirmed-membership-sweeps-recover reserves both names during a rename and recovers the old name on the next create', async () => {
