@@ -1396,6 +1396,7 @@ describe('primeResources', () => {
         [EToolResources.context]: {
           file_ids: ['ocr-file-1'],
         },
+        [EToolResources.file_search]: { file_ids: ['unverified'] },
       };
 
       const result = await primeResources({
@@ -1405,6 +1406,7 @@ describe('primeResources', () => {
         requestFileSet,
         attachments,
         tool_resources,
+        enabledToolResources: new Set([EToolResources.file_search]),
       });
 
       expect(logger.error).toHaveBeenCalledWith('Error priming resources', error);
