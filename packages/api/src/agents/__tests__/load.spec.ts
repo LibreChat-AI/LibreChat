@@ -1058,6 +1058,7 @@ describe('loadAgent', () => {
       {
         req: {
           user: { id: 'user123' },
+          body: { spec: 'mirrored-scoped-skills' },
           config: {
             config: {},
             fileStrategy: FileSources.local,
@@ -1454,10 +1455,14 @@ describe('loadAgent', () => {
   describe('added conversations inherit the composer toggles (#15277)', () => {
     const { EPHEMERAL_AGENT_ID } = Constants;
 
-    const addedReq = (ephemeralAgent?: TEphemeralAgent, spec?: Record<string, unknown>) =>
+    const addedReq = (
+      ephemeralAgent?: TEphemeralAgent,
+      spec?: Record<string, unknown>,
+      primarySpec?: string,
+    ) =>
       ({
         user: { id: 'user123' },
-        body: ephemeralAgent ? { ephemeralAgent } : {},
+        body: { ephemeralAgent, spec: primarySpec },
         config: {
           config: {},
           fileStrategy: FileSources.local,
@@ -1547,7 +1552,7 @@ describe('loadAgent', () => {
       const { EPHEMERAL_AGENT_ID: EID } = Constants;
       const result = await loadAddedAgent(
         {
-          req: addedReq({ web_search: false }, { hideBadgeRow: true }),
+          req: addedReq({ web_search: false }, { hideBadgeRow: true }, 'added-spec'),
           conversation: addedConversation,
           primaryAgent: { id: EID as string, tools: ['web_search'] } as LibreChatAgent,
         },
@@ -1633,7 +1638,7 @@ describe('loadAgent', () => {
 
     test('the mirrored-tools branch applies the spec artifacts too', async () => {
       const { EPHEMERAL_AGENT_ID: EID } = Constants;
-      const req = addedReq(undefined, { artifacts: true });
+      const req = addedReq(undefined, { artifacts: true }, 'added-spec');
 
       /** This branch returns early, so every spec-configured capability has to
        *  be resolved before it, not after. */
@@ -1653,7 +1658,7 @@ describe('loadAgent', () => {
     test('a composer skills opt-out reaches the mirrored-tools branch too', async () => {
       const result = await loadAddedAgent(
         {
-          req: addedReq({ skills: false }, { skills: ['brand-writer'] }),
+          req: addedReq({ skills: false }, { skills: ['brand-writer'] }, 'added-spec'),
           conversation: addedConversation,
           primaryAgent: {
             id: EPHEMERAL_AGENT_ID as string,
