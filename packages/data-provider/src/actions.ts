@@ -122,15 +122,31 @@ function openAPISchemaToZod(
   if (schema.allOf?.length) {
     const members = conjuncts(schema, components, budget, depth);
     const type = members.find((member) => member.type)?.type;
-    if (type === 'object' && members.every((member) => !member.type || member.type === 'object')) {
+    const objectConstraints = members.some((member) => member.properties || member.required);
+    if (
+      (type === 'object' || (!type && objectConstraints)) &&
+      members.every((member) => !member.type || member.type === 'object')
+    ) {
       const object = mergeFields(members, components, budget);
-      return openAPISchemaToZod(
-        { ...object, type } as OpenAPISchema,
+      const validator = openAPISchemaToZod(
+        { ...object, type: 'object' } as OpenAPISchema,
         components,
         budget,
         depth + 1,
         ancestors,
       );
+      if (type || !validator) {
+        return validator;
+      }
+      // Without an explicit type, object keywords only constrain object instances.
+      return z.union([
+        validator,
+        z.string(),
+        z.number(),
+        z.boolean(),
+        z.null(),
+        z.array(z.unknown()),
+      ]);
     }
     if (members.length > SCHEMA_DEPTH_LIMIT) {
       throw new Error('OpenAPI intersection exceeds the conversion limit');
@@ -630,68 +646,73 @@ export function openapiToFunction(
         required: [],
       };
 
-      // Merge path-item-level parameters with operation-level parameters.
-      // Operation-level parameters win when (name, in) collides (per OpenAPI 3.0 §4.8.9).
-      const operationParamKeys = new Set(
-        (operationObj.parameters ?? []).map((p) => {
-          const resolved = resolveRef(p, openapiSpec.components) as OpenAPIV3.ParameterObject;
-          return `${resolved.name}:${resolved.in}`;
-        }),
-      );
-      const mergedParameters = [
-        ...pathItemParameters.filter((p) => {
-          const resolved = resolveRef(p, openapiSpec.components) as OpenAPIV3.ParameterObject;
-          return !operationParamKeys.has(`${resolved.name}:${resolved.in}`);
-        }),
-        ...(operationObj.parameters ?? []),
-      ];
-
-      if (mergedParameters.length > 0) {
-        for (const param of mergedParameters) {
-          const resolvedParam = resolveRef(
-            param,
-            openapiSpec.components,
-          ) as OpenAPIV3.ParameterObject;
-
-          const paramName = resolvedParam.name;
-          if (!paramName || !resolvedParam.schema) {
-            continue;
-          }
-
-          const paramSchema = resolveRef(
-            resolvedParam.schema,
-            openapiSpec.components,
-          ) as OpenAPIV3.SchemaObject;
-
-          parametersSchema.properties[paramName] = paramSchema;
-          if (resolvedParam.required) {
-            parametersSchema.required.push(paramName);
-          }
-          // Record the parameter location from the OpenAPI "in" field.
-          paramLocations[paramName] =
-            resolvedParam.in === 'query' ||
-            resolvedParam.in === 'path' ||
-            resolvedParam.in === 'header' ||
-            resolvedParam.in === 'body'
-              ? resolvedParam.in
-              : 'query';
-        }
-      }
-
       let contentType = '';
+      let resolvedSchema: OpenAPIV3.SchemaObject = {};
       if (operationObj.requestBody) {
         const requestBody = operationObj.requestBody as RequestBodyObject;
         const content = requestBody.content;
         contentType = Object.keys(content ?? {})[0];
         const schema = content?.[contentType]?.schema;
         const body = resolveRef(schema ?? {}, openapiSpec.components);
-        const resolvedSchema = body.allOf
+        resolvedSchema = body.allOf
           ? mergeFields(
               conjuncts(body, openapiSpec.components, budget, 0),
               openapiSpec.components,
               budget,
             )
           : body;
+        contentType = contentType ?? 'application/json';
+      }
+
+      const operationParams = (operationObj.parameters ?? []).map((param) =>
+        resolveRef(param, openapiSpec.components),
+      );
+      const names = new Set(operationParams.map((param) => param.name));
+      const overrides = new Set(operationParams.map((param) => `${param.in}:${param.name}`));
+      const inherited = pathItemParameters
+        .map((param) => resolveRef(param, openapiSpec.components))
+        .filter((param) => {
+          if (overrides.has(`${param.in}:${param.name}`)) {
+            return false;
+          }
+          if (
+            names.has(param.name) ||
+            (resolvedSchema.properties &&
+              Object.prototype.hasOwnProperty.call(resolvedSchema.properties, param.name))
+          ) {
+            console.warn(
+              'Ignoring an inherited OpenAPI parameter that conflicts with an operation or body field.',
+            );
+            return false;
+          }
+          return true;
+        });
+      for (const resolvedParam of [...inherited, ...operationParams]) {
+        const paramName = resolvedParam.name;
+        if (!paramName || !resolvedParam.schema) {
+          continue;
+        }
+
+        const paramSchema = resolveRef(
+          resolvedParam.schema,
+          openapiSpec.components,
+        ) as OpenAPIV3.SchemaObject;
+
+        parametersSchema.properties[paramName] = paramSchema;
+        if (resolvedParam.required) {
+          parametersSchema.required.push(paramName);
+        }
+        // Record the parameter location from the OpenAPI "in" field.
+        paramLocations[paramName] =
+          resolvedParam.in === 'query' ||
+          resolvedParam.in === 'path' ||
+          resolvedParam.in === 'header' ||
+          resolvedParam.in === 'body'
+            ? resolvedParam.in
+            : 'query';
+      }
+
+      if (operationObj.requestBody) {
         parametersSchema.properties = {
           ...parametersSchema.properties,
           ...resolvedSchema.properties,
@@ -705,8 +726,6 @@ export function openapiToFunction(
             paramLocations[key] = 'body';
           }
         }
-
-        contentType = contentType ?? 'application/json';
       }
 
       const functionSignature = new FunctionSignature(

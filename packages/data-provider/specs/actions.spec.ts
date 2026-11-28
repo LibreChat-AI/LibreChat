@@ -1590,6 +1590,43 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
   };
 
   describe('path-item level parameters', () => {
+    it('keeps operation and body fields when an inherited name is ambiguous', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const post = jest.fn();
+      mockedAxios.create.mockReturnValue({ post } as unknown as ReturnType<typeof axios.create>);
+      const { functionSignatures, requestBuilders } = openapiToFunction({
+        ...baseSpec,
+        paths: {
+          '/items/{id}': {
+            parameters: [
+              { name: 'id', in: 'query', required: true, schema: { type: 'string' } },
+              { name: 'note', in: 'header', required: true, schema: { type: 'number' } },
+            ],
+            post: {
+              operationId: 'update',
+              parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'number' } }],
+              requestBody: {
+                content: {
+                  'application/json': {
+                    schema: { type: 'object', properties: { note: { type: 'string' } } },
+                  },
+                },
+              },
+              responses: {},
+            },
+          },
+        },
+      });
+      expect(functionSignatures[0].parameters.required).toEqual(['id']);
+      expect(warn).toHaveBeenCalledTimes(2);
+      await requestBuilders.update.setParams({ id: 3, note: 'hello' }).execute();
+      expect(post).toHaveBeenCalledWith(
+        'https://api.example.com/items/3',
+        { note: 'hello' },
+        { headers: { 'Content-Type': 'application/json' }, params: {} },
+      );
+    });
+
     it('merges shared path-item parameters into all operations', () => {
       const spec: OpenAPIV3.Document = {
         ...baseSpec,
