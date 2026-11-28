@@ -120,28 +120,28 @@ function openAPISchemaToZod(
 ): z.ZodTypeAny | undefined {
   countSchemaWork(budget, depth);
   if (schema.allOf?.length) {
-    const { allOf, ...outer } = schema;
-    const members = [
-      ...new Set(
-        allOf.map((member) => {
-          countSchemaWork(budget, depth);
-          return resolveRef(member, components);
-        }),
-      ),
-      outer,
-    ];
+    const members = conjuncts(schema, components, budget, depth);
     const type = members.find((member) => member.type)?.type;
-    const required =
-      type === 'object'
-        ? [...new Set(members.flatMap((member) => member.required ?? []))]
-        : undefined;
+    if (type === 'object' && members.every((member) => !member.type || member.type === 'object')) {
+      const object = mergeFields(members, components, budget);
+      return openAPISchemaToZod(
+        { ...object, type } as OpenAPISchema,
+        components,
+        budget,
+        depth + 1,
+        ancestors,
+      );
+    }
+    if (members.length > SCHEMA_DEPTH_LIMIT) {
+      throw new Error('OpenAPI intersection exceeds the conversion limit');
+    }
     return members.reduce<z.ZodTypeAny>((result, member) => {
       if (ancestors.has(member)) {
         return result;
       }
       ancestors.add(member);
       const validator = openAPISchemaToZod(
-        { type, ...member, required: required ?? member.required } as OpenAPISchema,
+        { type, ...member, allOf: undefined } as OpenAPISchema,
         components,
         budget,
         depth + 1,
@@ -533,30 +533,38 @@ function countSchemaWork(budget: { remaining: number }, depth: number) {
   }
 }
 
-/** Each distinct conjunct contributes its fields once, including shared component schemas. */
-function flattenAllOf(
-  schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject | undefined,
+/** A component can occur in several branches of the same conjunction. */
+function conjuncts(
+  root: OpenAPIV3.SchemaObject,
   components: OpenAPIV3.ComponentsObject | undefined,
   budget: { remaining: number },
-): OpenAPIV3.SchemaObject {
-  const root = resolveRef(schema ?? {}, components);
-  if (!root.allOf) {
-    return root;
-  }
+  depth: number,
+) {
   const seen = new Set<OpenAPIV3.SchemaObject>();
-  const properties = new Map<string, OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject>();
-  const required = new Set<string>();
-  function collect(member: OpenAPIV3.SchemaObject, depth: number) {
-    countSchemaWork(budget, depth);
+  function visit(member: OpenAPIV3.SchemaObject, level: number) {
+    countSchemaWork(budget, level);
     if (seen.has(member)) {
       return;
     }
     seen.add(member);
     for (const child of member.allOf ?? []) {
-      collect(resolveRef(child, components), depth + 1);
+      visit(resolveRef(child, components), level + 1);
     }
+  }
+  visit(root, depth);
+  return [...seen];
+}
+
+function mergeFields(
+  members: OpenAPIV3.SchemaObject[],
+  components: OpenAPIV3.ComponentsObject | undefined,
+  budget: { remaining: number },
+): OpenAPIV3.SchemaObject {
+  const properties = new Map<string, OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject>();
+  const required = new Set<string>();
+  for (const member of members) {
     for (const [key, value] of Object.entries(member.properties ?? {})) {
-      countSchemaWork(budget, depth);
+      countSchemaWork(budget, 0);
       const previous = properties.get(key);
       properties.set(
         key,
@@ -566,11 +574,10 @@ function flattenAllOf(
       );
     }
     for (const key of member.required ?? []) {
-      countSchemaWork(budget, depth);
+      countSchemaWork(budget, 0);
       required.add(key);
     }
   }
-  collect(root, 0);
   return { properties: Object.fromEntries(properties), required: [...required] };
 }
 
@@ -677,7 +684,14 @@ export function openapiToFunction(
         const content = requestBody.content;
         contentType = Object.keys(content ?? {})[0];
         const schema = content?.[contentType]?.schema;
-        const resolvedSchema = flattenAllOf(schema, openapiSpec.components, budget);
+        const body = resolveRef(schema ?? {}, openapiSpec.components);
+        const resolvedSchema = body.allOf
+          ? mergeFields(
+              conjuncts(body, openapiSpec.components, budget, 0),
+              openapiSpec.components,
+              budget,
+            )
+          : body;
         parametersSchema.properties = {
           ...parametersSchema.properties,
           ...resolvedSchema.properties,

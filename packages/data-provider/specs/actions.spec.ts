@@ -1781,7 +1781,7 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
         },
         components: {
           schemas: {
-            Named: { type: 'object', properties: { name: { type: 'string' } } },
+            Named: { allOf: [{ type: 'object', properties: { name: { type: 'string' } } }] },
             ScrapeOptions: {
               type: 'object',
               properties: {
