@@ -2,7 +2,7 @@ import type { MediaJobCreateData, MediaJobRecord } from '@librechat/data-schemas
 import type { SpeechProviderClient } from '~/speech/types';
 import type { MediaBilling } from '~/media/billing';
 import type { ServerRequest } from '~/types';
-import { allocateSceneSeconds } from './ownVoice';
+import { allocateSceneSeconds, sceneSecondsFromMarkers } from './ownVoice';
 import { createClipNarrationService } from '../narration';
 import { mp3, opus, wav } from '../audio.fixture';
 import { createClipWizard } from './index';
@@ -194,5 +194,54 @@ describe('render with own voice', () => {
     const { wizard } = setup(other);
     expect((await wizard.render(request(body('file-mp3')))).status).toBe(200);
     expect((await wizard.render(request(body('file-opus')))).status).toBe(200);
+  });
+});
+
+describe('scene markers', () => {
+  const files = { 'file-own-1': { owner: 'u1', buffer: wav(20), type: 'audio/wav' } };
+  const withMarkers = (markers: number[]) => ({
+    storyboard,
+    settings: { ownVoice: { fileId: 'file-own-1', markers } },
+  });
+  const secsOf = (createMediaJob: jest.Mock) =>
+    (
+      createMediaJob.mock.calls[0][0].payload as {
+        request: { storyboard: { scenes: Array<{ durationSec: number }> } };
+      }
+    ).request.storyboard.scenes.map((scene) => scene.durationSec);
+
+  it('sets scene lengths from the marks, not from the text share', async () => {
+    const { wizard, createMediaJob } = setup(files);
+    expect((await wizard.render(request(withMarkers([12.34])))).status).toBe(200);
+    expect(secsOf(createMediaJob as unknown as jest.Mock)).toEqual([12.3, 7.7]);
+  });
+
+  it('refuses a wrong count, scenes under 1 s or over 30 s, and marks outside the audio', async () => {
+    const { wizard, createMediaJob } = setup(files);
+    for (const markers of [[], [5, 10], [0.5], [19.5], [25], [-1]]) {
+      const reply = await wizard.render(request(withMarkers(markers)));
+      if (markers.length === 0) {
+        expect(reply.status).toBe(200);
+        continue;
+      }
+      expect(reply.status).toBeGreaterThanOrEqual(400);
+    }
+    expect(createMediaJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('sceneSecondsFromMarkers checks count and bounds', () => {
+    expect(sceneSecondsFromMarkers([5, 12], 3, 20)).toEqual([5, 7, 8]);
+    expect(sceneSecondsFromMarkers([12, 5], 3, 20)).toBeNull();
+    expect(sceneSecondsFromMarkers([40], 2, 90)).toBeNull();
+    expect(sceneSecondsFromMarkers([Number.NaN], 2, 20)).toBeNull();
+  });
+
+  it('the speech-to-text flag does not change timing while it is unbuilt', async () => {
+    const { wizard, createMediaJob } = setup(files);
+    const reply = await wizard.render(
+      request({ storyboard, settings: { ownVoice: { fileId: 'file-own-1' } } }, { enabled: true, sttAlign: true }),
+    );
+    expect(reply.status).toBe(200);
+    expect(secsOf(createMediaJob as unknown as jest.Mock)).toEqual([15, 5]);
   });
 });

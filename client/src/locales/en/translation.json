@@ -4872,5 +4872,10 @@
   "com_clipwizard_own_approx": "Scene and caption timing is approximate: it follows the length of each scene's text, not the words you said. Edit the narration text so each scene's text matches what you say.",
   "com_clipwizard_own_remove": "Remove my voice",
   "com_clipwizard_own_too_big": "This audio is larger than {{0}} MB.",
-  "com_clipwizard_own_mic_denied": "The microphone could not be used. Allow access to it, or upload a file instead."
+  "com_clipwizard_own_mic_denied": "The microphone could not be used. Allow access to it, or upload a file instead.",
+  "com_clipwizard_own_mark": "Next scene starts here",
+  "com_clipwizard_own_markers_hint": "For exact timing, play your audio and tap the button at the moment each new scene should begin (the first scene starts at 0).",
+  "com_clipwizard_own_markers_count": "Marked {{0}} of {{1}} scene starts.",
+  "com_clipwizard_own_markers_clear": "Clear marks",
+  "com_clipwizard_own_markers_set": "Scene lengths follow your marks. Captions inside a scene are still spread by text length. You need one mark fewer than the number of scenes, and each scene must last 1 to 30 seconds."
 }

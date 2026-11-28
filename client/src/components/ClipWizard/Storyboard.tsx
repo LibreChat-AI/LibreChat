@@ -127,7 +127,13 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
       {
         storyboard: target,
         settings: {
-          ...(ownVoice ? { ownVoice: { fileId: ownVoice.fileId } } : voiceId ? { voiceId } : {}),
+          ...(ownVoice
+            ? {
+                ownVoice: {
+                  fileId: ownVoice.fileId,
+                  ...(ownVoice.markers?.length ? { markers: ownVoice.markers } : {}),
+                },
+              } : voiceId ? { voiceId } : {}),
           images,
         },
       },
