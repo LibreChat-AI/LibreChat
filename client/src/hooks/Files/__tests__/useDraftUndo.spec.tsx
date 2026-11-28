@@ -2,14 +2,13 @@ import { createStore, Provider } from 'jotai';
 import { act, renderHook } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
-import type { TFile } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { clearAllDrafts } from '~/utils/drafts';
 import useDraftUndo from '../useDraftUndo';
 
 const chip = { file_id: 'staged', filename: 'notes.txt', size: 5, progress: 1 };
 const other = { ...chip, file_id: 'second' };
-const files = [chip, other] as TFile[];
+const files = [chip, other];
 
 function setup() {
   const store = createStore();

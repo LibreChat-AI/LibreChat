@@ -7,7 +7,9 @@ import { getComposerDraftId, watchDraftDiscard } from '~/utils/drafts';
 import useSetFilesToDelete from './useSetFilesToDelete';
 
 export type RestoreAttachments = (restored: string[]) => void;
-export type CaptureAttachments = (files: TFile[]) => RestoreAttachments;
+export type CaptureAttachments = (
+  files: Pick<TFile, 'file_id' | 'temp_file_id'>[],
+) => RestoreAttachments;
 
 /** Capture only the chips present in this pane before the request. The toast
  * may restore them after the server acknowledges Undo on the same draft. */
