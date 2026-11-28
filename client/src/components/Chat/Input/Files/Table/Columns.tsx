@@ -1,4 +1,5 @@
 /* eslint-disable react-hooks/rules-of-hooks */
+import { useTranslation } from 'react-i18next';
 import { FileSources, FileContext } from 'librechat-data-provider';
 import { ArrowUpDown, ArrowUp, ArrowDown, Database } from 'lucide-react';
 import { ImagePreview, FilePreview, getFileType } from '@librechat/chat/components';
@@ -164,7 +165,9 @@ export const columns: ColumnDef<TFile>[] = [
     },
     cell: ({ row }) => {
       const isSmallScreen = useMediaQuery('(max-width: 768px)');
-      return formatDate(row.original.updatedAt?.toString() ?? '', isSmallScreen);
+      const { i18n } = useTranslation();
+      const locale = i18n.resolvedLanguage ?? i18n.language;
+      return formatDate(row.original.updatedAt?.toString() ?? '', isSmallScreen, locale);
     },
   },
   {
