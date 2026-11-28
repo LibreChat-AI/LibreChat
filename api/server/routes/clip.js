@@ -37,6 +37,7 @@ router.post('/wizard/chat', clipWizardLlmLimiter, handle('chat', (req) => clipWi
 router.post('/wizard/edit', clipWizardLlmLimiter, handle('edit', (req) => clipWizard.edit(req)));
 router.post('/wizard/scene-svg', clipWizardLlmLimiter, handle('scene-svg', (req) => clipWizard.sceneSvg(req)));
 router.post('/wizard/scene-upload', clipWizardStyleLimiter, handle('scene-upload', (req) => clipWizard.sceneUpload(req)));
+router.post('/wizard/voice-upload', clipWizardStyleLimiter, handle('voice-upload', (req) => clipWizard.voiceUpload(req)));
 router.post('/wizard/estimate', handle('estimate', (req) => clipWizard.estimate(req)));
 router.post('/wizard/render', handle('render', (req) => clipWizard.render(req)));
 

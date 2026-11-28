@@ -13,6 +13,7 @@ import {
   clipWizardSettingsAtom,
   clipWizardStepAtom,
   clipWizardVoiceIdAtom,
+  clipWizardOwnVoiceAtom,
 } from '~/store/clipWizard';
 import { useClipVoiceSampleMutation } from '~/data-provider';
 import StyleSamples, { StyleSample } from './StyleSamples';
@@ -20,6 +21,7 @@ import { clipWizardErrorCode } from './errors';
 import { useLocalize } from '~/hooks';
 import Notice from './Notice';
 import Model from './Model';
+import OwnVoice from './OwnVoice';
 
 type SampleState =
   | { voiceId: string; status: 'loading' }
@@ -193,6 +195,7 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
   const localize = useLocalize();
   const [settings, setSettings] = useAtom(clipWizardSettingsAtom);
   const [voiceId, setVoiceId] = useAtom(clipWizardVoiceIdAtom);
+  const [ownVoice, setOwnVoice] = useAtom(clipWizardOwnVoiceAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
   const sample = useClipVoiceSampleMutation();
   const [state, setState] = useState<SampleState | undefined>();
@@ -283,8 +286,11 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
                 <input
                   type="radio"
                   name="clipwizard-voice"
-                  checked={voiceId === ''}
-                  onChange={() => setVoiceId('')}
+                  checked={voiceId === '' && !ownVoice}
+                  onChange={() => {
+                    setVoiceId('');
+                    setOwnVoice(null);
+                  }}
                 />
                 {localize('com_clipwizard_voice_none')}
               </label>
@@ -293,14 +299,18 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
               <VoiceRow
                 key={voice.id}
                 voice={voice}
-                selected={voiceId === voice.id}
-                onSelect={() => setVoiceId(voice.id)}
+                selected={voiceId === voice.id && !ownVoice}
+                onSelect={() => {
+                  setVoiceId(voice.id);
+                  setOwnVoice(null);
+                }}
                 state={state?.voiceId === voice.id ? state : undefined}
                 onPlay={() => onPlay(voice.id)}
               />
             ))}
           </ul>
         )}
+        {config.ownVoice.enabled ? <OwnVoice config={config} /> : null}
       </fieldset>
       <div className="flex gap-2">
         <Button variant="outline" onClick={() => setStep('topic')}>

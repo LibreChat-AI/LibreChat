@@ -4834,5 +4834,18 @@
   "com_clipwizard_img_too_big": "This file is larger than {{0}} MB.",
   "com_clipwizard_img_current_ai": "AI picture (made at render)",
   "com_clipwizard_img_current_file": "Your own picture",
-  "com_clipwizard_img_current_other": "A picture is set"
+  "com_clipwizard_img_current_other": "A picture is set",
+  "com_clipwizard_error_audio": "This audio cannot be used. Use an MP3, WAV, OGG, WebM or M4A file that is within the size and length limits and long enough for the scenes.",
+  "com_clipwizard_own_title": "My own voice",
+  "com_clipwizard_own_hint": "Upload an audio file or record here, up to {{0}} seconds and {{1}} MB. Nothing is spoken by AI, so there is no narration charge.",
+  "com_clipwizard_own_upload": "Upload audio",
+  "com_clipwizard_own_record": "Record",
+  "com_clipwizard_own_stop": "Stop recording",
+  "com_clipwizard_own_recording": "Recording…",
+  "com_clipwizard_own_preview": "Preview of your voice",
+  "com_clipwizard_own_ready": "Your voice is ready ({{0}} seconds). Scene lengths will follow it.",
+  "com_clipwizard_own_approx": "Scene and caption timing is approximate: it follows the length of each scene's text, not the words you said. Edit the narration text so each scene's text matches what you say.",
+  "com_clipwizard_own_remove": "Remove my voice",
+  "com_clipwizard_own_too_big": "This audio is larger than {{0}} MB.",
+  "com_clipwizard_own_mic_denied": "The microphone could not be used. Allow access to it, or upload a file instead."
 }

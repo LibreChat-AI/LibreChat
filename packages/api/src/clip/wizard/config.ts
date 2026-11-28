@@ -71,6 +71,11 @@ export function wizardConfigBody(
       upload: config.wizard.sceneImages.upload,
       maxUploadMb: config.wizard.sceneImages.maxUploadMb,
     },
+    ownVoice: {
+      enabled: config.wizard.ownVoice.enabled,
+      maxUploadMb: config.wizard.ownVoice.maxUploadMb,
+      maxSeconds: Math.min(config.wizard.ownVoice.maxSeconds, config.maxDurationSec),
+    },
     preview: config.preview,
     themes: CLIP_THEMES.map((id) => ({ id, label: CLIP_THEME_LABELS[id] })),
     imageSources: {

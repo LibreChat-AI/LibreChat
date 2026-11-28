@@ -4830,5 +4830,18 @@
   "com_clipwizard_img_too_big": "این فایل از {{0}} مگابایت بزرگ‌تر است.",
   "com_clipwizard_img_current_ai": "تصویر هوش مصنوعی (هنگام ساخت ساخته می‌شود)",
   "com_clipwizard_img_current_file": "تصویر خودتان",
-  "com_clipwizard_img_current_other": "تصویر تنظیم شده است"
+  "com_clipwizard_img_current_other": "تصویر تنظیم شده است",
+  "com_clipwizard_error_audio": "این صدا قابل استفاده نیست. فایل MP3، WAV، OGG، WebM یا M4A در حد اندازه و مدت مجاز و به اندازه کافی بلند برای صحنه‌ها استفاده کنید.",
+  "com_clipwizard_own_title": "صدای خودم",
+  "com_clipwizard_own_hint": "یک فایل صوتی بارگذاری کنید یا همین جا ضبط کنید، تا {{0}} ثانیه و {{1}} مگابایت. هوش مصنوعی چیزی نمی‌خواند و هزینه‌ای برای گوینده گرفته نمی شود.",
+  "com_clipwizard_own_upload": "بارگذاری صدا",
+  "com_clipwizard_own_record": "ضبط",
+  "com_clipwizard_own_stop": "پایان ضبط",
+  "com_clipwizard_own_recording": "در حال ضبط…",
+  "com_clipwizard_own_preview": "پیش‌نمایش صدای شما",
+  "com_clipwizard_own_ready": "صدای شما آماده است ({{0}} ثانیه). طول صحنه‌ها از آن پیروی می‌کند.",
+  "com_clipwizard_own_approx": "زمان‌بندی صحنه‌ها و زیرنویس تقریبی است: بر پایه طول متن هر صحنه تعیین می شود، نه کلماتی که گفته اید. متن گفتار هر صحنه را با آنچه می‌گویید هم‌خوان کنید.",
+  "com_clipwizard_own_remove": "حذف صدای من",
+  "com_clipwizard_own_too_big": "این صدا بزرگ‌تر از {{0}} مگابایت است.",
+  "com_clipwizard_own_mic_denied": "میکروفون در دسترس نبود. دسترسی به آن را مجاز کنید یا به جای آن فایل بارگذاری کنید."
 }

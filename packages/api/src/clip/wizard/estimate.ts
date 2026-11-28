@@ -27,7 +27,7 @@ export async function estimateStoryboard(
     return resolved.reply;
   }
   const { config, pick, capCredits } = resolved.value;
-  const voice = settings.voiceId ? { mode: 'tts', voice: settings.voiceId } : { mode: 'none' };
+  const voice = settings.voiceId && !settings.ownVoice ? { mode: 'tts', voice: settings.voiceId } : { mode: 'none' };
   const parsed = parseClipInput(
     {
       ...storyboard,

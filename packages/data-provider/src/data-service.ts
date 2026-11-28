@@ -52,6 +52,8 @@ import type {
   TClipWizardSceneSvgResponse,
   TClipWizardSceneUploadRequest,
   TClipWizardSceneUploadResponse,
+  TClipWizardVoiceUploadRequest,
+  TClipWizardVoiceUploadResponse,
   TClipWizardStyleSampleRequest,
   TClipWizardStyleSampleResponse,
   TClipWizardVoiceSampleRequest,
@@ -253,6 +255,12 @@ export function sceneUploadClipWizard(
   payload: TClipWizardSceneUploadRequest,
 ): Promise<TClipWizardSceneUploadResponse> {
   return request.post(endpoints.clipWizardSceneUpload(), payload);
+}
+
+export function voiceUploadClipWizard(
+  payload: TClipWizardVoiceUploadRequest,
+): Promise<TClipWizardVoiceUploadResponse> {
+  return request.post(endpoints.clipWizardVoiceUpload(), payload);
 }
 
 export function estimateClipWizard(

@@ -162,6 +162,21 @@ test('scenes audio lengthens a scene to its own audio and times captions by char
   });
 });
 
+test('upload audio gets approximate captions spread over each scene', async () => {
+  const calls = {};
+  await withServer({ ...fakeImpls(calls), probeImpl: async () => 4 }, async ({ base }) => {
+    const body = { storyboard: storyboard(), assets: { voice: wavAsset }, audio: { mode: 'upload', asset: 'voice' } };
+    const job = await waitFor(base, (await (await post(base, body)).json()).jobId);
+    assert.equal(job.state, 'done');
+    const props = calls.render.inputProps;
+    assert.equal(props.narration.length, 0);
+    assert.deepEqual(props.words, [
+      { text: 'Hello', start: 0, end: 30 },
+      { text: 'there', start: 30, end: 60 },
+    ]);
+  });
+});
+
 test('scenes audio never shortens a long scene', async () => {
   const calls = {};
   await withServer(fakeImpls(calls), async ({ base }) => {

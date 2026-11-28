@@ -7,6 +7,27 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.30] - 2026-11-30
+
+### Added
+- «My own voice» in the clip wizard voice step: upload an audio file or record in the browser,
+  hear it, and use it instead of a synthetic voice. No speech call is made and no narration is
+  charged (the estimate shows zero narration). New endpoint `POST /wizard/voice-upload` and
+  `settings.ownVoice: { fileId }` on render and estimate.
+- `packages/api/src/clip/audioProbe.ts`: types audio by its magic bytes (mp3, wav, ogg, webm, m4a)
+  and reads the real length from the file (recordings without a declared length included). The
+  render re-reads the owner's file, so a client-sent length is never trusted; another user's file
+  is refused. New error code `invalid_audio` with English and Persian copy.
+- Scene lengths follow the audio: its length is shared among the scenes by narration characters
+  (1 to 30 s each, summing to the audio length). The render worker spreads each scene's words over
+  that scene for captions with the user's audio. **Word timing is approximate**; the UI says so.
+- Config `clipTools.wizard.ownVoice` (`enabled` default off, `maxUploadMb` up to 2, `maxSeconds`
+  default 90, never above `maxDurationSec`).
+
+### Not included
+- Marking scene breaks by hand, and a separate delete of the audio after render (it is removed by
+  the normal file retention).
+
 ## [0.40.29] - 2026-11-30
 
 ### Added

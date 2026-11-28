@@ -81,6 +81,7 @@ export const STATUS: Record<TClipWizardErrorCode, number> = {
   model_unavailable: 422,
   script_too_long: 422,
   invalid_image: 422,
+  invalid_audio: 422,
   server_error: 500,
 };
 

@@ -508,6 +508,18 @@ async function buildAudio(ctx, job, prepared, assetRefs) {
         job.warnings.push(`audio_trimmed: the uploaded audio is ${Math.round(sec)}s; the clip stops at ${prepared.maxDurationSec}s`);
       }
     }
+    /** Captions for the user's own voice: no word times exist, so each scene's words are spread over that scene (approximate) */
+    const timeline = computeTimeline(scenes);
+    scenes.forEach((scene, index) => {
+      const from = timeline.scenes[index].from;
+      for (const word of proportionalWords(scene.narration, scene.durationSec)) {
+        words.push({
+          text: word.text,
+          start: from + Math.round((word.startMs / 1000) * FPS),
+          end: from + Math.round((word.endMs / 1000) * FPS),
+        });
+      }
+    });
   }
   const total = scenes.reduce((s, scene) => s + scene.durationSec, 0);
   if (total > prepared.maxDurationSec + 0.05) {
