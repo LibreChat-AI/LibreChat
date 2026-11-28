@@ -6,7 +6,7 @@ import { missingGlyphs } from './glyphs.mjs';
 import { resolveIcon } from './icons.mjs';
 
 export const FPS = 30;
-export const HARD_MAX_DURATION_SEC = 180;
+export const HARD_MAX_DURATION_SEC = 300;
 export const MAX_SCENES = 30;
 export const SCENE_MIN_SEC = 1;
 export const SCENE_MAX_SEC = 30;

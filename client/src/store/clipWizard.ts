@@ -4,6 +4,7 @@ import type {
   TClipWizardEstimateResponse,
   TClipWizardImages,
   TClipWizardPreviewResponse,
+  TClipWizardScriptResult,
 } from 'librechat-data-provider';
 
 export const CLIP_WIZARD_STEPS = ['topic', 'settings', 'storyboard', 'preview', 'render'] as const;
@@ -33,6 +34,8 @@ export const clipWizardTopicAtom = atom('');
 export const clipWizardModeAtom = atom<'topic' | 'script'>('topic');
 /** The user's own script, kept apart from the topic so switching tabs loses nothing */
 export const clipWizardScriptAtom = atom('');
+/** What became of the pasted script in the last draft, so the storyboard step can show what was kept */
+export const clipWizardScriptResultAtom = atom<TClipWizardScriptResult | null>(null);
 export const clipWizardSettingsAtom = atom<ClipWizardSettingsState>(DEFAULT_CLIP_WIZARD_SETTINGS);
 export const clipWizardStoryboardAtom = atom<ClipWizardStoryboardState | null>(null);
 /** A catalogue voice id; empty renders without narration */
@@ -95,6 +98,7 @@ export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardTopicAtom, '');
   set(clipWizardModeAtom, 'topic');
   set(clipWizardScriptAtom, '');
+  set(clipWizardScriptResultAtom, null);
   set(clipWizardSettingsAtom, DEFAULT_CLIP_WIZARD_SETTINGS);
   set(clipWizardStoryboardAtom, null);
   set(clipWizardVoiceIdAtom, '');

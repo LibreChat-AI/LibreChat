@@ -580,12 +580,16 @@ officeTools:
 # photos need PEXELS_API_KEY on the api.
 clipTools:
   clip: true
-  maxDurationSec: 90
+  # Longest clip (hard cap 300). 240 fits a 3 to 4 minute script whole; not yet timed on the worker,
+  # so lower it to 90 if renders time out. Keep renderTimeoutSec above renderSecPerClipSec x length.
+  maxDurationSec: 240
   height: 720
-  maxScenes: 20
+  maxScenes: 30
   maxJobsPerUser: 3
-  renderTimeoutSec: 600
-  queueTimeoutSec: 900
+  renderTimeoutSec: 1200
+  # Assumed render seconds per clip second, only for the time estimate shown to the user
+  renderSecPerClipSec: 2
+  queueTimeoutSec: 1800
   preview: true
   previewTimeoutSec: 120
   previewStills: 6
@@ -616,8 +620,10 @@ clipTools:
       chatHistoryTurns: 10
       maxChatChars: 2000
       # Longest script pasted in the «متن من» tab. A script over maxDurationSec is split into parts
-      # (each made as its own clip); maxDurationSec stays 90, see CHANGELOG 0.40.26.
+      # (each made as its own clip) only after the user chooses; see CHANGELOG 0.40.26 and 0.40.31.
       maxScriptChars: 12000
+      # Output tokens for a script draft (the storyboard repeats the text); grows with the script
+      scriptMaxOutputTokens: 16000
     # AI images in the wizard stay OFF until the owner sets enabled: true (this or aiImages above).
     # maxCreditsPerClip caps one clip's AI images in credits (0 = only maxAiImages applies).
     images:

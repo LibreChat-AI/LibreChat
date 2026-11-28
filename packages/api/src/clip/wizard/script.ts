@@ -104,6 +104,14 @@ export function planScript(text: string, maxDurationSec: number, part?: number):
     : { ok: false, reason: 'bad_part' };
 }
 
+/**
+ * Output tokens a storyboard of this script may need: the narration repeats the text (Persian is
+ * about one token per 1.2 characters in JSON) plus scene fields. Never below `floor`, never above `cap`.
+ */
+export function scriptOutputTokens(text: string, floor: number, cap: number): number {
+  return Math.max(floor, Math.min(cap, Math.ceil(text.length * 1.2) + 2500));
+}
+
 /** Share of the script's words (with repeats) that appear in the narration, 0 to 1. */
 export function scriptKept(script: string, narration: string): number {
   const words = scriptWords(script);
