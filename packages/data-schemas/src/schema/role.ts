@@ -97,7 +97,15 @@ const roleSchema: Schema<IRole> = new Schema({
   names: { type: [String], default: undefined, select: false },
   rename: {
     type: new Schema(
-      { from: String, to: String, token: String, expires: Date, owner: String, pending: Boolean },
+      {
+        from: String,
+        to: String,
+        token: String,
+        expires: Date,
+        ttlMs: Number,
+        owner: String,
+        pending: Boolean,
+      },
       { _id: false },
     ),
     select: false,

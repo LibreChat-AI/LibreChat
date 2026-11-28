@@ -1893,6 +1893,29 @@ describe('role tokens of a rename', () => {
   const roleToken = async (id: unknown) =>
     (await User.findById(id).select('+roleToken').lean())?.roleToken;
 
+  it('uses the configured lifetime when acquiring and renewing the rename reservation', async () => {
+    const methods = createRoleMethods(mongoose);
+    await methods.createRoleByName({ name: 'editor' });
+    await User.create({ email: 'member@example.com', role: 'editor' });
+    const now = jest.spyOn(Date, 'now');
+    const start = Date.now();
+    try {
+      now.mockReturnValue(start);
+      const token = await methods.reserveRoleRename('editor', 'writer', undefined, 95000);
+      if (!token) throw new Error('Missing rename reservation');
+      const expiry = async () =>
+        (
+          await Role.findOne({ name: 'editor' }).select('+rename').lean()
+        )?.rename?.expires.getTime();
+      expect(await expiry()).toBe(start + 95000);
+      now.mockReturnValue(start + 2500);
+      await methods.prepareRoleMembers(token);
+      expect(await expiry()).toBe(start + 97500);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('@scenario:confirmed-membership-sweeps-recover reserves both names during a rename and recovers the old name on the next create', async () => {
     const methods = createRoleMethods(mongoose);
     await Role.init();

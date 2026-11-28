@@ -534,10 +534,12 @@ describe('createAdminRolesHandlers', () => {
         body: { name: 'new-name' },
       });
 
+      Object.assign(req, { config: { config: { permissions: { roleRenameLeaseTtlMs: 95000 } } } });
       await handlers.updateRole(req, res);
 
       expect(status).toHaveBeenCalledWith(200);
-      expect(deps.reserveRoleRename).toHaveBeenCalledWith('editor', 'new-name', undefined);
+      expect(deps.reserveRoleRename).toHaveBeenCalledWith('editor', 'new-name', undefined, 95000);
+      expect(deps.settleRoleRename).toHaveBeenCalledWith('migration', true, 95000);
       expect(deps.prepareRoleMembers).toHaveBeenCalledWith('migration');
       expect(callOrder).toEqual(['reserveRoleRename', 'prepareRoleMembers', 'updateRoleByName']);
     });
@@ -737,7 +739,7 @@ describe('createAdminRolesHandlers', () => {
       expect(json).toHaveBeenCalledWith({ error: 'Role not found' });
       expect(deps.prepareRoleMembers).toHaveBeenCalledTimes(1);
       expect(deps.prepareRoleMembers).toHaveBeenCalledWith('migration');
-      expect(deps.settleRoleRename).toHaveBeenCalledWith('migration', false);
+      expect(deps.settleRoleRename).toHaveBeenCalledWith('migration', false, undefined);
     });
 
     it('rolls back user migration when rename throws', async () => {
@@ -756,7 +758,7 @@ describe('createAdminRolesHandlers', () => {
       expect(status).toHaveBeenCalledWith(500);
       expect(deps.prepareRoleMembers).toHaveBeenCalledTimes(1);
       expect(deps.prepareRoleMembers).toHaveBeenCalledWith('migration');
-      expect(deps.settleRoleRename).toHaveBeenCalledWith('migration', false);
+      expect(deps.settleRoleRename).toHaveBeenCalledWith('migration', false, undefined);
     });
 
     it('logs rollback failure and still returns 500', async () => {

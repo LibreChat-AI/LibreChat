@@ -713,10 +713,11 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     currentName: string,
     newName: string,
     tenantId: string | undefined,
+    ttlMs?: number,
     extraUpdates?: Partial<IRole>,
   ): Promise<RoleRenameResult> {
     const identity = roleIdentity(existing);
-    const token = await reserveRoleRename(currentName, newName, identity?.id);
+    const token = await reserveRoleRename(currentName, newName, identity?.id, ttlMs);
     if (!token) {
       return { ok: false, code: 'ROLE_NOT_FOUND' };
     }
@@ -746,7 +747,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       return dependents.ok ? { ok: true, role, moved: dependents.moved } : dependents;
     } finally {
       try {
-        await settleRoleRename(token, confirmed);
+        await settleRoleRename(token, confirmed, ttlMs);
       } finally {
         await invalidateRenamedRole(tenantId);
       }
@@ -824,6 +825,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           name,
           trimmedName,
           req.user?.tenantId,
+          req.config?.config?.permissions?.roleRenameLeaseTtlMs,
           descUpdate,
         );
         if (!renamed.ok) {

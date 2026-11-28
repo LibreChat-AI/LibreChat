@@ -12,6 +12,7 @@ export interface IRole extends Document {
     to: string;
     token: string;
     expires: Date;
+    ttlMs?: number;
     owner?: string;
     pending?: boolean;
   };

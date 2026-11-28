@@ -3,6 +3,7 @@ import {
   SystemRoles,
   roleDefaults,
   permissionsSchema,
+  DEFAULT_ROLE_RENAME_LEASE_TTL_MS,
   removeNullishValues,
 } from 'librechat-data-provider';
 import type { FilterQuery, Model } from 'mongoose';
@@ -122,9 +123,14 @@ export function createRoleMethods(
   createRoleByName: (roleData: Partial<IRole>) => Promise<IRole>;
   deleteRoleByName: (roleName: string, options?: { id?: string }) => Promise<RoleDeletion | null>;
   updateUsersByRole: (oldRole: string, newRole: string) => Promise<void>;
-  reserveRoleRename: (from: string, to: string, id?: string) => Promise<string | null>;
+  reserveRoleRename: (
+    from: string,
+    to: string,
+    id?: string,
+    ttlMs?: number,
+  ) => Promise<string | null>;
   prepareRoleMembers: (token: string) => Promise<void>;
-  settleRoleRename: (token: string, confirmed?: boolean) => Promise<void>;
+  settleRoleRename: (token: string, confirmed?: boolean, ttlMs?: number) => Promise<void>;
   findUserIdsByRole: (roleName: string) => Promise<string[]>;
   updateUsersRoleByIds: (
     userIds: string[],
@@ -727,7 +733,7 @@ export function createRoleMethods(
     let reason: RoleDeletionFailure = 'reassignment_failed';
     try {
       for (let pass = 0; ; pass++) {
-        const assignments = (await User.find(members).select('_id +roleToken').lean()).map(
+        const assignments = (await User.find(members).select({ _id: 1, roleToken: 1 }).lean()).map(
           (user) => ({
             _id: user._id.toString(),
             roleToken: user.roleToken ?? null,
@@ -962,12 +968,17 @@ export function createRoleMethods(
       );
       throw new RoleConflictError(`Role "${name}" already exists`);
     }
-    await settleRoleRename(role.rename.token, false, role.rename.expires);
+    await settleRoleRename(role.rename.token, false, role.rename.ttlMs, role.rename.expires);
   }
 
-  const leaseExpiry = () => new Date(Date.now() + 60_000);
+  const leaseExpiry = (ttlMs = DEFAULT_ROLE_RENAME_LEASE_TTL_MS) => new Date(Date.now() + ttlMs);
 
-  async function reserveRoleRename(from: string, to: string, id?: string): Promise<string | null> {
+  async function reserveRoleRename(
+    from: string,
+    to: string,
+    id?: string,
+    ttlMs?: number,
+  ): Promise<string | null> {
     await Promise.all([recoverRoleRename(from), recoverRoleRename(to)]);
     const Role = mongoose.models.Role as Model<IRole>;
     const token = new mongoose.Types.ObjectId().toString();
@@ -977,7 +988,7 @@ export function createRoleMethods(
         {
           $set: {
             names: [reservationKey(from), reservationKey(to)],
-            rename: { from, to, token, expires: leaseExpiry() },
+            rename: { from, to, token, ttlMs, expires: leaseExpiry(ttlMs) },
           },
         },
       )
@@ -1006,19 +1017,25 @@ export function createRoleMethods(
     if (!role?.rename || role.name !== role.rename.from) {
       throw new RoleConflictError('Role rename changed concurrently');
     }
+    const { ttlMs } = role.rename;
     await migrateRoleMembers(role.name, role.rename.to, {
       token,
       isCurrent: async () =>
         (
           await Role.updateOne(
             { ...filter, name: role.name },
-            { $set: { 'rename.expires': leaseExpiry() } },
+            { $set: { 'rename.expires': leaseExpiry(ttlMs) } },
           )
         ).matchedCount === 1,
     });
   }
 
-  async function settleRoleRename(token: string, confirmed = false, expired?: Date): Promise<void> {
+  async function settleRoleRename(
+    token: string,
+    confirmed = false,
+    ttlMs?: number,
+    expired?: Date,
+  ): Promise<void> {
     const Role = mongoose.models.Role as Model<IRole>;
     const owner = new mongoose.Types.ObjectId().toString();
     const filter = { ...tenantPartitionFilter('settleRoleRename'), 'rename.token': token };
@@ -1031,7 +1048,7 @@ export function createRoleMethods(
       },
       {
         $set: {
-          'rename.expires': leaseExpiry(),
+          'rename.expires': leaseExpiry(ttlMs),
           'rename.owner': owner,
           ...(confirmed ? { 'rename.pending': false } : {}),
         },
@@ -1047,7 +1064,7 @@ export function createRoleMethods(
     const current = { ...filter, 'rename.owner': owner, name: role.name };
     const forward = role.name === to;
     const isCurrent = async () =>
-      (await Role.updateOne(current, { $set: { 'rename.expires': leaseExpiry() } }))
+      (await Role.updateOne(current, { $set: { 'rename.expires': leaseExpiry(ttlMs) } }))
         .matchedCount === 1;
     if (expired && !forward) {
       /** Fence any prepared batch whose owner stalled immediately before its user write. */
@@ -1091,7 +1108,7 @@ export function createRoleMethods(
       ...roleMembersFilter(oldRole, 'migrateRoleMembers'),
       ...(fromToken == null ? {} : { roleToken: fromToken }),
     };
-    const users = await User.find(filter).select('_id +roleToken').lean();
+    const users = await User.find(filter).select({ _id: 1, roleToken: 1 }).lean();
     for (let offset = 0; offset < users.length; offset += REASSIGN_BATCH_SIZE) {
       const batch = users.slice(offset, offset + REASSIGN_BATCH_SIZE);
       if (!(await isCurrent())) {
