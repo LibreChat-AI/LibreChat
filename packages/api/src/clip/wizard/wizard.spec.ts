@@ -410,6 +410,27 @@ describe('wizard voice sample', () => {
       'edge|fa-IR-DilaraNeural|fa',
     ]);
   });
+
+  it('retries a failed voice on the next config request after the short back-off, not the long interval', async () => {
+    const realNow = Date.now;
+    let at = 5_000_000;
+    Date.now = () => at;
+    try {
+      const { wizard, speechClient } = setup({ synthFails: true });
+      await wizard.config(request({}));
+      await flush();
+      await flush();
+      expect(speechClient.synthesize).toHaveBeenCalledTimes(2);
+      (speechClient.synthesize as jest.Mock).mockResolvedValue({ audio: Buffer.alloc(480) });
+      at += SAMPLE_RETRY_MS + 1;
+      await wizard.config(request({}));
+      await flush();
+      await flush();
+      expect(speechClient.synthesize).toHaveBeenCalledTimes(4);
+    } finally {
+      Date.now = realNow;
+    }
+  });
 });
 
 describe('wizard render', () => {

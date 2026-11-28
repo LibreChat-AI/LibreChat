@@ -165,6 +165,8 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
   };
 
   const general = issues.filter((issue) => sceneOf(issue) === -1);
+  /** The scene that carries the one note saying scene pictures are not turned on */
+  const firstImageScene = storyboard.scenes.findIndex((scene) => IMAGE_SCENES.has(String(scene.type)));
   return (
     <section className="flex flex-col gap-4" aria-labelledby="clipwizard-storyboard-title">
       <h2 id="clipwizard-storyboard-title" className="text-lg font-semibold">
@@ -312,6 +314,13 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
                   rows={2}
                 />
               </label>
+              {IMAGE_SCENES.has(String(scene.type)) &&
+              !sceneImagesOffered(config) &&
+              index === firstImageScene ? (
+                <p className="text-text-secondary text-xs" data-testid="clipwizard-scene-images-off">
+                  {localize('com_clipwizard_scene_images_off')}
+                </p>
+              ) : null}
               {IMAGE_SCENES.has(String(scene.type)) && sceneImagesOffered(config) ? (
                 <SceneImage
                   config={config}

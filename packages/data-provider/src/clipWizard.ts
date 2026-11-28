@@ -182,6 +182,19 @@ export const clipWizardConfigResponseSchema = z.object({
     /** True only when the Higgsfield keys resolve on the server */
     higgsfield: z.boolean(),
   }),
+  /**
+   * Why a feature is missing, so the page can say so instead of showing nothing. `images` is `off`
+   * when the owner has not enabled AI images, `no_models` when they are on but no image model is
+   * listed (no image provider key), else `on`. `paidVoicesHidden` is true when paid voices are
+   * configured but the speech provider is not. `modelSamples` is the owner's sample lever.
+   */
+  availability: z
+    .object({
+      images: z.enum(['off', 'no_models', 'on']),
+      modelSamples: z.boolean(),
+      paidVoicesHidden: z.boolean(),
+    })
+    .optional(),
 });
 
 export type TClipWizardConfigResponse = z.infer<typeof clipWizardConfigResponseSchema>;
