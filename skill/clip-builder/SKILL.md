@@ -30,7 +30,9 @@ history becomes `timeline`, a choice becomes `compare`, things and ideas get Tab
    - aspect ratio: 9:16 Reels/Shorts (recommended), 4:5 feed, 1:1, 16:9 YouTube;
    - voice: narration with captions (recommended), music only, or the user's own audio file.
      With narration, list the narrator voices from the context by their label (not the id) and
-     let the user pick; say which ones are "charged".
+     let the user pick; say which ones are "charged". In the clip wizard the user can also choose
+     «my own voice» (upload or record): no AI narration and no narration charge; scene and caption
+     timing then follows the audio length and is approximate.
    Ask about images only when the topic needs photos: the user's attached or generated images,
    AI images or stock photos (offer only the sources the context lists), or icons only.
 2. **Outline (wait).** Show a numbered table: scene, type, on-screen content (numbers and

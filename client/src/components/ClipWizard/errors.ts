@@ -46,6 +46,7 @@ export const ERROR_TEXT: Record<TClipWizardErrorCode, TranslationKeys> = {
   model_unavailable: 'com_clipwizard_error_model',
   script_too_long: 'com_clipwizard_error_script_too_long',
   invalid_image: 'com_clipwizard_error_image',
+  invalid_audio: 'com_clipwizard_error_audio',
   server_error: 'com_clipwizard_error_server',
 };
 

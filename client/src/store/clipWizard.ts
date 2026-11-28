@@ -37,6 +37,11 @@ export const clipWizardSettingsAtom = atom<ClipWizardSettingsState>(DEFAULT_CLIP
 export const clipWizardStoryboardAtom = atom<ClipWizardStoryboardState | null>(null);
 /** A catalogue voice id; empty renders without narration */
 export const clipWizardVoiceIdAtom = atom('');
+/**
+ * The user's own narration, saved on the server as their file. When set it replaces the catalogue
+ * voice: the clip plays this audio, scene lengths follow it and no speech is made or charged.
+ */
+export const clipWizardOwnVoiceAtom = atom<{ fileId: string; durationSec: number } | null>(null);
 /** The model the user picked to write and edit the storyboard; empty uses the server's default */
 export const clipWizardModelIdAtom = atom('');
 
@@ -93,6 +98,7 @@ export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardSettingsAtom, DEFAULT_CLIP_WIZARD_SETTINGS);
   set(clipWizardStoryboardAtom, null);
   set(clipWizardVoiceIdAtom, '');
+  set(clipWizardOwnVoiceAtom, null);
   set(clipWizardModelIdAtom, '');
   set(clipWizardImagesAtom, DEFAULT_CLIP_WIZARD_IMAGES);
   set(clipWizardAiEditAtom, null);

@@ -15,6 +15,7 @@ export const CLIP_WIZARD_ERROR_CODES = [
   'model_unavailable',
   'script_too_long',
   'invalid_image',
+  'invalid_audio',
   'server_error',
 ] as const;
 
@@ -73,6 +74,16 @@ export const clipWizardConfigSchema = z.object({
       upload: z.boolean().default(false),
       /** Largest upload, in MB (the JSON body limit of the server is 3 MB) */
       maxUploadMb: z.number().int().min(1).max(2).default(2),
+    })
+    .default({}),
+  /** The user's own recorded or uploaded narration instead of a synthetic voice; off until turned on */
+  ownVoice: z
+    .object({
+      enabled: z.boolean().default(false),
+      /** Largest audio file, in MB (the JSON body limit of the server is 3 MB, base64 adds a third) */
+      maxUploadMb: z.number().int().min(1).max(2).default(2),
+      /** Longest audio, in seconds; the clip limit `maxDurationSec` also applies */
+      maxSeconds: z.number().int().min(5).max(600).default(90),
     })
     .default({}),
   /**
@@ -152,6 +163,12 @@ export const clipWizardConfigResponseSchema = z.object({
     /** Largest upload, in MB */
     maxUploadMb: z.number(),
   }),
+  /** The user's own narration (record or upload); off by default */
+  ownVoice: z.object({
+    enabled: z.boolean(),
+    maxUploadMb: z.number(),
+    maxSeconds: z.number(),
+  }),
   /** Key-frame previews are on (`clipTools.preview`) */
   preview: z.boolean(),
   themes: z.array(z.object({ id: z.string(), label: z.string() })),
@@ -230,6 +247,11 @@ export type TClipWizardStyleSampleResponse = {
   cached: boolean;
 };
 
+/** The user's own narration, by the id of the file `voice-upload` saved for them */
+export const clipWizardOwnVoiceSchema = z.object({
+  fileId: z.string().min(1).max(100),
+});
+
 export const clipWizardRenderRequestSchema = z.object({
   storyboard: clipWizardStoryboardSchema,
   settings: z
@@ -237,6 +259,8 @@ export const clipWizardRenderRequestSchema = z.object({
       aspectRatio: z.enum(clipWizardAspectRatios).optional(),
       /** A catalogue voice id; empty or absent renders without narration */
       voiceId: z.string().min(1).max(60).optional(),
+      /** The user's own narration file (from `voice-upload`); replaces `voiceId` and makes no speech charge */
+      ownVoice: clipWizardOwnVoiceSchema.optional(),
       /** Where AI images come from; absent means the deployment's own `aiImages` rule */
       images: clipWizardImagesSchema.optional(),
     })
@@ -366,6 +390,7 @@ export const clipWizardEstimateRequestSchema = z.object({
     .object({
       aspectRatio: z.enum(clipWizardAspectRatios).optional(),
       voiceId: z.string().min(1).max(60).optional(),
+      ownVoice: clipWizardOwnVoiceSchema.optional(),
       images: clipWizardImagesSchema.optional(),
     })
     .default({}),
@@ -426,4 +451,20 @@ export type TClipWizardSceneUploadResponse = {
   /** The owner's file id, used as `{ source: 'file', file_id }` */
   fileId: string;
   mime: string;
+};
+
+/** The user's own narration; the bytes decide the type, the claimed mime is ignored. */
+export const clipWizardVoiceUploadRequestSchema = z.object({
+  /** Base64 of the audio file (the JSON body limit applies) */
+  base64: z.string().min(16).max(4_000_000),
+});
+
+export type TClipWizardVoiceUploadRequest = z.infer<typeof clipWizardVoiceUploadRequestSchema>;
+
+export type TClipWizardVoiceUploadResponse = {
+  /** The owner's file id, sent back as `settings.ownVoice.fileId` */
+  fileId: string;
+  mime: string;
+  /** Length read from the file itself, in seconds */
+  durationSec: number;
 };

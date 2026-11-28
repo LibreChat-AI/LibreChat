@@ -16,6 +16,7 @@ import {
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
   clipWizardVoiceIdAtom,
+  clipWizardOwnVoiceAtom,
 } from '~/store/clipWizard';
 import { useEstimateClipWizardMutation, useValidateClipStoryboardMutation } from '~/data-provider';
 import { AiEditBox, AiUndo, AskAiButton } from './AiEdit';
@@ -36,6 +37,7 @@ const sceneOf = (issue: TClipWizardIssue): number => {
 
 const NO_VOICE = '__none__';
 const NO_THEME = '__default__';
+const OWN_VOICE = '__own__';
 
 /**
  * The storyboard as a list of scenes. Every manual edit here (text, order, delete, voice, theme) is
@@ -50,6 +52,7 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
   const validate = useValidateClipStoryboardMutation();
   const estimate = useEstimateClipWizardMutation();
   const [voiceId, setVoiceId] = useAtom(clipWizardVoiceIdAtom);
+  const [ownVoice, setOwnVoice] = useAtom(clipWizardOwnVoiceAtom);
   const images = useAtomValue(clipWizardImagesAtom);
   const [checked, setChecked] = useAtom(clipWizardCheckedAtom);
   const [estimated, setEstimated] = useAtom(clipWizardEstimateAtom);
@@ -76,7 +79,7 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
 
   /** Checked only while this is still the object the server approved: any edit makes a new one. */
   const valid = checked?.storyboard === storyboard ? checked : null;
-  const estimateKey = `${voiceId}|${JSON.stringify(images)}`;
+  const estimateKey = `${ownVoice ? `own:${ownVoice.fileId}` : voiceId}|${JSON.stringify(images)}`;
   const shownEstimate =
     estimated?.storyboard === storyboard && estimated.key === estimateKey ? estimated.result : null;
 
@@ -121,7 +124,10 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
     estimate.mutate(
       {
         storyboard: target,
-        settings: { ...(voiceId ? { voiceId } : {}), images },
+        settings: {
+          ...(ownVoice ? { ownVoice: { fileId: ownVoice.fileId } } : voiceId ? { voiceId } : {}),
+          images,
+        },
       },
       {
         onSuccess: (result) => {
@@ -195,13 +201,18 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
         <div className="flex min-w-48 flex-col gap-1 text-sm">
           <span id="clipwizard-sb-voice">{localize('com_clipwizard_settings_voice')}</span>
           <Dropdown
-            value={voiceId || NO_VOICE}
+            value={ownVoice ? OWN_VOICE : voiceId || NO_VOICE}
             onChange={(value) => {
               setChecked(null);
+              if (value === OWN_VOICE) {
+                return;
+              }
+              setOwnVoice(null);
               setVoiceId(value === NO_VOICE ? '' : value);
             }}
             options={[
               { value: NO_VOICE, label: localize('com_clipwizard_voice_none') },
+              ...(ownVoice ? [{ value: OWN_VOICE, label: localize('com_clipwizard_own_title') }] : []),
               ...config.voices.map((voice) => ({ value: voice.id, label: voice.label })),
             ]}
             aria-labelledby="clipwizard-sb-voice"

@@ -634,6 +634,13 @@ clipTools:
       maxSvgKb: 60
       upload: false
       maxUploadMb: 2
+    # The user's own narration (upload or browser recording; type checked by its bytes, length read
+    # from the file). No speech call and no narration charge. Scene and caption timing is
+    # approximate. OFF until set to true. maxUploadMb is capped at 2 by the 3 MB JSON body limit.
+    ownVoice:
+      enabled: false
+      maxUploadMb: 2
+      maxSeconds: 90
     # Voice samples (every voice, Edge included) are made once at the platform's cost, stored in
     # the database and never charged to a user. `sampleCharge` is deprecated and ignored.
   # Narration voices. The user picks one by label; the first entry of the clip's language is the

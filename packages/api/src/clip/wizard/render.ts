@@ -4,6 +4,7 @@ import type { TClipWizardRenderResponse } from 'librechat-data-provider';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
 import { openWizard, renderAvailable } from './access';
+import { applyOwnVoice } from './ownVoice';
 import { resolveImages, imageRefusalCode } from './effect';
 import { RemotionServiceError } from '../client';
 import { parseClipInput } from '../scene';
@@ -34,10 +35,22 @@ export async function startWizardRender(
     return resolved.reply;
   }
   const { config, pick, capCredits } = resolved.value;
+  /** The user's own voice replaces TTS entirely: the file sets the scene lengths, nothing is spoken or charged */
+  const own = settings.ownVoice
+    ? await applyOwnVoice(req, deps, config, settings.ownVoice.fileId, storyboard.scenes)
+    : undefined;
+  if (own && !own.ok) {
+    return fail(own.code);
+  }
   const input = {
     ...storyboard,
+    ...(own ? { scenes: own.scenes } : {}),
     ...(settings.aspectRatio ? { aspect_ratio: settings.aspectRatio } : {}),
-    audio: settings.voiceId ? { mode: 'tts', voice: settings.voiceId } : { mode: 'none' },
+    audio: own
+      ? { mode: 'upload', file_id: own.fileId }
+      : settings.voiceId
+        ? { mode: 'tts', voice: settings.voiceId }
+        : { mode: 'none' },
     preview: false,
   };
   const parsed = parseClipInput(input, config);

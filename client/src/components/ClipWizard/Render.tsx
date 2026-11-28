@@ -5,6 +5,7 @@ import type { TClipWizardErrorCode, TClipWizardIssue } from 'librechat-data-prov
 import {
   clipWizardImagesAtom,
   clipWizardJobIdAtom,
+  clipWizardOwnVoiceAtom,
   clipWizardSettingsAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
@@ -23,6 +24,7 @@ export default function Render() {
   const storyboard = useAtomValue(clipWizardStoryboardAtom);
   const settings = useAtomValue(clipWizardSettingsAtom);
   const voiceId = useAtomValue(clipWizardVoiceIdAtom);
+  const ownVoice = useAtomValue(clipWizardOwnVoiceAtom);
   const images = useAtomValue(clipWizardImagesAtom);
   const [jobId, setJobId] = useAtom(clipWizardJobIdAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
@@ -42,7 +44,7 @@ export default function Render() {
         storyboard,
         settings: {
           aspectRatio: settings.aspectRatio,
-          ...(voiceId ? { voiceId } : {}),
+          ...(ownVoice ? { ownVoice: { fileId: ownVoice.fileId } } : voiceId ? { voiceId } : {}),
           ...(images.source !== 'builtin' ? { images } : {}),
         },
       },

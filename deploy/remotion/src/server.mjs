@@ -221,10 +221,12 @@ const ASSET_ID = /^[A-Za-z0-9_-]{1,64}$/;
  * A second check of an SVG asset (the api sanitizes it first): anything that could run or fetch
  * is refused. An SVG is only ever shown through <Img>, an image context where scripts never run.
  */
-const SVG_FORBIDDEN = /<\s*(script|foreignObject|iframe|object|embed|image|use|a)[\s>/]|\son[a-z]+\s*=|href\s*=|<!|<\?|javascript:|url\(\s*['"]?\s*(?!#)/i;
+const SVG_FORBIDDEN = /<\s*(script|foreignObject|iframe|object|embed|image|use|a)[\s>/]|<!|<\?|javascript:|url\(\s*['"]?\s*(?!#)/i;
+/** Event and link attributes are looked for inside tags only, so text such as "one = 1" passes. */
+const SVG_TAG_FORBIDDEN = /<[^>]*\s(on[a-z]+|(xlink:)?href)\s*=/i;
 const svgProblem = (base64) => {
   const text = Buffer.from(base64, 'base64').toString('utf8');
-  return SVG_FORBIDDEN.test(text) || !/^\s*<svg[\s>]/.test(text);
+  return SVG_FORBIDDEN.test(text) || SVG_TAG_FORBIDDEN.test(text) || !/^\s*<svg[\s>]/.test(text);
 };
 
 /** Check the job's asset map shape; returns { kinds } for validation or an error string. */
@@ -508,6 +510,18 @@ async function buildAudio(ctx, job, prepared, assetRefs) {
         job.warnings.push(`audio_trimmed: the uploaded audio is ${Math.round(sec)}s; the clip stops at ${prepared.maxDurationSec}s`);
       }
     }
+    /** Captions for the user's own voice: no word times exist, so each scene's words are spread over that scene (approximate) */
+    const timeline = computeTimeline(scenes);
+    scenes.forEach((scene, index) => {
+      const from = timeline.scenes[index].from;
+      for (const word of proportionalWords(scene.narration, scene.durationSec)) {
+        words.push({
+          text: word.text,
+          start: from + Math.round((word.startMs / 1000) * FPS),
+          end: from + Math.round((word.endMs / 1000) * FPS),
+        });
+      }
+    });
   }
   const total = scenes.reduce((s, scene) => s + scene.durationSec, 0);
   if (total > prepared.maxDurationSec + 0.05) {

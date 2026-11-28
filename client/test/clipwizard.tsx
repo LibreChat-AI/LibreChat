@@ -38,6 +38,7 @@ export const wizardConfig: TClipWizardConfigResponse = {
   },
   aspectRatios: ['9:16', '16:9'],
   sceneImages: { svg: false, upload: false, maxUploadMb: 2 },
+  ownVoice: { enabled: false, maxUploadMb: 2, maxSeconds: 90 },
   preview: true,
   themes: [{ id: 'dark', label: 'Dark' }],
   imageSources: { builtin: true, stock: false, ai: true, higgsfield: false },

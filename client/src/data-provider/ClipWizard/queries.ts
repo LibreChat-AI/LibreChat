@@ -20,6 +20,8 @@ import type {
   TClipWizardSceneSvgResponse,
   TClipWizardSceneUploadRequest,
   TClipWizardSceneUploadResponse,
+  TClipWizardVoiceUploadRequest,
+  TClipWizardVoiceUploadResponse,
   TClipWizardStyleSampleRequest,
   TClipWizardStyleSampleResponse,
   TClipWizardVoiceSampleRequest,
@@ -152,4 +154,14 @@ export const useSceneUploadClipWizardMutation = (): UseMutationResult<
 > =>
   useMutation([MutationKeys.clipWizardSceneUpload], (payload: TClipWizardSceneUploadRequest) =>
     dataService.sceneUploadClipWizard(payload),
+  );
+
+/** The user's own narration audio, saved as their file; the server reads its length. */
+export const useVoiceUploadClipWizardMutation = (): UseMutationResult<
+  TClipWizardVoiceUploadResponse,
+  unknown,
+  TClipWizardVoiceUploadRequest
+> =>
+  useMutation([MutationKeys.clipWizardVoiceUpload], (payload: TClipWizardVoiceUploadRequest) =>
+    dataService.voiceUploadClipWizard(payload),
   );

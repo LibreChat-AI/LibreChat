@@ -73,9 +73,18 @@ const clipWizard = createClipWizard({
   images,
   narration,
   llm,
-  /** A user's own scene picture is saved as their file; loadImage only reads files they own. */
+  /**
+   * A user's own scene picture or voice is saved as their file; loadImage and loadAudio only read
+   * files they own. Audio takes the speech context, as narration audio does, so it is never taken
+   * for a generated image.
+   */
   saveUpload: (req, file) =>
-    saveGeneratedMedia(req, { ...file, context: MEDIA_TRANSACTION_CONTEXTS.image }),
+    saveGeneratedMedia(req, {
+      ...file,
+      context: file.type.startsWith('audio/')
+        ? MEDIA_TRANSACTION_CONTEXTS.speech
+        : MEDIA_TRANSACTION_CONTEXTS.image,
+    }),
   /** Voice samples are made once for everyone and kept across restarts. */
   voiceSamples: { find: db.findClipVoiceSample, save: db.saveClipVoiceSample },
   /** AI image model samples (a platform cost, behind clipTools.wizard.images.modelSamples). */
