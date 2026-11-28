@@ -1,4 +1,6 @@
+import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
+import { request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ProjectEditor from '~/components/Projects/ProjectEditor';
@@ -15,8 +17,10 @@ const mockProjects = [
 jest.mock('~/data-provider', () => {
   const { useInfiniteQuery } = jest.requireActual('@tanstack/react-query');
   return {
-    useGetStartupConfig: () => ({ data: undefined }),
-    useUpdateProjectMutation: () => ({ isLoading: false }),
+    useGetStartupConfig: jest.requireActual('~/data-provider/Endpoints/queries')
+      .useGetStartupConfig,
+    useUpdateProjectMutation: jest.requireActual('~/data-provider/Projects/mutations')
+      .useUpdateProjectMutation,
     useActiveJobs: () => ({ data: undefined }),
     useProjectsInfiniteQuery: () => ({
       data: { pages: [{ projects: mockProjects, nextCursor: null }] },
@@ -43,13 +47,6 @@ jest.mock('../dnd', () => ({
   useEffectiveProjectId: () => () => null,
 }));
 
-jest.mock('recoil', () => ({ useRecoilValue: () => null }));
-
-jest.mock('~/store', () => ({
-  __esModule: true,
-  default: { conversationIdByIndex: () => null, conversationByIndex: () => null },
-}));
-
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
@@ -57,6 +54,8 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('~/utils', () => ({
+  normalizeStartupConfigModelSpecs:
+    jest.requireActual('~/utils/endpoints').normalizeStartupConfigModelSpecs,
   clearMessagesCache: () => undefined,
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
   rowActionClasses: () => '',
@@ -68,7 +67,6 @@ jest.mock('~/components/ui', () => ({
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: jest.fn() }),
   TooltipAnchor: ({ render: anchor }: { render: React.ReactNode }) => <>{anchor}</>,
 }));
 
@@ -89,10 +87,12 @@ const renderSection = (editor?: React.ReactNode) =>
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <MemoryRouter>
-        <ProjectsSection toggleNav={(afterSlide) => afterSlide?.()} isAuthenticated />
-        {editor}
-      </MemoryRouter>
+      <RecoilRoot>
+        <MemoryRouter>
+          <ProjectsSection toggleNav={(afterSlide) => afterSlide?.()} isAuthenticated />
+          {editor}
+        </MemoryRouter>
+      </RecoilRoot>
     </QueryClientProvider>,
   );
 
@@ -250,6 +250,10 @@ describe('ProjectsSection row menus', () => {
 });
 
 describe('sidebar project editing', () => {
+  beforeEach(() => {
+    jest.spyOn(request, 'get').mockResolvedValue({ appTitle: 'LibreChat' });
+  });
+  afterEach(() => jest.restoreAllMocks());
   const editor = (
     <ProjectEditor
       project={{ ...mockProjects[0], conversationCount: 0, createdAt: '', updatedAt: '' }}
@@ -270,6 +274,16 @@ describe('sidebar project editing', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await waitFor(() => expect(name).toHaveFocus());
     expect(name).toHaveValue('Unsaved name');
+    const patch = jest
+      .spyOn(request, 'patch')
+      .mockResolvedValue({ ...mockProjects[0], name: 'Unsaved name' });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(patch).toHaveBeenCalledWith('/api/projects/p1', {
+        name: 'Unsaved name',
+        description: '',
+      }),
+    );
   });
 
   it('waits for the mobile workspace to leave inert before restoring focus', async () => {
