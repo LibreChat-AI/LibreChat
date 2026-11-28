@@ -120,13 +120,17 @@ function openAPISchemaToZod(
     const { allOf, ...outer } = schema;
     const members = [...allOf.map((member) => resolveRef(member, components)), outer];
     const type = members.find((member) => member.type)?.type;
+    const required =
+      type === 'object'
+        ? [...new Set(members.flatMap((member) => member.required ?? []))]
+        : undefined;
     return members.reduce<z.ZodTypeAny>((result, member) => {
       if (ancestors.has(member)) {
         return result;
       }
       ancestors.add(member);
       const validator = openAPISchemaToZod(
-        { type, ...member } as OpenAPISchema,
+        { type, ...member, required: required ?? member.required } as OpenAPISchema,
         components,
         ancestors,
       );
