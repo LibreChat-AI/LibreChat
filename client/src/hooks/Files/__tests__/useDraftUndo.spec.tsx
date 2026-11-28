@@ -1,0 +1,65 @@
+import { createStore, Provider } from 'jotai';
+import { act, renderHook } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
+import type { TFile } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import { clearAllDrafts } from '~/utils/drafts';
+import useDraftUndo from '../useDraftUndo';
+
+const chip = { file_id: 'staged', filename: 'notes.txt', size: 5, progress: 1 };
+const other = { ...chip, file_id: 'second' };
+const files = [chip, other] as TFile[];
+
+function setup() {
+  const store = createStore();
+  const pane = filesFamily(0);
+  store.set(
+    pane,
+    new Map([
+      [chip.file_id, chip],
+      [other.file_id, other],
+    ]),
+  );
+  let router: ReturnType<typeof createMemoryRouter>;
+  const { result } = renderHook(useDraftUndo, {
+    wrapper: ({ children }: { children: ReactNode }) => {
+      router ??= createMemoryRouter([{ path: '/c/:conversationId', element: children }], {
+        initialEntries: ['/c/draft'],
+      });
+      return (
+        <Provider store={store}>
+          <RouterProvider router={router} />
+        </Provider>
+      );
+    },
+  });
+  const reattach = result.current(files);
+  act(() => store.set(pane, new Map()));
+  return { store, pane, reattach, router: router! };
+}
+
+it('restores only acknowledged chips and preserves later edits to the same draft', () => {
+  const { store, pane, reattach } = setup();
+  const later = { ...chip, file_id: 'later' };
+  act(() => store.set(pane, new Map([[later.file_id, later]])));
+  act(() => reattach([chip.file_id]));
+  expect([...store.get(pane).values()]).toEqual([later, chip]);
+});
+
+it.each(['switched', 'sent', 'cleared'])('leaves a %s draft alone', async (event) => {
+  const { store, pane, reattach, router } = setup();
+  act(() => {
+    if (event === 'cleared') clearAllDrafts('draft');
+    if (event === 'sent') {
+      store.set(isSubmittingFamily(0), true);
+      store.set(isSubmittingFamily(0), false);
+    }
+  });
+  if (event === 'switched') {
+    await act(() => router.navigate('/c/other'));
+    await act(() => router.navigate('/c/draft'));
+  }
+  act(() => reattach([chip.file_id]));
+  expect(store.get(pane).size).toBe(0);
+});

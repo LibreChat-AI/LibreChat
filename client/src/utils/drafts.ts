@@ -658,11 +658,25 @@ const removeLocalStorageItem = (key: string): void => {
   }
 };
 
+/** A draft can be discarded and recreated under the same conversation ID. Undo
+ * observes explicit discards without treating normal autosave writes as a new draft. */
+const draftDiscardListeners = new Set<(id: string) => void>();
+
+export function watchDraftDiscard(listener: (id: string) => void): () => void {
+  draftDiscardListeners.add(listener);
+  return () => {
+    draftDiscardListeners.delete(listener);
+  };
+}
+
 /** Navigation must clear before another visit can save replacement text under the same key. */
 export const clearDraft = (id?: string | null) => {
   const key = id ?? '';
   if (!mayClearComposerDrafts(key)) {
     return;
+  }
+  if (getLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`) != null) {
+    draftDiscardListeners.forEach((listener) => listener(key));
   }
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`);
 };
@@ -676,6 +690,7 @@ export const clearAllDrafts = (conversationId?: string | null) => {
   if (!mayClearComposerDrafts(key)) {
     return;
   }
+  draftDiscardListeners.forEach((listener) => listener(key));
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`);
   removeLocalStorageItem(`${LocalStorageKeys.FILES_DRAFT}${key}`);
 };
@@ -1681,6 +1696,7 @@ export const clearFilesDraft = (id: string): void => {
   if (!mayClearComposerDrafts(id)) {
     return;
   }
+  draftDiscardListeners.forEach((listener) => listener(id));
   setFilesDraft(id, { fileIds: [], pendingPastes: {} });
 };
 

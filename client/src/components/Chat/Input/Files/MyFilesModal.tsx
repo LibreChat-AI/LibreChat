@@ -11,6 +11,9 @@ import {
   ToastViewport,
 } from '@librechat/client';
 import type { TFile } from 'librechat-data-provider';
+import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
+import type { RestoreAttachments } from '~/hooks/Files/useDraftUndo';
+import useDraftUndo from '~/hooks/Files/useDraftUndo';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { useGetFiles } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -30,7 +33,10 @@ export function MyFilesModal({
   const [trash, setTrash] = useState(false);
   const [removed, setRemoved] = useState<string[]>([]);
   const undo = useFileTrash('restoreFile');
-  const onTrashed = (ids: string[]) => {
+  const capture = useDraftUndo();
+  const reattach = useRef<RestoreAttachments>();
+  const onTrashed: OnTrashed = (ids, restoreAttachments) => {
+    reattach.current = restoreAttachments;
     undo.reset();
     setRemoved(ids);
   };
@@ -118,7 +124,7 @@ export function MyFilesModal({
           </Button>
         </div>
         {trash && <Trash />}
-        {!trash && files && <DataTable data={files} onTrashed={onTrashed} />}
+        {!trash && files && <DataTable data={files} onTrashed={onTrashed} capture={capture} />}
         <Toast.Provider>
           {removed.length > 0 && (
             <Toast.Root
@@ -134,7 +140,16 @@ export function MyFilesModal({
                 {localize('com_files_trashed', { count: removed.length })}
               </Toast.Description>
               <Toast.Action altText={localize('com_files_undo')} asChild>
-                <Button variant="outline" onClick={() => undo.mutate(removed)}>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const restoreAttachments = reattach.current;
+                    void undo.mutateAsync(removed).then(
+                      (result) => restoreAttachments?.(result.changed),
+                      () => undefined,
+                    );
+                  }}
+                >
                   {localize('com_files_undo')}
                 </Button>
               </Toast.Action>

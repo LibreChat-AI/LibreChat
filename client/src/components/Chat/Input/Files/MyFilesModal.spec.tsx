@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor } from '@testing-library/react';
+import { Button as MockButton } from '@librechat/client';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 import { MyFilesModal } from './MyFilesModal';
 
 const mockGetFiles = jest.fn((): { data?: never[]; isError?: boolean; refetch?: () => void } => ({
@@ -15,11 +17,22 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-jest.mock('~/hooks/Files/useFileTrash', () => () => ({ reset: jest.fn() }));
+jest.mock('~/hooks/Files/useDraftUndo', () => () => jest.fn());
+
+const mockRestore = jest.fn();
+const mockReattach = jest.fn();
+jest.mock('~/hooks/Files/useFileTrash', () => () => ({
+  reset: jest.fn(),
+  mutateAsync: mockRestore,
+}));
 
 jest.mock('./Table', () => ({
   columns: [],
-  DataTable: () => <div data-testid="files-table" />,
+  DataTable: ({ onTrashed }: { onTrashed: OnTrashed }) => (
+    <MockButton data-testid="files-table" onClick={() => onTrashed(['one', 'two'], mockReattach)}>
+      {'Trash selected'}
+    </MockButton>
+  ),
 }));
 
 function Harness({ trigger }: { trigger: HTMLElement }) {
@@ -77,4 +90,14 @@ describe('MyFilesModal query states', () => {
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(refetch).toHaveBeenCalledTimes(1);
   });
+});
+
+it('reattaches only the files the server restored through toast Undo', async () => {
+  mockGetFiles.mockReturnValue({ data: [] });
+  mockRestore.mockResolvedValue({ changed: ['two'], failed: ['one'] });
+  render(<MyFilesModal open onOpenChange={jest.fn()} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Trash selected' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'com_files_undo' }));
+  expect(mockRestore).toHaveBeenCalledWith(['one', 'two']);
+  await waitFor(() => expect(mockReattach).toHaveBeenCalledWith(['two']));
 });

@@ -1,0 +1,59 @@
+import { Provider, createStore } from 'jotai';
+import userEvent from '@testing-library/user-event';
+import { filesFamily } from '@librechat/chat/react';
+import { dataService } from 'librechat-data-provider';
+import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import Trash from './Trash';
+
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      getTrashedFiles: jest.fn(),
+      restoreTrashedFiles: jest.fn(),
+    },
+  };
+});
+
+jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+
+it('restores from Trash without adding the file to the current composer', async () => {
+  const store = createStore();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const future = new Date(Date.now() + 60000).toISOString();
+  const file = {
+    file_id: 'removed',
+    filename: 'notes.txt',
+    bytes: 5,
+    type: 'text/plain',
+    trashedAt: new Date().toISOString(),
+    purgeAfter: future,
+  };
+  const list = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockResolvedValueOnce([file])
+    .mockResolvedValue([]);
+  const restore = jest
+    .spyOn(dataService, 'restoreTrashedFiles')
+    .mockResolvedValue({ changed: [file.file_id], failed: [] });
+  try {
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'com_files_restore' }));
+    await waitFor(() => expect(restore).toHaveBeenCalledWith([file.file_id]));
+    await screen.findByText('com_files_trash_empty');
+    expect(store.get(filesFamily(0)).size).toBe(0);
+  } finally {
+    list.mockRestore();
+    restore.mockRestore();
+    client.clear();
+  }
+});
