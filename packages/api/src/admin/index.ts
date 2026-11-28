@@ -18,7 +18,6 @@ export {
   recordSystemAuditEntry,
   diffRolePermissions,
   isAuditFailClosed,
-  isAuditFailClosedByOptIn,
 } from './audit';
 export { resolveConfigSecret, redactConfigSecretMaps } from './secrets';
 export type { AdminConfigDeps } from './config';

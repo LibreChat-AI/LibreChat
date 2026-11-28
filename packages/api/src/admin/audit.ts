@@ -44,11 +44,6 @@ export function isAuditFailClosed(
     : env.AUDIT_LOG_FAIL_CLOSED === 'true';
 }
 
-/** Legacy role, group and configuration routes opt in to fail-closed auditing. */
-export function isAuditFailClosedByOptIn(): boolean {
-  return isAuditFailClosed(process.env, false);
-}
-
 /** Read the published setting at write time so existing handlers pick up YAML reloads. */
 export function resolveAuditPolicy(req: ServerRequest, fallback?: boolean): boolean {
   return req.auditFailClosed ?? req.config?.config?.audit?.failClosed ?? fallback ?? false;

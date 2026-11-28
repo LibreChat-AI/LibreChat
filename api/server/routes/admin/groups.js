@@ -1,5 +1,5 @@
 const express = require('express');
-const { isAuditFailClosedByOptIn, createAdminGroupsHandlers } = require('@librechat/api');
+const { isAuditFailClosed, createAdminGroupsHandlers } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { invalidateConfigCaches } = require('~/server/services/Config');
@@ -29,7 +29,7 @@ const handlers = createAdminGroupsHandlers({
   findConfigByPrincipal: db.findConfigByPrincipal,
   invalidateConfigCaches,
   recordAuditEntry: db.recordAuditEntry,
-  auditFailClosed: isAuditFailClosedByOptIn(),
+  auditFailClosed: isAuditFailClosed(process.env, false),
 });
 
 router.use(requireJwtAuth, requireAdminAccess);

@@ -1,6 +1,6 @@
 const express = require('express');
 const {
-  isAuditFailClosedByOptIn,
+  isAuditFailClosed,
   rejectUnsafeConfigKeys,
   createAdminConfigHandlers,
   allowBeforeTermsAcceptance,
@@ -52,7 +52,7 @@ const handlers = createAdminConfigHandlers({
   invalidateConfigCaches,
   reloadConfigCaches,
   recordAuditEntry: db.recordAuditEntry,
-  auditFailClosed: isAuditFailClosedByOptIn(),
+  auditFailClosed: isAuditFailClosed(process.env, false),
   overrideCacheTtlMs: overrideCacheTtl,
   overrideEnvAllowlist: process.env.CONFIG_OVERRIDE_ENV_ALLOWLIST,
   rederiveEndpoints,
