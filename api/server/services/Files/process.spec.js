@@ -204,6 +204,7 @@ jest.mock('@librechat/api', () => {
     }),
     sweepExpiredFiles: jest.fn().mockResolvedValue({ scanned: 0, deleted: 0, failed: 0 }),
     startExpiredFileSweep: jest.fn().mockReturnValue('sweep-interval'),
+    startTrashPurge: jest.fn(),
     isLeader: jest.fn().mockResolvedValue(true),
   };
 });

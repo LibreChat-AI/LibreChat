@@ -73,6 +73,7 @@ type OpenIdCookieAuthResult =
   | ({ status: 'authenticated'; userId: string } & TokenIssuance);
 
 export interface ImageAuthorizationDeps {
+  isTrashedFilePath?: (ownerId: string, paths: string[]) => Promise<boolean>;
   parseCookies: (cookieHeader: string) => Record<string, string | undefined>;
   isOpenIdReuseEnabled: () => boolean;
   getBasePath: () => string;
@@ -449,7 +450,7 @@ export function createImageAuthorizationMiddleware(
   options: ImageAuthorizationOptions,
   deps: ImageAuthorizationDeps,
 ): RequestHandler {
-  if (!deps.getImageConfig && options.secureImageLinks === false) {
+  if (!deps.getImageConfig && !deps.isTrashedFilePath && options.secureImageLinks === false) {
     return (_req: Request, _res: Response, next: NextFunction): void => next();
   }
 
@@ -470,9 +471,21 @@ export function createImageAuthorizationMiddleware(
         return;
       }
 
-      const owner = await runAsSystem(() =>
-        deps.getUserById(imagePath.ownerId, IMAGE_USER_PROJECTION),
+      const paths = getStoredPathCandidates(imagePath);
+      const basePath = deps.getBasePath();
+      const [owner, trashed] = await runAsSystem(() =>
+        Promise.all([
+          deps.getUserById(imagePath.ownerId, IMAGE_USER_PROJECTION),
+          deps.isTrashedFilePath?.(
+            imagePath.ownerId,
+            basePath ? [...paths, ...paths.map((path) => basePath + path)] : paths,
+          ),
+        ]),
       );
+      if (trashed) {
+        res.sendStatus(404);
+        return;
+      }
       if (!owner) {
         if (options.secureImageLinks === false) {
           next();

@@ -64,6 +64,11 @@ const file: Schema<IMongoFile> = new Schema(
       type: String,
       required: true,
     },
+    trashedAt: Date,
+    trashUploadExpiry: Date,
+    purgeAfter: Date,
+    purgeStartedAt: Date,
+    purgeRetryable: Boolean,
     storageKey: {
       type: String,
     },
@@ -296,5 +301,11 @@ file.index(
     partialFilterExpression: { context: FileContext.run_artifact },
   },
 );
+
+file.index(
+  { user: 1, trashedAt: -1 },
+  { partialFilterExpression: { trashedAt: { $exists: true } } },
+);
+file.index({ purgeAfter: 1 }, { partialFilterExpression: { purgeAfter: { $exists: true } } });
 
 export default file;

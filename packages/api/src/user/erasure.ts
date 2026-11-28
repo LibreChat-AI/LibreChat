@@ -456,14 +456,19 @@ async function runErasure<File extends { file_id: string }>(
   await deps.deleteMessages({ user: userId });
   await ownership.deleteQueuedTurnsForUser(userId);
   /** Before user keys: provider-stored files need the user's own assistants credentials. */
-  const files = await deps.getFiles({ user: userId });
+  const files = await deps.getFiles({ user: userId }, undefined, undefined, undefined, {
+    includeTrashed: true,
+  });
   const outcome = await deps.deleteStoredFiles(files ?? []);
   const deleted = new Set(outcome.deletedFileIds);
   if (outcome.failedFileIds.length > 0 || files?.some((file) => !deleted.has(file.file_id))) {
     throw new Error('Stored file deletion incomplete');
   }
   await deps.deleteFiles([...deleted], undefined, { files: files ?? [], userId });
-  if ((await deps.getFiles({ user: userId }, undefined, { _id: 1 }, 1))?.length) {
+  if (
+    (await deps.getFiles({ user: userId }, undefined, { _id: 1 }, 1, { includeTrashed: true }))
+      ?.length
+  ) {
     throw new Error('Stored file deletion incomplete');
   }
   await deps.deleteAllUserSessions({ userId });

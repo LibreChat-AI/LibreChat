@@ -27,6 +27,8 @@ import type { IChatProjectDocument } from '~/types';
 import { fileContentUpdate, writesFileContent } from './fileContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { readResponseArtifactCatalog } from './artifacts';
+import { detachPurgedMessageFile } from './messageFiles';
+import { createFileTrashMethods } from './fileTrash';
 import { escapeRegExp } from '~/utils/string';
 import logger from '../config/winston';
 
@@ -411,7 +413,9 @@ function serializeRunArtifact(
 }
 
 /** Factory function that takes mongoose instance and returns the file methods */
-export function createFileMethods(mongoose: typeof import('mongoose')): {
+export function createFileMethods(mongoose: typeof import('mongoose')): ReturnType<
+  typeof createFileTrashMethods
+> & {
   getRunFileCandidates: (
     fileIds: readonly string[],
     tenantId?: string | null,
@@ -431,6 +435,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     _sortOptions?: Record<string, SortOrder> | null,
     selectFields?: Record<string, 0 | 1> | string | null,
     limit?: number | null,
+    options?: { includeTrashed?: boolean },
   ) => Promise<IMongoFile[] | null>;
   getProjectFiles: (options: ProjectFilesOptions) => Promise<ProjectFileRecord[]>;
   getAvailableProjectFiles: (
@@ -538,6 +543,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     }
     const File = mongoose.models.File as Model<IMongoFile>;
     const query = File.find({
+      trashedAt: null,
       file_id: { $in: fileIds },
       tenantId: tenantId ?? null,
     });
@@ -558,13 +564,16 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
 
   async function findRunArtifactFile(scope: RunArtifactScope): Promise<RunArtifactFile | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
-    const file = await File.findOne(runArtifactIdentityFilter(scope)).lean<RunArtifactDocument>();
+    const file = await File.findOne({
+      ...runArtifactIdentityFilter(scope),
+      trashedAt: null,
+    }).lean<RunArtifactDocument>();
     return file == null ? null : serializeRunArtifact(file, scope);
   }
 
   async function listRunArtifacts(scope: RunArtifactRunScope): Promise<RunArtifactFile[]> {
     const File = mongoose.models.File as Model<IMongoFile>;
-    const files = await File.find(runArtifactFilter(scope))
+    const files = await File.find({ ...runArtifactFilter(scope), trashedAt: null })
       .sort({ createdAt: 1, file_id: 1 })
       .lean<RunArtifactDocument[]>();
     return files.map((file) => serializeRunArtifact(file));
@@ -695,10 +704,11 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     _sortOptions?: Record<string, SortOrder> | null,
     selectFields?: string | Record<string, 0 | 1> | null | undefined,
     limit?: number | null,
+    options?: { includeTrashed?: boolean },
   ): Promise<IMongoFile[] | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const sortOptions = { updatedAt: -1 as SortOrder, ..._sortOptions };
-    const query = File.find(filter);
+    const query = File.find(options?.includeTrashed ? filter : { ...filter, trashedAt: null });
     if (selectFields != null) {
       query.select(selectFields);
     } else {
@@ -717,6 +727,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
   }: ProjectFilesOptions): Promise<ProjectFileRecord[]> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const query = File.find({
+      trashedAt: null,
       file_id: { $in: fileIds },
       user: userId,
       $or: [{ embedded: true }, { 'metadata.searchDestination': true }],
@@ -772,6 +783,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     const decodedCursor = parseAvailableProjectFilesCursor(cursor);
     const filters: FilterQuery<IMongoFile>[] = [
       {
+        trashedAt: null,
         user: userId,
         tenantId: tenantId != null && tenantId !== '' ? tenantId : null,
         $or: [{ embedded: true }, { 'metadata.searchDestination': true }],
@@ -854,6 +866,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
   ): Promise<IMongoFile[]> {
     const File = mongoose.models.File as Model<IMongoFile>;
     return await File.find({
+      trashedAt: null,
       expiredAt: { $ne: null, $lte: now },
       $or: [{ deletionRetryAt: null }, { deletionRetryAt: { $lte: now } }],
     })
@@ -1788,8 +1801,13 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
       });
       const deleteQuery = { $or: scopes.map(fileStorageCleanupFilter) };
       const candidates = await File.find(deleteQuery)
-        .select({ _id: 1, file_id: 1, user: 1, tenantId: 1 })
-        .lean<Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId'>[]>();
+        .select({ _id: 1, file_id: 1, user: 1, tenantId: 1, filepath: 1, trashedAt: 1 })
+        .lean<
+          Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId' | 'filepath' | 'trashedAt'>[]
+        >();
+      for (const file of candidates) {
+        if (file.trashedAt) await detachPurgedMessageFile(mongoose, file);
+      }
       const result = await File.deleteMany({
         ...deleteQuery,
         _id: { $in: candidates.map((file) => file._id) },
@@ -2030,6 +2048,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
   }
 
   return {
+    ...createFileTrashMethods(mongoose),
     getRunFileCandidates,
     claimRunArtifactFile,
     publishRunArtifactFile,

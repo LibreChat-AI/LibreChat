@@ -4,6 +4,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { EToolResources, FileContext, FileSources } from 'librechat-data-provider';
 import type { CodeEnvRef } from 'librechat-data-provider';
 import type { IChatProject, IMongoFile } from '~/types';
+import { detachPurgedMessageFile, hideTrashedMessageFiles } from './messageFiles';
 import { _resetStrictCache } from '~/models/plugins/tenantIsolation';
 import { createFileMethods, FileStorageConflictError } from './file';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
@@ -46,6 +47,100 @@ describe('File Methods', () => {
 
   beforeEach(async () => {
     await File.deleteMany({});
+  });
+
+  it('suspends owner and agent reads while preserving stored references for restoration', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const target = { fileId: 'report', userId: user.toString() };
+    const now = new Date();
+    const purgeAfter = new Date(now.getTime() + 86_400_000);
+    await File.create({
+      file_id: target.fileId,
+      user,
+      filename: 'report.txt',
+      filepath: '/report.txt',
+      bytes: 10,
+      type: 'text/plain',
+      embedded: true,
+    });
+    const foreign = { ...target, userId: new mongoose.Types.ObjectId().toString() };
+    await expect(fileMethods.trashFile(foreign, now, purgeAfter)).resolves.toBe(false);
+    await expect(fileMethods.trashFile(target, now, purgeAfter)).resolves.toBe(true);
+    await expect(fileMethods.getFiles({ user })).resolves.toEqual([]);
+    await expect(fileMethods.getRunFileCandidates([target.fileId])).resolves.toEqual([]);
+    await expect(fileMethods.listTrashedFiles(foreign)).resolves.toEqual([]);
+    const [trashed] = await fileMethods.listTrashedFiles(target);
+    expect(trashed).toMatchObject({
+      file_id: target.fileId,
+      trashedAt: now.toISOString(),
+      purgeAfter: purgeAfter.toISOString(),
+    });
+    expect(trashed).not.toHaveProperty('filepath');
+    await expect(fileMethods.restoreFile(foreign, now)).resolves.toBe(false);
+    await expect(fileMethods.restoreFile(target, purgeAfter)).resolves.toBe(false);
+    await expect(fileMethods.restoreFile(target, now)).resolves.toBe(true);
+    await expect(fileMethods.getRunFileCandidates([target.fileId])).resolves.toMatchObject([
+      { file_id: target.fileId },
+    ]);
+  });
+
+  it('restores message snapshots and detaches them on purge without affecting another owner', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const other = new mongoose.Types.ObjectId();
+    const target = { fileId: 'snapshot', userId: user.toString() };
+    const now = new Date();
+    const later = new Date(now.getTime() + 10000);
+    const file = {
+      user,
+      file_id: target.fileId,
+      filepath: '/uploads/a.txt',
+      filename: 'a.txt',
+      type: 'text/plain',
+      bytes: 2,
+    };
+    await File.create(file);
+    const Message = mongoose.models.Message;
+    const ownId = uuidv4();
+    const otherId = uuidv4();
+    const refs = [{ file_id: target.fileId }, { file_id: 'keep' }];
+    await Message.collection.insertMany([
+      {
+        messageId: ownId,
+        user: target.userId,
+        files: refs,
+        attachments: refs,
+        content: [
+          { type: 'tool_call', files: refs },
+          { type: 'text', text: 'keep' },
+        ],
+      },
+      { messageId: otherId, user: other.toString(), files: refs },
+    ]);
+    const read = async (id: string) => {
+      const rows = await Message.find({ messageId: id }).lean<import('~/types').IMessage[]>();
+      return (await hideTrashedMessageFiles(mongoose, rows))[0];
+    };
+    await fileMethods.trashFile(target, now, later);
+    expect((await read(ownId)).files).toEqual([{ file_id: 'keep' }]);
+    expect((await read(otherId)).files).toEqual(refs);
+    await fileMethods.restoreFile(target, now);
+    expect((await read(ownId)).attachments).toEqual(refs);
+    await fileMethods.trashFile(target, now, later);
+    await expect(fileMethods.claimTrashedFile(now, target)).resolves.toMatchObject({
+      file_id: target.fileId,
+    });
+    await expect(fileMethods.restoreFile(target, now)).resolves.toBe(false);
+    await detachPurgedMessageFile(mongoose, file);
+    const saved = await Message.collection.findOne({ messageId: ownId });
+    expect(saved).toMatchObject({
+      files: [{ file_id: 'keep' }],
+      attachments: [{ file_id: 'keep' }],
+      content: [
+        { type: 'tool_call', files: [{ file_id: 'keep' }] },
+        { type: 'text', text: 'keep' },
+      ],
+    });
+    expect((await read(otherId)).files).toEqual(refs);
   });
 
   describe('clearFileCodeEnvRefs', () => {

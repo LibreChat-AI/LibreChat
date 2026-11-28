@@ -996,6 +996,18 @@ export const primeResources = async ({
           agentId,
         });
       }
+
+      // Some tools read file_ids without hydrating the records again. Only pass
+      // through IDs that the active-file and access queries returned for this turn.
+      const available = new Set(persistedResourceFiles.map((file) => file.file_id));
+      for (const key of TOOL_RESOURCE_KEYS) {
+        const resource = tool_resources[key];
+        if (resource?.file_ids) {
+          resource.file_ids = resource.file_ids.filter(
+            (id) => !persistedResourceFileIds.has(id) || available.has(id),
+          );
+        }
+      }
     }
 
     const files = _attachments ? await _attachments : [];

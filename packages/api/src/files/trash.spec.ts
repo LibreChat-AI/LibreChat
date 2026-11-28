@@ -1,0 +1,104 @@
+import express from 'express';
+import request from 'supertest';
+import { FileSources } from 'librechat-data-provider';
+import { getTenantId, runAsSystem } from '@librechat/data-schemas';
+import { createTrashHandlers, startTrashPurge } from './trash';
+
+function setup(user?: { id: string; tenantId: string }) {
+  const deps = {
+    trashFile: jest.fn().mockResolvedValue(true),
+    restoreFile: jest.fn().mockResolvedValue(true),
+    listTrashedFiles: jest.fn().mockResolvedValue([]),
+    claimTrashedFile: jest.fn(),
+    retryTrashedFile: jest.fn(),
+    processDeleteRequest: jest.fn(),
+  };
+  const app = express();
+  app.use((req, _res, next) => {
+    Object.assign(req, { user, config: { fileTrashRetentionDays: 5 } });
+    next();
+  });
+  const handlers = createTrashHandlers(deps);
+  app.get('/trash', handlers.list);
+  app.post('/trash/:fileId', handlers.trash);
+  app.post('/trash/:fileId/restore', handlers.restore);
+  app.delete('/trash/:fileId', handlers.purge);
+  return { app, deps };
+}
+
+it('requires authentication before listing, changing, restoring or purging files', async () => {
+  const { app, deps } = setup();
+  await request(app).get('/trash').expect(401);
+  await request(app).post('/trash/report').expect(401);
+  await request(app).post('/trash/report/restore').expect(401);
+  await request(app).delete('/trash/report').expect(401);
+  for (const method of Object.values(deps)) expect(method).not.toHaveBeenCalled();
+});
+
+it('uses the authenticated tenant and owner and honors the configured retention', async () => {
+  const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' });
+  await request(app).post('/trash/report').send({ userId: 'bob' }).expect(204);
+  const [target, now, deadline] = deps.trashFile.mock.calls[0];
+  expect(target).toEqual({ fileId: 'report', userId: 'alice', tenantId: 'tenant' });
+  expect(deadline.getTime() - now.getTime()).toBe(5 * 86400000);
+  deps.restoreFile.mockResolvedValue(false);
+  await request(app).post('/trash/report/restore').expect(404);
+  await request(app).delete('/trash/report').expect(404);
+  expect(deps.processDeleteRequest).not.toHaveBeenCalled();
+});
+
+it('keeps failed provider deletes retryable and returns success only after confirmed deletion', async () => {
+  const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' });
+  const file = {
+    file_id: 'report',
+    user: 'alice',
+    source: 'local',
+    tenantId: 'tenant',
+    purgeStartedAt: new Date(),
+  };
+  deps.claimTrashedFile.mockResolvedValue(file);
+  deps.processDeleteRequest.mockResolvedValueOnce({
+    deletedFileIds: [],
+    failedFileIds: ['report'],
+  });
+  await request(app).delete('/trash/report').expect(503);
+  expect(deps.retryTrashedFile).toHaveBeenCalledWith(file);
+  deps.processDeleteRequest.mockResolvedValueOnce({
+    deletedFileIds: ['report'],
+    failedFileIds: [],
+  });
+  await request(app).delete('/trash/report').expect(204);
+  expect(deps.retryTrashedFile).toHaveBeenCalledTimes(1);
+});
+
+it('runs the scheduled sweep on the leader and deletes each object in its tenant context', async () => {
+  jest.useFakeTimers();
+  const records = Object.values(FileSources).map((source) => ({
+    file_id: source,
+    source,
+    user: 'owner',
+    tenantId: 'tenant-' + source,
+    purgeStartedAt: new Date(),
+  }));
+  const deps = {
+    claimTrashedFile: jest.fn(async () => records.shift() ?? null),
+    retryTrashedFile: jest.fn(),
+    processDeleteRequest: jest.fn(async ({ files: [file] }) => {
+      expect(getTenantId()).toBe(file.tenantId);
+      return { deletedFileIds: [file.file_id], failedFileIds: [] };
+    }),
+    runAsSystem,
+    isLeader: jest.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
+  };
+  const timer = startTrashPurge({}, deps);
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    expect(deps.claimTrashedFile).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(86400000);
+    expect(deps.processDeleteRequest).toHaveBeenCalledTimes(Object.values(FileSources).length);
+    expect(deps.retryTrashedFile).not.toHaveBeenCalled();
+  } finally {
+    clearInterval(timer);
+    jest.useRealTimers();
+  }
+});

@@ -267,6 +267,7 @@ describe('eraseUserData', () => {
       await model('File').insertOne({
         user: userId,
         file_id: 'newly-provisioned',
+        trashedAt: new Date(),
         metadata: { codeEnvRefs: { default: { file_id: 'remote-copy' } } },
       });
       return { deletedFileIds: files.map((file) => file.file_id), failedFileIds: [] };
@@ -278,7 +279,9 @@ describe('eraseUserData', () => {
     );
     expect(await count('File', { user: userId, file_id: 'newly-provisioned' })).toBe(1);
     expect(deleteKeys).not.toHaveBeenCalled();
-    expect(getFiles).toHaveBeenNthCalledWith(2, { user }, undefined, { _id: 1 }, 1);
+    expect(getFiles).toHaveBeenNthCalledWith(2, { user }, undefined, { _id: 1 }, 1, {
+      includeTrashed: true,
+    });
   });
 
   it('keeps the transaction ledger when the operator retains it', async () => {

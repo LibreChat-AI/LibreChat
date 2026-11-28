@@ -188,7 +188,7 @@ const resolveShareFile = async (req, res, next) => {
     }
 
     const { shareId, file_id } = req.params;
-    const { file, hasSnapshots, optedOut } = await getSharedLinkFile(shareId, file_id);
+    const { file, hasSnapshots, optedOut, owner } = await getSharedLinkFile(shareId, file_id);
     // Per-link opt-out: never serve and never backfill an opted-out link.
     if (optedOut) {
       return res.status(404).json({ message: 'File not found in shared link' });
@@ -204,7 +204,7 @@ const resolveShareFile = async (req, res, next) => {
       return res.status(404).json({ message: 'File not found in shared link' });
     }
 
-    const [liveFile] = await getFiles({ file_id }, null, {});
+    const [liveFile] = await getFiles({ file_id, user: owner ?? null }, null, {});
     if (!liveFile) {
       logger.warn(
         `[shareFileAccess] Snapshotted file ${file_id} no longer available for share ${shareId}`,

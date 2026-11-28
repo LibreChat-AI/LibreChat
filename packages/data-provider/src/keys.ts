@@ -50,6 +50,7 @@ export enum QueryKeys {
   channelLinks = 'channelLinks',
   agentChannelManifest = 'agentChannelManifest',
   files = 'files',
+  trashedFiles = 'trashedFiles',
   fileConfig = 'fileConfig',
   tools = 'tools',
   toolAuth = 'toolAuth',
@@ -158,6 +159,9 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  trashFile = 'trashFile',
+  restoreFile = 'restoreFile',
+  purgeFile = 'purgeFile',
   slackApps = 'slackApps',
   slackWorkspaces = 'slackWorkspaces',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',

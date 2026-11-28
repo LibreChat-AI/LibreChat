@@ -5279,6 +5279,7 @@ export const configSchema = z.object({
   interface: interfaceSchema,
   turnstile: turnstileSchema.optional(),
   /** Maximum rows an explicitly limited GET /files request may return. */
+  fileTrashRetentionDays: z.number().int().min(1).max(3650).default(30),
   fileListLimit: z.number().int().positive().default(100),
   fileStrategy: fileStorageSchema.default(FileSources.local),
   fileStrategies: fileStrategiesSchema,
