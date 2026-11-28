@@ -65,6 +65,8 @@ const router = express.Router();
 const trash = createTrashHandlers({ ...db, processDeleteRequest });
 router.get('/trash', trash.list);
 router.delete('/trash/:fileId', trash.purge);
+router.post('/trash', trash.trash);
+router.post('/trash/actions/restore', trash.restore);
 router.post('/trash/:fileId', trash.trash);
 router.post('/trash/:fileId/restore', trash.restore);
 const AGENT_TOOL_RESOURCE_KEYS = new Set([

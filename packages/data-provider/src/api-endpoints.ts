@@ -485,6 +485,7 @@ export const revertAgentVersion = (agent_id: string) => `${agents({ path: `${age
 export const files = () => `${BASE_URL}/api/files`;
 export const fileTrash = () => `${files()}/trash`;
 export const trashedFile = (id: string) => `${fileTrash()}/${encodeURIComponent(id)}`;
+export const restoreTrashedFiles = () => `${fileTrash()}/actions/restore`;
 export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;

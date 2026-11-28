@@ -917,6 +917,10 @@ export const getToolCalls = (params: q.GetToolCallParams): Promise<q.ToolCallRes
 export const getTrashedFiles = (): Promise<f.TrashedFile[]> => request.get(endpoints.fileTrash());
 export const trashFile = (id: string): Promise<void> => request.post(endpoints.trashedFile(id));
 export const restoreFile = (id: string): Promise<void> => request.post(endpoints.restoreFile(id));
+export const moveFilesToTrash = (fileIds: string[]): Promise<f.FileTrashResult> =>
+  request.post(endpoints.fileTrash(), { fileIds });
+export const restoreTrashedFiles = (fileIds: string[]): Promise<f.FileTrashResult> =>
+  request.post(endpoints.restoreTrashedFiles(), { fileIds });
 export const purgeFile = (id: string): Promise<void> => request.delete(endpoints.trashedFile(id));
 
 export const getFiles = (params?: { limit?: number }): Promise<f.TFile[]> => {

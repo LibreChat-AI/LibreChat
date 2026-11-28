@@ -59,57 +59,74 @@ interface TrashDependencies extends PurgeDependencies {
   restoreFile: (target: Target, now: Date) => Promise<boolean>;
 }
 
-type Handler = (req: TrashRequest, res: Response) => Promise<Response>;
+type Handler = (req: TrashRequest, res: Response) => Promise<void>;
 export function createTrashHandlers(
   deps: TrashDependencies,
 ): Record<'list' | 'trash' | 'restore' | 'purge', Handler> {
   function change(restore: boolean) {
     return async (req: TrashRequest, res: Response) => {
       if (!req.user?.id) {
-        return res.sendStatus(401);
+        return void res.sendStatus(401);
       }
-      const fileId = req.params.fileId;
-      if (typeof fileId !== 'string' || !fileId || fileId.length > 512) {
-        return res.sendStatus(400);
+      const single = req.params.fileId != null;
+      const input = single ? [req.params.fileId] : req.body?.fileIds;
+      if (
+        !Array.isArray(input) ||
+        !input.length ||
+        input.length > 100 ||
+        !input.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 512)
+      ) {
+        return void res.sendStatus(400);
       }
-      const target = { userId: req.user.id, tenantId: req.user.tenantId, fileId };
       const now = new Date();
+      const deadline = new Date(
+        now.getTime() + (req.config?.fileTrashRetentionDays ?? 30) * 86_400_000,
+      );
+      const changed: string[] = [];
+      const failed: string[] = [];
       try {
-        const changed = restore
-          ? await deps.restoreFile(target, now)
-          : await deps.trashFile(
-              target,
-              now,
-              new Date(now.getTime() + (req.config?.fileTrashRetentionDays ?? 30) * 86_400_000),
-            );
-        return res.sendStatus(changed ? 204 : 404);
+        for (const fileId of new Set<string>(input)) {
+          const target = { userId: req.user.id, tenantId: req.user.tenantId, fileId };
+          try {
+            const ok = restore
+              ? await deps.restoreFile(target, now)
+              : await deps.trashFile(target, now, deadline);
+            (ok ? changed : failed).push(fileId);
+          } catch (error) {
+            if (single) throw error;
+            logger.error('[files/trash] Could not change file trash state');
+            failed.push(fileId);
+          }
+        }
+        if (single) return void res.sendStatus(changed.length ? 204 : 404);
+        return void res.json({ changed, failed });
       } catch {
         logger.error('[files/trash] Could not change file trash state');
-        return res.sendStatus(500);
+        return void res.sendStatus(500);
       }
     };
   }
 
   async function list(req: TrashRequest, res: Response) {
     if (!req.user?.id) {
-      return res.sendStatus(401);
+      return void res.sendStatus(401);
     }
     try {
-      return res.json(
+      return void res.json(
         await deps.listTrashedFiles({ userId: req.user.id, tenantId: req.user.tenantId }),
       );
     } catch {
       logger.error('[files/trash] Could not list trashed files');
-      return res.sendStatus(500);
+      return void res.sendStatus(500);
     }
   }
 
   async function purge(req: TrashRequest, res: Response) {
     if (!req.user?.id) {
-      return res.sendStatus(401);
+      return void res.sendStatus(401);
     }
     if (typeof req.params.fileId !== 'string' || !req.params.fileId) {
-      return res.sendStatus(400);
+      return void res.sendStatus(400);
     }
     try {
       const file = await deps.claimTrashedFile(new Date(), {
@@ -117,11 +134,11 @@ export function createTrashHandlers(
         tenantId: req.user.tenantId,
         fileId: req.params.fileId,
       });
-      if (!file) return res.sendStatus(404);
-      return res.sendStatus((await removeClaimedFile(deps, file, req.config)) ? 204 : 503);
+      if (!file) return void res.sendStatus(404);
+      return void res.sendStatus((await removeClaimedFile(deps, file, req.config)) ? 204 : 503);
     } catch {
       logger.error('[files/trash] Could not purge file');
-      return res.sendStatus(500);
+      return void res.sendStatus(500);
     }
   }
 
@@ -131,7 +148,6 @@ export function createTrashHandlers(
 export function startTrashPurge(
   options: { appConfig?: AppConfig; loadAppConfig?: () => Promise<AppConfig | undefined> },
   deps: PurgeDependencies & {
-    isLeader: () => Promise<boolean>;
     runAsSystem: (work: () => Promise<void>) => Promise<void>;
   },
 ): NodeJS.Timeout {
@@ -140,7 +156,6 @@ export function startTrashPurge(
     if (running) return;
     running = true;
     try {
-      if (!(await deps.isLeader())) return;
       await deps.runAsSystem(async () => {
         const now = new Date();
         for (;;) {

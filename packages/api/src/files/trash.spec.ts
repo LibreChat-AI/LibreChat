@@ -14,12 +14,14 @@ function setup(user?: { id: string; tenantId: string }) {
     processDeleteRequest: jest.fn(),
   };
   const app = express();
+  app.use(express.json());
   app.use((req, _res, next) => {
     Object.assign(req, { user, config: { fileTrashRetentionDays: 5 } });
     next();
   });
   const handlers = createTrashHandlers(deps);
   app.get('/trash', handlers.list);
+  app.post('/trash', handlers.trash);
   app.post('/trash/:fileId', handlers.trash);
   app.post('/trash/:fileId/restore', handlers.restore);
   app.delete('/trash/:fileId', handlers.purge);
@@ -71,7 +73,7 @@ it('keeps failed provider deletes retryable and returns success only after confi
   expect(deps.retryTrashedFile).toHaveBeenCalledTimes(1);
 });
 
-it('runs the scheduled sweep on the leader and deletes each object in its tenant context', async () => {
+it('runs the startup and daily sweeps and deletes each claimed object in its tenant context', async () => {
   jest.useFakeTimers();
   const records = Object.values(FileSources).map((source) => ({
     file_id: source,
@@ -88,17 +90,34 @@ it('runs the scheduled sweep on the leader and deletes each object in its tenant
       return { deletedFileIds: [file.file_id], failedFileIds: [] };
     }),
     runAsSystem,
-    isLeader: jest.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
   };
   const timer = startTrashPurge({}, deps);
   try {
     await jest.advanceTimersByTimeAsync(0);
-    expect(deps.claimTrashedFile).not.toHaveBeenCalled();
+    expect(deps.claimTrashedFile).toHaveBeenCalledTimes(Object.values(FileSources).length + 1);
     await jest.advanceTimersByTimeAsync(86400000);
+    expect(deps.claimTrashedFile).toHaveBeenCalledTimes(Object.values(FileSources).length + 2);
     expect(deps.processDeleteRequest).toHaveBeenCalledTimes(Object.values(FileSources).length);
     expect(deps.retryTrashedFile).not.toHaveBeenCalled();
   } finally {
     clearInterval(timer);
     jest.useRealTimers();
   }
+});
+
+it('returns per-file results for a mixed batch and scopes every write to the signed-in owner', async () => {
+  const { app, deps } = setup({ id: 'owner', tenantId: 'tenant' });
+  deps.trashFile.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await request(app)
+    .post('/trash')
+    .send({ fileIds: ['one', 'other', 'one'] })
+    .expect(200, { changed: ['one'], failed: ['other'] });
+  expect(deps.trashFile).toHaveBeenCalledTimes(2);
+  for (const [target] of deps.trashFile.mock.calls)
+    expect(target).toMatchObject({ userId: 'owner', tenantId: 'tenant' });
+  await request(app)
+    .post('/trash')
+    .send({ fileIds: ['one', null] })
+    .expect(400);
+  expect(deps.trashFile).toHaveBeenCalledTimes(2);
 });

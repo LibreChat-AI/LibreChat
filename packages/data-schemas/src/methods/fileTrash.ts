@@ -20,7 +20,7 @@ interface FileTrashMethods {
   isTrashedFilePath(userId: string, paths: string[]): Promise<boolean>;
   trashFile(target: Target, now: Date, purgeAfter: Date): Promise<boolean>;
   restoreFile(target: Target, now: Date): Promise<boolean>;
-  listTrashedFiles(scope: Scope): Promise<TrashedFile[]>;
+  listTrashedFiles(scope: Scope, now?: Date): Promise<TrashedFile[]>;
   retryTrashedFile(record: TrashRecord): Promise<void>;
   claimTrashedFile(now: Date, target?: Target): Promise<TrashRecord | null>;
 }
@@ -54,7 +54,13 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         {
           $set: {
             trashedAt: now,
-            purgeAfter: { $min: [purgeAfter, { $ifNull: ['$expiredAt', purgeAfter] }] },
+            purgeAfter: {
+              $min: [
+                purgeAfter,
+                { $ifNull: ['$expiredAt', purgeAfter] },
+                { $ifNull: ['$expiresAt', purgeAfter] },
+              ],
+            },
             trashUploadExpiry: '$expiresAt',
           },
         },
@@ -82,7 +88,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             expiresAt: {
               $cond: [
                 { $eq: [{ $type: '$trashUploadExpiry' }, 'date'] },
-                { $add: ['$trashUploadExpiry', { $subtract: [now, '$trashedAt'] }] },
+                '$trashUploadExpiry',
                 '$$REMOVE',
               ],
             },
@@ -95,9 +101,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     return result.modifiedCount === 1;
   }
 
-  async function listTrashedFiles(scope: Scope) {
+  async function listTrashedFiles(scope: Scope, now = new Date()) {
     const rows = await files()
-      .find({ ...owner(scope), trashedAt: { $ne: null } })
+      .find({ ...owner(scope), trashedAt: { $ne: null }, purgeAfter: { $gt: now } })
       .select('file_id filename type bytes trashedAt purgeAfter -_id')
       .sort({ trashedAt: -1, file_id: 1 })
       .lean<StoredTrash[]>();

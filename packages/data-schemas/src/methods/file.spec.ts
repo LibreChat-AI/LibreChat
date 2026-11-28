@@ -143,6 +143,45 @@ describe('File Methods', () => {
     expect((await read(otherId)).files).toEqual(refs);
   });
 
+  it('keeps the original staging deadline across trash and restore', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 5000);
+    const target = { userId: user.toString(), fileId: 'staged' };
+    const retention = new Date(now.getTime() + 30 * 86400000);
+    await File.create({
+      user,
+      file_id: target.fileId,
+      filename: 'note.txt',
+      filepath: '/note.txt',
+      type: 'text/plain',
+      bytes: 1,
+      expiresAt,
+    });
+    await fileMethods.trashFile(target, now, retention);
+    expect(await fileMethods.listTrashedFiles(target)).toMatchObject([
+      { purgeAfter: expiresAt.toISOString() },
+    ]);
+    await expect(
+      fileMethods.claimTrashedFile(new Date(expiresAt.getTime() - 1)),
+    ).resolves.toBeNull();
+    await expect(fileMethods.restoreFile(target, new Date(now.getTime() + 1000))).resolves.toBe(
+      true,
+    );
+    expect(await File.findOne({ user, file_id: target.fileId }).lean()).toMatchObject({
+      expiresAt,
+    });
+    await fileMethods.trashFile(target, now, retention);
+    await expect(fileMethods.listTrashedFiles(target, expiresAt)).resolves.toEqual([]);
+    await expect(fileMethods.restoreFile(target, expiresAt)).resolves.toBe(false);
+    const claims = await Promise.all([
+      fileMethods.claimTrashedFile(expiresAt),
+      fileMethods.claimTrashedFile(expiresAt),
+    ]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(claims.find(Boolean)).toMatchObject({ file_id: target.fileId });
+  });
+
   describe('clearFileCodeEnvRefs', () => {
     const user = new mongoose.Types.ObjectId();
     const updatedAt = new Date('2026-10-20T00:00:00Z');

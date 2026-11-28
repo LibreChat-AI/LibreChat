@@ -330,7 +330,6 @@ function startExpiredFileSweep(options = {}) {
     claimTrashedFile: db.claimTrashedFile,
     retryTrashedFile: db.retryTrashedFile,
     processDeleteRequest,
-    isLeader,
     runAsSystem,
   });
   return startExpiredFileSweepWithDeps(options, {

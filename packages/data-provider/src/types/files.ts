@@ -396,3 +396,5 @@ export type DeleteMutationOptions = {
    * and a storage failure that keeps failing would otherwise announce itself on every retry. */
   silent?: boolean;
 };
+
+export type FileTrashResult = { changed: string[]; failed: string[] };

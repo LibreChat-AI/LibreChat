@@ -5278,8 +5278,9 @@ export const configSchema = z.object({
     .optional(),
   interface: interfaceSchema,
   turnstile: turnstileSchema.optional(),
-  /** Maximum rows an explicitly limited GET /files request may return. */
+  /** Maximum days a file may be restored from Trash. Earlier file expiry takes precedence. */
   fileTrashRetentionDays: z.number().int().min(1).max(3650).default(30),
+  /** Maximum rows an explicitly limited GET /files request may return. */
   fileListLimit: z.number().int().positive().default(100),
   fileStrategy: fileStorageSchema.default(FileSources.local),
   fileStrategies: fileStrategiesSchema,
