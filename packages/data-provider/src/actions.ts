@@ -150,7 +150,7 @@ function openAPISchemaToZod(
         }
         // A dictionary constraint exempts only keys declared by that same conjunct.
         const known = Object.fromEntries(
-          Object.keys(member.properties ?? {}).map((key) => [key, z.unknown()]),
+          Object.keys(member.properties ?? {}).map((key) => [key, z.unknown().optional()]),
         );
         const dictionary = z.object(known);
         if (additional === false) {

@@ -1828,7 +1828,11 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
                   allOf: [
                     { $ref: '#/components/schemas/Named' },
                     { required: ['name'] },
-                    { type: 'object', additionalProperties: { type: 'string' } },
+                    {
+                      type: 'object',
+                      properties: { optional: { type: 'number' } },
+                      additionalProperties: { type: 'string' },
+                    },
                     { type: 'object', properties: { extra: { type: 'string' } } },
                   ],
                 },
