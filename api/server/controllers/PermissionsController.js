@@ -152,6 +152,8 @@ const updateResourcePermissions = async (req, res) => {
           maxWriteAttempts: req.config?.config?.permissions?.maxWriteAttempts,
           leaseTtlMs: req.config?.config?.permissions?.leaseTtlMs,
           leaseWaitMs: req.config?.config?.permissions?.leaseWaitMs,
+          leasePollMs: req.config?.config?.permissions?.leasePollMs,
+          leaseIndexBuildWaitMs: req.config?.config?.permissions?.leaseIndexBuildWaitMs,
           updatedPrincipals: validatedPrincipals,
           revokedPrincipals,
           grantedBy: userId,

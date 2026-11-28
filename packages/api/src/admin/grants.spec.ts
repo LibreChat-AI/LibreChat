@@ -1432,13 +1432,15 @@ describe('createAdminGrantsHandlers', () => {
         const handlers = createAdminGrantsHandlers(deps);
         const { req, res } = createReqRes({ body: assignBody, user: reqUser() });
         (req as unknown as { config: unknown }).config = {
-          config: { permissions: { leaseTtlMs: 45_000, leaseWaitMs: 1_500 } },
+          config: {
+            permissions: { leaseTtlMs: 45_000, leaseWaitMs: 1_500, leaseIndexBuildWaitMs: 4_000 },
+          },
         };
 
         await handlers.assignGrant(req, res);
 
         expect(lease.acquireResourceLock).toHaveBeenCalledWith(
-          expect.objectContaining({ ttlMs: 45_000 }),
+          expect.objectContaining({ ttlMs: 45_000, indexBuildWaitMs: 4_000 }),
         );
       });
 

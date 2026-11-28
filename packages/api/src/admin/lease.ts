@@ -13,12 +13,18 @@ export interface LeaseDeps {
     ownerId: string;
     ttlMs: number;
     readyWaitMs?: number;
+    indexBuildWaitMs?: number;
   }) => Promise<boolean>;
   renewResourceLock: (data: { key: string; ownerId: string; ttlMs: number }) => Promise<boolean>;
   releaseResourceLock: (data: { key: string; ownerId: string }) => Promise<boolean>;
 }
 
-export type LeaseOptions = { ttlMs?: number; waitMs?: number };
+export type LeaseOptions = {
+  ttlMs?: number;
+  waitMs?: number;
+  pollMs?: number;
+  indexBuildWaitMs?: number;
+};
 
 const LEASE_TTL_MS = 30_000;
 const LEASE_WAIT_MS = 3_000;
@@ -54,7 +60,12 @@ export async function withLease<T>(
   deps: LeaseDeps | undefined,
   key: string,
   fn: (fence: () => Promise<void>) => Promise<T>,
-  { ttlMs = LEASE_TTL_MS, waitMs = LEASE_WAIT_MS }: LeaseOptions = {},
+  {
+    ttlMs = LEASE_TTL_MS,
+    waitMs = LEASE_WAIT_MS,
+    pollMs = LEASE_POLL_MS,
+    indexBuildWaitMs,
+  }: LeaseOptions = {},
 ): Promise<T> {
   if (!deps) {
     return fn(async () => undefined);
@@ -63,13 +74,20 @@ export async function withLease<T>(
   const deadline = Date.now() + waitMs;
   while (
     !(await deps
-      .acquireResourceLock({ ...lock, ttlMs, readyWaitMs: Math.max(0, deadline - Date.now()) })
+      .acquireResourceLock({
+        ...lock,
+        ttlMs,
+        indexBuildWaitMs,
+        readyWaitMs: Math.max(0, deadline - Date.now()),
+      })
       .catch(unavailable))
   ) {
     if (Date.now() >= deadline) {
       throw new ResourcePermissionsBusyError();
     }
-    await new Promise((resolve) => setTimeout(resolve, LEASE_POLL_MS));
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(pollMs, Math.max(0, deadline - Date.now()))),
+    );
   }
   let lost = false;
   const renew = async () => {

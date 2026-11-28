@@ -250,28 +250,38 @@ describe('resource lease Mongo adapter', () => {
     expect(await methods.acquireResourceLock(lock)).toBe(true);
   });
 
-  it('caps the readiness wait at two seconds even when the caller asks for longer', async () => {
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-    let finish!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    jest.spyOn(models[0], 'createIndexes').mockReturnValueOnce(gate);
-    const methods = createResourceLockMethods(instances[0]);
-    const lock = { key: 'bounded', ownerId: 'a', ttlMs: 30_000, readyWaitMs: 60_000 };
-    try {
-      const attempt = methods.acquireResourceLock(lock);
-      await Promise.all([
-        expect(attempt).rejects.toMatchObject({
-          code: 'RESOURCE_LOCK_INDEXES_NOT_READY',
-          waitMs: 2_000,
-        }),
-        jest.advanceTimersByTimeAsync(2_000),
-      ]);
-    } finally {
-      finish();
-      jest.useRealTimers();
-    }
-    expect(await harness.read(lock.key)).toBeNull();
-  });
+  it.each([undefined, 4_000])(
+    '@scenario:index-wait caps readiness at the configured or default deadline (%s)',
+    async (indexBuildWaitMs) => {
+      const expected = indexBuildWaitMs ?? 2_000;
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      jest.spyOn(models[0], 'createIndexes').mockReturnValueOnce(gate);
+      const methods = createResourceLockMethods(instances[0]);
+      const lock = {
+        key: 'bounded',
+        ownerId: 'a',
+        ttlMs: 30_000,
+        readyWaitMs: 60_000,
+        indexBuildWaitMs,
+      };
+      try {
+        const attempt = methods.acquireResourceLock(lock);
+        await Promise.all([
+          expect(attempt).rejects.toMatchObject({
+            code: 'RESOURCE_LOCK_INDEXES_NOT_READY',
+            waitMs: expected,
+          }),
+          jest.advanceTimersByTimeAsync(expected),
+        ]);
+      } finally {
+        finish();
+        jest.useRealTimers();
+      }
+      expect(await harness.read(lock.key)).toBeNull();
+    },
+  );
 });
