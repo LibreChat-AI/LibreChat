@@ -1,7 +1,7 @@
 import { memo, useRef, useMemo, useEffect, useCallback, useContext, Fragment } from 'react';
 import { useStore } from 'jotai';
 import { ContentTypes, imageGenTools } from 'librechat-data-provider';
-import type { TMessageContentParts, TAttachment } from 'librechat-data-provider';
+import type { StoredContentPart, TAttachment } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode, ReactElement } from 'react';
 import type { ReasoningDisclosures, ToolDisclosures } from '../react/parts/disclosure';
 import type { ToolCallStepOwner, ToolCallStepOwners } from '../core/parts/owners';
@@ -111,7 +111,7 @@ const splitWorkspace = (
     : { inlineAttachments: attachments ?? NO_ATTACHMENTS, workspaceChanges: NO_CHANGES };
 
 type PartWithContextProps = {
-  part: TMessageContentParts;
+  part: StoredContentPart;
   idx: number;
   isLastPart: boolean;
   messageId: string;
@@ -169,7 +169,7 @@ const PartWithContext = memo(function PartWithContext({
       ? JSON.stringify([partAgentId(part) ?? '', partToolCallId(part), getPartKeyIndex(part, idx)])
       : undefined;
 
-  const renderPart = (renderedPart: TMessageContentParts) => (
+  const renderPart = (renderedPart: StoredContentPart) => (
     <Part
       part={renderedPart}
       attachments={partAttachments}
@@ -242,7 +242,7 @@ type PhaseCardProps = {
   nested: NestedBodyProps;
   /** Transcript index of a position in the parent body's content. */
   indexAt: (localIndex: number) => number;
-  attachmentsFor: (part: TMessageContentParts) => TAttachment[] | undefined;
+  attachmentsFor: (part: StoredContentPart) => TAttachment[] | undefined;
   /** Whether the body inside holds the message's tail, and with it the cursor. */
   holdsTail: boolean;
   showCursor: boolean;
@@ -412,7 +412,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
     [nestedAttachments],
   );
   const attachmentsForPart = useCallback(
-    (part: TMessageContentParts): TAttachment[] | undefined => {
+    (part: StoredContentPart): TAttachment[] | undefined => {
       const matched = acceptedAttachments(part, attachmentMap, resolvedToolCallStepOwners);
       /** A tool run inside a subagent saves its files under the child tool
        *  call id, which only the subagent call's transcript carries. */
@@ -489,7 +489,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
   const inheritedHiddenFiles = useContext(HiddenAttachmentsContext);
   const sharedRows = useRef<ReadonlyMap<string, FileRow>>(new Map());
   const fileRows = useMemo(() => {
-    const rows = new Map<TMessageContentParts, FileRow>();
+    const rows = new Map<StoredContentPart, FileRow>();
     const ownerByFile = new Map<string, { row: FileRow; index: number }>();
     if (
       nestedActivityPhase ||
@@ -570,7 +570,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
     hiddenFilesRef.current = nextHiddenFiles;
   }
   const hiddenFiles = hiddenFilesRef.current;
-  const renderFiles = (parts: ReadonlyArray<TMessageContentParts | undefined>): ReactElement[] => {
+  const renderFiles = (parts: ReadonlyArray<StoredContentPart | undefined>): ReactElement[] => {
     const rows: ReactElement[] = [];
     for (const part of parts) {
       const row = part == null ? undefined : fileRows.get(part);
@@ -717,10 +717,10 @@ const ContentPartsBody = memo(function ContentPartsBody({
 
   const renderPart = useCallback(
     (
-      part: TMessageContentParts,
+      part: StoredContentPart,
       idx: number,
       isLastPart: boolean,
-      nextInLane?: TMessageContentParts['type'] | null,
+      nextInLane?: StoredContentPart['type'] | null,
     ) => {
       const localIdx = localIndexByAbsolute?.get(idx) ?? idx - contentIndexOffset;
       // A lane tail reports null rather than falling through to another lane's part.
@@ -761,7 +761,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
   );
 
   const renderGroupedPart = useCallback(
-    (part: TMessageContentParts, idx: number, isLastPart: boolean, onToolExpand?: () => void) => {
+    (part: StoredContentPart, idx: number, isLastPart: boolean, onToolExpand?: () => void) => {
       const localIdx = localIndexByAbsolute?.get(idx) ?? idx - contentIndexOffset;
       return (
         <PartWithContext
@@ -1021,7 +1021,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
      *  a run streams and vanish from the compacted final content, so ordinal
      *  keys shift at settle and remount every segment body after them. */
     const segmentKeyIndex = (segment: {
-      content: Array<TMessageContentParts | undefined>;
+      content: Array<StoredContentPart | undefined>;
       contentIndices: number[];
       startIndex: number;
     }): number => {
@@ -1093,7 +1093,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
           : absoluteIndexAt(segment.labelIndex) === lastContentIdx;
       });
     const renderSegment = (
-      segmentContent: Array<TMessageContentParts | undefined>,
+      segmentContent: Array<StoredContentPart | undefined>,
       segmentStartIndex: number,
       segmentIndices: ReadonlyArray<number>,
       key: string,
@@ -1480,7 +1480,7 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
       if (end <= start) return;
       // Sparse slices preserve provider/phase indices. App siblings never belong to a fold,
       // parallel column, or tool card that can change parents while the response streams.
-      const slice: Array<TMessageContentParts | undefined> = [];
+      const slice: Array<StoredContentPart | undefined> = [];
       for (let index = start; index < end; index++) {
         const part = props.content?.[index];
         if (part != null) slice[index] = part;

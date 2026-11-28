@@ -8,7 +8,7 @@ import type {
   SearchResultData,
   ToolCallPartParams,
   ToolCallPartResponse,
-  TMessageContentParts,
+  StoredContentPart,
 } from 'librechat-data-provider';
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
 import type { Dispatch, ElementType, ReactNode, SetStateAction } from 'react';
@@ -57,7 +57,7 @@ export type MessagePartsToast = (toast: TShowToast) => void;
  *  the last row, and latest while it is submitting. */
 export type ContentPartsSlotProps = {
   /** Holes stay where a streaming or parallel index has no part yet; positions are part indexes. */
-  content: Array<TMessageContentParts | undefined>;
+  content: Array<StoredContentPart | undefined>;
   messageId: string;
   conversationId: string | null;
   attachments?: TAttachment[];

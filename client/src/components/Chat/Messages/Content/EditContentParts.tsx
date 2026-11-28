@@ -8,7 +8,7 @@ import {
   findMessageById,
   stripReasoningLabelMetadata,
 } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart, TMessageContentParts } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
@@ -25,14 +25,14 @@ type EditablePart = {
 };
 
 type EditContentPartsProps = {
-  content: Array<TMessageContentParts | undefined>;
+  content: Array<StoredContentPart | undefined>;
   contentIndexOffset?: number;
   messageId: string;
   isSubmitting: boolean;
   enterEdit: (cancel?: boolean) => void | null | undefined;
   siblingIdx: number | null;
   setSiblingIdx: (value: number) => void;
-  renderReadOnlyPart: (part: TMessageContentParts, index: number, isLastPart: boolean) => ReactNode;
+  renderReadOnlyPart: (part: StoredContentPart, index: number, isLastPart: boolean) => ReactNode;
 };
 
 export default function EditContentParts({
