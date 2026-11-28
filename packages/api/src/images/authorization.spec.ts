@@ -22,7 +22,6 @@ const USER_AVATAR_PATH = `/images/${OWNER_ID}/avatar-12345.png`;
 function createResponse(): Response {
   const response = {
     locals: {},
-    sendStatus: jest.fn().mockReturnThis(),
     status: jest.fn().mockReturnThis(),
     send: jest.fn().mockReturnThis(),
   };
@@ -62,18 +61,6 @@ function createRequest(path: string, cookie?: string): Request {
     headers: cookie ? { cookie } : {},
   } as unknown as Request;
 }
-
-it('forwards canonical public assets and refuses ambiguous paths before static serving', async () => {
-  const deps = { ...createDeps(), isTrashedFilePath: jest.fn().mockResolvedValue(true) };
-  const middleware = createImageAuthorizationMiddleware({ secureImageLinks: false }, deps);
-  const next = jest.fn();
-  const res = createResponse();
-  await middleware(createRequest('/images/logo.png'), res, next);
-  expect(next).toHaveBeenCalledTimes(1);
-  await middleware(createRequest('/images/logos//brand.png'), res, next);
-  expect(res.sendStatus).toHaveBeenCalledWith(404);
-  expect(next).toHaveBeenCalledTimes(1);
-});
 
 function signUser(userId: string): string {
   return jwt.sign({ id: userId }, process.env.JWT_REFRESH_SECRET as string, { expiresIn: '1h' });

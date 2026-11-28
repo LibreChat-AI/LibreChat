@@ -866,7 +866,7 @@ export const primeResources = async ({
   const requestAttachments: Array<TFile> = [];
   const agentContextAttachments: Array<TFile> = [];
   const persistedToolResources = sanitizePersistedToolResources(_tool_resources);
-  let safeToolResources: AgentToolResources = {};
+  let safeToolResources = persistedToolResources;
   try {
     /**
      * Array to collect all unique files that will be returned as attachments
@@ -891,6 +891,7 @@ export const primeResources = async ({
      * Create a shallow copy first to avoid mutating the original
      */
     const tool_resources: AgentToolResources = { ...persistedToolResources };
+    safeToolResources = tool_resources;
 
     // Deep copy each resource to avoid mutating nested objects/arrays
     for (const [resourceType, resource] of Object.entries(tool_resources)) {
@@ -995,18 +996,6 @@ export const primeResources = async ({
           agentId,
         });
       }
-
-      // Some tools read file_ids without hydrating the records again. Only pass
-      // through IDs that the active-file and access queries returned for this turn.
-      const available = new Set(persistedResourceFiles.map((file) => file.file_id));
-      for (const key of TOOL_RESOURCE_KEYS) {
-        const resource = tool_resources[key];
-        if (resource?.file_ids) {
-          resource.file_ids = resource.file_ids.filter(
-            (id) => !persistedResourceFileIds.has(id) || available.has(id),
-          );
-        }
-      }
     }
 
     const files = _attachments ? await _attachments : [];
@@ -1079,9 +1068,6 @@ export const primeResources = async ({
       }
       persistedResourceFiles = admitted;
     }
-
-    // Recovery can only expose resource IDs after all access and policy checks succeed.
-    safeToolResources = tool_resources;
 
     for (const file of persistedResourceFiles) {
       if (!file?.file_id) {
