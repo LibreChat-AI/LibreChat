@@ -528,6 +528,23 @@ export const mayHavePersistedChange = (
 /** What a submit did: started a save that reports back, finished one, or saved nothing. */
 type SubmitOutcome = 'pending' | 'saved' | 'stopped';
 
+export function getAgentPanelVisibility({
+  canEditAgent,
+  isInitialLoading,
+  selectionLoading,
+  permissionsLoading,
+}: {
+  canEditAgent: boolean;
+  isInitialLoading: boolean;
+  selectionLoading: boolean;
+  permissionsLoading: boolean;
+}) {
+  return {
+    showSkeleton: isInitialLoading || selectionLoading || (!canEditAgent && permissionsLoading),
+    showNotAvailable: !canEditAgent && !isInitialLoading && !permissionsLoading,
+  };
+}
+
 export default function AgentPanel() {
   const workspace = useWorkspace();
   const formId = useId();
@@ -1167,6 +1184,12 @@ export default function AgentPanel() {
   const formRef = useRef<HTMLFormElement>(null);
   const agentName = useWatch({ control, name: 'name' });
   const loading = agentQuery.isInitialLoading;
+  const { showSkeleton, showNotAvailable } = getAgentPanelVisibility({
+    canEditAgent,
+    isInitialLoading: loading,
+    selectionLoading,
+    permissionsLoading,
+  });
   const selectionError = selectionFailed ? (
     <LoadError
       messageKey="com_agents_error_title"
@@ -1388,9 +1411,9 @@ export default function AgentPanel() {
               {/* A page reaches other agents through its list, so the switcher stays only for
                 the form state it loads. */}
               <div className="hidden">{agentSelect}</div>
-              {(loading || selectionLoading) && <PageLoading />}
+              {showSkeleton && <PageLoading />}
               {selectionError}
-              {!canEditAgent && !loading && (
+              {showNotAvailable && (
                 <div data-agent-columns="">
                   <div className="col-span-full flex flex-col items-center gap-4 py-8">
                     <EmptyState
@@ -1419,7 +1442,7 @@ export default function AgentPanel() {
                   capabilitiesAction={historyToggle('split')}
                 />
               )}
-              {!canEditAgent && !loading && (
+              {showNotAvailable && (
                 <WorkspaceActions>
                   <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
                     <LockKeyhole className="size-4" aria-hidden="true" />
@@ -1525,9 +1548,9 @@ export default function AgentPanel() {
               </div>
             )}
           </div>
-          {(agentQuery.isInitialLoading || selectionLoading) && <AgentPanelSkeleton />}
+          {showSkeleton && <AgentPanelSkeleton />}
           {selectionError}
-          {!canEditAgent && !agentQuery.isInitialLoading && (
+          {showNotAvailable && (
             <div
               className={
                 showChannels
@@ -1567,8 +1590,8 @@ export default function AgentPanel() {
                 />
               )}
             {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
-            {!canEditAgent && channelsSection}
-            {!canEditAgent && eventsSection}
+            {showNotAvailable && channelsSection}
+            {showNotAvailable && eventsSection}
             {canEditAgent &&
               selectionReady &&
               !agentQuery.isInitialLoading &&
