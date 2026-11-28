@@ -13,6 +13,8 @@ const models = instances.map((instance) => {
   return createResourceLockModel(instance);
 });
 let server: MongoMemoryServer;
+let time: Date;
+const readTime = async () => time;
 
 const harness: LeaseHarness = {
   name: 'mongoose',
@@ -21,9 +23,9 @@ const harness: LeaseHarness = {
     await Promise.all(instances.map((instance) => instance.connect(server.getUri())));
     await models[0].createIndexes();
     return [
-      createResourceLockMethods(instances[0]),
-      createResourceLockMethods(instances[1]),
-      createResourceLockMethods(instances[2]),
+      createResourceLockMethods(instances[0], readTime),
+      createResourceLockMethods(instances[1], readTime),
+      createResourceLockMethods(instances[2], readTime),
     ];
   },
   async teardown() {
@@ -38,22 +40,7 @@ const harness: LeaseHarness = {
     await models[0].deleteMany({});
   },
   setTime(now) {
-    // Freeze Date only. Mongo's network, readiness deadlines, and cleanup timers stay real.
-    jest.useFakeTimers({
-      doNotFake: [
-        'hrtime',
-        'nextTick',
-        'performance',
-        'queueMicrotask',
-        'setImmediate',
-        'clearImmediate',
-        'setTimeout',
-        'clearTimeout',
-        'setInterval',
-        'clearInterval',
-      ],
-    });
-    jest.setSystemTime(now);
+    time = now;
   },
   async seed(record) {
     await models[0].create(record);
@@ -83,6 +70,37 @@ describe('resource lease Mongo adapter', () => {
   afterAll(() => harness.teardown());
   beforeEach(() => harness.reset());
 
+  it('honors stored legacy expiry and dates new leases from the database @scenario:database-clock', async () => {
+    const methods = createResourceLockMethods(instances[0]);
+    const clock = () => instances[0].connection.db!.command({ hello: 1 });
+    const before = (await clock()).localTime as Date;
+    const legacy = { key: 'legacy', ownerId: 'old', expiresAt: new Date(+before + 60_000) };
+    await harness.seed(legacy);
+    jest.useFakeTimers({
+      now: new Date('2100-01-01'),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+      ],
+    });
+    const lock = { key: 'current', ownerId: 'new', ttlMs: 30_000 };
+    expect(await methods.acquireResourceLock(lock)).toBe(true);
+    expect(await methods.renewResourceLock(lock)).toBe(true);
+    expect(await methods.acquireResourceLock({ ...lock, key: legacy.key })).toBe(false);
+    expect(await harness.read(legacy.key)).toEqual(legacy);
+    const expiry = (await harness.read(lock.key))!.expiresAt.getTime();
+    expect(expiry).toBeGreaterThanOrEqual(+before + lock.ttlMs);
+    expect(expiry).toBeLessThanOrEqual(+(await clock()).localTime + lock.ttlMs);
+  });
+
   it('enforces unique keys and retains TTL cleanup configuration', async () => {
     const record = { key: 'unique', ownerId: 'a', expiresAt: new Date('2100-01-01') };
     await models[0].create(record);
@@ -98,7 +116,7 @@ describe('resource lease Mongo adapter', () => {
   });
 
   it('propagates an expired-takeover driver failure without replacing the owner', async () => {
-    const methods = createResourceLockMethods(instances[0]);
+    const methods = createResourceLockMethods(instances[0], readTime);
     const record = { key: 'takeover', ownerId: 'a', expiresAt: new Date('2100-01-01') };
     await harness.seed(record);
     harness.setTime(record.expiresAt);

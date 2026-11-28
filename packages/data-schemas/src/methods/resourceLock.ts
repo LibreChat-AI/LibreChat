@@ -19,7 +19,22 @@ function isDuplicateKeyError(error: unknown): boolean {
   return typeof error === 'object' && error != null && (error as { code?: unknown }).code === 11000;
 }
 
-export function createResourceLockMethods(mongoose: typeof import('mongoose')): {
+export function createResourceLockMethods(
+  mongoose: typeof import('mongoose'),
+  readTime = async (): Promise<Date> => {
+    // $currentDate works on DocumentDB and FerretDB without update pipelines or admin privileges.
+    const clocks = mongoose.connection.collection<{ _id: string; now: Date }>('resourceLockClocks');
+    const clock = await clocks.findOneAndUpdate(
+      { _id: 'lease' },
+      { $currentDate: { now: true } },
+      { upsert: true, returnDocument: 'after' },
+    );
+    if (!clock) {
+      throw new Error('Database lease clock unavailable');
+    }
+    return clock.now;
+  },
+): {
   acquireResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;
   renewResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;
   releaseResourceLock: (data: ResourceLockReleaseData) => Promise<boolean>;
@@ -53,12 +68,8 @@ export function createResourceLockMethods(mongoose: typeof import('mongoose')): 
   }
 
   /**
-   * Expiry is computed on the application clock ($$NOW pipelines are avoided for DocumentDB
-   * compatibility). Clock skew between instances only affects liveness: every write is fenced by
-   * `renewResourceLock`, which succeeds only for the current owner token, so a skew-induced early
-   * takeover changes the owner and the previous holder's next renewal fails and aborts with a 409
-   * instead of writing. Exclusivity therefore holds; the delay a skew can cause is bounded by the
-   * skew relative to the TTL. Tracked as a liveness improvement in berry-13/LibreChat#354.
+   * Existing rows keep their stored expiry. Clock-skew protection takes effect after old
+   * writers stop and outstanding legacy leases are released or reach their stored expiry.
    *
    * Takes the lease for `key`, or takes over one whose holder let it expire.
    * Returns false on contention; throws if the indexes are not ready by the deadline.
@@ -76,7 +87,7 @@ export function createResourceLockMethods(mongoose: typeof import('mongoose')): 
       logger.error(`[ResourceLock] ${error.message}`, { code: error.code, waitMs });
       throw error;
     }
-    const now = new Date();
+    const now = await readTime();
     const expiresAt = new Date(now.getTime() + ttlMs);
     try {
       await ResourceLock.create({ key, ownerId, expiresAt });
@@ -104,7 +115,7 @@ export function createResourceLockMethods(mongoose: typeof import('mongoose')): 
     ttlMs,
   }: ResourceLockAcquireData): Promise<boolean> {
     const ResourceLock = mongoose.models.ResourceLock as Model<IResourceLock>;
-    const now = new Date();
+    const now = await readTime();
     const renewed = await ResourceLock.findOneAndUpdate(
       { key, ownerId, expiresAt: { $gt: now } },
       /** $max keeps overlapping renewals from moving the expiry backwards. */
