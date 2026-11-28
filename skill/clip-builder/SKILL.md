@@ -100,7 +100,9 @@ on screen). Without photos, prefer icons and data scenes.
 `midnight` (default, deep navy, mint and violet), `aurora` (dark, green and purple),
 `daylight` (light, corporate and teaching), `sunset` (warm), `editorial` (paper and red, news),
 `neon` (black with a cyan grid, tech). `brand_color` sets the accent.
-Music: `ambient` (calm), `pulse` (upbeat), `cinematic` (slow swell), or `none`; it ducks under
+Music: `ambient` (calm), `pulse` (upbeat), `cinematic` (slow swell), `lofi` (relaxed beat),
+`uplift` (bright, four on the floor), `suspense` (dark drone), `playful` (bouncy), `warm`
+(slow arpeggio), or `none`; it ducks under
 the narration.
 
 ## Honest limits

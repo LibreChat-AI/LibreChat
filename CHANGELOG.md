@@ -7,6 +7,20 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.37] - 2026-12-08
+
+### Added
+- **Five more background tracks and previewable samples in the clip wizard**: `lofi`, `uplift`,
+  `suspense`, `playful` and `warm` join `ambient`, `pulse` and `cinematic`. All eight are
+  synthesised by `deploy/remotion/scripts/music.mjs` (original, CC0 1.0, no third-party audio;
+  licenses listed in `deploy/remotion/LICENSES.md` and `public/music/LICENSE.md`). The Remotion
+  worker image grows by about 1.4 MB. The wizard settings step has a «Background music» section
+  (as drafted, none, or a track) with a play button per track; 15 s mono 64 kbps samples
+  (about 0.94 MB in total) are static files in `client/public/assets/clip-music/`.
+  `GET /wizard/config` lists `music` and `settings.music` on render overrides the storyboard.
+  Persian docs end with a short list of recommendations for the owner. Nothing was listened to;
+  the tracks have not been heard.
+
 ## [0.40.36] - 2026-12-07
 
 ### Added

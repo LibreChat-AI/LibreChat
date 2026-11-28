@@ -62,6 +62,15 @@ const clipWizardStyleLimiter = rateLimit({
   store: limiterCache('clip_wizard_style_limiter'),
 });
 
+/** Text previews of the narration text: cheap, so they get their own budget apart from style samples. */
+const clipWizardTtsTextLimiter = rateLimit({
+  windowMs: CLIP_WIZARD_STYLE_WINDOW * 60 * 1000,
+  max: CLIP_WIZARD_STYLE_MAX,
+  handler: limited,
+  keyGenerator: byUser,
+  store: limiterCache('clip_wizard_tts_text_limiter'),
+});
+
 /** A tighter cap for the model calls (draft and chat): each one is a paid provider call. */
 const clipWizardLlmLimiter = rateLimit({
   windowMs: CLIP_WIZARD_LLM_WINDOW * 60 * 1000,
@@ -76,5 +85,6 @@ module.exports = {
   clipWizardSampleLimiter,
   clipWizardPreviewLimiter,
   clipWizardStyleLimiter,
+  clipWizardTtsTextLimiter,
   clipWizardLlmLimiter,
 };

@@ -40,6 +40,7 @@ export const wizardConfig: TClipWizardConfigResponse = {
   sceneImages: { svg: false, upload: false, maxUploadMb: 2 },
   ownVoice: { enabled: false, maxUploadMb: 2, maxSeconds: 90 },
   preview: true,
+  music: ['ambient', 'lofi'],
   themes: [{ id: 'dark', label: 'Dark' }],
   imageSources: { builtin: true, stock: false, ai: true, higgsfield: false },
 };

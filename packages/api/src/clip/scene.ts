@@ -34,7 +34,7 @@ export type ClipAspectRatio = (typeof CLIP_ASPECT_RATIOS)[number];
 export const CLIP_TRANSITIONS = ['fade', 'slide', 'wipe', 'flip', 'clock-wipe', 'none'] as const;
 export const CLIP_CHARTS = ['bar', 'line', 'pie', 'donut'] as const;
 export const CLIP_IMAGE_MOTIONS = ['zoom-in', 'zoom-out', 'pan-left', 'pan-right', 'still'] as const;
-export const CLIP_MUSIC_TRACKS = ['ambient', 'pulse', 'cinematic'] as const;
+export const CLIP_MUSIC_TRACKS = ['ambient', 'pulse', 'cinematic', 'lofi', 'uplift', 'suspense', 'playful', 'warm'] as const;
 export type ClipMusicTrack = (typeof CLIP_MUSIC_TRACKS)[number];
 export type ClipAudioMode = 'none' | 'tts' | 'upload';
 

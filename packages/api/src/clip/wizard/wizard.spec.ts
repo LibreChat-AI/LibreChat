@@ -5,6 +5,7 @@ import type { ServerRequest } from '~/types';
 import { createClipNarrationService } from '../narration';
 import { SAMPLE_RETRY_MS, SAMPLE_TEXT } from './sample';
 import { RemotionServiceError } from '../client';
+import { CLIP_MUSIC_TRACKS } from '../scene';
 import { createClipWizard } from './index';
 
 const ENV = {
@@ -57,10 +58,13 @@ const storyboard = {
   ],
 };
 
-function appConfig(wizard: Record<string, unknown> = { enabled: true, access: 'everyone' }) {
+function appConfig(
+  wizard: Record<string, unknown> = { enabled: true, access: 'everyone' },
+  tools: Record<string, unknown> = {},
+) {
   return {
     config: {
-      clipTools: { wizard, voices: VOICES },
+      clipTools: { wizard, voices: VOICES, ...tools },
       mediaGeneration: {
         enabled: true,
         paidOnly: true,
@@ -223,6 +227,15 @@ describe('wizard config', () => {
     ]);
     expect(body.limits.maxScenes).toBe(20);
     expect(body.imageSources.higgsfield).toBe(false);
+  });
+
+  it('lists the bundled music tracks, none when music is off', async () => {
+    const on = await setup({ packId: null }).wizard.config(request({}));
+    expect((on.body as { music: string[] }).music).toEqual([...CLIP_MUSIC_TRACKS]);
+    const off = await setup({ packId: null }).wizard.config(
+      request({}, appConfig({ enabled: true, access: 'everyone' }, { music: false })),
+    );
+    expect((off.body as { music: string[] }).music).toEqual([]);
   });
 });
 
@@ -451,6 +464,23 @@ describe('wizard render', () => {
     ).toBe('16:9');
     /** the job keeps one hold per narration call until its lines are made */
     expect(holds.open).toBe(2);
+  });
+
+  it('applies the music the user picked and refuses an unknown track', async () => {
+    const { wizard, createMediaJob } = setup();
+    const withMusic = (music: string) =>
+      request({ storyboard, settings: { aspectRatio: '16:9', music } });
+    expect((await wizard.render(withMusic('lofi'))).status).toBe(200);
+    const sent = createMediaJob.mock.calls[0][0].payload as {
+      request: { storyboard: { music?: { track: string } } };
+    };
+    expect(sent.request.storyboard.music?.track).toBe('lofi');
+    expect((await wizard.render(withMusic('none'))).status).toBe(200);
+    const none = createMediaJob.mock.calls[1][0].payload as {
+      request: { storyboard: { music?: unknown } };
+    };
+    expect(none.request.storyboard.music).toBeUndefined();
+    expect(code(await wizard.render(withMusic('bagpipes')))).toBe('invalid_request');
   });
 
   it('renders a free voice or no voice without any hold', async () => {

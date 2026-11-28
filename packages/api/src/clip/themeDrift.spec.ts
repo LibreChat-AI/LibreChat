@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { CLIP_HARD_MAX_DURATION_SEC } from 'librechat-data-provider';
+import { CLIP_HARD_MAX_DURATION_SEC, clipWizardMusicTracks } from 'librechat-data-provider';
 import {
   CLIP_CHARTS,
   CLIP_SCENE_TYPES,
@@ -61,5 +61,19 @@ describe('storyboard contract matches the Remotion worker (drift guard)', () => 
     for (const track of CLIP_MUSIC_TRACKS) {
       expect(fs.existsSync(path.join(root, `deploy/remotion/public/music/${track}.mp3`))).toBe(true);
     }
+  });
+
+  it('every track has a wizard preview and a CC0 license row', () => {
+    const licenses = read('deploy/remotion/public/music/LICENSE.md');
+    for (const track of CLIP_MUSIC_TRACKS) {
+      const preview = path.join(root, `client/public/assets/clip-music/${track}.mp3`);
+      expect(fs.existsSync(preview)).toBe(true);
+      expect(fs.statSync(preview).size).toBeLessThan(200 * 1024);
+      expect(licenses).toContain(`\`${track}.mp3\``);
+    }
+  });
+
+  it('the wizard and the api list the same music tracks', () => {
+    expect([...clipWizardMusicTracks]).toEqual([...CLIP_MUSIC_TRACKS]);
   });
 });
