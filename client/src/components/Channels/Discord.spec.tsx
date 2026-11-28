@@ -1972,7 +1972,7 @@ test('nests each server inside its application and keeps unmatched servers in a 
   expect(support.getByText('Support community')).toBeVisible();
   expect(support.queryByText('Developers')).toBeNull();
   const group = within(
-    screen.getByRole('heading', { name: 'com_ui_discord_guilds_other' })
+    screen.getByRole('heading', { name: 'com_ui_discord_other_guilds' })
       .parentElement as HTMLElement,
   );
   expect(group.getByText('Stray server')).toBeVisible();

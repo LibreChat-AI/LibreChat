@@ -685,9 +685,9 @@ function Setup({
         ))}
       {orphans.length > 0 && (
         <div className="border-border-light space-y-1 rounded-lg border p-3">
-          <h4 className="text-sm font-medium">{localize('com_ui_discord_guilds_other')}</h4>
+          <h4 className="text-sm font-medium">{localize('com_ui_discord_other_guilds')}</h4>
           <p className="text-text-secondary text-xs">
-            {localize('com_ui_discord_guilds_other_help')}
+            {localize('com_ui_discord_other_guilds_help')}
           </p>
           {orphans.map((guild) => (
             <Server
