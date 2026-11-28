@@ -219,7 +219,7 @@ export default function DataTable({ data }: { data: TFile[] }) {
         tabIndex={-1}
         role="region"
         aria-label={localize('com_nav_my_files')}
-        className="[&_tr[data-state=selected]]:bg-surface-active relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md [&_tbody_tr]:duration-100 motion-reduce:[&_tbody_tr]:transition-none"
+        className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md"
       >
         {/* Unwrapped: this div is the scroller the virtualizer observes, so the table
             must not add its own scrolling wrapper inside it. */}
@@ -269,6 +269,7 @@ export default function DataTable({ data }: { data: TFile[] }) {
                   }
                   return (
                     <TableRow
+                      selectable
                       key={virtualRow.key}
                       ref={rowVirtualizer.measureElement}
                       data-index={virtualRow.index}

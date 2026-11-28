@@ -228,9 +228,11 @@ test('selection crossfades without moving the file list or retaining hidden cont
   await expect(clear).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Sort', exact: true })).toHaveCount(0);
   expect(await list.evaluate((node) => node.getBoundingClientRect().top)).toBe(before.top);
+  await dialog.evaluate((node) => node.style.setProperty('--theme-motion-fast', '80ms'));
+  expect(await target.evaluate((node) => getComputedStyle(node).transitionDuration)).toBe('0.08s');
   expect(
     await clear.evaluate((node) => getComputedStyle(node.parentElement!).transitionDuration),
-  ).toBe('0.15s');
+  ).toBe('0.08s');
   await checkbox.press('Space');
   await checkbox.press('Space');
   await expect(checkbox).toBeChecked();
