@@ -914,7 +914,8 @@ export const getToolCalls = (params: q.GetToolCallParams): Promise<q.ToolCallRes
 
 /* Files */
 
-export const getTrashedFiles = (): Promise<f.TrashedFile[]> => request.get(endpoints.fileTrash());
+export const getTrashedFiles = (cursor?: string): Promise<f.FilePage<f.TrashedFile>> =>
+  request.get(endpoints.fileTrash(), cursor ? { params: { cursor } } : undefined);
 export const trashFile = (id: string): Promise<void> => request.post(endpoints.trashedFile(id));
 export const restoreFile = (id: string): Promise<void> => request.post(endpoints.restoreFile(id));
 async function changeFileTrash(path: string, fileIds: string[]): Promise<f.FileTrashResult> {

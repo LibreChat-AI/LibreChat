@@ -1,4 +1,4 @@
-import type { TrashedFile } from 'librechat-data-provider';
+import type { FilePage, FilePageOptions, TrashedFile } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IMongoFile } from '~/types';
 
@@ -12,6 +12,7 @@ type TrashRecord = {
   purgeStartedAt: Date;
 };
 type StoredTrash = Omit<TrashedFile, 'trashedAt' | 'purgeAfter'> & {
+  _id: { toString(): string };
   trashedAt: Date;
   purgeAfter: Date;
 };
@@ -20,7 +21,7 @@ interface FileTrashMethods {
   isTrashedFilePath(userId: string, paths: string[]): Promise<boolean>;
   trashFile(target: Target, now: Date, purgeAfter: Date): Promise<boolean>;
   restoreFile(target: Target, now: Date): Promise<boolean>;
-  listTrashedFiles(scope: Scope, now?: Date): Promise<TrashedFile[]>;
+  listTrashedFiles(scope: Scope & FilePageOptions, now?: Date): Promise<FilePage<TrashedFile>>;
   retryTrashedFile(record: TrashRecord): Promise<void>;
   claimTrashedFile(now: Date, target?: Target): Promise<TrashRecord | null>;
 }
@@ -90,17 +91,35 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     return result.modifiedCount === 1;
   }
 
-  async function listTrashedFiles(scope: Scope, now = new Date()) {
+  async function listTrashedFiles(
+    { limit = 100, before, ...scope }: Scope & FilePageOptions,
+    now = new Date(),
+  ) {
+    const date = before && new Date(before.time);
     const rows = await files()
-      .find({ ...owner(scope), trashedAt: { $ne: null }, purgeAfter: { $gt: now } })
-      .select('file_id filename type bytes trashedAt purgeAfter -_id')
-      .sort({ trashedAt: -1, file_id: 1 })
+      .find({
+        ...owner(scope),
+        trashedAt: { $ne: null },
+        purgeAfter: { $gt: now },
+        ...(before && {
+          $or: [{ trashedAt: { $lt: date } }, { trashedAt: date, _id: { $lt: before.id } }],
+        }),
+      })
+      .select('file_id filename type bytes trashedAt purgeAfter')
+      .sort({ trashedAt: -1, _id: -1 })
+      .limit(limit + 1)
       .lean<StoredTrash[]>();
-    return rows.map((row) => ({
-      ...row,
-      trashedAt: row.trashedAt.toISOString(),
-      purgeAfter: row.purgeAfter.toISOString(),
-    }));
+    const more = rows.length > limit;
+    if (more) rows.pop();
+    const last = rows[rows.length - 1];
+    return {
+      files: rows.map(({ _id, ...row }) => ({
+        ...row,
+        trashedAt: row.trashedAt.toISOString(),
+        purgeAfter: row.purgeAfter.toISOString(),
+      })),
+      nextCursor: more && last ? `${last.trashedAt.getTime()}.${last._id.toString()}` : null,
+    };
   }
 
   /** A claimed file cannot be restored after provider cleanup has started. An abandoned

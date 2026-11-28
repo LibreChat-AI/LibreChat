@@ -112,7 +112,7 @@ test.describe('auth path reads', () => {
       expect((await preview(viewer)).status()).toBe(404);
       expect((await preview(owner)).status()).toBe(404);
       const trash = await request.get('/api/files/trash', { headers: owner.headers });
-      expect(await trash.json()).toEqual(
+      expect((await trash.json()).files).toEqual(
         expect.arrayContaining([expect.objectContaining({ file_id: fileId })]),
       );
       expect(

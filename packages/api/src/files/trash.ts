@@ -1,6 +1,6 @@
 import { logger, tenantStorage } from '@librechat/data-schemas';
+import type { FilePage, FilePageOptions, TrashedFile } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
-import type { TrashedFile } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import {
   createExpiredFileSweepRequest,
@@ -59,7 +59,7 @@ async function removeClaimedFile(
 }
 
 interface TrashDependencies extends PurgeDependencies {
-  listTrashedFiles: (scope: Scope) => Promise<TrashedFile[]>;
+  listTrashedFiles: (scope: Scope & FilePageOptions) => Promise<FilePage<TrashedFile>>;
   trashFile: (target: Target, now: Date, purgeAfter: Date) => Promise<boolean>;
   restoreFile: (target: Target, now: Date) => Promise<boolean>;
 }
@@ -125,9 +125,17 @@ export function createTrashHandlers(
     if (!req.user?.id) {
       return void res.sendStatus(401);
     }
+    const cursor = req.query.cursor;
+    const parts = typeof cursor === 'string' && /^(\d{1,15})\.([0-9a-f]{24})$/.exec(cursor);
+    if (cursor !== undefined && !parts) return void res.sendStatus(400);
     try {
       return void res.json(
-        await deps.listTrashedFiles({ userId: req.user.id, tenantId: req.user.tenantId }),
+        await deps.listTrashedFiles({
+          userId: req.user.id,
+          tenantId: req.user.tenantId,
+          limit: req.config?.fileListLimit ?? 100,
+          ...(parts && { before: { time: Number(parts[1]), id: parts[2] } }),
+        }),
       );
     } catch {
       logger.error('[files/trash] Could not list trashed files');

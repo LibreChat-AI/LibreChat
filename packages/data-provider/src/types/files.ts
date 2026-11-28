@@ -359,6 +359,9 @@ export type TFilesUsageResponse = {
   held: number;
 };
 
+export type FilePageOptions = { limit?: number; before?: { time: number; id: string } };
+export type FilePage<T> = { files: T[]; nextCursor: string | null };
+
 export type TrashedFile = Pick<TFile, 'file_id' | 'filename' | 'bytes' | 'type'> & {
   trashedAt: string;
   purgeAfter: string;

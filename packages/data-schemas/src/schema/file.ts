@@ -303,7 +303,7 @@ file.index(
 );
 
 file.index(
-  { user: 1, trashedAt: -1 },
+  { user: 1, tenantId: 1, trashedAt: -1, _id: -1 },
   { partialFilterExpression: { trashedAt: { $exists: true } } },
 );
 file.index({ purgeAfter: 1 }, { partialFilterExpression: { purgeAfter: { $exists: true } } });

@@ -8,7 +8,7 @@ function setup(user?: { id: string; tenantId: string }, fileTrashBatchSize = 100
   const deps = {
     trashFile: jest.fn().mockResolvedValue(true),
     restoreFile: jest.fn().mockResolvedValue(true),
-    listTrashedFiles: jest.fn().mockResolvedValue([]),
+    listTrashedFiles: jest.fn().mockResolvedValue({ files: [], nextCursor: null }),
     claimTrashedFile: jest.fn(),
     retryTrashedFile: jest.fn(),
     processDeleteRequest: jest.fn(),
@@ -148,4 +148,21 @@ it('returns the configured batch limit before performing any write', async () =>
     .send({ fileIds: ['a', 'b'] })
     .expect(413, { maxFiles: 1 });
   expect(deps.trashFile).not.toHaveBeenCalled();
+});
+
+it('rejects malformed cursors before querying and scopes a valid cursor to the caller', async () => {
+  const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' });
+  await request(app).get('/trash?cursor=bad').expect(400);
+  expect(deps.listTrashedFiles).not.toHaveBeenCalled();
+  const id = '0123456789abcdef01234567';
+  await request(app)
+    .get('/trash')
+    .query({ cursor: '1000.' + id })
+    .expect(200);
+  expect(deps.listTrashedFiles).toHaveBeenCalledWith({
+    userId: 'alice',
+    tenantId: 'tenant',
+    limit: 100,
+    before: { time: 1000, id },
+  });
 });

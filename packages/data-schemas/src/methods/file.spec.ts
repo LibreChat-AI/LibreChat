@@ -49,6 +49,34 @@ describe('File Methods', () => {
     await File.deleteMany({});
   });
 
+  it('continues through equal deletion timestamps even when the cursor file is restored', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const scope = { userId: user.toString(), limit: 2 };
+    const now = new Date();
+    for (const file_id of ['a', 'b', 'c']) {
+      await File.create({
+        user,
+        file_id,
+        filename: file_id,
+        filepath: '/' + file_id,
+        type: 'text/plain',
+        bytes: 1,
+        trashedAt: now,
+        purgeAfter: new Date(now.getTime() + 60000),
+      });
+    }
+    const first = await fileMethods.listTrashedFiles(scope, now);
+    expect(first.files.map((file) => file.file_id)).toEqual(['c', 'b']);
+    const [time, id] = first.nextCursor!.split('.');
+    await fileMethods.restoreFile({ ...scope, fileId: 'b' }, now);
+    const second = await fileMethods.listTrashedFiles(
+      { ...scope, before: { time: Number(time), id } },
+      now,
+    );
+    expect(second.files.map((file) => file.file_id)).toEqual(['a']);
+    expect(second.nextCursor).toBeNull();
+  });
+
   it('suspends owner and agent reads while preserving stored references for restoration', async () => {
     const user = new mongoose.Types.ObjectId();
     const target = { fileId: 'report', userId: user.toString() };
@@ -68,8 +96,13 @@ describe('File Methods', () => {
     await expect(fileMethods.trashFile(target, now, purgeAfter)).resolves.toBe(true);
     await expect(fileMethods.getFiles({ user })).resolves.toEqual([]);
     await expect(fileMethods.getRunFileCandidates([target.fileId])).resolves.toEqual([]);
-    await expect(fileMethods.listTrashedFiles(foreign)).resolves.toEqual([]);
-    const [trashed] = await fileMethods.listTrashedFiles(target);
+    await expect(fileMethods.listTrashedFiles(foreign)).resolves.toEqual({
+      files: [],
+      nextCursor: null,
+    });
+    const {
+      files: [trashed],
+    } = await fileMethods.listTrashedFiles(target);
     expect(trashed).toMatchObject({
       file_id: target.fileId,
       trashedAt: now.toISOString(),
@@ -159,7 +192,7 @@ describe('File Methods', () => {
       expiresAt,
     });
     await fileMethods.trashFile(target, now, retention);
-    expect(await fileMethods.listTrashedFiles(target)).toMatchObject([
+    expect((await fileMethods.listTrashedFiles(target)).files).toMatchObject([
       { purgeAfter: expiresAt.toISOString() },
     ]);
     await expect(
@@ -172,7 +205,10 @@ describe('File Methods', () => {
       expiresAt,
     });
     await fileMethods.trashFile(target, now, retention);
-    await expect(fileMethods.listTrashedFiles(target, expiresAt)).resolves.toEqual([]);
+    await expect(fileMethods.listTrashedFiles(target, expiresAt)).resolves.toEqual({
+      files: [],
+      nextCursor: null,
+    });
     await expect(fileMethods.restoreFile(target, expiresAt)).resolves.toBe(false);
     const claims = await Promise.all([
       fileMethods.claimTrashedFile(expiresAt),
