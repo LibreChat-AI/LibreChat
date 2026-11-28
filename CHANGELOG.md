@@ -7,6 +7,28 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.32] - 2026-12-03
+
+### Fixed
+- Clip wizard: Back no longer breaks the wizard. Causes: the step lived only in a Jotai atom, so
+  browser Back left `/clip` for the previous page; the draft result was handled by per-call
+  `mutate` callbacks that react-query drops when the step unmounts, so a draft finished after
+  Back was lost (and charged); the «too long» split offer lived in `Topic` local state; the
+  topic step's Next led to an empty storyboard step.
+- «Write storyboard with AI» no longer skips the settings. Before: the topic step drafted at once
+  with the default 9:16 and 30 s and no voice or style check. Now the first click opens the
+  settings step (aspect ratio, length, voice, style, image source) and the draft button there
+  writes with them. After drafting the settings stay editable, with a warned «write again».
+
+### Added
+- One browser history entry per step (`?step=`); Back and Forward move between steps and keep the
+  data. A step that cannot be shown (render without a checked storyboard) falls back to the
+  nearest one that can.
+- Draft state in atoms (`clipWizardDraftingAtom`, `clipWizardDraftFailureAtom`,
+  `clipWizardSettingsConfirmedAtom`); `useDraftClipWizardMutation` takes hook-level callbacks.
+- New en and fa strings `com_clipwizard_draft_settings_first`, `_settings_before_draft`,
+  `_settings_rewrite_hint`, `_draft_again`.
+
 ## [0.40.31] - 2026-12-02
 
 ### Fixed

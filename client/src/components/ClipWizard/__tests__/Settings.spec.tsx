@@ -1,7 +1,11 @@
 import { Provider, createStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { clipWizardStepAtom, clipWizardVoiceIdAtom } from '~/store/clipWizard';
+import {
+  clipWizardStepAtom,
+  clipWizardStoryboardAtom,
+  clipWizardVoiceIdAtom,
+} from '~/store/clipWizard';
 import { wizardConfig as config } from 'test/clipwizard';
 import Settings from '../Settings';
 
@@ -10,6 +14,7 @@ jest.mock('@librechat/client', () =>
   jest.requireActual<typeof import('test/clipwizard')>('test/clipwizard').withNativeDropdown(),
 );
 jest.mock('~/data-provider', () => ({
+  useDraftClipWizardMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useClipVoiceSampleMutation: () => ({ mutate: mockMutate }),
   useClipStyleSampleQuery: () => ({ data: undefined, isLoading: false }),
 }));
@@ -56,6 +61,7 @@ describe('ClipWizard Settings', () => {
 
   it('selects a voice into the store and moves on', () => {
     const store = setup();
+    store.set(clipWizardStoryboardAtom, { scenes: [{ type: 'hook' }] });
     fireEvent.click(screen.getByLabelText(/Dilara/));
     expect(store.get(clipWizardVoiceIdAtom)).toBe('fa-IR-DilaraNeural');
     fireEvent.click(screen.getByRole('button', { name: 'com_clipwizard_next' }));

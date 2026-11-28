@@ -6,6 +6,7 @@ import {
   clipWizardEstimateAtom,
   clipWizardImagesAtom,
   clipWizardModelIdAtom,
+  clipWizardSettingsConfirmedAtom,
   clipWizardSettingsAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
@@ -36,6 +37,7 @@ describe('clip wizard store', () => {
     store.set(clipWizardAiEditAtom, { target: { kind: 'storyboard' }, instruction: 'hi' });
     store.set(clipWizardAiUndoAtom, { before: { scenes: [] }, after: { scenes: [] }, reply: 'r' });
     store.set(clipWizardJobIdAtom, 'job-1');
+    store.set(clipWizardSettingsConfirmedAtom, true);
     store.set(resetClipWizardAtom);
     expect(store.get(clipWizardStepAtom)).toBe('topic');
     expect(store.get(clipWizardTopicAtom)).toBe('');
@@ -48,5 +50,6 @@ describe('clip wizard store', () => {
     expect(store.get(clipWizardAiUndoAtom)).toBeNull();
     expect(store.get(clipWizardEstimateAtom)).toBeNull();
     expect(store.get(clipWizardJobIdAtom)).toBeNull();
+    expect(store.get(clipWizardSettingsConfirmedAtom)).toBe(false);
   });
 });
