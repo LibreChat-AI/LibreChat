@@ -1747,6 +1747,7 @@ describe('getOpenAILLMConfig', () => {
 
       expect(result.llmConfig).not.toHaveProperty('verbosity');
       expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+        format: { type: 'text' },
         verbosity: 'xhigh',
       });
     });
@@ -2101,7 +2102,10 @@ describe('getOpenAILLMConfig', () => {
         },
       });
 
-      expect(result.llmConfig.modelKwargs).toHaveProperty('text', { verbosity: Verbosity.low });
+      expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+        format: { type: 'text' },
+        verbosity: Verbosity.low,
+      });
       expect(result.llmConfig.modelKwargs).not.toHaveProperty('verbosity');
     });
   });
@@ -2154,6 +2158,71 @@ describe('applyDefaultParams', () => {
       maxTokens: 4096,
       topP: 0.9,
     });
+  });
+});
+
+describe('Responses text format', () => {
+  it('should stamp a plain-text format when useResponsesApi is true and no text is set', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+  });
+
+  it('should keep verbosity when stamping the text format', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        verbosity: Verbosity.low,
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'text' },
+      verbosity: Verbosity.low,
+    });
+  });
+
+  it('should not stamp a text format when response_format is set', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      addParams: {
+        response_format: { type: 'json_object' },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should not stamp a text format when useResponsesApi is false', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-4o',
+        useResponsesApi: false,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
   });
 });
 
