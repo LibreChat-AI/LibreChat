@@ -18,6 +18,7 @@ export * from './browserSession';
 export * from './debugTrace';
 export * from './mediaJob';
 export * from './clipVoiceSample';
+export * from './clipModelSample';
 export * from './balance';
 export * from './banner';
 export * from './transaction';

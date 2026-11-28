@@ -17,6 +17,7 @@ import { editStoryboard } from './edit';
 import { validateWizardStoryboard } from './validate';
 import { previewWizardStoryboard } from './preview';
 import { createStyleSampler } from './styleSample';
+import { createModelSampler } from './modelSample';
 import { estimateStoryboard } from './estimate';
 import { createVoiceSampler } from './sample';
 import { startWizardRender } from './render';
@@ -52,7 +53,8 @@ export interface ClipWizard {
 
 export function createClipWizard(deps: ClipWizardDeps): ClipWizard {
   const sampler = createVoiceSampler();
-  const styles = createStyleSampler();
+  const models = createModelSampler();
+  const styles = createStyleSampler(models);
   return {
     config: async (req: ServerRequest) => {
       const reply = await getWizardConfig(req, deps);
@@ -60,18 +62,25 @@ export function createClipWizard(deps: ClipWizardDeps): ClipWizard {
         /** Not awaited: the samples are made in the background and never fail the request. */
         void sampler.warm(req, deps);
         void styles.warm(req, deps);
+        void models.warm(req, deps);
         const body = reply.body as TClipWizardConfigResponse;
         if (body.imageModels.length > 0) {
-          /** Only models that already have a stored sample are marked; none is ever made here. */
-          const have = await styles
-            .imageSamples(
+          /** Only stored samples are marked ready; none is ever made here. */
+          const have = await models
+            .status(
+              req,
               deps,
               body.imageModels.map((model) => model.id),
             )
-            .catch(() => new Set<string>());
-          body.imageModels = body.imageModels.map((model) =>
-            have.has(model.id) ? { ...model, hasSample: true } : model,
-          );
+            .catch(() => new Map<string, 'ready' | 'pending'>());
+          body.imageModels = body.imageModels.map((model) => {
+            const state = have.get(model.id);
+            return state === 'ready'
+              ? { ...model, hasSample: true }
+              : state === 'pending'
+                ? { ...model, samplePending: true }
+                : model;
+          });
         }
       }
       return reply;

@@ -28,6 +28,18 @@ export interface ClipVoiceSampleStore {
   save: (sample: { key: string; mime: string; base64: string }) => Promise<void>;
 }
 
+/** Where image model sample pictures and their failure state are kept (a data-schemas collection); memory when absent. */
+export interface ClipModelSampleStore {
+  find: (modelId: string) => Promise<{
+    mime?: string;
+    base64?: string;
+    failures: number;
+    retryAt?: number;
+  } | null>;
+  save: (sample: { modelId: string; mime: string; base64: string }) => Promise<void>;
+  recordFailure: (modelId: string, failureCode: string, retryAt: number) => Promise<void>;
+}
+
 export interface ClipWizardDeps extends ClipStartDeps {
   /** The sample voice and charging; the wizard needs it for paid voices */
   narration?: ClipNarrationService;
@@ -37,6 +49,8 @@ export interface ClipWizardDeps extends ClipStartDeps {
   env?: Record<string, string | undefined>;
   /** The persisted voice sample store; samples live in process memory only when absent */
   voiceSamples?: ClipVoiceSampleStore;
+  /** The persisted image model sample store; process memory only when absent */
+  modelSamples?: ClipModelSampleStore;
   /** Renders key frames on the render worker (`POST /stills`); the worker client when absent */
   stills?: (input: WorkerJobRequest) => Promise<{ stills: WorkerStill[]; warnings: string[] }>;
   /** Speaks a free (Edge) sample line; the render worker's `/tts-sample` when absent */

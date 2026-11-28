@@ -3,6 +3,7 @@ import { clipWizardStyleSampleRequestSchema } from 'librechat-data-provider';
 import type { TClipToolsConfig, TClipWizardStyleSampleResponse } from 'librechat-data-provider';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ClipVoiceSampleStore } from './types';
+import type { ModelSampler } from './modelSample';
 import type { ServerRequest } from '~/types';
 import { CLIP_THEMES, isClipTheme } from '../themes';
 import { stillsFailure, stillsOf } from './preview';
@@ -22,7 +23,7 @@ export const STYLE_SAMPLE_SCENE = {
 type Sample = { mime: string; base64: string };
 type StyleDeps = Pick<
   ClipWizardDeps,
-  'findBalanceByUser' | 'env' | 'images' | 'voiceSamples' | 'stills'
+  'findBalanceByUser' | 'env' | 'images' | 'voiceSamples' | 'modelSamples' | 'stills'
 >;
 type Made = { sample: Sample | null; error?: unknown };
 type Reply = WizardReply<TClipWizardStyleSampleResponse | WizardErrorBody>;
@@ -40,14 +41,11 @@ export interface StyleSampler {
    * when missing. An AI image model: the stored picture only, never generated on a request.
    */
   sample: (req: ServerRequest, deps: StyleDeps) => Promise<Reply>;
-  /** Whether a stored sample exists for each AI image model id (read only, no generation). */
-  imageSamples: (deps: StyleDeps, ids: string[]) => Promise<Set<string>>;
   /** Renders every missing style one at a time in the background; never throws. */
   warm: (req: ServerRequest, deps: StyleDeps) => Promise<void>;
 }
 
 export const themeSampleKey = (theme: string): string => `theme|${theme}|${THEME_KEY_VERSION}`;
-export const imageSampleKey = (modelId: string): string => `image|${modelId}`;
 
 /**
  * Thumbnails of the built-in styles, rendered once with `renderStill` on the render worker from
@@ -55,7 +53,10 @@ export const imageSampleKey = (modelId: string): string => `image|${modelId}`;
  * platform pays nothing per request and the user is never charged. A failed render is not retried
  * for {@link STYLE_RETRY_MS}.
  */
-export function createStyleSampler(now: () => number = () => Date.now()): StyleSampler {
+export function createStyleSampler(
+  models: ModelSampler,
+  now: () => number = () => Date.now(),
+): StyleSampler {
   const memo = new Map<string, Sample>();
   const memoryStore = new Map<string, Sample>();
   const retryAt = new Map<string, number>();
@@ -175,7 +176,7 @@ export function createStyleSampler(now: () => number = () => Date.now()): StyleS
     });
     if (kind === 'image') {
       const model = deps.images?.models?.(req).find((item) => item.id === id);
-      const hit = model ? await stored(deps, imageSampleKey(id)) : null;
+      const hit = model ? await models.read(deps, id) : null;
       return hit ? served(true, hit) : fail('no_sample');
     }
     if (!isClipTheme(id)) {
@@ -194,16 +195,6 @@ export function createStyleSampler(now: () => number = () => Date.now()): StyleS
       return served(false, made.sample);
     }
     return stillsFailure(made.error);
-  }
-
-  async function imageSamples(deps: StyleDeps, ids: string[]): Promise<Set<string>> {
-    const found = new Set<string>();
-    for (const id of ids) {
-      if (await stored(deps, imageSampleKey(id))) {
-        found.add(id);
-      }
-    }
-    return found;
   }
 
   async function warm(req: ServerRequest, deps: StyleDeps): Promise<void> {
@@ -230,5 +221,5 @@ export function createStyleSampler(now: () => number = () => Date.now()): StyleS
     }
   }
 
-  return { sample, imageSamples, warm };
+  return { sample, warm };
 }

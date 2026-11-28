@@ -44,6 +44,12 @@ function setup(options: { stills?: Stills; env?: Record<string, string>; images?
       stored.set(sample.key, sample);
     }),
   };
+  const modelStored = new Map<string, { mime: string; base64: string; failures: number }>();
+  const modelSamples = {
+    find: jest.fn(async (modelId: string) => modelStored.get(modelId) ?? null),
+    save: jest.fn(),
+    recordFailure: jest.fn(),
+  };
   const stills: jest.MockedFunction<Stills> = jest.fn(
     options.stills ??
       (async (input: WorkerJobRequest) => ({
@@ -57,6 +63,7 @@ function setup(options: { stills?: Stills; env?: Record<string, string>; images?
   );
   const wizard = createClipWizard({
     voiceSamples,
+    modelSamples,
     stills,
     createMediaJob: jest.fn(),
     countPendingMediaJobs: jest.fn(async () => 0),
@@ -66,7 +73,7 @@ function setup(options: { stills?: Stills; env?: Record<string, string>; images?
     env: options.env ?? ENV,
     ...(options.images ? { images: options.images as never } : {}),
   } as never);
-  return { wizard, stills, stored, voiceSamples };
+  return { wizard, stills, stored, voiceSamples, modelStored };
 }
 
 describe('wizard preview', () => {
@@ -253,11 +260,11 @@ describe('wizard style samples', () => {
     const images = {
       models: () => [{ id: 'img-a', label: 'A', source: 'openrouter', credits: 3 }],
     };
-    const { wizard, stills, stored } = setup({ images });
+    const { wizard, stills, modelStored } = setup({ images });
     expect(code(await sample(wizard, 'image', 'img-a'))).toBe('no_sample');
     expect(code(await sample(wizard, 'image', 'unknown'))).toBe('no_sample');
     expect(stills).not.toHaveBeenCalled();
-    stored.set('image|img-a', { key: 'image|img-a', mime: 'image/png', base64: 'PNG' });
+    modelStored.set('img-a', { mime: 'image/png', base64: 'PNG', failures: 0 });
     const hit = await sample(wizard, 'image', 'img-a');
     expect(hit.body).toMatchObject({ kind: 'image', id: 'img-a', base64: 'PNG', cached: true });
   });
@@ -269,8 +276,8 @@ describe('wizard style samples', () => {
         { id: 'img-b', label: 'B', source: 'openrouter', credits: 4 },
       ],
     };
-    const { wizard, stills, stored } = setup({ images });
-    stored.set('image|img-b', { key: 'image|img-b', mime: 'image/png', base64: 'PNG' });
+    const { wizard, stills, modelStored } = setup({ images });
+    modelStored.set('img-b', { mime: 'image/png', base64: 'PNG', failures: 0 });
     const reply = await wizard.config(
       request(
         {},

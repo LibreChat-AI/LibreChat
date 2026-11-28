@@ -4741,6 +4741,7 @@
   "com_clipwizard_style_samples": "Sample of each built-in style",
   "com_clipwizard_style_sample_alt": "Sample of the style: {{0}}",
   "com_clipwizard_style_sample_none": "No sample yet",
+  "com_clipwizard_style_sample_pending": "Sample not ready yet",
   "com_clipwizard_render_hint": "Starting the render holds the credit it needs first. If the provider fails, nothing is charged.",
   "com_clipwizard_render_start": "Start rendering",
   "com_clipwizard_error_credit": "Your credit is not enough for this step. Top up and try again.",

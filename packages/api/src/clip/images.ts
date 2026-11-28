@@ -79,6 +79,14 @@ export interface ClipImageService {
   ): Promise<ClipImageResult>;
   /** The image models this deployment offers (Higgsfield ones only while its keys resolve). */
   models?(req: ServerRequest): TClipWizardImageModel[];
+  /**
+   * One sample picture of an OpenRouter image model at the platform's cost: no access check, no
+   * hold and no ledger row, so no user is charged. Throws when the provider fails.
+   */
+  sample?(
+    req: ServerRequest,
+    modelId: string,
+  ): Promise<{ ok: true; buffer: Buffer; type: string } | { ok: false; code: ClipImageRefusal }>;
   /** What `count` images of the pick are estimated at, without holding anything. */
   estimate?(
     req: ServerRequest,
@@ -112,6 +120,10 @@ const REFUSALS: Record<'media_disabled' | 'paid_only' | 'not_in_pack', string> =
   paid_only: 'AI images are part of paid packs; the user can buy one from «خرید اعتبار» (/payment).',
   not_in_pack: "The user's pack does not include image generation.",
 };
+
+/** The fixed prompt every image model's sample is made from, so the samples can be compared. */
+export const SAMPLE_IMAGE_PROMPT =
+  'A calm lake at sunrise with mountains and a small wooden boat, soft golden light, detailed, no text';
 
 type Slot = BalanceReservation | undefined;
 
@@ -326,6 +338,22 @@ export function createClipImageService(deps: ClipImageServiceDeps): ClipImageSer
         }
       }
       return out;
+    },
+
+    async sample(req, modelId) {
+      const s = setup(req, { source: 'openrouter', modelId });
+      if (s.kind !== 'openrouter') {
+        return { ok: false, code: s.kind === 'none' ? s.code : 'unknown_model' };
+      }
+      const made = await generateOpenRouterImage(doFetch, s.endpoint, {
+        model: s.model.id,
+        prompt: SAMPLE_IMAGE_PROMPT,
+        aspectRatio: '16:9',
+        resolution: s.image.resolution,
+        user: req.user?.id,
+        timeoutMs: s.image.timeoutMs,
+      });
+      return { ok: true, buffer: made.buffer, type: made.type };
     },
 
     estimate(req, count, pick) {

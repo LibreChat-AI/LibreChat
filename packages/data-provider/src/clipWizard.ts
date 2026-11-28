@@ -54,6 +54,11 @@ export const clipWizardConfigSchema = z.object({
       enabled: z.boolean().default(false),
       /** Spending cap for one clip's AI images, in credits; 0 uses `maxAiImages` only */
       maxCreditsPerClip: z.number().int().min(0).max(100_000_000).default(0),
+      /**
+       * Makes one sample picture per OpenRouter image model in the background, at the platform's
+       * cost (never charged to a user). Off by default: nothing is generated until the owner opts in.
+       */
+      modelSamples: z.boolean().default(false),
     })
     .default({}),
   /**
@@ -99,6 +104,8 @@ export const clipWizardImageModelSchema = z.object({
   credits: z.number(),
   /** A cached sample image already exists; one is never made on a user's request */
   hasSample: z.boolean().optional(),
+  /** Samples are on for this model but none is stored yet (making is in progress or failed and will be retried) */
+  samplePending: z.boolean().optional(),
 });
 
 export type TClipWizardImageModel = z.infer<typeof clipWizardImageModelSchema>;
