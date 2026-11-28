@@ -986,6 +986,7 @@
   "com_files_move_to_trash": "Move to Trash",
   "com_files_undo": "Undo",
   "com_files_restore": "Restore",
+  "com_files_trash_loaded": "{{count}} files loaded in Trash",
   "com_files_trash_empty": "Trash is empty.",
   "com_files_trashed_one": "Moved 1 file to Trash.",
   "com_files_trashed_other": "Moved {{count}} files to Trash.",

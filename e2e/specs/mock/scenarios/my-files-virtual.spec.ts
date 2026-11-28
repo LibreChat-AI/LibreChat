@@ -59,13 +59,16 @@ async function mockTrash(page: Page) {
   await page.route('**/api/files/trash', async (route) => {
     if (route.request().method() === 'GET') {
       return route.fulfill({
-        json: files
-          .filter((file) => trashed.has(file.file_id))
-          .map((file) => ({
-            ...file,
-            trashedAt: new Date().toISOString(),
-            purgeAfter: new Date(Date.now() + 30 * 86400000).toISOString(),
-          })),
+        json: {
+          nextCursor: null,
+          files: files
+            .filter((file) => trashed.has(file.file_id))
+            .map((file) => ({
+              ...file,
+              trashedAt: new Date().toISOString(),
+              purgeAfter: new Date(Date.now() + 30 * 86400000).toISOString(),
+            })),
+        },
       });
     }
     const ids: string[] = route.request().postDataJSON().fileIds;
@@ -323,13 +326,16 @@ test('an open Trash view drops a file when its restore deadline passes @scenario
   const timeout = 60000;
   await page.route('**/api/files/trash', (route) =>
     route.fulfill({
-      json: [
-        {
-          ...files[1],
-          trashedAt: start.toISOString(),
-          purgeAfter: new Date(start.getTime() + timeout).toISOString(),
-        },
-      ],
+      json: {
+        nextCursor: null,
+        files: [
+          {
+            ...files[1],
+            trashedAt: start.toISOString(),
+            purgeAfter: new Date(start.getTime() + timeout).toISOString(),
+          },
+        ],
+      },
     }),
   );
   await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
@@ -337,4 +343,33 @@ test('an open Trash view drops a file when its restore deadline passes @scenario
   await page.clock.fastForward(timeout);
   await expect(dialog.getByText('Trash is empty.')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0);
+});
+
+test('loads the next Trash page near the end and retries by keyboard @scenario:my-files-trash-paging', async ({
+  page,
+}) => {
+  const { dialog } = await openMyFiles(page);
+  let retry = false;
+  const rows = files.slice(0, 101).map((file) => ({
+    ...file,
+    trashedAt: new Date().toISOString(),
+    purgeAfter: new Date(Date.now() + 86400000).toISOString(),
+  }));
+  await page.route('**/api/files/trash*', (route) => {
+    const next = new URL(route.request().url()).searchParams.get('cursor');
+    if (!next) return route.fulfill({ json: { files: rows.slice(0, 100), nextCursor: 'second' } });
+    if (!retry) return route.fulfill({ status: 503 });
+    return route.fulfill({ json: { files: rows.slice(100), nextCursor: null } });
+  });
+  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  const list = dialog.locator('#my-files-trash-list');
+  await expect(list.getByRole('button', { name: 'Load more' })).toBeAttached();
+  await list.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+  const button = list.getByRole('button', { name: 'Retry' });
+  await expect(button).toBeVisible({ timeout: 20000 });
+  retry = true;
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await expect(list.getByRole('status')).toHaveText('101 files loaded in Trash');
+  await expect(list.getByText(rows[100].filename, { exact: true })).toBeVisible();
 });

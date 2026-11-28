@@ -34,8 +34,8 @@ it('restores from Trash without adding the file to the current composer', async 
   };
   const list = jest
     .spyOn(dataService, 'getTrashedFiles')
-    .mockResolvedValueOnce([file])
-    .mockResolvedValue([]);
+    .mockResolvedValueOnce({ files: [file], nextCursor: null })
+    .mockResolvedValue({ files: [], nextCursor: null });
   const restore = jest
     .spyOn(dataService, 'restoreTrashedFiles')
     .mockResolvedValue({ changed: [file.file_id], failed: [] });

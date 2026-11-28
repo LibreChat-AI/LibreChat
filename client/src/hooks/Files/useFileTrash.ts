@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import type { FileTrashResult, TFile, TrashedFile } from 'librechat-data-provider';
+import type { FilePage, FileTrashResult, TFile, TrashedFile } from 'librechat-data-provider';
+import type { InfiniteData } from '@tanstack/react-query';
 
 export default function useFileTrash(action: 'trashFile' | 'restoreFile' | 'purgeFile') {
   const client = useQueryClient();
@@ -34,8 +35,16 @@ export default function useFileTrash(action: 'trashFile' | 'restoreFile' | 'purg
           files?.filter((file) => !excluded.has(file.file_id)),
         );
       } else {
-        client.setQueryData<TrashedFile[]>([QueryKeys.trashedFiles], (files) =>
-          files?.filter((file) => !excluded.has(file.file_id)),
+        client.setQueryData<InfiniteData<FilePage<TrashedFile>>>(
+          [QueryKeys.trashedFiles],
+          (data) =>
+            data && {
+              ...data,
+              pages: data.pages.map((page) => ({
+                ...page,
+                files: page.files.filter((file) => !excluded.has(file.file_id)),
+              })),
+            },
         );
       }
     },
