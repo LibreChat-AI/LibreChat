@@ -1,4 +1,8 @@
-import type { TClipWizardErrorCode, TClipWizardIssue } from 'librechat-data-provider';
+import type {
+  TClipWizardErrorCode,
+  TClipWizardIssue,
+  TClipWizardScriptLimits,
+} from 'librechat-data-provider';
 import type { ClipNarrationService } from '../narration';
 import type { WorkerJobRequest } from '../scene';
 import type { ClipStartDeps } from '../start';
@@ -14,6 +18,8 @@ export interface WizardReply<T = unknown> {
 export type WizardErrorBody = {
   error: { code: TClipWizardErrorCode };
   issues?: TClipWizardIssue[];
+  /** With `script_too_long`: how far over the limit the script is and the ways out */
+  script?: TClipWizardScriptLimits;
 };
 
 /** Where voice samples are kept across restarts (a data-schemas collection); memory when absent. */
@@ -53,6 +59,7 @@ export const STATUS: Record<TClipWizardErrorCode, number> = {
   unavailable: 503,
   cap_exceeded: 422,
   model_unavailable: 422,
+  script_too_long: 422,
   server_error: 500,
 };
 

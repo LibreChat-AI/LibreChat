@@ -28,6 +28,10 @@ export const DEFAULT_CLIP_WIZARD_SETTINGS: ClipWizardSettingsState = {
 
 export const clipWizardStepAtom = atom<ClipWizardStep>('topic');
 export const clipWizardTopicAtom = atom('');
+/** `topic`: a subject to write about; `script`: the user's own text, kept as written */
+export const clipWizardModeAtom = atom<'topic' | 'script'>('topic');
+/** The user's own script, kept apart from the topic so switching tabs loses nothing */
+export const clipWizardScriptAtom = atom('');
 export const clipWizardSettingsAtom = atom<ClipWizardSettingsState>(DEFAULT_CLIP_WIZARD_SETTINGS);
 export const clipWizardStoryboardAtom = atom<ClipWizardStoryboardState | null>(null);
 /** A catalogue voice id; empty renders without narration */
@@ -77,6 +81,8 @@ export const clipWizardJobIdAtom = atom<string | null>(null);
 export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardStepAtom, 'topic');
   set(clipWizardTopicAtom, '');
+  set(clipWizardModeAtom, 'topic');
+  set(clipWizardScriptAtom, '');
   set(clipWizardSettingsAtom, DEFAULT_CLIP_WIZARD_SETTINGS);
   set(clipWizardStoryboardAtom, null);
   set(clipWizardVoiceIdAtom, '');

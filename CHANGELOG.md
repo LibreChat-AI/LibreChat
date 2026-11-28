@@ -7,6 +7,25 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.26] - 2026-11-30
+
+### Added
+- Paste-your-own-script mode on `/clip`: a «متن من» tab next to the topic tab. The draft request
+  takes `mode: 'script'`; the model keeps the user's wording, only fixes punctuation and splits
+  the text into scenes with on-screen text, and the server checks that at least 75% of the
+  script's words come back in the narration (one repair call, then `provider_failed`, no charge).
+- `clipTools.wizard.llm.maxScriptChars` (default 12000) for scripts; topics keep `maxChatChars`
+  (2000). `limits.maxScriptChars` is sent to the client.
+- Safe code `script_too_long` (422) with `script: { estimatedSec, maxDurationSec, parts }` when the
+  spoken length (word count / 2.2 per second for Persian, 2.5 for English) is above
+  `clipTools.maxDurationSec`. The UI then offers the parts (each at most 85% of the limit, cut at
+  paragraph or sentence ends, text unchanged) and a note that only the owner can raise the limit.
+  `draft` takes `part` (1-based) to make one part.
+
+### Notes
+- `maxDurationSec` stays 90 in `config/librechat.saas.yaml` and the hard cap stays 180: a 3 to 4
+  minute narration is about 260 s spoken, over even the cap, so parts are needed either way.
+
 ## [0.40.25] - 2026-11-30
 
 ### Changed

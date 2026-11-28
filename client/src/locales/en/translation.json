@@ -4791,5 +4791,18 @@
   "com_clipwizard_chat_updated": "Storyboard updated. Check it again before you continue.",
   "com_clipwizard_chat_needs_storyboard": "Write or paste a storyboard first, then you can ask for changes here.",
   "com_clipwizard_error_cap": "The images would cost more than your spending cap. Raise the cap or use fewer images.",
-  "com_clipwizard_error_model": "This model is not available. Pick another model and try again."
+  "com_clipwizard_error_model": "This model is not available. Pick another model and try again.",
+  "com_clipwizard_error_script_too_long": "This script is longer than a clip may be. Choose how to continue below.",
+  "com_clipwizard_mode_label": "How do you want to start?",
+  "com_clipwizard_mode_topic": "Topic",
+  "com_clipwizard_mode_script": "My text",
+  "com_clipwizard_script_label": "Your script",
+  "com_clipwizard_script_placeholder": "Paste your narration here. The AI keeps your words and only cuts them into scenes.",
+  "com_clipwizard_script_counter": "{{0}} of {{1}} characters, about {{2}} seconds when spoken",
+  "com_clipwizard_script_hint": "Your wording is kept. The AI fixes punctuation, splits the text into scenes and adds on-screen text. It does not add facts.",
+  "com_clipwizard_script_long_title": "This script needs about {{0}} seconds, and a clip may be {{1}} seconds",
+  "com_clipwizard_script_long_owner": "A higher clip length limit can only be set by the site owner.",
+  "com_clipwizard_script_long_split": "Or split it into {{0}} parts, each made as its own clip. You choose the part to make now:",
+  "com_clipwizard_script_long_part": "Make part {{0}} of {{1}}",
+  "com_clipwizard_script_long_trim": "Part 1 alone is the shortest way to trim the script to the limit. The other parts stay out of this clip."
 }

@@ -1,17 +1,23 @@
 import { useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { Button, Spinner, Textarea } from '@librechat/client';
-import type { TClipWizardConfigResponse, TClipWizardErrorCode } from 'librechat-data-provider';
+import type {
+  TClipWizardConfigResponse,
+  TClipWizardErrorCode,
+  TClipWizardScriptLimits,
+} from 'librechat-data-provider';
 import type { ClipWizardStoryboardState } from '~/store/clipWizard';
 import {
   clipWizardImagesAtom,
+  clipWizardModeAtom,
+  clipWizardScriptAtom,
   clipWizardSettingsAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
   clipWizardTopicAtom,
 } from '~/store/clipWizard';
 import { useDraftClipWizardMutation } from '~/data-provider';
-import { clipWizardErrorCode } from './errors';
+import { clipWizardErrorCode, clipWizardScriptLimits } from './errors';
 import { useClipWizardModel } from './Model';
 import { useLocalize } from '~/hooks';
 import Notice from './Notice';
@@ -38,9 +44,16 @@ export function parseStoryboard(text: string): ClipWizardStoryboardState | null 
   return null;
 }
 
+/** Rough spoken length of a script, from its word count (the server's estimate decides). */
+export const estimateSpokenSec = (text: string): number =>
+  Math.ceil(text.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length / 2.2);
+
 export default function Topic({ config }: { config: TClipWizardConfigResponse }) {
   const localize = useLocalize();
   const [topic, setTopic] = useAtom(clipWizardTopicAtom);
+  const [mode, setMode] = useAtom(clipWizardModeAtom);
+  const [script, setScript] = useAtom(clipWizardScriptAtom);
+  const [tooLong, setTooLong] = useState<TClipWizardScriptLimits | null>(null);
   const [storyboard, setStoryboard] = useAtom(clipWizardStoryboardAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
   const [text, setText] = useState(() => (storyboard ? JSON.stringify(storyboard, null, 2) : ''));
@@ -50,16 +63,22 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
   const [modelId] = useClipWizardModel(config);
   const draft = useDraftClipWizardMutation();
   const [error, setError] = useState<TClipWizardErrorCode | null>(null);
-  const tooShort = topic.trim().length < 3;
+  const isScript = mode === 'script';
+  const input = isScript ? script : topic;
+  const tooShort = input.trim().length < 3;
+  const { maxScriptChars } = config.limits;
 
-  const write = () => {
+  const write = (part?: number) => {
     if (tooShort || !modelId || draft.isLoading) {
       return;
     }
     setError(null);
+    setTooLong(null);
     draft.mutate(
       {
-        topic: topic.trim(),
+        topic: input.trim(),
+        ...(isScript ? { mode: 'script' as const } : {}),
+        ...(isScript && part != null ? { part } : {}),
         settings: {
           aspectRatio: settings.aspectRatio,
           targetDurationSec: settings.targetDurationSec,
@@ -73,7 +92,12 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
           setText(JSON.stringify(result.storyboard, null, 2));
           setStep('storyboard');
         },
-        onError: (err) => setError(clipWizardErrorCode(err)),
+        onError: (err) => {
+          const code = clipWizardErrorCode(err);
+          const limits = code === 'script_too_long' ? clipWizardScriptLimits(err) : null;
+          setTooLong(limits);
+          setError(limits ? null : code);
+        },
       },
     );
   };
@@ -91,19 +115,72 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
       <h2 id="clipwizard-topic-title" className="text-lg font-semibold">
         {localize('com_clipwizard_step_topic')}
       </h2>
-      <label className="flex flex-col gap-1 text-sm">
-        {localize('com_clipwizard_topic_label')}
-        <Textarea
-          value={topic}
-          onChange={(event) => setTopic(event.target.value)}
-          placeholder={localize('com_clipwizard_topic_placeholder')}
-          rows={3}
-        />
-      </label>
+      <div role="tablist" aria-label={localize('com_clipwizard_mode_label')} className="flex gap-2">
+        {(['topic', 'script'] as const).map((tab) => (
+          <Button
+            key={tab}
+            role="tab"
+            id={`clipwizard-tab-${tab}`}
+            aria-selected={mode === tab}
+            aria-controls="clipwizard-input-panel"
+            variant={mode === tab ? 'default' : 'outline'}
+            onClick={() => {
+              setMode(tab);
+              setTooLong(null);
+              setError(null);
+            }}
+          >
+            {localize(tab === 'topic' ? 'com_clipwizard_mode_topic' : 'com_clipwizard_mode_script')}
+          </Button>
+        ))}
+      </div>
+      <div
+        id="clipwizard-input-panel"
+        role="tabpanel"
+        aria-labelledby={`clipwizard-tab-${mode}`}
+        className="flex flex-col gap-1"
+      >
+        {isScript ? (
+          <>
+            <label className="flex flex-col gap-1 text-sm">
+              {localize('com_clipwizard_script_label')}
+              <Textarea
+                value={script}
+                onChange={(event) => {
+                  setScript(event.target.value);
+                  setTooLong(null);
+                }}
+                placeholder={localize('com_clipwizard_script_placeholder')}
+                rows={14}
+                maxLength={maxScriptChars}
+                data-testid="clipwizard-script"
+              />
+            </label>
+            <p className="text-text-secondary text-xs" data-testid="clipwizard-script-counter">
+              {localize('com_clipwizard_script_counter', {
+                0: script.length,
+                1: maxScriptChars,
+                2: estimateSpokenSec(script),
+              })}
+            </p>
+            <p className="text-text-secondary text-xs">{localize('com_clipwizard_script_hint')}</p>
+          </>
+        ) : (
+          <label className="flex flex-col gap-1 text-sm">
+            {localize('com_clipwizard_topic_label')}
+            <Textarea
+              value={topic}
+              onChange={(event) => setTopic(event.target.value)}
+              placeholder={localize('com_clipwizard_topic_placeholder')}
+              rows={3}
+            />
+          </label>
+        )}
+      </div>
       <Model config={config} />
       <div className="flex flex-col gap-2">
         <div>
-          <Button onClick={write} disabled={tooShort || !modelId || draft.isLoading}>
+          <Button onClick={() => write()} disabled={tooShort || !modelId || draft.isLoading}>
             {draft.isLoading ? <Spinner className="size-4" /> : null}
             {localize('com_clipwizard_draft_write')}
           </Button>
@@ -120,6 +197,42 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
           <p className="text-text-secondary text-xs">{localize('com_clipwizard_draft_hint')}</p>
         )}
         {error ? <Notice code={error} /> : null}
+        {tooLong ? (
+          <div
+            role="alert"
+            data-testid="clipwizard-script-long"
+            className="border-border-light flex flex-col gap-2 rounded-lg border px-3 py-2 text-sm"
+          >
+            <p className="font-medium">
+              {localize('com_clipwizard_script_long_title', {
+                0: tooLong.estimatedSec,
+                1: tooLong.maxDurationSec,
+              })}
+            </p>
+            <p className="text-text-secondary">{localize('com_clipwizard_script_long_owner')}</p>
+            <p className="text-text-secondary">
+              {localize('com_clipwizard_script_long_split', { 0: tooLong.parts })}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {Array.from({ length: tooLong.parts }, (_, index) => (
+                <Button
+                  key={index}
+                  variant="outline"
+                  onClick={() => write(index + 1)}
+                  disabled={!modelId || draft.isLoading}
+                >
+                  {localize('com_clipwizard_script_long_part', {
+                    0: index + 1,
+                    1: tooLong.parts,
+                  })}
+                </Button>
+              ))}
+            </div>
+            <p className="text-text-secondary text-xs">
+              {localize('com_clipwizard_script_long_trim')}
+            </p>
+          </div>
+        ) : null}
       </div>
       <details className="flex flex-col gap-2 text-sm">
         <summary className="text-text-secondary cursor-pointer">

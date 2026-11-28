@@ -13,6 +13,7 @@ export const CLIP_WIZARD_ERROR_CODES = [
   'unavailable',
   'cap_exceeded',
   'model_unavailable',
+  'script_too_long',
   'server_error',
 ] as const;
 
@@ -42,6 +43,8 @@ export const clipWizardConfigSchema = z.object({
       chatHistoryTurns: z.number().int().min(1).max(40).default(10),
       /** Longest chat message or topic, in characters */
       maxChatChars: z.number().int().min(200).max(20_000).default(2_000),
+      /** Longest script a user may paste in «my text» mode, in characters (topics keep `maxChatChars`) */
+      maxScriptChars: z.number().int().min(200).max(20_000).default(12_000),
     })
     .default({}),
   /** AI images in the wizard: off until the owner turns them on */
@@ -117,6 +120,8 @@ export const clipWizardConfigResponseSchema = z.object({
     maxAssetMb: z.number(),
     maxAiImages: z.number(),
     maxChatChars: z.number(),
+    /** Longest pasted script, in characters */
+    maxScriptChars: z.number(),
   }),
   aspectRatios: z.array(z.enum(clipWizardAspectRatios)),
   /** Key-frame previews are on (`clipTools.preview`) */
@@ -241,8 +246,16 @@ export type TClipWizardPreviewResponse = {
   notes: string[];
 };
 
+/** `topic`: the text is a subject to write about; `script`: the user's own text, kept as written. */
+export const clipWizardDraftModes = ['topic', 'script'] as const;
+
 export const clipWizardDraftRequestSchema = z.object({
+  /** The topic, or the user's script when `mode` is `script` */
   topic: z.string().trim().min(3).max(20_000),
+  /** Absent means `topic` */
+  mode: z.enum(clipWizardDraftModes).optional(),
+  /** Script mode, over the duration limit: which part (1-based) of the split script to make */
+  part: z.number().int().min(1).max(50).optional(),
   settings: clipWizardDraftSettingsSchema.default({}),
   modelId: z.string().min(1).max(100),
   images: clipWizardImagesSchema.optional(),
@@ -304,5 +317,15 @@ export type TClipWizardEstimateResponse =
       capCredits?: number;
     }
   | { ok: false; issues: TClipWizardIssue[] };
+
+/** What an over-long script came to, sent with `script_too_long` so the UI can offer the options. */
+export type TClipWizardScriptLimits = {
+  /** Estimated spoken length of the whole script, in seconds */
+  estimatedSec: number;
+  /** The clip length limit the script exceeds */
+  maxDurationSec: number;
+  /** How many parts the script splits into, each within the limit */
+  parts: number;
+};
 
 export type TClipWizardError = { error: { code: TClipWizardErrorCode } };

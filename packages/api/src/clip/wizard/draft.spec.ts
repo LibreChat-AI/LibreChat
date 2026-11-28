@@ -6,6 +6,8 @@ import type { ServerRequest } from '~/types';
 import { createClipNarrationService } from '../narration';
 import { createClipImageService } from '../images';
 import { createClipWizard, createWizardLlm } from './index';
+import { PERSIAN_SCRIPT } from './script.fixture';
+import { planScript, scriptWords } from './script';
 
 const ENV = {
   REMOTION_SERVICE_URL: 'http://remotion:3200',
@@ -457,6 +459,113 @@ describe('wizard draft', () => {
     }).draft(request(draft(), config));
     expect(code(reply)).toBe('not_allowed');
     expect(base.fetchLlm).not.toHaveBeenCalled();
+  });
+});
+
+describe('wizard script mode', () => {
+  const paragraphs = PERSIAN_SCRIPT.split('\n');
+  /** A storyboard whose narration is the script's own paragraphs, as the model should return it */
+  const boardOf = (text: string) => ({
+    title: 'پرونده',
+    lang: 'fa',
+    scenes: text.split('\n').map((line) => ({
+      type: 'hook',
+      duration_sec: 5,
+      headline: 'H',
+      narration: line,
+    })),
+  });
+  const script = (extra: Record<string, unknown> = {}) =>
+    draft({ topic: PERSIAN_SCRIPT, mode: 'script', ...extra });
+  const wide = () => appConfig({ wizard: { llm: { maxScriptChars: 12_000 } } });
+
+  it('accepts a 3000+ character script that the topic limit refuses, in the part chosen', async () => {
+    expect(PERSIAN_SCRIPT.length).toBeGreaterThan(3000);
+    const plan = planScript(PERSIAN_SCRIPT, 90, 1);
+    expect(plan.ok).toBe(true);
+    const text = plan.ok ? plan.text : '';
+    const { wizard, fetchLlm } = setup({ answers: [answerOf(boardOf(text))] });
+    expect(code(await wizard.draft(request(draft({ topic: PERSIAN_SCRIPT }), wide())))).toBe(
+      'invalid_request',
+    );
+    const reply = await wizard.draft(request(script({ part: 1 }), wide()));
+    expect(reply.status).toBe(200);
+    const result = reply.body as unknown as { storyboard: { scenes: { narration: string }[] } };
+    expect(result.storyboard.scenes.map((scene) => scene.narration).join('\n')).toBe(text);
+    const sent = JSON.parse(((fetchLlm.mock.calls[0] as unknown[])[1] as { body: string }).body);
+    expect(sent.messages[0].content).toContain('KEEP their wording');
+    expect(sent.messages[1].content).toMatch(/^Script, part 1 of \d+:\n/);
+    expect(sent.messages[1].content).toContain(paragraphs[3]);
+  });
+
+  it('answers script_too_long with the limits and calls nothing when over the duration limit', async () => {
+    const { wizard, fetchLlm, billing } = setup();
+    const reply = await wizard.draft(request(script(), wide()));
+    expect(reply.status).toBe(422);
+    expect(reply.body).toEqual({
+      error: { code: 'script_too_long' },
+      script: { estimatedSec: expect.any(Number), maxDurationSec: 90, parts: expect.any(Number) },
+    });
+    expect((reply.body as { script: { parts: number } }).script.parts).toBeGreaterThan(1);
+    expect(fetchLlm).not.toHaveBeenCalled();
+    expect(billing.hold).not.toHaveBeenCalled();
+  });
+
+  it('drafts a script that fits whole, with the target set to its own length', async () => {
+    const short = paragraphs.slice(2, 4).join('\n');
+    const { wizard, fetchLlm } = setup({ answers: [answerOf(boardOf(short))] });
+    const reply = await wizard.draft(request(draft({ topic: short, mode: 'script' }), wide()));
+    expect(reply.status).toBe(200);
+    const sent = JSON.parse(((fetchLlm.mock.calls[0] as unknown[])[1] as { body: string }).body);
+    expect(sent.messages[1].content).toBe(`Script:\n${short}`);
+  });
+
+  it('repairs a storyboard that dropped the words, and fails when it stays invented', async () => {
+    const short = paragraphs.slice(2, 5).join('\n');
+    const invented = boardOf(
+      'this narration says something else entirely and invents new claims here',
+    );
+    const repaired = setup({ answers: [answerOf(invented), answerOf(boardOf(short))] });
+    expect(
+      (await repaired.wizard.draft(request(draft({ topic: short, mode: 'script' }), wide())))
+        .status,
+    ).toBe(200);
+    expect(repaired.fetchLlm).toHaveBeenCalledTimes(2);
+    const failed = setup({ answers: [answerOf(invented), answerOf(invented)] });
+    const reply = await failed.wizard.draft(
+      request(draft({ topic: short, mode: 'script' }), wide()),
+    );
+    expect(code(reply)).toBe('provider_failed');
+    expect(failed.billing.record).not.toHaveBeenCalled();
+  });
+
+  it('every part of a split script together covers every word', () => {
+    const first = planScript(PERSIAN_SCRIPT, 90, 1);
+    const count = first.ok && first.part ? first.part.of : 0;
+    const words = Array.from({ length: count }, (_, i) =>
+      planScript(PERSIAN_SCRIPT, 90, i + 1),
+    ).flatMap((plan) => (plan.ok ? scriptWords(plan.text) : []));
+    expect(words).toEqual(scriptWords(PERSIAN_SCRIPT));
+  });
+
+  it('has its own limit: over maxScriptChars and a part in topic mode are refused', async () => {
+    const { wizard, fetchLlm } = setup();
+    const small = appConfig({ wizard: { llm: { maxScriptChars: 200 } } });
+    expect(code(await wizard.draft(request(script(), small)))).toBe('invalid_request');
+    expect(code(await wizard.draft(request(draft({ part: 1 }))))).toBe('invalid_request');
+    expect(code(await wizard.draft(request(script({ part: 99 }), wide())))).toBe('invalid_request');
+    expect(fetchLlm).not.toHaveBeenCalled();
+  });
+
+  it('keeps topic mode: the topic prompt, and still rejected above maxChatChars', async () => {
+    const { wizard, fetchLlm } = setup({ answers: [answerOf(board)] });
+    expect(code(await wizard.draft(request(draft({ topic: PERSIAN_SCRIPT, mode: 'topic' }))))).toBe(
+      'invalid_request',
+    );
+    expect((await wizard.draft(request(draft({ mode: 'topic' })))).status).toBe(200);
+    const sent = JSON.parse(((fetchLlm.mock.calls[0] as unknown[])[1] as { body: string }).body);
+    expect(sent.messages[1]).toEqual({ role: 'user', content: 'Topic:\nrenewable energy' });
+    expect(sent.messages[0].content).not.toContain('Script mode');
   });
 });
 
