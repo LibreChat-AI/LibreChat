@@ -3,6 +3,7 @@ import type { LlmParsed } from './llm';
 import { repairFeedback } from './prompt';
 import { parseClipInput } from '../scene';
 import { extractJson } from './llm';
+import { SCRIPT_KEEP_RATIO, scriptKept } from './script';
 
 export const isObj = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -49,6 +50,29 @@ export const draftParser =
     return issues.length
       ? { ok: false, feedback: repairFeedback(issues) }
       : { ok: true, value: board };
+  };
+
+/** Every scene's narration, joined. */
+export const boardNarration = (board: TClipWizardStoryboard): string =>
+  (Array.isArray(board.scenes) ? board.scenes : [])
+    .map((scene) => (isObj(scene) && typeof scene.narration === 'string' ? scene.narration : ''))
+    .join('\n');
+
+/** Parser for a script draft: a valid storyboard whose narration still holds most of the script. */
+export const scriptDraftParser =
+  (config: TClipToolsConfig, script: string, aspectRatio?: string) =>
+  (text: string): LlmParsed<TClipWizardStoryboard> => {
+    const parsed = draftParser(config, aspectRatio)(text);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    const kept = scriptKept(script, boardNarration(parsed.value));
+    return kept >= SCRIPT_KEEP_RATIO
+      ? parsed
+      : {
+          ok: false,
+          feedback: `The narration keeps only ${Math.round(kept * 100)}% of the user's words. Use the user's script word for word in the narration of the scenes, cover all of it, and answer again with the same JSON format only.`,
+        };
   };
 
 /** Parser for a chat answer: `{ "reply": string, "storyboard"?: {...} }`. */

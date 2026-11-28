@@ -63,6 +63,7 @@ export function wizardConfigBody(
       maxAssetMb: config.maxAssetMb,
       maxAiImages: config.maxAiImages,
       maxChatChars: config.wizard.llm.maxChatChars,
+      maxScriptChars: config.wizard.llm.maxScriptChars,
     },
     aspectRatios: [...CLIP_ASPECT_RATIOS],
     preview: config.preview,

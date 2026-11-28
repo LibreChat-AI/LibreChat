@@ -615,6 +615,9 @@ clipTools:
       repairAttempts: 1
       chatHistoryTurns: 10
       maxChatChars: 2000
+      # Longest script pasted in the «متن من» tab. A script over maxDurationSec is split into parts
+      # (each made as its own clip); maxDurationSec stays 90, see CHANGELOG 0.40.26.
+      maxScriptChars: 12000
     # AI images in the wizard stay OFF until the owner sets enabled: true (this or aiImages above).
     # maxCreditsPerClip caps one clip's AI images in credits (0 = only maxAiImages applies).
     images:

@@ -1,10 +1,14 @@
 import { CLIP_WIZARD_ERROR_CODES } from 'librechat-data-provider';
-import type { TClipWizardErrorCode, TClipWizardIssue } from 'librechat-data-provider';
+import type {
+  TClipWizardErrorCode,
+  TClipWizardIssue,
+  TClipWizardScriptLimits,
+} from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 
 const CODES: ReadonlySet<string> = new Set(CLIP_WIZARD_ERROR_CODES);
 
-type ErrorBody = { error?: { code?: unknown }; issues?: unknown };
+type ErrorBody = { error?: { code?: unknown }; issues?: unknown; script?: unknown };
 
 const bodyOf = (error: unknown): ErrorBody | undefined =>
   (error as { response?: { data?: ErrorBody } } | null)?.response?.data;
@@ -40,5 +44,20 @@ export const ERROR_TEXT: Record<TClipWizardErrorCode, TranslationKeys> = {
   unavailable: 'com_clipwizard_error_unavailable',
   cap_exceeded: 'com_clipwizard_error_cap',
   model_unavailable: 'com_clipwizard_error_model',
+  script_too_long: 'com_clipwizard_error_script_too_long',
   server_error: 'com_clipwizard_error_server',
 };
+
+/** What an over-long script came to, from a `script_too_long` answer; null when it carries none. */
+export function clipWizardScriptLimits(error: unknown): TClipWizardScriptLimits | null {
+  const script = bodyOf(error)?.script as Partial<TClipWizardScriptLimits> | undefined;
+  return typeof script?.estimatedSec === 'number' &&
+    typeof script.maxDurationSec === 'number' &&
+    typeof script.parts === 'number'
+    ? {
+        estimatedSec: script.estimatedSec,
+        maxDurationSec: script.maxDurationSec,
+        parts: script.parts,
+      }
+    : null;
+}

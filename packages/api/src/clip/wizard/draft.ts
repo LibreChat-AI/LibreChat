@@ -2,8 +2,9 @@ import { clipWizardDraftRequestSchema, clipWizardChatRequestSchema } from 'libre
 import type { TClipWizardChatResponse, TClipWizardDraftResponse } from 'librechat-data-provider';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
-import { chatSystem, draftSystem, draftUser } from './prompt';
-import { chatParser, draftParser } from './board';
+import { chatSystem, draftSystem, draftUser, scriptSystem, scriptUser } from './prompt';
+import { chatParser, draftParser, scriptDraftParser } from './board';
+import { planScript } from './script';
 import { resolveImages } from './effect';
 import { findWizardModel } from './models';
 import { openWizard } from './access';
@@ -19,7 +20,26 @@ export async function draftStoryboard(
     return gate.reply;
   }
   const body = clipWizardDraftRequestSchema.safeParse(req.body);
-  if (!body.success || body.data.topic.length > gate.config.wizard.llm.maxChatChars) {
+  if (!body.success) {
+    return fail('invalid_request');
+  }
+  const scriptMode = body.data.mode === 'script';
+  const { maxChatChars, maxScriptChars } = gate.config.wizard.llm;
+  if (body.data.topic.length > (scriptMode ? maxScriptChars : maxChatChars)) {
+    return fail('invalid_request');
+  }
+  const plan = scriptMode
+    ? planScript(body.data.topic, gate.config.maxDurationSec, body.data.part)
+    : null;
+  if (plan && !plan.ok) {
+    return plan.reason === 'too_long'
+      ? {
+          ...fail('script_too_long'),
+          body: { error: { code: 'script_too_long' }, script: plan.limits },
+        }
+      : fail('invalid_request');
+  }
+  if (!scriptMode && body.data.part != null) {
     return fail('invalid_request');
   }
   if (!deps.llm) {
@@ -35,11 +55,26 @@ export async function draftStoryboard(
     return resolved.reply;
   }
   const { config, allowed } = resolved.value;
-  const result = await deps.llm.run(req, gate.config, model, {
-    system: draftSystem(config, settings, allowed),
-    turns: [{ role: 'user', content: draftUser(topic) }],
-    parse: draftParser(config, settings.aspectRatio),
-  });
+  const result = await deps.llm.run(
+    req,
+    gate.config,
+    model,
+    plan?.ok
+      ? {
+          system: scriptSystem(
+            config,
+            { ...settings, targetDurationSec: plan.estimatedSec },
+            allowed,
+          ),
+          turns: [{ role: 'user', content: scriptUser(plan.text, plan.part) }],
+          parse: scriptDraftParser(config, plan.text, settings.aspectRatio),
+        }
+      : {
+          system: draftSystem(config, settings, allowed),
+          turns: [{ role: 'user', content: draftUser(topic) }],
+          parse: draftParser(config, settings.aspectRatio),
+        },
+  );
   if (!result.ok) {
     return fail(result.code);
   }
