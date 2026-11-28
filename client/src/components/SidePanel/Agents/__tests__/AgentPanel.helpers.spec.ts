@@ -19,6 +19,7 @@ import {
   shouldSyncSavedStarters,
   isSavedAgentOption,
   computeInstructionsPromptChanged,
+  getAgentPanelVisibility,
 } from '../AgentPanel';
 
 test('the create identity contract excludes the update-only clear sentinel', () => {
@@ -899,5 +900,63 @@ describe('computeInstructionsPromptChanged', () => {
      *  above — the stub-aware branch has to settle it directly. */
     expect(computeInstructionsPromptChanged('inline', null, stub)).toBe(true);
     expect(computeInstructionsPromptChanged('inline', stub, stub)).toBe(true);
+  });
+});
+
+describe('getAgentPanelVisibility', () => {
+  it('shows skeleton and hides "Agent Not Available" while permissions are loading', () => {
+    expect(
+      getAgentPanelVisibility({
+        canEditAgent: false,
+        isInitialLoading: false,
+        selectionLoading: false,
+        permissionsLoading: true,
+      }),
+    ).toEqual({
+      showSkeleton: true,
+      showNotAvailable: false,
+    });
+  });
+
+  it('shows "Agent Not Available" only after permissions finish loading without edit access', () => {
+    expect(
+      getAgentPanelVisibility({
+        canEditAgent: false,
+        isInitialLoading: false,
+        selectionLoading: false,
+        permissionsLoading: false,
+      }),
+    ).toEqual({
+      showSkeleton: false,
+      showNotAvailable: true,
+    });
+  });
+
+  it('shows neither skeleton nor "Agent Not Available" when user can edit and loading is done', () => {
+    expect(
+      getAgentPanelVisibility({
+        canEditAgent: true,
+        isInitialLoading: false,
+        selectionLoading: false,
+        permissionsLoading: false,
+      }),
+    ).toEqual({
+      showSkeleton: false,
+      showNotAvailable: false,
+    });
+  });
+
+  it('does not show skeleton for admins with immediate editor access while permissions load', () => {
+    expect(
+      getAgentPanelVisibility({
+        canEditAgent: true,
+        isInitialLoading: false,
+        selectionLoading: false,
+        permissionsLoading: true,
+      }),
+    ).toEqual({
+      showSkeleton: false,
+      showNotAvailable: false,
+    });
   });
 });

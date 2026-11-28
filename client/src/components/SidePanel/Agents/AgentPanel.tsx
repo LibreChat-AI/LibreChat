@@ -519,6 +519,23 @@ export const mayHavePersistedChange = (
 /** What a submit did: started a save that reports back, finished one, or saved nothing. */
 type SubmitOutcome = 'pending' | 'saved' | 'stopped';
 
+export function getAgentPanelVisibility({
+  canEditAgent,
+  isInitialLoading,
+  selectionLoading,
+  permissionsLoading,
+}: {
+  canEditAgent: boolean;
+  isInitialLoading: boolean;
+  selectionLoading: boolean;
+  permissionsLoading: boolean;
+}) {
+  return {
+    showSkeleton: isInitialLoading || selectionLoading || (!canEditAgent && permissionsLoading),
+    showNotAvailable: !canEditAgent && !isInitialLoading && !permissionsLoading,
+  };
+}
+
 export default function AgentPanel() {
   const workspace = useWorkspace();
   const formId = useId();
@@ -1157,6 +1174,12 @@ export default function AgentPanel() {
   const formRef = useRef<HTMLFormElement>(null);
   const agentName = useWatch({ control, name: 'name' });
   const loading = agentQuery.isInitialLoading;
+  const { showSkeleton, showNotAvailable } = getAgentPanelVisibility({
+    canEditAgent,
+    isInitialLoading: loading,
+    selectionLoading,
+    permissionsLoading,
+  });
   const selectionError = selectionFailed ? (
     <LoadError
       messageKey="com_agents_error_title"
@@ -1358,9 +1381,9 @@ export default function AgentPanel() {
               {/* A page reaches other agents through its list, so the switcher stays only for
                 the form state it loads. */}
               <div className="hidden">{agentSelect}</div>
-              {(loading || selectionLoading) && <PageLoading />}
+              {showSkeleton && <PageLoading />}
               {selectionError}
-              {!canEditAgent && !loading && (
+              {showNotAvailable && (
                 <div data-agent-columns="">
                   <div className="col-span-full flex flex-col items-center gap-4 py-8">
                     <EmptyState
@@ -1388,7 +1411,7 @@ export default function AgentPanel() {
                   capabilitiesAction={historyToggle}
                 />
               )}
-              {!canEditAgent && !loading && (
+              {showNotAvailable && (
                 <WorkspaceActions>
                   <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
                     <LockKeyhole className="size-4" aria-hidden="true" />
@@ -1451,7 +1474,7 @@ export default function AgentPanel() {
       <form
         id={formId}
         onSubmit={handleSubmit(onSubmit)}
-        className="flex flex-1 scrollbar-gutter-stable flex-col ps-3 pe-1 pt-2 pb-3"
+        className="scrollbar-gutter-stable flex flex-1 flex-col pb-3 pe-1 ps-3 pt-2"
         aria-label="Agent configuration form"
         data-workspace-editor=""
       >
@@ -1474,7 +1497,7 @@ export default function AgentPanel() {
                   disabled={agentQuery.isInitialLoading}
                   aria-label={localize('com_ui_create_new_agent')}
                 >
-                  <Plus className="size-theme-icon me-1" aria-hidden="true" />
+                  <Plus className="me-1 size-theme-icon" aria-hidden="true" />
                   {localize('com_ui_create_new_agent')}
                 </Button>
                 <Button
@@ -1493,9 +1516,9 @@ export default function AgentPanel() {
               </div>
             )}
           </div>
-          {(agentQuery.isInitialLoading || selectionLoading) && <AgentPanelSkeleton />}
+          {showSkeleton && <AgentPanelSkeleton />}
           {selectionError}
-          {!canEditAgent && !agentQuery.isInitialLoading && (
+          {showNotAvailable && (
             <div
               className={
                 showChannels
@@ -1534,8 +1557,8 @@ export default function AgentPanel() {
               />
             )}
           {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
-          {!canEditAgent && channelsSection}
-          {!canEditAgent && eventsSection}
+          {showNotAvailable && channelsSection}
+          {showNotAvailable && eventsSection}
           {canEditAgent &&
             selectionReady &&
             !agentQuery.isInitialLoading &&
