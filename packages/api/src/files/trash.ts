@@ -78,10 +78,13 @@ export function createTrashHandlers(
       if (
         !Array.isArray(input) ||
         !input.length ||
-        input.length > 100 ||
         !input.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 512)
       ) {
         return void res.sendStatus(400);
+      }
+      const maxFiles = req.config?.fileTrashBatchSize ?? 100;
+      if (input.length > maxFiles) {
+        return void res.status(413).json({ maxFiles });
       }
       const now = new Date();
       const deadline = new Date(

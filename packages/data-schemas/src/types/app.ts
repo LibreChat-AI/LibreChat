@@ -96,8 +96,9 @@ export interface AppConfig {
   fileStrategy: FileStorage;
   /** File strategies configuration */
   fileStrategies?: TCustomConfig['fileStrategies'];
-  /** Maximum rows an explicitly limited GET /files request may return */
   fileTrashRetentionDays?: TCustomConfig['fileTrashRetentionDays'];
+  fileTrashBatchSize?: TCustomConfig['fileTrashBatchSize'];
+  /** Maximum rows an explicitly limited GET /files request may return */
   fileListLimit?: TCustomConfig['fileListLimit'];
   /** CloudFront CDN configuration */
   cloudfront?: CloudFrontConfig;

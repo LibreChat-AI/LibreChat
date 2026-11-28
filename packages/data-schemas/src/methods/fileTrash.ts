@@ -40,32 +40,31 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
   }
 
   async function trashFile(target: Target, now: Date, purgeAfter: Date) {
+    const scope = { ...owner(target), file_id: target.fileId, trashedAt: null };
+    const source = await files().findOne(scope).select('expiresAt expiredAt').lean();
+    if (!source) return false;
+    const deadline = new Date(
+      Math.min(
+        purgeAfter.getTime(),
+        source.expiredAt?.getTime() ?? Infinity,
+        source.expiresAt?.getTime() ?? Infinity,
+      ),
+    );
+    if (deadline <= now) return false;
+    // Match both observed deadlines so a concurrent lease update cannot be overwritten.
     const result = await files().updateOne(
       {
-        ...owner(target),
-        file_id: target.fileId,
-        trashedAt: null,
-        $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }],
+        ...scope,
+        expiredAt: source.expiredAt ?? null,
+        expiresAt: source.expiresAt ?? null,
         'storageOperations.deleting': null,
         'storageOperations.deletionPending': { $ne: true },
         'storageOperations.provisioning.0': { $exists: false },
       },
-      [
-        {
-          $set: {
-            trashedAt: now,
-            purgeAfter: {
-              $min: [
-                purgeAfter,
-                { $ifNull: ['$expiredAt', purgeAfter] },
-                { $ifNull: ['$expiresAt', purgeAfter] },
-              ],
-            },
-            trashUploadExpiry: '$expiresAt',
-          },
-        },
-        { $unset: 'expiresAt' },
-      ],
+      {
+        $set: { trashedAt: now, purgeAfter: deadline },
+        $rename: { expiresAt: 'trashUploadExpiry' },
+      },
       { timestamps: false },
     );
     return result.modifiedCount === 1;
@@ -82,20 +81,10 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         'storageOperations.deleting': null,
         'storageOperations.deletionPending': { $ne: true },
       },
-      [
-        {
-          $set: {
-            expiresAt: {
-              $cond: [
-                { $eq: [{ $type: '$trashUploadExpiry' }, 'date'] },
-                '$trashUploadExpiry',
-                '$$REMOVE',
-              ],
-            },
-          },
-        },
-        { $unset: ['trashedAt', 'purgeAfter', 'trashUploadExpiry'] },
-      ],
+      {
+        $rename: { trashUploadExpiry: 'expiresAt' },
+        $unset: { trashedAt: 1, purgeAfter: 1 },
+      },
       { timestamps: false },
     );
     return result.modifiedCount === 1;

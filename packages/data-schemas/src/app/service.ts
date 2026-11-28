@@ -229,6 +229,7 @@ export const AppService = async (params?: {
     mcpSettings,
     mcpAppSandbox,
     fileStrategy,
+    fileTrashBatchSize: config.fileTrashBatchSize,
     fileTrashRetentionDays: config.fileTrashRetentionDays,
     fileListLimit: config.fileListLimit,
     projects,

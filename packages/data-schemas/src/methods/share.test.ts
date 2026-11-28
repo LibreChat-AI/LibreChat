@@ -3838,7 +3838,8 @@ describe('Share Methods', () => {
       expect(saved?.updatedAt?.getTime()).toBe(published?.updatedAt?.getTime());
       const find = jest.spyOn(File, 'find');
       await shareMethods.getSharedMessages(shareId);
-      expect(find).not.toHaveBeenCalled();
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(find).toHaveBeenCalledWith(expect.objectContaining({ trashedAt: { $ne: null } }));
       find.mockRestore();
 
       await SharedLink.updateOne({ shareId }, { $unset: { 'fileSnapshots.0.llmDeliveryPath': 1 } });
@@ -3892,7 +3893,8 @@ describe('Share Methods', () => {
       expect(saved?.fileSnapshots?.[0].llmDeliveryPath).toBeNull();
       const find = jest.spyOn(File, 'find');
       await shareMethods.getSharedMessages(shareId);
-      expect(find).not.toHaveBeenCalled();
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(find).toHaveBeenCalledWith(expect.objectContaining({ trashedAt: { $ne: null } }));
       find.mockRestore();
     });
 

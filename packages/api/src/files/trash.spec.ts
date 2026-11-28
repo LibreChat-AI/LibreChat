@@ -4,7 +4,7 @@ import { FileSources } from 'librechat-data-provider';
 import { getTenantId, runAsSystem } from '@librechat/data-schemas';
 import { createTrashHandlers, startTrashPurge } from './trash';
 
-function setup(user?: { id: string; tenantId: string }) {
+function setup(user?: { id: string; tenantId: string }, fileTrashBatchSize = 100) {
   const deps = {
     trashFile: jest.fn().mockResolvedValue(true),
     restoreFile: jest.fn().mockResolvedValue(true),
@@ -16,7 +16,7 @@ function setup(user?: { id: string; tenantId: string }) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    Object.assign(req, { user, config: { fileTrashRetentionDays: 5 } });
+    Object.assign(req, { user, config: { fileTrashRetentionDays: 5, fileTrashBatchSize } });
     next();
   });
   const handlers = createTrashHandlers(deps);
@@ -139,4 +139,13 @@ it('limits concurrent batch writes and reports each result in request order', as
     changed: ids.filter((_, i) => i % 2 === 0),
     failed: ids.filter((_, i) => i % 2 === 1),
   });
+});
+
+it('returns the configured batch limit before performing any write', async () => {
+  const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' }, 1);
+  await request(app)
+    .post('/trash')
+    .send({ fileIds: ['a', 'b'] })
+    .expect(413, { maxFiles: 1 });
+  expect(deps.trashFile).not.toHaveBeenCalled();
 });
