@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, getPendingToolApproval } from 'librechat-data-provider';
 import type { Agents, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { AskUserQuestionPart } from './ask';
 import { ASK_USER_QUESTION, isAskUserQuestionPart } from './ask';
@@ -266,7 +266,7 @@ export function hasPendingApprovalInPart(part: TMessageContentParts): boolean {
   if (!toolCall) {
     return false;
   }
-  if (toolCall.approval != null && (toolCall.output?.length ?? 0) === 0) {
+  if (getPendingToolApproval(toolCall) != null) {
     return true;
   }
   return (
