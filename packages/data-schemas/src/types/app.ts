@@ -97,6 +97,7 @@ export interface AppConfig {
   /** File strategies configuration */
   fileStrategies?: TCustomConfig['fileStrategies'];
   fileTrashRetentionDays?: TCustomConfig['fileTrashRetentionDays'];
+  fileTrashPurgeIntervalHours?: TCustomConfig['fileTrashPurgeIntervalHours'];
   fileTrashBatchSize?: TCustomConfig['fileTrashBatchSize'];
   /** Maximum rows an explicitly limited GET /files request may return */
   fileListLimit?: TCustomConfig['fileListLimit'];

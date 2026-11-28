@@ -2,6 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { FileSources } from 'librechat-data-provider';
 import { getTenantId, runAsSystem } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import { createTrashHandlers, startTrashPurge } from './trash';
 
 function setup(user?: { id: string; tenantId: string }, fileTrashBatchSize = 100) {
@@ -73,37 +74,45 @@ it('keeps failed provider deletes retryable and returns success only after confi
   expect(deps.retryTrashedFile).toHaveBeenCalledTimes(1);
 });
 
-it('runs the startup and daily sweeps and deletes each claimed object in its tenant context', async () => {
-  jest.useFakeTimers();
-  const records = Object.values(FileSources).map((source) => ({
-    file_id: source,
-    source,
-    user: 'owner',
-    tenantId: 'tenant-' + source,
-    purgeStartedAt: new Date(),
-  }));
-  const deps = {
-    claimTrashedFile: jest.fn(async () => records.shift() ?? null),
-    retryTrashedFile: jest.fn(),
-    processDeleteRequest: jest.fn(async ({ files: [file] }) => {
-      expect(getTenantId()).toBe(file.tenantId);
-      return { deletedFileIds: [file.file_id], failedFileIds: [] };
-    }),
-    runAsSystem,
-  };
-  const timer = startTrashPurge({}, deps);
-  try {
-    await jest.advanceTimersByTimeAsync(0);
-    expect(deps.claimTrashedFile).toHaveBeenCalledTimes(Object.values(FileSources).length + 1);
-    await jest.advanceTimersByTimeAsync(86400000);
-    expect(deps.claimTrashedFile).toHaveBeenCalledTimes(Object.values(FileSources).length + 2);
-    expect(deps.processDeleteRequest).toHaveBeenCalledTimes(Object.values(FileSources).length);
-    expect(deps.retryTrashedFile).not.toHaveBeenCalled();
-  } finally {
-    clearInterval(timer);
-    jest.useRealTimers();
-  }
-});
+it.each([undefined, 3])(
+  'runs the startup and scheduled sweeps for interval %p and respects tenant scope',
+  async (hours) => {
+    jest.useFakeTimers();
+    const records = Object.values(FileSources).map((source) => ({
+      file_id: source,
+      source,
+      user: 'owner',
+      tenantId: 'tenant-' + source,
+      purgeStartedAt: new Date(),
+    }));
+    const deps = {
+      claimTrashedFile: jest.fn(async () => records.shift() ?? null),
+      retryTrashedFile: jest.fn(),
+      processDeleteRequest: jest.fn(async ({ files: [file] }) => {
+        expect(getTenantId()).toBe(file.tenantId);
+        return { deletedFileIds: [file.file_id], failedFileIds: [] };
+      }),
+      runAsSystem,
+    };
+    const timer = startTrashPurge(
+      hours ? { appConfig: { fileTrashPurgeIntervalHours: hours } as AppConfig } : {},
+      deps,
+    );
+    try {
+      await jest.advanceTimersByTimeAsync(0);
+      expect(deps.claimTrashedFile).toHaveBeenCalledTimes(Object.values(FileSources).length + 1);
+      await jest.advanceTimersByTimeAsync((hours ?? 24) * 3_600_000 - 1);
+      expect(deps.claimTrashedFile).toHaveBeenCalledTimes(Object.values(FileSources).length + 1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(deps.claimTrashedFile).toHaveBeenCalledTimes(Object.values(FileSources).length + 2);
+      expect(deps.processDeleteRequest).toHaveBeenCalledTimes(Object.values(FileSources).length);
+      expect(deps.retryTrashedFile).not.toHaveBeenCalled();
+    } finally {
+      clearInterval(timer);
+      jest.useRealTimers();
+    }
+  },
+);
 
 it('returns per-file results for a mixed batch and scopes every write to the signed-in owner', async () => {
   const { app, deps } = setup({ id: 'owner', tenantId: 'tenant' });

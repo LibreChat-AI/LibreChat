@@ -1225,6 +1225,27 @@ describe('configSchema fileStrategy', () => {
   });
 });
 
+describe('configSchema fileTrashPurgeIntervalHours', () => {
+  it.each([
+    [undefined, 24],
+    [1, 1],
+    [12, 12],
+    [24, 24],
+  ])('loads %p as %p hours', (fileTrashPurgeIntervalHours, expected) => {
+    expect(
+      configSchema.parse({ version: '1.3.7', fileTrashPurgeIntervalHours })
+        .fileTrashPurgeIntervalHours,
+    ).toBe(expected);
+  });
+  it.each([0, 1.5, 25])(
+    'rejects %p hours with the invalid field name',
+    (fileTrashPurgeIntervalHours) => {
+      const result = configSchema.safeParse({ version: '1.3.7', fileTrashPurgeIntervalHours });
+      expect(result.error?.issues[0].path).toEqual(['fileTrashPurgeIntervalHours']);
+    },
+  );
+});
+
 describe('configSchema fileListLimit', () => {
   it('defaults fileListLimit to 100 for existing configurations', () => {
     const result = configSchema.parse({ version: '1.3.7' });

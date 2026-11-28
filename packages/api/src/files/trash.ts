@@ -198,21 +198,22 @@ export function startTrashPurge(
               () => removeClaimedFile(deps, file, options.appConfig, options.loadAppConfig),
             );
             if (!removed) {
-              logger.warn('[files/trash] Provider cleanup incomplete; retry on next daily purge');
+              logger.warn('[files/trash] Provider cleanup incomplete; retry on next purge');
             }
           } catch {
-            logger.error('[files/trash] Provider cleanup failed; retry on next daily purge');
+            logger.error('[files/trash] Provider cleanup failed; retry on next purge');
           }
         }
       });
     } catch {
-      logger.error('[files/trash] Daily purge failed');
+      logger.error('[files/trash] Scheduled purge failed');
     } finally {
       running = false;
     }
   }
   void run();
-  const timer = setInterval(run, 24 * 60 * 60 * 1000);
+  const hours = options.appConfig?.fileTrashPurgeIntervalHours ?? 24;
+  const timer = setInterval(run, hours * 60 * 60 * 1000);
   timer.unref();
   return timer;
 }

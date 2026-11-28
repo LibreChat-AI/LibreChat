@@ -1626,6 +1626,8 @@ endpoints:
 # Previously issued provider URLs keep their provider-defined lifetime. External
 # vector stores retain their existing membership and may still return file content.
 # fileTrashRetentionDays: 30
+# Purge every 1 to 24 whole hours (default 24). Takes effect at startup.
+# fileTrashPurgeIntervalHours: 24
 # Maximum files per trash or restore request (1-1000).
 # fileTrashBatchSize: 100
 
