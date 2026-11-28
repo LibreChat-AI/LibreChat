@@ -7,6 +7,17 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.36] - 2026-12-07
+
+### Added
+- **Manual scene markers for the clip wizard's own voice**: after uploading or recording audio, the
+  user plays it and taps where each new scene starts. `settings.ownVoice.markers` (scenes minus one
+  times, seconds) is validated on the server (count, order, 1 to 30 s per scene) and sets the scene
+  lengths; without marks the lengths still follow the text share. New `wizard.ownVoice.sttAlign`
+  flag (off by default) is a placeholder: no transcription API with word timestamps could be
+  verified, so it changes nothing. Persian docs explain how to attach your own voice and how
+  accurate the sync is.
+
 ## [0.40.35] - 2026-12-06
 
 ### Added

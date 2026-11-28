@@ -652,6 +652,11 @@ clipTools:
       enabled: true
       maxUploadMb: 2
       maxSeconds: 90
+      # NOT IMPLEMENTED, keep false: speech-to-text word timestamps for scene alignment. No
+      # transcription API with word timestamps could be verified (the OpenRouter client returns
+      # text only), so true changes nothing. Exact timing today comes from the user's own scene
+      # marks in the wizard.
+      sttAlign: false
     # Voice samples (every voice, Edge included) are made once at the platform's cost, stored in
     # the database and never charged to a user. `sampleCharge` is deprecated and ignored.
   # Narration voices. The user picks one by label; the first entry of the clip's language is the

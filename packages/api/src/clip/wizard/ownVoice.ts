@@ -3,8 +3,8 @@ import { clipWizardVoiceUploadRequestSchema } from 'librechat-data-provider';
 import type { TClipToolsConfig, TClipWizardVoiceUploadResponse } from 'librechat-data-provider';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { audioSeconds, sniffAudio } from '../audioProbe';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { openWizard } from './access';
 import { fail } from './types';
 
@@ -91,6 +91,35 @@ export function allocateSceneSeconds(
   return rest === 0 ? floors.map((value) => value / 10) : null;
 }
 
+/**
+ * Scene lengths (seconds, one decimal) from the user's own scene-start markers: `count - 1` times in
+ * the audio, in order. Null when the count is wrong or any scene would last under 1 or over 30
+ * seconds, so a bad marker never reaches the renderer.
+ */
+export function sceneSecondsFromMarkers(
+  markers: readonly number[],
+  count: number,
+  totalSec: number,
+): number[] | null {
+  if (count < 1 || markers.length !== count - 1 || markers.some((m) => !Number.isFinite(m))) {
+    return null;
+  }
+  const edges = [0, ...markers.map((m) => Math.round(m * 10)), Math.round(totalSec * 10)];
+  const units = edges.slice(1).map((edge, index) => edge - edges[index]);
+  return units.every((value) => value >= MIN_UNITS && value <= MAX_UNITS)
+    ? units.map((value) => value / 10)
+    : null;
+}
+
+/**
+ * Speech-to-text alignment is not built: no transcription API with word timestamps could be
+ * verified, so this always declines and the caller falls back to the text-share allocation. It sits
+ * behind `wizard.ownVoice.sttAlign` (off by default) so a provider can be added in one place.
+ */
+export function alignWithStt(): null {
+  return null;
+}
+
 export type OwnVoiceApplied =
   | { ok: true; fileId: string; scenes: Array<Record<string, unknown>> }
   | { ok: false; code: 'invalid_audio' };
@@ -105,6 +134,7 @@ export async function applyOwnVoice(
   config: TClipToolsConfig,
   fileId: string,
   rawScenes: unknown,
+  markers?: readonly number[],
 ): Promise<OwnVoiceApplied> {
   const scenes = Array.isArray(rawScenes) ? (rawScenes as unknown[]) : [];
   const records = scenes.filter(
@@ -122,10 +152,15 @@ export async function applyOwnVoice(
   if (!info.ok) {
     return { ok: false, code: 'invalid_audio' };
   }
-  const seconds = allocateSceneSeconds(
-    records.map((scene) => (typeof scene.narration === 'string' ? scene.narration : undefined)),
-    info.durationSec,
+  const narrations = records.map((scene) =>
+    typeof scene.narration === 'string' ? scene.narration : undefined,
   );
+  /** Markers the user set win; they are checked, never guessed at */
+  const seconds =
+    markers && markers.length > 0
+      ? sceneSecondsFromMarkers(markers, records.length, info.durationSec)
+      : ((config.wizard.ownVoice.sttAlign ? alignWithStt() : null) ??
+        allocateSceneSeconds(narrations, info.durationSec));
   if (!seconds) {
     return { ok: false, code: 'invalid_audio' };
   }

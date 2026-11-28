@@ -58,7 +58,12 @@ export const clipWizardVoiceIdAtom = atom('');
  * The user's own narration, saved on the server as their file. When set it replaces the catalogue
  * voice: the clip plays this audio, scene lengths follow it and no speech is made or charged.
  */
-export const clipWizardOwnVoiceAtom = atom<{ fileId: string; durationSec: number } | null>(null);
+export const clipWizardOwnVoiceAtom = atom<{
+  fileId: string;
+  durationSec: number;
+  /** Seconds where each scene after the first starts, tapped while the audio plays */
+  markers?: number[];
+} | null>(null);
 /** The model the user picked to write and edit the storyboard; empty uses the server's default */
 export const clipWizardModelIdAtom = atom('');
 

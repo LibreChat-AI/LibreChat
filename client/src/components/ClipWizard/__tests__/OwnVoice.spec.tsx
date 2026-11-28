@@ -83,6 +83,24 @@ describe('own voice', () => {
     expect(store.get(clipWizardOwnVoiceAtom)).toBeNull();
   });
 
+  it('taps the current audio time as a scene start, sorted, and clears them', async () => {
+    mockUpload.mockImplementation((_vars, options) =>
+      options.onSuccess({ fileId: 'file-1', mime: 'audio/mpeg', durationSec: 20 }),
+    );
+    const store = mount();
+    pick(audio());
+    const player = (await screen.findByLabelText('com_clipwizard_own_preview')) as HTMLAudioElement;
+    for (const at of [12.34, 5]) {
+      Object.defineProperty(player, 'currentTime', { value: at, configurable: true });
+      fireEvent.click(screen.getByTestId('clipwizard-ownvoice-mark'));
+    }
+    expect(store.get(clipWizardOwnVoiceAtom)?.markers).toEqual([5, 12.3]);
+    expect(screen.getByText('com_clipwizard_own_markers_set')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('clipwizard-ownvoice-markers-clear'));
+    expect(store.get(clipWizardOwnVoiceAtom)?.markers).toEqual([]);
+    expect(screen.getByText('com_clipwizard_own_approx')).toBeTruthy();
+  });
+
   it('hides the record button where the browser cannot record', () => {
     mount();
     expect(screen.queryByTestId('clipwizard-ownvoice-record')).toBeNull();

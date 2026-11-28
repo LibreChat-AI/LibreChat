@@ -1,15 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, Square, Trash2, Upload } from 'lucide-react';
-import { useAtom, useSetAtom } from 'jotai';
 import { Button, Spinner } from '@librechat/client';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { Flag, Mic, Square, Trash2, Upload } from 'lucide-react';
 import type { TClipWizardConfigResponse, TClipWizardErrorCode } from 'librechat-data-provider';
-import { clipWizardCheckedAtom, clipWizardOwnVoiceAtom } from '~/store/clipWizard';
+import {
+  clipWizardCheckedAtom,
+  clipWizardOwnVoiceAtom,
+  clipWizardStoryboardAtom,
+} from '~/store/clipWizard';
 import { useVoiceUploadClipWizardMutation } from '~/data-provider';
 import { clipWizardErrorCode } from './errors';
 import { useLocalize } from '~/hooks';
 import Notice from './Notice';
 
-const RECORDER_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+const RECORDER_TYPES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/ogg;codecs=opus',
+  'audio/mp4',
+];
 
 const toBase64 = (file: Blob): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -31,6 +40,9 @@ export default function OwnVoice({ config }: { config: TClipWizardConfigResponse
   const { maxUploadMb, maxSeconds } = config.ownVoice;
   const [ownVoice, setOwnVoice] = useAtom(clipWizardOwnVoiceAtom);
   const setChecked = useSetAtom(clipWizardCheckedAtom);
+  const storyboard = useAtomValue(clipWizardStoryboardAtom);
+  const sceneCount = storyboard?.scenes.length ?? 0;
+  const audio = useRef<HTMLAudioElement>(null);
   const upload = useVoiceUploadClipWizardMutation();
   const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState<TClipWizardErrorCode | null>(null);
@@ -120,6 +132,19 @@ export default function OwnVoice({ config }: { config: TClipWizardConfigResponse
     setChecked(null);
   };
 
+  const markers = ownVoice?.markers ?? [];
+  const setMarkers = (next: number[]) => {
+    setChecked(null);
+    setOwnVoice((current) => (current ? { ...current, markers: next } : current));
+  };
+  /** Tap while the audio plays: the current second is where the next scene starts */
+  const mark = () => {
+    const at = Math.round((audio.current?.currentTime ?? 0) * 10) / 10;
+    if (at > 0 && !markers.includes(at)) {
+      setMarkers([...markers, at].sort((a, b) => a - b));
+    }
+  };
+
   return (
     <div
       className="border-border-light flex flex-col gap-2 rounded-lg border px-3 py-2"
@@ -155,7 +180,12 @@ export default function OwnVoice({ config }: { config: TClipWizardConfigResponse
         </Button>
         {canRecord() ? (
           recording ? (
-            <Button size="sm" variant="outline" data-testid="clipwizard-ownvoice-stop" onClick={stop}>
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="clipwizard-ownvoice-stop"
+              onClick={stop}
+            >
               <Square className="size-4" aria-hidden="true" />
               {localize('com_clipwizard_own_stop')}
             </Button>
@@ -182,14 +212,69 @@ export default function OwnVoice({ config }: { config: TClipWizardConfigResponse
       {ownVoice ? (
         <div className="flex flex-col gap-2" data-testid="clipwizard-ownvoice-ready">
           {preview ? (
-            <audio controls src={preview} aria-label={localize('com_clipwizard_own_preview')} />
+            <audio
+              ref={audio}
+              controls
+              src={preview}
+              aria-label={localize('com_clipwizard_own_preview')}
+            />
           ) : null}
           <p className="text-text-secondary text-xs">
             {localize('com_clipwizard_own_ready', { 0: ownVoice.durationSec })}
           </p>
-          <p className="text-text-secondary text-xs">{localize('com_clipwizard_own_approx')}</p>
+          <p className="text-text-secondary text-xs">
+            {localize(
+              markers.length > 0 ? 'com_clipwizard_own_markers_set' : 'com_clipwizard_own_approx',
+            )}
+          </p>
+          {preview ? (
+            <div className="flex flex-col gap-1" data-testid="clipwizard-ownvoice-markers">
+              <p className="text-text-secondary text-xs">
+                {localize('com_clipwizard_own_markers_hint')}
+              </p>
+              {sceneCount > 1 ? (
+                <p className="text-xs" data-testid="clipwizard-ownvoice-markers-count">
+                  {localize('com_clipwizard_own_markers_count', {
+                    0: markers.length,
+                    1: sceneCount - 1,
+                  })}
+                </p>
+              ) : null}
+              {markers.length > 0 ? (
+                <p className="text-xs" dir="ltr">
+                  {markers.map((marker) => `${marker}s`).join('  ')}
+                </p>
+              ) : null}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="clipwizard-ownvoice-mark"
+                  onClick={mark}
+                >
+                  <Flag className="size-4" aria-hidden="true" />
+                  {localize('com_clipwizard_own_mark')}
+                </Button>
+                {markers.length > 0 ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="clipwizard-ownvoice-markers-clear"
+                    onClick={() => setMarkers([])}
+                  >
+                    {localize('com_clipwizard_own_markers_clear')}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           <div>
-            <Button size="sm" variant="outline" data-testid="clipwizard-ownvoice-remove" onClick={clear}>
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="clipwizard-ownvoice-remove"
+              onClick={clear}
+            >
               <Trash2 className="size-4" aria-hidden="true" />
               {localize('com_clipwizard_own_remove')}
             </Button>

@@ -37,7 +37,7 @@ export async function startWizardRender(
   const { config, pick, capCredits } = resolved.value;
   /** The user's own voice replaces TTS entirely: the file sets the scene lengths, nothing is spoken or charged */
   const own = settings.ownVoice
-    ? await applyOwnVoice(req, deps, config, settings.ownVoice.fileId, storyboard.scenes)
+    ? await applyOwnVoice(req, deps, config, settings.ownVoice.fileId, storyboard.scenes, settings.ownVoice.markers)
     : undefined;
   if (own && !own.ok) {
     return fail(own.code);

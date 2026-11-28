@@ -44,7 +44,13 @@ export default function Render() {
         storyboard,
         settings: {
           aspectRatio: settings.aspectRatio,
-          ...(ownVoice ? { ownVoice: { fileId: ownVoice.fileId } } : voiceId ? { voiceId } : {}),
+          ...(ownVoice
+            ? {
+                ownVoice: {
+                  fileId: ownVoice.fileId,
+                  ...(ownVoice.markers?.length ? { markers: ownVoice.markers } : {}),
+                },
+              } : voiceId ? { voiceId } : {}),
           ...(images.source !== 'builtin' ? { images } : {}),
         },
       },

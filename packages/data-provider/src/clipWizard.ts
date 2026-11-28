@@ -87,6 +87,13 @@ export const clipWizardConfigSchema = z.object({
       maxUploadMb: z.number().int().min(1).max(2).default(2),
       /** Longest audio, in seconds; the clip limit `maxDurationSec` also applies */
       maxSeconds: z.number().int().min(5).max(600).default(90),
+      /**
+       * Align scene boundaries with speech-to-text word timestamps. Off by default and NOT
+       * IMPLEMENTED: no transcription API with word timestamps could be verified (the OpenRouter
+       * transcription client returns text only), so turning it on changes nothing yet. Scene timing
+       * comes from the user's manual markers, else from the share of text per scene.
+       */
+      sttAlign: z.boolean().default(false),
     })
     .default({}),
   /**
@@ -283,6 +290,11 @@ export type TClipWizardStyleSampleResponse = {
 /** The user's own narration, by the id of the file `voice-upload` saved for them */
 export const clipWizardOwnVoiceSchema = z.object({
   fileId: z.string().min(1).max(100),
+  /**
+   * Where each scene after the first starts in the audio, in seconds, ascending (scenes minus one
+   * values). Absent means the lengths follow each scene's share of the text.
+   */
+  markers: z.array(z.number().min(0).max(3600)).max(60).optional(),
 });
 
 export const clipWizardRenderRequestSchema = z.object({
