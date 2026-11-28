@@ -221,10 +221,12 @@ const ASSET_ID = /^[A-Za-z0-9_-]{1,64}$/;
  * A second check of an SVG asset (the api sanitizes it first): anything that could run or fetch
  * is refused. An SVG is only ever shown through <Img>, an image context where scripts never run.
  */
-const SVG_FORBIDDEN = /<\s*(script|foreignObject|iframe|object|embed|image|use|a)[\s>/]|\son[a-z]+\s*=|href\s*=|<!|<\?|javascript:|url\(\s*['"]?\s*(?!#)/i;
+const SVG_FORBIDDEN = /<\s*(script|foreignObject|iframe|object|embed|image|use|a)[\s>/]|<!|<\?|javascript:|url\(\s*['"]?\s*(?!#)/i;
+/** Event and link attributes are looked for inside tags only, so text such as "one = 1" passes. */
+const SVG_TAG_FORBIDDEN = /<[^>]*\s(on[a-z]+|(xlink:)?href)\s*=/i;
 const svgProblem = (base64) => {
   const text = Buffer.from(base64, 'base64').toString('utf8');
-  return SVG_FORBIDDEN.test(text) || !/^\s*<svg[\s>]/.test(text);
+  return SVG_FORBIDDEN.test(text) || SVG_TAG_FORBIDDEN.test(text) || !/^\s*<svg[\s>]/.test(text);
 };
 
 /** Check the job's asset map shape; returns { kinds } for validation or an error string. */

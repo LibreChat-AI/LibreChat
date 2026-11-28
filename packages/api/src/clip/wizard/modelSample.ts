@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import type { ClipModelSampleStore, ClipWizardDeps } from './types';
 import type { ServerRequest } from '~/types';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { getClipConfig } from '../config';
 import { wizardImagesOn } from './effect';
 import { openWizard } from './access';
@@ -79,7 +80,7 @@ export function createModelSampler(now: () => number = () => Date.now()): ModelS
         return sample;
       }
     } catch (error) {
-      logger.error(`[clip] model sample store read failed model=${modelId}`, error);
+      logger.error(`[clip] model sample store read failed model=${modelId}`, getSafeErrorMetadata(error));
     }
     return null;
   }
@@ -119,7 +120,10 @@ export function createModelSampler(now: () => number = () => Date.now()): ModelS
           now() + modelRetryDelayMs((prior?.failures ?? 0) + 1),
         );
       } catch (error) {
-        logger.error(`[clip] model sample failure record failed model=${modelId}`, error);
+        logger.error(
+          `[clip] model sample failure record failed model=${modelId}`,
+          getSafeErrorMetadata(error),
+        );
       }
     };
     try {
@@ -134,7 +138,7 @@ export function createModelSampler(now: () => number = () => Date.now()): ModelS
       await store.save({ modelId, ...sample });
       memo.set(modelId, sample);
     } catch (error) {
-      await failed('provider_failed', error instanceof Error ? error.message : 'error');
+      await failed('provider_failed', 'provider error');
     }
   }
 
@@ -164,7 +168,7 @@ export function createModelSampler(now: () => number = () => Date.now()): ModelS
         }
       }
     } catch (error) {
-      logger.error('[clip] model sample warm-up failed', error);
+      logger.error('[clip] model sample warm-up failed', getSafeErrorMetadata(error));
     } finally {
       warming = false;
     }

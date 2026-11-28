@@ -24,6 +24,17 @@ LibreChat versions are tracked separately in `package.json`.
 - Config `clipTools.wizard.ownVoice` (`enabled` default off, `maxUploadMb` up to 2, `maxSeconds`
   default 90, never above `maxDurationSec`).
 
+### Fixed
+- Scene uploads declare their size in the header (png, jpeg, webp); more than 8192 px a side or
+  33 million pixels, or an unreadable header, is refused as `invalid_image`.
+- Own-voice audio is saved with the speech context (as narration audio is), not `image_generation`.
+  It is still removed by the normal file retention; no separate delete after render.
+- The render worker checks event and link attributes inside tags only, so SVG text such as
+  "one = 1" is no longer refused.
+- SVG `d` and `points` attributes may be up to 50,000 characters (the document byte cap still
+  applies); other attributes keep the 4,000 cap.
+- The model sample writer logs safe error metadata instead of provider error text.
+
 ### Not included
 - Marking scene breaks by hand, and a separate delete of the audio after render (it is removed by
   the normal file retention).

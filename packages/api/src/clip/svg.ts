@@ -351,7 +351,9 @@ function cleanCss(text: string): string {
 /** One attribute value checked per attribute; null drops the attribute. */
 function cleanAttribute(element: string, name: string, raw: string): string | null {
   const value = decode(raw);
-  if (value === null || value.length > 4_000) {
+  /** Path and point lists of a detailed drawing are long; the document byte cap still bounds them. */
+  const limit = name === 'd' || name === 'points' ? 50_000 : 4_000;
+  if (value === null || value.length > limit) {
     return null;
   }
   const trimmed = value.trim();

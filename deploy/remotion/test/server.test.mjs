@@ -322,12 +322,16 @@ test('an SVG asset is accepted only when it holds nothing that can run or fetch'
       });
     const ok = await send('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1" fill="url(#g)"/></svg>');
     assert.equal(ok.status, 202);
+    const text = await send('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><text x="0" y="1">one = 1, href = 2</text></svg>');
+    assert.equal(text.status, 202);
     for (const bad of [
       '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
       '<svg xmlns="http://www.w3.org/2000/svg"><rect onclick="x()" width="1" height="1"/></svg>',
       '<svg xmlns="http://www.w3.org/2000/svg"><image href="http://evil.test/a.png"/></svg>',
       '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://evil.test/a)"/></svg>',
       '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div/></foreignObject></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><a href="x"><rect/></a></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect href="x" onload = "y()"/></svg>',
       '<html><body>not svg</body></html>',
     ]) {
       assert.equal((await send(bad)).status, 400, bad);

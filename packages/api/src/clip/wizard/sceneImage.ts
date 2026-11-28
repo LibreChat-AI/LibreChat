@@ -36,6 +36,57 @@ export function sniffImage(buffer: Buffer): UploadKind | null {
   return null;
 }
 
+/** Largest side and pixel count an uploaded picture may declare (the render worker decodes it). */
+const MAX_SIDE = 8192;
+const MAX_PIXELS = 33_177_600;
+
+/** Width and height read from the header of a sniffed picture; null when unreadable. */
+export function imageSize(buffer: Buffer, kind: UploadKind): { width: number; height: number } | null {
+  try {
+    if (kind.mime === 'image/png') {
+      return buffer.subarray(12, 16).toString('latin1') === 'IHDR'
+        ? { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) }
+        : null;
+    }
+    if (kind.mime === 'image/jpeg') {
+      let at = 2;
+      while (at + 9 < buffer.length) {
+        if (buffer[at] !== 0xff) {
+          return null;
+        }
+        const marker = buffer[at + 1];
+        if (marker === 0xff) {
+          at += 1;
+          continue;
+        }
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return { height: buffer.readUInt16BE(at + 5), width: buffer.readUInt16BE(at + 7) };
+        }
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          at += 2;
+          continue;
+        }
+        at += 2 + buffer.readUInt16BE(at + 2);
+      }
+      return null;
+    }
+    const chunk = buffer.subarray(12, 16).toString('latin1');
+    if (chunk === 'VP8X' && buffer.length >= 30) {
+      return { width: 1 + buffer.readUIntLE(24, 3), height: 1 + buffer.readUIntLE(27, 3) };
+    }
+    if (chunk === 'VP8 ' && buffer.length >= 30 && buffer.readUIntBE(23, 3) === 0x9d012a) {
+      return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff };
+    }
+    if (chunk === 'VP8L' && buffer.length >= 25 && buffer[20] === 0x2f) {
+      const bits = buffer.readUInt32LE(21);
+      return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >>> 14) & 0x3fff) };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 /** POST scene-upload: the user's own png, jpeg or webp for a scene, saved as their file. */
@@ -61,6 +112,17 @@ export async function uploadSceneImage(
   }
   const kind = sniffImage(buffer);
   if (!kind) {
+    return fail('invalid_image');
+  }
+  const size = imageSize(buffer, kind);
+  if (
+    !size ||
+    size.width < 1 ||
+    size.height < 1 ||
+    size.width > MAX_SIDE ||
+    size.height > MAX_SIDE ||
+    size.width * size.height > MAX_PIXELS
+  ) {
     return fail('invalid_image');
   }
   try {

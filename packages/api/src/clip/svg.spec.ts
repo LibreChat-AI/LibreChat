@@ -100,4 +100,11 @@ describe('sanitizeSvg', () => {
     const once = clean(wrap('<rect width="5" height="5" fill="red" onclick="x()"/><script>1</script>'));
     expect(clean(once)).toBe(once);
   });
+
+  it('keeps a long path and a long point list, and still drops other long attributes', () => {
+    const d = `M0 0${' L1 1'.repeat(2000)}`;
+    const svg = clean(wrap(`<path d="${d}" fill="#000" data-x="1"/><rect width="1" height="1" fill="${'#'.repeat(5000)}"/>`));
+    expect(svg).toContain(d);
+    expect(svg).not.toContain('#####');
+  });
 });

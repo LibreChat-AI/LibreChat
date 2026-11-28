@@ -6,9 +6,44 @@ import { sniffImage } from './sceneImage';
 import { parseClipInput } from '../scene';
 import { createWizardLlm } from './llm';
 
-const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
-const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(32)]);
-const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(16)]);
+const SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const u32 = (n: number): Buffer => {
+  const b = Buffer.alloc(4);
+  b.writeUInt32BE(n);
+  return b;
+};
+const pngOf = (w: number, h: number): Buffer =>
+  Buffer.concat([SIG, u32(13), Buffer.from('IHDR'), u32(w), u32(h), Buffer.alloc(16)]);
+const u16 = (n: number): Buffer => {
+  const b = Buffer.alloc(2);
+  b.writeUInt16BE(n);
+  return b;
+};
+const jpegOf = (w: number, h: number): Buffer =>
+  Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00]),
+    Buffer.from([0xff, 0xc0, 0x00, 0x11, 0x08]),
+    u16(h),
+    u16(w),
+    Buffer.alloc(16),
+  ]);
+const webpXOf = (w: number, h: number): Buffer => {
+  const dims = Buffer.alloc(6);
+  dims.writeUIntLE(w - 1, 0, 3);
+  dims.writeUIntLE(h - 1, 3, 3);
+  return Buffer.concat([
+    Buffer.from('RIFF'),
+    Buffer.alloc(4),
+    Buffer.from('WEBP'),
+    Buffer.from('VP8X'),
+    Buffer.alloc(8),
+    dims,
+    Buffer.alloc(8),
+  ]);
+};
+const PNG = pngOf(64, 48);
+const JPEG = jpegOf(64, 48);
+const WEBP = webpXOf(64, 48);
 
 const config = (sceneImages: Record<string, unknown> = { svg: true, upload: true }) => ({
   clipTools: { wizard: { enabled: true, access: 'everyone', sceneImages } },
@@ -118,6 +153,18 @@ describe('scene upload', () => {
       expect(code(reply)).toBe('invalid_image');
     }
     expect(saveUpload).not.toHaveBeenCalled();
+  });
+
+  it('refuses pictures that declare too many pixels or none, from the header alone', async () => {
+    const { wizard, saveUpload } = build();
+    const cases = [pngOf(60000, 60000), pngOf(0, 10), jpegOf(9000, 100), webpXOf(8000, 8000), Buffer.concat([SIG, Buffer.alloc(32)])];
+    for (const bytes of cases) {
+      const reply = await wizard.sceneUpload(req({ base64: bytes.toString('base64') }));
+      expect(code(reply)).toBe('invalid_image');
+    }
+    const ok = await wizard.sceneUpload(req({ base64: webpXOf(1920, 1080).toString('base64') }));
+    expect(ok.status).toBe(200);
+    expect(saveUpload).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a file over the size cap and non base64 input', async () => {
