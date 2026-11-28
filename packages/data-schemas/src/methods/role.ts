@@ -107,6 +107,7 @@ export function createRoleMethods(
   initializeRoles: () => Promise<void>;
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[] | null) => Promise<IRole>;
   getPartitionRole: (roleName: string) => Promise<IRole | null>;
+  getRoleForDeletion: (roleName: string) => Promise<IRole | null>;
   findRolesByNames: (
     roleNames: string[],
     fieldsToSelect?: string | string[] | null,
@@ -128,7 +129,10 @@ export function createRoleMethods(
     roleData?: IRole,
   ) => Promise<void>;
   createRoleByName: (roleData: Partial<IRole>) => Promise<IRole>;
-  deleteRoleByName: (roleName: string, options?: { id?: string }) => Promise<RoleDeletion | null>;
+  deleteRoleByName: (
+    roleName: string,
+    options?: { id?: string; prepared?: boolean },
+  ) => Promise<RoleDeletion | null>;
   updateUsersByRole: (oldRole: string, newRole: string) => Promise<void>;
   reserveRoleRename: (
     from: string,
@@ -885,7 +889,7 @@ export function createRoleMethods(
    */
   async function deleteRoleByName(
     roleName: string,
-    options?: { id?: string },
+    options?: { id?: string; prepared?: boolean },
   ): Promise<RoleDeletion | null> {
     if (isSystemRoleName(roleName)) {
       throw new Error(`Cannot delete system role: ${roleName}`);
@@ -901,7 +905,7 @@ export function createRoleMethods(
       if (!target) {
         return null;
       }
-      await recoverRoleRename(roleName);
+      if (!options?.prepared) await recoverRoleRename(roleName);
       const role = { ...partitioned, _id: target._id, rename: null };
       if (await Role.exists({ ...partitioned, _id: target._id, rename: { $ne: null } })) {
         throw new RoleConflictError(`Role "${roleName}" already exists`);
@@ -996,6 +1000,19 @@ export function createRoleMethods(
     await settleRoleRename(role.rename.token, false, role.rename.ttlMs, role.rename.expires);
   }
 
+  async function getRoleForDeletion(name: string): Promise<IRole | null> {
+    const Role = mongoose.models.Role as Model<IRole>;
+    const filter = roleDocumentFilter(name, 'getRoleForDeletion');
+    const role = await Role.findOne(filter).select('+rename').lean<IRole>();
+    if (!role?.rename) return role;
+    await recoverRoleRename(name);
+    const settled = await Role.findOne({ ...filter, _id: role._id })
+      .select('+rename')
+      .lean<IRole>();
+    if (settled?.rename) throw new RoleConflictError('Role rename is in progress');
+    return settled;
+  }
+
   const leaseExpiry = (ttlMs = DEFAULT_ROLE_RENAME_LEASE_TTL_MS) => new Date(Date.now() + ttlMs);
 
   async function reserveRoleRename(
@@ -1061,30 +1078,36 @@ export function createRoleMethods(
     });
   }
 
-  async function prepareRoleRename(token: string): Promise<RoleRenameJournal> {
-    await prepareRoleMembers(token);
-    const Role = mongoose.models.Role as Model<IRole>;
-    const { role, rename, filter } = await reservedRole(token);
-    const { ttlMs } = rename;
-    const source = { principalType: PrincipalType.ROLE, principalId: role.name };
-    const scope = tenantPartitionFilter('prepareRoleMembers');
+  async function authorizationIds(name: string, tenantId?: string) {
+    const source = { principalType: PrincipalType.ROLE, principalId: name };
+    const scope = tenantPartitionFilter('authorizationIds');
     const [profile, grants, entries] = await Promise.all([
-      role.name === BASE_CONFIG_PRINCIPAL_ID
+      name === BASE_CONFIG_PRINCIPAL_ID
         ? null
         : mongoose.models.Config.findOne({ ...source, ...scope })
             .select('_id')
             .lean<{ _id: string }>(),
       mongoose.models.SystemGrant.find({
         ...source,
-        tenantId: role.tenantId || { $exists: false },
+        tenantId: tenantId || { $exists: false },
       }).distinct('_id'),
       mongoose.models.AclEntry.find({ ...source, ...scope }).distinct('_id'),
     ]);
-    const journal = {
+    return {
       profile: profile ? String(profile._id) : null,
-      description: role.description ?? '',
       grants: grants.map(String),
       entries: entries.map(String),
+    };
+  }
+
+  async function prepareRoleRename(token: string): Promise<RoleRenameJournal> {
+    await prepareRoleMembers(token);
+    const Role = mongoose.models.Role as Model<IRole>;
+    const { role, rename, filter } = await reservedRole(token);
+    const { ttlMs } = rename;
+    const journal = {
+      ...(await authorizationIds(role.name, role.tenantId)),
+      description: role.description ?? '',
     };
     const prepared = await Role.updateOne(
       { ...filter, name: role.name },
@@ -1140,8 +1163,50 @@ export function createRoleMethods(
     return conflict;
   }
 
-  async function verifyAuthorization(
+  async function moveRemainingAuthorization(
+    current: FilterQuery<IRole>,
     journal: RoleRenameJournal,
+    from: string,
+    to: string,
+    tenantId?: string,
+  ): Promise<void> {
+    const remaining = await authorizationIds(from, tenantId);
+    if (!remaining.grants.length && !remaining.entries.length && !remaining.profile) return;
+    if (remaining.profile && journal.profile && remaining.profile !== journal.profile) {
+      const moved = await mongoose.models.Config.exists({
+        ...tenantPartitionFilter('moveRemainingAuthorization'),
+        principalType: PrincipalType.ROLE,
+        principalId: to,
+        _id: journal.profile,
+      });
+      if (moved) throw new RoleConflictError('Both role names have independently edited profiles');
+    }
+    const role = await mongoose.models.Role.updateOne(current, {
+      $addToSet: {
+        'rename.journal.grants': { $each: remaining.grants },
+        'rename.journal.entries': { $each: remaining.entries },
+      },
+      ...(remaining.profile && { $set: { 'rename.journal.profile': remaining.profile } }),
+    });
+    if (!role.matchedCount) throw new RoleConflictError('Role rename changed concurrently');
+    if (remaining.profile) {
+      await createConfigMethods(mongoose).moveRoleProfile(PrincipalType.ROLE, from, to, {
+        identity: remaining.profile,
+      });
+    }
+    await Promise.all([
+      createSystemGrantMethods(mongoose).moveGrantsToPrincipal(PrincipalType.ROLE, from, to, {
+        tenantId: tenantId || undefined,
+        ids: remaining.grants,
+      }),
+      createAclEntryMethods(mongoose).moveAclEntriesToPrincipal(PrincipalType.ROLE, from, to, {
+        ids: remaining.entries,
+      }),
+    ]);
+  }
+
+  async function verifyAuthorization(
+    journal: RoleRenameJournal | undefined,
     source: string,
     tenantId?: string,
   ): Promise<void> {
@@ -1149,19 +1214,20 @@ export function createRoleMethods(
     const [grant, entry, profile] = await Promise.all([
       mongoose.models.SystemGrant.exists({
         ...remaining,
-        _id: { $in: journal.grants },
+        ...(journal && { _id: { $in: journal.grants } }),
         tenantId: tenantId || { $exists: false },
       }),
       mongoose.models.AclEntry.exists({
         ...remaining,
         ...tenantPartitionFilter('settleRoleRename'),
-        _id: { $in: journal.entries },
+        ...(journal && { _id: { $in: journal.entries } }),
       }),
-      journal.profile &&
+      source !== BASE_CONFIG_PRINCIPAL_ID &&
+        (!journal || journal.profile) &&
         mongoose.models.Config.exists({
           ...remaining,
           ...tenantPartitionFilter('settleRoleRename'),
-          _id: journal.profile,
+          ...(journal && { _id: journal.profile }),
         }),
     ]);
     if (grant || entry || profile) throw new RoleConflictError('Role rename changed concurrently');
@@ -1224,22 +1290,17 @@ export function createRoleMethods(
           role.rename.profileConfirmed,
         );
         if (conflict) {
-          const rollback = await Role.updateOne(current, [
-            {
-              $set: {
-                name: { $literal: from },
-                ...(role.rename.updatedDescription !== undefined && {
-                  description: {
-                    $cond: [
-                      { $eq: ['$description', { $literal: role.rename.updatedDescription }] },
-                      { $literal: journal.description },
-                      '$description',
-                    ],
-                  },
-                }),
-              },
-            },
-          ]);
+          const changed = role.rename.updatedDescription;
+          const restored =
+            changed !== undefined &&
+            (await Role.updateOne(
+              { ...current, description: changed },
+              { $set: { name: from, description: journal.description } },
+            ));
+          const rollback =
+            restored && restored.matchedCount
+              ? restored
+              : await Role.updateOne(current, { $set: { name: from } });
           if (!rollback.matchedCount)
             throw new RoleConflictError('Role rename changed concurrently');
           current.name = from;
@@ -1269,17 +1330,26 @@ export function createRoleMethods(
           ids: journal.entries,
         }),
       ]);
-      const cache = deps.getCache?.(CacheKeys.ROLES);
-      await Promise.all([
-        cache?.set(scopedCacheKey(from), null),
-        cache?.set(scopedCacheKey(to), null),
-        deps.invalidateRecoveredRole?.(role.tenantId),
-      ]);
     }
     if (role.rename.pending && (confirmed || (expired && role.rename.journal))) {
       const journal = role.rename.journal;
       if (journal) {
-        await verifyAuthorization(journal, forward ? from : to, role.tenantId);
+        if (forward) {
+          await moveRemainingAuthorization(current, journal, from, to, role.tenantId);
+        }
+        await verifyAuthorization(
+          forward ? undefined : journal,
+          forward ? from : to,
+          role.tenantId,
+        );
+      }
+      if (expired) {
+        const cache = deps.getCache?.(CacheKeys.ROLES);
+        await Promise.all([
+          cache?.set(scopedCacheKey(from), null),
+          cache?.set(scopedCacheKey(to), null),
+          deps.invalidateRecoveredRole?.(role.tenantId),
+        ]);
       }
       const checked = await Role.updateOne(current, { $set: { 'rename.pending': false } });
       if (!checked.matchedCount) throw new RoleConflictError('Role rename changed concurrently');
@@ -1409,6 +1479,7 @@ export function createRoleMethods(
     initializeRoles,
     getRoleByName,
     getPartitionRole,
+    getRoleForDeletion,
     findRolesByNames,
     updateRoleByName,
     setRolePermissions,

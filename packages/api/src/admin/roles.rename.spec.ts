@@ -90,6 +90,7 @@ function createHandlers(overrides: Partial<AdminRolesDeps> = {}) {
     createRoleByName: methods.createRoleByName,
     updateRoleByName: methods.updateRoleByName,
     updateAccessPermissions: methods.updateAccessPermissions,
+    getRoleForDeletion: methods.getRoleForDeletion,
     deleteRoleByName: methods.deleteRoleByName,
     findUser: methods.findUser,
     updateUser: methods.updateUser,
@@ -307,6 +308,50 @@ describe('interrupted role authorization cascades', () => {
     expect(await profileLayout()).toEqual(['-/editor: hello editor', '-/writer: independent']);
   });
 
+  it('@scenario:late-authorization includes authorization identities acknowledged after the initial journal snapshot', async () => {
+    await methods.createRoleByName({ name: 'editor' });
+    const token = await methods.reserveRoleRename('editor', 'writer');
+    if (!token) throw new Error('Missing reservation');
+    await methods.prepareRoleRename(token);
+    const resource = new Types.ObjectId();
+    await methods.grantPermission(
+      PrincipalType.ROLE,
+      'editor',
+      ResourceType.AGENT,
+      resource,
+      PermissionBits.VIEW,
+    );
+    await methods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: 'editor',
+      capability: dataSchemas.SystemCapabilities.READ_CONFIGS,
+    });
+    await methods.updateRoleByName('editor', { name: 'writer' }, { renameToken: token });
+    await methods.confirmRoleProfile(token);
+    await methods.settleRoleRename(token, true);
+    expect(await keyedBy('writer')).toMatchObject({
+      grants: [dataSchemas.SystemCapabilities.READ_CONFIGS],
+      aclEntries: [resource.toString()],
+    });
+    expect(await keyedBy('editor')).toEqual(nothing);
+  });
+
+  it('@scenario:recover-before-delete finishes recovery before deletion takes its dependent snapshots', async () => {
+    await seedRole('editor');
+    await interrupt();
+    await expire();
+    const snapshot = jest.fn(methods.findGrantsForPrincipal);
+    const result = mockRes();
+    await createHandlers({ findGrantsForPrincipal: snapshot }).deleteRole(
+      roleRequest('writer', {}),
+      result,
+    );
+    expect(result.statusCode).toBe(200);
+    expect(snapshot).toHaveBeenCalledWith(PrincipalType.ROLE, 'writer', { tenantId: undefined });
+    expect(await snapshot.mock.results[0].value).toHaveLength(1);
+    expect(await keyedBy('writer')).toEqual(nothing);
+  });
+
   it('@scenario:retry-recovery converges if the process exits after moving the profile during recovery', async () => {
     await seedRole('editor');
     const before = await keyedBy('editor');
@@ -477,6 +522,24 @@ describe('role rename moves what is keyed by the role name', () => {
     expect(writer.grants).toEqual([]);
     expect(writer.aclEntries).toEqual([]);
     expect((await rename(createHandlers(), 'editor', { name: 'another' })).statusCode).toBe(200);
+  });
+
+  it('@scenario:destination-conflict rejects an independent destination profile when the journaled source was deleted', async () => {
+    await seedRole('editor');
+    const handlers = createHandlers({
+      renameConfigPrincipal: async (...args) => {
+        await methods.deleteConfig(PrincipalType.ROLE, 'editor');
+        await setWelcome('writer', 'independent');
+        return methods.moveRoleProfile(...args);
+      },
+    });
+
+    const res = await rename(handlers, 'editor', { name: 'writer' });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body?.code).toBe('ROLE_CONFIG_CONFLICT');
+    expect((await keyedBy('editor')).role?.name).toBe('editor');
+    expect(await profileLayout()).toEqual(['-/writer: independent']);
   });
 
   it('reports a profile move that kept losing races as a failed rename, not a conflict', async () => {

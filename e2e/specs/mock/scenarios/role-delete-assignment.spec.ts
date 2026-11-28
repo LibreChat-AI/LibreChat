@@ -49,7 +49,7 @@ function results(run: Run): JestAssertion[] {
     return cached;
   }
   const { cwd, specs } = RUNS[run];
-  const result = spawnSync(JEST, [...specs, '--json', '--maxWorkers=1', '--coverage=false'], {
+  const result = spawnSync(JEST, [...specs, '--json', '--maxWorkers=2', '--coverage=false'], {
     cwd: resolve(repoRoot, cwd),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -151,6 +151,12 @@ test.describe('role membership lifecycle', () => {
   });
 
   const scenarios = {
+    '@scenario:late-authorization': 'rename',
+    '@scenario:recover-before-delete': 'rename',
+    '@scenario:roll-forward': 'rename',
+    '@scenario:destination-conflict': 'rename',
+    '@scenario:retry-recovery': 'rename',
+    '@scenario:legacy-rename': 'methods',
     '@scenario:acknowledged-members-follow-renames': 'rename',
     '@scenario:confirmed-membership-sweeps-recover': 'methods',
     '@scenario:recreated-role-members-survive-deletion': 'methods',

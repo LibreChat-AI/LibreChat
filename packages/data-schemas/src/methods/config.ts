@@ -599,23 +599,26 @@ export function createConfigMethods(mongoose: typeof import('mongoose')) {
         throw new ConfigMoveRefusedError('CONFIG_PRINCIPAL_RESERVED');
       }
       try {
-        const profile = await (mongoose.models.Config as Model<IConfig>)
-          .findOneAndUpdate(
-            {
-              ...principalFilter(source, 'moveRoleProfile'),
-              ...(options?.identity && { _id: options.identity }),
-            },
-            [
-              {
-                $set: {
-                  principalId: { $literal: to },
-                  configVersion: { $add: [{ $ifNull: ['$configVersion', 0] }, 1] },
-                },
-              },
-            ],
-            { new: true },
-          )
-          .lean<StoredConfig>();
+        const model = mongoose.models.Config as Model<IConfig>;
+        const filter = {
+          ...principalFilter(source, 'moveRoleProfile'),
+          ...(options?.identity && { _id: options.identity }),
+        };
+        const profile =
+          (await model
+            .findOneAndUpdate(
+              { ...filter, configVersion: { $ne: null } },
+              { $set: { principalId: to }, $inc: { configVersion: 1 } },
+              { new: true },
+            )
+            .lean<StoredConfig>()) ??
+          (await model
+            .findOneAndUpdate(
+              { ...filter, configVersion: null },
+              { $set: { principalId: to, configVersion: 1 } },
+              { new: true },
+            )
+            .lean<StoredConfig>());
         return profile ? toRecord(profile) : null;
       } catch (error) {
         if (isDuplicateKeyError(error)) {

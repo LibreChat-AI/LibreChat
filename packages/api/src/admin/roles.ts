@@ -159,7 +159,8 @@ export interface AdminRolesDeps {
    * under the same name is never removed by a request that targeted the original. Reassigns the
    * role's members in the caller's partition to USER, and resolves to the deleted role with the
    * ids of the accounts its write moved; `null` when it deleted nothing. */
-  deleteRoleByName: (name: string, options?: { id?: string }) => Promise<RoleDeletion | null>;
+  deleteRoleByName: RoleMethods['deleteRoleByName'];
+  getRoleForDeletion?: RoleMethods['getRoleForDeletion'];
   findUser: (
     criteria: FilterQuery<IUser>,
     fields?: string | string[] | null,
@@ -358,6 +359,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     updateRoleByName,
     updateAccessPermissions,
     deleteRoleByName,
+    getRoleForDeletion,
     findUser,
     updateUser,
     reserveRoleRename,
@@ -596,18 +598,27 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           'config',
           async () => {
             try {
-              if (journal?.profile === null) {
-                const target = await findConfigByPrincipal?.(PrincipalType.ROLE, newName, {
-                  includeInactive: true,
-                });
-                if (target) throw new ConfigMoveRefusedError('CONFIG_PRINCIPAL_EXISTS');
-                return null;
+              if (!journal) {
+                return await renameConfigPrincipal(PrincipalType.ROLE, currentName, newName);
               }
-              return journal?.profile
-                ? await renameConfigPrincipal(PrincipalType.ROLE, currentName, newName, {
+              if (journal.profile) {
+                const moved = await renameConfigPrincipal(
+                  PrincipalType.ROLE,
+                  currentName,
+                  newName,
+                  {
                     identity: journal.profile,
-                  })
-                : await renameConfigPrincipal(PrincipalType.ROLE, currentName, newName);
+                  },
+                );
+                if (moved) return moved;
+              }
+              const target = await findConfigByPrincipal?.(PrincipalType.ROLE, newName, {
+                includeInactive: true,
+              });
+              if (target && target._id !== journal.profile) {
+                throw new ConfigMoveRefusedError('CONFIG_PRINCIPAL_EXISTS');
+              }
+              return target ?? null;
             } catch (error) {
               configConflict = isConfigMoveRefused(error, 'CONFIG_PRINCIPAL_EXISTS');
               throw error;
@@ -970,7 +981,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(403).json({ error: 'Cannot delete system role' });
       }
 
-      const existing = await getRoleByName(name);
+      const existing = await (getRoleForDeletion ?? getRoleByName)(name);
       if (!existing) {
         return res.status(404).json({ error: 'Role not found' });
       }
@@ -1142,6 +1153,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       try {
         deleted = await deleteRoleByName(name, {
           id: existing._id != null ? String(existing._id) : undefined,
+          ...(getRoleForDeletion && { prepared: true }),
         });
       } catch (error) {
         logger.error(
@@ -1211,6 +1223,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
 
       return res.status(200).json({ success: true });
     } catch (error) {
+      if (error instanceof RoleConflictError && !recordOutcome)
+        return res.status(409).json({ error: error.message });
       logger.error('[adminRoles] deleteRole error:', getSafeErrorMetadata(error));
       await recordOutcome?.('failure', 'ROLE_DELETE_FAILED').catch(() => undefined);
       return res.status(500).json({ error: 'Failed to delete role' });

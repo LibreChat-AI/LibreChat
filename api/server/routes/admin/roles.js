@@ -20,6 +20,7 @@ const handlers = createAdminRolesHandlers({
   createRoleByName: roles.createRoleByName,
   updateRoleByName: db.updateRoleByName,
   updateAccessPermissions: db.updateAccessPermissions,
+  getRoleForDeletion: roles.getRoleForDeletion,
   deleteRoleByName: roles.deleteRoleByName,
   findUser: db.findUser,
   updateUser: db.updateUser,
