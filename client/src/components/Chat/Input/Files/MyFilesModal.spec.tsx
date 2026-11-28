@@ -1,11 +1,21 @@
 import { useState } from 'react';
+import { createStore, Provider } from 'jotai';
+import { request } from 'librechat-data-provider';
+import { filesFamily } from '@librechat/chat/react';
 import userEvent from '@testing-library/user-event';
 import { Button as MockButton } from '@librechat/client';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render as mount, screen, waitFor } from '@testing-library/react';
+import type { TFile } from 'librechat-data-provider';
+import type { ReactElement } from 'react';
 import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
+import type { CaptureAttachments } from '~/hooks/Files/useDraftUndo';
+import useDraftUndo, { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
+import useDeleteFilesFromTable from '~/hooks/Files/useDeleteFilesFromTable';
 import { MyFilesModal } from './MyFilesModal';
 
-const mockGetFiles = jest.fn((): { data?: never[]; isError?: boolean; refetch?: () => void } => ({
+const mockGetFiles = jest.fn((): { data?: TFile[]; isError?: boolean; refetch?: () => void } => ({
   data: [],
 }));
 
@@ -17,21 +27,40 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-const mockRestore = jest.fn();
-const mockReattach = jest.fn();
-jest.mock('~/hooks/Files/useFileTrash', () => () => ({
-  reset: jest.fn(),
-  mutateAsync: mockRestore,
-}));
-
-jest.mock('./Table', () => ({
-  columns: [],
-  DataTable: ({ onTrashed }: { onTrashed: OnTrashed }) => (
-    <MockButton data-testid="files-table" onClick={() => onTrashed(['one', 'two'], mockReattach)}>
+function MockTable({
+  data,
+  onTrashed,
+  capture,
+}: {
+  data: TFile[];
+  onTrashed: OnTrashed;
+  capture?: CaptureAttachments;
+}) {
+  const { deleteFiles } = useDeleteFilesFromTable(onTrashed, capture);
+  return (
+    <MockButton data-testid="files-table" onClick={() => void deleteFiles(data)}>
       {'Trash selected'}
     </MockButton>
-  ),
+  );
+}
+jest.mock('./Table', () => ({
+  DataTable: (props: Parameters<typeof MockTable>[0]) => <MockTable {...props} />,
 }));
+
+function render(element: ReactElement, store = createStore()) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return mount(
+    <Provider store={store}>
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/c/draft']}>
+          <Routes>
+            <Route path="/c/:conversationId" element={element} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+}
 
 function Harness({ trigger }: { trigger: HTMLElement }) {
   const [open, setOpen] = useState(true);
@@ -90,28 +119,59 @@ describe('MyFilesModal query states', () => {
   });
 });
 
-it('reattaches only the files the server restored through toast Undo', async () => {
-  mockGetFiles.mockReturnValue({ data: [] });
-  mockRestore.mockResolvedValue({ changed: ['two'], failed: ['one'] });
-  render(<MyFilesModal open onOpenChange={jest.fn()} />);
-  await userEvent.click(screen.getByRole('button', { name: 'Trash selected' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'com_files_undo' }));
-  expect(mockRestore).toHaveBeenCalledWith(['one', 'two']);
-  await waitFor(() => expect(mockReattach).toHaveBeenCalledWith(['two']));
-});
-
-it('completes an accepted Undo when the file manager closes during restore', async () => {
-  let resolve!: (result: { changed: string[]; failed: string[] }) => void;
-  const pending = new Promise<{ changed: string[]; failed: string[] }>((done) => {
-    resolve = done;
-  });
-  mockGetFiles.mockReturnValue({ data: [] });
-  mockReattach.mockClear();
-  mockRestore.mockReturnValue(pending);
-  const modal = render(<MyFilesModal open onOpenChange={jest.fn()} />);
-  await userEvent.click(screen.getByRole('button', { name: 'Trash selected' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'com_files_undo' }));
-  modal.unmount();
-  resolve({ changed: ['one'], failed: ['two'] });
-  await waitFor(() => expect(mockReattach).toHaveBeenCalledWith(['one']));
+it('reattaches only acknowledged files after closing My Files during Undo', async () => {
+  const records = ['one', 'two'].map((id) => ({
+    file_id: id,
+    filename: id + '.txt',
+    filepath: '/files/' + id,
+    type: 'text/plain',
+    user: 'owner',
+    bytes: 5,
+    object: 'file' as const,
+    usage: 0,
+    embedded: false,
+  }));
+  mockGetFiles.mockReturnValue({ data: records });
+  const store = createStore();
+  const pane = filesFamily(0);
+  store.set(
+    pane,
+    new Map(records.map((file) => [file.file_id, { ...file, size: 5, progress: 1 }])),
+  );
+  let finish!: (value: { changed: string[]; failed: string[] }) => void;
+  const post = jest
+    .spyOn(request, 'post')
+    .mockResolvedValueOnce({ changed: ['one', 'two'], failed: [] })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+  function Composer() {
+    const capture = useDraftUndo();
+    const [open, setOpen] = useState(true);
+    return (
+      <DraftUndoContext.Provider value={capture}>
+        {open && <MyFilesModal open onOpenChange={setOpen} />}
+      </DraftUndoContext.Provider>
+    );
+  }
+  try {
+    render(<Composer />, store);
+    await userEvent.click(screen.getByRole('button', { name: 'Trash selected' }));
+    await waitFor(() => expect(store.get(pane).size).toBe(0));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_files_undo' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(expect.stringContaining('/actions/restore'), {
+        fileIds: ['one', 'two'],
+      }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => finish({ changed: ['two'], failed: ['one'] }));
+    await waitFor(() => expect([...store.get(pane).keys()]).toEqual(['two']));
+  } finally {
+    post.mockRestore();
+  }
 });

@@ -1,7 +1,7 @@
 import { createContext, useLayoutEffect, useRef } from 'react';
 import { useStore } from 'jotai';
 import { useMatch } from 'react-router-dom';
-import { filesFamily, isSubmittingFamily, submissionStartFamily } from '@librechat/chat/react';
+import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import type { TFile } from 'librechat-data-provider';
 import { getComposerDraftId, watchDraftDiscard } from '~/utils/drafts';
 import useSetFilesToDelete from './useSetFilesToDelete';
@@ -27,16 +27,12 @@ export default function useDraftUndo(): CaptureAttachments {
       lifetime.current++;
     };
     const draftId = () => getComposerDraftId(0, conversationId, store.get(isSubmittingFamily(0)));
-    const unwatch = [
-      store.sub(submissionStartFamily(0), invalidate),
-      store.sub(isSubmittingFamily(0), invalidate),
-      watchDraftDiscard((id) => {
-        if (id === draftId()) invalidate();
-      }),
-    ];
+    const unwatch = watchDraftDiscard((id) => {
+      if (id === draftId()) invalidate();
+    });
     return () => {
       invalidate();
-      unwatch.forEach((unsubscribe) => unsubscribe());
+      unwatch();
     };
   }, [conversationId, store]);
   return (files) => {

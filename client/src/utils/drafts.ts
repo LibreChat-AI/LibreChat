@@ -685,15 +685,18 @@ export const clearDraft = (id?: string | null) => {
  * A record another live tab owns is left alone, attachment or not: every key here is reachable
  * from more than one tab, and clearing one would take that tab's unsent text and its attachment
  * recovery with it. */
-export const clearAllDrafts = (conversationId?: string | null) => {
+export const clearAllDrafts = (conversationId?: string | null) =>
+  clearDraftStorage(conversationId, true);
+
+function clearDraftStorage(conversationId: string | null | undefined, notify: boolean) {
   const key = conversationId || Constants.NEW_CONVO;
   if (!mayClearComposerDrafts(key)) {
     return;
   }
-  draftDiscardListeners.forEach((listener) => listener(key));
+  if (notify) draftDiscardListeners.forEach((listener) => listener(key));
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`);
   removeLocalStorageItem(`${LocalStorageKeys.FILES_DRAFT}${key}`);
-};
+}
 
 /** Clears this pane's concrete conversation draft. The idle new-chat key is only removed when the finished run originated as an unsaved chat. Leaves PENDING so unsent during-run attachments can migrate. */
 export const clearComposerDrafts = (
@@ -718,7 +721,7 @@ export const clearComposerDrafts = (
     }
   }
   for (const key of keys) {
-    clearAllDrafts(key);
+    clearDraftStorage(key, false);
   }
 };
 
