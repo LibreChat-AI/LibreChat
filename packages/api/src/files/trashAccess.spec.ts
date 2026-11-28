@@ -12,7 +12,9 @@ function app(active: () => Promise<{ file_id: string; type: string }[]>) {
       next();
     },
     validateAssistantAttachments,
-    (req, res) => res.json(req.body.files),
+    (req, res) => {
+      res.json(req.body.files);
+    },
   );
   return router;
 }
