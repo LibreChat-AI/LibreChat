@@ -107,6 +107,17 @@ const schemaTypeHandlers: Record<string, (schema: OpenAPISchema) => z.ZodTypeAny
 };
 
 function openAPISchemaToZod(schema: OpenAPISchema): z.ZodTypeAny | undefined {
+  if (schema.allOf?.length) {
+    const { allOf, ...outer } = schema;
+    const members = [...allOf, outer].filter(
+      (member): member is OpenAPIV3.SchemaObject => !('$ref' in member),
+    );
+    const type = members.find((member) => member.type)?.type;
+    return members.reduce<z.ZodTypeAny>((result, member) => {
+      const validator = openAPISchemaToZod({ type, ...member } as OpenAPISchema);
+      return validator ? result.and(validator) : result;
+    }, z.unknown());
+  }
   if (schema.type === 'object' && Object.keys(schema.properties || {}).length === 0) {
     return undefined;
   }
@@ -473,76 +484,41 @@ function sanitizeOperationId(input: string) {
 /** Valid HTTP method names in OpenAPI 3. Used to skip non-operation path-item keys. */
 const HTTP_METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
 
-/**
- * Recursively resolves `$ref` and flattens `allOf` in a schema into a single merged object schema.
- * Later allOf members win on property key collisions, matching JSON Schema merge semantics.
- * @param schema - The schema or reference to flatten.
- * @param components - The OpenAPI components section for resolving `$ref`s.
- * @param seen - Tracks visited `$ref`s to prevent infinite loops.
- */
+/** Collect object fields from all conjuncts, retaining overlapping property constraints. */
 function flattenAllOf(
-  schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject,
+  schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject = {},
   components?: OpenAPIV3.ComponentsObject,
-  seen: Set<string> = new Set(),
+  ancestors = new Set<OpenAPIV3.SchemaObject>(),
 ): OpenAPIV3.SchemaObject {
-  // Resolve any top-level $ref, guarding against cycles
-  if ('$ref' in schema) {
-    const ref = schema.$ref;
-    if (seen.has(ref)) {
-      return {};
+  const resolved = resolveRef(schema, components);
+  if (!resolved.allOf || ancestors.has(resolved)) {
+    return resolved;
+  }
+
+  ancestors.add(resolved);
+  const properties = new Map<string, OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject>();
+  const required = new Set<string>();
+  const collect = (member: OpenAPIV3.SchemaObject) => {
+    for (const [key, value] of Object.entries(member.properties ?? {})) {
+      const previous = properties.get(key);
+      properties.set(
+        key,
+        previous
+          ? { allOf: [resolveRef(previous, components), resolveRef(value, components)] }
+          : value,
+      );
     }
-    seen = new Set(seen).add(ref);
-    schema = resolveRef(schema, components) as OpenAPIV3.SchemaObject;
-  }
-
-  if (!schema.allOf) {
-    return schema as OpenAPIV3.SchemaObject;
-  }
-
-  // Merge each allOf member into a single schema
-  const merged: OpenAPIV3.SchemaObject = {
-    type: 'object',
-    properties: {},
-    required: [],
+    for (const key of member.required ?? []) {
+      required.add(key);
+    }
   };
 
-  // Preserve any properties/required defined alongside allOf on the outer schema
-  const { allOf: _, ...outerRest } = schema as OpenAPIV3.SchemaObject & { allOf: unknown[] };
-
-  for (const member of schema.allOf) {
-    const flat = flattenAllOf(
-      member as OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject,
-      components,
-      seen,
-    );
-    merged.properties = { ...merged.properties, ...flat.properties };
-    if (flat.required) {
-      const existing = new Set(merged.required as string[]);
-      for (const r of flat.required) {
-        if (!existing.has(r)) {
-          (merged.required as string[]).push(r);
-        }
-      }
-    }
-    if (flat.type && flat.type !== 'object') {
-      (merged as OpenAPIV3.SchemaObject & { type?: string }).type = flat.type;
-    }
+  for (const member of resolved.allOf) {
+    collect(flattenAllOf(member, components, ancestors));
   }
-
-  // Merge outer-level properties last (they take precedence over allOf members)
-  if (outerRest.properties) {
-    merged.properties = { ...merged.properties, ...outerRest.properties };
-  }
-  if (outerRest.required) {
-    const existing = new Set(merged.required as string[]);
-    for (const r of outerRest.required) {
-      if (!existing.has(r)) {
-        (merged.required as string[]).push(r);
-      }
-    }
-  }
-
-  return merged;
+  collect(resolved);
+  ancestors.delete(resolved);
+  return { properties: Object.fromEntries(properties), required: [...required] };
 }
 
 /**
@@ -647,13 +623,7 @@ export function openapiToFunction(
         const content = requestBody.content;
         contentType = Object.keys(content ?? {})[0];
         const schema = content?.[contentType]?.schema;
-        // Use flattenAllOf so that request bodies defined with `allOf` (a common pattern
-        // for merging a shared options schema with required fields) are fully expanded.
-        // resolveRef alone only unwraps $ref and leaves allOf untouched.
-        const resolvedSchema = flattenAllOf(
-          schema as OpenAPIV3.ReferenceObject | OpenAPIV3.SchemaObject,
-          openapiSpec.components,
-        );
+        const resolvedSchema = flattenAllOf(schema, openapiSpec.components);
         parametersSchema.properties = {
           ...parametersSchema.properties,
           ...resolvedSchema.properties,

@@ -1720,6 +1720,7 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
                         {
                           type: 'object',
                           properties: {
+                            url: { minLength: 3 },
                             formats: { type: 'array', items: { type: 'string' } },
                             onlyMainContent: { type: 'boolean' },
                           },
@@ -1735,10 +1736,15 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
         },
       };
 
-      const { functionSignatures } = openapiToFunction(spec);
+      const { functionSignatures, zodSchemas } = openapiToFunction(spec, true);
       const scrape = functionSignatures.find((s) => s.name === 'scrape');
 
-      expect(scrape).toBeDefined();
+      expect(scrape?.parameters.properties.url).toEqual({
+        allOf: [{ type: 'string' }, { minLength: 3 }],
+      });
+      expect(zodSchemas?.scrape.safeParse({ url: 'ok' }).success).toBe(false);
+      expect(zodSchemas?.scrape.safeParse({ url: 123 }).success).toBe(false);
+      expect(zodSchemas?.scrape.safeParse({ url: 'valid' }).success).toBe(true);
       expect(scrape?.parameters.properties).toHaveProperty('url');
       expect(scrape?.parameters.properties).toHaveProperty('formats');
       expect(scrape?.parameters.properties).toHaveProperty('onlyMainContent');
@@ -1757,7 +1763,11 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
                   'application/json': {
                     schema: {
                       allOf: [
-                        { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+                        {
+                          type: 'object',
+                          properties: { url: { type: 'string' } },
+                          required: ['url'],
+                        },
                         { $ref: '#/components/schemas/ScrapeOptions' },
                       ],
                     } as OpenAPIV3.SchemaObject,
@@ -1800,7 +1810,9 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
               requestBody: {
                 content: {
                   'application/json': {
-                    schema: { $ref: '#/components/schemas/ScrapeRequest' } as OpenAPIV3.ReferenceObject,
+                    schema: {
+                      $ref: '#/components/schemas/ScrapeRequest',
+                    } as OpenAPIV3.ReferenceObject,
                   },
                 },
               },
@@ -1846,7 +1858,11 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
                   'application/json': {
                     schema: {
                       allOf: [
-                        { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+                        {
+                          type: 'object',
+                          properties: { name: { type: 'string' } },
+                          required: ['name'],
+                        },
                       ],
                       properties: { extra: { type: 'number' } },
                     } as OpenAPIV3.SchemaObject,
