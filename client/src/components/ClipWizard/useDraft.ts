@@ -14,6 +14,7 @@ import {
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
   clipWizardTopicAtom,
+  draftDurationSettings,
 } from '~/store/clipWizard';
 import { clipWizardErrorCode, clipWizardScriptLimits } from './errors';
 import { useDraftClipWizardMutation } from '~/data-provider';
@@ -86,7 +87,7 @@ export function useClipWizardDraft(config: TClipWizardConfigResponse): {
       ...(isScript && part != null ? { part } : {}),
       settings: {
         aspectRatio: settings.aspectRatio,
-        targetDurationSec: settings.targetDurationSec,
+        ...draftDurationSettings(settings, config.duration?.auto !== false),
       },
       modelId,
       images,

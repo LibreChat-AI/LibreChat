@@ -625,6 +625,11 @@ clipTools:
       maxScriptChars: 12000
       # Output tokens for a script draft (the storyboard repeats the text); grows with the script
       scriptMaxOutputTokens: 16000
+    # Clip length. auto: true (default) drafts without a target length, so the model picks it from
+    # the topic and each scene lasts its narration plus 0.6 s; users may still set a length. false
+    # asks for 30 s unless the user sets one.
+    duration:
+      auto: true
     # AI images in the wizard (this or aiImages above). ON here so the page shows image models; a
     # user still opts in per clip and pays credits at render. Needs media.image (an OpenRouter
     # image key); without it the page says no image model is available. Set false to hide them.

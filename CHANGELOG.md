@@ -7,6 +7,18 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.39] - 2026-12-10
+
+### Added
+- **Automatic clip length in the wizard**: «مدت کلیپ» defaults to automatic. The draft prompt no
+  longer says "about N seconds"; the model picks the length from the topic's depth, and the user
+  can still set a number. A scene lasts the longer of its type minimum and its narration time plus
+  0.6 s (Persian about 2.2 words/s times a tone speed factor), from one shared helper
+  (`packages/api/src/clip/wizard/duration.ts`) also used by the estimate. Settings show the
+  estimated length once a storyboard exists.
+- Config lever `clipTools.wizard.duration.auto` (default `true`); `false` keeps the old 30 s target.
+- `POST /api/clip/wizard/estimate` returns an optional `narrationSec`.
+
 ## [0.40.38] - 2026-12-09
 
 ### Changed

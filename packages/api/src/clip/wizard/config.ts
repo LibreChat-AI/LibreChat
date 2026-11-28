@@ -68,6 +68,7 @@ export function wizardConfigBody(
       maxChatChars: config.wizard.llm.maxChatChars,
       maxScriptChars: config.wizard.llm.maxScriptChars,
     },
+    duration: { auto: config.wizard.duration.auto },
     aspectRatios: [...CLIP_ASPECT_RATIOS],
     sceneImages: {
       svg: config.wizard.sceneImages.svg,

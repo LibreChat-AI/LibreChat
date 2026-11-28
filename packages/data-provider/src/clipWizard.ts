@@ -96,6 +96,13 @@ export const clipWizardConfigSchema = z.object({
       sttAlign: z.boolean().default(false),
     })
     .default({}),
+  /** Clip length: decided from the content unless the user sets one */
+  duration: z
+    .object({
+      /** The wizard drafts without a target length until the user sets one; false asks for 30 s */
+      auto: z.boolean().default(true),
+    })
+    .default({}),
   /**
    * Deprecated and ignored: voice samples are always pre-generated at the platform's cost and
    * never charged to a user. Kept so existing configs still parse.
@@ -181,6 +188,8 @@ export const clipWizardConfigResponseSchema = z.object({
     /** Longest pasted script, in characters */
     maxScriptChars: z.number(),
   }),
+  /** Whether the length is decided automatically by default (`clipTools.wizard.duration.auto`) */
+  duration: z.object({ auto: z.boolean() }).optional(),
   aspectRatios: z.array(z.enum(clipWizardAspectRatios)),
   /** Own pictures for scenes: model-written SVG and uploaded images (both off by default) */
   sceneImages: z.object({
@@ -485,6 +494,8 @@ export type TClipWizardEstimateResponse =
         /** The estimate is within the render budget */
         fits: boolean;
       };
+      /** Seconds the narration takes to say, each line with its scene pad, from the shared speech-rate helper */
+      narrationSec?: number;
       /** The cap that applies to the images, in credits, when there is one */
       capCredits?: number;
     }
