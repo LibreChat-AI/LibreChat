@@ -1638,7 +1638,23 @@ describe('planDisconnectSnapshot', () => {
   };
   const text = { type: ContentTypes.TEXT, text: 'Partial' } as TMessageContentParts;
 
-  it('writes a live snapshot in the live shape without reading any row', async () => {
+  it.each([false, undefined])(
+    '@scenario:ordinary-finished preserves a durable ordinary reply (unfinished=%s)',
+    async (unfinished) => {
+      const { result, getMessages } = plan(false, { createdAt: 1000, status: 'complete' }, [text], {
+        response: [{ messageId: 'response', unfinished }],
+      });
+
+      await expect(result).resolves.toEqual({ write: false });
+      expect(getMessages).toHaveBeenCalledTimes(1);
+      expect(getMessages).toHaveBeenCalledWith(
+        { user: 'user-1', conversationId: 'convo-1', messageId: 'response' },
+        '_id unfinished',
+      );
+    },
+  );
+
+  it('@scenario:ordinary-fallback saves a live snapshot when no response row exists', async () => {
     const { result, getMessages } = plan(
       false,
       { createdAt: 1000, status: 'complete' },
@@ -1652,7 +1668,15 @@ describe('planDisconnectSnapshot', () => {
       unfinished: true,
       error: false,
     });
-    expect(getMessages).not.toHaveBeenCalled();
+    expect(getMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes an unfinished ordinary response after the job completes', async () => {
+    const { result } = plan(false, { createdAt: 1000, status: 'complete' }, [text], {
+      response: [{ messageId: 'response', unfinished: true }],
+    });
+
+    await expect(result).resolves.toMatchObject({ write: true, content: [text], unfinished: true });
   });
 
   it('writes nothing for an empty live snapshot', async () => {

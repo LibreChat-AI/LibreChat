@@ -364,8 +364,8 @@ export function resolveReconciledSnapshotEnvelope(status: unknown): {
 
 /**
  * How the last-subscriber disconnect may persist this turn's snapshot. An
- * ordinary turn always keeps its live snapshot as the fallback row: its job
- * record cannot prove a response row landed. A compaction whose settling path
+ * ordinary turn keeps its live snapshot until a finished response row exists.
+ * Its job record alone cannot prove a response row landed. A compaction whose settling path
  * (completion, error, abort) durably owns the final row withholds the
  * snapshot, so it cannot reopen the settled turn. A same-epoch compaction
  * whose terminal claim settled for a reconciliation frame is promoted to the
@@ -396,7 +396,10 @@ export async function resolveDisconnectSnapshotMode(
   } = {},
 ): Promise<DisconnectSnapshotMode> {
   if (!isCompaction) {
-    return 'live';
+    const status = jobRecord?.status;
+    const terminal = status === 'complete' || status === 'error' || status === 'aborted';
+    const sameEpoch = jobCreatedAt == null || jobRecord?.createdAt === jobCreatedAt;
+    return sameEpoch && terminal && (await responseRowSettled()) ? 'skip' : 'live';
   }
   if (isSettledJobRecord(jobRecord, jobCreatedAt)) {
     return 'skip';
@@ -485,6 +488,9 @@ export async function planDisconnectSnapshot(
 ): Promise<DisconnectSnapshotPlan> {
   /** A failed row read proves nothing either way: it is reported, nothing is
    *  written, and the next disconnect plans again. */
+  if (!isCompaction && (liveSaved || content.length === 0)) {
+    return { write: false };
+  }
   let mode: DisconnectSnapshotMode;
   try {
     mode = await resolveDisconnectSnapshotMode(isCompaction, jobRecord, jobCreatedAt, {
@@ -492,8 +498,11 @@ export async function planDisconnectSnapshot(
         (await getMessages({ user: userId, messageId: anchorMessageId, conversationId }, '_id'))
           .length > 0,
       responseRowSettled: async () => {
+        const ids = isCompaction
+          ? terminalRowIds(anchorMessageId, responseMessageId)
+          : [responseMessageId];
         const rows = await Promise.all(
-          terminalRowIds(anchorMessageId, responseMessageId).map((messageId) =>
+          ids.map((messageId) =>
             getMessages({ user: userId, messageId, conversationId }, '_id unfinished'),
           ),
         );
