@@ -1,12 +1,26 @@
 import { clipWizardEstimateRequestSchema } from 'librechat-data-provider';
-import type { TClipWizardEstimateResponse } from 'librechat-data-provider';
+import type { TClipToolsConfig, TClipWizardEstimateResponse } from 'librechat-data-provider';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
-import { parseClipInput } from '../scene';
 import { resolveImages, imageRefusalCode } from './effect';
+import { parseClipInput } from '../scene';
 import { openWizard } from './access';
 import { toIssue } from './validate';
 import { fail } from './types';
+
+/** Assumed render time of a clip, from `renderSecPerClipSec`; the user sees it as an estimate. */
+export function renderEstimate(
+  durationSec: number,
+  config: Pick<TClipToolsConfig, 'renderSecPerClipSec' | 'renderTimeoutSec'>,
+): { durationSec: number; estimatedSec: number; timeoutSec: number; fits: boolean } {
+  const estimatedSec = Math.ceil(durationSec * config.renderSecPerClipSec);
+  return {
+    durationSec,
+    estimatedSec,
+    timeoutSec: config.renderTimeoutSec,
+    fits: estimatedSec <= config.renderTimeoutSec,
+  };
+}
 
 /** POST estimate: the credits a storyboard's narration and AI images come to, before render. */
 export async function estimateStoryboard(
@@ -70,6 +84,7 @@ export async function estimateStoryboard(
       items: { narrationCredits, imageCredits },
       imageCount,
       totalCredits: narrationCredits + imageCredits,
+      render: renderEstimate(parsed.durationSec, config),
       ...(capCredits ? { capCredits } : {}),
     },
   };

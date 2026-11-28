@@ -13,15 +13,16 @@ import {
   clipWizardCheckedAtom,
   clipWizardEstimateAtom,
   clipWizardImagesAtom,
+  clipWizardScriptResultAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
   clipWizardVoiceIdAtom,
   clipWizardOwnVoiceAtom,
 } from '~/store/clipWizard';
 import { useEstimateClipWizardMutation, useValidateClipStoryboardMutation } from '~/data-provider';
+import SceneImage, { IMAGE_SCENES, sceneImagesOffered } from './SceneImage';
 import { AiEditBox, AiUndo, AskAiButton } from './AiEdit';
 import { clipWizardErrorCode } from './errors';
-import SceneImage, { IMAGE_SCENES, sceneImagesOffered } from './SceneImage';
 import StyleSamples from './StyleSamples';
 import { useLocalize } from '~/hooks';
 import Notice from './Notice';
@@ -54,6 +55,7 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
   const [voiceId, setVoiceId] = useAtom(clipWizardVoiceIdAtom);
   const [ownVoice, setOwnVoice] = useAtom(clipWizardOwnVoiceAtom);
   const images = useAtomValue(clipWizardImagesAtom);
+  const scriptResult = useAtomValue(clipWizardScriptResultAtom);
   const [checked, setChecked] = useAtom(clipWizardCheckedAtom);
   const [estimated, setEstimated] = useAtom(clipWizardEstimateAtom);
   const [issues, setIssues] = useState<TClipWizardIssue[]>([]);
@@ -333,6 +335,25 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
         })}
       </ol>
       {error ? <Notice code={error} /> : null}
+      {scriptResult && (scriptResult.keptPercent < 100 || scriptResult.part) ? (
+        <div
+          role="alert"
+          data-testid="clipwizard-script-result"
+          className="border-border-light flex flex-col gap-1 rounded-lg border px-3 py-2 text-sm"
+        >
+          {scriptResult.keptPercent < 100 ? (
+            <p>{localize('com_clipwizard_script_result_kept', { 0: scriptResult.keptPercent })}</p>
+          ) : null}
+          {scriptResult.part ? (
+            <p>
+              {localize('com_clipwizard_script_result_part', {
+                0: scriptResult.part.index,
+                1: scriptResult.part.of,
+              })}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {valid ? (
         <p role="status" className="text-text-secondary text-sm" data-testid="clipwizard-valid">
           {localize('com_clipwizard_valid', { 0: valid.scenes, 1: valid.durationSec })}
@@ -363,6 +384,19 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
           <dd className="font-medium">
             {localize('com_clipwizard_estimate_total', { 0: shownEstimate.totalCredits })}
           </dd>
+          <dd className="text-text-secondary text-xs" data-testid="clipwizard-estimate-render">
+            {localize('com_clipwizard_estimate_render', {
+              0: shownEstimate.render.estimatedSec,
+              1: shownEstimate.render.durationSec,
+            })}
+          </dd>
+          {shownEstimate.render.fits ? null : (
+            <dd role="alert" className="text-text-destructive text-xs">
+              {localize('com_clipwizard_estimate_render_over', {
+                0: shownEstimate.render.timeoutSec,
+              })}
+            </dd>
+          )}
           {shownEstimate.capCredits ? (
             <dd className="text-text-secondary text-xs">
               {localize('com_clipwizard_estimate_cap', { 0: shownEstimate.capCredits })}

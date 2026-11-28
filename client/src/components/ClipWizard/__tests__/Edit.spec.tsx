@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import {
   clipWizardImagesAtom,
+  clipWizardScriptResultAtom,
   clipWizardStoryboardAtom,
   clipWizardVoiceIdAtom,
 } from '~/store/clipWizard';
@@ -63,6 +64,7 @@ const estimateOk = {
   imageCount: 2,
   totalCredits: 26,
   capCredits: 50,
+  render: { durationSec: 30, estimatedSec: 60, timeoutSec: 600, fits: true },
 };
 
 describe('ClipWizard manual edits', () => {
@@ -147,6 +149,36 @@ describe('ClipWizard manual edits', () => {
     expect(within(box).getByText(/com_clipwizard_estimate_narration.*12/)).toBeInTheDocument();
     expect(within(box).getByText(/com_clipwizard_estimate_images/)).toHaveTextContent('14');
     expect(within(box).getByText(/com_clipwizard_estimate_cap.*50/)).toBeInTheDocument();
+    expect(within(box).getByTestId('clipwizard-estimate-render')).toHaveTextContent('60');
+    expect(within(box).queryByText(/com_clipwizard_estimate_render_over/)).toBeNull();
+  });
+
+  it('shows the render estimate warning and what a script draft left out', () => {
+    mockEstimate.mockImplementation((_vars, options) =>
+      options.onSuccess({
+        ...estimateOk,
+        render: { durationSec: 240, estimatedSec: 720, timeoutSec: 600, fits: false },
+      }),
+    );
+    const store = createStore();
+    store.set(clipWizardStoryboardAtom, sb);
+    store.set(clipWizardScriptResultAtom, {
+      keptPercent: 80,
+      estimatedSec: 240,
+      part: { index: 2, of: 3 },
+    });
+    render(
+      <Provider store={store}>
+        <MemoryRouter>
+          <Storyboard config={wizardConfig} />
+        </MemoryRouter>
+      </Provider>,
+    );
+    const notice = screen.getByTestId('clipwizard-script-result');
+    expect(notice).toHaveTextContent('com_clipwizard_script_result_kept');
+    expect(notice).toHaveTextContent('com_clipwizard_script_result_part');
+    fireEvent.click(screen.getByRole('button', { name: /com_clipwizard_validate/ }));
+    expect(screen.getByText(/com_clipwizard_estimate_render_over.*600/)).toBeInTheDocument();
   });
 
   it('does not estimate when the check finds problems', () => {

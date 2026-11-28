@@ -11,13 +11,14 @@ import {
   clipWizardImagesAtom,
   clipWizardModeAtom,
   clipWizardScriptAtom,
+  clipWizardScriptResultAtom,
   clipWizardSettingsAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
   clipWizardTopicAtom,
 } from '~/store/clipWizard';
-import { useDraftClipWizardMutation } from '~/data-provider';
 import { clipWizardErrorCode, clipWizardScriptLimits } from './errors';
+import { useDraftClipWizardMutation } from '~/data-provider';
 import { useClipWizardModel } from './Model';
 import { useLocalize } from '~/hooks';
 import Notice from './Notice';
@@ -56,6 +57,7 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
   const [tooLong, setTooLong] = useState<TClipWizardScriptLimits | null>(null);
   const [storyboard, setStoryboard] = useAtom(clipWizardStoryboardAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
+  const setScriptResult = useSetAtom(clipWizardScriptResultAtom);
   const [text, setText] = useState(() => (storyboard ? JSON.stringify(storyboard, null, 2) : ''));
   const [invalid, setInvalid] = useState(false);
   const settings = useAtomValue(clipWizardSettingsAtom);
@@ -66,10 +68,12 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
   const isScript = mode === 'script';
   const input = isScript ? script : topic;
   const tooShort = input.trim().length < 3;
-  const { maxScriptChars } = config.limits;
+  const { maxScriptChars, maxChatChars } = config.limits;
+  /** A long text in the topic tab is never cut: the user chooses to use it as «my text» */
+  const topicTooLong = !isScript && input.trim().length > maxChatChars;
 
   const write = (part?: number) => {
-    if (tooShort || !modelId || draft.isLoading) {
+    if (tooShort || topicTooLong || !modelId || draft.isLoading) {
       return;
     }
     setError(null);
@@ -89,6 +93,7 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
       {
         onSuccess: (result) => {
           setStoryboard(result.storyboard as ClipWizardStoryboardState);
+          setScriptResult(result.script ?? null);
           setText(JSON.stringify(result.storyboard, null, 2));
           setStep('storyboard');
         },
@@ -107,6 +112,7 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
     setInvalid(parsed == null);
     if (parsed) {
       setStoryboard(parsed);
+      setScriptResult(null);
     }
   };
 
@@ -180,7 +186,10 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
       <Model config={config} />
       <div className="flex flex-col gap-2">
         <div>
-          <Button onClick={() => write()} disabled={tooShort || !modelId || draft.isLoading}>
+          <Button
+            onClick={() => write()}
+            disabled={tooShort || topicTooLong || !modelId || draft.isLoading}
+          >
             {draft.isLoading ? <Spinner className="size-4" /> : null}
             {localize('com_clipwizard_draft_write')}
           </Button>
@@ -196,6 +205,31 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
         ) : (
           <p className="text-text-secondary text-xs">{localize('com_clipwizard_draft_hint')}</p>
         )}
+        {topicTooLong ? (
+          <div
+            role="alert"
+            data-testid="clipwizard-topic-long"
+            className="border-border-light flex flex-col gap-2 rounded-lg border px-3 py-2 text-sm"
+          >
+            <p>
+              {localize('com_clipwizard_topic_long_title', {
+                0: input.trim().length,
+                1: maxChatChars,
+              })}
+            </p>
+            <div>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setScript(topic);
+                  setMode('script');
+                }}
+              >
+                {localize('com_clipwizard_topic_long_use')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
         {error ? <Notice code={error} /> : null}
         {tooLong ? (
           <div

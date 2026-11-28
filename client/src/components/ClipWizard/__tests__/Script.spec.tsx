@@ -1,7 +1,11 @@
 import { Provider, createStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { clipWizardModeAtom, clipWizardScriptAtom } from '~/store/clipWizard';
+import {
+  clipWizardModeAtom,
+  clipWizardScriptAtom,
+  clipWizardScriptResultAtom,
+} from '~/store/clipWizard';
 import { wizardConfig as config } from 'test/clipwizard';
 import Topic, { estimateSpokenSec } from '../Topic';
 
@@ -78,6 +82,36 @@ describe('ClipWizard script mode', () => {
     fireEvent.click(screen.getByRole('button', { name: /com_clipwizard_script_long_part.*"0":2/ }));
     expect(mockDraft.mock.calls[1][0]).toMatchObject({ mode: 'script', part: 2 });
     expect(screen.queryByTestId('clipwizard-script-long')).toBeNull();
+  });
+
+  it('never cuts a long topic: it asks to use the text as «my text» and sends nothing', () => {
+    mockDraft.mockImplementation(() => undefined);
+    const store = mount();
+    const long = 'متن بلند. '.repeat(300);
+    fireEvent.change(screen.getByRole('textbox', { name: /com_clipwizard_topic_label/ }), {
+      target: { value: long },
+    });
+    expect(screen.getByTestId('clipwizard-topic-long')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_clipwizard_draft_write' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_clipwizard_topic_long_use' }));
+    expect(store.get(clipWizardModeAtom)).toBe('script');
+    expect(store.get(clipWizardScriptAtom)).toBe(long);
+    expect(mockDraft).not.toHaveBeenCalled();
+  });
+
+  it('keeps what the draft says about the script for the storyboard step', () => {
+    mockDraft.mockImplementationOnce((_vars, options) =>
+      options.onSuccess({
+        storyboard: { scenes: [{ type: 'hook' }] },
+        credits: 1,
+        script: { keptPercent: 82, estimatedSec: 200 },
+      }),
+    );
+    const store = mount();
+    fireEvent.click(screen.getByRole('tab', { name: 'com_clipwizard_mode_script' }));
+    fireEvent.change(screen.getByTestId('clipwizard-script'), { target: { value: SCRIPT } });
+    write();
+    expect(store.get(clipWizardScriptResultAtom)).toEqual({ keptPercent: 82, estimatedSec: 200 });
   });
 
   it('keeps topic mode as before: no mode field in the request', () => {

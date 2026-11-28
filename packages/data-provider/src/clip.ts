@@ -19,8 +19,11 @@ export const CLIP_FILE_CONTEXT = 'clip_generation';
 /** Key of the files a clip tool saved, on its tool artifact. */
 export const CLIP_ARTIFACT_KEY = 'clip_files';
 
-/** Longest clip any deployment may allow, in seconds. */
-export const CLIP_HARD_MAX_DURATION_SEC = 180;
+/**
+ * Longest clip any deployment may allow, in seconds. Raised from 180 to 300; the default clip
+ * length stays 90 and an owner opts in per deployment (`maxDurationSec`, with `renderTimeoutSec`).
+ */
+export const CLIP_HARD_MAX_DURATION_SEC = 300;
 
 /** One narration voice the clip builder offers (a row of the `clipTools.voices` catalogue). */
 export const clipVoiceSchema = z
@@ -58,7 +61,7 @@ export const DEFAULT_CLIP_VOICES: TClipVoice[] = [
 export const clipToolsSchema = z.object({
   /** Storyboard motion clips from the «کلیپ‌ساز» row */
   clip: z.boolean().default(true),
-  /** Longest clip, in seconds (hard cap 180) */
+  /** Longest clip, in seconds (hard cap 300) */
   maxDurationSec: z.number().int().min(5).max(CLIP_HARD_MAX_DURATION_SEC).default(90),
   /** Short side of the output in pixels (9:16 at 720 is 720×1280). Keep 720 to limit load. */
   height: z.number().int().min(360).max(1080).default(720),
@@ -68,6 +71,12 @@ export const clipToolsSchema = z.object({
   maxJobsPerUser: z.number().int().min(1).max(5).default(1),
   /** Render budget per clip on the worker, in seconds (sent with each job) */
   renderTimeoutSec: z.number().int().min(60).max(1800).default(600),
+  /**
+   * Assumed render seconds per second of clip, for the wizard's time estimate (an assumption, not
+   * a measurement: time a real render on the worker and set it). A clip whose estimate is over
+   * `renderTimeoutSec` is flagged before the user renders.
+   */
+  renderSecPerClipSec: z.number().min(0.1).max(60).default(2),
   /** How long a job may wait in the worker queue before it is given up, in seconds */
   queueTimeoutSec: z.number().int().min(60).max(3600).default(900),
   /** Key-frame previews (renderStill) the model may ask for before the full render */

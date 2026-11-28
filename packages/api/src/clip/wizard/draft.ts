@@ -3,10 +3,10 @@ import type { TClipWizardChatResponse, TClipWizardDraftResponse } from 'librecha
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
 import { chatSystem, draftSystem, draftUser, scriptSystem, scriptUser } from './prompt';
-import { chatParser, draftParser, scriptDraftParser } from './board';
-import { planScript } from './script';
-import { resolveImages } from './effect';
+import { boardNarration, chatParser, draftParser, scriptDraftParser } from './board';
+import { planScript, scriptKept, scriptOutputTokens } from './script';
 import { findWizardModel } from './models';
+import { resolveImages } from './effect';
 import { openWizard } from './access';
 import { fail } from './types';
 
@@ -26,7 +26,8 @@ export async function draftStoryboard(
   const scriptMode = body.data.mode === 'script';
   const { maxChatChars, maxScriptChars } = gate.config.wizard.llm;
   if (body.data.topic.length > (scriptMode ? maxScriptChars : maxChatChars)) {
-    return fail('invalid_request');
+    // A long text in the topic tab is not cut: the user is told to use «my text» instead
+    return fail(scriptMode ? 'invalid_request' : 'topic_too_long');
   }
   const plan = scriptMode
     ? planScript(body.data.topic, gate.config.maxDurationSec, body.data.part)
@@ -68,6 +69,11 @@ export async function draftStoryboard(
           ),
           turns: [{ role: 'user', content: scriptUser(plan.text, plan.part) }],
           parse: scriptDraftParser(config, plan.text, settings.aspectRatio),
+          maxOutputTokens: scriptOutputTokens(
+            plan.text,
+            gate.config.wizard.llm.maxOutputTokens,
+            gate.config.wizard.llm.scriptMaxOutputTokens,
+          ),
         }
       : {
           system: draftSystem(config, settings, allowed),
@@ -78,7 +84,22 @@ export async function draftStoryboard(
   if (!result.ok) {
     return fail(result.code);
   }
-  return { status: 200, body: { storyboard: result.value, credits: result.credits } };
+  return {
+    status: 200,
+    body: {
+      storyboard: result.value,
+      credits: result.credits,
+      ...(plan?.ok
+        ? {
+            script: {
+              keptPercent: Math.round(scriptKept(plan.text, boardNarration(result.value)) * 100),
+              estimatedSec: plan.estimatedSec,
+              ...(plan.part ? { part: plan.part } : {}),
+            },
+          }
+        : {}),
+    },
+  };
 }
 
 /** POST chat: the model answers about the storyboard and may return an edited one. */

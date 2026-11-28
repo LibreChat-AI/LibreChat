@@ -3,11 +3,11 @@ import type { MediaJobCreateData, MediaJobRecord } from '@librechat/data-schemas
 import type { SpeechProviderClient } from '~/speech/types';
 import type { MediaBilling } from '~/media/billing';
 import type { ServerRequest } from '~/types';
+import { createClipWizard, createWizardLlm } from './index';
 import { createClipNarrationService } from '../narration';
 import { createClipImageService } from '../images';
-import { createClipWizard, createWizardLlm } from './index';
-import { PERSIAN_SCRIPT } from './script.fixture';
 import { planScript, scriptWords } from './script';
+import { PERSIAN_SCRIPT } from './script.fixture';
 
 const ENV = {
   REMOTION_SERVICE_URL: 'http://remotion:3200',
@@ -95,12 +95,14 @@ function appConfig({
   higgsfield = undefined as unknown,
   specs = SPECS as unknown[],
   wizard = {} as Record<string, unknown>,
+  clip = {} as Record<string, unknown>,
 } = {}) {
   return {
     config: {
       clipTools: {
         wizard: { enabled: true, access: 'everyone', images, ...wizard },
         maxAiImages: 3,
+        ...clip,
         voices: [
           {
             id: 'eleven-sarah',
@@ -439,7 +441,7 @@ describe('wizard draft', () => {
     const { wizard, fetchLlm } = setup();
     expect(code(await wizard.draft(request({ modelId: 'fast' })))).toBe('invalid_request');
     expect(code(await wizard.draft(request(draft({ topic: 'x'.repeat(5000) }))))).toBe(
-      'invalid_request',
+      'topic_too_long',
     );
     expect(fetchLlm).not.toHaveBeenCalled();
   });
@@ -490,7 +492,7 @@ describe('wizard script mode', () => {
     const text = plan.ok ? plan.text : '';
     const { wizard, fetchLlm } = setup({ answers: [answerOf(boardOf(text))] });
     expect(code(await wizard.draft(request(draft({ topic: PERSIAN_SCRIPT }), wide())))).toBe(
-      'invalid_request',
+      'topic_too_long',
     );
     const reply = await wizard.draft(request(script({ part: 1 }), wide()));
     expect(reply.status).toBe(200);
@@ -543,6 +545,48 @@ describe('wizard script mode', () => {
     expect(failed.billing.record).not.toHaveBeenCalled();
   });
 
+  it('drafts the whole 3 to 4 minute script when the owner allows longer clips, and reports what was kept', async () => {
+    const long = appConfig({
+      wizard: { llm: { maxScriptChars: 12_000 } },
+      clip: { maxDurationSec: 300, maxScenes: 30 },
+    });
+    const { wizard, fetchLlm } = setup({ answers: [answerOf(boardOf(PERSIAN_SCRIPT))] });
+    const reply = await wizard.draft(request(script(), long));
+    expect(reply.status).toBe(200);
+    const result = reply.body as unknown as {
+      script: { keptPercent: number; estimatedSec: number; part?: unknown };
+    };
+    expect(result.script.keptPercent).toBe(100);
+    expect(result.script.estimatedSec).toBeGreaterThan(90);
+    expect(result.script.part).toBeUndefined();
+    const sent = JSON.parse(((fetchLlm.mock.calls[0] as unknown[])[1] as { body: string }).body);
+    expect(sent.messages[1].content).toBe(`Script:\n${PERSIAN_SCRIPT}`);
+    /** the output budget follows the script, above the 6000-token default */
+    expect(sent.max_tokens).toBeGreaterThan(6000);
+  });
+
+  it('shows how much of the script a storyboard kept instead of hiding a shortened clip', async () => {
+    const short = paragraphs.slice(2, 8).join('\n');
+    const kept = short.split('\n').slice(0, 5).join('\n');
+    const { wizard } = setup({ answers: [answerOf(boardOf(kept))] });
+    const reply = await wizard.draft(request(draft({ topic: short, mode: 'script' }), wide()));
+    expect(reply.status).toBe(200);
+    const result = reply.body as unknown as { script: { keptPercent: number } };
+    expect(result.script.keptPercent).toBeLessThan(100);
+    expect(result.script.keptPercent).toBeGreaterThanOrEqual(75);
+  });
+
+  it('reports the chosen part of a split script', async () => {
+    const plan = planScript(PERSIAN_SCRIPT, 90, 2);
+    const text = plan.ok ? plan.text : '';
+    const { wizard } = setup({ answers: [answerOf(boardOf(text))] });
+    const reply = await wizard.draft(request(script({ part: 2 }), wide()));
+    expect((reply.body as unknown as { script: { part: unknown } }).script.part).toEqual({
+      index: 2,
+      of: expect.any(Number),
+    });
+  });
+
   it('every part of a split script together covers every word', () => {
     const first = planScript(PERSIAN_SCRIPT, 90, 1);
     const count = first.ok && first.part ? first.part.of : 0;
@@ -564,7 +608,7 @@ describe('wizard script mode', () => {
   it('keeps topic mode: the topic prompt, and still rejected above maxChatChars', async () => {
     const { wizard, fetchLlm } = setup({ answers: [answerOf(board)] });
     expect(code(await wizard.draft(request(draft({ topic: PERSIAN_SCRIPT, mode: 'topic' }))))).toBe(
-      'invalid_request',
+      'topic_too_long',
     );
     expect((await wizard.draft(request(draft({ mode: 'topic' })))).status).toBe(200);
     const sent = JSON.parse(((fetchLlm.mock.calls[0] as unknown[])[1] as { body: string }).body);
@@ -687,6 +731,23 @@ describe('wizard estimate', () => {
     expect(result.capCredits).toBe(500_000);
     expect(billing.hold).not.toHaveBeenCalled();
     expect(billing.record).not.toHaveBeenCalled();
+  });
+
+  it('estimates the render time from the assumed seconds per clip second and flags a clip over the budget', async () => {
+    const fits = await setup().wizard.estimate(
+      request({ storyboard: board, settings: { voiceId: 'fa-IR-DilaraNeural' } }),
+    );
+    expect(fits.body).toMatchObject({
+      ok: true,
+      render: { durationSec: 6, estimatedSec: 12, timeoutSec: 600, fits: true },
+    });
+    const tight = await setup().wizard.estimate(
+      request(
+        { storyboard: board, settings: { voiceId: 'fa-IR-DilaraNeural' } },
+        appConfig({ clip: { renderSecPerClipSec: 60, renderTimeoutSec: 60 } }),
+      ),
+    );
+    expect(tight.body).toMatchObject({ render: { estimatedSec: 360, timeoutSec: 60, fits: false } });
   });
 
   it('prices a free voice and built-in images at zero', async () => {

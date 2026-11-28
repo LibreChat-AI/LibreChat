@@ -14,6 +14,7 @@ export const CLIP_WIZARD_ERROR_CODES = [
   'cap_exceeded',
   'model_unavailable',
   'script_too_long',
+  'topic_too_long',
   'invalid_image',
   'invalid_audio',
   'server_error',
@@ -37,6 +38,8 @@ export const clipWizardConfigSchema = z.object({
       endpoint: z.string().min(1).default('OpenRouter'),
       /** Most tokens the model may answer with in one call */
       maxOutputTokens: z.number().int().min(256).max(32_000).default(6_000),
+      /** Output token ceiling for a pasted script (the storyboard repeats the whole text); never below `maxOutputTokens` */
+      scriptMaxOutputTokens: z.number().int().min(256).max(32_000).default(16_000),
       /** One call's time limit, in milliseconds */
       timeoutMs: z.number().int().min(5_000).max(300_000).default(90_000),
       /** Extra calls that feed the validator's issues back to the model */
@@ -274,7 +277,7 @@ export type TClipWizardRenderResponse = { jobId: string };
 
 const clipWizardDraftSettingsSchema = z.object({
   aspectRatio: z.enum(clipWizardAspectRatios).optional(),
-  targetDurationSec: z.number().min(5).max(180).optional(),
+  targetDurationSec: z.number().min(5).max(300).optional(),
   language: z.enum(['fa', 'en']).optional(),
 });
 
@@ -315,8 +318,20 @@ export const clipWizardDraftRequestSchema = z.object({
 
 export type TClipWizardDraftRequest = z.infer<typeof clipWizardDraftRequestSchema>;
 
+/** What became of a pasted script, so the UI can show it when the clip does not hold all of it. */
+export type TClipWizardScriptResult = {
+  /** Share of the script's words found in the narration, 0 to 100 */
+  keptPercent: number;
+  /** Estimated spoken length of the text that was drafted, in seconds */
+  estimatedSec: number;
+  /** Set when only one part of a split script was drafted */
+  part?: { index: number; of: number };
+};
+
 export type TClipWizardDraftResponse = {
   storyboard: TClipWizardStoryboard;
+  /** Present in script mode */
+  script?: TClipWizardScriptResult;
   /** Credits actually charged for the call */
   credits: number;
 };
@@ -404,6 +419,14 @@ export type TClipWizardEstimateResponse =
       items: { narrationCredits: number; imageCredits: number };
       imageCount: number;
       totalCredits: number;
+      /** Clip length and the assumed render time, an estimate and not a promise */
+      render: {
+        durationSec: number;
+        estimatedSec: number;
+        timeoutSec: number;
+        /** The estimate is within the render budget */
+        fits: boolean;
+      };
       /** The cap that applies to the images, in credits, when there is one */
       capCredits?: number;
     }

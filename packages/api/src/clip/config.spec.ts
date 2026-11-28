@@ -60,9 +60,11 @@ describe('getClipConfig / getEnabledClipTools', () => {
     expect(context.create_remotion_clip).toContain('fa-IR-DilaraNeural (دیلارا, fa)');
   });
 
-  it('caps the clip length at 180 seconds', () => {
-    expect(getClipConfig(withConfig({ maxDurationSec: 180 })).maxDurationSec).toBe(180);
-    expect(getClipConfig(withConfig({ maxDurationSec: 181 })).maxDurationSec).toBe(90);
+  it('caps the clip length at 300 seconds and defaults to 90', () => {
+    expect(getClipConfig(withConfig({ maxDurationSec: 240 })).maxDurationSec).toBe(240);
+    expect(getClipConfig(withConfig({ maxDurationSec: 300 })).maxDurationSec).toBe(300);
+    expect(getClipConfig(withConfig({ maxDurationSec: 301 })).maxDurationSec).toBe(90);
+    expect(getClipConfig(withConfig({})).maxDurationSec).toBe(90);
   });
 });
 

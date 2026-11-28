@@ -28,6 +28,8 @@ export interface LlmRun<T> {
   system: string;
   turns: LlmTurn[];
   parse: (text: string) => LlmParsed<T>;
+  /** Output token ceiling for this call; the wizard's `maxOutputTokens` when absent */
+  maxOutputTokens?: number;
 }
 
 type TokenConfig = Record<string, Record<string, number>>;
@@ -151,9 +153,10 @@ export function createWizardLlm(deps: WizardLlmDeps): WizardLlm {
       const promptRate = rate('prompt');
       const completionRate = rate('completion');
       const attempts = 1 + settings.repairAttempts;
+      const maxOutputTokens = job.maxOutputTokens ?? settings.maxOutputTokens;
       const promptText = job.system + job.turns.map((turn) => turn.content).join('');
       const held = Math.ceil(
-        attempts * (tokensOf(promptText) * promptRate + settings.maxOutputTokens * completionRate),
+        attempts * (tokensOf(promptText) * promptRate + maxOutputTokens * completionRate),
       );
       const charge: MediaCharge = {
         model: model.model,
@@ -174,7 +177,7 @@ export function createWizardLlm(deps: WizardLlmDeps): WizardLlm {
             const body: Record<string, unknown> = {
               model: model.model,
               messages,
-              max_tokens: settings.maxOutputTokens,
+              max_tokens: maxOutputTokens,
               response_format: { type: 'json_object' },
               stream: false,
               user: req.user.id,

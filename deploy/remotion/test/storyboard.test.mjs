@@ -49,11 +49,11 @@ test('invalid input returns precise paths', () => {
   assert.match(text, /scenes\[4\]\.image: asset "missing" was not sent/);
 });
 
-test('the total length is capped by maxDurationSec (hard cap 180)', () => {
-  const scenes = Array.from({ length: 7 }, () => ({ type: 'hook', durationSec: 30, headline: 'a' }));
+test('the total length is capped by maxDurationSec (hard cap 300)', () => {
+  const scenes = Array.from({ length: 11 }, () => ({ type: 'hook', durationSec: 30, headline: 'a' }));
   const over = validateStoryboard({ title: 't', scenes }, { maxDurationSec: 500 });
   assert.equal(over.ok, false);
-  assert.match(over.errors.join(), /add up to 210s; the limit is 180s/);
+  assert.match(over.errors.join(), /add up to 330s; the limit is 300s/);
   const ok = validateStoryboard({ title: 't', scenes: scenes.slice(0, 3) }, { maxDurationSec: 90 });
   assert.equal(ok.ok, true);
   const tight = validateStoryboard({ title: 't', scenes: scenes.slice(0, 4) }, { maxDurationSec: 90 });

@@ -7,6 +7,31 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.31] - 2026-12-02
+
+### Fixed
+- A pasted ~3500 character script no longer ends up as a ~30 s clip without a word of warning.
+  Causes: the topic tab is the default and treats text as a subject (target length 30 s); topics
+  over `maxChatChars` (2000) were refused as a generic `invalid_request`; in «my text» mode the
+  limit was `maxDurationSec` 90 (hard cap 180) so a 3 to 4 minute script (about 260 s spoken)
+  needed splitting; the 75% word check let up to a quarter of the script drop unseen; the model
+  output ceiling (6000 tokens) is small for long Persian scripts.
+- A long text in the topic tab is never cut or summarised silently: new safe code
+  `topic_too_long` (422) and an inline offer to use it as «my text».
+- A script draft reports `script: { keptPercent, estimatedSec, part? }`; the storyboard step shows
+  it when under 100% of the words came back or only one part was drafted.
+
+### Added
+- Longer clips: hard cap 180 to 300 s (server schema and render worker). Default `maxDurationSec`
+  stays 90 in the schema; `config/librechat.saas.yaml` now sets 240, `maxScenes` 30,
+  `renderTimeoutSec` 1200, `queueTimeoutSec` 1800. **Not timed on a real worker**; lower
+  `maxDurationSec` if renders time out. No chunked rendering was added.
+- `clipTools.renderSecPerClipSec` (default 2) and `render: { durationSec, estimatedSec,
+  timeoutSec, fits }` on `POST estimate`, shown as an estimate with a warning when it is over
+  `renderTimeoutSec`.
+- `clipTools.wizard.llm.scriptMaxOutputTokens` (default 16000): output budget for a script draft,
+  scaled to the script length and never below `maxOutputTokens`.
+
 ## [0.40.30] - 2026-11-30
 
 ### Added
