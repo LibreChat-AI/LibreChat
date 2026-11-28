@@ -706,10 +706,12 @@ export function openapiToFunction(
           member.additionalProperties === undefined ? [] : [member.additionalProperties],
         );
         if (policies.length) {
-          const schemas = policies.filter(
-            (policy): policy is OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject =>
-              typeof policy === 'object',
-          );
+          const schemas = policies
+            .filter(
+              (policy): policy is OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject =>
+                typeof policy === 'object',
+            )
+            .map((policy) => resolveRef(policy, openapiSpec.components));
           parametersSchema.additionalProperties =
             schemas.length > 1 ? { allOf: schemas } : (schemas[0] ?? true);
           if (policies.includes(false)) {

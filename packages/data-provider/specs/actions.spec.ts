@@ -1697,9 +1697,10 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
     it('@scenario:body checks a dictionary-only body before sending the request', async () => {
       const post = jest.fn();
       mockedAxios.create.mockReturnValue({ post } as unknown as ReturnType<typeof axios.create>);
-      const { requestBuilders, zodSchemas } = openapiToFunction(
+      const { functionSignatures, requestBuilders, zodSchemas } = openapiToFunction(
         {
           ...baseSpec,
+          components: { schemas: { Score: { type: 'integer' } } },
           paths: {
             '/scores': {
               post: {
@@ -1707,7 +1708,10 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
                 requestBody: {
                   content: {
                     'application/json': {
-                      schema: { type: 'object', additionalProperties: { type: 'integer' } },
+                      schema: {
+                        type: 'object',
+                        additionalProperties: { $ref: '#/components/schemas/Score' },
+                      },
                     },
                   },
                 },
@@ -1718,6 +1722,9 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
         },
         true,
       );
+      expect(
+        functionSignatures[0].toObjectTool().function?.parameters.additionalProperties,
+      ).toEqual({ type: 'integer' });
       expect(zodSchemas?.scores.parse({ points: 2 })).toEqual({ points: 2 });
       await expect(requestBuilders.scores.setParams({ points: 'two' }).execute()).rejects.toThrow();
       expect(post).not.toHaveBeenCalled();
