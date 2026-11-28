@@ -626,6 +626,14 @@ clipTools:
       # One sample picture per OpenRouter image model, made in the background at the platform's
       # cost (never charged to a user; failures retry with a back-off). Off until set to true.
       modelSamples: false
+    # Pictures for a scene: SVG drawn by the model (sanitized on the server, shown as an image) and
+    # the user's own png/jpeg/webp (type checked by its bytes, stored as the user's file). Both OFF
+    # until set to true. maxUploadMb is capped at 2 by the 3 MB JSON body limit.
+    sceneImages:
+      svg: false
+      maxSvgKb: 60
+      upload: false
+      maxUploadMb: 2
     # Voice samples (every voice, Edge included) are made once at the platform's cost, stored in
     # the database and never charged to a user. `sampleCharge` is deprecated and ignored.
   # Narration voices. The user picks one by label; the first entry of the clip's language is the

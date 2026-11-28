@@ -14,6 +14,7 @@ export const CLIP_WIZARD_ERROR_CODES = [
   'cap_exceeded',
   'model_unavailable',
   'script_too_long',
+  'invalid_image',
   'server_error',
 ] as const;
 
@@ -59,6 +60,19 @@ export const clipWizardConfigSchema = z.object({
        * cost (never charged to a user). Off by default: nothing is generated until the owner opts in.
        */
       modelSamples: z.boolean().default(false),
+    })
+    .default({}),
+  /** Own pictures for scenes in the wizard; both are off until the owner turns them on */
+  sceneImages: z
+    .object({
+      /** Scenes may carry `{ source: 'svg', svg }`: SVG written by a model, sanitized on the server */
+      svg: z.boolean().default(false),
+      /** Largest sanitized SVG, in KB */
+      maxSvgKb: z.number().int().min(2).max(200).default(60),
+      /** Users may upload a png, jpeg or webp for a scene (checked by its bytes) */
+      upload: z.boolean().default(false),
+      /** Largest upload, in MB (the JSON body limit of the server is 3 MB) */
+      maxUploadMb: z.number().int().min(1).max(2).default(2),
     })
     .default({}),
   /**
@@ -131,6 +145,13 @@ export const clipWizardConfigResponseSchema = z.object({
     maxScriptChars: z.number(),
   }),
   aspectRatios: z.array(z.enum(clipWizardAspectRatios)),
+  /** Own pictures for scenes: model-written SVG and uploaded images (both off by default) */
+  sceneImages: z.object({
+    svg: z.boolean(),
+    upload: z.boolean(),
+    /** Largest upload, in MB */
+    maxUploadMb: z.number(),
+  }),
   /** Key-frame previews are on (`clipTools.preview`) */
   preview: z.boolean(),
   themes: z.array(z.object({ id: z.string(), label: z.string() })),
@@ -374,3 +395,35 @@ export type TClipWizardScriptLimits = {
 };
 
 export type TClipWizardError = { error: { code: TClipWizardErrorCode } };
+
+/** One scene picture the model draws as SVG; the server sanitizes it before it is returned. */
+export const clipWizardSceneSvgRequestSchema = z.object({
+  modelId: z.string().min(1).max(100),
+  prompt: z.string().trim().min(1).max(2_000),
+  aspectRatio: z.enum(clipWizardAspectRatios).optional(),
+  /** Ask for a gently animated SVG (SMIL or CSS from the allowlist) */
+  animated: z.boolean().optional(),
+});
+
+export type TClipWizardSceneSvgRequest = z.infer<typeof clipWizardSceneSvgRequestSchema>;
+
+export type TClipWizardSceneSvgResponse = {
+  /** Sanitized SVG markup, to be shown only as an image (never as inline HTML) */
+  svg: string;
+  credits: number;
+};
+
+/** The user's own picture for a scene; the bytes decide the type, the claimed mime is ignored. */
+export const clipWizardSceneUploadRequestSchema = z.object({
+  /** Base64 of the file (the JSON body limit applies) */
+  base64: z.string().min(16).max(4_000_000),
+  filename: z.string().max(200).optional(),
+});
+
+export type TClipWizardSceneUploadRequest = z.infer<typeof clipWizardSceneUploadRequestSchema>;
+
+export type TClipWizardSceneUploadResponse = {
+  /** The owner's file id, used as `{ source: 'file', file_id }` */
+  fileId: string;
+  mime: string;
+};

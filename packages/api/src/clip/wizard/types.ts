@@ -5,6 +5,7 @@ import type {
 } from 'librechat-data-provider';
 import type { ClipNarrationService } from '../narration';
 import type { WorkerJobRequest } from '../scene';
+import type { ServerRequest } from '~/types';
 import type { ClipStartDeps } from '../start';
 import type { WorkerStill } from '../client';
 import type { WizardLlm } from './llm';
@@ -49,6 +50,11 @@ export interface ClipWizardDeps extends ClipStartDeps {
   env?: Record<string, string | undefined>;
   /** The persisted voice sample store; samples live in process memory only when absent */
   voiceSamples?: ClipVoiceSampleStore;
+  /** Saves a user's uploaded picture as their own file (owner-scoped); absent when not wired */
+  saveUpload?: (
+    req: ServerRequest,
+    file: { buffer: Buffer; type: string; filename: string },
+  ) => Promise<{ file_id: string }>;
   /** The persisted image model sample store; process memory only when absent */
   modelSamples?: ClipModelSampleStore;
   /** Renders key frames on the render worker (`POST /stills`); the worker client when absent */
@@ -74,6 +80,7 @@ export const STATUS: Record<TClipWizardErrorCode, number> = {
   cap_exceeded: 422,
   model_unavailable: 422,
   script_too_long: 422,
+  invalid_image: 422,
   server_error: 500,
 };
 

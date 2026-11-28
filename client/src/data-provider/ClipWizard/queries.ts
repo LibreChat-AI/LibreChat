@@ -16,6 +16,10 @@ import type {
   TClipWizardRenderResponse,
   TClipWizardValidateRequest,
   TClipWizardValidateResponse,
+  TClipWizardSceneSvgRequest,
+  TClipWizardSceneSvgResponse,
+  TClipWizardSceneUploadRequest,
+  TClipWizardSceneUploadResponse,
   TClipWizardStyleSampleRequest,
   TClipWizardStyleSampleResponse,
   TClipWizardVoiceSampleRequest,
@@ -128,4 +132,24 @@ export const usePreviewClipWizardMutation = (): UseMutationResult<
 > =>
   useMutation([MutationKeys.clipWizardPreview], (payload: TClipWizardPreviewRequest) =>
     dataService.previewClipWizard(payload),
+  );
+
+/** The model draws one scene picture as SVG; charged only after a usable result. */
+export const useSceneSvgClipWizardMutation = (): UseMutationResult<
+  TClipWizardSceneSvgResponse,
+  unknown,
+  TClipWizardSceneSvgRequest
+> =>
+  useMutation([MutationKeys.clipWizardSceneSvg], (payload: TClipWizardSceneSvgRequest) =>
+    dataService.sceneSvgClipWizard(payload),
+  );
+
+/** The user's own png, jpeg or webp for a scene, saved as their file. */
+export const useSceneUploadClipWizardMutation = (): UseMutationResult<
+  TClipWizardSceneUploadResponse,
+  unknown,
+  TClipWizardSceneUploadRequest
+> =>
+  useMutation([MutationKeys.clipWizardSceneUpload], (payload: TClipWizardSceneUploadRequest) =>
+    dataService.sceneUploadClipWizard(payload),
   );

@@ -1,19 +1,20 @@
 import { logger } from '@librechat/data-schemas';
 import { CLIP_FILE_CONTEXT, MEDIA_TRANSACTION_CONTEXTS } from 'librechat-data-provider';
 import type { MediaJobKind, MediaJobRecord, MediaJobUpdate } from '@librechat/data-schemas';
+import type { TClipToolsConfig } from 'librechat-data-provider';
 import type { ClipImageRef, ClipRequest, WorkerJobRequest } from './scene';
 import type { RemotionServiceClient, WorkerJobView } from './client';
-import type { TClipToolsConfig } from 'librechat-data-provider';
-import type { ClipNarrationService } from './narration';
 import type { ClipImagePick, ClipImageService } from './images';
+import type { ClipNarrationService } from './narration';
 import type { MediaFetch } from '~/media/types';
-import type { ClipFile } from './tools';
 import type { ServerRequest } from '~/types';
+import type { ClipFile } from './tools';
 import { pexelsKey, searchPexelsPhoto } from './images';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { RemotionServiceError } from './client';
 import { recordClipEvent } from './diagnostics';
 import { getClipConfig } from './config';
+import { sanitizeSvg } from './svg';
 
 /** How often a clip job is looked at while it renders. */
 export const CLIP_POLL_MS = 3_000;
@@ -512,6 +513,17 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
       } else if (ref.source === 'ai') {
         /** Made after every other asset loaded, so a missing file costs no AI charge. */
         continue;
+      } else if (ref.source === 'svg') {
+        /** Sanitized again: the payload is stored, and the worker shows it as an image file only. */
+        const cleaned = sanitizeSvg(ref.svg, { maxBytes: config.wizard.sceneImages.maxSvgKb * 1024 });
+        if (!cleaned.ok) {
+          throw new ClipJobError('image_failed', 'svg_invalid');
+        }
+        assets[ref.id] = {
+          kind: 'image',
+          mime: 'image/svg+xml',
+          base64: Buffer.from(cleaned.svg, 'utf8').toString('base64'),
+        };
       } else {
         if (!stockKey) {
           throw new ClipJobError('image_failed', 'stock_off');

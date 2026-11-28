@@ -20,6 +20,7 @@ import {
 import { useEstimateClipWizardMutation, useValidateClipStoryboardMutation } from '~/data-provider';
 import { AiEditBox, AiUndo, AskAiButton } from './AiEdit';
 import { clipWizardErrorCode } from './errors';
+import SceneImage, { IMAGE_SCENES, sceneImagesOffered } from './SceneImage';
 import StyleSamples from './StyleSamples';
 import { useLocalize } from '~/hooks';
 import Notice from './Notice';
@@ -87,6 +88,17 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
     edit({
       ...storyboard,
       scenes: storyboard.scenes.map((scene, i) => (i === index ? { ...scene, narration } : scene)),
+    });
+  const setImage = (index: number, image: Record<string, unknown> | null) =>
+    edit({
+      ...storyboard,
+      scenes: storyboard.scenes.map((scene, i) => {
+        if (i !== index) {
+          return scene;
+        }
+        const { image: _old, ...rest } = scene;
+        return image ? { ...rest, image } : rest;
+      }),
     });
   const move = (index: number, by: -1 | 1) => {
     const scenes = [...storyboard.scenes];
@@ -287,6 +299,15 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
                   rows={2}
                 />
               </label>
+              {IMAGE_SCENES.has(String(scene.type)) && sceneImagesOffered(config) ? (
+                <SceneImage
+                  config={config}
+                  index={index}
+                  scene={scene}
+                  aspectRatio={String(storyboard.aspect_ratio ?? '')}
+                  onChange={(image) => setImage(index, image)}
+                />
+              ) : null}
               {own.length > 0 ? (
                 <ul role="alert" className="text-text-destructive text-xs">
                   {own.map((issue) => (
