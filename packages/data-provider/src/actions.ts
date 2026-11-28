@@ -122,20 +122,51 @@ function openAPISchemaToZod(
   if (schema.allOf?.length) {
     const members = conjuncts(schema, components, budget, depth);
     const type = members.find((member) => member.type)?.type;
-    const objectConstraints = members.some((member) => member.properties || member.required);
+    const objectConstraints = members.some(
+      (member) => member.properties || member.required || member.additionalProperties !== undefined,
+    );
     if (
       (type === 'object' || (!type && objectConstraints)) &&
       members.every((member) => !member.type || member.type === 'object')
     ) {
       const object = mergeFields(members, components, budget);
-      const validator = openAPISchemaToZod(
+      const fields = openAPISchemaToZod(
         { ...object, type: 'object' } as OpenAPISchema,
         components,
         budget,
         depth + 1,
         ancestors,
       );
-      if (type || !validator) {
+      let validator: z.ZodTypeAny =
+        fields instanceof z.ZodObject ? fields.passthrough() : z.object({}).passthrough();
+      let intersections = 0;
+      for (const member of members) {
+        const additional = member.additionalProperties;
+        if (additional === undefined || additional === true) {
+          continue;
+        }
+        if (++intersections > SCHEMA_DEPTH_LIMIT) {
+          throw new Error('OpenAPI intersection exceeds the conversion limit');
+        }
+        // A dictionary constraint exempts only keys declared by that same conjunct.
+        const known = Object.fromEntries(
+          Object.keys(member.properties ?? {}).map((key) => [key, z.unknown()]),
+        );
+        const dictionary = z.object(known);
+        if (additional === false) {
+          validator = validator.and(dictionary.strict());
+        } else {
+          const entry = openAPISchemaToZod(
+            resolveRef(additional, components) as OpenAPISchema,
+            components,
+            budget,
+            depth + 1,
+            ancestors,
+          );
+          validator = validator.and(dictionary.catchall(entry ?? z.unknown()));
+        }
+      }
+      if (type) {
         return validator;
       }
       // Without an explicit type, object keywords only constrain object instances.
