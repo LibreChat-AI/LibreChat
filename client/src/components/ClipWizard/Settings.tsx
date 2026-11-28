@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Play } from 'lucide-react';
-import { useAtom, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { Button, Dropdown, Spinner } from '@librechat/client';
 import type {
   TClipWizardConfigResponse,
@@ -9,8 +9,11 @@ import type {
   TClipWizardVoice,
 } from 'librechat-data-provider';
 import {
+  clipWizardDraftFailureAtom,
   clipWizardImagesAtom,
   clipWizardSettingsAtom,
+  clipWizardSettingsConfirmedAtom,
+  clipWizardStoryboardAtom,
   clipWizardStepAtom,
   clipWizardVoiceIdAtom,
   clipWizardOwnVoiceAtom,
@@ -18,6 +21,7 @@ import {
 import { useClipVoiceSampleMutation } from '~/data-provider';
 import StyleSamples, { StyleSample } from './StyleSamples';
 import { clipWizardErrorCode } from './errors';
+import { useClipWizardDraft } from './useDraft';
 import { useLocalize } from '~/hooks';
 import Notice from './Notice';
 import Model from './Model';
@@ -197,6 +201,10 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
   const [voiceId, setVoiceId] = useAtom(clipWizardVoiceIdAtom);
   const [ownVoice, setOwnVoice] = useAtom(clipWizardOwnVoiceAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
+  const setConfirmed = useSetAtom(clipWizardSettingsConfirmedAtom);
+  const storyboard = useAtomValue(clipWizardStoryboardAtom);
+  const failure = useAtomValue(clipWizardDraftFailureAtom);
+  const { write, drafting, canWrite } = useClipWizardDraft(config);
   const sample = useClipVoiceSampleMutation();
   const [state, setState] = useState<SampleState | undefined>();
   /** Samples already fetched in this visit; replaying one asks the server for nothing. */
@@ -312,11 +320,56 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
         )}
         {config.ownVoice.enabled ? <OwnVoice config={config} /> : null}
       </fieldset>
-      <div className="flex gap-2">
+      {storyboard ? null : (
+        <p className="text-text-secondary text-sm" data-testid="clipwizard-settings-before-draft">
+          {localize('com_clipwizard_settings_before_draft')}
+        </p>
+      )}
+      {drafting ? (
+        <p
+          role="status"
+          className="text-text-secondary text-sm"
+          data-testid="clipwizard-draft-loading"
+        >
+          {localize('com_clipwizard_draft_working')}
+        </p>
+      ) : null}
+      {failure?.code ? <Notice code={failure.code} /> : null}
+      {storyboard ? (
+        <p className="text-text-secondary text-xs" data-testid="clipwizard-settings-rewrite-hint">
+          {localize('com_clipwizard_settings_rewrite_hint')}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
         <Button variant="outline" onClick={() => setStep('topic')}>
           {localize('com_clipwizard_back')}
         </Button>
-        <Button onClick={() => setStep('storyboard')}>{localize('com_clipwizard_next')}</Button>
+        {storyboard ? (
+          <>
+            <Button
+              variant="outline"
+              onClick={() => write()}
+              disabled={!canWrite}
+              data-testid="clipwizard-rewrite"
+            >
+              {drafting ? <Spinner className="size-4" /> : null}
+              {localize('com_clipwizard_draft_again')}
+            </Button>
+            <Button
+              onClick={() => {
+                setConfirmed(true);
+                setStep('storyboard');
+              }}
+            >
+              {localize('com_clipwizard_next')}
+            </Button>
+          </>
+        ) : (
+          <Button onClick={() => write()} disabled={!canWrite}>
+            {drafting ? <Spinner className="size-4" /> : null}
+            {localize('com_clipwizard_draft_write')}
+          </Button>
+        )}
       </div>
     </section>
   );

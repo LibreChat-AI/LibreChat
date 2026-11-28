@@ -10,6 +10,7 @@ jest.mock('@librechat/client', () =>
   jest.requireActual<typeof import('test/clipwizard')>('test/clipwizard').withNativeDropdown(),
 );
 jest.mock('~/data-provider', () => ({
+  useDraftClipWizardMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useClipVoiceSampleMutation: () => ({ mutate: jest.fn() }),
   useClipStyleSampleQuery: () => ({ data: undefined, isLoading: false }),
   useVoiceUploadClipWizardMutation: () => ({ mutate: mockUpload, isLoading: false }),

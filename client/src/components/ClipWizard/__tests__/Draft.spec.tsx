@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
   clipWizardImagesAtom,
   clipWizardModelIdAtom,
+  clipWizardSettingsConfirmedAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
   clipWizardTopicAtom,
@@ -17,7 +18,10 @@ jest.mock('@librechat/client', () =>
 const mockDraft = jest.fn();
 let mockLoading = false;
 jest.mock('~/data-provider', () => ({
-  useDraftClipWizardMutation: () => ({ mutate: mockDraft, isLoading: mockLoading }),
+  useDraftClipWizardMutation: (hook: unknown) => ({
+    mutate: (vars: unknown) => mockDraft(vars, hook),
+    isLoading: mockLoading,
+  }),
 }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, unknown>) =>
@@ -29,6 +33,7 @@ const drafted = { title: 'Solar', scenes: [{ type: 'hook', narration: 'Hello' }]
 function mount() {
   const store = createStore();
   store.set(clipWizardTopicAtom, 'why solar is cheaper');
+  store.set(clipWizardSettingsConfirmedAtom, true);
   render(
     <Provider store={store}>
       <MemoryRouter>

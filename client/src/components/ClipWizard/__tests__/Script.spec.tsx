@@ -5,6 +5,7 @@ import {
   clipWizardModeAtom,
   clipWizardScriptAtom,
   clipWizardScriptResultAtom,
+  clipWizardSettingsConfirmedAtom,
 } from '~/store/clipWizard';
 import { wizardConfig as config } from 'test/clipwizard';
 import Topic, { estimateSpokenSec } from '../Topic';
@@ -14,7 +15,10 @@ jest.mock('@librechat/client', () =>
 );
 const mockDraft = jest.fn();
 jest.mock('~/data-provider', () => ({
-  useDraftClipWizardMutation: () => ({ mutate: mockDraft, isLoading: false }),
+  useDraftClipWizardMutation: (hook: unknown) => ({
+    mutate: (vars: unknown) => mockDraft(vars, hook),
+    isLoading: false,
+  }),
 }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, unknown>) =>
@@ -25,6 +29,7 @@ const SCRIPT = 'متن نریشن اول. '.repeat(40);
 
 function mount() {
   const store = createStore();
+  store.set(clipWizardSettingsConfirmedAtom, true);
   render(
     <Provider store={store}>
       <MemoryRouter>

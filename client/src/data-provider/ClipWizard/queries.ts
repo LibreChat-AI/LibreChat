@@ -67,13 +67,17 @@ export const useStartClipRenderMutation = (): UseMutationResult<
   );
 
 /** The model writes a storyboard from a topic; charged only after a usable result. */
-export const useDraftClipWizardMutation = (): UseMutationResult<
-  TClipWizardDraftResponse,
-  unknown,
-  TClipWizardDraftRequest
-> =>
-  useMutation([MutationKeys.clipWizardDraft], (payload: TClipWizardDraftRequest) =>
-    dataService.draftClipWizardStoryboard(payload),
+export const useDraftClipWizardMutation = (
+  /** Hook-level callbacks still run when the step that started the draft has been left */
+  options?: {
+    onSuccess?: (data: TClipWizardDraftResponse) => void;
+    onError?: (error: unknown) => void;
+  },
+): UseMutationResult<TClipWizardDraftResponse, unknown, TClipWizardDraftRequest> =>
+  useMutation(
+    [MutationKeys.clipWizardDraft],
+    (payload: TClipWizardDraftRequest) => dataService.draftClipWizardStoryboard(payload),
+    options,
   );
 
 /** One turn of the in-wizard chat; the reply may carry an edited storyboard. */

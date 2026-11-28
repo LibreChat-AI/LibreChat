@@ -1,24 +1,19 @@
 import { useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { Button, Spinner, Textarea } from '@librechat/client';
-import type {
-  TClipWizardConfigResponse,
-  TClipWizardErrorCode,
-  TClipWizardScriptLimits,
-} from 'librechat-data-provider';
+import type { TClipWizardConfigResponse } from 'librechat-data-provider';
 import type { ClipWizardStoryboardState } from '~/store/clipWizard';
 import {
-  clipWizardImagesAtom,
+  clipWizardDraftFailureAtom,
   clipWizardModeAtom,
   clipWizardScriptAtom,
   clipWizardScriptResultAtom,
-  clipWizardSettingsAtom,
+  clipWizardSettingsConfirmedAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
   clipWizardTopicAtom,
 } from '~/store/clipWizard';
-import { clipWizardErrorCode, clipWizardScriptLimits } from './errors';
-import { useDraftClipWizardMutation } from '~/data-provider';
+import { useClipWizardDraft } from './useDraft';
 import { useClipWizardModel } from './Model';
 import { useLocalize } from '~/hooks';
 import Notice from './Notice';
@@ -54,57 +49,31 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
   const [topic, setTopic] = useAtom(clipWizardTopicAtom);
   const [mode, setMode] = useAtom(clipWizardModeAtom);
   const [script, setScript] = useAtom(clipWizardScriptAtom);
-  const [tooLong, setTooLong] = useState<TClipWizardScriptLimits | null>(null);
+  const [failure, setFailure] = useAtom(clipWizardDraftFailureAtom);
   const [storyboard, setStoryboard] = useAtom(clipWizardStoryboardAtom);
+  const confirmed = useAtomValue(clipWizardSettingsConfirmedAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
   const setScriptResult = useSetAtom(clipWizardScriptResultAtom);
   const [text, setText] = useState(() => (storyboard ? JSON.stringify(storyboard, null, 2) : ''));
   const [invalid, setInvalid] = useState(false);
-  const settings = useAtomValue(clipWizardSettingsAtom);
-  const images = useAtomValue(clipWizardImagesAtom);
   const [modelId] = useClipWizardModel(config);
-  const draft = useDraftClipWizardMutation();
-  const [error, setError] = useState<TClipWizardErrorCode | null>(null);
+  const { write, drafting, canWrite, topicTooLong } = useClipWizardDraft(config);
+  const tooLong = failure?.tooLong ?? null;
+  const error = failure?.code ?? null;
   const isScript = mode === 'script';
   const input = isScript ? script : topic;
-  const tooShort = input.trim().length < 3;
   const { maxScriptChars, maxChatChars } = config.limits;
-  /** A long text in the topic tab is never cut: the user chooses to use it as «my text» */
-  const topicTooLong = !isScript && input.trim().length > maxChatChars;
 
-  const write = (part?: number) => {
-    if (tooShort || topicTooLong || !modelId || draft.isLoading) {
-      return;
+  /**
+   * The AI never writes with settings the user has not seen: the first time, the button leads to
+   * the settings step, which has the button that drafts.
+   */
+  const onWrite = (part?: number) => {
+    if (confirmed) {
+      write(part);
+    } else if (canWrite) {
+      setStep('settings');
     }
-    setError(null);
-    setTooLong(null);
-    draft.mutate(
-      {
-        topic: input.trim(),
-        ...(isScript ? { mode: 'script' as const } : {}),
-        ...(isScript && part != null ? { part } : {}),
-        settings: {
-          aspectRatio: settings.aspectRatio,
-          targetDurationSec: settings.targetDurationSec,
-        },
-        modelId,
-        images,
-      },
-      {
-        onSuccess: (result) => {
-          setStoryboard(result.storyboard as ClipWizardStoryboardState);
-          setScriptResult(result.script ?? null);
-          setText(JSON.stringify(result.storyboard, null, 2));
-          setStep('storyboard');
-        },
-        onError: (err) => {
-          const code = clipWizardErrorCode(err);
-          const limits = code === 'script_too_long' ? clipWizardScriptLimits(err) : null;
-          setTooLong(limits);
-          setError(limits ? null : code);
-        },
-      },
-    );
   };
 
   const useText = () => {
@@ -132,8 +101,7 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
             variant={mode === tab ? 'default' : 'outline'}
             onClick={() => {
               setMode(tab);
-              setTooLong(null);
-              setError(null);
+              setFailure(null);
             }}
           >
             {localize(tab === 'topic' ? 'com_clipwizard_mode_topic' : 'com_clipwizard_mode_script')}
@@ -154,7 +122,7 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
                 value={script}
                 onChange={(event) => {
                   setScript(event.target.value);
-                  setTooLong(null);
+                  setFailure(null);
                 }}
                 placeholder={localize('com_clipwizard_script_placeholder')}
                 rows={14}
@@ -187,14 +155,14 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
       <div className="flex flex-col gap-2">
         <div>
           <Button
-            onClick={() => write()}
-            disabled={tooShort || topicTooLong || !modelId || draft.isLoading}
+            onClick={() => onWrite()}
+            disabled={!canWrite}
           >
-            {draft.isLoading ? <Spinner className="size-4" /> : null}
+            {drafting ? <Spinner className="size-4" /> : null}
             {localize('com_clipwizard_draft_write')}
           </Button>
         </div>
-        {draft.isLoading ? (
+        {drafting ? (
           <p
             role="status"
             className="text-text-secondary text-sm"
@@ -203,7 +171,14 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
             {localize('com_clipwizard_draft_working')}
           </p>
         ) : (
-          <p className="text-text-secondary text-xs">{localize('com_clipwizard_draft_hint')}</p>
+          <>
+            {confirmed ? null : (
+              <p className="text-text-secondary text-xs" data-testid="clipwizard-settings-first">
+                {localize('com_clipwizard_draft_settings_first')}
+              </p>
+            )}
+            <p className="text-text-secondary text-xs">{localize('com_clipwizard_draft_hint')}</p>
+          </>
         )}
         {topicTooLong ? (
           <div
@@ -252,8 +227,8 @@ export default function Topic({ config }: { config: TClipWizardConfigResponse })
                 <Button
                   key={index}
                   variant="outline"
-                  onClick={() => write(index + 1)}
-                  disabled={!modelId || draft.isLoading}
+                  onClick={() => onWrite(index + 1)}
+                  disabled={!modelId || drafting}
                 >
                   {localize('com_clipwizard_script_long_part', {
                     0: index + 1,

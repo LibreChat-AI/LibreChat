@@ -3,6 +3,7 @@ import { Spinner } from '@librechat/client';
 import { useClipWizardConfigQuery } from '~/data-provider';
 import { clipWizardStepAtom } from '~/store/clipWizard';
 import { clipWizardErrorCode } from './errors';
+import { useClipWizardHistory } from './history';
 import { useLocalize } from '~/hooks';
 import Storyboard from './Storyboard';
 import Settings from './Settings';
@@ -16,6 +17,7 @@ import Topic from './Topic';
 export default function ClipWizard() {
   const localize = useLocalize();
   const step = useAtomValue(clipWizardStepAtom);
+  useClipWizardHistory();
   const { data, isLoading, error } = useClipWizardConfigQuery();
 
   let body: JSX.Element;

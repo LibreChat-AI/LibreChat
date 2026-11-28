@@ -4,6 +4,8 @@ import type {
   TClipWizardEstimateResponse,
   TClipWizardImages,
   TClipWizardPreviewResponse,
+  TClipWizardErrorCode,
+  TClipWizardScriptLimits,
   TClipWizardScriptResult,
 } from 'librechat-data-provider';
 
@@ -37,6 +39,18 @@ export const clipWizardScriptAtom = atom('');
 /** What became of the pasted script in the last draft, so the storyboard step can show what was kept */
 export const clipWizardScriptResultAtom = atom<TClipWizardScriptResult | null>(null);
 export const clipWizardSettingsAtom = atom<ClipWizardSettingsState>(DEFAULT_CLIP_WIZARD_SETTINGS);
+/**
+ * True once the user has been through the settings step (aspect ratio, length, voice, style), so
+ * the AI never drafts with settings they have not seen.
+ */
+export const clipWizardSettingsConfirmedAtom = atom(false);
+/** A draft is being written; kept here so it survives leaving and re-entering a step */
+export const clipWizardDraftingAtom = atom(false);
+/** Why the last draft failed, shown on whichever step the user is on */
+export const clipWizardDraftFailureAtom = atom<{
+  code: TClipWizardErrorCode | null;
+  tooLong: TClipWizardScriptLimits | null;
+} | null>(null);
 export const clipWizardStoryboardAtom = atom<ClipWizardStoryboardState | null>(null);
 /** A catalogue voice id; empty renders without narration */
 export const clipWizardVoiceIdAtom = atom('');
@@ -100,6 +114,9 @@ export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardScriptAtom, '');
   set(clipWizardScriptResultAtom, null);
   set(clipWizardSettingsAtom, DEFAULT_CLIP_WIZARD_SETTINGS);
+  set(clipWizardSettingsConfirmedAtom, false);
+  set(clipWizardDraftingAtom, false);
+  set(clipWizardDraftFailureAtom, null);
   set(clipWizardStoryboardAtom, null);
   set(clipWizardVoiceIdAtom, '');
   set(clipWizardOwnVoiceAtom, null);
