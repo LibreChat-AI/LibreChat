@@ -64,7 +64,7 @@ function createRequest(path: string, cookie?: string): Request {
 }
 
 it('forwards canonical public assets and refuses ambiguous paths before static serving', async () => {
-  const deps = { ...createDeps(), isTrashedFilePath: jest.fn().mockResolvedValue(true) };
+  const deps = { ...createDeps(), isTrashedImagePath: jest.fn().mockResolvedValue(true) };
   const middleware = createImageAuthorizationMiddleware({ secureImageLinks: false }, deps);
   const next = jest.fn();
   const res = createResponse();

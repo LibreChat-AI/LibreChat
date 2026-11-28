@@ -73,7 +73,7 @@ type OpenIdCookieAuthResult =
   | ({ status: 'authenticated'; userId: string } & TokenIssuance);
 
 export interface ImageAuthorizationDeps {
-  isTrashedFilePath?: (ownerId: string, paths: string[]) => Promise<boolean>;
+  isTrashedImagePath?: (ownerId: string, paths: string[]) => Promise<boolean>;
   parseCookies: (cookieHeader: string) => Record<string, string | undefined>;
   isOpenIdReuseEnabled: () => boolean;
   getBasePath: () => string;
@@ -450,7 +450,7 @@ export function createImageAuthorizationMiddleware(
   options: ImageAuthorizationOptions,
   deps: ImageAuthorizationDeps,
 ): RequestHandler {
-  if (!deps.getImageConfig && !deps.isTrashedFilePath && options.secureImageLinks === false) {
+  if (!deps.getImageConfig && !deps.isTrashedImagePath && options.secureImageLinks === false) {
     return (_req: Request, _res: Response, next: NextFunction): void => next();
   }
 
@@ -465,7 +465,7 @@ export function createImageAuthorizationMiddleware(
         if (options.secureImageLinks === false) {
           // Public assets may live outside owner directories. Only forward a path
           // that the static server will interpret without rewriting its segments.
-          if (deps.isTrashedFilePath) {
+          if (deps.isTrashedImagePath) {
             const raw = req.originalUrl.split(/[?#]/, 1)[0];
             let decoded: string;
             try {
@@ -500,7 +500,7 @@ export function createImageAuthorizationMiddleware(
       const [owner, trashed] = await runAsSystem(() =>
         Promise.all([
           deps.getUserById(imagePath.ownerId, IMAGE_USER_PROJECTION),
-          deps.isTrashedFilePath?.(
+          deps.isTrashedImagePath?.(
             imagePath.ownerId,
             basePath ? [...paths, ...paths.map((path) => basePath + path)] : paths,
           ),
