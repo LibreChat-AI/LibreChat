@@ -7,6 +7,22 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.34] - 2026-12-05
+
+### Added
+- **Environment reference for the clip and time-pack work since 0.40.15**: the Persian guide
+  `docs/saas/ENV_REFERENCE_FA.md` lists every environment variable and `clipTools`,
+  `mediaGeneration` and `timePack` key with its default, whether it is required, and the
+  `file:line` that reads it. Only `OPENROUTER_KEY` is required; `PEXELS_API_KEY`, the Higgsfield
+  keys, `CLAUDE_TIME_*` and the Remotion limits are optional. Linked from
+  `docs/saas/DEPLOY_COOLIFY.md`.
+
+### Changed
+- `.env.coolify.example` now shows `REMOTION_MAX_CONCURRENT=2`, matching the compose default
+  (the old example said 1, which silently kept one render at a time when copied into Coolify),
+  and lists `REMOTION_JOB_TIMEOUT_MAX_MS`, the Higgsfield variables and the clip wizard
+  rate-limit variables. `.env.example` comments point to the reference. No code behavior change.
+
 ## [0.40.33] - 2026-12-04
 
 ### Fixed
@@ -36,12 +52,12 @@ LibreChat versions are tracked separately in `package.json`.
 ## [0.40.32] - 2026-12-03
 
 ### Fixed
-- Clip wizard: Back no longer breaks the wizard. Causes: the step lived only in a Jotai atom, so
+- **Clip wizard Back no longer breaks the wizard**. Causes: the step lived only in a Jotai atom, so
   browser Back left `/clip` for the previous page; the draft result was handled by per-call
   `mutate` callbacks that react-query drops when the step unmounts, so a draft finished after
   Back was lost (and charged); the «too long» split offer lived in `Topic` local state; the
   topic step's Next led to an empty storyboard step.
-- «Write storyboard with AI» no longer skips the settings. Before: the topic step drafted at once
+- **«Write storyboard with AI» no longer skips the settings**. Before: the topic step drafted at once
   with the default 9:16 and 30 s and no voice or style check. Now the first click opens the
   settings step (aspect ratio, length, voice, style, image source) and the draft button there
   writes with them. After drafting the settings stay editable, with a warned «write again».
