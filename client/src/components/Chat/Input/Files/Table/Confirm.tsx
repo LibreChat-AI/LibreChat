@@ -31,7 +31,7 @@ export default function Confirm({
         className="w-11/12 max-w-md"
         onCloseAutoFocus={(event) => {
           const target = submitted.current
-            ? document.getElementById('files-filter')
+            ? document.getElementById('my-files-list')
             : triggerRef.current;
           if (target?.isConnected) {
             event.preventDefault();
