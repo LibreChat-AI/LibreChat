@@ -7,6 +7,28 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.29] - 2026-11-30
+
+### Added
+- Scene pictures in the clip wizard storyboard. Image, split and logo scenes get a «picture»
+  control: SVG drawn by the wizard model, an AI picture (set here, made at render and priced in the
+  storyboard estimate as before), or the user's own png, jpeg or webp. New endpoints
+  `POST /wizard/scene-svg` and `POST /wizard/scene-upload`; new storyboard image source
+  `{ "source": "svg", "svg": "..." }`.
+- `packages/api/src/clip/svg.ts`: an allowlist SVG sanitizer that rebuilds the document from a strict
+  tokenizer (no script, foreignObject, use, image, event attributes, href or external/data URLs;
+  SMIL and CSS animation only from an allowlist; size, element and depth caps), tested with hostile
+  fixtures. The render worker shows SVG as an image file, never inline HTML, re-checks SVG assets,
+  and serves `/media` with `nosniff` and a locked-down CSP.
+- Uploads are typed by their magic bytes (the claimed name and mime are ignored), capped by
+  `clipTools.wizard.sceneImages.maxUploadMb`, and saved as the signed-in user's own file.
+- Config `clipTools.wizard.sceneImages` (`svg`, `maxSvgKb`, `upload`, `maxUploadMb`). Both
+  features default to off.
+- Error code `invalid_image` with English and Persian copy.
+
+### Not included
+- Whole-story «make pictures for every scene» in one click; each scene is set on its own.
+
 ## [0.40.28] - 2026-11-30
 
 ### Added

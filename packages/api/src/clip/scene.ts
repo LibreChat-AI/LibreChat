@@ -3,6 +3,7 @@ import type { ClipOpenRouterVoice } from './voices';
 import type { ClipTheme } from './themes';
 import { resolveClipTheme } from './themes';
 import { resolveClipVoice } from './voices';
+import { sanitizeSvg } from './svg';
 
 /**
  * Storyboard v2: the model writes typed scenes; this module validates the tool input strictly
@@ -41,7 +42,9 @@ export type ClipAudioMode = 'none' | 'tts' | 'upload';
 export type ClipImageSource =
   | { source: 'file'; fileId: string }
   | { source: 'ai'; prompt: string }
-  | { source: 'stock'; query: string };
+  | { source: 'stock'; query: string }
+  /** Sanitized SVG markup (see `svg.ts`), sent to the worker as an image file */
+  | { source: 'svg'; svg: string };
 
 /** An image the job must fetch or generate before the render, by asset id. */
 export type ClipImageRef = { id: string } & ClipImageSource;
@@ -286,7 +289,20 @@ function image(ctx: Ctx, path: string, value: unknown, required: boolean): strin
     }
     return undefined;
   }
-  ctx.p.error(`${path}.source`, 'must be one of file, ai, stock');
+  if (value.source === 'svg') {
+    if (!ctx.config.wizard.sceneImages.svg) {
+      ctx.p.error(path, 'SVG pictures are turned off on this deployment');
+      return undefined;
+    }
+    const cleaned = sanitizeSvg(value.svg, { maxBytes: ctx.config.wizard.sceneImages.maxSvgKb * 1024 });
+    if (!cleaned.ok) {
+      ctx.p.error(`${path}.svg`, `is not a usable SVG (${cleaned.code})`);
+      return undefined;
+    }
+    ctx.images.push({ id, source: 'svg', svg: cleaned.svg });
+    return id;
+  }
+  ctx.p.error(`${path}.source`, 'must be one of file, ai, stock, svg');
   return undefined;
 }
 

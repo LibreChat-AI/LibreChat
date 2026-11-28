@@ -66,6 +66,11 @@ export function wizardConfigBody(
       maxScriptChars: config.wizard.llm.maxScriptChars,
     },
     aspectRatios: [...CLIP_ASPECT_RATIOS],
+    sceneImages: {
+      svg: config.wizard.sceneImages.svg,
+      upload: config.wizard.sceneImages.upload,
+      maxUploadMb: config.wizard.sceneImages.maxUploadMb,
+    },
     preview: config.preview,
     themes: CLIP_THEMES.map((id) => ({ id, label: CLIP_THEME_LABELS[id] })),
     imageSources: {

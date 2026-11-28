@@ -297,6 +297,29 @@ test('assets are written, served over the worker HTTP route and removed after th
   });
 });
 
+test('an SVG asset is accepted only when it holds nothing that can run or fetch', async () => {
+  const calls = {};
+  await withServer(fakeImpls(calls), async ({ base }) => {
+    const send = (svg) =>
+      post(base, {
+        storyboard: { title: 'p', scenes: [{ type: 'image', durationSec: 2, image: 'pic' }] },
+        assets: { pic: { kind: 'image', mime: 'image/svg+xml', base64: Buffer.from(svg).toString('base64') } },
+      });
+    const ok = await send('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1" fill="url(#g)"/></svg>');
+    assert.equal(ok.status, 202);
+    for (const bad of [
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect onclick="x()" width="1" height="1"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="http://evil.test/a.png"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://evil.test/a)"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div/></foreignObject></svg>',
+      '<html><body>not svg</body></html>',
+    ]) {
+      assert.equal((await send(bad)).status, 400, bad);
+    }
+  });
+});
+
 test('/media serves only registered files; unknown ids and traversal give 404', async () => {
   await withServer(fakeImpls(), async ({ base, server }) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'media-test-'));

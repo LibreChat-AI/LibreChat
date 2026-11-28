@@ -217,6 +217,16 @@ const MEDIA_TYPES = {
 };
 const ASSET_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/**
+ * A second check of an SVG asset (the api sanitizes it first): anything that could run or fetch
+ * is refused. An SVG is only ever shown through <Img>, an image context where scripts never run.
+ */
+const SVG_FORBIDDEN = /<\s*(script|foreignObject|iframe|object|embed|image|use|a)[\s>/]|\son[a-z]+\s*=|href\s*=|<!|<\?|javascript:|url\(\s*['"]?\s*(?!#)/i;
+const svgProblem = (base64) => {
+  const text = Buffer.from(base64, 'base64').toString('utf8');
+  return SVG_FORBIDDEN.test(text) || !/^\s*<svg[\s>]/.test(text);
+};
+
 /** Check the job's asset map shape; returns { kinds } for validation or an error string. */
 function inspectAssets(raw) {
   if (raw == null) {
@@ -236,6 +246,9 @@ function inspectAssets(raw) {
     }
     if (typeof asset.base64 !== 'string' || asset.base64.length < 16) {
       return `assets.${id}.base64: missing`;
+    }
+    if (asset.mime === 'image/svg+xml' && svgProblem(asset.base64)) {
+      return `assets.${id}: the SVG holds elements or URLs that are not allowed`;
     }
     kinds[id] = { kind: asset.kind };
   }
@@ -695,6 +708,8 @@ const serveMedia = (ctx, url, res) => {
         'Content-Length': stat.size,
         'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       });
       const stream = createReadStream(entry.file);
       stream.on('error', () => res.destroy());

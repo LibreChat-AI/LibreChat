@@ -121,6 +121,10 @@ export async function checkClipFiles(
       bytes += STOCK_IMAGE_BYTES;
       continue;
     }
+    if (ref.source === 'svg') {
+      bytes += Buffer.byteLength(ref.svg, 'utf8');
+      continue;
+    }
     const file = await deps.loadImage(req, ref.fileId);
     if (!file) {
       return `the image ${ref.fileId} was not found among the user's files. Use an id from the attached or generated images listed in the context.`;

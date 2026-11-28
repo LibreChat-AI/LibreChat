@@ -89,6 +89,14 @@ export async function previewWizardStoryboard(
   try {
     const assets: WorkerJobRequest['assets'] = {};
     for (const ref of parsed.images) {
+      if (ref.source === 'svg') {
+        assets[ref.id] = {
+          kind: 'image',
+          mime: 'image/svg+xml',
+          base64: Buffer.from(ref.svg, 'utf8').toString('base64'),
+        };
+        continue;
+      }
       const file = ref.source === 'file' ? await deps.loadImage(req, ref.fileId) : null;
       assets[ref.id] = file
         ? { kind: 'image', mime: file.type, base64: file.buffer.toString('base64') }

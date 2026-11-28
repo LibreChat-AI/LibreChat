@@ -10,6 +10,7 @@ const {
   createRemotionServiceClient,
   getAppConfigOptionsFromUser,
 } = require('@librechat/api');
+const { MEDIA_TRANSACTION_CONTEXTS } = require('librechat-data-provider');
 const { getAppConfig } = require('~/server/services/Config');
 const { saveGeneratedMedia } = require('~/server/services/Files/process');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -72,6 +73,9 @@ const clipWizard = createClipWizard({
   images,
   narration,
   llm,
+  /** A user's own scene picture is saved as their file; loadImage only reads files they own. */
+  saveUpload: (req, file) =>
+    saveGeneratedMedia(req, { ...file, context: MEDIA_TRANSACTION_CONTEXTS.image }),
   /** Voice samples are made once for everyone and kept across restarts. */
   voiceSamples: { find: db.findClipVoiceSample, save: db.saveClipVoiceSample },
   /** AI image model samples (a platform cost, behind clipTools.wizard.images.modelSamples). */
