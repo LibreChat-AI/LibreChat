@@ -90,10 +90,13 @@ function createHandlers(overrides: Partial<AdminRolesDeps> = {}) {
     createRoleByName: methods.createRoleByName,
     updateRoleByName: methods.updateRoleByName,
     updateAccessPermissions: methods.updateAccessPermissions,
+    getRoleForDeletion: methods.getRoleForDeletion,
     deleteRoleByName: methods.deleteRoleByName,
     findUser: methods.findUser,
     updateUser: methods.updateUser,
     prepareRoleMembers: methods.prepareRoleMembers,
+    confirmRoleProfile: methods.confirmRoleProfile,
+    prepareRoleRename: methods.prepareRoleRename,
     reserveRoleRename: methods.reserveRoleRename,
     settleRoleRename: methods.settleRoleRename,
     listUsersByRole: methods.listUsersByRole,
@@ -104,7 +107,7 @@ function createHandlers(overrides: Partial<AdminRolesDeps> = {}) {
     restoreConfig: methods.restoreConfig,
     findConfigByPrincipal: methods.findConfigByPrincipal,
     findGrantsForPrincipal: methods.findGrantsForPrincipal,
-    renameConfigPrincipal: methods.renameConfigPrincipal,
+    renameConfigPrincipal: methods.moveRoleProfile,
     moveGrantsToPrincipal: methods.moveGrantsToPrincipal,
     restoreMovedGrants: methods.restoreMovedGrants,
     moveAclEntriesToPrincipal: methods.moveAclEntriesToPrincipal,
@@ -233,6 +236,175 @@ async function keyedBy(name: string) {
 
 const nothing = { role: null, members: [], profile: null, grants: [], aclEntries: [] };
 
+describe('interrupted role authorization cascades', () => {
+  async function interrupt() {
+    const token = await methods.reserveRoleRename('editor', 'writer');
+    if (!token) throw new Error('Missing reservation');
+    await methods.prepareRoleRename(token);
+    await methods.updateRoleByName(
+      'editor',
+      { name: 'writer', description: 'New' },
+      {
+        renameToken: token,
+      },
+    );
+    return token;
+  }
+
+  const expire = () =>
+    mongoose.models.Role.updateOne({ name: 'writer' }, { $set: { 'rename.expires': new Date(0) } });
+
+  it('@scenario:roll-forward completes a partial move under the persisted name', async () => {
+    await seedRole('editor');
+    const before = await keyedBy('editor');
+    const token = await interrupt();
+    await methods.moveRoleProfile(PrincipalType.ROLE, 'editor', 'writer');
+    await methods.confirmRoleProfile(token);
+    await methods.moveGrantsToPrincipal(PrincipalType.ROLE, 'editor', 'writer');
+    await expire();
+
+    const invalidate = jest.fn().mockResolvedValue(undefined);
+    await dataSchemas
+      .createMethods(mongoose)
+      .withRoleRecovery(invalidate)
+      .createRoleByName({ name: 'editor' });
+    expect(invalidate).toHaveBeenCalledWith(undefined);
+    expect(await keyedBy('writer')).toEqual({
+      ...before,
+      role: { name: 'writer', description: 'New' },
+    });
+    expect(await keyedBy('editor')).toEqual({
+      ...nothing,
+      role: { name: 'editor', description: '' },
+    });
+  });
+
+  it('@scenario:destination-conflict restores the old name and preserves independent destination records', async () => {
+    await seedRole('editor');
+    const before = await keyedBy('editor');
+    await interrupt();
+    await setWelcome('writer', 'independent');
+    await methods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: 'writer',
+      capability: dataSchemas.SystemCapabilities.READ_CONFIGS,
+    });
+    const other = new Types.ObjectId();
+    await methods.grantPermission(
+      PrincipalType.ROLE,
+      'writer',
+      ResourceType.AGENT,
+      other,
+      PermissionBits.VIEW,
+    );
+    await expire();
+
+    await dataSchemas.createMethods(mongoose).createRoleByName({ name: 'writer' });
+    expect(await keyedBy('editor')).toEqual(before);
+    expect(await keyedBy('writer')).toMatchObject({
+      aclEntries: [other.toString()],
+      grants: [dataSchemas.SystemCapabilities.READ_CONFIGS],
+    });
+    expect(await profileLayout()).toEqual(['-/editor: hello editor', '-/writer: independent']);
+  });
+
+  it('@scenario:late-authorization includes authorization identities acknowledged after the initial journal snapshot', async () => {
+    await methods.createRoleByName({ name: 'editor' });
+    const token = await methods.reserveRoleRename('editor', 'writer');
+    if (!token) throw new Error('Missing reservation');
+    await methods.prepareRoleRename(token);
+    const resource = new Types.ObjectId();
+    await methods.grantPermission(
+      PrincipalType.ROLE,
+      'editor',
+      ResourceType.AGENT,
+      resource,
+      PermissionBits.VIEW,
+    );
+    await methods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: 'editor',
+      capability: dataSchemas.SystemCapabilities.READ_CONFIGS,
+    });
+    await methods.updateRoleByName('editor', { name: 'writer' }, { renameToken: token });
+    await methods.confirmRoleProfile(token);
+    await methods.settleRoleRename(token, true);
+    expect(await keyedBy('writer')).toMatchObject({
+      grants: [dataSchemas.SystemCapabilities.READ_CONFIGS],
+      aclEntries: [resource.toString()],
+    });
+    expect(await keyedBy('editor')).toEqual(nothing);
+  });
+
+  it('@scenario:primary-deletion reads the initial and recovered deletion identity from the primary', async () => {
+    await seedRole('editor');
+    await interrupt();
+    await expire();
+    const read = jest.spyOn(mongoose.models.Role.collection, 'findOne');
+    try {
+      expect((await methods.getRoleForDeletion('writer'))?.name).toBe('writer');
+      const lookups = read.mock.calls.filter(([filter]) => filter?.name === 'writer');
+      expect(lookups).toHaveLength(2);
+      for (const [, options] of lookups) {
+        expect(options?.readPreference).toMatchObject({ mode: 'primary' });
+      }
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('@scenario:recover-before-delete finishes recovery before deletion takes its dependent snapshots', async () => {
+    await seedRole('editor');
+    await interrupt();
+    await expire();
+    const snapshot = jest.fn(methods.findGrantsForPrincipal);
+    const result = mockRes();
+    await createHandlers({ findGrantsForPrincipal: snapshot }).deleteRole(
+      roleRequest('writer', {}),
+      result,
+    );
+    expect(result.statusCode).toBe(200);
+    expect(snapshot).toHaveBeenCalledWith(PrincipalType.ROLE, 'writer', { tenantId: undefined });
+    expect(await snapshot.mock.results[0].value).toHaveLength(1);
+    expect(await keyedBy('writer')).toEqual(nothing);
+  });
+
+  it('@scenario:retry-recovery converges if the process exits after moving the profile during recovery', async () => {
+    await seedRole('editor');
+    const before = await keyedBy('editor');
+    await interrupt();
+    await expire();
+    const collection = mongoose.models.Role.collection;
+    const original = collection.updateOne.bind(collection);
+    const failure = jest.spyOn(collection, 'updateOne').mockImplementation((...args) => {
+      const changes = args[1];
+      if ('$set' in changes && changes.$set?.['rename.profileConfirmed']) {
+        throw new Error('simulated process exit');
+      }
+      return original(...args);
+    });
+    const invalidate = jest.fn().mockRejectedValue(new Error('cache unavailable'));
+    try {
+      await expect(
+        dataSchemas
+          .createMethods(mongoose)
+          .withRoleRecovery(invalidate)
+          .createRoleByName({ name: 'editor' }),
+      ).rejects.toThrow('simulated process exit');
+      expect(invalidate).toHaveBeenCalledWith(undefined);
+    } finally {
+      failure.mockRestore();
+    }
+    expect(await profileLayout()).toEqual(['-/writer: hello editor']);
+    await expire();
+    await dataSchemas.createMethods(mongoose).createRoleByName({ name: 'editor' });
+    expect(await keyedBy('writer')).toEqual({
+      ...before,
+      role: { name: 'writer', description: 'New' },
+    });
+  });
+});
+
 describe('role rename moves what is keyed by the role name', () => {
   it('@scenario:acknowledged-members-follow-renames carries a membership acknowledged before the role document changes name', async () => {
     await methods.createRoleByName({ name: 'editor', permissions: {} });
@@ -358,7 +530,7 @@ describe('role rename moves what is keyed by the role name', () => {
         await methods.patchConfigFields(principalType, to, PrincipalModel.ROLE, {
           'interface.customWelcome': 'racer',
         });
-        return methods.renameConfigPrincipal(principalType, from, to);
+        return methods.moveRoleProfile(principalType, from, to);
       },
     });
 
@@ -372,6 +544,24 @@ describe('role rename moves what is keyed by the role name', () => {
     expect(writer.grants).toEqual([]);
     expect(writer.aclEntries).toEqual([]);
     expect((await rename(createHandlers(), 'editor', { name: 'another' })).statusCode).toBe(200);
+  });
+
+  it('@scenario:destination-conflict rejects an independent destination profile when the journaled source was deleted', async () => {
+    await seedRole('editor');
+    const handlers = createHandlers({
+      renameConfigPrincipal: async (...args) => {
+        await methods.deleteConfig(PrincipalType.ROLE, 'editor');
+        await setWelcome('writer', 'independent');
+        return methods.moveRoleProfile(...args);
+      },
+    });
+
+    const res = await rename(handlers, 'editor', { name: 'writer' });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body?.code).toBe('ROLE_CONFIG_CONFLICT');
+    expect((await keyedBy('editor')).role?.name).toBe('editor');
+    expect(await profileLayout()).toEqual(['-/writer: independent']);
   });
 
   it('reports a profile move that kept losing races as a failed rename, not a conflict', async () => {
@@ -473,6 +663,42 @@ describe('a rename that rolls back undoes only what it changed', () => {
       },
     });
 
+  it('@scenario:superseded-grant keeps both names reserved until an unconfirmed grant rollback is reconciled', async () => {
+    await seedRole('editor');
+    const duplicate = {
+      principalType: PrincipalType.ROLE,
+      principalId: 'writer',
+      capability: dataSchemas.SystemCapabilities.READ_USERS,
+    };
+    await methods.grantCapability(duplicate);
+    const handlers = createHandlers({
+      moveAclEntriesToPrincipal: failingAclMove,
+      restoreMovedGrants: async () => {
+        throw new Error('grant restoration interrupted');
+      },
+    });
+    expect((await rename(handlers, 'editor', { name: 'writer' })).statusCode).toBe(500);
+    const expire = () =>
+      mongoose.models.Role.updateOne(
+        { name: 'editor' },
+        { $set: { 'rename.expires': new Date(0) } },
+      );
+    await expire();
+    const restarted = dataSchemas.createMethods(mongoose);
+    await expect(restarted.createRoleByName({ name: 'writer' })).rejects.toThrow(
+      dataSchemas.RoleConflictError,
+    );
+    expect(await grantLayout()).toEqual([`-/writer: ${duplicate.capability}`]);
+
+    await methods.grantCapability({ ...duplicate, principalId: 'editor' });
+    await expire();
+    await restarted.createRoleByName({ name: 'writer' });
+    expect(await grantLayout()).toEqual([
+      `-/editor: ${duplicate.capability}`,
+      `-/writer: ${duplicate.capability}`,
+    ]);
+  });
+
   it('never re-creates a moved grant that another admin revoked before the rollback', async () => {
     await seedRole('editor');
     await methods.grantCapability({
@@ -508,8 +734,8 @@ describe('a rename that rolls back undoes only what it changed', () => {
     /** Another admin removes the moved profile and writes one of their own for the new name. */
     const handlers = createHandlers({
       renameConfigPrincipal: async (principalType, from, to, options) => {
-        const moved = await methods.renameConfigPrincipal(principalType, from, to, options);
-        if (!options) {
+        const moved = await methods.moveRoleProfile(principalType, from, to, options);
+        if (from === 'editor') {
           await methods.deleteConfig(principalType, to);
           await setWelcome(to, 'theirs');
         }
@@ -529,8 +755,8 @@ describe('a rename that rolls back undoes only what it changed', () => {
     await seedRole('editor');
     const handlers = createHandlers({
       renameConfigPrincipal: async (principalType, from, to, options) => {
-        const moved = await methods.renameConfigPrincipal(principalType, from, to, options);
-        if (!options) {
+        const moved = await methods.moveRoleProfile(principalType, from, to, options);
+        if (from === 'editor') {
           await setWelcome(to, 'edited');
         }
         return moved;
