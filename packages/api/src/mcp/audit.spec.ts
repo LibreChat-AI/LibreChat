@@ -37,7 +37,7 @@ describe('createMCPServerAuditor', () => {
         action: 'mcp_server.created',
         serverName: 'srv',
       }),
-    ).rejects.toThrow('audit unavailable');
+    ).rejects.toThrow('Failed to record audit entry');
   });
 
   it('lists no fields for a delete', async () => {

@@ -90,17 +90,21 @@ export function createAdminAuditEmitter(options: {
       tenantId: 'tenantId' in event ? event.tenantId : req.user?.tenantId,
     };
     /** Outcome and revocation writers omit the policy to remain best effort. */
-    if ('failClosed' in options && resolveAuditPolicy(req, failClosed)) {
-      await recordAuditEntry(input, { failClosed: true });
-      return;
-    }
+    const required = 'failClosed' in options && resolveAuditPolicy(req, failClosed);
     try {
-      await recordAuditEntry(input);
+      if (required) {
+        await recordAuditEntry(input, { failClosed: true });
+      } else {
+        await recordAuditEntry(input);
+      }
     } catch (err) {
       logger.error(
         `${logPrefix} audit write failed for ${event.action}`,
         getSafeErrorMetadata(err),
       );
+      if (required) {
+        throw new Error('Failed to record audit entry');
+      }
     }
   };
 }
