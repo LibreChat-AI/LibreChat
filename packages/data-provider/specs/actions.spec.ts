@@ -1591,7 +1591,6 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
 
   describe('path-item level parameters', () => {
     it('keeps operation and body fields when an inherited name is ambiguous', async () => {
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
       const post = jest.fn();
       mockedAxios.create.mockReturnValue({ post } as unknown as ReturnType<typeof axios.create>);
       const { functionSignatures, requestBuilders } = openapiToFunction({
@@ -1617,12 +1616,115 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
           },
         },
       });
-      expect(functionSignatures[0].parameters.required).toEqual(['id']);
-      expect(warn).toHaveBeenCalledTimes(2);
-      await requestBuilders.update.setParams({ id: 3, note: 'hello' }).execute();
+      expect(functionSignatures[0].parameters.required.sort()).toEqual([
+        'header_note',
+        'id',
+        'query_id',
+      ]);
+      await requestBuilders.update
+        .setParams({ id: 3, query_id: 'abc', header_note: 4, note: 'hello' })
+        .execute();
       expect(post).toHaveBeenCalledWith(
         'https://api.example.com/items/3',
         { note: 'hello' },
+        { headers: { 'Content-Type': 'application/json', note: '4' }, params: { id: 'abc' } },
+      );
+    });
+
+    it('@scenario:aliases routes a stable path alias around declared names', async () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/items/{id}': {
+            get: {
+              operationId: 'read',
+              parameters: [
+                { in: 'path', name: 'id', required: true, schema: { type: 'string' } },
+                { in: 'query', name: 'id', schema: { type: 'number' } },
+                { in: 'query', name: 'path_id', schema: { type: 'string' } },
+              ],
+              responses: {},
+            },
+          },
+        },
+      };
+      const get = jest.fn();
+      mockedAxios.create.mockReturnValue({ get } as unknown as ReturnType<typeof axios.create>);
+      const { functionSignatures, requestBuilders } = openapiToFunction(spec);
+      expect(openapiToFunction(spec).functionSignatures).toEqual(functionSignatures);
+      expect(functionSignatures[0].parameters.properties).toMatchObject({
+        id: { description: expect.stringContaining('query') },
+        path_id_2: { description: expect.stringContaining('path') },
+      });
+      await requestBuilders.read.setParams({ id: 3, path_id_2: 'a/b', path_id: 'keep' }).execute();
+      expect(get).toHaveBeenCalledWith('https://api.example.com/items/a%2Fb', {
+        headers: {},
+        params: { id: 3, path_id: 'keep' },
+      });
+    });
+
+    it('@scenario:body validates dictionary and closed body policies after routing', () => {
+      const compile = (schema: OpenAPIV3.SchemaObject) =>
+        openapiToFunction(
+          {
+            ...baseSpec,
+            paths: {
+              '/': {
+                post: {
+                  operationId: 'update',
+                  parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }],
+                  requestBody: { content: { 'application/json': { schema } } },
+                  responses: {},
+                },
+              },
+            },
+          },
+          true,
+        ).zodSchemas!.update;
+      const dictionary = compile({ type: 'object', additionalProperties: { type: 'integer' } });
+      expect(dictionary.parse({ q: 'text', score: 3 })).toEqual({ q: 'text', score: 3 });
+      expect(dictionary.safeParse({ score: 'bad' }).success).toBe(false);
+      const closed = { type: 'object', additionalProperties: false } as const;
+      expect(compile(closed).safeParse({ q: 'ok' }).success).toBe(true);
+      expect(compile(closed).safeParse({ extra: 3 }).success).toBe(false);
+      expect(
+        compile({ properties: { name: { type: 'string' } }, allOf: [closed] }).safeParse({
+          name: 'n',
+        }).success,
+      ).toBe(false);
+    });
+
+    it('@scenario:body checks a dictionary-only body before sending the request', async () => {
+      const post = jest.fn();
+      mockedAxios.create.mockReturnValue({ post } as unknown as ReturnType<typeof axios.create>);
+      const { requestBuilders, zodSchemas } = openapiToFunction(
+        {
+          ...baseSpec,
+          paths: {
+            '/scores': {
+              post: {
+                operationId: 'scores',
+                requestBody: {
+                  content: {
+                    'application/json': {
+                      schema: { type: 'object', additionalProperties: { type: 'integer' } },
+                    },
+                  },
+                },
+                responses: {},
+              },
+            },
+          },
+        },
+        true,
+      );
+      expect(zodSchemas?.scores.parse({ points: 2 })).toEqual({ points: 2 });
+      await expect(requestBuilders.scores.setParams({ points: 'two' }).execute()).rejects.toThrow();
+      expect(post).not.toHaveBeenCalled();
+      await requestBuilders.scores.setParams({ points: 2 }).execute();
+      expect(post).toHaveBeenCalledWith(
+        'https://api.example.com/scores',
+        { points: 2 },
         { headers: { 'Content-Type': 'application/json' }, params: {} },
       );
     });
