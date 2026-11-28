@@ -705,15 +705,18 @@ export function openapiToFunction(
         const policies = members.flatMap((member) =>
           member.additionalProperties === undefined ? [] : [member.additionalProperties],
         );
-        if (policies.length) {
+        const required = new Set(resolvedSchema.required);
+        if (policies.length || required.size) {
           const schemas = policies
             .filter(
               (policy): policy is OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject =>
                 typeof policy === 'object',
             )
             .map((policy) => resolveRef(policy, openapiSpec.components));
-          parametersSchema.additionalProperties =
-            schemas.length > 1 ? { allOf: schemas } : (schemas[0] ?? true);
+          if (policies.length) {
+            parametersSchema.additionalProperties =
+              schemas.length > 1 ? { allOf: schemas } : (schemas[0] ?? true);
+          }
           if (policies.includes(false)) {
             parametersSchema.additionalProperties = false;
           }
@@ -737,6 +740,11 @@ export function openapiToFunction(
             throw new Error('OpenAPI intersection exceeds the conversion limit');
           }
           bodyPolicy = z.record(z.string(), z.unknown()).superRefine((values, ctx) => {
+            for (const key of required) {
+              if (!Object.prototype.hasOwnProperty.call(values, key)) {
+                ctx.addIssue({ code: 'custom', path: [key], message: 'Required body field' });
+              }
+            }
             for (const [key, value] of Object.entries(values)) {
               for (const { declared, entry } of checks) {
                 if (declared.has(key)) {
@@ -775,6 +783,18 @@ export function openapiToFunction(
           required: param.required,
           description: param.description,
         }));
+      const implicit = [...new Set(resolvedSchema.required)].filter(
+        (name) => !Object.prototype.hasOwnProperty.call(resolvedSchema.properties ?? {}, name),
+      );
+      fields.unshift(
+        ...implicit.map((name) => ({
+          name,
+          location: 'body' as const,
+          required: true,
+          schema: {},
+          description: undefined,
+        })),
+      );
       for (const [name, property] of Object.entries(resolvedSchema.properties ?? {})) {
         fields.push({
           name,
@@ -849,10 +869,12 @@ export function openapiToFunction(
           const envelope = schema instanceof z.ZodObject ? schema : z.object({});
           zodSchemas[operationId] = envelope.passthrough().superRefine((args, ctx) => {
             const body = Object.fromEntries(
-              Object.entries(args).filter(
-                ([key]) =>
-                  paramLocations[key] === 'body' || (!paramLocations[key] && method !== 'get'),
-              ),
+              Object.entries(args)
+                .filter(
+                  ([key]) =>
+                    paramLocations[key] === 'body' || (!paramLocations[key] && method !== 'get'),
+                )
+                .map(([key, value]) => [aliases.get(key) ?? key, value]),
             );
             const result = policy.safeParse(body);
             if (!result.success) {

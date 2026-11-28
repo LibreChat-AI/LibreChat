@@ -1684,6 +1684,13 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
       const dictionary = compile({ type: 'object', additionalProperties: { type: 'integer' } });
       expect(dictionary.parse({ q: 'text', score: 3 })).toEqual({ q: 'text', score: 3 });
       expect(dictionary.safeParse({ score: 'bad' }).success).toBe(false);
+      const required = compile({
+        type: 'object',
+        required: ['token'],
+        additionalProperties: { type: 'string' },
+      });
+      expect(required.safeParse({}).success).toBe(false);
+      expect(required.safeParse({ token: 'ok' }).success).toBe(true);
       const closed = { type: 'object', additionalProperties: false } as const;
       expect(compile(closed).safeParse({ q: 'ok' }).success).toBe(true);
       expect(compile(closed).safeParse({ extra: 3 }).success).toBe(false);
