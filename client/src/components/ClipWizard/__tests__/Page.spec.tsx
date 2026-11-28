@@ -47,6 +47,6 @@ describe('ClipWizard page', () => {
     mount();
     expect(screen.getByTestId('clipwizard-step-topic')).toHaveAttribute('aria-current', 'step');
     expect(screen.getByRole('button', { name: 'com_clipwizard_draft_write' })).toBeInTheDocument();
-    expect(screen.getByLabelText('com_clipwizard_chat_label')).toBeInTheDocument();
+    expect(screen.queryByLabelText('com_clipwizard_chat_label')).toBeNull();
   });
 });

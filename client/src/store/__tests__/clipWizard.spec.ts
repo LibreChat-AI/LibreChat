@@ -1,7 +1,8 @@
 import { createStore } from 'jotai';
 import {
   clipWizardJobIdAtom,
-  clipWizardChatAtom,
+  clipWizardAiEditAtom,
+  clipWizardAiUndoAtom,
   clipWizardEstimateAtom,
   clipWizardImagesAtom,
   clipWizardModelIdAtom,
@@ -32,7 +33,8 @@ describe('clip wizard store', () => {
     store.set(clipWizardVoiceIdAtom, 'eleven-sarah');
     store.set(clipWizardModelIdAtom, 'some-model');
     store.set(clipWizardImagesAtom, { source: 'openrouter', modelId: 'm', maxCredits: 5 });
-    store.set(clipWizardChatAtom, [{ id: 1, role: 'user', content: 'hi' }]);
+    store.set(clipWizardAiEditAtom, { target: { kind: 'storyboard' }, instruction: 'hi' });
+    store.set(clipWizardAiUndoAtom, { before: { scenes: [] }, after: { scenes: [] }, reply: 'r' });
     store.set(clipWizardJobIdAtom, 'job-1');
     store.set(resetClipWizardAtom);
     expect(store.get(clipWizardStepAtom)).toBe('topic');
@@ -42,7 +44,8 @@ describe('clip wizard store', () => {
     expect(store.get(clipWizardVoiceIdAtom)).toBe('');
     expect(store.get(clipWizardModelIdAtom)).toBe('');
     expect(store.get(clipWizardImagesAtom)).toEqual({ source: 'builtin' });
-    expect(store.get(clipWizardChatAtom)).toEqual([]);
+    expect(store.get(clipWizardAiEditAtom)).toBeNull();
+    expect(store.get(clipWizardAiUndoAtom)).toBeNull();
     expect(store.get(clipWizardEstimateAtom)).toBeNull();
     expect(store.get(clipWizardJobIdAtom)).toBeNull();
   });

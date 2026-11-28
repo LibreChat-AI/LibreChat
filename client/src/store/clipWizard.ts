@@ -1,5 +1,6 @@
 import { atom } from 'jotai';
 import type {
+  TClipWizardEditTarget,
   TClipWizardEstimateResponse,
   TClipWizardImages,
   TClipWizardPreviewResponse,
@@ -43,15 +44,21 @@ export const clipWizardModelIdAtom = atom('');
 export const DEFAULT_CLIP_WIZARD_IMAGES: TClipWizardImages = { source: 'builtin' };
 export const clipWizardImagesAtom = atom<TClipWizardImages>(DEFAULT_CLIP_WIZARD_IMAGES);
 
-export interface ClipWizardChatMessage {
-  id: number;
-  role: 'user' | 'assistant';
-  content: string;
-  /** The reply carried a new storyboard, which replaced the one on screen */
-  updated?: boolean;
-}
-/** The in-wizard chat with the model; it never touches the normal chat */
-export const clipWizardChatAtom = atom<ClipWizardChatMessage[]>([]);
+/** The AI edit prompt box that is open: what it targets and what the user has typed so far */
+export const clipWizardAiEditAtom = atom<{
+  target: TClipWizardEditTarget;
+  instruction: string;
+} | null>(null);
+
+/**
+ * The last AI change. It can be undone only while the storyboard on screen is still `after`; any
+ * manual edit makes a new object and hides the undo.
+ */
+export const clipWizardAiUndoAtom = atom<{
+  before: ClipWizardStoryboardState;
+  after: ClipWizardStoryboardState;
+  reply: string;
+} | null>(null);
 
 /**
  * The storyboard object the server last approved. A storyboard counts as checked only while it
@@ -88,7 +95,8 @@ export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardVoiceIdAtom, '');
   set(clipWizardModelIdAtom, '');
   set(clipWizardImagesAtom, DEFAULT_CLIP_WIZARD_IMAGES);
-  set(clipWizardChatAtom, []);
+  set(clipWizardAiEditAtom, null);
+  set(clipWizardAiUndoAtom, null);
   set(clipWizardCheckedAtom, null);
   set(clipWizardEstimateAtom, null);
   set(clipWizardPreviewAtom, null);

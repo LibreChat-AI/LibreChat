@@ -2,6 +2,7 @@ import type {
   TClipWizardChatResponse,
   TClipWizardConfigResponse,
   TClipWizardDraftResponse,
+  TClipWizardEditResponse,
   TClipWizardEstimateResponse,
   TClipWizardPreviewResponse,
   TClipWizardStyleSampleResponse,
@@ -12,6 +13,7 @@ import type {
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
 import { draftStoryboard, chatStoryboard } from './draft';
+import { editStoryboard } from './edit';
 import { validateWizardStoryboard } from './validate';
 import { previewWizardStoryboard } from './preview';
 import { createStyleSampler } from './styleSample';
@@ -42,6 +44,7 @@ export interface ClipWizard {
   render: (req: ServerRequest) => Promise<WizardReply<TClipWizardRenderResponse | WizardErrorBody>>;
   draft: (req: ServerRequest) => Promise<WizardReply<TClipWizardDraftResponse | WizardErrorBody>>;
   chat: (req: ServerRequest) => Promise<WizardReply<TClipWizardChatResponse | WizardErrorBody>>;
+  edit: (req: ServerRequest) => Promise<WizardReply<TClipWizardEditResponse | WizardErrorBody>>;
   estimate: (
     req: ServerRequest,
   ) => Promise<WizardReply<TClipWizardEstimateResponse | WizardErrorBody>>;
@@ -80,6 +83,7 @@ export function createClipWizard(deps: ClipWizardDeps): ClipWizard {
     render: (req: ServerRequest) => startWizardRender(req, deps),
     draft: (req: ServerRequest) => draftStoryboard(req, deps),
     chat: (req: ServerRequest) => chatStoryboard(req, deps),
+    edit: (req: ServerRequest) => editStoryboard(req, deps),
     estimate: (req: ServerRequest) => estimateStoryboard(req, deps),
   };
 }

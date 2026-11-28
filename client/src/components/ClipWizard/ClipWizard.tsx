@@ -11,7 +11,6 @@ import Render from './Render';
 import Notice from './Notice';
 import Steps from './Steps';
 import Topic from './Topic';
-import Chat from './Chat';
 
 /** The clip builder page: a step-by-step wizard from topic to render. */
 export default function ClipWizard() {
@@ -42,7 +41,6 @@ export default function ClipWizard() {
         {step === 'storyboard' ? <Storyboard config={data} /> : null}
         {step === 'preview' ? <Preview config={data} /> : null}
         {step === 'render' ? <Render /> : null}
-        <Chat config={data} />
       </>
     );
   }
