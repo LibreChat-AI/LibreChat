@@ -2,13 +2,7 @@ import { Suspense, useMemo, Fragment } from 'react';
 import { DelayedRender } from '@librechat/client';
 import { ContentTypes } from 'librechat-data-provider';
 import { MessagePartIndex } from '@librechat/chat/react';
-import type {
-  Agents,
-  TMessage,
-  TAttachment,
-  SearchResultData,
-  TMessageContentParts,
-} from 'librechat-data-provider';
+import type { Agents, TMessage, TAttachment, SearchResultData } from 'librechat-data-provider';
 import type { ReactNode, ReactElement } from 'react';
 import { ErrorSourceProvider } from '~/components/Messages/Content/Error/source';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
@@ -45,7 +39,7 @@ const SearchContent = ({
   const attachmentMap = useMemo(() => mapAttachments(attachments ?? []), [attachments]);
 
   if (Array.isArray(message.content) && message.content.length > 0) {
-    const parts = message.content.filter((part): part is TMessageContentParts => part != null);
+    const parts = message.content.filter((part) => part != null);
     /** Active agent from the latest preceding AGENT_UPDATE: post-steer content
      *  after a handoff belongs to that agent, not the message-level author.
      *  Captured BEFORE the current part's own handoff applies, mirroring
@@ -54,9 +48,11 @@ const SearchContent = ({
     return (
       <ErrorSourceProvider message={message}>
         <SearchContext.Provider value={{ searchResults }}>
-          {parts.map((part: TMessageContentParts, idx: number) => {
+          {parts.map((part, idx) => {
             const toolCallId =
-              (part?.[ContentTypes.TOOL_CALL] as Agents.ToolCall | undefined)?.id ?? '';
+              part.type === ContentTypes.TOOL_CALL
+                ? ((part.tool_call as Agents.ToolCall | undefined)?.id ?? '')
+                : '';
             const partAttachments = attachmentMap[toolCallId];
             const resumesAfterSteer =
               authorHeader != null &&

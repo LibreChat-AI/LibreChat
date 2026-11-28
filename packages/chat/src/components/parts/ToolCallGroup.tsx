@@ -2,7 +2,7 @@ import { useState, useRef, useMemo, useEffect, useContext, useCallback } from 'r
 import { cn, useLocalize } from '@librechat/client';
 import { Tools, Constants, ContentTypes } from 'librechat-data-provider';
 import { ListChecks, MessageCircleQuestion, TriangleAlert, Users } from 'lucide-react';
-import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import type { ToolMeta } from '../../core/parts/outcome';
 import type { PartWithIndex } from '../../core/content';
@@ -43,7 +43,7 @@ export interface ToolCallGroupProps {
   /** Prose after this batch ends its streaming expansion window. */
   followedByAnswer?: boolean;
   renderPart: (
-    part: TMessageContentParts,
+    part: StoredContentPart,
     idx: number,
     isLastPart: boolean,
     onToolExpand?: () => void,

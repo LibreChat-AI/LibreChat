@@ -1,7 +1,7 @@
 import type {
   SubagentAttachmentCallsResponse,
   SubagentAttachmentCallsParams,
-  TMessageContentParts,
+  StoredContentPart,
   SearchResultData,
   TAttachment,
 } from 'librechat-data-provider';
@@ -15,7 +15,7 @@ import type { PartRenderers } from './partTypes';
 
 /** What the content renderer hands a host's editor for a message in edit mode. */
 export type ContentEditProps = {
-  content: Array<TMessageContentParts | undefined>;
+  content: Array<StoredContentPart | undefined>;
   contentIndexOffset?: number;
   messageId: string;
   isSubmitting: boolean;
@@ -23,7 +23,7 @@ export type ContentEditProps = {
   siblingIdx: number | null;
   setSiblingIdx: (value: number) => void;
   /** Draws a part the editor does not edit, as the read-only renderer would. */
-  renderReadOnlyPart: (part: TMessageContentParts, index: number, isLastPart: boolean) => ReactNode;
+  renderReadOnlyPart: (part: StoredContentPart, index: number, isLastPart: boolean) => ReactNode;
 };
 
 /** One batch of answers to which subagent transcripts hold the files asked about. */
@@ -71,7 +71,7 @@ export type ContentPartsSlots = {
 };
 
 export type ContentPartsProps = {
-  content: Array<TMessageContentParts | undefined> | undefined;
+  content: Array<StoredContentPart | undefined> | undefined;
   messageId: string;
   /** What the host adds to the renderer; see `ContentPartsSlots`. */
   slots?: ContentPartsSlots;

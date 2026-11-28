@@ -1,7 +1,7 @@
 import { memo, useMemo, Fragment } from 'react';
 import { cn } from '@librechat/client';
 import { ContentTypes } from 'librechat-data-provider';
-import type { TMessageContentParts, SearchResultData, TAttachment } from 'librechat-data-provider';
+import type { StoredContentPart, SearchResultData, TAttachment } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode } from 'react';
 import type { ParallelColumn, ParallelSection } from '../core/parallel';
 import type { PartWithIndex } from '../core/content';
@@ -27,10 +27,10 @@ export type ParallelColumnHeaderProps = {
 };
 
 type RenderPart = (
-  part: TMessageContentParts,
+  part: StoredContentPart,
   idx: number,
   isLastPart: boolean,
-  nextInLane?: TMessageContentParts['type'] | null,
+  nextInLane?: StoredContentPart['type'] | null,
 ) => ReactNode;
 
 /** Draws the header of one column: the agent it belongs to. Without it a column has none. */
@@ -118,7 +118,7 @@ export const ParallelColumns: NamedExoticComponent<ParallelColumnsProps> = memo(
 );
 
 export type ParallelContentRendererProps = {
-  content?: Array<TMessageContentParts | undefined>;
+  content?: Array<StoredContentPart | undefined>;
   messageId: string;
   createdAt?: string | null;
   conversationId?: string | null;
