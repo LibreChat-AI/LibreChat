@@ -411,7 +411,7 @@ function Channel({
             disabled={busy}
             onClick={() => setDisableReason('disable')}
           >
-            <Power className="size-4" aria-hidden="true" />
+            <Power className="size-theme-icon" aria-hidden="true" />
             {localize('com_ui_channels_disable')}
           </Button>
         )}
