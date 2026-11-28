@@ -1,6 +1,8 @@
 import { MemoryRouter } from 'react-router-dom';
-import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { MenuItemProps } from '~/common';
+import ProjectEditor from '~/components/Projects/ProjectEditor';
 
 type Page = { conversations: { conversationId: string; title: string }[]; nextCursor: null };
 
@@ -14,6 +16,8 @@ const mockProjects = [
 jest.mock('~/data-provider', () => {
   const { useInfiniteQuery } = jest.requireActual('@tanstack/react-query');
   return {
+    useGetStartupConfig: () => ({ data: undefined }),
+    useUpdateProjectMutation: () => ({ isLoading: false }),
     useActiveJobs: () => ({ data: undefined }),
     useProjectsInfiniteQuery: () => ({
       data: { pages: [{ projects: mockProjects, nextCursor: null }] },
@@ -65,16 +69,22 @@ jest.mock('~/components/ui', () => ({
 
 jest.mock('@librechat/client', () => ({
   Button: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
+  Input: 'input',
+  Textarea: 'textarea',
+  Label: 'label',
+  useToastContext: () => ({ showToast: jest.fn() }),
   Skeleton: () => <div />,
   Spinner: () => <div />,
   TooltipAnchor: ({ render: anchor }: { render: React.ReactNode }) => <>{anchor}</>,
   /** The real menu store and provider, so the trigger is Ariakit's own and adds what it adds. */
   DropdownPopup: function DropdownPopup({
     trigger,
+    items,
     menuId,
     isOpen,
     setIsOpen,
   }: {
+    items: MenuItemProps[];
     trigger: React.ReactNode;
     menuId: string;
     isOpen: boolean;
@@ -85,7 +95,15 @@ jest.mock('@librechat/client', () => ({
     return (
       <Ariakit.MenuProvider store={menu}>
         {trigger}
-        {isOpen && <div data-testid={`menu-${menuId}`} />}
+        {isOpen && (
+          <Ariakit.MenuList data-testid={`menu-${menuId}`}>
+            {items.map((item) => (
+              <Ariakit.MenuItem key={item.id} onClick={item.onClick} hideOnClick={item.hideOnClick}>
+                {item.label}
+              </Ariakit.MenuItem>
+            ))}
+          </Ariakit.MenuList>
+        )}
       </Ariakit.MenuProvider>
     );
   },
@@ -95,7 +113,12 @@ jest.mock('@librechat/client', () => ({
 
 jest.mock('~/components/Projects/ProjectCreateDialog', () => () => null);
 jest.mock('~/components/Projects/ProjectDeleteDialog', () => () => null);
-jest.mock('~/components/Projects/ProjectEditDialog', () => () => null);
+jest.mock(
+  '~/components/Projects/ProjectEditDialog',
+  () =>
+    ({ open, project }: { open: boolean; project: { name: string } }) =>
+      open ? <div role="dialog" aria-label={project.name} /> : null,
+);
 
 jest.mock('../Convo', () => ({
   __esModule: true,
@@ -106,13 +129,14 @@ jest.mock('../Convo', () => ({
 
 import ProjectsSection from '../ProjectsSection';
 
-const renderSection = () =>
+const renderSection = (editor?: React.ReactNode) =>
   render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <MemoryRouter>
-        <ProjectsSection toggleNav={() => undefined} isAuthenticated />
+        <ProjectsSection toggleNav={(afterSlide) => afterSlide?.()} isAuthenticated />
+        {editor}
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -267,4 +291,40 @@ describe('ProjectsSection row menus', () => {
     expect(triggers()[1]).toBe(placeholder);
     expect(anchors(listen)).toBe(0);
   });
+});
+
+describe('sidebar project editing', () => {
+  const editor = (
+    <ProjectEditor
+      project={{ ...mockProjects[0], conversationCount: 0, createdAt: '', updatedAt: '' }}
+      onDone={() => undefined}
+    />
+  );
+  const edit = (row: number) => {
+    fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[row]);
+    fireEvent.click(screen.getByText('com_ui_edit_project'));
+  };
+
+  it('focuses the mounted workspace draft for the same project @scenario:focus-draft', async () => {
+    renderSection(editor);
+    const name = screen.getByRole('textbox', { name: 'com_ui_project_name' });
+    fireEvent.change(name, { target: { value: 'Unsaved name' } });
+    act(() => screen.getByRole('button', { name: 'Home' }).focus());
+    edit(0);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(name).toHaveValue('Unsaved name');
+  });
+
+  it.each([
+    [undefined, 0, 'Home'],
+    [editor, 1, 'Guardrails'],
+  ] as const)(
+    'opens a dialog for a project without its own workspace draft %#',
+    (workspace, row, name) => {
+      renderSection(workspace);
+      edit(row);
+      expect(screen.getByRole('dialog', { name })).toBeInTheDocument();
+    },
+  );
 });

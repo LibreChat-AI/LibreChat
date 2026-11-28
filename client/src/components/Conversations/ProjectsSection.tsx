@@ -42,6 +42,7 @@ import {
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
+import { workspaceNameId } from '~/components/Projects/ProjectEditor';
 import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import { Collapse } from '~/components/ui';
@@ -61,7 +62,7 @@ const noop = () => {};
 type ProjectChatsInlineProps = {
   projectId: string;
   expanded: boolean;
-  toggleNav: () => void;
+  toggleNav: (afterSlide?: () => void) => void;
   onShowAll: () => void;
 };
 
@@ -177,7 +178,7 @@ ProjectChatsInline.displayName = 'ProjectChatsInline';
 
 type ProjectItemProps = {
   project: TChatProject;
-  toggleNav: () => void;
+  toggleNav: (afterSlide?: () => void) => void;
   defaultExpanded: boolean;
   isActive: boolean;
 };
@@ -321,7 +322,18 @@ const ProjectItem = memo(
           id: `${menuId}-rename`,
           label: localize('com_ui_edit_project'),
           icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => setIsEditOpen(true),
+          onClick: () => {
+            const input = document.getElementById(workspaceNameId(project._id));
+            if (!input) {
+              setIsEditOpen(true);
+              return;
+            }
+            setIsMenuOpen(false);
+            toggleNav(() => {
+              // Let the drawer release focus and the menu finish closing.
+              setTimeout(() => input.focus(), 0);
+            });
+          },
           hideOnClick: false,
           ref: editMenuRef,
           render: (props) => <button {...props} />,
@@ -336,7 +348,7 @@ const ProjectItem = memo(
           render: (props) => <button {...props} />,
         },
       ],
-      [localize, menuId, openProject],
+      [localize, menuId, openProject, project._id, toggleNav],
     );
 
     return (
@@ -486,7 +498,7 @@ const ProjectItem = memo(
 ProjectItem.displayName = 'ProjectItem';
 
 interface ProjectsSectionProps {
-  toggleNav: () => void;
+  toggleNav: (afterSlide?: () => void) => void;
   isAuthenticated: boolean;
 }
 

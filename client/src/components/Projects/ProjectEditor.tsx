@@ -13,6 +13,8 @@ import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
+export const workspaceNameId = (projectId: string) => `workspace-project-${projectId}-name`;
+
 export type ProjectEditorProps = {
   project: TChatProject;
   onDone: () => void;
@@ -85,7 +87,7 @@ export default function ProjectEditor({
   const isWorkspace = layout === 'workspace';
   const labelClassName = isWorkspace ? 'sr-only' : undefined;
   const buttonSize = isWorkspace ? 'sm' : 'default';
-  const nameId = `project-editor-${project._id}-name`;
+  const nameId = isWorkspace ? workspaceNameId(project._id) : `project-editor-${project._id}-name`;
   const descriptionId = `project-editor-${project._id}-description`;
   const nameErrorId = `${nameId}-error`;
   const descriptionErrorId = `${descriptionId}-error`;
