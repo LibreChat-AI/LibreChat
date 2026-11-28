@@ -39,10 +39,10 @@ import {
   useActiveJobs,
   useConversationsInfiniteQuery,
 } from '~/data-provider';
+import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
-import { workspaceNameId } from '~/components/Projects/ProjectEditor';
 import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import { Collapse } from '~/components/ui';
@@ -323,7 +323,7 @@ const ProjectItem = memo(
           label: localize('com_ui_edit_project'),
           icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: () => {
-            const input = document.getElementById(workspaceNameId(project._id));
+            const input = workspaceNameInput(project._id);
             if (!input) {
               setIsEditOpen(true);
               return;
@@ -331,7 +331,7 @@ const ProjectItem = memo(
             setIsMenuOpen(false);
             toggleNav(() => {
               // Let the drawer release focus and the menu finish closing.
-              setTimeout(() => input.focus(), 0);
+              setTimeout(() => input.dispatchEvent(new Event(workspaceFocusEvent)), 0);
             });
           },
           hideOnClick: false,

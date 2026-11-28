@@ -13,7 +13,12 @@ import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
-export const workspaceNameId = (projectId: string) => `workspace-project-${projectId}-name`;
+export const workspaceFocusEvent = 'focus-project-name';
+const workspaceNameId = (projectId: string) => `workspace-project-${projectId}-name`;
+
+export function workspaceNameInput(projectId: string) {
+  return document.getElementById(workspaceNameId(projectId));
+}
 
 export type ProjectEditorProps = {
   project: TChatProject;
@@ -93,23 +98,34 @@ export default function ProjectEditor({
   const descriptionErrorId = `${descriptionId}-error`;
 
   useEffect(() => {
-    const focusField = () => setFocus(initialField);
-    /** Sidebar navigation can mount this form before the pane loses `inert`. */
-    const inertAncestor = nameInputRef.current?.closest('[inert]');
-    if (!inertAncestor) {
-      focusField();
+    const input = nameInputRef.current;
+    if (!input) {
       return;
     }
-
-    const observer = new MutationObserver(() => {
-      if (nameInputRef.current?.closest('[inert]')) {
+    let observer: MutationObserver | undefined;
+    const focus = (field: 'name' | 'description') => {
+      observer?.disconnect();
+      const pane = input.closest('[inert]');
+      if (!pane) {
+        setFocus(field);
         return;
       }
-      observer.disconnect();
-      focusField();
-    });
-    observer.observe(inertAncestor, { attributes: true, attributeFilter: ['inert'] });
-    return () => observer.disconnect();
+      // The mobile drawer keeps the workspace inert through its closing transition.
+      observer = new MutationObserver(() => {
+        if (!input.closest('[inert]')) {
+          observer?.disconnect();
+          setFocus(field);
+        }
+      });
+      observer.observe(pane, { attributes: true, attributeFilter: ['inert'] });
+    };
+    const focusName = () => focus('name');
+    input.addEventListener(workspaceFocusEvent, focusName);
+    focus(initialField);
+    return () => {
+      input.removeEventListener(workspaceFocusEvent, focusName);
+      observer?.disconnect();
+    };
   }, [initialField, setFocus]);
 
   const assignNameRef = (node: HTMLInputElement | null) => {

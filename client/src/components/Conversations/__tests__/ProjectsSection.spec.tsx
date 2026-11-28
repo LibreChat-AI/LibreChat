@@ -1,7 +1,6 @@
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { MenuItemProps } from '~/common';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ProjectEditor from '~/components/Projects/ProjectEditor';
 
 type Page = { conversations: { conversationId: string; title: string }[]; nextCursor: null };
@@ -68,57 +67,13 @@ jest.mock('~/components/ui', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
-  Button: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
-  Input: 'input',
-  Textarea: 'textarea',
-  Label: 'label',
+  ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: jest.fn() }),
-  Skeleton: () => <div />,
-  Spinner: () => <div />,
   TooltipAnchor: ({ render: anchor }: { render: React.ReactNode }) => <>{anchor}</>,
-  /** The real menu store and provider, so the trigger is Ariakit's own and adds what it adds. */
-  DropdownPopup: function DropdownPopup({
-    trigger,
-    items,
-    menuId,
-    isOpen,
-    setIsOpen,
-  }: {
-    items: MenuItemProps[];
-    trigger: React.ReactNode;
-    menuId: string;
-    isOpen: boolean;
-    setIsOpen: (open: boolean) => void;
-  }) {
-    const Ariakit = jest.requireActual('@ariakit/react');
-    const menu = Ariakit.useMenuStore({ open: isOpen, setOpen: setIsOpen });
-    return (
-      <Ariakit.MenuProvider store={menu}>
-        {trigger}
-        {isOpen && (
-          <Ariakit.MenuList data-testid={`menu-${menuId}`}>
-            {items.map((item) => (
-              <Ariakit.MenuItem key={item.id} onClick={item.onClick} hideOnClick={item.hideOnClick}>
-                {item.label}
-              </Ariakit.MenuItem>
-            ))}
-          </Ariakit.MenuList>
-        )}
-      </Ariakit.MenuProvider>
-    );
-  },
-  NewChatIcon: () => null,
-  buttonVariants: () => '',
 }));
 
 jest.mock('~/components/Projects/ProjectCreateDialog', () => () => null);
 jest.mock('~/components/Projects/ProjectDeleteDialog', () => () => null);
-jest.mock(
-  '~/components/Projects/ProjectEditDialog',
-  () =>
-    ({ open, project }: { open: boolean; project: { name: string } }) =>
-      open ? <div role="dialog" aria-label={project.name} /> : null,
-);
 
 jest.mock('../Convo', () => ({
   __esModule: true,
@@ -198,7 +153,7 @@ describe('ProjectsSection row menus', () => {
   const anchors = (listen: jest.SpyInstance) =>
     listen.mock.calls.filter(([type]) => type === 'mouseleave').length;
   const triggers = () => screen.getAllByRole('button', { name: 'com_ui_more_options' });
-  const menus = () => document.querySelectorAll('[data-testid^="menu-"]');
+  const menus = () => screen.queryAllByRole('menu');
   /** jsdom has no PointerEvent: React derives enter from `pointerover`, typed here by hand. */
   const enter = (target: Element, pointerType: string) => {
     const event = new MouseEvent('pointerover', { bubbles: true, relatedTarget: null });
@@ -255,7 +210,8 @@ describe('ProjectsSection row menus', () => {
 
     fireEvent.click(placeholder);
 
-    expect(anchors(listen)).toBe(1);
+    // The mounted trigger and the open popup each attach their own listener.
+    expect(anchors(listen)).toBe(2);
     expect(menus()).toHaveLength(1);
     expect(triggers()[0]).not.toBe(placeholder);
     /** Ariakit took the click itself, so it knows its trigger and opened from it. */
@@ -302,7 +258,7 @@ describe('sidebar project editing', () => {
   );
   const edit = (row: number) => {
     fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[row]);
-    fireEvent.click(screen.getByText('com_ui_edit_project'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_edit_project' }));
   };
 
   it('focuses the mounted workspace draft for the same project @scenario:focus-draft', async () => {
@@ -316,6 +272,20 @@ describe('sidebar project editing', () => {
     expect(name).toHaveValue('Unsaved name');
   });
 
+  it('waits for the mobile workspace to leave inert before restoring focus', async () => {
+    renderSection(<div data-testid="pane">{editor}</div>);
+    const pane = screen.getByTestId('pane');
+    const input = screen.getByRole('textbox', { name: 'com_ui_project_name' });
+    act(() => screen.getByRole('button', { name: 'Home' }).focus());
+    pane.setAttribute('inert', '');
+    edit(0);
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(input).not.toHaveFocus();
+    pane.removeAttribute('inert');
+    await waitFor(() => expect(input).toHaveFocus());
+  });
+
   it.each([
     [undefined, 0, 'Home'],
     [editor, 1, 'Guardrails'],
@@ -324,7 +294,10 @@ describe('sidebar project editing', () => {
     (workspace, row, name) => {
       renderSection(workspace);
       edit(row);
-      expect(screen.getByRole('dialog', { name })).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'com_ui_edit_project' })).toBeInTheDocument();
+      expect(
+        within(screen.getByRole('dialog')).getByRole('textbox', { name: 'com_ui_project_name' }),
+      ).toHaveValue(name);
     },
   );
 });
