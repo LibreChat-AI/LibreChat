@@ -27,6 +27,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { grantLeaseKey, withLease } from './lease';
 import { parsePagination } from './pagination';
 import { buildAuditContext } from './context';
+import { resolveAuditPolicy } from './audit';
 
 interface GrantRequestBody {
   principalType?: string;
@@ -167,7 +168,7 @@ export function createAdminGrantsHandlers(deps: AdminGrantsDeps): {
       context: args.context,
       tenantId: args.caller.tenantId,
     };
-    if (auditFailClosed && !args.failOpen) {
+    if (!args.failOpen && resolveAuditPolicy(auditFailClosed)) {
       /** Let the failure propagate to the handler (→ 5xx); see `auditFailClosed`. */
       await recordAuditEntry(input, { failClosed: true });
       return;

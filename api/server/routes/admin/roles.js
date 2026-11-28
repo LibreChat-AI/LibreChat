@@ -1,5 +1,5 @@
 const express = require('express');
-const { createAdminRolesHandlers } = require('@librechat/api');
+const { isAuditFailClosedByOptIn, createAdminRolesHandlers } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { invalidateConfigCaches } = require('~/server/services/Config');
@@ -43,7 +43,7 @@ const handlers = createAdminRolesHandlers({
   moveAclEntriesToPrincipal: db.moveAclEntriesToPrincipal,
   invalidateConfigCaches,
   recordAuditEntry: db.recordAuditEntry,
-  auditFailClosed: process.env.AUDIT_LOG_FAIL_CLOSED === 'true',
+  auditFailClosed: isAuditFailClosedByOptIn(),
   invalidatePromptGroupAccessContext: db.invalidatePromptGroupAccessContext,
 });
 

@@ -9,6 +9,7 @@ import { applyLoadedConfig, recordLoadedConfig, applyStackTraceLimit } from './r
 import { getConfigDigest, resetConfigDigestForTests } from '~/telemetry/digest';
 import { startRespServer } from '~/cache/__tests__/resp.helper';
 import { createCustomConfigLoader } from './loader';
+import { resolveAuditPolicy } from '~/admin/audit';
 import { createAppConfigService } from './service';
 
 function frameCount(depth: number): number {
@@ -113,6 +114,21 @@ describe('applyLoadedConfig', () => {
 
     expect(Error.stackTraceLimit).toBe(processDefault);
     expect(getConfigDigest()).toBeUndefined();
+  });
+
+  it('@scenario:audit-yaml applies true, false and removal to both legacy route policies', async () => {
+    const runtime = createRuntime();
+    for (const override of [true, false, undefined]) {
+      runtime.setText(
+        override === undefined
+          ? 'version: 1.3.18\n'
+          : `version: 1.3.18\naudit:\n  failClosed: ${override}\n`,
+      );
+      await expect(runtime.reloadBaseConfig()).resolves.toEqual({ ok: true });
+      for (const fallback of [true, false]) {
+        expect(resolveAuditPolicy(fallback)).toBe(override ?? fallback);
+      }
+    }
   });
 
   it('applies telemetry settings on publication and restores defaults when the key is removed', async () => {

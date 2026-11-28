@@ -6,6 +6,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getAuditFailClosed } from '~/app/runtime';
 import { buildAuditContext } from './context';
 
 /** The `recordAuditEntry` data-schemas method, as handler factories receive it. */
@@ -35,8 +36,23 @@ export function configTarget(
  * applied. On unless the operator opts out with `AUDIT_LOG_FAIL_CLOSED=false`;
  * any other value keeps the secure default so a typo cannot silently disable it.
  */
-export function isAuditFailClosed(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.AUDIT_LOG_FAIL_CLOSED !== 'false';
+export function isAuditFailClosed(
+  env: NodeJS.ProcessEnv = process.env,
+  defaultClosed = true,
+): boolean {
+  return defaultClosed
+    ? env.AUDIT_LOG_FAIL_CLOSED !== 'false'
+    : env.AUDIT_LOG_FAIL_CLOSED === 'true';
+}
+
+/** Legacy role, group and configuration routes opt in to fail-closed auditing. */
+export function isAuditFailClosedByOptIn(): boolean {
+  return isAuditFailClosed(process.env, false);
+}
+
+/** Read the published setting at write time so existing handlers pick up YAML reloads. */
+export function resolveAuditPolicy(fallback?: boolean): boolean {
+  return getAuditFailClosed() ?? fallback ?? false;
 }
 
 /** Resolves the authenticated caller as an audit actor; null when unauthenticated. */
@@ -79,7 +95,8 @@ export function createAdminAuditEmitter(options: {
       context: buildAuditContext(req),
       tenantId: 'tenantId' in event ? event.tenantId : req.user?.tenantId,
     };
-    if (failClosed) {
+    /** Outcome and revocation writers omit the policy to remain best effort. */
+    if ('failClosed' in options && resolveAuditPolicy(failClosed)) {
       await recordAuditEntry(input, { failClosed: true });
       return;
     }

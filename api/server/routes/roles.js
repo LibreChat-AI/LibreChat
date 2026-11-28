@@ -14,7 +14,7 @@ const {
   agentEventsPermissionsSchema,
   skillPermissionsSchema,
 } = require('librechat-data-provider');
-const { createRolePermissionsUpdateHandler } = require('@librechat/api');
+const { isAuditFailClosedByOptIn, createRolePermissionsUpdateHandler } = require('@librechat/api');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
 const { setRolePermissions, getRoleByName, recordAuditEntry } = require('~/models');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -86,7 +86,7 @@ const createPermissionUpdateHandler = (permissionKey) =>
       getRoleByName,
       setRolePermissions,
       recordAuditEntry,
-      auditFailClosed: process.env.AUDIT_LOG_FAIL_CLOSED === 'true',
+      auditFailClosed: isAuditFailClosedByOptIn(),
     },
     permissionConfigs[permissionKey],
   );
