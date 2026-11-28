@@ -28,7 +28,7 @@ export default function useDraftUndo(): CaptureAttachments {
     };
     const draftId = () => getComposerDraftId(0, conversationId, store.get(isSubmittingFamily(0)));
     const unwatch = watchDraftDiscard((id) => {
-      if (id === draftId()) invalidate();
+      if (id === 0 || id === draftId()) invalidate();
     });
     return () => {
       invalidate();

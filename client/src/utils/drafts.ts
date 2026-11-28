@@ -660,9 +660,14 @@ const removeLocalStorageItem = (key: string): void => {
 
 /** A draft can be discarded and recreated under the same conversation ID. Undo
  * observes explicit discards without treating normal autosave writes as a new draft. */
-const draftDiscardListeners = new Set<(id: string) => void>();
+const draftDiscardListeners = new Set<(id: string | number) => void>();
 
-export function watchDraftDiscard(listener: (id: string) => void): () => void {
+/** An accepted ordinary send consumes this pane even when its storage key changes during ask. */
+export function notifyDraftSubmission(index: number): void {
+  draftDiscardListeners.forEach((listener) => listener(index));
+}
+
+export function watchDraftDiscard(listener: (id: string | number) => void): () => void {
   draftDiscardListeners.add(listener);
   return () => {
     draftDiscardListeners.delete(listener);

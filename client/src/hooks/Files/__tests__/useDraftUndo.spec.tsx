@@ -3,7 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import type { ReactNode } from 'react';
-import { clearAllDrafts, clearComposerDrafts } from '~/utils/drafts';
+import { clearAllDrafts, clearComposerDrafts, notifyDraftSubmission } from '~/utils/drafts';
 import useDraftUndo from '../useDraftUndo';
 
 const chip = {
@@ -17,8 +17,9 @@ const chip = {
 const other = { ...chip, file_id: 'second' };
 const files = [chip, other];
 
-function setup() {
+function setup(streaming = false) {
   const store = createStore();
+  store.set(isSubmittingFamily(0), streaming);
   const pane = filesFamily(0);
   store.set(
     pane,
@@ -57,7 +58,7 @@ it.each(['switched', 'sent', 'cleared'])('leaves a %s draft alone', async (event
   const { store, pane, reattach, router } = setup();
   act(() => {
     if (event === 'cleared') clearAllDrafts('draft');
-    if (event === 'sent') clearAllDrafts('draft');
+    if (event === 'sent') notifyDraftSubmission(0);
   });
   if (event === 'switched') {
     await act(() => router.navigate('/c/other'));
@@ -68,9 +69,8 @@ it.each(['switched', 'sent', 'cleared'])('leaves a %s draft alone', async (event
 });
 
 it('keeps the next unsent draft when an earlier response finishes', () => {
-  const { store, pane, reattach } = setup();
+  const { store, pane, reattach } = setup(true);
   act(() => {
-    store.set(isSubmittingFamily(0), true);
     store.set(isSubmittingFamily(0), false);
     clearComposerDrafts(0, 'draft');
     reattach([chip.file_id]);
