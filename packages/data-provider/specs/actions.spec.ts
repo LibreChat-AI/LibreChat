@@ -1769,6 +1769,7 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
                           required: ['url'],
                         },
                         { $ref: '#/components/schemas/ScrapeOptions' },
+                        { $ref: '#/components/schemas/ScrapeOptions' },
                       ],
                     } as OpenAPIV3.SchemaObject,
                   },
@@ -1808,7 +1809,7 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
 
       expect(scrape?.parameters.properties).toHaveProperty('url');
       expect(scrape?.parameters.properties).toHaveProperty('formats');
-      expect(scrape?.parameters.properties).toHaveProperty('onlyMainContent');
+      expect(scrape?.parameters.properties.onlyMainContent).toEqual({ type: 'boolean' });
       expect(scrape?.parameters.required).toContain('url');
     });
 

@@ -114,11 +114,22 @@ const schemaTypeHandlers: Record<
 function openAPISchemaToZod(
   schema: OpenAPISchema,
   components?: OpenAPIV3.ComponentsObject,
+  budget = { remaining: SCHEMA_WORK_LIMIT },
+  depth = 0,
   ancestors = new Set<OpenAPIV3.SchemaObject>(),
 ): z.ZodTypeAny | undefined {
+  countSchemaWork(budget, depth);
   if (schema.allOf?.length) {
     const { allOf, ...outer } = schema;
-    const members = [...allOf.map((member) => resolveRef(member, components)), outer];
+    const members = [
+      ...new Set(
+        allOf.map((member) => {
+          countSchemaWork(budget, depth);
+          return resolveRef(member, components);
+        }),
+      ),
+      outer,
+    ];
     const type = members.find((member) => member.type)?.type;
     const required =
       type === 'object'
@@ -132,6 +143,8 @@ function openAPISchemaToZod(
       const validator = openAPISchemaToZod(
         { type, ...member, required: required ?? member.required } as OpenAPISchema,
         components,
+        budget,
+        depth + 1,
         ancestors,
       );
       ancestors.delete(member);
@@ -143,7 +156,9 @@ function openAPISchemaToZod(
   }
 
   const handler = schemaTypeHandlers[schema.type as string] || (() => z.unknown());
-  return handler(schema, (child) => openAPISchemaToZod(child, components, ancestors));
+  return handler(schema, (child) =>
+    openAPISchemaToZod(child, components, budget, depth + 1, ancestors),
+  );
 }
 
 /**
@@ -479,7 +494,11 @@ export function resolveRef<
     | OpenAPIV3.ParameterObject
     | OpenAPIV3.RequestBodyObject,
 >(obj: T, components?: OpenAPIV3.ComponentsObject): Exclude<T, OpenAPIV3.ReferenceObject> {
-  if ('$ref' in obj && components) {
+  let depth = 0;
+  while ('$ref' in obj && components) {
+    if (++depth > SCHEMA_DEPTH_LIMIT) {
+      throw new Error('OpenAPI reference chain exceeds the depth limit');
+    }
     const refPath = obj.$ref.replace(/^#\/components\//, '').split('/');
 
     let resolved: unknown = components as Record<string, unknown>;
@@ -491,7 +510,7 @@ export function resolveRef<
       }
     }
 
-    return resolveRef(resolved as typeof obj, components) as Exclude<T, OpenAPIV3.ReferenceObject>;
+    obj = resolved as T;
   }
 
   return obj as Exclude<T, OpenAPIV3.ReferenceObject>;
@@ -504,22 +523,40 @@ function sanitizeOperationId(input: string) {
 /** Valid HTTP method names in OpenAPI 3. Used to skip non-operation path-item keys. */
 const HTTP_METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
 
-/** Collect object fields from all conjuncts, retaining overlapping property constraints. */
-function flattenAllOf(
-  schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject = {},
-  components?: OpenAPIV3.ComponentsObject,
-  ancestors = new Set<OpenAPIV3.SchemaObject>(),
-): OpenAPIV3.SchemaObject {
-  const resolved = resolveRef(schema, components);
-  if (!resolved.allOf || ancestors.has(resolved)) {
-    return resolved;
-  }
+// Parser ceilings apply to untrusted schemas in both browser and server imports.
+const SCHEMA_DEPTH_LIMIT = 64;
+const SCHEMA_WORK_LIMIT = 50_000;
 
-  ancestors.add(resolved);
+function countSchemaWork(budget: { remaining: number }, depth: number) {
+  if (--budget.remaining < 0 || depth > SCHEMA_DEPTH_LIMIT) {
+    throw new Error('OpenAPI schema exceeds the conversion limit');
+  }
+}
+
+/** Each distinct conjunct contributes its fields once, including shared component schemas. */
+function flattenAllOf(
+  schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject | undefined,
+  components: OpenAPIV3.ComponentsObject | undefined,
+  budget: { remaining: number },
+): OpenAPIV3.SchemaObject {
+  const root = resolveRef(schema ?? {}, components);
+  if (!root.allOf) {
+    return root;
+  }
+  const seen = new Set<OpenAPIV3.SchemaObject>();
   const properties = new Map<string, OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject>();
   const required = new Set<string>();
-  const collect = (member: OpenAPIV3.SchemaObject) => {
+  function collect(member: OpenAPIV3.SchemaObject, depth: number) {
+    countSchemaWork(budget, depth);
+    if (seen.has(member)) {
+      return;
+    }
+    seen.add(member);
+    for (const child of member.allOf ?? []) {
+      collect(resolveRef(child, components), depth + 1);
+    }
     for (const [key, value] of Object.entries(member.properties ?? {})) {
+      countSchemaWork(budget, depth);
       const previous = properties.get(key);
       properties.set(
         key,
@@ -529,15 +566,11 @@ function flattenAllOf(
       );
     }
     for (const key of member.required ?? []) {
+      countSchemaWork(budget, depth);
       required.add(key);
     }
-  };
-
-  for (const member of resolved.allOf) {
-    collect(flattenAllOf(member, components, ancestors));
   }
-  collect(resolved);
-  ancestors.delete(resolved);
+  collect(root, 0);
   return { properties: Object.fromEntries(properties), required: [...required] };
 }
 
@@ -552,6 +585,7 @@ export function openapiToFunction(
   requestBuilders: Record<string, ActionRequest>;
   zodSchemas?: Record<string, z.ZodTypeAny>;
 } {
+  const budget = { remaining: SCHEMA_WORK_LIMIT };
   const functionSignatures: FunctionSignature[] = [];
   const requestBuilders: Record<string, ActionRequest> = {};
   const zodSchemas: Record<string, z.ZodTypeAny> = {};
@@ -643,7 +677,7 @@ export function openapiToFunction(
         const content = requestBody.content;
         contentType = Object.keys(content ?? {})[0];
         const schema = content?.[contentType]?.schema;
-        const resolvedSchema = flattenAllOf(schema, openapiSpec.components);
+        const resolvedSchema = flattenAllOf(schema, openapiSpec.components, budget);
         parametersSchema.properties = {
           ...parametersSchema.properties,
           ...resolvedSchema.properties,
@@ -682,7 +716,7 @@ export function openapiToFunction(
       requestBuilders[operationId] = actionRequest;
 
       if (generateZodSchemas && Object.keys(parametersSchema.properties).length > 0) {
-        const schema = openAPISchemaToZod(parametersSchema, openapiSpec.components);
+        const schema = openAPISchemaToZod(parametersSchema, openapiSpec.components, budget);
         if (schema) {
           zodSchemas[operationId] = schema;
         }
