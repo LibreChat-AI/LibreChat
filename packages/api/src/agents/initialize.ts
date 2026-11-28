@@ -152,7 +152,6 @@ import { getSkillPersianTools } from '~/persian/config';
 import { getSkillOfficeTools } from '~/office/config';
 import { applyTurnDelivery } from './files/delivery';
 import { generateArtifactsPrompt } from '~/prompts';
-import { getSkillClipTools } from '~/clip/config';
 import { getAgentInferencePolicy } from './input';
 import { getProviderConfig } from '~/endpoints';
 import { primeResources } from './resources';
@@ -1627,7 +1626,7 @@ export async function initializeAgent(
       perSkillExtras = union.perSkillExtras;
     }
     /** A skill the model selects mid-turn cannot add tools to a built graph, so the Persian
-     *  skills' deterministic tools, and the Word / PowerPoint / clip builders, load with the
+     *  skills' deterministic tools, and the Word / PowerPoint builders, load with the
      *  agent when those skills are in scope. Ephemeral chats only preload for skills primed
      *  this turn (manual + always-apply): the full accessible catalog would otherwise attach
      *  every feature schema whenever skills are merely available. */
@@ -1642,7 +1641,6 @@ export async function initializeAgent(
     const preloaded = [
       ...getSkillPersianTools(skillScope),
       ...getSkillOfficeTools(appConfig, skillScope),
-      ...getSkillClipTools(appConfig, skillScope),
     ].filter((name) => !baseToolNames.includes(name) && !extraAllowedToolNames.includes(name));
     if (preloaded.length > 0) {
       extraAllowedToolNames = [...extraAllowedToolNames, ...preloaded];

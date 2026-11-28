@@ -4,7 +4,7 @@ import { load } from 'js-yaml';
 import { ClipTools, clipToolsSchema } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import {
-  getChatClipTools,
+  getEnabledClipTools,
   getClipConfig,
   getClipStartupConfig,
   buildClipToolContext,
@@ -19,16 +19,11 @@ const ENV = {
 
 const withConfig = (clipTools: unknown) => ({ config: { clipTools } }) as unknown as AppConfig;
 
-describe('getClipConfig / getChatClipTools', () => {
-  it('offers the clip tool when enabled and the worker is configured', () => {
-    expect(getChatClipTools(undefined, null, ENV)).toEqual([ClipTools.clip]);
-    expect(getChatClipTools(withConfig({ clip: false }), null, ENV)).toEqual([]);
-    expect(getChatClipTools(undefined, null, {})).toEqual([]);
-  });
-
-  it('hides the tool on private and local specs', () => {
-    expect(getChatClipTools(undefined, { privacy: 'private' }, ENV)).toEqual([]);
-    expect(getChatClipTools(undefined, { privacy: 'local' }, ENV)).toEqual([]);
+describe('getClipConfig / getEnabledClipTools', () => {
+  it('enables the clip pipeline when configured and the worker is set up', () => {
+    expect(getEnabledClipTools(getClipConfig(undefined), ENV)).toEqual([ClipTools.clip]);
+    expect(getEnabledClipTools(getClipConfig(withConfig({ clip: false })), ENV)).toEqual([]);
+    expect(getEnabledClipTools(getClipConfig(undefined), {})).toEqual([]);
   });
 
   it('falls back to defaults when the yaml section is invalid', () => {

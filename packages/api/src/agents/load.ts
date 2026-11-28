@@ -3,7 +3,6 @@ import {
   Tools,
   Constants,
   MediaTools,
-  CLIP_TOOL_SKILLS,
   OFFICE_TOOL_SKILLS,
   PERSIAN_TOOL_SKILLS,
   isAgentsEndpoint,
@@ -37,7 +36,6 @@ import { getCustomEndpointConfig } from '~/app/config';
 import { getChatPersianTools } from '~/persian/config';
 import { getChatBrowserTools } from '~/browser/config';
 import { getChatOfficeTools } from '~/office/config';
-import { getChatClipTools } from '~/clip/config';
 import { debugTrace } from '~/debug/recorder';
 
 const { mcp_all, mcp_delimiter } = Constants;
@@ -64,7 +62,6 @@ export interface LoadAgentDeps {
 }
 
 const OFFICE_SKILL_NAMES = new Set(Object.values(OFFICE_TOOL_SKILLS).flat());
-const CLIP_SKILL_NAMES = new Set(Object.values(CLIP_TOOL_SKILLS).flat());
 const PERSIAN_SKILL_NAMES = new Set(Object.values(PERSIAN_TOOL_SKILLS).flat());
 
 export interface LoadAgentParams {
@@ -218,24 +215,11 @@ export async function loadEphemeralAgent(
     manualSkills.some((name) => PERSIAN_SKILL_NAMES.has(name));
   const wantOffice =
     ephemeralAgent?.office === true || manualSkills.some((name) => OFFICE_SKILL_NAMES.has(name));
-  const wantClip =
-    ephemeralAgent?.clip === true || manualSkills.some((name) => CLIP_SKILL_NAMES.has(name));
   if (wantPersian) {
     tools.push(...getChatPersianTools(req.config, modelSpec));
   }
   if (wantOffice) {
     tools.push(...getChatOfficeTools(req.config, modelSpec));
-  }
-  if (wantClip) {
-    const clipTools = getChatClipTools(req.config, modelSpec);
-    if (clipTools.length === 0) {
-      /** The user asked for the clip builder but it is off here: say why, once per request. */
-      logger.warn(
-        '[clip] requested but not equipped: clipTools disabled, REMOTION_SERVICE_URL/TOKEN missing or invalid, or a private/local model spec',
-      );
-      debugTrace('clip.equip', { requested: true, equipped: false });
-    }
-    tools.push(...clipTools);
   }
   /** The agent browser, when the user turned it on for this chat and may use it. */
   if (ephemeralAgent?.browser === true) {

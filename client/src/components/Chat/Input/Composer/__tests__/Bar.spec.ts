@@ -29,9 +29,9 @@ describe('projectBarEntries', () => {
 
   it('keeps active create and builder chips so opt-in tools stay visible after skills drain', () => {
     const create = entry('create:image', { section: 'create', active: true });
-    const builder = entry('create:clip', { section: 'builder', active: true });
+    const builder = entry('create:article', { section: 'builder', active: true });
     const inactiveCreate = entry('create:video', { section: 'create', active: false });
-    const inactiveBuilder = entry('create:article', { section: 'builder', active: false });
+    const inactiveBuilder = entry('create:slides', { section: 'builder', active: false });
     const pinnedCreate = entry('create:speech', { section: 'create', pinned: true });
 
     expect(

@@ -1,7 +1,5 @@
 export {
   getClipConfig,
-  getChatClipTools,
-  getSkillClipTools,
   getEnabledClipTools,
   getClipStartupConfig,
   getRemotionServiceTarget,

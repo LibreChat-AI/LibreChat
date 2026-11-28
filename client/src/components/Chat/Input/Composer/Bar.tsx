@@ -80,8 +80,8 @@ export function chipMenuModes(modes?: PaletteMode[]) {
 /** Projects palette state into the persistent quick controls in one pass. */
 export function projectBarEntries(entries: PaletteEntry[]): PaletteEntry[] {
   /* Skill rows stay in the tray (submit drains them). Create/builder opt-ins must stay visible
-   * as chips while equipped — otherwise clip/office look "off" after the skill chip is gone,
-   * and the model never gets create_remotion_clip / Office tools. */
+   * as chips while equipped — otherwise office looks "off" after the skill chip is gone,
+   * and the model never gets the Office tools. */
   return entries.filter((entry) => {
     if (entry.section === 'skill') {
       return false;
@@ -315,7 +315,6 @@ function Bar({
     () => ({
       media: ephemeralAgent?.media === true,
       office: ephemeralAgent?.office === true,
-      clip: ephemeralAgent?.clip === true,
       set: (patch: FeatureToolPatch) => {
         setEphemeralAgent((agent) =>
           reconcileFeatureFlags(agent, stagedSkills?.staged ?? [], patch),

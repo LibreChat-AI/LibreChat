@@ -97,6 +97,8 @@ file, the repository or a chat.
     `FEATURE_SKILL_NAMES` and `client/src/hooks/Input/featureSkills.ts` the same way.
 - **Clip builder (0.40.0):** «کلیپ‌ساز» is a storyboard motion studio (`skill/clip-builder`,
   `packages/api/src/clip`, worker `deploy/remotion`, doc `docs/saas/clip-builder-fa.md`).
+  - Since 0.40.25 clips are not made in ordinary chats: no «ساختن» row, `ephemeralAgent.clip` is ignored
+    by `loadEphemeralAgent`, and `getSkillClipTools` is gone. Only the `/clip` wizard starts jobs.
   - Clips render as background `MediaJob`s of kind `clip` (own runner in `clip/jobs.ts`);
     the card is `client/.../Content/MediaJob.tsx`. One clip per turn and per user.
   - The worker's storyboard contract (`deploy/remotion/src/storyboard.mjs`) and the api's

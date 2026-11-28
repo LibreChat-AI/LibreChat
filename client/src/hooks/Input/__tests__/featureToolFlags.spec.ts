@@ -5,7 +5,7 @@ import {
 } from '../featureToolFlags';
 
 describe('featureToolFlags', () => {
-  it('maps office, clip and persian skills to the matching tool flags', () => {
+  it('maps office and persian skills to the matching tool flags', () => {
     expect(flagsForSkillName('article-writer')).toEqual({
       ask_user_question: true,
       skills: true,
@@ -14,7 +14,6 @@ describe('featureToolFlags', () => {
     expect(flagsForSkillName('clip-builder')).toEqual({
       ask_user_question: true,
       skills: true,
-      clip: true,
     });
     expect(flagsForSkillName('persian-calendar')).toEqual({
       ask_user_question: true,
@@ -42,24 +41,10 @@ describe('featureToolFlags', () => {
     expect(next.ask_user_question).toBe(true);
   });
 
-  it('keeps sticky clip after skills drain when staging an unrelated skill', () => {
-    const next = reconcileFeatureFlags({ clip: true, ask_user_question: true, skills: true }, [], {
-      ask_user_question: true,
-      skills: true,
-    });
+  it('ignores a stale clip flag: clip-builder no longer sets or clears it', () => {
+    const next = reconcileFeatureFlags({ clip: true, ask_user_question: true }, ['clip-builder']);
     expect(next.clip).toBe(true);
-    expect(next.ask_user_question).toBe(true);
-  });
-
-  it('clears clip only when unstaging the last clip skill', () => {
-    expect(clearFlagsForUnstage('clip-builder', [])).toEqual({ clip: false });
-    expect(clearFlagsForUnstage('clip-builder', ['animation-styles'])).toEqual({});
-    const next = reconcileFeatureFlags(
-      { clip: true, ask_user_question: true },
-      [],
-      clearFlagsForUnstage('clip-builder', []),
-    );
-    expect(next.clip).toBe(false);
     expect(next.ask_user_question).toBe(false);
+    expect(clearFlagsForUnstage('clip-builder', [])).toEqual({});
   });
 });
