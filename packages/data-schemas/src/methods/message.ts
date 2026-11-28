@@ -761,6 +761,13 @@ export interface PrivateTextRead {
   readonly privateText: string;
 }
 
+interface MessageSaveMetadata {
+  context?: string;
+  privateText?: PrivateTextWrite;
+  insertOnly?: boolean;
+  requireParent?: boolean;
+}
+
 export interface MessageMethods {
   getPersistedPrivateTextId(
     input: Parameters<MessageMethods['hasPersistedPrivateText']>[0],
@@ -790,7 +797,7 @@ export interface MessageMethods {
       newMessageId?: string;
       contextMeta?: IMessage['contextMeta'] | null;
     },
-    metadata?: { context?: string; privateText?: PrivateTextWrite; insertOnly?: boolean },
+    metadata?: MessageSaveMetadata,
   ): Promise<IMessage | null | undefined>;
   /**
    * Reads the references a trace viewer needs for one of the user's
@@ -1242,7 +1249,7 @@ export function createMessageMethods(
       /** `null` unsets a previously stored value; omission leaves it in place. */
       contextMeta?: IMessage['contextMeta'] | null;
     },
-    metadata?: { context?: string; privateText?: PrivateTextWrite; insertOnly?: boolean },
+    metadata?: MessageSaveMetadata,
   ) {
     if (!userId) {
       throw new Error('User not authenticated');
@@ -1254,6 +1261,15 @@ export function createMessageMethods(
         `Invalid conversation ID: ${conversationId} (context: ${metadata?.context ?? 'n/a'})`,
       );
       return;
+    }
+
+    if (
+      metadata?.requireParent &&
+      (metadata.insertOnly ||
+        !params.parentMessageId ||
+        params.parentMessageId === (params.newMessageId ?? params.messageId))
+    ) {
+      return null;
     }
 
     try {
@@ -1403,6 +1419,25 @@ export function createMessageMethods(
         return message;
       }
 
+      if (metadata?.requireParent) {
+        const scope = { user: userId, conversationId };
+        let verified = false;
+        try {
+          verified = !!(await Message.exists({ ...scope, messageId: params.parentMessageId })
+            .read('primary')
+            .session(deps.saveSession ?? null));
+        } finally {
+          if (!verified) {
+            // A retry or concurrent edit may already own a newer revision of this row.
+            await Message.deleteOne(
+              { ...scope, _id: message._id, __v: message.get('__v'), updatedAt: message.updatedAt },
+              { session: deps.saveSession },
+            );
+          }
+        }
+        if (!verified) return null;
+      }
+
       /** Reuse the saved row's chat type when callers omit it, preserving existing deadlines. */
       if (
         interfaceConfig?.retentionMode === RetentionMode.ALL &&
@@ -1441,7 +1476,7 @@ export function createMessageMethods(
 
       return message.toObject();
     } catch (err: unknown) {
-      if (deps.saveSession) throw err;
+      if (deps.saveSession || metadata?.requireParent) throw err;
       logger.error('Error saving message:', err);
       logger.info(`---\`saveMessage\` context: ${metadata?.context}`);
 
