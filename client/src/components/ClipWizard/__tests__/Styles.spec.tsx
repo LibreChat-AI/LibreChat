@@ -93,6 +93,28 @@ describe('built-in style samples', () => {
     expect(screen.queryByTestId('clipwizard-style-samples')).toBeNull();
   });
 
+  it('shows a not ready yet state while samples are on and the picture is still missing, without asking for it', () => {
+    const pending = {
+      ...config,
+      imageModels: [
+        {
+          id: 'img-a',
+          label: 'Image A',
+          source: 'openrouter' as const,
+          credits: 7,
+          samplePending: true,
+        },
+      ],
+    };
+    mount(<Settings config={pending} />, (store) =>
+      store.set(clipWizardImagesAtom, { source: 'openrouter', modelId: 'img-a' }),
+    );
+    expect(screen.getByTestId('clipwizard-image-sample-pending')).toHaveTextContent(
+      'com_clipwizard_style_sample_pending',
+    );
+    expect(mockSample).not.toHaveBeenCalled();
+  });
+
   it('does not ask for an AI image sample when none exists', () => {
     mount(<Settings config={config} />, (store) =>
       store.set(clipWizardImagesAtom, { source: 'openrouter', modelId: 'img-a' }),

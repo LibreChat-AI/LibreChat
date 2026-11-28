@@ -134,6 +134,13 @@ function ImageSettings({ config }: { config: TClipWizardConfigResponse }) {
             <ul className="w-48">
               <StyleSample kind="image" id={model.id} label={model.label} />
             </ul>
+          ) : model.samplePending ? (
+            <p
+              className="bg-surface-secondary text-text-secondary flex aspect-video w-48 items-center justify-center rounded-md text-xs"
+              data-testid="clipwizard-image-sample-pending"
+            >
+              {localize('com_clipwizard_style_sample_pending')}
+            </p>
           ) : null}
           <span id="clipwizard-image-model-label" className="text-sm">
             {localize('com_clipwizard_images_model')}

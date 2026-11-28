@@ -4737,6 +4737,7 @@
   "com_clipwizard_style_samples": "نمونه هر یک از سبک‌های آماده",
   "com_clipwizard_style_sample_alt": "نمونه‌ای از سبک: {{0}}",
   "com_clipwizard_style_sample_none": "هنوز نمونه‌ای نیست",
+  "com_clipwizard_style_sample_pending": "نمونه هنوز آماده نیست",
   "com_clipwizard_render_hint": "با شروع ساخت، اعتبار لازم اول نگه داشته می‌شود. اگر سرویس دهنده خطا بدهد، چیزی از شما کم نمی‌شود.",
   "com_clipwizard_render_start": "شروع ساخت",
   "com_clipwizard_error_credit": "اعتبار شما برای این مرحله کافی نیست. اعتبار بخرید و دوباره تلاش کنید.",

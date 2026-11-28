@@ -7,6 +7,29 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.28] - 2026-11-30
+
+### Added
+- Sample pictures of the AI image models, which the style section displayed but nothing produced.
+  A new `ClipModelSample` collection (data-schemas model and methods) holds one picture per image
+  model, or its failure count and next allowed try. A background pass started by `GET
+  /wizard/config` (at most every 10 minutes, one model at a time) makes one picture per OpenRouter
+  image model through the image service's new `sample` path: no access check, no hold, no ledger
+  row, so no user is ever charged. A failure is recorded (safe code only, never provider text) and
+  retried with a back-off of 10 minutes doubling per failure up to 6 hours. Higgsfield models get no
+  sample.
+- `clipTools.wizard.images.modelSamples` (default `false`) turns the pass on; nothing is generated
+  until the owner opts in, which matches the previous behaviour.
+- The config response marks a model `samplePending` when samples are on and none is stored yet;
+  the wizard shows «نمونه هنوز آماده نیست» for it.
+
+### Changed
+- `POST /wizard/style-sample` with `kind: image` reads `ClipModelSample` instead of the voice
+  sample collection (`image|<id>` keys were never written). It still never generates on a request.
+
+### Tested
+- Stubbed provider only: no provider keys were available, so no real image was generated or seen.
+
 ## [0.40.27] - 2026-11-30
 
 ### Added

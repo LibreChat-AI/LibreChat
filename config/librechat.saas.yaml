@@ -623,6 +623,9 @@ clipTools:
     images:
       enabled: false
       maxCreditsPerClip: 0
+      # One sample picture per OpenRouter image model, made in the background at the platform's
+      # cost (never charged to a user; failures retry with a back-off). Off until set to true.
+      modelSamples: false
     # Voice samples (every voice, Edge included) are made once at the platform's cost, stored in
     # the database and never charged to a user. `sampleCharge` is deprecated and ignored.
   # Narration voices. The user picks one by label; the first entry of the clip's language is the

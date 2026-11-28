@@ -68,6 +68,17 @@ function setup({ packId = 'starter' as string | null, balance = 1_000_000 } = {}
 }
 
 describe('clip AI images', () => {
+  it('makes a model sample at the platform cost: no hold, no ledger row, even for a user off a paid pack', async () => {
+    const { service, billing, fetch, pack } = setup();
+    pack.packId = null;
+    const made = await service.sample?.(req, 'google/image');
+    expect(made).toMatchObject({ ok: true, type: 'image/png' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(billing.hold).not.toHaveBeenCalled();
+    expect(billing.record).not.toHaveBeenCalled();
+    expect(await service.sample?.(req, 'not/a-model')).toEqual({ ok: false, code: 'unknown_model' });
+  });
+
   it('keeps the tool-time hold on the job until its images are generated', async () => {
     const { service, held } = setup();
     const reserved = await service.reserve(req, 2);

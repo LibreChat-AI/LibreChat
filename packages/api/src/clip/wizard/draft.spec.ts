@@ -267,7 +267,11 @@ describe('wizard defaults', () => {
   it('keeps aiImages off and the wizard image lever off unless the owner turns them on', () => {
     const parsed = clipToolsSchema.parse({});
     expect(parsed.aiImages).toBe(false);
-    expect(parsed.wizard.images).toEqual({ enabled: false, maxCreditsPerClip: 0 });
+    expect(parsed.wizard.images).toEqual({
+      enabled: false,
+      maxCreditsPerClip: 0,
+      modelSamples: false,
+    });
     expect(parsed.wizard.sampleCharge).toBe('platform');
     expect(parsed.wizard.llm.endpoint).toBe('OpenRouter');
     expect(parsed.wizard.llm.repairAttempts).toBe(1);

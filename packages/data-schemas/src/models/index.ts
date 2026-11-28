@@ -34,6 +34,7 @@ import { createSkillFileModel } from './skillFile';
 import { createConversationModel } from './convo';
 import { createMediaJobModel } from './mediaJob';
 import { createClipVoiceSampleModel } from './clipVoiceSample';
+import { createClipModelSampleModel } from './clipModelSample';
 import { createToolCallModel } from './toolCall';
 import { createAclEntryModel } from './aclEntry';
 import { createAuditLogModel } from './auditLog';
@@ -71,6 +72,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   DebugTrace: ReturnType<typeof createDebugTraceModel>;
   MediaJob: ReturnType<typeof createMediaJobModel>;
   ClipVoiceSample: ReturnType<typeof createClipVoiceSampleModel>;
+  ClipModelSample: ReturnType<typeof createClipModelSampleModel>;
   Balance: ReturnType<typeof createBalanceModel>;
   Conversation: ReturnType<typeof createConversationModel>;
   ChatProject: ReturnType<typeof createChatProjectModel>;
@@ -131,6 +133,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     DebugTrace: createDebugTraceModel(mongoose),
     MediaJob: createMediaJobModel(mongoose),
     ClipVoiceSample: createClipVoiceSampleModel(mongoose),
+    ClipModelSample: createClipModelSampleModel(mongoose),
     Balance: createBalanceModel(mongoose),
     Conversation: createConversationModel(mongoose),
     ChatProject: createChatProjectModel(mongoose),

@@ -74,6 +74,12 @@ const clipWizard = createClipWizard({
   llm,
   /** Voice samples are made once for everyone and kept across restarts. */
   voiceSamples: { find: db.findClipVoiceSample, save: db.saveClipVoiceSample },
+  /** AI image model samples (a platform cost, behind clipTools.wizard.images.modelSamples). */
+  modelSamples: {
+    find: db.findClipModelSample,
+    save: db.saveClipModelSample,
+    recordFailure: db.recordClipModelSampleFailure,
+  },
 });
 
 /** The job owner as a request, for loading their files and saving the clip. */
