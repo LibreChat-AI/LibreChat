@@ -914,47 +914,6 @@ export const getToolCalls = (params: q.GetToolCallParams): Promise<q.ToolCallRes
 
 /* Files */
 
-export const getTrashedFiles = (cursor?: string): Promise<f.FilePage<f.TrashedFile>> =>
-  request.get(endpoints.fileTrash(), cursor ? { params: { cursor } } : undefined);
-export const trashFile = (id: string): Promise<void> => request.post(endpoints.trashedFile(id));
-export const restoreFile = (id: string): Promise<void> => request.post(endpoints.restoreFile(id));
-async function changeFileTrash(path: string, fileIds: string[]): Promise<f.FileTrashResult> {
-  try {
-    return await request.post(path, { fileIds });
-  } catch (error) {
-    const limit =
-      isAxiosError<{ maxFiles?: number }>(error) && error.response?.status === 413
-        ? error.response.data?.maxFiles
-        : undefined;
-    if (
-      typeof limit !== 'number' ||
-      !Number.isInteger(limit) ||
-      limit < 1 ||
-      limit >= fileIds.length
-    ) {
-      throw error;
-    }
-    const result: f.FileTrashResult = { changed: [], failed: [] };
-    for (let index = 0; index < fileIds.length; index += limit) {
-      const batch = fileIds.slice(index, index + limit);
-      try {
-        const response: f.FileTrashResult = await request.post(path, { fileIds: batch });
-        result.changed.push(...response.changed);
-        result.failed.push(...response.failed);
-      } catch {
-        result.failed.push(...batch);
-      }
-    }
-    return result;
-  }
-}
-
-export const moveFilesToTrash = (fileIds: string[]): Promise<f.FileTrashResult> =>
-  changeFileTrash(endpoints.fileTrash(), fileIds);
-export const restoreTrashedFiles = (fileIds: string[]): Promise<f.FileTrashResult> =>
-  changeFileTrash(endpoints.restoreTrashedFiles(), fileIds);
-export const purgeFile = (id: string): Promise<void> => request.delete(endpoints.trashedFile(id));
-
 export const getFiles = (params?: { limit?: number }): Promise<f.TFile[]> => {
   return request.get(
     endpoints.files(),
