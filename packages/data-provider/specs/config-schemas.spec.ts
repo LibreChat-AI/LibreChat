@@ -1225,6 +1225,27 @@ describe('configSchema fileStrategy', () => {
   });
 });
 
+describe('file trash cleanup and write limits', () => {
+  it('defaults to a 24-hour abandoned-claim lease and four concurrent writes', () => {
+    expect(configSchema.parse({ version: '1.3.7' })).toMatchObject({
+      fileTrashPurgeLeaseHours: 24,
+      fileTrashWriteConcurrency: 4,
+    });
+  });
+  it('loads independent cleanup and write limits', () => {
+    const options = { fileTrashPurgeLeaseHours: 12, fileTrashWriteConcurrency: 2 };
+    expect(configSchema.parse({ version: '1.3.7', ...options })).toMatchObject(options);
+  });
+  it.each([
+    { fileTrashPurgeLeaseHours: 25 },
+    { fileTrashPurgeLeaseHours: 0 },
+    { fileTrashWriteConcurrency: 0 },
+    { fileTrashWriteConcurrency: 1.5 },
+  ])('rejects invalid limits %p', (options) => {
+    expect(configSchema.safeParse({ version: '1.3.7', ...options }).success).toBe(false);
+  });
+});
+
 describe('configSchema fileTrashPurgeIntervalHours', () => {
   it.each([
     [undefined, 24],

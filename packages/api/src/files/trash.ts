@@ -28,7 +28,11 @@ type TrashRecord = {
 
 interface PurgeDependencies {
   retryTrashedFile: (file: TrashRecord) => Promise<void>;
-  claimTrashedFile: (now: Date, target?: Target) => Promise<TrashRecord | null>;
+  claimTrashedFile: (
+    now: Date,
+    target?: Target,
+    leaseHours?: number,
+  ) => Promise<TrashRecord | null>;
   processDeleteRequest: (params: {
     req: ReturnType<typeof createExpiredFileSweepRequest>;
     files: TrashRecord[];
@@ -95,7 +99,7 @@ export function createTrashHandlers(
       const failed: string[] = [];
       try {
         const ids = [...new Set<string>(input)];
-        const limit = createConcurrencyLimiter(4);
+        const limit = createConcurrencyLimiter(req.config?.fileTrashWriteConcurrency ?? 4);
         const results = await Promise.allSettled(
           ids.map((fileId) =>
             limit(() => {
@@ -152,11 +156,15 @@ export function createTrashHandlers(
       return void res.sendStatus(400);
     }
     try {
-      const file = await deps.claimTrashedFile(new Date(), {
-        userId: req.user.id,
-        tenantId: req.user.tenantId,
-        fileId: req.params.fileId,
-      });
+      const file = await deps.claimTrashedFile(
+        new Date(),
+        {
+          userId: req.user.id,
+          tenantId: req.user.tenantId,
+          fileId: req.params.fileId,
+        },
+        req.config?.fileTrashPurgeLeaseHours,
+      );
       if (!file) return void res.sendStatus(404);
       return void res.sendStatus((await removeClaimedFile(deps, file, req.config)) ? 204 : 503);
     } catch {
@@ -190,7 +198,11 @@ export function startTrashPurge(
       await deps.runAsSystem(async () => {
         const now = new Date();
         for (;;) {
-          const file = await deps.claimTrashedFile(now);
+          const file = await deps.claimTrashedFile(
+            now,
+            undefined,
+            options.appConfig?.fileTrashPurgeLeaseHours,
+          );
           if (!file) return;
           try {
             const removed = await tenantStorage.run(

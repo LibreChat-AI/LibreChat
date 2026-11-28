@@ -154,9 +154,16 @@ describe('File Methods', () => {
       return (await hideTrashedMessageFiles(mongoose, rows))[0];
     };
     await fileMethods.trashFile(target, now, later);
+    expect(await fileMethods.updateFilesUsage([{ file_id: target.fileId }])).toEqual([]);
+    expect(
+      await fileMethods.updateFileUsage({ file_id: target.fileId, user: target.userId }),
+    ).toBeNull();
     expect((await read(ownId)).files).toEqual([{ file_id: 'keep' }]);
     expect((await read(otherId)).files).toEqual(refs);
     await fileMethods.restoreFile(target, now);
+    expect(
+      await fileMethods.updateFileUsage({ file_id: target.fileId, user: target.userId }),
+    ).toMatchObject({ file_id: target.fileId });
     expect((await read(ownId)).attachments).toEqual(refs);
     await fileMethods.trashFile(target, now, later);
     await expect(fileMethods.claimTrashedFile(now, target)).resolves.toMatchObject({
@@ -174,6 +181,36 @@ describe('File Methods', () => {
       ],
     });
     expect((await read(otherId)).files).toEqual(refs);
+  });
+
+  it('retries failed purges on the next sweep and honors the lease of an active claim', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const target = { fileId: 'retry', userId: user.toString() };
+    const now = new Date();
+    const hour = 3_600_000;
+    await File.create({
+      user,
+      file_id: target.fileId,
+      filename: 'note',
+      filepath: '/note',
+      type: 'text/plain',
+      bytes: 1,
+    });
+    await fileMethods.trashFile(target, now, new Date(now.getTime() + 10 * hour));
+    const first = await fileMethods.claimTrashedFile(now, target, 2);
+    expect(first).toBeTruthy();
+    await fileMethods.retryTrashedFile(first!);
+    expect(await fileMethods.claimTrashedFile(now, undefined, 2)).toBeNull();
+    const next = new Date(now.getTime() + hour);
+    expect(await fileMethods.claimTrashedFile(next, undefined, 2)).toMatchObject({
+      file_id: target.fileId,
+    });
+    expect(
+      await fileMethods.claimTrashedFile(new Date(next.getTime() + hour), undefined, 2),
+    ).toBeNull();
+    expect(
+      await fileMethods.claimTrashedFile(new Date(next.getTime() + 2 * hour), undefined, 2),
+    ).toMatchObject({ file_id: target.fileId });
   });
 
   it('keeps the original staging deadline across trash and restore', async () => {

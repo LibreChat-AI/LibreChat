@@ -23,7 +23,7 @@ interface FileTrashMethods {
   restoreFile(target: Target, now: Date): Promise<boolean>;
   listTrashedFiles(scope: Scope & FilePageOptions, now?: Date): Promise<FilePage<TrashedFile>>;
   retryTrashedFile(record: TrashRecord): Promise<void>;
-  claimTrashedFile(now: Date, target?: Target): Promise<TrashRecord | null>;
+  claimTrashedFile(now: Date, target?: Target, leaseHours?: number): Promise<TrashRecord | null>;
 }
 
 export function createFileTrashMethods(mongoose: typeof import('mongoose')): FileTrashMethods {
@@ -124,8 +124,8 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
   /** A claimed file cannot be restored after provider cleanup has started. An abandoned
    * claim becomes retryable; provider-level deletion still owns the storage lock. */
-  async function claimTrashedFile(now: Date, target?: Target) {
-    const leaseEnd = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  async function claimTrashedFile(now: Date, target?: Target, leaseHours = 24) {
+    const leaseEnd = new Date(now.getTime() - leaseHours * 3_600_000);
     const record = await files()
       .findOneAndUpdate(
         {
@@ -136,10 +136,12 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           $or: [
             { purgeStartedAt: null },
             { purgeStartedAt: { $lte: leaseEnd } },
-            ...(target ? [{ purgeRetryable: true }] : []),
+            target
+              ? { purgeRetryable: true }
+              : { purgeRetryable: true, purgeStartedAt: { $lt: now } },
           ],
         },
-        { $set: { purgeStartedAt: now }, $unset: { purgeRetryable: 1 } },
+        { $set: { purgeStartedAt: now }, $min: { purgeAfter: now }, $unset: { purgeRetryable: 1 } },
         { new: true, timestamps: false, sort: { purgeAfter: 1 } },
       )
       .select({ text: 0 })

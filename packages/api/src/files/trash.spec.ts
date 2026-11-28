@@ -5,7 +5,11 @@ import { getTenantId, runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import { createTrashHandlers, startTrashPurge } from './trash';
 
-function setup(user?: { id: string; tenantId: string }, fileTrashBatchSize = 100) {
+function setup(
+  user?: { id: string; tenantId: string },
+  fileTrashBatchSize = 100,
+  fileTrashWriteConcurrency?: number,
+) {
   const deps = {
     trashFile: jest.fn().mockResolvedValue(true),
     restoreFile: jest.fn().mockResolvedValue(true),
@@ -17,7 +21,10 @@ function setup(user?: { id: string; tenantId: string }, fileTrashBatchSize = 100
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    Object.assign(req, { user, config: { fileTrashRetentionDays: 5, fileTrashBatchSize } });
+    Object.assign(req, {
+      user,
+      config: { fileTrashRetentionDays: 5, fileTrashBatchSize, fileTrashWriteConcurrency },
+    });
     next();
   });
   const handlers = createTrashHandlers(deps);
@@ -131,24 +138,27 @@ it('returns per-file results for a mixed batch and scopes every write to the sig
   expect(deps.trashFile).toHaveBeenCalledTimes(2);
 });
 
-it('limits concurrent batch writes and reports each result in request order', async () => {
-  const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' });
-  const ids = Array.from({ length: 12 }, (_, index) => String(index));
-  let active = 0;
-  let peak = 0;
-  deps.trashFile.mockImplementation(async ({ fileId }) => {
-    peak = Math.max(peak, ++active);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    active--;
-    return Number(fileId) % 2 === 0;
-  });
-  const response = await request(app).post('/trash').send({ fileIds: ids }).expect(200);
-  expect(peak).toBe(4);
-  expect(response.body).toEqual({
-    changed: ids.filter((_, i) => i % 2 === 0),
-    failed: ids.filter((_, i) => i % 2 === 1),
-  });
-});
+it.each([undefined, 2])(
+  'limits concurrent writes to the configured value %p and preserves request order',
+  async (limit) => {
+    const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' }, 100, limit);
+    const ids = Array.from({ length: 12 }, (_, index) => String(index));
+    let active = 0;
+    let peak = 0;
+    deps.trashFile.mockImplementation(async ({ fileId }) => {
+      peak = Math.max(peak, ++active);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      active--;
+      return Number(fileId) % 2 === 0;
+    });
+    const response = await request(app).post('/trash').send({ fileIds: ids }).expect(200);
+    expect(peak).toBe(limit ?? 4);
+    expect(response.body).toEqual({
+      changed: ids.filter((_, i) => i % 2 === 0),
+      failed: ids.filter((_, i) => i % 2 === 1),
+    });
+  },
+);
 
 it('returns the configured batch limit before performing any write', async () => {
   const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' }, 1);
