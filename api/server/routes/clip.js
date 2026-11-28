@@ -6,6 +6,7 @@ const {
   clipWizardSampleLimiter,
   clipWizardPreviewLimiter,
   clipWizardStyleLimiter,
+  clipWizardTtsTextLimiter,
   clipWizardLlmLimiter,
 } = require('~/server/middleware/limiters/clipWizardLimiters');
 const { clipWizard } = require('~/server/services/Clip');
@@ -30,7 +31,7 @@ const handle = (name, run) => async (req, res) => {
 router.get('/wizard/config', handle('config', (req) => clipWizard.config(req)));
 router.post('/wizard/storyboard/validate', handle('validate', (req) => clipWizard.validate(req)));
 router.post('/wizard/voice-sample', clipWizardSampleLimiter, handle('voice-sample', (req) => clipWizard.voiceSample(req)));
-router.post('/wizard/tts-text', clipWizardStyleLimiter, handle('tts-text', (req) => clipWizard.textPreview(req)));
+router.post('/wizard/tts-text', clipWizardTtsTextLimiter, handle('tts-text', (req) => clipWizard.textPreview(req)));
 router.post('/wizard/style-sample', clipWizardStyleLimiter, handle('style-sample', (req) => clipWizard.styleSample(req)));
 router.post('/wizard/preview', clipWizardPreviewLimiter, handle('preview', (req) => clipWizard.preview(req)));
 router.post('/wizard/draft', clipWizardLlmLimiter, handle('draft', (req) => clipWizard.draft(req)));

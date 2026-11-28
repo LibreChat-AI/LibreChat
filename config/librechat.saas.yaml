@@ -576,12 +576,13 @@ officeTools:
 
 # Clip builder («کلیپ‌ساز», create_remotion_clip): storyboard motion graphics rendered in the
 # background on the `remotion` service. Scene types, themes and limits: skill/clip-builder and
-# docs/saas/clip-builder-fa.md. AI images are opt-in and charged like the image tool; stock
+# docs/saas/clip-builder-fa.md. Wizard samples, AI images, SVG, upload and own voice are ON by
+# default so the owner's users see them; each is switchable below. AI images are opt-in and charged like the image tool; stock
 # photos need PEXELS_API_KEY on the api.
 clipTools:
   clip: true
   # Longest clip (hard cap 300). 240 fits a 3 to 4 minute script whole; not yet timed on the worker,
-  # so lower it to 90 if renders time out. Keep renderTimeoutSec above renderSecPerClipSec x length.
+  # so lower it to 90 if renders time out (2 s/s x 240 s = 480 s, inside renderTimeoutSec). Keep renderTimeoutSec above renderSecPerClipSec x length.
   maxDurationSec: 240
   height: 720
   maxScenes: 30
