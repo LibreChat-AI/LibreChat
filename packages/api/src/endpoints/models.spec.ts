@@ -1471,13 +1471,16 @@ describe('getGoogleModels', () => {
         'gemini-flash-latest',
         'gemini-omni-1.2-flash',
         'gemini-4-argon',
-        'gemini-4-neon',
-        'gemini-4-neon',
+        'gemini-4-xenon',
+        'gemini-4-xenon',
         'gemma-4-31b-it',
       ),
     );
     // Unlisted defaults stay: Vertex agents validate against this same catalog.
-    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([...defaults, 'gemini-4-neon']);
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([
+      ...defaults,
+      'gemini-4-xenon',
+    ]);
     expect(mockedAxios.get).toHaveBeenCalledWith(
       'https://generativelanguage.googleapis.com/v1beta/openai/models',
       expect.objectContaining({
