@@ -21,22 +21,27 @@ export default function useDraftUndo(): CaptureAttachments {
   const match = useMatch('/c/:conversationId?');
   const conversationId = match?.params.conversationId;
   const lifetime = useRef(0);
+  const route = useRef(0);
   const persist = useSetFilesToDelete();
+  useLayoutEffect(
+    () => () => {
+      lifetime.current++;
+    },
+    [],
+  );
   useLayoutEffect(() => {
+    route.current++;
     const invalidate = () => {
       lifetime.current++;
     };
     const draftId = () => getComposerDraftId(0, conversationId, store.get(isSubmittingFamily(0)));
-    const unwatch = watchDraftDiscard((id) => {
+    return watchDraftDiscard((id) => {
       if (id === 0 || id === draftId()) invalidate();
     });
-    return () => {
-      invalidate();
-      unwatch();
-    };
   }, [conversationId, store]);
   return (files) => {
     const generation = lifetime.current;
+    const capturedRoute = route.current;
     const draft = captureComposerDraft(0, conversationId ?? 'new');
     const pane = filesFamily(0);
     const staged = store.get(pane);
@@ -47,7 +52,15 @@ export default function useDraftUndo(): CaptureAttachments {
       }),
     );
     return (restored) => {
-      if (!match || !draft() || generation !== lifetime.current || !snapshot.length) return;
+      // Registered drafts track acknowledged new-chat assignment and real navigation.
+      if (
+        !match ||
+        !draft() ||
+        (!draft.registered && capturedRoute !== route.current) ||
+        generation !== lifetime.current ||
+        !snapshot.length
+      )
+        return;
       const ids = new Set(restored);
       const current = store.get(pane);
       const next = new Map(current);

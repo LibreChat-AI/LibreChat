@@ -4,6 +4,8 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import type { ReactNode } from 'react';
 import {
+  bindComposerLaunch,
+  adoptComposerConversation,
   clearAllDrafts,
   clearComposerDrafts,
   getAskAnswerDraftId,
@@ -23,7 +25,7 @@ const chip = {
 const other = { ...chip, file_id: 'second' };
 const files = [chip, other];
 
-function setup(streaming = false) {
+function setup(streaming = false, conversation = 'draft') {
   const store = createStore();
   store.set(isSubmittingFamily(0), streaming);
   const pane = filesFamily(0);
@@ -38,7 +40,7 @@ function setup(streaming = false) {
   const { result } = renderHook(useDraftUndo, {
     wrapper: ({ children }: { children: ReactNode }) => {
       router ??= createMemoryRouter([{ path: '/c/:conversationId', element: children }], {
-        initialEntries: ['/c/draft'],
+        initialEntries: [`/c/${conversation}`],
       });
       return (
         <Provider store={store}>
@@ -95,5 +97,27 @@ it('leaves the conversation composer alone when a question collapses during Undo
     expect(store.get(pane).size).toBe(0);
   } finally {
     releaseComposer();
+  }
+});
+
+it('restores the pending chips after the first response assigns a saved conversation URL', async () => {
+  const host = {};
+  const submission = {};
+  window.history.replaceState(null, '', '/c/new');
+  const release = registerComposerDraft(0, 'new', 'pending', host);
+  let releaseSaved: (() => void) | undefined;
+  try {
+    const { store, pane, reattach, router } = setup(true, 'new');
+    bindComposerLaunch(submission, 0);
+    expect(adoptComposerConversation(submission, 'saved', 0)).toBe(true);
+    window.history.replaceState(null, '', '/c/saved');
+    releaseSaved = registerComposerDraft(0, 'saved', 'saved', host);
+    await act(() => router.navigate('/c/saved'));
+    act(() => reattach([chip.file_id]));
+    expect(store.get(pane).has(chip.file_id)).toBe(true);
+  } finally {
+    releaseSaved?.();
+    release();
+    window.history.replaceState(null, '', '/');
   }
 });
