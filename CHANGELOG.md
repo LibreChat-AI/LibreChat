@@ -7,6 +7,23 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.27] - 2026-11-30
+
+### Added
+- Per-element AI edit in the storyboard step: an «AI» button on the whole clip, each scene, its
+  type, its on-screen text and its narration opens a small prompt box. New `POST
+  /api/clip/wizard/edit` takes `target` (`narration`, `onScreenText`, `sceneType`, `scene` with a
+  0-based `scene`, or `storyboard`) and `instruction`, and returns `{ storyboard, reply, credits }`.
+  The server applies the model's answer to the target only (`applyScopedEdit`): other scenes and
+  top-level fields come back byte-identical whatever the model sends. Credits are held, charged
+  once after a usable answer and released otherwise, like the chat edit.
+- One undo for the last AI change (Jotai `clipWizardAiUndoAtom`), available until the user edits by
+  hand. An answer that arrives after a manual edit is dropped with a notice.
+
+### Removed
+- The generic «ask the model to change the clip» chat panel under every step (`Chat.tsx`, chat
+  keys, `clipWizardChatAtom`). `POST /wizard/chat` stays for older clients.
+
 ## [0.40.26] - 2026-11-30
 
 ### Added

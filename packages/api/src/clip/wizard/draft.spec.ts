@@ -885,3 +885,164 @@ describe('wizard voice sample charge', () => {
     }
   });
 });
+
+describe('wizard scoped edit', () => {
+  const three = {
+    title: 'Energy',
+    lang: 'fa',
+    theme: 'dark',
+    scenes: [
+      { type: 'hook', duration_sec: 3, headline: 'H', narration: 'سلام دنیا' },
+      {
+        type: 'stat',
+        duration_sec: 3,
+        value: 30,
+        suffix: '%',
+        label: 'renewable',
+        narration: 'سی درصد',
+      },
+      { type: 'cta', duration_sec: 3, headline: 'Go', narration: 'بیایید' },
+    ],
+  };
+  const edit = (extra: Record<string, unknown> = {}) => ({
+    modelId: 'fast',
+    target: { kind: 'narration', scene: 1 },
+    instruction: 'make it shorter',
+    storyboard: three,
+    settings: {},
+    ...extra,
+  });
+  const scene = (value: unknown) => completion(JSON.stringify({ reply: 'Done', scene: value }));
+  const bodyOf = (reply: { body: unknown }) =>
+    reply.body as { storyboard: typeof three; reply: string; credits: number };
+
+  it('changes only the narration of the target scene, whatever else the model sends', async () => {
+    const proposed = {
+      type: 'hook',
+      duration_sec: 9,
+      value: 99,
+      label: 'changed label',
+      narration: 'جمله تازه',
+    };
+    const { wizard, billing } = setup({ answers: [scene(proposed)] });
+    const reply = await wizard.edit(request(edit()));
+    expect(reply.status).toBe(200);
+    const result = bodyOf(reply).storyboard;
+    expect(JSON.stringify(result.scenes[0])).toBe(JSON.stringify(three.scenes[0]));
+    expect(JSON.stringify(result.scenes[2])).toBe(JSON.stringify(three.scenes[2]));
+    expect(result.scenes[1]).toEqual({ ...three.scenes[1], narration: 'جمله تازه' });
+    expect(result.title).toBe(three.title);
+    expect(result.theme).toBe(three.theme);
+    expect(bodyOf(reply)).toMatchObject({ reply: 'Done', credits: 5000 });
+    expect(billing.record).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a whole storyboard the model returns for a scene target', async () => {
+    const rewritten = { ...three, title: 'Other', scenes: [{ ...three.scenes[0], headline: 'X' }] };
+    const { wizard } = setup({
+      answers: [
+        completion(
+          JSON.stringify({ reply: 'r', storyboard: rewritten, scene: { narration: 'نو' } }),
+        ),
+      ],
+    });
+    const result = bodyOf(await wizard.edit(request(edit()))).storyboard;
+    expect(result.title).toBe('Energy');
+    expect(result.scenes).toHaveLength(3);
+    expect(result.scenes[0]).toEqual(three.scenes[0]);
+    expect(result.scenes[1].narration).toBe('نو');
+  });
+
+  it('an on-screen text edit takes only text fields and keeps numbers, type and narration', async () => {
+    const { wizard } = setup({
+      answers: [
+        scene({ type: 'hook', value: 1, duration_sec: 8, label: 'new label', narration: 'zzz' }),
+      ],
+    });
+    const result = bodyOf(
+      await wizard.edit(request(edit({ target: { kind: 'onScreenText', scene: 1 } }))),
+    ).storyboard;
+    expect(result.scenes[1]).toEqual({ ...three.scenes[1], label: 'new label' });
+    expect(result.scenes[0]).toEqual(three.scenes[0]);
+    expect(result.scenes[2]).toEqual(three.scenes[2]);
+  });
+
+  it('a scene type edit keeps the narration and the other scenes', async () => {
+    const { wizard } = setup({
+      answers: [
+        scene({ type: 'cta', duration_sec: 4, headline: 'Join', narration: 'different words' }),
+      ],
+    });
+    const result = bodyOf(
+      await wizard.edit(request(edit({ target: { kind: 'sceneType', scene: 0 } }))),
+    ).storyboard;
+    expect(result.scenes[0]).toMatchObject({
+      type: 'cta',
+      headline: 'Join',
+      narration: 'سلام دنیا',
+    });
+    expect(result.scenes.slice(1)).toEqual(three.scenes.slice(1));
+  });
+
+  it('a whole-scene edit replaces that scene only', async () => {
+    const next = { type: 'hook', duration_sec: 4, headline: 'New', narration: 'تازه' };
+    const { wizard } = setup({ answers: [scene(next)] });
+    const result = bodyOf(
+      await wizard.edit(request(edit({ target: { kind: 'scene', scene: 2 } }))),
+    ).storyboard;
+    expect(result.scenes[2]).toEqual(next);
+    expect(result.scenes.slice(0, 2)).toEqual(three.scenes.slice(0, 2));
+  });
+
+  it('a whole-storyboard edit takes the model storyboard', async () => {
+    const { wizard } = setup({
+      answers: [
+        completion(JSON.stringify({ reply: 'ok', storyboard: { ...three, title: 'New' } })),
+      ],
+    });
+    const reply = await wizard.edit(request(edit({ target: { kind: 'storyboard' } })));
+    expect(bodyOf(reply).storyboard.title).toBe('New');
+  });
+
+  it('repairs an invalid scene once, and an unrepairable one charges nothing and releases the hold', async () => {
+    const bad = scene({ type: 'stat', duration_sec: 3, value: 'many', narration: 'x' });
+    const failing = setup({ answers: [bad, bad] });
+    expect(
+      code(await failing.wizard.edit(request(edit({ target: { kind: 'scene', scene: 1 } })))),
+    ).toBe('provider_failed');
+    expect(failing.billing.record).not.toHaveBeenCalled();
+    expect(failing.holds.open).toBe(0);
+    const fixed = setup({ answers: [bad, scene({ narration: 'درست' })] });
+    const reply = await fixed.wizard.edit(request(edit()));
+    expect(reply.status).toBe(200);
+    expect(fixed.billing.record).toHaveBeenCalledTimes(1);
+    expect(fixed.holds.open).toBe(0);
+  });
+
+  it('rejects a bad scene index or an over-long instruction before any model call', async () => {
+    const { wizard, fetchLlm } = setup();
+    expect(
+      code(await wizard.edit(request(edit({ target: { kind: 'narration', scene: 7 } })))),
+    ).toBe('invalid_request');
+    expect(code(await wizard.edit(request(edit({ instruction: 'x'.repeat(2500) }))))).toBe(
+      'invalid_request',
+    );
+    expect(code(await wizard.edit(request(edit({ instruction: '  ' }))))).toBe('invalid_request');
+    expect(fetchLlm).not.toHaveBeenCalled();
+  });
+
+  it('answers insufficient_credit without calling the model', async () => {
+    const { wizard, fetchLlm } = setup({ balance: 1 });
+    expect(code(await wizard.edit(request(edit())))).toBe('insufficient_credit');
+    expect(fetchLlm).not.toHaveBeenCalled();
+  });
+
+  it('keeps the instruction out of the system prompt', async () => {
+    const { wizard, fetchLlm } = setup({ answers: [scene({ narration: 'ok' })] });
+    await wizard.edit(request(edit({ instruction: 'secret instruction' })));
+    const sent = JSON.parse(((fetchLlm.mock.calls[0] as unknown[])[1] as { body: string }).body)
+      .messages as { role: string; content: string }[];
+    expect(sent[0].content).not.toContain('secret instruction');
+    expect(sent[sent.length - 1]).toEqual({ role: 'user', content: 'secret instruction' });
+  });
+});

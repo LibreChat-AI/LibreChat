@@ -35,6 +35,8 @@ import type {
 import type {
   TClipWizardChatRequest,
   TClipWizardChatResponse,
+  TClipWizardEditRequest,
+  TClipWizardEditResponse,
   TClipWizardConfigResponse,
   TClipWizardDraftRequest,
   TClipWizardDraftResponse,
@@ -231,6 +233,10 @@ export function draftClipWizardStoryboard(
 
 export function chatClipWizard(payload: TClipWizardChatRequest): Promise<TClipWizardChatResponse> {
   return request.post(endpoints.clipWizardChat(), payload);
+}
+
+export function editClipWizard(payload: TClipWizardEditRequest): Promise<TClipWizardEditResponse> {
+  return request.post(endpoints.clipWizardEdit(), payload);
 }
 
 export function estimateClipWizard(

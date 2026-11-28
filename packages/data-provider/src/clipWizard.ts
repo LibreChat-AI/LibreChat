@@ -294,6 +294,44 @@ export type TClipWizardChatResponse = {
   credits: number;
 };
 
+export const clipWizardEditSceneFields = [
+  'narration',
+  'onScreenText',
+  'sceneType',
+  'scene',
+] as const;
+
+/** What an AI edit may change: one field of one scene, one whole scene, or the whole storyboard. */
+export const clipWizardEditTargetSchema = z.union([
+  z.object({
+    kind: z.enum(clipWizardEditSceneFields),
+    scene: z.number().int().min(0).max(199),
+  }),
+  z.object({ kind: z.literal('storyboard') }),
+]);
+
+export type TClipWizardEditTarget = z.infer<typeof clipWizardEditTargetSchema>;
+
+export const clipWizardEditRequestSchema = z.object({
+  modelId: z.string().min(1).max(100),
+  target: clipWizardEditTargetSchema,
+  instruction: z.string().trim().min(1).max(20_000),
+  storyboard: clipWizardStoryboardSchema,
+  topic: z.string().max(20_000).optional(),
+  settings: clipWizardDraftSettingsSchema.default({}),
+  images: clipWizardImagesSchema.optional(),
+});
+
+export type TClipWizardEditRequest = z.infer<typeof clipWizardEditRequestSchema>;
+
+export type TClipWizardEditResponse = {
+  /** The storyboard with only the target changed */
+  storyboard: TClipWizardStoryboard;
+  /** A short note from the model about the change */
+  reply: string;
+  credits: number;
+};
+
 export const clipWizardEstimateRequestSchema = z.object({
   storyboard: clipWizardStoryboardSchema,
   settings: z

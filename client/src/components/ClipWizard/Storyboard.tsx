@@ -9,6 +9,7 @@ import type {
 } from 'librechat-data-provider';
 import type { ClipWizardStoryboardState } from '~/store/clipWizard';
 import {
+  clipWizardAiEditAtom,
   clipWizardCheckedAtom,
   clipWizardEstimateAtom,
   clipWizardImagesAtom,
@@ -17,6 +18,7 @@ import {
   clipWizardVoiceIdAtom,
 } from '~/store/clipWizard';
 import { useEstimateClipWizardMutation, useValidateClipStoryboardMutation } from '~/data-provider';
+import { AiEditBox, AiUndo, AskAiButton } from './AiEdit';
 import { clipWizardErrorCode } from './errors';
 import StyleSamples from './StyleSamples';
 import { useLocalize } from '~/hooks';
@@ -35,14 +37,15 @@ const NO_VOICE = '__none__';
 const NO_THEME = '__default__';
 
 /**
- * The storyboard as a list of scenes. Every edit here (text, order, delete, voice, theme) is saved
- * on this device only and never calls the model; it makes the storyboard unchecked until the
+ * The storyboard as a list of scenes. Every manual edit here (text, order, delete, voice, theme) is
+ * saved on this device only and never calls the model; only the «ask AI» buttons do. Any edit makes the storyboard unchecked until the
  * user checks it again.
  */
 export default function Storyboard({ config }: { config: TClipWizardConfigResponse }) {
   const localize = useLocalize();
   const [storyboard, setStoryboard] = useAtom(clipWizardStoryboardAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
+  const closeAi = useSetAtom(clipWizardAiEditAtom);
   const validate = useValidateClipStoryboardMutation();
   const estimate = useEstimateClipWizardMutation();
   const [voiceId, setVoiceId] = useAtom(clipWizardVoiceIdAtom);
@@ -89,10 +92,12 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
     const scenes = [...storyboard.scenes];
     [scenes[index], scenes[index + by]] = [scenes[index + by], scenes[index]];
     setIssues([]);
+    closeAi(null);
     edit({ ...storyboard, scenes });
   };
   const remove = (index: number) => {
     setIssues([]);
+    closeAi(null);
     edit({ ...storyboard, scenes: storyboard.scenes.filter((_, i) => i !== index) });
   };
   const setTheme = (theme: string) => {
@@ -156,6 +161,24 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
       ) : null}
       <p className="text-text-secondary text-xs">{localize('com_clipwizard_edit_hint')}</p>
       <Model config={config} />
+      <div className="flex flex-col gap-2">
+        <div>
+          <AskAiButton target={{ kind: 'storyboard' }} />
+        </div>
+        <AiEditBox
+          config={config}
+          onChanged={(next) => {
+            setIssues([]);
+            edit(next);
+          }}
+        />
+        <AiUndo
+          onUndo={(before) => {
+            setIssues([]);
+            edit(before);
+          }}
+        />
+      </div>
       <div className="flex flex-wrap gap-4">
         <div className="flex min-w-48 flex-col gap-1 text-sm">
           <span id="clipwizard-sb-voice">{localize('com_clipwizard_settings_voice')}</span>
@@ -213,7 +236,10 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
                   1: String(scene.type ?? ''),
                 })}
               </span>
-              <div className="flex gap-1">
+              <div className="flex flex-wrap gap-1">
+                <AskAiButton target={{ kind: 'scene', scene: index }} />
+                <AskAiButton target={{ kind: 'sceneType', scene: index }} />
+                <AskAiButton target={{ kind: 'onScreenText', scene: index }} />
                 <Button
                   size="sm"
                   variant="outline"
@@ -242,6 +268,17 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
                   <Trash2 className="size-4" aria-hidden="true" />
                 </Button>
               </div>
+              <div>
+                <AskAiButton target={{ kind: 'narration', scene: index }} />
+              </div>
+              <AiEditBox
+                config={config}
+                scene={index}
+                onChanged={(next) => {
+                  setIssues([]);
+                  edit(next);
+                }}
+              />
               <label className="flex flex-col gap-1 text-sm">
                 {localize('com_clipwizard_scene_narration')}
                 <Textarea

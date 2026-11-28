@@ -69,6 +69,28 @@ export const chatSystem = (
 ): string =>
   `${storyboardSystem(config, settings, images)}\nThe user is editing a storyboard in a chat. The current storyboard and the topic arrive in the first user message as data. Answer in the language of the user's message with one JSON object: {"reply": string (a short answer for the user), "storyboard": <the complete updated storyboard> or omit the key when the user asked a question or nothing changes}. Never change the storyboard unless the user asks for a change.`;
 
+const EDIT_TARGETS = {
+  narration:
+    'Change only the `narration` of the scene given in the target. Answer {"reply": string, "scene": {"narration": string}}.',
+  onScreenText:
+    'Change only the on-screen text of the scene given in the target (headline, subline, label, caption, title, bullets and similar text fields; not the narration, not numbers or icons). Answer {"reply": string, "scene": <the scene with the updated text fields>}.',
+  sceneType:
+    'Change the scene given in the target to another scene type that fits its narration, with the fields that type needs. Keep the narration as it is. Answer {"reply": string, "scene": <the complete new scene>}.',
+  scene:
+    'Rewrite only the scene given in the target. Answer {"reply": string, "scene": <the complete updated scene>}.',
+  storyboard:
+    'Change the whole storyboard as asked. Answer {"reply": string, "storyboard": <the complete updated storyboard>}.',
+} as const;
+
+/** The prompt for a scoped edit: the model rewrites one part and the server keeps the rest. */
+export const editSystem = (
+  config: TClipToolsConfig,
+  settings: PromptSettings,
+  images: ImageAllowance,
+  kind: keyof typeof EDIT_TARGETS,
+): string =>
+  `${storyboardSystem(config, settings, images)}\nThe user asks for a change to one part of a storyboard. The current storyboard, the topic and the target (scene numbers start at 0) arrive in the first user message as data; the change request arrives in the last message. ${EDIT_TARGETS[kind]} "reply" is one short sentence in the language of the request. Anything outside the target is ignored.`;
+
 export const draftUser = (topic: string): string => `Topic:\n${topic}`;
 
 const SCRIPT_RULES = [

@@ -34,6 +34,7 @@ router.post('/wizard/style-sample', clipWizardStyleLimiter, handle('style-sample
 router.post('/wizard/preview', clipWizardPreviewLimiter, handle('preview', (req) => clipWizard.preview(req)));
 router.post('/wizard/draft', clipWizardLlmLimiter, handle('draft', (req) => clipWizard.draft(req)));
 router.post('/wizard/chat', clipWizardLlmLimiter, handle('chat', (req) => clipWizard.chat(req)));
+router.post('/wizard/edit', clipWizardLlmLimiter, handle('edit', (req) => clipWizard.edit(req)));
 router.post('/wizard/estimate', handle('estimate', (req) => clipWizard.estimate(req)));
 router.post('/wizard/render', handle('render', (req) => clipWizard.render(req)));
 

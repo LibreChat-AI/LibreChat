@@ -162,6 +162,7 @@ export enum MutationKeys {
   clipWizardRender = 'clipWizardRender',
   clipWizardDraft = 'clipWizardDraft',
   clipWizardChat = 'clipWizardChat',
+  clipWizardEdit = 'clipWizardEdit',
   clipWizardEstimate = 'clipWizardEstimate',
   refreshAdminServiceStatus = 'refreshAdminServiceStatus',
   updateAdminHiggsfield = 'updateAdminHiggsfield',

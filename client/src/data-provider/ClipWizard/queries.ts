@@ -3,6 +3,8 @@ import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
 import type {
   TClipWizardChatRequest,
   TClipWizardChatResponse,
+  TClipWizardEditRequest,
+  TClipWizardEditResponse,
   TClipWizardConfigResponse,
   TClipWizardDraftRequest,
   TClipWizardDraftResponse,
@@ -76,6 +78,16 @@ export const useChatClipWizardMutation = (): UseMutationResult<
 > =>
   useMutation([MutationKeys.clipWizardChat], (payload: TClipWizardChatRequest) =>
     dataService.chatClipWizard(payload),
+  );
+
+/** The model changes one part of the storyboard; charged only after a usable result. */
+export const useEditClipWizardMutation = (): UseMutationResult<
+  TClipWizardEditResponse,
+  unknown,
+  TClipWizardEditRequest
+> =>
+  useMutation([MutationKeys.clipWizardEdit], (payload: TClipWizardEditRequest) =>
+    dataService.editClipWizard(payload),
   );
 
 /** What the render would cost; nothing is charged or held. */
