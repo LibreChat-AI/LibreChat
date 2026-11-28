@@ -12,7 +12,7 @@ export default function Trash() {
   const query = useQuery([QueryKeys.trashedFiles], dataService.getTrashedFiles);
   const restore = useFileTrash('restoreFile');
   const purge = useFileTrash('purgeFile');
-  const trigger = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
   const [target, setTarget] = useState<TrashedFile>();
   const busy = restore.isLoading || purge.isLoading;
   const [clock, setClock] = useState(Date.now);

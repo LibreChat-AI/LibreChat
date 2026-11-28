@@ -39,8 +39,10 @@ export default function useFileTrash(action: 'trashFile' | 'restoreFile' | 'purg
         );
       }
     },
-    onSettled: async () => {
-      await Promise.all(
+    onSettled: () => {
+      // Restoring remains available as soon as the server acknowledges the move,
+      // including while slower conversation and preview queries are refreshing.
+      void Promise.all(
         [
           QueryKeys.files,
           QueryKeys.trashedFiles,
