@@ -31,15 +31,33 @@ export function MyFilesModal({
 }) {
   const localize = useLocalize();
   const [trash, setTrash] = useState(false);
-  const [removed, setRemoved] = useState<string[]>([]);
+  const [offer, setOffer] = useState<{
+    ids: string[];
+    restore?: RestoreAttachments;
+    retry: boolean;
+  }>();
   const undo = useFileTrash('restoreFile');
   const capture = useContext(DraftUndoContext);
-  const reattach = useRef<RestoreAttachments>();
-  const onTrashed: OnTrashed = (ids, restoreAttachments) => {
-    reattach.current = restoreAttachments;
+  const onTrashed: OnTrashed = (ids, restore) => {
     undo.reset();
-    setRemoved(ids);
+    setOffer({ ids, restore, retry: false });
   };
+  async function restoreFiles() {
+    if (!offer || undo.isLoading) return;
+    let failed = offer.ids;
+    try {
+      const result = await undo.mutateAsync(offer.ids);
+      failed = result.failed;
+      offer.restore?.(result.changed);
+    } catch {
+      // Keep the original IDs when the restore request has no response.
+    } finally {
+      setOffer((current) => {
+        if (current !== offer) return current;
+        return failed.length ? { ...offer, ids: failed, retry: true } : undefined;
+      });
+    }
+  }
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const title = useRef<HTMLHeadingElement>(null);
@@ -84,7 +102,7 @@ export function MyFilesModal({
       open={open}
       onOpenChange={(next) => {
         if (!next) {
-          setRemoved([]);
+          setOffer(undefined);
           setTrash(false);
           undo.reset();
         }
@@ -126,28 +144,26 @@ export function MyFilesModal({
         {trash && <Trash />}
         {!trash && files && <DataTable data={files} onTrashed={onTrashed} capture={capture} />}
         <Toast.Provider>
-          {removed.length > 0 && (
+          {offer && !offer.retry && (
             <Toast.Root
-              key={removed.join(':')}
+              key={offer.ids.join(':')}
               defaultOpen
               duration={10000}
               onOpenChange={(next) => {
-                if (!next) setRemoved([]);
+                if (!next && !undo.isLoading) setOffer(undefined);
               }}
               className="bg-surface-primary border-border-light pointer-events-auto flex items-center gap-2 rounded-lg border p-2 shadow-lg"
             >
               <Toast.Description>
-                {localize('com_files_trashed', { count: removed.length })}
+                {localize('com_files_trashed', { count: offer.ids.length })}
               </Toast.Description>
               <Toast.Action altText={localize('com_files_undo')} asChild>
                 <Button
                   variant="outline"
-                  onClick={() => {
-                    const restoreAttachments = reattach.current;
-                    void undo.mutateAsync(removed).then(
-                      (result) => restoreAttachments?.(result.changed),
-                      () => undefined,
-                    );
+                  disabled={undo.isLoading}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void restoreFiles();
                   }}
                 >
                   {localize('com_files_undo')}
@@ -157,8 +173,13 @@ export function MyFilesModal({
           )}
           <ToastViewport className="absolute inset-x-2 top-auto bottom-2" />
         </Toast.Provider>
-        {(undo.isError || Boolean(undo.data?.failed.length)) && (
-          <Alert variant="error">{localize('com_files_trash_change_error')}</Alert>
+        {offer?.retry && (
+          <Alert variant="error">
+            {localize('com_files_trash_change_error')}
+            <Button variant="outline" disabled={undo.isLoading} onClick={() => void restoreFiles()}>
+              {localize('com_ui_retry')}
+            </Button>
+          </Alert>
         )}
         {!trash && !files && isError && (
           <Alert variant="error">

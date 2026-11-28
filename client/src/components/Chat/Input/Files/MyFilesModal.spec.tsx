@@ -119,59 +119,72 @@ describe('MyFilesModal query states', () => {
   });
 });
 
-it('reattaches only acknowledged files after closing My Files during Undo', async () => {
-  const records = ['one', 'two'].map((id) => ({
-    file_id: id,
-    filename: id + '.txt',
-    filepath: '/files/' + id,
-    type: 'text/plain',
-    user: 'owner',
-    bytes: 5,
-    object: 'file' as const,
-    usage: 0,
-    embedded: false,
-  }));
-  mockGetFiles.mockReturnValue({ data: records });
-  const store = createStore();
-  const pane = filesFamily(0);
-  store.set(
-    pane,
-    new Map(records.map((file) => [file.file_id, { ...file, size: 5, progress: 1 }])),
-  );
-  let finish!: (value: { changed: string[]; failed: string[] }) => void;
-  const post = jest
-    .spyOn(request, 'post')
-    .mockResolvedValueOnce({ changed: ['one', 'two'], failed: [] })
-    .mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
+it.each([true, false])(
+  'restores acknowledged files with the dialog closed during Undo: %p',
+  async (close) => {
+    const records = ['one', 'two'].map((id) => ({
+      file_id: id,
+      filename: id + '.txt',
+      filepath: '/files/' + id,
+      type: 'text/plain',
+      user: 'owner',
+      bytes: 5,
+      object: 'file' as const,
+      usage: 0,
+      embedded: false,
+    }));
+    mockGetFiles.mockReturnValue({ data: records });
+    const store = createStore();
+    const pane = filesFamily(0);
+    store.set(
+      pane,
+      new Map(records.map((file) => [file.file_id, { ...file, size: 5, progress: 1 }])),
+    );
+    let finish!: (value: { changed: string[]; failed: string[] }) => void;
+    const post = jest
+      .spyOn(request, 'post')
+      .mockResolvedValueOnce({ changed: ['one', 'two'], failed: [] })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+    function Composer() {
+      const capture = useDraftUndo();
+      const [open, setOpen] = useState(true);
+      return (
+        <DraftUndoContext.Provider value={capture}>
+          {open && <MyFilesModal open onOpenChange={setOpen} />}
+        </DraftUndoContext.Provider>
+      );
+    }
+    try {
+      render(<Composer />, store);
+      await userEvent.click(screen.getByRole('button', { name: 'Trash selected' }));
+      await waitFor(() => expect(store.get(pane).size).toBe(0));
+      fireEvent.click(await screen.findByRole('button', { name: 'com_files_undo' }));
+      await waitFor(() =>
+        expect(post).toHaveBeenCalledWith(expect.stringContaining('/actions/restore'), {
+          fileIds: ['one', 'two'],
         }),
-    );
-  function Composer() {
-    const capture = useDraftUndo();
-    const [open, setOpen] = useState(true);
-    return (
-      <DraftUndoContext.Provider value={capture}>
-        {open && <MyFilesModal open onOpenChange={setOpen} />}
-      </DraftUndoContext.Provider>
-    );
-  }
-  try {
-    render(<Composer />, store);
-    await userEvent.click(screen.getByRole('button', { name: 'Trash selected' }));
-    await waitFor(() => expect(store.get(pane).size).toBe(0));
-    fireEvent.click(await screen.findByRole('button', { name: 'com_files_undo' }));
-    await waitFor(() =>
-      expect(post).toHaveBeenCalledWith(expect.stringContaining('/actions/restore'), {
-        fileIds: ['one', 'two'],
-      }),
-    );
-    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    await act(async () => finish({ changed: ['two'], failed: ['one'] }));
-    await waitFor(() => expect([...store.get(pane).keys()]).toEqual(['two']));
-  } finally {
-    post.mockRestore();
-  }
-});
+      );
+      if (close) {
+        await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+        expect(screen.queryByRole('dialog')).toBeNull();
+      }
+      await act(async () => finish({ changed: ['two'], failed: ['one'] }));
+      await waitFor(() => expect([...store.get(pane).keys()]).toEqual(['two']));
+      if (!close) {
+        post.mockResolvedValueOnce({ changed: ['one'], failed: [] });
+        await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+        expect(post).toHaveBeenLastCalledWith(expect.stringContaining('/actions/restore'), {
+          fileIds: ['one'],
+        });
+        await waitFor(() => expect([...store.get(pane).keys()]).toEqual(['two', 'one']));
+      }
+    } finally {
+      post.mockRestore();
+    }
+  },
+);

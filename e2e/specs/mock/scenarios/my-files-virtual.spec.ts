@@ -300,7 +300,13 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
     await expect(row).toHaveCount(0);
   };
   await move();
+  await page.route(
+    '**/api/files/trash/actions/restore',
+    (route) => route.fulfill({ status: 503 }),
+    { times: 1 },
+  );
   await dialog.getByRole('button', { name: 'Undo' }).click();
+  await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(row).toBeVisible();
   await move();
   await dialog.getByRole('button', { name: 'Trash', exact: true }).click();

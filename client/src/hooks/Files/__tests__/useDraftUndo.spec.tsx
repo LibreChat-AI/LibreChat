@@ -3,7 +3,13 @@ import { act, renderHook } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import type { ReactNode } from 'react';
-import { clearAllDrafts, clearComposerDrafts, notifyDraftSubmission } from '~/utils/drafts';
+import {
+  clearAllDrafts,
+  clearComposerDrafts,
+  getAskAnswerDraftId,
+  notifyDraftSubmission,
+  registerComposerDraft,
+} from '~/utils/drafts';
 import useDraftUndo from '../useDraftUndo';
 
 const chip = {
@@ -76,4 +82,18 @@ it('keeps the next unsent draft when an earlier response finishes', () => {
     reattach([chip.file_id]);
   });
   expect(store.get(pane).has(chip.file_id)).toBe(true);
+});
+
+it('leaves the conversation composer alone when a question collapses during Undo', () => {
+  const host = {};
+  const releaseAnswer = registerComposerDraft(0, 'draft', getAskAnswerDraftId('question'), host);
+  const { store, pane, reattach } = setup();
+  releaseAnswer();
+  const releaseComposer = registerComposerDraft(0, 'draft', 'draft', host);
+  try {
+    act(() => reattach([chip.file_id]));
+    expect(store.get(pane).size).toBe(0);
+  } finally {
+    releaseComposer();
+  }
 });

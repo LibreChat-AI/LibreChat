@@ -3,7 +3,7 @@ import { useStore } from 'jotai';
 import { useMatch } from 'react-router-dom';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import type { TFile } from 'librechat-data-provider';
-import { getComposerDraftId, watchDraftDiscard } from '~/utils/drafts';
+import { captureComposerDraft, getComposerDraftId, watchDraftDiscard } from '~/utils/drafts';
 import useSetFilesToDelete from './useSetFilesToDelete';
 import { cachePreview } from '~/utils/previewCache';
 
@@ -37,6 +37,7 @@ export default function useDraftUndo(): CaptureAttachments {
   }, [conversationId, store]);
   return (files) => {
     const generation = lifetime.current;
+    const draft = captureComposerDraft(0, conversationId ?? 'new');
     const pane = filesFamily(0);
     const staged = store.get(pane);
     const snapshot = files.flatMap(({ file_id, temp_file_id }) =>
@@ -46,7 +47,7 @@ export default function useDraftUndo(): CaptureAttachments {
       }),
     );
     return (restored) => {
-      if (!match || generation !== lifetime.current || !snapshot.length) return;
+      if (!match || !draft() || generation !== lifetime.current || !snapshot.length) return;
       const ids = new Set(restored);
       const current = store.get(pane);
       const next = new Map(current);
