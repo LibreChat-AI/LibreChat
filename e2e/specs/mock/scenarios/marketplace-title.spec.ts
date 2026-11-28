@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 test('@scenario:marketplace-tab-title uses the deployment title on direct Marketplace visits', async ({
   page,
 }) => {
+  await page.addInitScript(() => localStorage.setItem('unseenTabBadge', 'false'));
   let appTitle = 'Acme';
   await page.route(
     (url) => url.pathname === '/api/config',
