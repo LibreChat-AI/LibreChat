@@ -81,7 +81,7 @@ describe('scoped default model discovery', () => {
     const configured = Object.assign({}, config, {
       endpoints: { google: { models: ['configured'], fetch: true } },
     });
-    await loadDefaultEndpointModels(req, configured, 'google', deps);
+    await loadDefaultEndpointModels(req, configured, 'google', undefined, deps);
     expect(deps.getGoogleModels).toHaveBeenCalledWith({
       configuredModels: ['configured'],
       fetch: true,
