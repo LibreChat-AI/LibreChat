@@ -14,6 +14,7 @@ import {
   hasActivePiiPatterns,
   hasToolCallErrorPrefix,
   FEATURE_SKILL_NAMES,
+  CLIP_TOOL_SKILLS,
   isFeatureSkill,
 } from 'librechat-data-provider';
 import type {
@@ -5284,14 +5285,16 @@ async function handleSkillToolCall(
    * Feature skills (کلیپ‌ساز / مقاله / اسلاید) are the same shape: their tools
    * are only in the graph when the composer opts in. Loading SKILL.md via the
    * skill tool without those tools leaves the model describing Remotion code
-   * instead of calling create_remotion_clip.
+   * instead of offering a tool that is not there.
    */
   const featureBuilder =
     isFeatureSkill(skill) || FEATURE_SKILL_NAMES.includes(args.skillName);
   if (skill.disableModelInvocation === true || featureBuilder) {
-    const featureHint = featureBuilder
-      ? ` Start it from the composer's Builders / «ساختن» row so its tools are equipped for this chat.`
-      : '';
+    const featureHint = !featureBuilder
+      ? ''
+      : Object.values(CLIP_TOOL_SKILLS).flat().includes(args.skillName)
+        ? ' Clips are made on the /clip page, not in chat; tell the user to open «کلیپساز» from the sidebar.'
+        : ` Start it from the composer's Builders / «ساختن» row so its tools are equipped for this chat.`;
     return {
       toolCallId: tc.id,
       status: 'error',

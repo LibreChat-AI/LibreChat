@@ -10,9 +10,11 @@ license: MIT
 
 # کلیپ‌ساز
 
-Start this skill from the composer's **«ساختن»** row (کلیپ‌ساز), which equips
-`create_remotion_clip`. Without the tool, do not write Remotion code or invent links: ask the
-user to turn on کلیپ‌ساز.
+Since 0.40.25 this skill is no longer offered in chat: the composer has no clip row, and
+ordinary chats do not load `create_remotion_clip`. Clips are made on the `/clip` page (the
+clip builder link in the sidebar). The file stays as the storyboard reference for that pipeline.
+If you are asked for a clip in chat, do not write Remotion code or invent links: send the user
+to `/clip`.
 
 The clip is programmatic motion graphics, not a generative video model: every scene is drawn
 from its own fields. So the visuals are only as good as the storyboard. Take the content from

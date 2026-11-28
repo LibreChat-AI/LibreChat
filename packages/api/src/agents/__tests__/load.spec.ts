@@ -444,7 +444,7 @@ describe('loadAgent', () => {
     expect(result!.name).toBe('Test Agent');
   });
 
-  test('adds create_remotion_clip when clip is opted in or clip-builder is primed this turn', async () => {
+  test('never equips create_remotion_clip in a chat, even with the old clip flag or clip-builder primed', async () => {
     const env = { ...process.env };
     process.env.REMOTION_SERVICE_URL = 'http://remotion:3200';
     process.env.REMOTION_SERVICE_TOKEN = 't'.repeat(40);
@@ -465,38 +465,9 @@ describe('loadAgent', () => {
     };
     try {
       expect(await load({})).toBe(false);
-      expect(await load({ ephemeralAgent: { clip: true } })).toBe(true);
-      expect(await load({ manualSkills: ['clip-builder'] })).toBe(true);
+      expect(await load({ ephemeralAgent: { clip: true } })).toBe(false);
+      expect(await load({ manualSkills: ['clip-builder'] })).toBe(false);
       expect(await load({ manualSkills: ['writer'] })).toBe(false);
-    } finally {
-      process.env = env;
-    }
-  });
-
-  test('create_remotion_clip survives loadToolDefinitions for a clip-builder turn', async () => {
-    const env = { ...process.env };
-    process.env.REMOTION_SERVICE_URL = 'http://remotion:3200';
-    process.env.REMOTION_SERVICE_TOKEN = 't'.repeat(64);
-    try {
-      const agent = await loadAgent(
-        {
-          req: {
-            user: { id: 'user123' },
-            body: { promptPrefix: 'x', ephemeralAgent: {}, manualSkills: ['clip-builder'] },
-          } as unknown as LoadAgentParams['req'],
-          agent_id: Constants.EPHEMERAL_AGENT_ID as string,
-          endpoint: 'anthropic',
-          model_parameters: { model: 'claude-sonnet-4' } as unknown as AgentModelParameters,
-        },
-        deps,
-      );
-      const tools = (agent?.tools ?? []).map(String);
-      expect(tools).toContain('create_remotion_clip');
-      const result = await loadToolDefinitions(
-        { userId: 'user123', agentId: 'a', tools },
-        { getOrFetchMCPServerTools: jest.fn().mockResolvedValue(null), isBuiltInTool: () => true },
-      );
-      expect(result.toolDefinitions.map(({ name }) => name)).toContain('create_remotion_clip');
     } finally {
       process.env = env;
     }

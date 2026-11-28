@@ -1,7 +1,6 @@
 import { renderHook } from '@testing-library/react';
 import type {
   TMediaAvailability,
-  TClipToolsStartupConfig,
   TOfficeToolsStartupConfig,
 } from 'librechat-data-provider';
 import useCreateEntries from '../useCreateEntries';
@@ -27,10 +26,9 @@ const availability = (ways: TMediaAvailability['ways']): { data: TMediaAvailabil
   data: { paidOnly: true, hasPack: false, userSwitch: null, ways },
 });
 
-const office = (
-  officeTools?: TOfficeToolsStartupConfig,
-  clipTools?: TClipToolsStartupConfig,
-) => ({ data: { officeTools, clipTools } });
+const office = (officeTools?: TOfficeToolsStartupConfig, clipTools?: { clip?: boolean }) => ({
+  data: { officeTools, clipTools },
+});
 
 describe('useCreateEntries', () => {
   const onCompose = jest.fn();
@@ -39,10 +37,9 @@ describe('useCreateEntries', () => {
   const unstage = jest.fn();
   const setFeatures = jest.fn();
   const skills = (staged: string[] = []) => ({ staged, stage, unstage });
-  const features = (flags: { media?: boolean; office?: boolean; clip?: boolean } = {}) => ({
+  const features = (flags: { media?: boolean; office?: boolean} = {}) => ({
     media: flags.media === true,
     office: flags.office === true,
-    clip: flags.clip === true,
     set: setFeatures,
   });
   const render = (
@@ -109,7 +106,7 @@ describe('useCreateEntries', () => {
     expect(mockStatus).toHaveBeenCalledWith(false);
   });
 
-  it('offers the article wizard, the slide builder and the clip builder, marked experimental, before «all ways»', () => {
+  it('offers the article wizard and the slide builder, marked experimental, and no clip row even when clipTools is on, before «all ways»', () => {
     mockStatus.mockReturnValue(availability([{ id: 'image', state: 'active' }]));
     mockStartupConfig.mockReturnValue(office({ word: true, slides: true }, { clip: true }));
     const entries = render();
@@ -117,7 +114,6 @@ describe('useCreateEntries', () => {
       'create:image',
       'create:article',
       'create:slides',
-      'create:clip',
       'create:all',
     ]);
     const article = entries[1];
@@ -129,15 +125,13 @@ describe('useCreateEntries', () => {
       favoritable: false,
     });
     expect(article.badge).toBeTruthy();
-    expect(entries.find((entry) => entry.key === 'create:clip')).toMatchObject({
-      section: 'builder',
-    });
+    expect(entries.find((entry) => entry.key === 'create:clip')).toBeUndefined();
     expect(entries.find((entry) => entry.key === 'create:image')).toMatchObject({
       section: 'create',
     });
   });
 
-  it('turns the skill on for the next message, equips office/clip tools, and starts the request', () => {
+  it('turns the skill on for the next message, equips office tools, and starts the request', () => {
     mockStatus.mockReturnValue(availability([]));
     mockStartupConfig.mockReturnValue(office({ word: true, slides: true }, { clip: true }));
     const slides = render().find((entry) => entry.key === 'create:slides')!;
@@ -145,11 +139,6 @@ describe('useCreateEntries', () => {
     expect(stage).toHaveBeenCalledWith('slide-builder');
     expect(setFeatures).toHaveBeenCalledWith({ office: true, ask_user_question: true });
     expect(onCompose).toHaveBeenCalledWith('com_ui_create_slides_starter');
-    const clip = render().find((entry) => entry.key === 'create:clip')!;
-    clip.onSelect();
-    expect(stage).toHaveBeenCalledWith('clip-builder');
-    expect(setFeatures).toHaveBeenCalledWith({ clip: true, ask_user_question: true });
-    expect(onCompose).toHaveBeenCalledWith('com_ui_create_clip_starter');
   });
 
   it('shows equipped office rows as on, and picking a staged one unstages it', () => {
@@ -167,20 +156,16 @@ describe('useCreateEntries', () => {
     expect(onCompose).not.toHaveBeenCalled();
   });
 
-  it('keeps office/clip rows on after staged skills were drained, and click clears the flag', () => {
+  it('keeps office rows on after staged skills were drained, and click clears the flag', () => {
     mockStatus.mockReturnValue(availability([]));
     mockStartupConfig.mockReturnValue(office({ word: true, slides: true }, { clip: true }));
-    const entries = render(true, skills([]), features({ office: true, clip: true }));
+    const entries = render(true, skills([]), features({ office: true }));
     const article = entries.find((entry) => entry.key === 'create:article')!;
-    const clip = entries.find((entry) => entry.key === 'create:clip')!;
     expect(article.active).toBe(true);
-    expect(clip.active).toBe(true);
     article.onSelect();
     expect(unstage).not.toHaveBeenCalled();
     expect(setFeatures).toHaveBeenCalledWith({ office: false });
     expect(stage).not.toHaveBeenCalled();
-    clip.onSelect();
-    expect(setFeatures).toHaveBeenCalledWith({ clip: false });
   });
 
   it('still starts the request and equips office tools when the user cannot use skills', () => {

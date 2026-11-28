@@ -7,6 +7,32 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.25] - 2026-11-30
+
+### Changed
+- Clips are no longer made in ordinary chats. The only way to make one is the `/clip` page,
+  reached from the «کلیپ‌ساز» link in the sidebar (shown when `clipTools.wizard.enabled` is on).
+
+### Removed
+- The clip row of the composer «ساختن» row and the `+` menu (`useCreateEntries`, `Bar`), the
+  clip flag handling in `featureToolFlags`, the staged-skill label for `clip-builder`, and the
+  English strings `com_ui_create_clip*` and `com_ui_animation_styles`.
+- Server side, `loadEphemeralAgent` no longer equips `create_remotion_clip` for
+  `ephemeralAgent.clip` or a primed `clip-builder` skill, and skill preloading no longer adds it
+  (`getChatClipTools` and `getSkillClipTools` are deleted). `ephemeralAgent.clip` stays in the
+  type as deprecated and is ignored. The skill tool rejects `clip-builder` with a hint to use `/clip`.
+
+### Kept
+- The clip pipeline the wizard uses: `startClipJob`, the job runner, the `/api/clip` wizard
+  endpoints, the tool registration in `ToolService` and `handleTools` (only loaded when a tool
+  name is asked for by name), and `clipTools` configuration.
+- Old chat messages with a `create_remotion_clip` tool call still render their progress or video
+  card (`Part.tsx`, `MediaJob`, the tool label in `toolLabels.ts`).
+
+### Not tested
+- No browser, Docker or provider keys were available: the sidebar link and the composer menu were
+  not looked at, and no clip was rendered.
+
 ## [0.40.24] - 2026-11-29
 
 ### Fixed

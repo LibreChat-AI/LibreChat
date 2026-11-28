@@ -1,12 +1,6 @@
-import { ClipTools, CLIP_TOOL_SKILLS, clipToolsSchema } from 'librechat-data-provider';
-import type {
-  TClipToolsConfig,
-  TClipToolsStartupConfig,
-  TModelSpec,
-} from 'librechat-data-provider';
+import { ClipTools, clipToolsSchema } from 'librechat-data-provider';
+import type { TClipToolsConfig, TClipToolsStartupConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { SkillScopeParams } from '~/skills/scoped';
-import { getSkillScopedTools } from '~/skills/scoped';
 import { readConfigSection } from '~/app/config';
 import { describeClipVoices } from './voices';
 import { pexelsKey } from './images';
@@ -24,27 +18,6 @@ export function getEnabledClipTools(
     return [];
   }
   return [ClipTools.clip];
-}
-
-/** Clip tools an ordinary chat may offer once the composer opts in (`ephemeralAgent.clip`). */
-export function getChatClipTools(
-  appConfig: AppConfig | null | undefined,
-  spec?: Pick<TModelSpec, 'privacy'> | null,
-  env: Record<string, string | undefined> = process.env,
-): ClipTools[] {
-  if (spec?.privacy === 'private' || spec?.privacy === 'local') {
-    return [];
-  }
-  return getEnabledClipTools(getClipConfig(appConfig), env);
-}
-
-export function getSkillClipTools(
-  appConfig: AppConfig | null | undefined,
-  params: SkillScopeParams,
-  env: Record<string, string | undefined> = process.env,
-): ClipTools[] {
-  const enabled = new Set(getEnabledClipTools(getClipConfig(appConfig), env));
-  return getSkillScopedTools(CLIP_TOOL_SKILLS, params).filter((tool) => enabled.has(tool));
 }
 
 /** What the composer needs to offer the «کلیپ‌ساز» row. */

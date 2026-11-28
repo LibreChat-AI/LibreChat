@@ -266,7 +266,7 @@ describe('SkillsCommand', () => {
 
     /* Ephemeral agent gets skills enabled so the badge lights up and the
        backend includes the skill catalog. Non-feature skills reconcile the
-       same flags as the palette (office/clip/persian stay false here). */
+       same flags as the palette (no office/persian flags are added here). */
     expect(mockSetEphemeralAgent).toHaveBeenCalledTimes(1);
     const agentUpdater = mockSetEphemeralAgent.mock.calls[0][0] as (
       prev: { skills?: boolean } | null,
@@ -274,16 +274,10 @@ describe('SkillsCommand', () => {
     expect(agentUpdater(null)).toEqual({
       skills: true,
       ask_user_question: false,
-      office: false,
-      clip: false,
-      persian: false,
     });
     expect(agentUpdater({ skills: true })).toEqual({
       skills: true,
       ask_user_question: false,
-      office: false,
-      clip: false,
-      persian: false,
     });
 
     /* Textarea is cleared of the `$` trigger but no `$skill-name ` cue is

@@ -1,13 +1,7 @@
 import React, { useMemo } from 'react';
-import {
-  ClipTools,
-  CLIP_TOOL_SKILLS,
-  OfficeTools,
-  OFFICE_TOOL_SKILLS,
-} from 'librechat-data-provider';
+import { OfficeTools, OFFICE_TOOL_SKILLS } from 'librechat-data-provider';
 import {
   Wand2,
-  Film,
   AudioLines,
   NotebookPen,
   Clapperboard,
@@ -18,7 +12,6 @@ import {
 import type {
   TMediaWayId,
   TMediaWayState,
-  TClipToolsStartupConfig,
   TOfficeToolsStartupConfig,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
@@ -33,7 +26,6 @@ import useLocalize from '~/hooks/useLocalize';
 export type CreateFeatureTools = {
   media: boolean;
   office: boolean;
-  clip: boolean;
   /** Merge flags onto the conversation's ephemeral agent (and reconcile ask_user). */
   set: (patch: FeatureToolPatch) => void;
 };
@@ -99,27 +91,6 @@ const OFFICE_WAYS: ReadonlyArray<{
   },
 ];
 
-/** The Remotion clip builder: starts its skill and its request. */
-const CLIP_WAYS: ReadonlyArray<{
-  id: 'clip';
-  tool: keyof TClipToolsStartupConfig;
-  skill: string;
-  label: TranslationKeys;
-  hint: TranslationKeys;
-  starter: TranslationKeys;
-  icon: React.ElementType;
-}> = [
-  {
-    id: 'clip',
-    tool: 'clip',
-    skill: CLIP_TOOL_SKILLS[ClipTools.clip][0],
-    label: 'com_ui_create_clip',
-    hint: 'com_ui_create_clip_hint',
-    starter: 'com_ui_create_clip_starter',
-    icon: Film,
-  },
-];
-
 /** Why a way is off, in the same words the media dialog uses. */
 const STATE_LABEL: Partial<Record<TMediaWayState, TranslationKeys>> = {
   needs_pack: 'com_media_state_needs_pack',
@@ -130,7 +101,7 @@ const STATE_LABEL: Partial<Record<TMediaWayState, TranslationKeys>> = {
 };
 
 /**
- * Palette create + builder rows: image/video/audio under «ساختن», then article/slides/clip under
+ * Palette create + builder rows: image/video/audio under «ساختن», then article/slides under
  * «سازندگان» (marked «آزمایشی»). An available media way equips media tools and starts the request;
  * an unavailable one, and «همه روش‌ها», open the media dialog. Builder rows equip their tools (and
  * stage their skill when skills are allowed); picking an on row turns that feature off again. Ways
@@ -161,7 +132,6 @@ export default function useCreateEntries({
   const ways = status.data?.ways;
   const imageModels = status.data?.imageModels;
   const office = startupConfig?.officeTools;
-  const clip = startupConfig?.clipTools;
 
   return useMemo(() => {
     if (!enabled) {
@@ -259,42 +229,6 @@ export default function useCreateEntries({
             },
       });
     }
-    for (const way of CLIP_WAYS) {
-      if (clip?.[way.tool] !== true) {
-        continue;
-      }
-      const Icon = way.icon;
-      const staged = skills?.staged.includes(way.skill) === true;
-      /** Same as office: the flag outlives the drained skill chip. */
-      const equipped = features?.clip === true;
-      entries.push({
-        key: `create:${way.id}`,
-        itemType: 'builtin',
-        itemId: `create_${way.id}`,
-        label: localize(way.label),
-        description: localize(way.hint),
-        badge: <ExperimentalBadge />,
-        icon: <Icon className="icon-md" aria-hidden="true" />,
-        section: 'builder',
-        active: equipped,
-        pinned: false,
-        favoritable: false,
-        dismiss: true,
-        onSelect: equipped
-          ? () => {
-              if (staged) {
-                skills?.unstage(way.skill);
-              } else {
-                features?.set({ clip: false });
-              }
-            }
-          : () => {
-              skills?.stage(way.skill);
-              features?.set({ clip: true, ask_user_question: true });
-              onCompose(localize(way.starter));
-            },
-      });
-    }
     if (ways != null) {
       entries.push({
         key: 'create:all',
@@ -318,7 +252,6 @@ export default function useCreateEntries({
     imageModels,
     imageModel,
     office,
-    clip,
     localize,
     onCompose,
     onShowAll,
