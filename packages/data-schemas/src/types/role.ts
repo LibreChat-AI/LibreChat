@@ -7,6 +7,7 @@ export interface RoleRenameJournal {
   profile: string | null;
   description: string;
   grants: string[];
+  capabilities: string[];
   entries: string[];
 }
 

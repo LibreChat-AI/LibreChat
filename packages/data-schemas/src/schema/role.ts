@@ -114,6 +114,7 @@ const roleSchema: Schema<IRole> = new Schema({
               profile: { type: String, default: null },
               description: String,
               grants: [String],
+              capabilities: [String],
               entries: [String],
             },
             { _id: false },

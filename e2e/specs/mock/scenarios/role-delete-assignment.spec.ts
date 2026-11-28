@@ -151,6 +151,7 @@ test.describe('role membership lifecycle', () => {
   });
 
   const scenarios = {
+    '@scenario:superseded-grant': 'rename',
     '@scenario:late-authorization': 'rename',
     '@scenario:recover-before-delete': 'rename',
     '@scenario:roll-forward': 'rename',

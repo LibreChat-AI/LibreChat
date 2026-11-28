@@ -641,6 +641,42 @@ describe('a rename that rolls back undoes only what it changed', () => {
       },
     });
 
+  it('@scenario:superseded-grant keeps both names reserved until an unconfirmed grant rollback is reconciled', async () => {
+    await seedRole('editor');
+    const duplicate = {
+      principalType: PrincipalType.ROLE,
+      principalId: 'writer',
+      capability: dataSchemas.SystemCapabilities.READ_USERS,
+    };
+    await methods.grantCapability(duplicate);
+    const handlers = createHandlers({
+      moveAclEntriesToPrincipal: failingAclMove,
+      restoreMovedGrants: async () => {
+        throw new Error('grant restoration interrupted');
+      },
+    });
+    expect((await rename(handlers, 'editor', { name: 'writer' })).statusCode).toBe(500);
+    const expire = () =>
+      mongoose.models.Role.updateOne(
+        { name: 'editor' },
+        { $set: { 'rename.expires': new Date(0) } },
+      );
+    await expire();
+    const restarted = dataSchemas.createMethods(mongoose);
+    await expect(restarted.createRoleByName({ name: 'writer' })).rejects.toThrow(
+      dataSchemas.RoleConflictError,
+    );
+    expect(await grantLayout()).toEqual([`-/writer: ${duplicate.capability}`]);
+
+    await methods.grantCapability({ ...duplicate, principalId: 'editor' });
+    await expire();
+    await restarted.createRoleByName({ name: 'writer' });
+    expect(await grantLayout()).toEqual([
+      `-/editor: ${duplicate.capability}`,
+      `-/writer: ${duplicate.capability}`,
+    ]);
+  });
+
   it('never re-creates a moved grant that another admin revoked before the rollback', async () => {
     await seedRole('editor');
     await methods.grantCapability({

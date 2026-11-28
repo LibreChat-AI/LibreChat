@@ -1090,12 +1090,15 @@ export function createRoleMethods(
       mongoose.models.SystemGrant.find({
         ...source,
         tenantId: tenantId || { $exists: false },
-      }).distinct('_id'),
+      })
+        .select('_id capability')
+        .lean<{ _id: string; capability: string }[]>(),
       mongoose.models.AclEntry.find({ ...source, ...scope }).distinct('_id'),
     ]);
     return {
       profile: profile ? String(profile._id) : null,
-      grants: grants.map(String),
+      grants: grants.map((grant) => String(grant._id)),
+      capabilities: grants.map((grant) => grant.capability),
       entries: entries.map(String),
     };
   }
@@ -1184,6 +1187,7 @@ export function createRoleMethods(
     const role = await mongoose.models.Role.updateOne(current, {
       $addToSet: {
         'rename.journal.grants': { $each: remaining.grants },
+        'rename.journal.capabilities': { $each: remaining.capabilities },
         'rename.journal.entries': { $each: remaining.entries },
       },
       ...(remaining.profile && { $set: { 'rename.journal.profile': remaining.profile } }),
@@ -1203,6 +1207,32 @@ export function createRoleMethods(
         ids: remaining.entries,
       }),
     ]);
+  }
+
+  /** A superseded grant disappears by ID. Without a confirmed undo, a capability held only
+   * by the independent destination could be an interrupted restoration or an intentional
+   * revocation. Keep the reservation until its source capability is reconciled. */
+  async function verifyRollbackGrants(
+    capabilities: string[],
+    from: string,
+    to: string,
+    tenantId?: string,
+  ): Promise<void> {
+    if (!capabilities.length) return;
+    const grants = await mongoose.models.SystemGrant.find({
+      principalType: PrincipalType.ROLE,
+      principalId: { $in: [from, to] },
+      capability: { $in: capabilities },
+      tenantId: tenantId || { $exists: false },
+    })
+      .select('principalId capability')
+      .lean<{ principalId: string; capability: string }[]>();
+    const restored = new Set(
+      grants.filter((grant) => grant.principalId === from).map((grant) => grant.capability),
+    );
+    if (grants.some((grant) => grant.principalId === to && !restored.has(grant.capability))) {
+      throw new RoleConflictError('Role rename grant rollback could not be confirmed');
+    }
   }
 
   async function verifyAuthorization(
@@ -1336,6 +1366,9 @@ export function createRoleMethods(
       if (journal) {
         if (forward) {
           await moveRemainingAuthorization(current, journal, from, to, role.tenantId);
+        }
+        if (expired && !forward) {
+          await verifyRollbackGrants(journal.capabilities, from, to, role.tenantId);
         }
         await verifyAuthorization(
           forward ? undefined : journal,
