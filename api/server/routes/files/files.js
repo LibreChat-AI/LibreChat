@@ -363,109 +363,106 @@ function isValidID(str) {
   return /^[A-Za-z0-9_-]{21}$/.test(str);
 }
 
-router.get(
-  '/code/download/:session_id/:fileId',
-  checkTrashedCodeOutput(db.isTrashedFilePath),
-  async (req, res) => {
-    try {
-      const { session_id, fileId } = req.params;
-      const logPrefix = `Session ID: ${session_id} | File ID: ${fileId} | Code output download requested by user `;
-      logger.debug(logPrefix);
+router.get('/code/download/:session_id/:fileId', checkTrashedCodeOutput(db.isTrashedFilePath));
+router.get('/code/download/:session_id/:fileId', async (req, res) => {
+  try {
+    const { session_id, fileId } = req.params;
+    const logPrefix = `Session ID: ${session_id} | File ID: ${fileId} | Code output download requested by user `;
+    logger.debug(logPrefix);
 
-      if (!session_id || !fileId) {
-        return res.status(400).send('Bad request');
-      }
-
-      if (!isValidID(session_id) || !isValidID(fileId)) {
-        logger.debug(`${logPrefix} invalid session_id or fileId`);
-        return res.status(400).send('Bad request');
-      }
-
-      const requestedProfile = req.query.execution_profile;
-      if (
-        requestedProfile != null &&
-        requestedProfile !== 'default' &&
-        requestedProfile !== 'stateful'
-      ) {
-        logger.debug(`${logPrefix} invalid execution_profile`);
-        return res.status(400).send('Bad request');
-      }
-      const executionProfile = requestedProfile ?? 'default';
-      const requestedRouteKey = req.query.execution_route_key;
-      if (
-        requestedRouteKey != null &&
-        (typeof requestedRouteKey !== 'string' ||
-          executionProfile !== 'stateful' ||
-          !/^stateful:[a-f0-9]{32}$/.test(requestedRouteKey))
-      ) {
-        logger.debug(`${logPrefix} invalid execution_route_key`);
-        return res.status(400).send('Bad request');
-      }
-      const environments =
-        req.config?.endpoints?.[EModelEndpoint.agents]?.statefulCodeSessions?.environments;
-      const configuredEnvironment = requestedRouteKey
-        ? environments?.find(
-            (environment) =>
-              createCodeExecutionRouteKey('stateful', environment) === requestedRouteKey,
-          )
-        : undefined;
-      if (requestedRouteKey && !configuredEnvironment) {
-        logger.debug(`${logPrefix} unknown execution_route_key`);
-        return res.status(404).send('Not found');
-      }
-      const baseUrl = getCodeExecutionBaseUrl(executionProfile, configuredEnvironment);
-
-      const { getDownloadStream } = getStrategyFunctions(FileSources.execute_code);
-      if (!getDownloadStream) {
-        logger.warn(
-          `${logPrefix} has no stream method implemented for ${FileSources.execute_code} source`,
-        );
-        return res.status(501).send('Not Implemented');
-      }
-
-      /* Code-output downloads are always user-private — `processCodeOutput`
-       * persists every code-execution artifact under
-       * `metadata.codeEnvRef.kind === 'user'` regardless of which skill
-       * the run invoked. Pass `kind: 'user'` + `id: <userId>` so codeapi's
-       * `sessionAuth` resolves the matching `<tenant>:user:<userId>`
-       * sessionKey; without these query params it 400s with
-       * "kind must be one of: skill, agent, user". */
-      /** @type {AxiosResponse<ReadableStream> | undefined} */
-      const response = await getDownloadStream(
-        `${session_id}/${fileId}`,
-        {
-          kind: 'user',
-          id: req.user.id,
-        },
-        req,
-        {
-          baseUrl,
-          executionProfile,
-          ...((configuredEnvironment?.workerId ?? configuredEnvironment?.pairing?.workerId) != null
-            ? {
-                bridgeWorkerId:
-                  configuredEnvironment?.workerId ?? configuredEnvironment?.pairing?.workerId,
-              }
-            : {}),
-        },
-      );
-      res.setHeader('Content-Disposition', 'attachment');
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'private, no-store');
-      pipeToResponse(response.data, res, (error) =>
-        logger.error('[CODE DOWNLOAD] Stream failed', getSafeErrorMetadata(error)),
-      );
-    } catch (error) {
-      /* `logAxiosError` redacts buffer/stream response bodies — without
-       * it, a stream-typed axios failure dumps the entire `Readable`'s
-       * internal state (megabytes of socket + readableState) into the
-       * log line. Plain `logger.error(error)` would do that here. */
-      logAxiosError({ message: 'Error downloading code-output file', error });
-      res.status(500).send('Error downloading file');
+    if (!session_id || !fileId) {
+      return res.status(400).send('Bad request');
     }
-  },
-);
+
+    if (!isValidID(session_id) || !isValidID(fileId)) {
+      logger.debug(`${logPrefix} invalid session_id or fileId`);
+      return res.status(400).send('Bad request');
+    }
+
+    const requestedProfile = req.query.execution_profile;
+    if (
+      requestedProfile != null &&
+      requestedProfile !== 'default' &&
+      requestedProfile !== 'stateful'
+    ) {
+      logger.debug(`${logPrefix} invalid execution_profile`);
+      return res.status(400).send('Bad request');
+    }
+    const executionProfile = requestedProfile ?? 'default';
+    const requestedRouteKey = req.query.execution_route_key;
+    if (
+      requestedRouteKey != null &&
+      (typeof requestedRouteKey !== 'string' ||
+        executionProfile !== 'stateful' ||
+        !/^stateful:[a-f0-9]{32}$/.test(requestedRouteKey))
+    ) {
+      logger.debug(`${logPrefix} invalid execution_route_key`);
+      return res.status(400).send('Bad request');
+    }
+    const environments =
+      req.config?.endpoints?.[EModelEndpoint.agents]?.statefulCodeSessions?.environments;
+    const configuredEnvironment = requestedRouteKey
+      ? environments?.find(
+          (environment) =>
+            createCodeExecutionRouteKey('stateful', environment) === requestedRouteKey,
+        )
+      : undefined;
+    if (requestedRouteKey && !configuredEnvironment) {
+      logger.debug(`${logPrefix} unknown execution_route_key`);
+      return res.status(404).send('Not found');
+    }
+    const baseUrl = getCodeExecutionBaseUrl(executionProfile, configuredEnvironment);
+
+    const { getDownloadStream } = getStrategyFunctions(FileSources.execute_code);
+    if (!getDownloadStream) {
+      logger.warn(
+        `${logPrefix} has no stream method implemented for ${FileSources.execute_code} source`,
+      );
+      return res.status(501).send('Not Implemented');
+    }
+
+    /* Code-output downloads are always user-private — `processCodeOutput`
+     * persists every code-execution artifact under
+     * `metadata.codeEnvRef.kind === 'user'` regardless of which skill
+     * the run invoked. Pass `kind: 'user'` + `id: <userId>` so codeapi's
+     * `sessionAuth` resolves the matching `<tenant>:user:<userId>`
+     * sessionKey; without these query params it 400s with
+     * "kind must be one of: skill, agent, user". */
+    /** @type {AxiosResponse<ReadableStream> | undefined} */
+    const response = await getDownloadStream(
+      `${session_id}/${fileId}`,
+      {
+        kind: 'user',
+        id: req.user.id,
+      },
+      req,
+      {
+        baseUrl,
+        executionProfile,
+        ...((configuredEnvironment?.workerId ?? configuredEnvironment?.pairing?.workerId) != null
+          ? {
+              bridgeWorkerId:
+                configuredEnvironment?.workerId ?? configuredEnvironment?.pairing?.workerId,
+            }
+          : {}),
+      },
+    );
+    res.setHeader('Content-Disposition', 'attachment');
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    pipeToResponse(response.data, res, (error) =>
+      logger.error('[CODE DOWNLOAD] Stream failed', getSafeErrorMetadata(error)),
+    );
+  } catch (error) {
+    /* `logAxiosError` redacts buffer/stream response bodies — without
+     * it, a stream-typed axios failure dumps the entire `Readable`'s
+     * internal state (megabytes of socket + readableState) into the
+     * log line. Plain `logger.error(error)` would do that here. */
+    logAxiosError({ message: 'Error downloading code-output file', error });
+    res.status(500).send('Error downloading file');
+  }
+});
 
 /* Lazy-sweep cutoff: pending records older than this are marked failed
  * on the next poll. 2min is well past the 60s render ceiling, so any
