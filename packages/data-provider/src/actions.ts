@@ -11,7 +11,7 @@ export type ParametersSchema = {
   type: string;
   properties: Record<string, Reference | Schema>;
   required: string[];
-  additionalProperties?: boolean;
+  additionalProperties?: OpenAPIV3.SchemaObject['additionalProperties'];
 };
 
 export type OpenAPISchema = OpenAPIV3.SchemaObject &
@@ -227,7 +227,7 @@ export class FunctionSignature {
   toObjectTool(): FunctionTool {
     const parameters = {
       ...this.parameters,
-      additionalProperties: this.strict ? false : undefined,
+      additionalProperties: this.strict ? false : this.parameters.additionalProperties,
     };
 
     return {
@@ -242,6 +242,8 @@ export class FunctionSignature {
   }
 }
 
+type Location = 'query' | 'path' | 'header' | 'body';
+
 class RequestConfig {
   constructor(
     readonly domain: string,
@@ -250,7 +252,9 @@ class RequestConfig {
     readonly operation: string,
     readonly isConsequential: boolean,
     readonly contentType: string,
-    readonly parameterLocations?: Record<string, 'query' | 'path' | 'header' | 'body'>,
+    readonly parameterLocations?: Record<string, Location>,
+    readonly aliases?: Map<string, string>,
+    readonly bodyPolicy?: z.ZodTypeAny,
   ) {}
 }
 
@@ -290,7 +294,7 @@ class RequestExecutor {
       //Substituting “Path” Parameters:
       for (const [key, value] of Object.entries(params)) {
         if (this.config.parameterLocations[key] === 'path') {
-          const paramPattern = `{${key}}`;
+          const paramPattern = `{${this.config.aliases?.get(key) ?? key}}`;
           if (this.path.includes(paramPattern)) {
             this.path = this.path.replace(paramPattern, encodeURIComponent(String(value)));
             delete this.params[key];
@@ -397,10 +401,10 @@ class RequestExecutor {
     signal?: AbortSignal;
   }) {
     const url = createURL(this.config.domain, this.path);
-    const headers: Record<string, string> = {
-      ...this.authHeaders,
-      ...(this.config.contentType ? { 'Content-Type': this.config.contentType } : {}),
-    };
+    const headers: Record<string, string> = Object.assign(Object.create(null), this.authHeaders);
+    if (this.config.contentType) {
+      headers['Content-Type'] = this.config.contentType;
+    }
     const method = this.config.method.toLowerCase();
 
     /**
@@ -426,8 +430,8 @@ class RequestExecutor {
     });
 
     // Initialize separate containers for query and body parameters.
-    const queryParams: Record<string, unknown> = {};
-    const bodyParams: Record<string, unknown> = {};
+    const queryParams: Record<string, unknown> = Object.create(null);
+    const bodyParams: Record<string, unknown> = Object.create(null);
 
     if (this.config.parameterLocations && this.params) {
       for (const key of Object.keys(this.params)) {
@@ -435,13 +439,14 @@ class RequestExecutor {
         const loc: 'query' | 'path' | 'header' | 'body' =
           this.config.parameterLocations[key] || (method === 'get' ? 'query' : 'body');
 
+        const name = this.config.aliases?.get(key) ?? key;
         const val = this.params[key];
         if (loc === 'query') {
-          queryParams[key] = val;
+          queryParams[name] = val;
         } else if (loc === 'header') {
-          headers[key] = String(val);
+          headers[name] = String(val);
         } else if (loc === 'body') {
-          bodyParams[key] = val;
+          bodyParams[name] = val;
         }
       }
     } else if (this.params) {
@@ -449,6 +454,7 @@ class RequestExecutor {
       Object.assign(bodyParams, this.params);
     }
 
+    this.config.bodyPolicy?.parse(bodyParams);
     if (method === 'get') {
       return axios.get(url, { headers, params: queryParams });
     } else if (method === 'post') {
@@ -479,7 +485,9 @@ export class ActionRequest {
     operation: string,
     isConsequential: boolean,
     contentType: string,
-    parameterLocations?: Record<string, 'query' | 'path' | 'header' | 'body'>,
+    parameterLocations?: Record<string, Location>,
+    aliases?: Map<string, string>,
+    bodyPolicy?: z.ZodTypeAny,
   ) {
     this.config = new RequestConfig(
       domain,
@@ -489,6 +497,8 @@ export class ActionRequest {
       isConsequential,
       contentType,
       parameterLocations,
+      aliases,
+      bodyPolicy,
     );
   }
 
@@ -658,7 +668,9 @@ export function openapiToFunction(
       if (!HTTP_METHODS.has(method)) {
         continue;
       }
-      const paramLocations: Record<string, 'query' | 'path' | 'header' | 'body'> = {};
+      const paramLocations: Record<string, Location> = Object.create(null);
+      const aliases = new Map<string, string>();
+      let bodyPolicy: z.ZodTypeAny | undefined;
       const operationObj = operation as OpenAPIV3.OperationObject & {
         'x-openai-isConsequential'?: boolean;
       } & {
@@ -673,90 +685,159 @@ export function openapiToFunction(
 
       const parametersSchema: OpenAPISchema = {
         type: 'object',
-        properties: {},
+        properties: Object.create(null),
         required: [],
       };
 
       let contentType = '';
       let resolvedSchema: OpenAPIV3.SchemaObject = {};
       if (operationObj.requestBody) {
-        const requestBody = operationObj.requestBody as RequestBodyObject;
+        const requestBody = resolveRef(
+          operationObj.requestBody,
+          openapiSpec.components,
+        ) as RequestBodyObject;
         const content = requestBody.content;
         contentType = Object.keys(content ?? {})[0];
         const schema = content?.[contentType]?.schema;
         const body = resolveRef(schema ?? {}, openapiSpec.components);
-        resolvedSchema = body.allOf
-          ? mergeFields(
-              conjuncts(body, openapiSpec.components, budget, 0),
-              openapiSpec.components,
-              budget,
+        const members = conjuncts(body, openapiSpec.components, budget, 0);
+        resolvedSchema = body.allOf ? mergeFields(members, openapiSpec.components, budget) : body;
+        const policies = members.flatMap((member) =>
+          member.additionalProperties === undefined ? [] : [member.additionalProperties],
+        );
+        const required = new Set(resolvedSchema.required);
+        if (policies.length || required.size) {
+          const schemas = policies
+            .filter(
+              (policy): policy is OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject =>
+                typeof policy === 'object',
             )
-          : body;
+            .map((policy) => resolveRef(policy, openapiSpec.components));
+          if (policies.length) {
+            parametersSchema.additionalProperties =
+              schemas.length > 1 ? { allOf: schemas } : (schemas[0] ?? true);
+          }
+          if (policies.includes(false)) {
+            parametersSchema.additionalProperties = false;
+          }
+          const checks = members.flatMap((member) => {
+            const additional = member.additionalProperties;
+            if (additional === undefined || additional === true) {
+              return [];
+            }
+            const declared = new Set(Object.keys(member.properties ?? {}));
+            const entry =
+              additional === false
+                ? z.never()
+                : openAPISchemaToZod(
+                    resolveRef(additional, openapiSpec.components) as OpenAPISchema,
+                    openapiSpec.components,
+                    budget,
+                  );
+            return entry ? [{ declared, entry }] : [];
+          });
+          if (checks.length > SCHEMA_DEPTH_LIMIT) {
+            throw new Error('OpenAPI intersection exceeds the conversion limit');
+          }
+          bodyPolicy = z.record(z.string(), z.unknown()).superRefine((values, ctx) => {
+            for (const key of required) {
+              if (!Object.prototype.hasOwnProperty.call(values, key)) {
+                ctx.addIssue({ code: 'custom', path: [key], message: 'Required body field' });
+              }
+            }
+            for (const [key, value] of Object.entries(values)) {
+              for (const { declared, entry } of checks) {
+                if (declared.has(key)) {
+                  continue;
+                }
+                const result = entry.safeParse(value);
+                if (!result.success) {
+                  for (const issue of result.error.issues) {
+                    ctx.addIssue({
+                      code: 'custom',
+                      message: issue.message,
+                      path: [key, ...issue.path],
+                    });
+                  }
+                }
+              }
+            }
+          });
+        }
         contentType = contentType ?? 'application/json';
       }
 
       const operationParams = (operationObj.parameters ?? []).map((param) =>
         resolveRef(param, openapiSpec.components),
       );
-      const names = new Set(operationParams.map((param) => param.name));
       const overrides = new Set(operationParams.map((param) => `${param.in}:${param.name}`));
       const inherited = pathItemParameters
         .map((param) => resolveRef(param, openapiSpec.components))
-        .filter((param) => {
-          if (overrides.has(`${param.in}:${param.name}`)) {
-            return false;
-          }
-          if (
-            names.has(param.name) ||
-            (resolvedSchema.properties &&
-              Object.prototype.hasOwnProperty.call(resolvedSchema.properties, param.name))
-          ) {
-            console.warn(
-              'Ignoring an inherited OpenAPI parameter that conflicts with an operation or body field.',
-            );
-            return false;
-          }
-          return true;
+        .filter((param) => !overrides.has(`${param.in}:${param.name}`));
+      const fields = [...inherited, ...operationParams]
+        .filter((param) => param.name && param.schema)
+        .map((param) => ({
+          name: param.name,
+          location: (param.in === 'cookie' ? 'query' : param.in) as Location,
+          schema: resolveRef(param.schema!, openapiSpec.components),
+          required: param.required,
+          description: param.description,
+        }));
+      const implicit = [...new Set(resolvedSchema.required)].filter(
+        (name) => !Object.prototype.hasOwnProperty.call(resolvedSchema.properties ?? {}, name),
+      );
+      fields.unshift(
+        ...implicit.map((name) => ({
+          name,
+          location: 'body' as const,
+          required: true,
+          schema: {},
+          description: undefined,
+        })),
+      );
+      for (const [name, property] of Object.entries(resolvedSchema.properties ?? {})) {
+        fields.push({
+          name,
+          location: 'body',
+          schema: resolveRef(property, openapiSpec.components),
+          required: resolvedSchema.required?.includes(name),
+          description: undefined,
         });
-      for (const resolvedParam of [...inherited, ...operationParams]) {
-        const paramName = resolvedParam.name;
-        if (!paramName || !resolvedParam.schema) {
-          continue;
-        }
-
-        const paramSchema = resolveRef(
-          resolvedParam.schema,
-          openapiSpec.components,
-        ) as OpenAPIV3.SchemaObject;
-
-        parametersSchema.properties[paramName] = paramSchema;
-        if (resolvedParam.required) {
-          parametersSchema.required.push(paramName);
-        }
-        // Record the parameter location from the OpenAPI "in" field.
-        paramLocations[paramName] =
-          resolvedParam.in === 'query' ||
-          resolvedParam.in === 'path' ||
-          resolvedParam.in === 'header' ||
-          resolvedParam.in === 'body'
-            ? resolvedParam.in
-            : 'query';
       }
 
-      if (operationObj.requestBody) {
-        parametersSchema.properties = {
-          ...parametersSchema.properties,
-          ...resolvedSchema.properties,
-        };
-        if (resolvedSchema.required) {
-          parametersSchema.required.push(...resolvedSchema.required);
-        }
-        // Mark requestBody properties as belonging to the "body"
-        if (resolvedSchema.properties) {
-          for (const key in resolvedSchema.properties) {
-            paramLocations[key] = 'body';
+      // The last declaration historically owns the flat key, including body fields.
+      const winners = new Map(fields.map((field) => [field.name, field]));
+      const reserved = new Set(winners.keys());
+      const collisions = new Set<string>();
+      for (const field of fields) {
+        let key = field.name;
+        if (winners.get(key) !== field) {
+          collisions.add(key);
+          const prefix = `${field.location}_${key}`;
+          key = prefix;
+          let suffix = 2;
+          while (reserved.has(key)) {
+            countSchemaWork(budget, 0);
+            key = `${prefix}_${suffix++}`;
           }
+          reserved.add(key);
+          aliases.set(key, field.name);
         }
+        parametersSchema.properties[key] = collisions.has(field.name)
+          ? {
+              ...field.schema,
+              description: [
+                field.description ?? field.schema.description,
+                `Request location: ${field.location} (${field.name}).`,
+              ]
+                .filter(Boolean)
+                .join(' '),
+            }
+          : field.schema;
+        if (field.required) {
+          parametersSchema.required.push(key);
+        }
+        paramLocations[key] = field.location;
       }
 
       const functionSignature = new FunctionSignature(
@@ -775,13 +856,34 @@ export function openapiToFunction(
         !!(operationObj['x-openai-isConsequential'] ?? false),
         contentType,
         paramLocations,
+        aliases,
+        bodyPolicy,
       );
 
       requestBuilders[operationId] = actionRequest;
 
-      if (generateZodSchemas && Object.keys(parametersSchema.properties).length > 0) {
+      if (generateZodSchemas && (fields.length > 0 || bodyPolicy)) {
         const schema = openAPISchemaToZod(parametersSchema, openapiSpec.components, budget);
-        if (schema) {
+        if (bodyPolicy) {
+          const policy = bodyPolicy;
+          const envelope = schema instanceof z.ZodObject ? schema : z.object({});
+          zodSchemas[operationId] = envelope.passthrough().superRefine((args, ctx) => {
+            const body = Object.fromEntries(
+              Object.entries(args)
+                .filter(
+                  ([key]) =>
+                    paramLocations[key] === 'body' || (!paramLocations[key] && method !== 'get'),
+                )
+                .map(([key, value]) => [aliases.get(key) ?? key, value]),
+            );
+            const result = policy.safeParse(body);
+            if (!result.success) {
+              for (const issue of result.error.issues) {
+                ctx.addIssue({ code: 'custom', message: issue.message, path: issue.path });
+              }
+            }
+          });
+        } else if (schema) {
           zodSchemas[operationId] = schema;
         }
       }
