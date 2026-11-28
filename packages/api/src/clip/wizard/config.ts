@@ -52,6 +52,9 @@ export function wizardConfigBody(
           ? { estimateUsdPerKChar: entry.estimateUsdPerKChar }
           : {}),
         hasSample: true,
+        ...(entry.personaId ? { personaId: entry.personaId } : {}),
+        ...(entry.stylePreset ? { stylePreset: entry.stylePreset } : {}),
+        ...(entry.textMode ? { textMode: entry.textMode } : {}),
       })),
     models: capabilities.models,
     defaultModelId: capabilities.models[0]?.id ?? null,

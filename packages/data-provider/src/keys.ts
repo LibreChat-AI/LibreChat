@@ -158,6 +158,7 @@ export enum MutationKeys {
   cancelMediaJob = 'cancelMediaJob',
   clipWizardValidate = 'clipWizardValidate',
   clipWizardVoiceSample = 'clipWizardVoiceSample',
+  clipWizardTtsText = 'clipWizardTtsText',
   clipWizardPreview = 'clipWizardPreview',
   clipWizardRender = 'clipWizardRender',
   clipWizardDraft = 'clipWizardDraft',

@@ -12,6 +12,7 @@ import type {
   TClipWizardRenderResponse,
   TClipWizardValidateResponse,
   TClipWizardVoiceSampleResponse,
+  TClipWizardTextPreviewResponse,
 } from 'librechat-data-provider';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
@@ -25,6 +26,7 @@ import { generateSceneSvg, uploadSceneImage } from './sceneImage';
 import { uploadOwnVoice } from './ownVoice';
 import { estimateStoryboard } from './estimate';
 import { createVoiceSampler } from './sample';
+import { previewTtsText } from './ttsText';
 import { startWizardRender } from './render';
 import { getWizardConfig } from './config';
 
@@ -44,6 +46,9 @@ export interface ClipWizard {
   styleSample: (
     req: ServerRequest,
   ) => Promise<WizardReply<TClipWizardStyleSampleResponse | WizardErrorBody>>;
+  textPreview: (
+    req: ServerRequest,
+  ) => Promise<WizardReply<TClipWizardTextPreviewResponse | WizardErrorBody>>;
   preview: (
     req: ServerRequest,
   ) => Promise<WizardReply<TClipWizardPreviewResponse | WizardErrorBody>>;
@@ -102,6 +107,7 @@ export function createClipWizard(deps: ClipWizardDeps): ClipWizard {
     validate: (req: ServerRequest) => validateWizardStoryboard(req, deps),
     voiceSample: (req: ServerRequest) => sampler.sample(req, deps),
     styleSample: (req: ServerRequest) => styles.sample(req, deps),
+    textPreview: (req: ServerRequest) => previewTtsText(req, deps),
     preview: (req: ServerRequest) => previewWizardStoryboard(req, deps),
     render: (req: ServerRequest) => startWizardRender(req, deps),
     draft: (req: ServerRequest) => draftStoryboard(req, deps),

@@ -8,6 +8,7 @@ import type { ServerRequest } from '~/types';
 import { createRemotionServiceClient } from '../client';
 import { getRemotionServiceTarget } from '../config';
 import { resolveClipVoice } from '../voices';
+import { usesPersianTts } from '../tts/registry';
 import { openWizard } from './access';
 import { fail } from './types';
 
@@ -67,7 +68,11 @@ export function createVoiceSampler(now: () => number = () => Date.now()): VoiceS
 
   const keyOf = (choice: ClipVoiceChoice, lang: 'fa' | 'en'): string =>
     choice.provider === 'openrouter'
-      ? `openrouter|${choice.model}|${choice.voice}|${lang}`
+      ? `openrouter|${choice.model}|${choice.voice}|${lang}${
+          usesPersianTts(choice)
+            ? `|${choice.personaId ?? ''}|${choice.stylePreset ?? ''}|${choice.textMode ?? ''}|${choice.format ?? ''}`
+            : ''
+        }`
       : `edge|${choice.voice ?? ''}|${lang}`;
 
   async function stored(deps: SampleDeps, key: string): Promise<Sample | null> {

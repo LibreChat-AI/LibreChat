@@ -10,12 +10,14 @@ import { wizardConfig as config } from 'test/clipwizard';
 import Settings from '../Settings';
 
 const mockMutate = jest.fn();
+const mockTextMutate = jest.fn();
 jest.mock('@librechat/client', () =>
   jest.requireActual<typeof import('test/clipwizard')>('test/clipwizard').withNativeDropdown(),
 );
 jest.mock('~/data-provider', () => ({
   useDraftClipWizardMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useClipVoiceSampleMutation: () => ({ mutate: mockMutate }),
+  useClipTtsTextMutation: () => ({ mutate: mockTextMutate, isLoading: false }),
   useClipStyleSampleQuery: () => ({ data: undefined, isLoading: false }),
 }));
 jest.mock('~/hooks', () => ({
@@ -155,5 +157,43 @@ describe('ClipWizard Settings', () => {
       </Provider>,
     );
     expect(screen.getByText('com_clipwizard_voice_empty')).toBeInTheDocument();
+  });
+
+  it('previews the optimized text for a voice that reads optimized text', () => {
+    mockTextMutate.mockImplementation((_vars, options) =>
+      options.onSuccess({ original: 'a', text: 'چهارده و سی دقیقه', changes: [{ rule: 'time', from: '۱۴:۳۰', to: 'x' }] }),
+    );
+    const store = createStore();
+    store.set(clipWizardVoiceIdAtom, 'tts-optimized');
+    render(
+      <Provider store={store}>
+        <MemoryRouter>
+          <Settings
+            config={{
+              ...config,
+              voices: [
+                ...config.voices,
+                {
+                  id: 'tts-optimized',
+                  label: 'Kore',
+                  lang: 'fa',
+                  provider: 'openrouter',
+                  model: 'google/gemini-3.8-flash-tts',
+                  priceHint: 'paid',
+                  hasSample: true,
+                  textMode: 'optimized',
+                },
+              ],
+            }}
+          />
+        </MemoryRouter>
+      </Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_clipwizard_tts_text_run' }));
+    expect(screen.getByTestId('clipwizard-tts-text-result')).toHaveTextContent('چهارده و سی دقیقه');
+    expect(mockTextMutate).toHaveBeenCalledWith(
+      { text: expect.stringContaining('VMware') },
+      expect.anything(),
+    );
   });
 });

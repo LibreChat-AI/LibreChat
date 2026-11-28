@@ -110,6 +110,10 @@ export const clipWizardVoiceSchema = z.object({
   estimateUsdPerKChar: z.number().optional(),
   /** Whether the voice has a sample to play (every voice, free Edge voices included) */
   hasSample: z.boolean(),
+  /** Persian TTS voices: the reading role, performance preset and text mode the catalogue sets */
+  personaId: z.string().optional(),
+  stylePreset: z.string().optional(),
+  textMode: z.enum(['original', 'optimized']).optional(),
 });
 
 export type TClipWizardVoice = z.infer<typeof clipWizardVoiceSchema>;
@@ -231,6 +235,19 @@ export type TClipWizardValidateRequest = z.infer<typeof clipWizardValidateReques
 export type TClipWizardValidateResponse =
   | { ok: true; durationSec: number; scenes: number; notes: string[] }
   | { ok: false; issues: TClipWizardIssue[] };
+
+/** Shows what the pronunciation optimization would change in a text, before anything is spoken. */
+export const clipWizardTextPreviewRequestSchema = z.object({
+  text: z.string().min(1).max(2000),
+});
+
+export type TClipWizardTextPreviewRequest = z.infer<typeof clipWizardTextPreviewRequestSchema>;
+
+export type TClipWizardTextPreviewResponse = {
+  original: string;
+  text: string;
+  changes: { rule: string; from: string; to: string }[];
+};
 
 export const clipWizardVoiceSampleRequestSchema = z.object({
   voiceId: z.string().min(1).max(60),

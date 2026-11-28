@@ -4,14 +4,22 @@ import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { MediaBilling, MediaCharge } from '~/media/billing';
 import type { SpeechProviderClient } from '~/speech/types';
 import type { MediaAccessResult } from '~/media/config';
+import type { ModelDiscovery } from './tts/registry';
 import type { SpeechFetch } from '~/speech/client';
+import type { FfmpegRunner } from './tts/convert';
+import type { TtsTextMode } from './tts/optimize';
 import type { MediaUser } from '~/media/types';
 import type { ServerRequest } from '~/types';
 import { checkMediaAccess, getMediaConfig, resolveMediaEndpoint } from '~/media/config';
+import { createModelDiscovery, getTtsModel, usesPersianTts } from './tts/registry';
 import { createSpeechProviderClient } from '~/speech/client';
+import { prepareNarrationText } from './tts/optimize';
+import { synthesizeTts } from './tts/synthesize';
 import { getBalanceConfig } from '~/app/config';
 import { mediaCredits } from '~/media/billing';
+import { authHeaders } from '~/speech/client';
 import { pcmToWav } from '~/speech/audio';
+import { joinWav } from './tts/convert';
 
 /** Why a narration line was not made (the job fails with a matching code). */
 export type ClipNarrationRefusal = 'unconfigured' | 'not_allowed' | 'insufficient_credit';
@@ -24,8 +32,12 @@ export type ClipNarrationResult =
 export interface ClipNarrationVoice {
   voice: string;
   model: string;
-  /** Audio format the model returns; `media.speech.format` when unset */
-  format?: 'mp3' | 'pcm';
+  /** Audio format the model returns; `media.speech.format` when unset (Persian TTS models: their own default) */
+  format?: 'mp3' | 'wav' | 'pcm';
+  /** Persian TTS models only: reading role, performance preset and text mode */
+  personaId?: string;
+  stylePreset?: string;
+  textMode?: TtsTextMode;
   /** USD per 1000 characters held and assumed; `media.speech.estimateUsd` per call when unset */
   estimateUsdPerKChar?: number;
 }
@@ -95,6 +107,8 @@ export interface ClipNarrationServiceDeps {
   fetch?: SpeechFetch;
   /** Replaces the OpenRouter speech client (tests) */
   speechClient?: SpeechProviderClient;
+  /** Replaces ffmpeg for Gemini WAV to mp3 conversion (tests) */
+  ffmpeg?: FfmpegRunner;
 }
 
 const REFUSALS: Record<'media_disabled' | 'paid_only' | 'not_in_pack', string> = {
@@ -139,6 +153,9 @@ export function chunkNarration(text: string, max: number): string[] {
 }
 
 /** Credits of speaking the chunks: each one is a speech call estimated on its own length. */
+const spoken = (text: string, voice: ClipNarrationVoice): string =>
+  usesPersianTts(voice) ? prepareNarrationText(text, voice.textMode) : text;
+
 const estimateChunks = (
   s: { estimate: (voice: ClipNarrationVoice, length: number) => number },
   chunks: readonly string[],
@@ -147,6 +164,7 @@ const estimateChunks = (
 
 export function createClipNarrationService(deps: ClipNarrationServiceDeps): ClipNarrationService {
   const client = deps.speechClient ?? createSpeechProviderClient({ fetch: deps.fetch });
+  const discoveries = new Map<string, ModelDiscovery>();
   const kept = new Map<string, { slots: Slot[]; timer: ReturnType<typeof setTimeout> }>();
 
   function setup(req: ServerRequest) {
@@ -213,7 +231,7 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
       if (!allowed.ok) {
         return { ok: false, code: 'not_allowed', message: REFUSALS[allowed.code] };
       }
-      const chunks = texts.flatMap((text) => chunkNarration(text, s.speech.maxChars));
+      const chunks = texts.flatMap((text) => chunkNarration(spoken(text, voice), s.speech.maxChars));
       const total = estimateChunks(s, chunks, voice);
       const slots: Slot[] = [];
       for (const chunk of chunks) {
@@ -261,10 +279,24 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
         model: voice.model,
       };
       const pieces: Buffer[] = [];
+      let made: 'mp3' | 'wav' | 'pcm' = 'mp3';
       let credits = 0;
       const billed = options.chargeUser !== false;
       const prepaid = options.alreadyCharged;
-      const format = voice.format ?? s.speech.format;
+      const tts = usesPersianTts(voice) ? getTtsModel(voice.model) : undefined;
+      const format = tts ? (voice.format ?? tts.defaultFormat) : (voice.format ?? s.speech.format);
+      if (!tts && format === 'wav') {
+        throw new Error('wav applies only to the Persian TTS models');
+      }
+      let discovery = discoveries.get(target.baseURL);
+      if (tts && !discovery) {
+        discovery = createModelDiscovery({
+          baseURL: target.baseURL,
+          headers: () => authHeaders(target),
+          fetch: deps.fetch,
+        });
+        discoveries.set(target.baseURL, discovery);
+      }
       /** Gives back what this line's earlier pieces cost, so a half-made line is not charged. */
       const undo = async (): Promise<void> => {
         if (credits > 0 && billed) {
@@ -276,7 +308,7 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
           credits = 0;
         }
       };
-      for (const piece of chunkNarration(text, s.speech.maxChars)) {
+      for (const piece of chunkNarration(spoken(text, voice), s.speech.maxChars)) {
         const entry = options.jobId ? kept.get(options.jobId) : undefined;
         await entry?.slots.pop()?.release();
         const ledger = charge(voice.model, s.config.endpoint, options.conversationId);
@@ -289,14 +321,30 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
           return { ok: false, code: 'insufficient_credit' };
         }
         try {
-          const synthesized = await client.synthesize({
-            target,
-            input: piece,
-            voice: voice.voice,
-            ...(s.speech.instructions ? { instructions: s.speech.instructions } : {}),
-            responseFormat: format,
-            timeoutMs: s.speech.timeoutMs,
-          });
+          const synthesized = tts
+            ? await synthesizeTts({
+                target,
+                request: {
+                  modelId: tts.id,
+                  text: piece,
+                  voiceId: voice.voice,
+                  personaId: voice.personaId,
+                  stylePreset: voice.stylePreset,
+                  format,
+                },
+                timeoutMs: s.speech.timeoutMs,
+                fetch: deps.fetch,
+                discovery,
+                ffmpeg: deps.ffmpeg,
+              })
+            : await client.synthesize({
+                target,
+                input: piece,
+                voice: voice.voice,
+                ...(s.speech.instructions ? { instructions: s.speech.instructions } : {}),
+                responseFormat: format as 'mp3' | 'pcm',
+                timeoutMs: s.speech.timeoutMs,
+              });
           if (synthesized.audio.length === 0) {
             throw new Error('no audio');
           }
@@ -313,6 +361,8 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
             credits += spent;
           }
           pieces.push(synthesized.audio);
+          /** Persian TTS models name the format they made; others keep the configured one. */
+          made = (synthesized as { format?: 'mp3' | 'wav' | 'pcm' }).format ?? (format as 'mp3' | 'pcm');
         } catch (error) {
           await undo();
           throw error;
@@ -323,12 +373,20 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
       if (pieces.length === 0) {
         throw new Error('no narration text');
       }
-      const audio = Buffer.concat(pieces);
-      const wav = format === 'pcm';
+      /** Pieces of a long line are joined by kind: WAV files through their data, never byte for byte. */
+      let audio: Buffer;
+      try {
+        audio = made === 'wav' && pieces.length > 1 ? joinWav(pieces) : Buffer.concat(pieces);
+      } catch (error) {
+        await undo();
+        throw error;
+      }
+      const wav = made === 'pcm';
+      const isWav = wav || made === 'wav';
       return {
         ok: true,
         buffer: wav ? pcmToWav(audio, s.speech.pcmSampleRate) : audio,
-        type: wav ? 'audio/wav' : 'audio/mpeg',
+        type: isWav ? 'audio/wav' : 'audio/mpeg',
         credits: prepaid ?? credits,
       };
     },
@@ -338,7 +396,7 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
       if (!s) {
         return { ok: false, code: 'unconfigured' };
       }
-      const chunks = texts.flatMap((text) => chunkNarration(text, s.speech.maxChars));
+      const chunks = texts.flatMap((text) => chunkNarration(spoken(text, voice), s.speech.maxChars));
       return { ok: true, credits: estimateChunks(s, chunks, voice) };
     },
 

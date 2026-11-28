@@ -24,6 +24,8 @@ import type {
   TClipWizardVoiceUploadResponse,
   TClipWizardStyleSampleRequest,
   TClipWizardStyleSampleResponse,
+  TClipWizardTextPreviewRequest,
+  TClipWizardTextPreviewResponse,
   TClipWizardVoiceSampleRequest,
   TClipWizardVoiceSampleResponse,
 } from 'librechat-data-provider';
@@ -63,6 +65,16 @@ export const useClipVoiceSampleMutation = (): UseMutationResult<
 > =>
   useMutation([MutationKeys.clipWizardVoiceSample], (payload: TClipWizardVoiceSampleRequest) =>
     dataService.getClipWizardVoiceSample(payload),
+  );
+
+/** The optimized reading of a text, shown before any voice speaks it. */
+export const useClipTtsTextMutation = (): UseMutationResult<
+  TClipWizardTextPreviewResponse,
+  unknown,
+  TClipWizardTextPreviewRequest
+> =>
+  useMutation([MutationKeys.clipWizardTtsText], (payload: TClipWizardTextPreviewRequest) =>
+    dataService.previewClipWizardTtsText(payload),
   );
 
 export const useStartClipRenderMutation = (): UseMutationResult<
