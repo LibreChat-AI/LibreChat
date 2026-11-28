@@ -222,7 +222,7 @@ export async function runAuditedPermissionUpdate<T>({
   req,
   resourceType,
   resourceId: rawResourceId,
-  failClosed = resolveAuditPolicy(isAuditFailClosed()),
+  failClosed = resolveAuditPolicy(req, isAuditFailClosed()),
   deps,
   update,
 }: {

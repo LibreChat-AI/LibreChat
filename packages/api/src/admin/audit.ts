@@ -6,7 +6,6 @@ import type {
 } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { getAuditFailClosed } from '~/app/runtime';
 import { buildAuditContext } from './context';
 
 /** The `recordAuditEntry` data-schemas method, as handler factories receive it. */
@@ -51,8 +50,8 @@ export function isAuditFailClosedByOptIn(): boolean {
 }
 
 /** Read the published setting at write time so existing handlers pick up YAML reloads. */
-export function resolveAuditPolicy(fallback?: boolean): boolean {
-  return getAuditFailClosed() ?? fallback ?? false;
+export function resolveAuditPolicy(req: ServerRequest, fallback?: boolean): boolean {
+  return req.auditFailClosed ?? req.config?.config?.audit?.failClosed ?? fallback ?? false;
 }
 
 /** Resolves the authenticated caller as an audit actor; null when unauthenticated. */
@@ -96,7 +95,7 @@ export function createAdminAuditEmitter(options: {
       tenantId: 'tenantId' in event ? event.tenantId : req.user?.tenantId,
     };
     /** Outcome and revocation writers omit the policy to remain best effort. */
-    if ('failClosed' in options && resolveAuditPolicy(failClosed)) {
+    if ('failClosed' in options && resolveAuditPolicy(req, failClosed)) {
       await recordAuditEntry(input, { failClosed: true });
       return;
     }

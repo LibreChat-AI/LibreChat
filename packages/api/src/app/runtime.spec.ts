@@ -4,7 +4,9 @@ import { createClient } from '@redis/client';
 import { PrincipalType } from 'librechat-data-provider';
 import { logger, AppService } from '@librechat/data-schemas';
 import type { TCustomConfig } from 'librechat-data-provider';
+import type { Response } from 'express';
 import type { AppConfigServiceDeps } from './service';
+import type { ServerRequest } from '~/types/http';
 import { applyLoadedConfig, recordLoadedConfig, applyStackTraceLimit } from './runtime';
 import { getConfigDigest, resetConfigDigestForTests } from '~/telemetry/digest';
 import { startRespServer } from '~/cache/__tests__/resp.helper';
@@ -125,8 +127,10 @@ describe('applyLoadedConfig', () => {
           : `version: 1.3.18\naudit:\n  failClosed: ${override}\n`,
       );
       await expect(runtime.reloadBaseConfig()).resolves.toEqual({ ok: true });
+      const req = {} as ServerRequest;
+      runtime.attachAuditPolicy(req, {} as Response, jest.fn());
       for (const fallback of [true, false]) {
-        expect(resolveAuditPolicy(fallback)).toBe(override ?? fallback);
+        expect(resolveAuditPolicy(req, fallback)).toBe(override ?? fallback);
       }
     }
   });

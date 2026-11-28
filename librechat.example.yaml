@@ -1966,10 +1966,10 @@ endpoints:
 #         label: Anthropic API key
 #         regex: "sk-ant-[A-Za-z0-9_-]{20,}"
 
-# ACL writes retry only conflicts on an individual document.
 # audit:
 #   failClosed: true # Override AUDIT_LOG_FAIL_CLOSED for audited routes. Omit to preserve route defaults.
 
+# ACL writes retry only conflicts on an individual document.
 # permissions:
 #   maxWriteAttempts: 3 # Integer 1-100, including the first attempt.
 #   roleRenameLeaseTtlMs: 60000 # Role rename reservation lifetime between renewals, in milliseconds (1000-600000).
