@@ -1,7 +1,7 @@
 import { Provider, createStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { filesFamily } from '@librechat/chat/react';
-import { dataService } from 'librechat-data-provider';
+import { dataService, QueryKeys } from 'librechat-data-provider';
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Trash from './Trash';
@@ -54,6 +54,31 @@ it('restores from Trash without adding the file to the current composer', async 
   } finally {
     list.mockRestore();
     restore.mockRestore();
+    client.clear();
+  }
+});
+
+it('retries a failed background refresh when the cached final page has no next cursor', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = { files: [], nextCursor: null };
+  client.setQueryData([QueryKeys.trashedFiles], { pages: [page], pageParams: [undefined] });
+  const list = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue(page);
+  try {
+    render(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(screen.queryByText('com_files_load_error')).not.toBeInTheDocument());
+    expect(list).toHaveBeenCalledTimes(2);
+  } finally {
+    list.mockRestore();
     client.clear();
   }
 });

@@ -141,12 +141,14 @@ export default function Trash() {
         {(query.data?.pages.length ?? 0) > 1 && localize('com_files_trash_loaded', { count })}
       </span>
       {isError && <Alert variant="error">{localize('com_files_load_error')}</Alert>}
-      {hasNextPage && (
+      {(hasNextPage || isError) && (
         <Button
           variant="outline"
           size="sm"
-          disabled={query.isFetchingNextPage}
-          onClick={() => void fetchNextPage({ cancelRefetch: false })}
+          disabled={isFetching}
+          onClick={() =>
+            void (hasNextPage ? fetchNextPage({ cancelRefetch: false }) : query.refetch())
+          }
         >
           {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
         </Button>
