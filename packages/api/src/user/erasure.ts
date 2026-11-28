@@ -110,12 +110,19 @@ interface ErasureCascade<File extends { file_id: string }> {
   ): Promise<unknown>;
   deleteUserChatProjects: DeleteUserRecords;
   deleteMessages(filter: UserFilter): Promise<unknown>;
-  getFiles(filter: UserFilter): Promise<File[] | null>;
+  getFiles(
+    filter: UserFilter,
+    sort: undefined,
+    select: undefined,
+    limit: undefined,
+    options: { includeTrashed: true },
+  ): Promise<File[] | null>;
   getFiles(
     filter: UserFilter,
     sort: undefined,
     select: { _id: 1 },
     limit: 1,
+    options: { includeTrashed: true },
   ): Promise<readonly unknown[] | null>;
   deleteStoredFiles(files: File[]): Promise<Required<FileDeletionOutcome>>;
   deleteFiles(

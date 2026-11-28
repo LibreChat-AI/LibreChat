@@ -1801,10 +1801,8 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       });
       const deleteQuery = { $or: scopes.map(fileStorageCleanupFilter) };
       const candidates = await File.find(deleteQuery)
-        .select({ _id: 1, file_id: 1, user: 1, tenantId: 1, filepath: 1, trashedAt: 1 })
-        .lean<
-          Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId' | 'filepath' | 'trashedAt'>[]
-        >();
+        .select({ _id: 1, file_id: 1, user: 1, tenantId: 1, trashedAt: 1 })
+        .lean<Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId' | 'trashedAt'>[]>();
       for (const file of candidates) {
         if (file.trashedAt) await detachPurgedMessageFile(mongoose, file);
       }

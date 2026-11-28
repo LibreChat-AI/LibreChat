@@ -1,10 +1,12 @@
 import type { Model } from 'mongoose';
 import type { IMessage, IMongoFile } from '~/types';
 
-type Reference = { file_id?: unknown; filepath?: unknown; user?: unknown };
+import { currentTenantScope, tenantPartition } from '~/tenant/policy';
+
+type Reference = { file_id?: unknown; user?: unknown };
 function reference(item: unknown): Reference | undefined {
   if (!item || typeof item !== 'object') return;
-  if ('file_id' in item || 'filepath' in item) return item;
+  if ('file_id' in item) return item;
 }
 
 function collections(message: IMessage): unknown[][] {
@@ -32,33 +34,40 @@ export async function hideTrashedMessageFiles(
   messages: IMessage[],
   owner?: string,
 ): Promise<IMessage[]> {
+  const tenant = tenantPartition(currentTenantScope());
   const groups = messages.flatMap((message) =>
-    collections(message).map((items) => ({ items, user: message.user ?? owner })),
+    collections(message).map((items) => ({
+      items,
+      user: message.user ?? owner,
+      tenantId: message.tenantId ?? tenant,
+    })),
   );
   if (!groups.length) return messages;
   const ids = new Set<string>();
-  const paths = new Set<string>();
   for (const group of groups) {
     for (const item of group.items) {
       const ref = reference(item);
       if (typeof ref?.file_id === 'string') ids.add(ref.file_id);
-      if (typeof ref?.filepath === 'string') paths.add(ref.filepath);
     }
   }
-  if (!ids.size && !paths.size) return messages;
+  if (!ids.size) return messages;
   const files = mongoose.models.File as Model<IMongoFile>;
   const hidden = await files
     .find({
       trashedAt: { $ne: null },
-      $or: [{ file_id: { $in: [...ids] } }, { filepath: { $in: [...paths] } }],
+      file_id: { $in: [...ids] },
+      tenantId: { $in: [...new Set(groups.map((group) => group.tenantId))] },
     })
-    .select('file_id filepath user -_id')
-    .lean<Array<{ file_id: string; filepath: string; user: unknown }>>();
+    .select('file_id tenantId user -_id')
+    .lean<Array<{ file_id: string; tenantId?: string; user: unknown }>>();
   if (!hidden.length) return messages;
-  const hiddenIds = new Set(hidden.map((file) => file.file_id));
-  const ownedIds = new Set(hidden.map((file) => JSON.stringify([String(file.user), file.file_id])));
-  const hiddenPaths = new Set(hidden.map((file) => file.filepath));
-  for (const { items, user } of groups) {
+  const hiddenIds = new Set(
+    hidden.map((file) => JSON.stringify([file.tenantId ?? null, file.file_id])),
+  );
+  const ownedIds = new Set(
+    hidden.map((file) => JSON.stringify([file.tenantId ?? null, String(file.user), file.file_id])),
+  );
+  for (const { items, user, tenantId } of groups) {
     let count = 0;
     for (const item of items) {
       const ref = reference(item);
@@ -66,9 +75,9 @@ export async function hideTrashedMessageFiles(
       const hiddenById =
         typeof ref?.file_id === 'string' &&
         (principal == null
-          ? hiddenIds.has(ref.file_id)
-          : ownedIds.has(JSON.stringify([String(principal), ref.file_id])));
-      if (hiddenById || (typeof ref?.filepath === 'string' && hiddenPaths.has(ref.filepath))) {
+          ? hiddenIds.has(JSON.stringify([tenantId, ref.file_id]))
+          : ownedIds.has(JSON.stringify([tenantId, String(principal), ref.file_id])));
+      if (hiddenById) {
         continue;
       }
       items[count++] = item;
@@ -82,7 +91,7 @@ export async function hideTrashedMessageFiles(
  * disappears. Retrying any of these pulls is safe after a partial database failure. */
 export async function detachPurgedMessageFile(
   mongoose: typeof import('mongoose'),
-  file: Pick<IMongoFile, 'file_id' | 'user' | 'tenantId' | 'filepath'>,
+  file: Pick<IMongoFile, 'file_id' | 'user' | 'tenantId'>,
 ): Promise<void> {
   const messages = mongoose.models.Message as Model<IMessage>;
   const user = String(file.user);
@@ -94,7 +103,6 @@ export async function detachPurgedMessageFile(
     const refs = [
       { scope: { user }, match: { ...identity, $or: [{ user }, { user: null }] } },
       { scope: { user: { $ne: user } }, match: { ...identity, user } },
-      ...(file.filepath ? [{ scope: {}, match: { filepath: file.filepath } }] : []),
     ];
     for (const { scope, match } of refs) {
       await messages.updateMany(

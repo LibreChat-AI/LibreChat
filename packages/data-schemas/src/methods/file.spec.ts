@@ -117,71 +117,85 @@ describe('File Methods', () => {
     ]);
   });
 
-  it('restores message snapshots and detaches them on purge without affecting another owner', async () => {
-    const user = new mongoose.Types.ObjectId();
-    const other = new mongoose.Types.ObjectId();
-    const target = { fileId: 'snapshot', userId: user.toString() };
-    const now = new Date();
-    const later = new Date(now.getTime() + 10000);
-    const file = {
-      user,
-      file_id: target.fileId,
-      filepath: '/uploads/a.txt',
-      filename: 'a.txt',
-      type: 'text/plain',
-      bytes: 2,
-    };
-    await File.create(file);
-    const Message = mongoose.models.Message;
-    const ownId = uuidv4();
-    const otherId = uuidv4();
-    const refs = [{ file_id: target.fileId }, { file_id: 'keep' }];
-    await Message.collection.insertMany([
-      {
-        messageId: ownId,
-        user: target.userId,
-        files: refs,
-        attachments: refs,
+  it.each([FileSources.document_parser, FileSources.vectordb])(
+    'isolates message snapshots throughout trash, restore and purge with shared path %s',
+    async (filepath) => {
+      const user = new mongoose.Types.ObjectId();
+      const other = new mongoose.Types.ObjectId();
+      const target = { fileId: 'snapshot', userId: user.toString() };
+      const now = new Date();
+      const later = new Date(now.getTime() + 10000);
+      const file = {
+        user,
+        file_id: target.fileId,
+        filepath,
+        filename: 'a.txt',
+        type: 'text/plain',
+        bytes: 2,
+      };
+      await File.create([
+        file,
+        { ...file, file_id: 'keep' },
+        { ...file, user: other, file_id: 'other' },
+      ]);
+      const Message = mongoose.models.Message;
+      const ownId = uuidv4();
+      const otherId = uuidv4();
+      const keep = { file_id: 'keep', filepath };
+      const unaffected = [keep, { filepath }];
+      const refs = [{ file_id: target.fileId, filepath }, ...unaffected];
+      const foreign = [
+        { file_id: 'other', filepath },
+        { file_id: target.fileId, filepath },
+      ];
+      await Message.collection.insertMany([
+        {
+          messageId: ownId,
+          user: target.userId,
+          files: refs,
+          attachments: refs,
+          content: [
+            { type: 'tool_call', files: refs },
+            { type: 'text', text: 'keep' },
+          ],
+        },
+        { messageId: otherId, user: other.toString(), files: foreign },
+      ]);
+      const read = async (id: string) => {
+        const rows = await Message.find({ messageId: id }).lean<import('~/types').IMessage[]>();
+        return (await hideTrashedMessageFiles(mongoose, rows))[0];
+      };
+      await fileMethods.trashFile(target, now, later);
+      expect(await fileMethods.updateFilesUsage([{ file_id: target.fileId }])).toEqual([]);
+      expect(
+        await fileMethods.updateFileUsage({ file_id: target.fileId, user: target.userId }),
+      ).toBeNull();
+      expect((await read(ownId)).files).toEqual(unaffected);
+      expect((await read(otherId)).files).toEqual(foreign);
+      await fileMethods.restoreFile(target, now);
+      expect(
+        await fileMethods.updateFileUsage({ file_id: target.fileId, user: target.userId }),
+      ).toMatchObject({ file_id: target.fileId });
+      expect((await read(ownId)).attachments).toEqual(refs);
+      expect((await read(otherId)).files).toEqual(foreign);
+      await fileMethods.trashFile(target, now, later);
+      await expect(fileMethods.claimTrashedFile(now, target)).resolves.toMatchObject({
+        file_id: target.fileId,
+      });
+      await expect(fileMethods.restoreFile(target, now)).resolves.toBe(false);
+      await detachPurgedMessageFile(mongoose, file);
+      const saved = await Message.collection.findOne({ messageId: ownId });
+      expect(saved).toMatchObject({
+        files: unaffected,
+        attachments: unaffected,
         content: [
-          { type: 'tool_call', files: refs },
+          { type: 'tool_call', files: unaffected },
           { type: 'text', text: 'keep' },
         ],
-      },
-      { messageId: otherId, user: other.toString(), files: refs },
-    ]);
-    const read = async (id: string) => {
-      const rows = await Message.find({ messageId: id }).lean<import('~/types').IMessage[]>();
-      return (await hideTrashedMessageFiles(mongoose, rows))[0];
-    };
-    await fileMethods.trashFile(target, now, later);
-    expect(await fileMethods.updateFilesUsage([{ file_id: target.fileId }])).toEqual([]);
-    expect(
-      await fileMethods.updateFileUsage({ file_id: target.fileId, user: target.userId }),
-    ).toBeNull();
-    expect((await read(ownId)).files).toEqual([{ file_id: 'keep' }]);
-    expect((await read(otherId)).files).toEqual(refs);
-    await fileMethods.restoreFile(target, now);
-    expect(
-      await fileMethods.updateFileUsage({ file_id: target.fileId, user: target.userId }),
-    ).toMatchObject({ file_id: target.fileId });
-    expect((await read(ownId)).attachments).toEqual(refs);
-    await fileMethods.trashFile(target, now, later);
-    await expect(fileMethods.claimTrashedFile(now, target)).resolves.toMatchObject({
-      file_id: target.fileId,
-    });
-    await expect(fileMethods.restoreFile(target, now)).resolves.toBe(false);
-    await detachPurgedMessageFile(mongoose, file);
-    const saved = await Message.collection.findOne({ messageId: ownId });
-    expect(saved).toMatchObject({
-      files: [{ file_id: 'keep' }],
-      attachments: [{ file_id: 'keep' }],
-      content: [
-        { type: 'tool_call', files: [{ file_id: 'keep' }] },
-        { type: 'text', text: 'keep' },
-      ],
-    });
-    expect((await read(otherId)).files).toEqual(refs);
-  });
+      });
+      expect((await read(otherId)).files).toEqual(foreign);
+    },
+  );
 
   it('retries failed purges on the next sweep and honors the lease of an active claim', async () => {
     const user = new mongoose.Types.ObjectId();
