@@ -2,7 +2,12 @@ import { logger, tenantStorage } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { TrashedFile } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { createExpiredFileSweepRequest, resolveExpiredFileSweepConfig } from './sweep';
+import {
+  createExpiredFileSweepRequest,
+  resolveExpiredFileSweepConfig,
+  startExpiredFileSweep,
+} from './sweep';
+import { createConcurrencyLimiter } from '~/utils/promise';
 import { getBasePath } from '~/utils/path';
 
 type Scope = { userId: string; tenantId?: string | null };
@@ -85,18 +90,24 @@ export function createTrashHandlers(
       const changed: string[] = [];
       const failed: string[] = [];
       try {
-        for (const fileId of new Set<string>(input)) {
-          const target = { userId: req.user.id, tenantId: req.user.tenantId, fileId };
-          try {
-            const ok = restore
-              ? await deps.restoreFile(target, now)
-              : await deps.trashFile(target, now, deadline);
-            (ok ? changed : failed).push(fileId);
-          } catch (error) {
-            if (single) throw error;
+        const ids = [...new Set<string>(input)];
+        const limit = createConcurrencyLimiter(4);
+        const results = await Promise.allSettled(
+          ids.map((fileId) =>
+            limit(() => {
+              const target = { userId: req.user.id, tenantId: req.user.tenantId, fileId };
+              return restore
+                ? deps.restoreFile(target, now)
+                : deps.trashFile(target, now, deadline);
+            }),
+          ),
+        );
+        for (const [index, result] of results.entries()) {
+          if (result.status === 'rejected') {
+            if (single) throw result.reason;
             logger.error('[files/trash] Could not change file trash state');
-            failed.push(fileId);
           }
+          (result.status === 'fulfilled' && result.value ? changed : failed).push(ids[index]);
         }
         if (single) return void res.sendStatus(changed.length ? 204 : 404);
         return void res.json({ changed, failed });
@@ -143,6 +154,14 @@ export function createTrashHandlers(
   }
 
   return { list, purge, trash: change(false), restore: change(true) };
+}
+
+export function startFileSweeps(
+  options: Parameters<typeof startExpiredFileSweep>[0] = {},
+  deps: Parameters<typeof startExpiredFileSweep>[1] & PurgeDependencies,
+) {
+  startTrashPurge(options, deps);
+  return startExpiredFileSweep(options, deps);
 }
 
 export function startTrashPurge(

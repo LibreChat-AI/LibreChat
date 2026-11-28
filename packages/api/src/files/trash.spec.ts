@@ -121,3 +121,22 @@ it('returns per-file results for a mixed batch and scopes every write to the sig
     .expect(400);
   expect(deps.trashFile).toHaveBeenCalledTimes(2);
 });
+
+it('limits concurrent batch writes and reports each result in request order', async () => {
+  const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' });
+  const ids = Array.from({ length: 12 }, (_, index) => String(index));
+  let active = 0;
+  let peak = 0;
+  deps.trashFile.mockImplementation(async ({ fileId }) => {
+    peak = Math.max(peak, ++active);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    return Number(fileId) % 2 === 0;
+  });
+  const response = await request(app).post('/trash').send({ fileIds: ids }).expect(200);
+  expect(peak).toBe(4);
+  expect(response.body).toEqual({
+    changed: ids.filter((_, i) => i % 2 === 0),
+    failed: ids.filter((_, i) => i % 2 === 1),
+  });
+});

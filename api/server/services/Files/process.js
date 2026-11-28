@@ -54,8 +54,7 @@ const {
   withStoredUploadCleanup,
   recordAgentUpload,
   resolveStoredUploadTarget,
-  startExpiredFileSweep: startExpiredFileSweepWithDeps,
-  startTrashPurge,
+  startFileSweeps,
   resolveToolRoleGrants,
   createCodeApiRateLimitBudget,
   getCodeApiUploadOptions,
@@ -326,13 +325,10 @@ async function sweepExpiredFiles(options = {}) {
 }
 
 function startExpiredFileSweep(options = {}) {
-  startTrashPurge(options, {
+  return startFileSweeps(options, {
     claimTrashedFile: db.claimTrashedFile,
     retryTrashedFile: db.retryTrashedFile,
     processDeleteRequest,
-    runAsSystem,
-  });
-  return startExpiredFileSweepWithDeps(options, {
     sweepExpiredFiles,
     runAsSystem,
     isLeader,
