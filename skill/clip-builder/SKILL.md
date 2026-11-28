@@ -120,3 +120,4 @@ scene type) and offers presets. A scene picture description starts empty and is 
 paid for without a button press. `POST /api/clip/wizard/scene-prompt` writes a description from the
 previous, current and next scene on request only.
 
+In the wizard, users can save a topic or script as a project of several clips (at most 20 per user, kept 30 days after the last save) and split a topic into N clips. Each clip is written on its own, continuing from the earlier ones, and its render status follows its job. Point users to «پروژههای من» for earlier work instead of asking them to retype a topic.

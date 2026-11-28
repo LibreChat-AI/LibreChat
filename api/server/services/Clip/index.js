@@ -73,6 +73,17 @@ const clipWizard = createClipWizard({
   images,
   narration,
   llm,
+  /** Saved multi-part projects and the job lookup that refreshes their parts. */
+  projects: {
+    listClipProjects: db.listClipProjects,
+    countClipProjects: db.countClipProjects,
+    createClipProject: db.createClipProject,
+    findClipProjectForUser: db.findClipProjectForUser,
+    saveClipProject: db.saveClipProject,
+    updateClipProjectPart: db.updateClipProjectPart,
+    deleteClipProject: db.deleteClipProject,
+  },
+  findMediaJob: db.findMediaJobForUser,
   /**
    * A user's own scene picture or voice is saved as their file; loadImage and loadAudio only read
    * files they own. Audio takes the speech context, as narration audio does, so it is never taken

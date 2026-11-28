@@ -17,6 +17,9 @@ export const CLIP_WIZARD_ERROR_CODES = [
   'topic_too_long',
   'invalid_image',
   'invalid_audio',
+  'not_found',
+  'project_limit',
+  'version_conflict',
   'server_error',
 ] as const;
 
@@ -335,6 +338,10 @@ export const clipWizardRenderRequestSchema = z.object({
       music: z.enum([...clipWizardMusicTracks, 'none']).optional(),
     })
     .default({}),
+  /** The project part this render is for; its status follows the job */
+  project: z
+    .object({ id: z.string().min(1).max(40), part: z.number().int().min(1).max(10) })
+    .optional(),
 });
 
 export type TClipWizardRenderRequest = z.infer<typeof clipWizardRenderRequestSchema>;

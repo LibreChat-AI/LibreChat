@@ -45,6 +45,7 @@ import { createBrowserSessionMethods, type BrowserSessionMethods } from './brows
 import { createDebugTraceMethods, type DebugTraceMethods } from './debugTrace';
 import { createMediaJobMethods, type MediaJobMethods } from './mediaJob';
 import { createClipVoiceSampleMethods, type ClipVoiceSampleMethods } from './clipVoiceSample';
+import { createClipProjectMethods, type ClipProjectMethods } from './clipProject';
 import { createClipModelSampleMethods, type ClipModelSampleMethods } from './clipModelSample';
 import { createUserMethods, DEFAULT_SESSION_EXPIRY, type UserMethods } from './user';
 import { createTokenMethods, type TokenMethods } from './token';
@@ -298,6 +299,7 @@ export type AllMethods = SubagentContentMethods &
   DebugTraceMethods &
   MediaJobMethods &
   ClipVoiceSampleMethods &
+  ClipProjectMethods &
   ClipModelSampleMethods &
   RoleMethods &
   KeyMethods &
@@ -548,6 +550,7 @@ export function createMethods(
     ...createDebugTraceMethods(mongoose),
     ...createMediaJobMethods(mongoose),
     ...createClipVoiceSampleMethods(mongoose),
+    ...createClipProjectMethods(mongoose),
     ...createClipModelSampleMethods(mongoose),
     ...roleMethods,
     ...createKeyMethods(mongoose),
@@ -622,6 +625,7 @@ export type {
   DebugTraceMethods,
   MediaJobMethods,
   ClipVoiceSampleMethods,
+  ClipProjectMethods,
   ClipModelSampleMethods,
   SessionMethods,
   TokenMethods,

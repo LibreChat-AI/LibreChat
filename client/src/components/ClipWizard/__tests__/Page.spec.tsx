@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Provider, createStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { render, screen } from '@testing-library/react';
@@ -12,6 +13,11 @@ jest.mock('~/data-provider', () => ({
   useDraftClipWizardMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useChatClipWizardMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useClipWizardConfigQuery: () => mockQuery,
+  useClipProjectsQuery: () => ({ data: { projects: [] }, isLoading: false }),
+  useClipProjectQuery: () => ({ data: undefined, error: null }),
+  useCreateClipProjectMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useCreateClipSeriesMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useDeleteClipProjectMutation: () => ({ mutate: jest.fn(), isLoading: false }),
 }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -19,11 +25,13 @@ jest.mock('~/hooks', () => ({
 
 const mount = () =>
   render(
-    <Provider store={createStore()}>
-      <MemoryRouter>
-        <ClipWizard />
-      </MemoryRouter>
-    </Provider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <Provider store={createStore()}>
+        <MemoryRouter>
+          <ClipWizard />
+        </MemoryRouter>
+      </Provider>
+    </QueryClientProvider>,
   );
 
 describe('ClipWizard page', () => {

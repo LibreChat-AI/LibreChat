@@ -29,7 +29,17 @@ export async function startWizardRender(
   if (!body.success) {
     return fail('invalid_request');
   }
-  const { storyboard, settings } = body.data;
+  const { storyboard, settings, project } = body.data;
+  const userId = String((req.user as { id?: string } | undefined)?.id ?? '');
+  /** A part of a project is checked before anything is held or charged; other users' projects are 404 */
+  if (project) {
+    const owned = deps.projects
+      ? await deps.projects.findClipProjectForUser(project.id, userId)
+      : null;
+    if (!owned?.parts.some((part) => part.index === project.part)) {
+      return fail('not_found');
+    }
+  }
   const resolved = resolveImages(req, gate.config, deps, settings.images);
   if (!resolved.ok) {
     return resolved.reply;
@@ -37,7 +47,14 @@ export async function startWizardRender(
   const { config, pick, capCredits } = resolved.value;
   /** The user's own voice replaces TTS entirely: the file sets the scene lengths, nothing is spoken or charged */
   const own = settings.ownVoice
-    ? await applyOwnVoice(req, deps, config, settings.ownVoice.fileId, storyboard.scenes, settings.ownVoice.markers)
+    ? await applyOwnVoice(
+        req,
+        deps,
+        config,
+        settings.ownVoice.fileId,
+        storyboard.scenes,
+        settings.ownVoice.markers,
+      )
     : undefined;
   if (own && !own.ok) {
     return fail(own.code);
@@ -64,6 +81,16 @@ export async function startWizardRender(
       capCredits,
     });
     if (started.ok) {
+      if (project && deps.projects) {
+        try {
+          await deps.projects.updateClipProjectPart(project.id, userId, project.part, {
+            status: 'rendering',
+            jobId: started.job.id,
+          });
+        } catch (error) {
+          logger.error('[clip] recording the render on the project failed', error);
+        }
+      }
       return { status: 200, body: { jobId: started.job.id } };
     }
     switch (started.code) {

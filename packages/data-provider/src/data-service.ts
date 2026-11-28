@@ -33,6 +33,16 @@ import type {
   TAdminGiftUpdate,
 } from './types/billing';
 import type {
+  TClipProjectCreateRequest,
+  TClipProjectDraftRequest,
+  TClipProjectDraftResponse,
+  TClipProjectListResponse,
+  TClipProjectResponse,
+  TClipProjectSaveRequest,
+  TClipProjectSeriesRequest,
+  TClipProjectSeriesResponse,
+} from './clipProject';
+import type {
   TClipWizardChatRequest,
   TClipWizardChatResponse,
   TClipWizardEditRequest,
@@ -245,6 +255,45 @@ export function draftClipWizardStoryboard(
   payload: TClipWizardDraftRequest,
 ): Promise<TClipWizardDraftResponse> {
   return request.post(endpoints.clipWizardDraft(), payload);
+}
+
+export function listClipProjects(): Promise<TClipProjectListResponse> {
+  return request.get(endpoints.clipProjects());
+}
+
+export function getClipProject(id: string): Promise<TClipProjectResponse> {
+  return request.get(endpoints.clipProject(id));
+}
+
+export function createClipProject(
+  payload: TClipProjectCreateRequest,
+): Promise<TClipProjectResponse> {
+  return request.post(endpoints.clipProjects(), payload);
+}
+
+export function createClipSeries(
+  payload: TClipProjectSeriesRequest,
+): Promise<TClipProjectSeriesResponse> {
+  return request.post(endpoints.clipProjectSeries(), payload);
+}
+
+export function saveClipProject(
+  id: string,
+  payload: TClipProjectSaveRequest,
+): Promise<TClipProjectResponse> {
+  return request.put(endpoints.clipProject(id), payload);
+}
+
+export function draftClipProjectPart(
+  id: string,
+  part: number,
+  payload: TClipProjectDraftRequest,
+): Promise<TClipProjectDraftResponse> {
+  return request.post(endpoints.clipProjectDraft(id, part), payload);
+}
+
+export function deleteClipProject(id: string): Promise<{ ok: true }> {
+  return request.delete(endpoints.clipProject(id));
 }
 
 export function chatClipWizard(payload: TClipWizardChatRequest): Promise<TClipWizardChatResponse> {

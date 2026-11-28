@@ -11,6 +11,7 @@ import {
   clipWizardJobIdAtom,
   clipWizardMusicAtom,
   clipWizardOwnVoiceAtom,
+  clipWizardProjectAtom,
   clipWizardSettingsAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
@@ -32,6 +33,7 @@ export default function Render() {
   const ownVoice = useAtomValue(clipWizardOwnVoiceAtom);
   const images = useAtomValue(clipWizardImagesAtom);
   const music = useAtomValue(clipWizardMusicAtom);
+  const project = useAtomValue(clipWizardProjectAtom);
   const [jobId, setJobId] = useAtom(clipWizardJobIdAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
   const reset = useSetAtom(resetClipWizardAtom);
@@ -60,6 +62,7 @@ export default function Render() {
           ...(images.source !== 'builtin' ? { images } : {}),
           ...(music ? { music: music as TClipWizardRenderRequest['settings']['music'] } : {}),
         },
+        ...(project ? { project: { id: project.id, part: project.part } } : {}),
       },
       {
         onSuccess: (result) => setJobId(result.jobId),
