@@ -47,6 +47,46 @@ async function openMyFiles(page: Page) {
   return { dialog, table };
 }
 
+async function mockTrash(page: Page) {
+  const trashed = new Set<string>();
+  const removed = new Set<string>();
+  const requests: string[][] = [];
+  await page.route('**/api/files', (route) =>
+    route.fulfill({
+      json: files.filter((file) => !trashed.has(file.file_id) && !removed.has(file.file_id)),
+    }),
+  );
+  await page.route('**/api/files/trash', async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        json: files
+          .filter((file) => trashed.has(file.file_id))
+          .map((file) => ({
+            ...file,
+            trashedAt: new Date().toISOString(),
+            purgeAfter: new Date(Date.now() + 30 * 86400000).toISOString(),
+          })),
+      });
+    }
+    const ids: string[] = route.request().postDataJSON().fileIds;
+    requests.push(ids);
+    ids.forEach((id) => trashed.add(id));
+    await route.fulfill({ json: { changed: ids, failed: [] } });
+  });
+  await page.route('**/api/files/trash/actions/restore', async (route) => {
+    const ids: string[] = route.request().postDataJSON().fileIds;
+    ids.forEach((id) => trashed.delete(id));
+    await route.fulfill({ json: { changed: ids, failed: [] } });
+  });
+  await page.route('**/api/files/trash/virtual-file-*', async (route) => {
+    const id = route.request().url().split('/').pop()!;
+    trashed.delete(id);
+    removed.add(id);
+    await route.fulfill({ status: 204 });
+  });
+  return requests;
+}
+
 /** Wheels over the table until the last row enters the viewport, as a user scrolling down would. */
 async function scrollToLastRow(page: Page, table: ReturnType<Page['getByRole']>) {
   const lastRow = table.locator(`tbody tr[aria-rowindex="${FILE_COUNT + 1}"]`);
@@ -93,18 +133,7 @@ test('confirming deletes only the selected file after cancel @scenario:my-files-
   page,
 }) => {
   const { dialog, table } = await openMyFiles(page);
-  const requests: string[][] = [];
-  await page.route('**/api/files', async (route) => {
-    if (route.request().method() !== 'DELETE') {
-      return route.fallback();
-    }
-    const ids = route
-      .request()
-      .postDataJSON()
-      .files.map((file: TFile) => file.file_id);
-    requests.push(ids);
-    await route.fulfill({ json: { message: 'Deleted', deletedFileIds: ids, failedFileIds: [] } });
-  });
+  const requests = await mockTrash(page);
   const row = table.getByRole('row').filter({ hasText: files[1].filename });
   await row.getByRole('checkbox').click();
   const trigger = dialog.getByRole('button', { name: 'Delete', exact: true });
@@ -114,7 +143,7 @@ test('confirming deletes only the selected file after cancel @scenario:my-files-
   await confirmation.getByRole('button', { name: 'Cancel' }).click();
   expect(requests).toEqual([]);
   await trigger.click();
-  await confirmation.getByRole('button', { name: 'Delete', exact: true }).click();
+  await confirmation.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   await expect(row).toHaveCount(0);
   expect(requests).toEqual([[files[1].file_id]]);
 });
@@ -241,19 +270,71 @@ test('selection crossfades without moving the file list or retaining hidden cont
     await clear.evaluate((node) => getComputedStyle(node.parentElement!).transitionProperty),
   ).toBe('none');
   expect(await target.evaluate((node) => getComputedStyle(node).transitionProperty)).toBe('none');
-  await page.route('**/api/files', (route) =>
-    route.request().method() === 'DELETE'
-      ? route.fulfill({
-          json: { message: 'Deleted', deletedFileIds: [files[36].file_id], failedFileIds: [] },
-        })
-      : route.fallback(),
-  );
+  await mockTrash(page);
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
+  await page
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Move to Trash', exact: true })
+    .click();
   await expect(target).toHaveCount(0);
   await expect(list).toBeFocused();
   await expect(dialog.getByRole('button', { name: 'Sort', exact: true })).toBeVisible();
   expect(Math.abs((await list.evaluate((node) => node.scrollTop)) - before.scroll)).toBeLessThan(
     65,
   );
+});
+
+test('undoes, restores and permanently deletes a file @scenario:my-files-trash', async ({
+  page,
+}) => {
+  const { dialog, table } = await openMyFiles(page);
+  await mockTrash(page);
+  const row = table.getByRole('row').filter({ hasText: files[1].filename });
+  const move = async () => {
+    await row.getByRole('checkbox').click();
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
+    await expect(row).toHaveCount(0);
+  };
+  await move();
+  await dialog.getByRole('button', { name: 'Undo' }).click();
+  await expect(row).toBeVisible();
+  await move();
+  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Restore' }).click();
+  await expect(dialog.getByText('Trash is empty.')).toBeVisible();
+  await dialog.getByRole('button', { name: 'My Files', exact: true }).click();
+  await move();
+  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Delete permanently' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog.getByText(files[1].filename)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Delete permanently' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete permanently' }).click();
+  await expect(dialog.getByText('Trash is empty.')).toBeVisible();
+});
+
+test('an open Trash view drops a file when its restore deadline passes @scenario:my-files-trash-expiry', async ({
+  page,
+}) => {
+  const { dialog } = await openMyFiles(page);
+  const start = new Date();
+  await page.clock.install({ time: start });
+  const timeout = 60000;
+  await page.route('**/api/files/trash', (route) =>
+    route.fulfill({
+      json: [
+        {
+          ...files[1],
+          trashedAt: start.toISOString(),
+          purgeAfter: new Date(start.getTime() + timeout).toISOString(),
+        },
+      ],
+    }),
+  );
+  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Restore', exact: true })).toBeVisible();
+  await page.clock.fastForward(timeout);
+  await expect(dialog.getByText('Trash is empty.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0);
 });

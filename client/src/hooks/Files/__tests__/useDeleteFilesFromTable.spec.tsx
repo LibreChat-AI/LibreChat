@@ -6,9 +6,7 @@ import useDeleteFilesFromTable from '../useDeleteFilesFromTable';
 
 const mockDelete = jest.fn();
 const mockClearRecovery = jest.fn();
-jest.mock('~/data-provider', () => ({
-  useDeleteFilesMutation: () => ({ mutateAsync: mockDelete }),
-}));
+jest.mock('../useFileTrash', () => () => ({ mutateAsync: mockDelete }));
 jest.mock('../useFileHandling', () => ({
   clearUploadRecovery: (id: string) => mockClearRecovery(id),
 }));
@@ -30,7 +28,7 @@ describe('useDeleteFilesFromTable', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('keeps failed files available for retry and clears only confirmed attachment state', async () => {
-    mockDelete.mockResolvedValue({ failedFileIds: ['failed'], deletedFileIds: ['deleted'] });
+    mockDelete.mockResolvedValue({ failed: ['failed'], changed: ['deleted'] });
     const { result, refresh } = setup();
     await act(async () => {
       expect(await result.current.deleteFiles(files)).toEqual(new Set(['failed']));

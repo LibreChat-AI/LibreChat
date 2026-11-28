@@ -42,13 +42,19 @@ type Style = {
   zIndex?: number;
 };
 
-export default function DataTable({ data }: { data: TFile[] }) {
+export default function DataTable({
+  data,
+  onTrashed,
+}: {
+  data: TFile[];
+  onTrashed?: (ids: string[]) => void;
+}) {
   const localize = useLocalize();
   const [isDeleting, setIsDeleting] = useState(false);
   const [snapshot, setSnapshot] = useState<TFile[]>([]);
   const bulkTrigger = useRef<HTMLButtonElement>(null);
   const [hasFailure, setHasFailure] = useState(false);
-  const { deleteFiles } = useDeleteFilesFromTable();
+  const { deleteFiles } = useDeleteFilesFromTable(onTrashed);
 
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   const remove = useCallback(

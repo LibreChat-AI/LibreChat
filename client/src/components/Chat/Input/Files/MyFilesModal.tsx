@@ -1,4 +1,5 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import * as Toast from '@radix-ui/react-toast';
 import { FileContext } from 'librechat-data-provider';
 import {
   Alert,
@@ -7,11 +8,14 @@ import {
   OGDialogContent,
   OGDialogHeader,
   OGDialogTitle,
+  ToastViewport,
 } from '@librechat/client';
 import type { TFile } from 'librechat-data-provider';
+import useFileTrash from '~/hooks/Files/useFileTrash';
 import { useGetFiles } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 import { DataTable } from './Table';
+import Trash from './Trash';
 
 export function MyFilesModal({
   open,
@@ -23,6 +27,13 @@ export function MyFilesModal({
   triggerRef?: React.RefObject<HTMLElement | null>;
 }) {
   const localize = useLocalize();
+  const [trash, setTrash] = useState(false);
+  const [removed, setRemoved] = useState<string[]>([]);
+  const undo = useFileTrash('restoreFile');
+  const onTrashed = (ids: string[]) => {
+    undo.reset();
+    setRemoved(ids);
+  };
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const title = useRef<HTMLHeadingElement>(null);
@@ -63,7 +74,18 @@ export function MyFilesModal({
   });
 
   return (
-    <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={returnFocusRef}>
+    <OGDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          setRemoved([]);
+          setTrash(false);
+          undo.reset();
+        }
+        onOpenChange(next);
+      }}
+      triggerRef={returnFocusRef}
+    >
       <OGDialogContent
         title={localize('com_nav_my_files')}
         onOpenAutoFocus={captureReturnFocus}
@@ -73,14 +95,57 @@ export function MyFilesModal({
           <OGDialogTitle tabIndex={-1} ref={title}>
             {localize('com_nav_my_files')}
           </OGDialogTitle>
-          {files && (
+          {!trash && files && (
             <p className="text-text-secondary text-sm">
               {localize('com_files_total', { count: files.length })}
             </p>
           )}
         </OGDialogHeader>
-        {files && <DataTable data={files} />}
-        {!files && isError && (
+        <div role="group" aria-label={localize('com_nav_my_files')} className="flex gap-2">
+          <Button
+            variant={trash ? 'ghost' : 'outline'}
+            aria-pressed={!trash}
+            onClick={() => setTrash(false)}
+          >
+            {localize('com_nav_my_files')}
+          </Button>
+          <Button
+            variant={trash ? 'outline' : 'ghost'}
+            aria-pressed={trash}
+            onClick={() => setTrash(true)}
+          >
+            {localize('com_files_trash')}
+          </Button>
+        </div>
+        {trash && <Trash />}
+        {!trash && files && <DataTable data={files} onTrashed={onTrashed} />}
+        <Toast.Provider>
+          {removed.length > 0 && (
+            <Toast.Root
+              key={removed.join(':')}
+              defaultOpen
+              duration={10000}
+              onOpenChange={(next) => {
+                if (!next) setRemoved([]);
+              }}
+              className="bg-surface-primary border-border-light pointer-events-auto flex items-center gap-2 rounded-lg border p-2 shadow-lg"
+            >
+              <Toast.Description>
+                {localize('com_files_trashed', { count: removed.length })}
+              </Toast.Description>
+              <Toast.Action altText={localize('com_files_undo')} asChild>
+                <Button variant="outline" onClick={() => undo.mutate(removed)}>
+                  {localize('com_files_undo')}
+                </Button>
+              </Toast.Action>
+            </Toast.Root>
+          )}
+          <ToastViewport className="absolute inset-x-2 top-auto bottom-2" />
+        </Toast.Provider>
+        {(undo.isError || Boolean(undo.data?.failed.length)) && (
+          <Alert variant="error">{localize('com_files_trash_change_error')}</Alert>
+        )}
+        {!trash && !files && isError && (
           <Alert variant="error">
             {localize('com_files_load_error')}
             <Button variant="outline" onClick={() => void refetch()}>
@@ -88,7 +153,7 @@ export function MyFilesModal({
             </Button>
           </Alert>
         )}
-        {!files && !isError && <p role="status">{localize('com_ui_loading')}</p>}
+        {!trash && !files && !isError && <p role="status">{localize('com_ui_loading')}</p>}
       </OGDialogContent>
     </OGDialog>
   );

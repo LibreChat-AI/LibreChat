@@ -15,6 +15,8 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
+jest.mock('~/hooks/Files/useFileTrash', () => () => ({ reset: jest.fn() }));
+
 jest.mock('./Table', () => ({
   columns: [],
   DataTable: () => <div data-testid="files-table" />,
