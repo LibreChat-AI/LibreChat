@@ -46,6 +46,7 @@ export async function startWizardRender(
     ...storyboard,
     ...(own ? { scenes: own.scenes } : {}),
     ...(settings.aspectRatio ? { aspect_ratio: settings.aspectRatio } : {}),
+    ...(settings.music ? { music: settings.music } : {}),
     audio: own
       ? { mode: 'upload', file_id: own.fileId }
       : settings.voiceId

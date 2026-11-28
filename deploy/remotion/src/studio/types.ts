@@ -5,7 +5,15 @@ export type ThemeId = 'midnight' | 'aurora' | 'daylight' | 'sunset' | 'editorial
 export type TransitionId = 'fade' | 'slide' | 'wipe' | 'flip' | 'clock-wipe' | 'none';
 export type ChartKind = 'bar' | 'line' | 'pie' | 'donut';
 export type ImageMotion = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right' | 'still';
-export type MusicTrack = 'ambient' | 'pulse' | 'cinematic';
+export type MusicTrack =
+  | 'ambient'
+  | 'pulse'
+  | 'cinematic'
+  | 'lofi'
+  | 'uplift'
+  | 'suspense'
+  | 'playful'
+  | 'warm';
 
 interface SceneBase {
   id: string;

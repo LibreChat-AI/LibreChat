@@ -1,10 +1,15 @@
 import { useState } from 'react';
 import { Button, Spinner } from '@librechat/client';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import type { TClipWizardErrorCode, TClipWizardIssue } from 'librechat-data-provider';
+import type {
+  TClipWizardErrorCode,
+  TClipWizardIssue,
+  TClipWizardRenderRequest,
+} from 'librechat-data-provider';
 import {
   clipWizardImagesAtom,
   clipWizardJobIdAtom,
+  clipWizardMusicAtom,
   clipWizardOwnVoiceAtom,
   clipWizardSettingsAtom,
   clipWizardStepAtom,
@@ -26,6 +31,7 @@ export default function Render() {
   const voiceId = useAtomValue(clipWizardVoiceIdAtom);
   const ownVoice = useAtomValue(clipWizardOwnVoiceAtom);
   const images = useAtomValue(clipWizardImagesAtom);
+  const music = useAtomValue(clipWizardMusicAtom);
   const [jobId, setJobId] = useAtom(clipWizardJobIdAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
   const reset = useSetAtom(resetClipWizardAtom);
@@ -52,6 +58,7 @@ export default function Render() {
                 },
               } : voiceId ? { voiceId } : {}),
           ...(images.source !== 'builtin' ? { images } : {}),
+          ...(music ? { music: music as TClipWizardRenderRequest['settings']['music'] } : {}),
         },
       },
       {

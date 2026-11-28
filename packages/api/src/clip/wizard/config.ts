@@ -10,6 +10,7 @@ import { CLIP_THEMES, CLIP_THEME_LABELS } from '../themes';
 import { listWizardModels, publicModels } from './models';
 import { getMediaConfig } from '~/media/config';
 import { CLIP_ASPECT_RATIOS } from '../scene';
+import { CLIP_MUSIC_TRACKS } from '../scene';
 import { wizardImagesOn } from './effect';
 import { pexelsKey } from '../images';
 import { openWizard } from './access';
@@ -80,6 +81,7 @@ export function wizardConfigBody(
       maxSeconds: Math.min(config.wizard.ownVoice.maxSeconds, config.maxDurationSec),
     },
     preview: config.preview,
+    music: config.music ? [...CLIP_MUSIC_TRACKS] : [],
     themes: CLIP_THEMES.map((id) => ({ id, label: CLIP_THEME_LABELS[id] })),
     availability: {
       images: !imagesOn ? 'off' : imageModels.length === 0 ? 'no_models' : 'on',

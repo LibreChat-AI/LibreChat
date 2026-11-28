@@ -149,6 +149,18 @@ export const clipWizardImageModelSchema = z.object({
 
 export type TClipWizardImageModel = z.infer<typeof clipWizardImageModelSchema>;
 
+/** Bundled background tracks (a drift test keeps this equal to the worker's list) */
+export const clipWizardMusicTracks = [
+  'ambient',
+  'pulse',
+  'cinematic',
+  'lofi',
+  'uplift',
+  'suspense',
+  'playful',
+  'warm',
+] as const;
+
 export const clipWizardAspectRatios = ['9:16', '4:5', '1:1', '16:9'] as const;
 
 export const clipWizardConfigResponseSchema = z.object({
@@ -185,6 +197,8 @@ export const clipWizardConfigResponseSchema = z.object({
   }),
   /** Key-frame previews are on (`clipTools.preview`) */
   preview: z.boolean(),
+  /** Background tracks the user may pick; empty when `clipTools.music` is off */
+  music: z.array(z.enum(clipWizardMusicTracks)).optional(),
   themes: z.array(z.object({ id: z.string(), label: z.string() })),
   imageSources: z.object({
     builtin: z.boolean(),
@@ -308,6 +322,8 @@ export const clipWizardRenderRequestSchema = z.object({
       ownVoice: clipWizardOwnVoiceSchema.optional(),
       /** Where AI images come from; absent means the deployment's own `aiImages` rule */
       images: clipWizardImagesSchema.optional(),
+      /** A bundled track, or `none`; absent keeps the storyboard's own choice */
+      music: z.enum([...clipWizardMusicTracks, 'none']).optional(),
     })
     .default({}),
 });

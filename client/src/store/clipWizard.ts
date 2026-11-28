@@ -64,6 +64,8 @@ export const clipWizardOwnVoiceAtom = atom<{
   /** Seconds where each scene after the first starts, tapped while the audio plays */
   markers?: number[];
 } | null>(null);
+/** Background music: empty keeps the storyboard's own choice, `none` turns it off, else a bundled track id */
+export const clipWizardMusicAtom = atom('');
 /** The model the user picked to write and edit the storyboard; empty uses the server's default */
 export const clipWizardModelIdAtom = atom('');
 
@@ -125,6 +127,7 @@ export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardStoryboardAtom, null);
   set(clipWizardVoiceIdAtom, '');
   set(clipWizardOwnVoiceAtom, null);
+  set(clipWizardMusicAtom, '');
   set(clipWizardModelIdAtom, '');
   set(clipWizardImagesAtom, DEFAULT_CLIP_WIZARD_IMAGES);
   set(clipWizardAiEditAtom, null);

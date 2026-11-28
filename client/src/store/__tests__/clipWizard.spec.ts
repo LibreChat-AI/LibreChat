@@ -6,6 +6,7 @@ import {
   clipWizardEstimateAtom,
   clipWizardImagesAtom,
   clipWizardModelIdAtom,
+  clipWizardMusicAtom,
   clipWizardSettingsConfirmedAtom,
   clipWizardSettingsAtom,
   clipWizardStepAtom,
@@ -32,6 +33,7 @@ describe('clip wizard store', () => {
     store.set(clipWizardSettingsAtom, { aspectRatio: '16:9', targetDurationSec: 60 });
     store.set(clipWizardStoryboardAtom, { title: 't', scenes: [{ type: 'hook' }] });
     store.set(clipWizardVoiceIdAtom, 'eleven-sarah');
+    store.set(clipWizardMusicAtom, 'lofi');
     store.set(clipWizardModelIdAtom, 'some-model');
     store.set(clipWizardImagesAtom, { source: 'openrouter', modelId: 'm', maxCredits: 5 });
     store.set(clipWizardAiEditAtom, { target: { kind: 'storyboard' }, instruction: 'hi' });
@@ -44,6 +46,7 @@ describe('clip wizard store', () => {
     expect(store.get(clipWizardSettingsAtom)).toEqual(DEFAULT_CLIP_WIZARD_SETTINGS);
     expect(store.get(clipWizardStoryboardAtom)).toBeNull();
     expect(store.get(clipWizardVoiceIdAtom)).toBe('');
+    expect(store.get(clipWizardMusicAtom)).toBe('');
     expect(store.get(clipWizardModelIdAtom)).toBe('');
     expect(store.get(clipWizardImagesAtom)).toEqual({ source: 'builtin' });
     expect(store.get(clipWizardAiEditAtom)).toBeNull();

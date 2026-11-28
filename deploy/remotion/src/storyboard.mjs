@@ -56,7 +56,7 @@ export const ASPECT_RATIOS = ['9:16', '4:5', '1:1', '16:9'];
 export const TRANSITIONS = ['fade', 'slide', 'wipe', 'flip', 'clock-wipe', 'none'];
 export const CHART_KINDS = ['bar', 'line', 'pie', 'donut'];
 export const IMAGE_MOTIONS = ['zoom-in', 'zoom-out', 'pan-left', 'pan-right', 'still'];
-export const MUSIC_TRACKS = ['ambient', 'pulse', 'cinematic'];
+export const MUSIC_TRACKS = ['ambient', 'pulse', 'cinematic', 'lofi', 'uplift', 'suspense', 'playful', 'warm'];
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const ASSET_ID = /^[A-Za-z0-9_-]{1,64}$/;

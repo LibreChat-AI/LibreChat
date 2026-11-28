@@ -26,6 +26,7 @@ import TtsTextPreview from './TtsTextPreview';
 import { useLocalize } from '~/hooks';
 import OwnVoice from './OwnVoice';
 import Notice from './Notice';
+import Music from './Music';
 import Model from './Model';
 
 type SampleState =
@@ -361,6 +362,7 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
           </p>
         )}
       </fieldset>
+      <Music config={config} />
       {storyboard ? null : (
         <p className="text-text-secondary text-sm" data-testid="clipwizard-settings-before-draft">
           {localize('com_clipwizard_settings_before_draft')}
