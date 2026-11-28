@@ -203,7 +203,7 @@ jest.mock('@librechat/api', () => {
       return getRetentionExpiry(req);
     }),
     sweepExpiredFiles: jest.fn().mockResolvedValue({ scanned: 0, deleted: 0, failed: 0 }),
-    startExpiredFileSweep: jest.fn().mockReturnValue('sweep-interval'),
+    startFileSweeps: jest.fn().mockReturnValue('sweep-interval'),
     isLeader: jest.fn().mockResolvedValue(true),
   };
 });
@@ -288,7 +288,7 @@ const {
   getRetentionExpiry,
   getAgentFileRetentionExpiry,
   sweepExpiredFiles: sweepExpiredFilesWithDeps,
-  startExpiredFileSweep: startExpiredFileSweepWithDeps,
+  startFileSweeps,
 } = require('@librechat/api');
 const {
   EModelEndpoint,
@@ -3312,7 +3312,7 @@ describe('startExpiredFileSweep', () => {
 
     const interval = startExpiredFileSweep(options);
 
-    expect(startExpiredFileSweepWithDeps).toHaveBeenCalledWith(
+    expect(startFileSweeps).toHaveBeenCalledWith(
       options,
       expect.objectContaining({
         sweepExpiredFiles: expect.any(Function),

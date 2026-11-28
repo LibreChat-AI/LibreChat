@@ -17,6 +17,7 @@ import {
 import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { activeExpirationFilter } from '~/utils/retention';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { hideTrashedMessageFiles } from './messageFiles';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import { buildIndexWithRetry } from '~/utils/retry';
 import { CLIENT_MESSAGE_SELECT } from './message';
@@ -491,7 +492,9 @@ async function persistBackfilledSnapshots(
     return fileSnapshots;
   }
 
-  const current = await SharedLink.findOne(filter).select('fileSnapshots snapshotFiles').lean();
+  const current = await SharedLink.findOne(filter)
+    .select('fileSnapshots snapshotFiles user')
+    .lean();
   if (!current || current.snapshotFiles === false) {
     return [];
   }
@@ -1065,7 +1068,12 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
   getSharedLinkFile: (
     shareId: string,
     fileId: string,
-  ) => Promise<{ file: t.SharedFileSnapshot | null; hasSnapshots: boolean; optedOut: boolean }>;
+  ) => Promise<{
+    file: t.SharedFileSnapshot | null;
+    hasSnapshots: boolean;
+    optedOut: boolean;
+    owner: string | null;
+  }>;
   backfillSharedLinkFiles: (
     shareId: string,
     fileId?: string,
@@ -1307,6 +1315,8 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         shouldPersistEnrichedDeliveryPaths = enriched.changed;
       }
 
+      if (includeFiles)
+        await hideTrashedMessageFiles(mongoose, messagesToShare, share.user?.toString());
       const snapshotIds = includeFiles
         ? new Set<string>((fileSnapshots ?? []).map((snapshot) => snapshot.file_id))
         : new Set<string>();
@@ -1911,23 +1921,28 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
   async function getSharedLinkFile(
     shareId: string,
     fileId: string,
-  ): Promise<{ file: t.SharedFileSnapshot | null; hasSnapshots: boolean; optedOut: boolean }> {
+  ): Promise<{
+    file: t.SharedFileSnapshot | null;
+    hasSnapshots: boolean;
+    optedOut: boolean;
+    owner: string | null;
+  }> {
     const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
     const share = (await SharedLink.findOne({
       shareId,
       ...activeExpirationFilter<t.ISharedLink>(),
     })
-      .select('fileSnapshots snapshotFiles')
-      .lean()) as Pick<t.ISharedLink, 'fileSnapshots' | 'snapshotFiles'> | null;
+      .select('fileSnapshots snapshotFiles user')
+      .lean()) as Pick<t.ISharedLink, 'fileSnapshots' | 'snapshotFiles' | 'user'> | null;
 
     if (!share) {
-      return { file: null, hasSnapshots: false, optedOut: false };
+      return { file: null, hasSnapshots: false, optedOut: false, owner: null };
     }
 
     const hasSnapshots = share.fileSnapshots !== undefined;
     const optedOut = share.snapshotFiles === false;
     const file = share.fileSnapshots?.find((snapshot) => snapshot.file_id === fileId) ?? null;
-    return { file, hasSnapshots, optedOut };
+    return { file, hasSnapshots, optedOut, owner: share.user?.toString() ?? null };
   }
 
   /**

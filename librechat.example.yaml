@@ -1618,6 +1618,23 @@ endpoints:
 #     turns: 2 # Keep the newest complete user/assistant turns outside the summary
 #     tokens: 2000 # Also preserve up to this many recent tokens
 
+# My Files trash retention, in days (default: 30, range: 1-3650).
+# An earlier staging or file retention deadline takes precedence. At the deadline
+# the file disappears from Trash and can no longer be restored. The daily sweep
+# removes provider objects up to 24 hours later and retries failed removals.
+# While a file is in Trash, LibreChat blocks access through its own routes and tools.
+# Previously issued provider URLs keep their provider-defined lifetime. External
+# vector stores retain their existing membership and may still return file content.
+# fileTrashRetentionDays: 30
+# Purge every 1 to 24 whole hours (default 24). Takes effect at startup.
+# fileTrashPurgeIntervalHours: 24
+# Recovery of abandoned purge claims (1 to 24 whole hours). Provider failures retry on the next sweep.
+# fileTrashPurgeLeaseHours: 24
+# Maximum concurrent database writes per trash or restore request (1-1000).
+# fileTrashWriteConcurrency: 4
+# Maximum files per trash or restore request (1-1000).
+# fileTrashBatchSize: 100
+
 # fileConfig:
 #   skills:
 #     # Bound parallel storage deletes after a failed archive import (default: 8).

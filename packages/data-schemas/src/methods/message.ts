@@ -16,6 +16,7 @@ import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { hideTrashedMessageFiles } from './messageFiles';
 import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
@@ -3063,7 +3064,11 @@ export function createMessageMethods(
         query.limit(options.limit);
       }
 
-      return await query.lean<IMessage[]>();
+      return await hideTrashedMessageFiles(
+        mongoose,
+        await query.lean<IMessage[]>(),
+        typeof filter.user === 'string' ? filter.user : undefined,
+      );
     } catch (err) {
       logger.error('Error getting messages:', err);
       throw err;
@@ -4448,7 +4453,14 @@ export function createMessageMethods(
         delete (message as { _id?: unknown })._id;
       }
     }
-    return { messages, nextCursor };
+    return {
+      messages: await hideTrashedMessageFiles(
+        mongoose,
+        messages,
+        typeof filter.user === 'string' ? filter.user : undefined,
+      ),
+      nextCursor,
+    };
   }
 
   /**
