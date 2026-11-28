@@ -51,7 +51,12 @@ export function createURL(domain: string, path: string) {
   return new URL(fullURL).toString();
 }
 
-const schemaTypeHandlers: Record<string, (schema: OpenAPISchema) => z.ZodTypeAny> = {
+type ConvertSchema = (schema: OpenAPISchema) => z.ZodTypeAny | undefined;
+
+const schemaTypeHandlers: Record<
+  string,
+  (schema: OpenAPISchema, convert: ConvertSchema) => z.ZodTypeAny
+> = {
   string: (schema) => {
     if (schema.enum) {
       return z.enum(schema.enum as [string, ...string[]]);
@@ -76,11 +81,11 @@ const schemaTypeHandlers: Record<string, (schema: OpenAPISchema) => z.ZodTypeAny
     }
     return numberSchema;
   },
-  integer: (schema) => (schemaTypeHandlers.number(schema) as z.ZodNumber).int(),
+  integer: (schema, convert) => (schemaTypeHandlers.number(schema, convert) as z.ZodNumber).int(),
   boolean: () => z.boolean(),
-  array: (schema) => {
+  array: (schema, convert) => {
     if (schema.items) {
-      const zodSchema = openAPISchemaToZod(schema.items as OpenAPISchema);
+      const zodSchema = convert(schema.items as OpenAPISchema);
       if (zodSchema) {
         return z.array(zodSchema);
       }
@@ -89,11 +94,11 @@ const schemaTypeHandlers: Record<string, (schema: OpenAPISchema) => z.ZodTypeAny
     }
     return z.array(z.unknown());
   },
-  object: (schema) => {
+  object: (schema, convert) => {
     const shape: { [key: string]: z.ZodTypeAny } = {};
     if (schema.properties) {
       Object.entries(schema.properties).forEach(([key, value]) => {
-        const zodSchema = openAPISchemaToZod(value as OpenAPISchema);
+        const zodSchema = convert(value as OpenAPISchema);
         shape[key] = zodSchema || z.unknown();
         if (schema.required && schema.required.includes(key)) {
           shape[key] = shape[key].describe(value.description || '');
@@ -106,15 +111,26 @@ const schemaTypeHandlers: Record<string, (schema: OpenAPISchema) => z.ZodTypeAny
   },
 };
 
-function openAPISchemaToZod(schema: OpenAPISchema): z.ZodTypeAny | undefined {
+function openAPISchemaToZod(
+  schema: OpenAPISchema,
+  components?: OpenAPIV3.ComponentsObject,
+  ancestors = new Set<OpenAPIV3.SchemaObject>(),
+): z.ZodTypeAny | undefined {
   if (schema.allOf?.length) {
     const { allOf, ...outer } = schema;
-    const members = [...allOf, outer].filter(
-      (member): member is OpenAPIV3.SchemaObject => !('$ref' in member),
-    );
+    const members = [...allOf.map((member) => resolveRef(member, components)), outer];
     const type = members.find((member) => member.type)?.type;
     return members.reduce<z.ZodTypeAny>((result, member) => {
-      const validator = openAPISchemaToZod({ type, ...member } as OpenAPISchema);
+      if (ancestors.has(member)) {
+        return result;
+      }
+      ancestors.add(member);
+      const validator = openAPISchemaToZod(
+        { type, ...member } as OpenAPISchema,
+        components,
+        ancestors,
+      );
+      ancestors.delete(member);
       return validator ? result.and(validator) : result;
     }, z.unknown());
   }
@@ -123,7 +139,7 @@ function openAPISchemaToZod(schema: OpenAPISchema): z.ZodTypeAny | undefined {
   }
 
   const handler = schemaTypeHandlers[schema.type as string] || (() => z.unknown());
-  return handler(schema);
+  return handler(schema, (child) => openAPISchemaToZod(child, components, ancestors));
 }
 
 /**
@@ -662,7 +678,7 @@ export function openapiToFunction(
       requestBuilders[operationId] = actionRequest;
 
       if (generateZodSchemas && Object.keys(parametersSchema.properties).length > 0) {
-        const schema = openAPISchemaToZod(parametersSchema);
+        const schema = openAPISchemaToZod(parametersSchema, openapiSpec.components);
         if (schema) {
           zodSchemas[operationId] = schema;
         }

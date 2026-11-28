@@ -1780,18 +1780,28 @@ describe('openapiToFunction: path-item parameters and allOf request bodies', () 
         },
         components: {
           schemas: {
+            Named: { type: 'object', properties: { name: { type: 'string' } } },
             ScrapeOptions: {
               type: 'object',
               properties: {
                 formats: { type: 'array', items: { type: 'string' } },
                 onlyMainContent: { type: 'boolean' },
+                nested: {
+                  allOf: [
+                    { $ref: '#/components/schemas/Named' },
+                    { type: 'object', properties: { extra: { type: 'string' } } },
+                  ],
+                },
               },
             },
           },
         },
       };
 
-      const { functionSignatures } = openapiToFunction(spec);
+      const { functionSignatures, zodSchemas } = openapiToFunction(spec, true);
+      const input = { url: 'ok', nested: { name: 'example', extra: 'value' } };
+      expect(zodSchemas?.scrape.parse(input)).toEqual(input);
+      expect(zodSchemas?.scrape.safeParse({ ...input, nested: { name: 123 } }).success).toBe(false);
       const scrape = functionSignatures.find((s) => s.name === 'scrape');
 
       expect(scrape?.parameters.properties).toHaveProperty('url');
