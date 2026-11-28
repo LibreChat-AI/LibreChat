@@ -1,13 +1,13 @@
 import { useRef } from 'react';
 import {
   Button,
-  OGDialog,
-  OGDialogClose,
-  OGDialogContent,
-  OGDialogDescription,
-  OGDialogFooter,
-  OGDialogHeader,
-  OGDialogTitle,
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
 } from '@librechat/client';
 import type { TFile } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
@@ -26,30 +26,31 @@ export default function Confirm({
   const localize = useLocalize();
   const submitted = useRef(false);
   return (
-    <OGDialog open onOpenChange={(open) => !open && onClose()} triggerRef={triggerRef}>
-      <OGDialogContent
-        role="alertdialog"
-        showCloseButton={false}
+    <AlertDialog open onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent
         className="w-11/12 max-w-md"
         onCloseAutoFocus={(event) => {
-          if (submitted.current) {
+          const target = submitted.current
+            ? document.getElementById('files-filter')
+            : triggerRef.current;
+          if (target?.isConnected) {
             event.preventDefault();
-            document.getElementById('files-filter')?.focus({ preventScroll: true });
+            target.focus({ preventScroll: true });
           }
         }}
       >
-        <OGDialogHeader>
-          <OGDialogTitle>{localize('com_ui_delete')}</OGDialogTitle>
-          <OGDialogDescription>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{localize('com_ui_delete')}</AlertDialogTitle>
+          <AlertDialogDescription>
             {files.length === 1
               ? localize('com_files_confirm_delete_named', { 0: files[0].filename })
               : localize('com_files_confirm_delete_selection', { 0: String(files.length) })}
-          </OGDialogDescription>
-        </OGDialogHeader>
-        <OGDialogFooter>
-          <OGDialogClose asChild>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel asChild>
             <Button variant="outline">{localize('com_ui_cancel')}</Button>
-          </OGDialogClose>
+          </AlertDialogCancel>
           <Button
             variant="destructive"
             onClick={() => {
@@ -60,8 +61,8 @@ export default function Confirm({
           >
             {localize('com_ui_delete')}
           </Button>
-        </OGDialogFooter>
-      </OGDialogContent>
-    </OGDialog>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
