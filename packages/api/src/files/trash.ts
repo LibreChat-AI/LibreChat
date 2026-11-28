@@ -170,7 +170,7 @@ export function createTrashHandlers(
 export function startFileSweeps(
   options: Parameters<typeof startExpiredFileSweep>[0] = {},
   deps: Parameters<typeof startExpiredFileSweep>[1] & PurgeDependencies,
-) {
+): NodeJS.Timeout | null {
   startTrashPurge(options, deps);
   return startExpiredFileSweep(options, deps);
 }
