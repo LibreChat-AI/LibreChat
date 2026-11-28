@@ -1622,6 +1622,9 @@ endpoints:
 # An earlier staging or file retention deadline takes precedence. At the deadline
 # the file disappears from Trash and can no longer be restored. The daily sweep
 # removes provider objects up to 24 hours later and retries failed removals.
+# While a file is in Trash, LibreChat blocks access through its own routes and tools.
+# Previously issued provider URLs keep their provider-defined lifetime. External
+# vector stores retain their existing membership and may still return file content.
 # fileTrashRetentionDays: 30
 
 # fileConfig:
