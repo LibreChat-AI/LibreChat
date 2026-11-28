@@ -7,6 +7,32 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.33] - 2026-12-04
+
+### Fixed
+- **Clip wizard samples and pictures were invisible**: voice samples, style samples, AI image
+  models, scene SVGs, own-picture upload and own voice were not visible. Causes: the owner levers `wizard.images.enabled`,
+  `wizard.images.modelSamples`, `wizard.sceneImages.{svg,upload}` and `wizard.ownVoice.enabled`
+  were all `false` in `config/librechat.saas.yaml`, and the page showed nothing and said nothing;
+  the config query was refreshed only every 60 s, so a sample made after the page opened did not
+  appear; after a failed background pass (bad token, worker down) the next pass waited up to 10
+  minutes.
+- **Sample retries**: background voice and style sample passes now retry after the short back-off (60 s) when one
+  failed, instead of the full 10 minute interval.
+
+### Added
+- Config response `availability` (`images: off | no_models | on`, `modelSamples`,
+  `paidVoicesHidden`); the wizard shows why AI pictures, image-model samples, paid voices, scene
+  pictures or own voice are missing.
+- The config query polls every 20 s while an image-model sample is pending.
+- en and fa strings `com_clipwizard_images_off`, `_images_no_models`, `_style_sample_off`,
+  `_voices_hidden`, `_ownvoice_off`, `_scene_images_off`.
+
+### Changed
+- `config/librechat.saas.yaml` turns on `wizard.images.enabled`, `images.modelSamples`,
+  `sceneImages.svg`, `sceneImages.upload` and `ownVoice.enabled`. Schema defaults stay off. See
+  `docs/saas/clip-wizard-fa.md` for what the owner must switch on.
+
 ## [0.40.32] - 2026-12-03
 
 ### Fixed

@@ -3,10 +3,10 @@ import { clipWizardVoiceSampleRequestSchema } from 'librechat-data-provider';
 import type { TClipWizardVoiceSampleResponse } from 'librechat-data-provider';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ClipVoiceSampleStore } from './types';
+import type { ClipVoiceChoice } from '../voices';
 import type { ServerRequest } from '~/types';
 import { createRemotionServiceClient } from '../client';
 import { getRemotionServiceTarget } from '../config';
-import type { ClipVoiceChoice } from '../voices';
 import { resolveClipVoice } from '../voices';
 import { openWizard } from './access';
 import { fail } from './types';
@@ -201,6 +201,7 @@ export function createVoiceSampler(now: () => number = () => Date.now()): VoiceS
       if (!gate.ok) {
         return;
       }
+      let missing = false;
       for (const entry of gate.config.voices) {
         const resolved = resolveClipVoice(gate.config, entry.id, entry.lang);
         if (!resolved.ok || (resolved.choice.provider === 'openrouter' && !deps.narration)) {
@@ -208,8 +209,12 @@ export function createVoiceSampler(now: () => number = () => Date.now()): VoiceS
         }
         const key = keyOf(resolved.choice, entry.lang);
         if (!(await stored(deps, key)) && (retryAt.get(key) ?? 0) <= now()) {
-          await make(req, deps, key, resolved.choice, entry.lang);
+          missing = !(await make(req, deps, key, resolved.choice, entry.lang)) || missing;
         }
+      }
+      if (missing) {
+        /** A failed voice is tried again after the short back-off, not after the long interval. */
+        lastWarm = now() - SAMPLE_WARM_EVERY_MS + SAMPLE_RETRY_MS;
       }
     } catch (error) {
       logger.error('[clip] voice sample warm-up failed', error);

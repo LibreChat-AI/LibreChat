@@ -624,27 +624,32 @@ clipTools:
       maxScriptChars: 12000
       # Output tokens for a script draft (the storyboard repeats the text); grows with the script
       scriptMaxOutputTokens: 16000
-    # AI images in the wizard stay OFF until the owner sets enabled: true (this or aiImages above).
+    # AI images in the wizard (this or aiImages above). ON here so the page shows image models; a
+    # user still opts in per clip and pays credits at render. Needs media.image (an OpenRouter
+    # image key); without it the page says no image model is available. Set false to hide them.
     # maxCreditsPerClip caps one clip's AI images in credits (0 = only maxAiImages applies).
     images:
-      enabled: false
+      enabled: true
       maxCreditsPerClip: 0
       # One sample picture per OpenRouter image model, made in the background at the platform's
-      # cost (never charged to a user; failures retry with a back-off). Off until set to true.
-      modelSamples: false
-    # Pictures for a scene: SVG drawn by the model (sanitized on the server, shown as an image) and
-    # the user's own png/jpeg/webp (type checked by its bytes, stored as the user's file). Both OFF
-    # until set to true. maxUploadMb is capped at 2 by the 3 MB JSON body limit.
+      # cost (about one image per model, never charged to a user; failures retry with a back-off).
+      # Started by the first wizard config request. Set false to stop spending on samples.
+      modelSamples: true
+    # Pictures for a scene: SVG drawn by the model (sanitized on the server, shown as an image,
+    # charged like a chat edit) and the user's own png/jpeg/webp (type checked by its bytes, stored
+    # as the user's file). Both ON here; set false to hide them. maxUploadMb is capped at 2 by the
+    # 3 MB JSON body limit.
     sceneImages:
-      svg: false
+      svg: true
       maxSvgKb: 60
-      upload: false
+      upload: true
       maxUploadMb: 2
     # The user's own narration (upload or browser recording; type checked by its bytes, length read
     # from the file). No speech call and no narration charge. Scene and caption timing is
-    # approximate. OFF until set to true. maxUploadMb is capped at 2 by the 3 MB JSON body limit.
+    # approximate. ON here; set false to hide it. maxUploadMb is capped at 2 by the 3 MB JSON body
+    # limit.
     ownVoice:
-      enabled: false
+      enabled: true
       maxUploadMb: 2
       maxSeconds: 90
     # Voice samples (every voice, Edge included) are made once at the platform's cost, stored in

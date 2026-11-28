@@ -78,6 +78,12 @@ export function wizardConfigBody(
     },
     preview: config.preview,
     themes: CLIP_THEMES.map((id) => ({ id, label: CLIP_THEME_LABELS[id] })),
+    availability: {
+      images: !imagesOn ? 'off' : imageModels.length === 0 ? 'no_models' : 'on',
+      modelSamples: config.wizard.images.modelSamples,
+      paidVoicesHidden:
+        !capabilities.speech && config.voices.some((entry) => entry.provider === 'openrouter'),
+    },
     imageSources: {
       builtin: true,
       stock: pexelsKey(config.stockImages, env) != null,

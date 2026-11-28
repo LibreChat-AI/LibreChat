@@ -26,12 +26,12 @@ jest.mock('~/hooks', () => ({
 const play = jest.fn(() => Promise.resolve());
 const AudioMock = jest.fn(() => ({ play }));
 
-function setup() {
+function setup(cfg: typeof config = config) {
   const store = createStore();
   render(
     <Provider store={store}>
       <MemoryRouter>
-        <Settings config={config} />
+        <Settings config={cfg} />
       </MemoryRouter>
     </Provider>,
   );
@@ -57,6 +57,34 @@ describe('ClipWizard Settings', () => {
     expect(screen.getByText('com_clipwizard_voice_paid')).toBeInTheDocument();
     expect(screen.getByText('com_clipwizard_voice_free')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /com_clipwizard_voice_play/ })).toHaveLength(1);
+  });
+
+  it('says why pictures, paid voices and own voice are missing', () => {
+    setup({
+      ...config,
+      imageModels: [],
+      imageSources: { ...config.imageSources, ai: false },
+      availability: { images: 'off', modelSamples: false, paidVoicesHidden: true },
+    });
+    expect(screen.getByTestId('clipwizard-images-unavailable')).toHaveTextContent(
+      'com_clipwizard_images_off',
+    );
+    expect(screen.getByTestId('clipwizard-voices-hidden')).toBeInTheDocument();
+    expect(screen.getByTestId('clipwizard-ownvoice-off')).toBeInTheDocument();
+  });
+
+  it('names the missing image provider and explains an image model without a sample', () => {
+    setup({
+      ...config,
+      availability: { images: 'no_models', modelSamples: false, paidVoicesHidden: false },
+    });
+    expect(screen.getByTestId('clipwizard-images-unavailable')).toHaveTextContent(
+      'com_clipwizard_images_no_models',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_clipwizard_images_ai' }));
+    expect(screen.getByTestId('clipwizard-image-sample-off')).toHaveTextContent(
+      'com_clipwizard_style_sample_off',
+    );
   });
 
   it('selects a voice into the store and moves on', () => {

@@ -20,12 +20,12 @@ import {
 } from '~/store/clipWizard';
 import { useClipVoiceSampleMutation } from '~/data-provider';
 import StyleSamples, { StyleSample } from './StyleSamples';
-import { clipWizardErrorCode } from './errors';
 import { useClipWizardDraft } from './useDraft';
+import { clipWizardErrorCode } from './errors';
 import { useLocalize } from '~/hooks';
+import OwnVoice from './OwnVoice';
 import Notice from './Notice';
 import Model from './Model';
-import OwnVoice from './OwnVoice';
 
 type SampleState =
   | { voiceId: string; status: 'loading' }
@@ -131,6 +131,15 @@ function ImageSettings({ config }: { config: TClipWizardConfigResponse }) {
           </Button>
         ))}
       </div>
+      {config.availability && config.availability.images !== 'on' ? (
+        <p className="text-text-secondary text-xs" data-testid="clipwizard-images-unavailable">
+          {localize(
+            config.availability.images === 'off'
+              ? 'com_clipwizard_images_off'
+              : 'com_clipwizard_images_no_models',
+          )}
+        </p>
+      ) : null}
       {images.source === 'builtin' && config.themes.length > 0 ? (
         <StyleSamples themes={config.themes} />
       ) : null}
@@ -147,7 +156,18 @@ function ImageSettings({ config }: { config: TClipWizardConfigResponse }) {
             >
               {localize('com_clipwizard_style_sample_pending')}
             </p>
-          ) : null}
+          ) : (
+            <p
+              className="bg-surface-secondary text-text-secondary flex aspect-video w-48 items-center justify-center rounded-md p-2 text-center text-xs"
+              data-testid="clipwizard-image-sample-off"
+            >
+              {localize(
+                config.availability?.modelSamples === false
+                  ? 'com_clipwizard_style_sample_off'
+                  : 'com_clipwizard_style_sample_none',
+              )}
+            </p>
+          )}
           <span id="clipwizard-image-model-label" className="text-sm">
             {localize('com_clipwizard_images_model')}
           </span>
@@ -318,7 +338,18 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
             ))}
           </ul>
         )}
-        {config.ownVoice.enabled ? <OwnVoice config={config} /> : null}
+        {config.availability?.paidVoicesHidden ? (
+          <p className="text-text-secondary text-xs" data-testid="clipwizard-voices-hidden">
+            {localize('com_clipwizard_voices_hidden')}
+          </p>
+        ) : null}
+        {config.ownVoice.enabled ? (
+          <OwnVoice config={config} />
+        ) : (
+          <p className="text-text-secondary text-xs" data-testid="clipwizard-ownvoice-off">
+            {localize('com_clipwizard_ownvoice_off')}
+          </p>
+        )}
       </fieldset>
       {storyboard ? null : (
         <p className="text-text-secondary text-sm" data-testid="clipwizard-settings-before-draft">

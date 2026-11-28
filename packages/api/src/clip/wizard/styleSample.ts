@@ -208,11 +208,16 @@ export function createStyleSampler(
       if (!gate.ok) {
         return;
       }
+      let missing = false;
       for (const theme of CLIP_THEMES) {
         const key = themeSampleKey(theme);
         if (!(await stored(deps, key)) && (retryAt.get(key) ?? 0) <= now()) {
-          await make(deps, gate.config, theme);
+          missing = !(await make(deps, gate.config, theme)).sample || missing;
         }
+      }
+      if (missing) {
+        /** A failed style is tried again after the short back-off, not after the long interval. */
+        lastWarm = now() - STYLE_WARM_EVERY_MS + STYLE_RETRY_MS;
       }
     } catch (error) {
       logger.error('[clip] style sample warm-up failed', error);

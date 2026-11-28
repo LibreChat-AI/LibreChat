@@ -36,7 +36,15 @@ export const useClipWizardConfigQuery = (
   useQuery<TClipWizardConfigResponse>(
     [QueryKeys.clipWizardConfig],
     () => dataService.getClipWizardConfig(),
-    { enabled, staleTime: 60_000, refetchOnWindowFocus: false, retry: false },
+    {
+      enabled,
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+      retry: false,
+      /** While an image model's sample is still being made, ask again so it shows up unprompted */
+      refetchInterval: (data) =>
+        data?.imageModels.some((model) => model.samplePending === true) ? 20_000 : false,
+    },
   );
 
 export const useValidateClipStoryboardMutation = (): UseMutationResult<

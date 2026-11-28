@@ -143,6 +143,36 @@ describe('image model samples', () => {
     expect(body.imageModels.every((m) => m.samplePending === undefined)).toBe(true);
   });
 
+  it('reports why images are missing: off, no models, or on', async () => {
+    const sample = jest.fn();
+    const { wizard } = setup(sample);
+    const avail = async (wizardCfg: Record<string, unknown>) => {
+      const req = {
+        user: { id: 'u1' },
+        body: {},
+        config: {
+          config: {
+            clipTools: {
+              wizard: { enabled: true, access: 'everyone', ...wizardCfg },
+              voices: [
+                { id: 'paid-voice', label: 'P', lang: 'fa', provider: 'openrouter', voice: 'v', model: 'm', format: 'mp3' },
+              ],
+            },
+          },
+        },
+      } as unknown as ServerRequest;
+      const reply = await wizard.config(req);
+      return (reply.body as { availability: Record<string, unknown> }).availability;
+    };
+    expect(await avail({ images: { enabled: false } })).toMatchObject({ images: 'off' });
+    expect(await avail({ images: { enabled: true, modelSamples: true } })).toMatchObject({
+      images: 'on',
+      modelSamples: true,
+    });
+    /** the fixture has no media.speech, so the configured paid voice is hidden */
+    expect(await avail({ images: { enabled: true } })).toMatchObject({ paidVoicesHidden: true });
+  });
+
   it('doubles the wait per failure up to a cap', () => {
     expect(modelRetryDelayMs(1)).toBe(MODEL_RETRY_BASE_MS);
     expect(modelRetryDelayMs(2)).toBe(MODEL_RETRY_BASE_MS * 2);
