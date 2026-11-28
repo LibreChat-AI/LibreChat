@@ -1,6 +1,6 @@
 import { useCallback, useContext, useRef, useState } from 'react';
 import * as Toast from '@radix-ui/react-toast';
-import { FileContext } from 'librechat-data-provider';
+import { dataService, FileContext } from 'librechat-data-provider';
 import {
   Alert,
   Button,
@@ -49,6 +49,12 @@ export function MyFilesModal({
       const result = await undo.mutateAsync(offer.ids);
       failed = result.failed;
       offer.restore?.(result.changed);
+      if (offer.retry && failed.length) {
+        // A previous restore can have committed before its response was lost.
+        const active = new Set((await dataService.getFiles()).map((file) => file.file_id));
+        offer.restore?.(failed.filter((id) => active.has(id)));
+        failed = failed.filter((id) => !active.has(id));
+      }
     } catch {
       // Keep the original IDs when the restore request has no response.
     } finally {

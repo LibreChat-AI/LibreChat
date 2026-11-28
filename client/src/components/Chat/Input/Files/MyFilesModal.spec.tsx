@@ -176,7 +176,8 @@ it.each([true, false])(
       await act(async () => finish({ changed: ['two'], failed: ['one'] }));
       await waitFor(() => expect([...store.get(pane).keys()]).toEqual(['two']));
       if (!close) {
-        post.mockResolvedValueOnce({ changed: ['one'], failed: [] });
+        post.mockResolvedValueOnce({ changed: [], failed: ['one'] });
+        jest.spyOn(request, 'get').mockResolvedValueOnce(records);
         await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
         expect(post).toHaveBeenLastCalledWith(expect.stringContaining('/actions/restore'), {
           fileIds: ['one'],
@@ -184,7 +185,7 @@ it.each([true, false])(
         await waitFor(() => expect([...store.get(pane).keys()]).toEqual(['two', 'one']));
       }
     } finally {
-      post.mockRestore();
+      jest.restoreAllMocks();
     }
   },
 );
