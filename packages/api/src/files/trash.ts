@@ -73,6 +73,7 @@ export function createTrashHandlers(
       if (!req.user?.id) {
         return void res.sendStatus(401);
       }
+      const scope = { userId: req.user.id, tenantId: req.user.tenantId };
       const single = req.params.fileId != null;
       const input = single ? [req.params.fileId] : req.body?.fileIds;
       if (
@@ -98,7 +99,7 @@ export function createTrashHandlers(
         const results = await Promise.allSettled(
           ids.map((fileId) =>
             limit(() => {
-              const target = { userId: req.user.id, tenantId: req.user.tenantId, fileId };
+              const target = { ...scope, fileId };
               return restore
                 ? deps.restoreFile(target, now)
                 : deps.trashFile(target, now, deadline);
