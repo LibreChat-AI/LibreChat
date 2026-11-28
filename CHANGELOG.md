@@ -7,6 +7,21 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.35] - 2026-12-06
+
+### Added
+- **Persian TTS through OpenRouter for clip narration**: four models, `google/gemini-3.8-flash-tts`,
+  `google/gemini-3.8-flash-lite-tts`, `elevenlabs/eleven-v4` and `elevenlabs/eleven-v4-turbo`, with
+  one adapter per family (`packages/api/src/clip/tts`). A `clipTools.voices` entry can now set
+  `personaId`, `stylePreset`, `textMode` (`original` or `optimized`) and `format: wav`. Gemini gets
+  `instructions` and WAV (mp3 is made on the server with ffmpeg); ElevenLabs gets a string with an
+  English audio tag and no `instructions`. A combination the model does not support is refused with
+  a message, never changed. The wizard shows the optimized text (numbers, times, dates, ticket
+  numbers, ZWNJ, VMware) before it is spoken (`POST /api/clip/wizard/tts-text`). Errors 400 to 403
+  are not retried, 429 and 502 are retried a few times, `X-Generation-Id` is logged, and no spoken
+  text is logged. Voices configured before this keep their old request. Not tested with a real key
+  or by ear: see `docs/saas/clip-wizard-fa.md`.
+
 ## [0.40.34] - 2026-12-05
 
 ### Added

@@ -22,7 +22,7 @@ function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-function authHeaders(target: SpeechTarget): Record<string, string> {
+export function authHeaders(target: SpeechTarget): Record<string, string> {
   const headers: Record<string, string> = { ...(target.headers ?? {}) };
   if (target.apiKey) {
     headers.Authorization = `Bearer ${target.apiKey}`;
@@ -31,7 +31,7 @@ function authHeaders(target: SpeechTarget): Record<string, string> {
 }
 
 /** The endpoint's provider preferences, made zero-data-retention on the private route. */
-function providerPreferences(target: SpeechTarget): Record<string, unknown> | undefined {
+export function providerPreferences(target: SpeechTarget): Record<string, unknown> | undefined {
   const preferences = { ...(target.provider ?? {}) };
   if (target.route === 'private') {
     preferences.zdr = true;

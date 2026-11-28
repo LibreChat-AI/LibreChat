@@ -22,6 +22,7 @@ import { useClipVoiceSampleMutation } from '~/data-provider';
 import StyleSamples, { StyleSample } from './StyleSamples';
 import { useClipWizardDraft } from './useDraft';
 import { clipWizardErrorCode } from './errors';
+import TtsTextPreview from './TtsTextPreview';
 import { useLocalize } from '~/hooks';
 import OwnVoice from './OwnVoice';
 import Notice from './Notice';
@@ -59,6 +60,11 @@ function VoiceRow({
                 : 'com_clipwizard_voice_free',
             )}
           </span>
+          {voice.textMode === 'optimized' ? (
+            <span className="text-text-secondary text-xs">
+              {localize('com_clipwizard_voice_optimized')}
+            </span>
+          ) : null}
         </label>
         {voice.hasSample ? (
           <Button
@@ -338,6 +344,10 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
             ))}
           </ul>
         )}
+        {config.voices.some((voice) => voice.id === voiceId && voice.textMode === 'optimized') &&
+        !ownVoice ? (
+          <TtsTextPreview />
+        ) : null}
         {config.availability?.paidVoicesHidden ? (
           <p className="text-text-secondary text-xs" data-testid="clipwizard-voices-hidden">
             {localize('com_clipwizard_voices_hidden')}

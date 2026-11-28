@@ -40,9 +40,19 @@ export const clipVoiceSchema = z
     /** Speech model, required for `openrouter` */
     model: z.string().min(1).max(100).optional(),
     /** Audio format the model returns; `media.speech.format` when unset (`pcm` is saved as WAV) */
-    format: z.enum(['mp3', 'pcm']).optional(),
+    format: z.enum(['mp3', 'wav', 'pcm']).optional(),
     /** USD held and assumed per 1000 characters when the provider reports no cost; `media.speech.estimateUsd` per call when unset */
     estimateUsdPerKChar: z.number().min(0).max(100).optional(),
+    /**
+     * Persian TTS models only (`google/gemini-3.8-flash-tts`, `google/gemini-3.8-flash-lite-tts`,
+     * `elevenlabs/eleven-v4`, `elevenlabs/eleven-v4-turbo`): the product persona (an optional
+     * reading role), the performance preset and the text mode. Combinations the model does not
+     * support are refused with a message, never changed.
+     */
+    personaId: z.enum(['support_agent', 'documentary_narrator', 'friendly_host', 'storyteller']).optional(),
+    stylePreset: z.enum(['neutral', 'warm', 'curious', 'dramatic', 'whisper']).optional(),
+    /** `optimized` rewrites numbers, times, dates and ticket numbers for clearer reading; `original` speaks the text as written */
+    textMode: z.enum(['original', 'optimized']).optional(),
   })
   .refine((entry) => entry.provider !== 'openrouter' || Boolean(entry.model), {
     message: 'model is required for the openrouter provider',

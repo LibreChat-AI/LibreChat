@@ -56,6 +56,8 @@ import type {
   TClipWizardVoiceUploadResponse,
   TClipWizardStyleSampleRequest,
   TClipWizardStyleSampleResponse,
+  TClipWizardTextPreviewRequest,
+  TClipWizardTextPreviewResponse,
   TClipWizardVoiceSampleRequest,
   TClipWizardVoiceSampleResponse,
 } from './clipWizard';
@@ -211,6 +213,12 @@ export function validateClipWizardStoryboard(
   payload: TClipWizardValidateRequest,
 ): Promise<TClipWizardValidateResponse> {
   return request.post(endpoints.clipWizardValidate(), payload);
+}
+
+export function previewClipWizardTtsText(
+  payload: TClipWizardTextPreviewRequest,
+): Promise<TClipWizardTextPreviewResponse> {
+  return request.post(endpoints.clipWizardTtsText(), payload);
 }
 
 export function getClipWizardVoiceSample(

@@ -1,6 +1,7 @@
 import type { MediaBilling } from '~/media/billing';
 import type { SpeechProviderClient } from '~/speech/types';
 import type { ServerRequest } from '~/types';
+import { pcmToWav } from '~/speech/audio';
 import { chunkNarration, createClipNarrationService } from './narration';
 
 const appConfig = {
@@ -246,5 +247,64 @@ describe('clip narration service', () => {
     const { service, billing } = setup();
     await service.refund(req, 90_000, 'c1', 'eleven/v3');
     expect(billing.refund).toHaveBeenCalledWith(req, expect.objectContaining({ model: 'eleven/v3' }), 90_000);
+  });
+});
+
+describe('Persian TTS voices in narration', () => {
+  const wavBytes = (n: number): Buffer => pcmToWav(Buffer.alloc(n), 24000);
+  const build = (fetchImpl: (url: string, init: RequestInit) => Promise<Response>) => {
+    const billing: MediaBilling = {
+      hold: jest.fn(async () => ({ release: jest.fn(async () => undefined) })),
+      record: jest.fn(async () => undefined),
+      refund: jest.fn(async () => true),
+    };
+    return createClipNarrationService({
+      billing,
+      findBalanceByUser: jest.fn(async () => ({ packId: 'starter' })),
+      fetch: fetchImpl,
+    });
+  };
+  const ok = (body: Buffer): Response =>
+    new Response(new Uint8Array(body), {
+      status: 200,
+      headers: { 'content-type': 'audio/wav', 'x-generation-id': 'gen-9' },
+    });
+
+  it('speaks the optimized text with persona instructions and joins WAV pieces by their data', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const service = build(async (url, init) => {
+      if (url.includes('/generation')) {
+        return new Response(JSON.stringify({ data: { total_cost: 0.01 } }));
+      }
+      if (init.method === 'GET') {
+        return new Response('{}', { status: 404 });
+      }
+      bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return ok(wavBytes(100));
+    });
+    const result = await service.generate(
+      req,
+      'ساعت ۱۴:۳۰ ثبت شد. تیکت ۱۲۰۴ را بگویید. ساعت ۱۴:۳۰ ثبت شد. تیکت ۱۲۰۴ را بگویید.',
+      {
+        voice: 'Kore',
+        model: 'google/gemini-3.8-flash-tts',
+        personaId: 'support_agent',
+        textMode: 'optimized',
+        format: 'wav',
+      },
+    );
+    expect(bodies.length).toBeGreaterThan(1);
+    expect(String(bodies[0].input)).not.toMatch(/[0-9۰-۹]/);
+    expect(bodies[0].instructions).toEqual(expect.stringContaining('گرم'));
+    expect(result).toMatchObject({ ok: true, type: 'audio/wav' });
+    if (result.ok) {
+      expect(result.buffer.length).toBe(44 + 100 * bodies.length);
+    }
+  });
+
+  it('keeps a plain Gemini voice on the old request with the configured instructions', async () => {
+    const { service, speechClient } = setup();
+    await service.generate(req, 'سلام', voice);
+    expect(speechClient.synthesize).toHaveBeenCalledTimes(1);
   });
 });

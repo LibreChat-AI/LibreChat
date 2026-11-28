@@ -1,4 +1,6 @@
 import type { TClipToolsConfig, TClipVoice } from 'librechat-data-provider';
+import { getTtsModel, resolveTtsSelection, usesPersianTts } from './tts/registry';
+import { isTtsError } from './tts/errors';
 
 /** The voice the worker picks itself for a language (deploy/remotion/src/tts.mjs). */
 const WORKER_DEFAULTS: Record<'fa' | 'en', string> = {
@@ -14,13 +16,48 @@ export interface ClipOpenRouterVoice {
   provider: 'openrouter';
   voice: string;
   model: string;
-  /** `media.speech.format` when unset */
-  format?: 'mp3' | 'pcm';
+  /** `media.speech.format` when unset; `wav` only for the Persian TTS models */
+  format?: 'mp3' | 'wav' | 'pcm';
+  /** Persian TTS models: reading role, performance preset and text mode of the catalogue entry */
+  personaId?: string;
+  stylePreset?: string;
+  textMode?: 'original' | 'optimized';
   /** USD per 1000 characters, `media.speech.estimateUsd` per call when unset */
   estimateUsdPerKChar?: number;
 }
 
 export type ClipVoiceChoice = { provider: 'edge'; voice?: string } | ClipOpenRouterVoice;
+
+/**
+ * A clear reason when a catalogue entry asks for something its model does not support, else
+ * undefined. Persian TTS models are checked as a whole (voice, persona, preset, format); other
+ * models cannot take the Persian TTS options, and nothing is dropped silently.
+ */
+export function voiceEntryProblem(entry: TClipVoice): string | undefined {
+  if (entry.provider !== 'openrouter') {
+    return undefined;
+  }
+  if (!getTtsModel(entry.model)) {
+    return entry.personaId || entry.stylePreset || entry.textMode || entry.format === 'wav'
+      ? `voice ${entry.id}: persona, style, text mode and wav apply only to the Persian TTS models`
+      : undefined;
+  }
+  if (!usesPersianTts(entry)) {
+    return undefined;
+  }
+  try {
+    resolveTtsSelection({
+      modelId: entry.model ?? '',
+      voiceId: entry.voice,
+      personaId: entry.personaId,
+      stylePreset: entry.stylePreset,
+      format: entry.format,
+    });
+    return undefined;
+  } catch (error) {
+    return `voice ${entry.id}: ${isTtsError(error) ? error.message : 'unsupported selection'}`;
+  }
+}
 
 export const clipVoiceIds = (config: Pick<TClipToolsConfig, 'voices'>): string[] =>
   config.voices.map((entry) => entry.id);
@@ -35,6 +72,9 @@ function choiceOf(entry: TClipVoice, explicit: boolean): ClipVoiceChoice {
       ...(entry.estimateUsdPerKChar != null
         ? { estimateUsdPerKChar: entry.estimateUsdPerKChar }
         : {}),
+      ...(entry.personaId ? { personaId: entry.personaId } : {}),
+      ...(entry.stylePreset ? { stylePreset: entry.stylePreset } : {}),
+      ...(entry.textMode ? { textMode: entry.textMode } : {}),
     };
   }
   /** The worker's own default is not sent, so a deployment without `voices` sends what it always did. */
@@ -55,11 +95,16 @@ export function resolveClipVoice(
 ): { ok: true; choice: ClipVoiceChoice } | { ok: false; error: string } {
   if (!voice) {
     const first = config.voices.find((entry) => entry.lang === lang);
+    const problem = first ? voiceEntryProblem(first) : undefined;
+    if (problem) {
+      return { ok: false, error: problem };
+    }
     return { ok: true, choice: first ? choiceOf(first, false) : { provider: 'edge' } };
   }
   const entry = config.voices.find((item) => item.id === voice);
   if (entry) {
-    return { ok: true, choice: choiceOf(entry, true) };
+    const problem = voiceEntryProblem(entry);
+    return problem ? { ok: false, error: problem } : { ok: true, choice: choiceOf(entry, true) };
   }
   if (EDGE_NAME.test(voice)) {
     return { ok: true, choice: { provider: 'edge', voice } };
