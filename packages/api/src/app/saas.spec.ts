@@ -4,6 +4,7 @@ import { configSchema, AnthropicEffort } from 'librechat-data-provider';
 import type { TCustomConfig } from 'librechat-data-provider';
 import { createCustomConfigLoader } from './loader';
 import { loadYaml } from '~/utils/yaml';
+import { TTS_MODELS } from '~/clip/tts/registry';
 
 /**
  * The production config (`CONFIG_PATH=config/librechat.saas.yaml`) is parsed by
@@ -39,6 +40,19 @@ describe('config/librechat.saas.yaml', () => {
     const result = configSchema.strict().safeParse(raw);
     expect(result.error?.errors ?? []).toEqual([]);
     expect(result.success).toBe(true);
+  });
+
+  it('uses only known Persian TTS models with a format the model supports', () => {
+    const parsed = configSchema.parse(loadYaml(SAAS_CONFIG));
+    const voices = (parsed.clipTools?.voices ?? []).filter((voice) => voice.provider === 'openrouter');
+    expect(voices.length).toBeGreaterThan(0);
+    for (const voice of voices) {
+      const model = TTS_MODELS[voice.model ?? ''];
+      expect(model).toBeDefined();
+      if (voice.format) {
+        expect(model.formats).toContain(voice.format);
+      }
+    }
   });
 
   it('loads through the boot loader without exiting', async () => {

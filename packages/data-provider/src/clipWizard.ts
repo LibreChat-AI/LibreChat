@@ -519,6 +519,23 @@ export type TClipWizardSceneSvgResponse = {
   credits: number;
 };
 
+/** A picture description the model writes from a scene and its neighbours (the user asks for it). */
+export const clipWizardScenePromptRequestSchema = z.object({
+  modelId: z.string().min(1).max(100),
+  storyboard: clipWizardStoryboardSchema,
+  scene: z.number().int().min(0).max(199),
+  /** Which kind of picture the description is for; it only shapes the wording */
+  kind: z.enum(['svg', 'ai']).optional(),
+});
+
+export type TClipWizardScenePromptRequest = z.infer<typeof clipWizardScenePromptRequestSchema>;
+
+export type TClipWizardScenePromptResponse = {
+  /** A picture description for the scene, plain text */
+  prompt: string;
+  credits: number;
+};
+
 /** The user's own picture for a scene; the bytes decide the type, the claimed mime is ignored. */
 export const clipWizardSceneUploadRequestSchema = z.object({
   /** Base64 of the file (the JSON body limit applies) */

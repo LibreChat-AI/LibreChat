@@ -166,6 +166,7 @@ export enum MutationKeys {
   clipWizardEdit = 'clipWizardEdit',
   clipWizardEstimate = 'clipWizardEstimate',
   clipWizardSceneSvg = 'clipWizardSceneSvg',
+  clipWizardScenePrompt = 'clipWizardScenePrompt',
   clipWizardSceneUpload = 'clipWizardSceneUpload',
   clipWizardVoiceUpload = 'clipWizardVoiceUpload',
   refreshAdminServiceStatus = 'refreshAdminServiceStatus',

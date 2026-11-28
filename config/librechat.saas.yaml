@@ -661,10 +661,10 @@ clipTools:
     # Voice samples (every voice, Edge included) are made once at the platform's cost, stored in
     # the database and never charged to a user. `sampleCharge` is deprecated and ignored.
   # Narration voices. The user picks one by label; the first entry of the clip's language is the
-  # default, so the paid ElevenLabs v3 voices come first. `openrouter` entries speak through
+  # default, so the paid ElevenLabs v4 voices come first. `openrouter` entries speak through
   # media.speech (provider and key), are made per scene in the API and charged like AI images.
   # ElevenLabs on OpenRouter costs $0.00008 per character (estimateUsdPerKChar 0.08 is the hold
-  # per 1000 characters; the provider's real cost is charged). Eleven v3 lists Persian in
+  # per 1000 characters; the provider's real cost is charged). Eleven v3 listed Persian in
   # ElevenLabs' models page (elevenlabs.io/docs/overview/models); v2 and Flash v2.5 do not.
   # NOT VERIFIED AUDIBLY (no provider access from the build sandbox): how any Persian voice
   # sounds, and that Gemini TTS reads Persian well. Listen to each before the owner relies on it.
@@ -675,7 +675,7 @@ clipTools:
       lang: 'fa'
       provider: 'openrouter'
       voice: 'sarah'
-      model: 'elevenlabs/eleven-v3'
+      model: 'elevenlabs/eleven-v4'
       format: 'mp3'
       estimateUsdPerKChar: 0.08
     - id: 'eleven-alice'
@@ -683,7 +683,7 @@ clipTools:
       lang: 'fa'
       provider: 'openrouter'
       voice: 'alice'
-      model: 'elevenlabs/eleven-v3'
+      model: 'elevenlabs/eleven-v4'
       format: 'mp3'
       estimateUsdPerKChar: 0.08
     - id: 'eleven-george'
@@ -691,7 +691,7 @@ clipTools:
       lang: 'fa'
       provider: 'openrouter'
       voice: 'george'
-      model: 'elevenlabs/eleven-v3'
+      model: 'elevenlabs/eleven-v4'
       format: 'mp3'
       estimateUsdPerKChar: 0.08
     - id: 'eleven-brian'
@@ -699,7 +699,7 @@ clipTools:
       lang: 'fa'
       provider: 'openrouter'
       voice: 'brian'
-      model: 'elevenlabs/eleven-v3'
+      model: 'elevenlabs/eleven-v4'
       format: 'mp3'
       estimateUsdPerKChar: 0.08
     - id: 'gemini-kore'
@@ -708,14 +708,14 @@ clipTools:
       provider: 'openrouter'
       voice: 'Kore'
       model: 'google/gemini-3.8-flash-tts'
-      format: 'pcm'
+      format: 'wav'
     - id: 'gemini-charon'
       label: 'Charon، آرام و خبری (هوش مصنوعی، پولی)'
       lang: 'fa'
       provider: 'openrouter'
       voice: 'Charon'
       model: 'google/gemini-3.8-flash-tts'
-      format: 'pcm'
+      format: 'wav'
     - id: 'fa-IR-DilaraNeural'
       label: 'دیلارا، زن (رایگان، جایگزین)'
       lang: 'fa'

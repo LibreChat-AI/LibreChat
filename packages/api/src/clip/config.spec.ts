@@ -131,7 +131,7 @@ describe('config/librechat.saas.yaml clipTools', () => {
     expect(config.maxJobsPerUser).toBe(3);
     expect(config.maxConcurrent).toBe(2);
     const fa = config.voices.filter((v) => v.lang === 'fa');
-    expect(fa[0]).toMatchObject({ provider: 'openrouter', model: 'elevenlabs/eleven-v3' });
+    expect(fa[0]).toMatchObject({ provider: 'openrouter', model: 'elevenlabs/eleven-v4' });
     expect(fa.slice(0, 4).map((v) => v.voice)).toEqual(['sarah', 'alice', 'george', 'brian']);
     expect(fa[fa.length - 1]).toMatchObject({ provider: 'edge', voice: 'fa-IR-DilaraNeural' });
     expect(config.voices.map((v) => v.id)).not.toEqual(

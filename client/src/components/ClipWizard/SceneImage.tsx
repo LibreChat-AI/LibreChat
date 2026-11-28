@@ -1,8 +1,19 @@
 import { useRef, useState } from 'react';
-import { ImagePlus, Trash2 } from 'lucide-react';
+import { useAtom, useAtomValue } from 'jotai';
+import { ImagePlus, Sparkles, Trash2 } from 'lucide-react';
 import { Button, Dropdown, Spinner, Textarea } from '@librechat/client';
 import type { TClipWizardConfigResponse, TClipWizardErrorCode } from 'librechat-data-provider';
-import { useSceneSvgClipWizardMutation, useSceneUploadClipWizardMutation } from '~/data-provider';
+import {
+  clipWizardImagesAtom,
+  clipWizardSceneImageKindAtom,
+  clipWizardSceneImagePromptAtom,
+  clipWizardStoryboardAtom,
+} from '~/store/clipWizard';
+import {
+  useScenePromptClipWizardMutation,
+  useSceneSvgClipWizardMutation,
+  useSceneUploadClipWizardMutation,
+} from '~/data-provider';
 import { clipWizardErrorCode } from './errors';
 import { useClipWizardModel } from './Model';
 import { useLocalize } from '~/hooks';
@@ -57,21 +68,47 @@ export default function SceneImage({
   const [modelId] = useClipWizardModel(config);
   const svgMutation = useSceneSvgClipWizardMutation();
   const uploadMutation = useSceneUploadClipWizardMutation();
+  const promptMutation = useScenePromptClipWizardMutation();
+  const storyboard = useAtomValue(clipWizardStoryboardAtom);
+  const images = useAtomValue(clipWizardImagesAtom);
+  const [kinds_, setKinds] = useAtom(clipWizardSceneImageKindAtom);
+  const [prompts, setPrompts] = useAtom(clipWizardSceneImagePromptAtom);
   const aiOffered = config.imageSources.ai || config.imageSources.higgsfield;
   const kinds: Kind[] = [
     ...(config.sceneImages.svg ? (['svg'] as const) : []),
     ...(aiOffered ? (['ai'] as const) : []),
     ...(config.sceneImages.upload ? (['upload'] as const) : []),
   ];
-  const [kind, setKind] = useState<Kind>(kinds[0]);
-  const [prompt, setPrompt] = useState('');
+  /** Kept in Jotai so leaving the step and coming back keeps the source and the text */
+  const kind: Kind = kinds_[index] && kinds.includes(kinds_[index]) ? kinds_[index] : kinds[0];
+  const setKind = (value: Kind) => setKinds((all) => ({ ...all, [index]: value }));
+  /** Starts empty on purpose: nothing is written for the user and nothing is spent unasked */
+  const prompt = prompts[index] ?? '';
+  const setPrompt = (value: string) => setPrompts((all) => ({ ...all, [index]: value }));
   const [animated, setAnimated] = useState(false);
   const [error, setError] = useState<TClipWizardErrorCode | null>(null);
   const [tooBig, setTooBig] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const current = scene.image as Picture | undefined;
-  const busy = svgMutation.isLoading || uploadMutation.isLoading;
-  const perImage = config.imageModels[0]?.credits;
+  const busy = svgMutation.isLoading || uploadMutation.isLoading || promptMutation.isLoading;
+  /** The cost of the model the user picked, never of the first one in the list */
+  const perImage = images.modelId
+    ? config.imageModels.find((model) => model.id === images.modelId)?.credits
+    : undefined;
+
+  const writeFromScene = () => {
+    if (!modelId || !storyboard || busy) {
+      return;
+    }
+    setError(null);
+    promptMutation.mutate(
+      { modelId, storyboard, scene: index, kind: kind === 'svg' ? 'svg' : 'ai' },
+      {
+        onSuccess: (result) => setPrompt(result.prompt),
+        onError: (err) => setError(clipWizardErrorCode(err)),
+      },
+    );
+  };
 
   const generate = () => {
     const text = prompt.trim();
@@ -220,6 +257,7 @@ export default function SceneImage({
               value={prompt}
               rows={2}
               maxLength={kind === 'svg' ? 600 : 500}
+              placeholder={localize('com_clipwizard_img_prompt_placeholder')}
               onChange={(event) => setPrompt(event.target.value)}
             />
           </label>
@@ -232,6 +270,9 @@ export default function SceneImage({
               />
               {localize('com_clipwizard_img_animated')}
             </label>
+          ) : null}
+          {kind === 'svg' ? (
+            <p className="text-text-secondary text-xs">{localize('com_clipwizard_img_svg_cost')}</p>
           ) : (
             <p className="text-text-secondary text-xs" data-testid={`clipwizard-sceneimage-cost-${index}`}>
               {perImage != null
@@ -239,30 +280,35 @@ export default function SceneImage({
                 : localize('com_clipwizard_img_ai_cost_unknown')}
             </p>
           )}
-          <div>
-            {kind === 'svg' ? (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || !prompt.trim() || !modelId}
-                onClick={generate}
-                data-testid={`clipwizard-sceneimage-generate-${index}`}
-              >
-                {svgMutation.isLoading ? <Spinner className="size-4" /> : null}
-                {current ? localize('com_clipwizard_img_regenerate') : localize('com_clipwizard_img_generate')}
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!prompt.trim()}
-                onClick={() => onChange({ source: 'ai', prompt: prompt.trim() })}
-                data-testid={`clipwizard-sceneimage-setai-${index}`}
-              >
-                {localize('com_clipwizard_img_set_ai')}
-              </Button>
-            )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || !prompt.trim() || (kind === 'svg' && !modelId)}
+              onClick={kind === 'svg' ? generate : () => onChange({ source: 'ai', prompt: prompt.trim() })}
+              data-testid={`clipwizard-sceneimage-generate-${index}`}
+            >
+              {svgMutation.isLoading ? <Spinner className="size-4" /> : null}
+              {current ? localize('com_clipwizard_img_regenerate') : localize('com_clipwizard_img_generate')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || !modelId || !storyboard}
+              onClick={writeFromScene}
+              data-testid={`clipwizard-sceneimage-write-${index}`}
+            >
+              {promptMutation.isLoading ? (
+                <Spinner className="size-4" />
+              ) : (
+                <Sparkles className="size-4" aria-hidden="true" />
+              )}
+              {localize('com_clipwizard_img_write')}
+            </Button>
           </div>
+          <p className="text-text-secondary text-xs" data-testid={`clipwizard-sceneimage-write-cost-${index}`}>
+            {localize('com_clipwizard_img_write_cost')}
+          </p>
         </div>
       )}
       {error ? <Notice code={error} /> : null}

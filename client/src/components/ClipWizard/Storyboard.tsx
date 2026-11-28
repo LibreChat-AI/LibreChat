@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, MoreHorizontal, Trash2 } from 'lucide-react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { Button, Dropdown, Spinner, Textarea } from '@librechat/client';
 import type {
@@ -35,6 +35,69 @@ const sceneOf = (issue: TClipWizardIssue): number => {
   const match = SCENE_FIELD.exec(issue.field);
   return match ? Number(match[1]) : -1;
 };
+
+/** Move up, move down and delete of one scene, behind a «...» button so the scene row stays calm. */
+function SceneMenu({
+  index,
+  last,
+  only,
+  onMove,
+  onRemove,
+}: {
+  index: number;
+  last: boolean;
+  only: boolean;
+  onMove: (by: -1 | 1) => void;
+  onRemove: () => void;
+}) {
+  const localize = useLocalize();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        aria-expanded={open}
+        aria-label={localize('com_clipwizard_scene_more', { 0: index + 1 })}
+        data-testid={`clipwizard-scene-menu-${index}`}
+        onClick={() => setOpen(!open)}
+      >
+        <MoreHorizontal className="size-4" aria-hidden="true" />
+      </Button>
+      {open ? (
+        <>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={index === 0}
+            onClick={() => onMove(-1)}
+            aria-label={localize('com_clipwizard_scene_up', { 0: index + 1 })}
+          >
+            <ArrowUp className="size-4" aria-hidden="true" />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={last}
+            onClick={() => onMove(1)}
+            aria-label={localize('com_clipwizard_scene_down', { 0: index + 1 })}
+          >
+            <ArrowDown className="size-4" aria-hidden="true" />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={only}
+            onClick={onRemove}
+            aria-label={localize('com_clipwizard_scene_delete', { 0: index + 1 })}
+          >
+            <Trash2 className="size-4" aria-hidden="true" />
+          </Button>
+        </>
+      ) : null}
+    </>
+  );
+}
 
 const NO_VOICE = '__none__';
 const NO_THEME = '__default__';
@@ -271,38 +334,13 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
               </span>
               <div className="flex flex-wrap gap-1">
                 <AskAiButton target={{ kind: 'scene', scene: index }} />
-                <AskAiButton target={{ kind: 'sceneType', scene: index }} />
-                <AskAiButton target={{ kind: 'onScreenText', scene: index }} />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={index === 0}
-                  onClick={() => move(index, -1)}
-                  aria-label={localize('com_clipwizard_scene_up', { 0: index + 1 })}
-                >
-                  <ArrowUp className="size-4" aria-hidden="true" />
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={index === storyboard.scenes.length - 1}
-                  onClick={() => move(index, 1)}
-                  aria-label={localize('com_clipwizard_scene_down', { 0: index + 1 })}
-                >
-                  <ArrowDown className="size-4" aria-hidden="true" />
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={storyboard.scenes.length <= 1}
-                  onClick={() => remove(index)}
-                  aria-label={localize('com_clipwizard_scene_delete', { 0: index + 1 })}
-                >
-                  <Trash2 className="size-4" aria-hidden="true" />
-                </Button>
-              </div>
-              <div>
-                <AskAiButton target={{ kind: 'narration', scene: index }} />
+                <SceneMenu
+                  index={index}
+                  last={index === storyboard.scenes.length - 1}
+                  only={storyboard.scenes.length <= 1}
+                  onMove={(by) => move(index, by)}
+                  onRemove={() => remove(index)}
+                />
               </div>
               <AiEditBox
                 config={config}
@@ -312,14 +350,20 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
                   edit(next);
                 }}
               />
-              <label className="flex flex-col gap-1 text-sm">
-                {localize('com_clipwizard_scene_narration')}
+              <div className="flex flex-col gap-1 text-sm">
+                <span className="flex items-center justify-between gap-2">
+                  <span id={`clipwizard-narration-label-${index}`}>
+                    {localize('com_clipwizard_scene_narration')}
+                  </span>
+                  <AskAiButton target={{ kind: 'narration', scene: index }} compact />
+                </span>
                 <Textarea
+                  aria-labelledby={`clipwizard-narration-label-${index}`}
                   value={typeof scene.narration === 'string' ? scene.narration : ''}
                   onChange={(event) => setNarration(index, event.target.value)}
                   rows={2}
                 />
-              </label>
+              </div>
               {IMAGE_SCENES.has(String(scene.type)) &&
               !sceneImagesOffered(config) &&
               index === firstImageScene ? (

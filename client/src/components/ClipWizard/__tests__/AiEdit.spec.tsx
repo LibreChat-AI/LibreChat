@@ -58,6 +58,10 @@ function mount() {
 }
 
 const ask = (id: string) => fireEvent.click(screen.getByTestId(`clipwizard-ai-ask-${id}`));
+const openMenus = () =>
+  screen.getAllByTestId(/^clipwizard-scene-menu-/).forEach((button) => fireEvent.click(button));
+const part = (value: string) =>
+  fireEvent.change(screen.getByTestId('clipwizard-ai-part'), { target: { value } });
 const type = (text: string) =>
   fireEvent.change(screen.getByLabelText('com_clipwizard_ai_prompt_label'), {
     target: { value: text },
@@ -120,7 +124,8 @@ describe('ClipWizard per-element AI edit', () => {
     mount();
     ask('storyboard');
     expect(screen.getAllByTestId('clipwizard-ai-box')).toHaveLength(1);
-    ask('onScreenText-0');
+    ask('scene-0');
+    part('onScreenText');
     expect(screen.getAllByTestId('clipwizard-ai-box')).toHaveLength(1);
     mockEdit.mockImplementation(() => undefined);
     type('rewrite');
@@ -135,7 +140,8 @@ describe('ClipWizard per-element AI edit', () => {
       options.onError({ response: { data: { error: { code: 'provider_failed' } } } }),
     );
     const store = mount();
-    ask('sceneType-0');
+    ask('scene-0');
+    part('sceneType');
     type('x');
     apply();
     expect(screen.getByTestId('clipwizard-error')).toHaveTextContent(
@@ -172,6 +178,7 @@ describe('ClipWizard per-element AI edit', () => {
 
   it('manual editing makes no model or network call', () => {
     const store = mount();
+    openMenus();
     fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: 'typed' } });
     fireEvent.click(screen.getAllByRole('button', { name: /com_clipwizard_scene_down/ })[0]);
     fireEvent.click(screen.getAllByRole('button', { name: /com_clipwizard_scene_delete/ })[0]);
