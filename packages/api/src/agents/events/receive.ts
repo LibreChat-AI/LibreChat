@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { logger, tenantStorage } from '@librechat/data-schemas';
-import type { Connections, InstallState } from '@librechat/data-schemas';
+import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
+import type { Subscriptions, InstallState, Connections, Watches } from '@librechat/data-schemas';
 import type { Connection } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { EventsConfigSource, EventSettings, GitHubSettings } from './settings';
@@ -71,6 +71,14 @@ export interface ReceiveDeps {
   match: RouteDeps['match'];
   /** The trigger service's in-process enqueue. */
   enqueue: RouteDeps['enqueue'];
+  /**
+   * The conversations following the items an event is about, and the read of the subscription
+   * each follows under. Absent, every event goes to subscriptions alone.
+   */
+  watches?: {
+    following: Watches['following'];
+    subscription: Subscriptions['get'];
+  };
   /** The HTTP client GitHub is asked through. */
   fetch: PullRequestFetch;
   now?: () => number;
@@ -109,6 +117,15 @@ function within<T>(connection: Connection, fn: () => Promise<T>): Promise<T> {
  */
 export function createReceive(deps: ReceiveDeps) {
   const now = deps.now ?? Date.now;
+  const source = deps.watches;
+  /**
+   * A delivery carries no user or tenant, so the subscription a watch follows under is read in
+   * system scope by id; the router then holds the watch to that subscription's owner and tenant.
+   */
+  const watches: RouteDeps['watches'] = source && {
+    following: source.following,
+    subscription: (id) => runAsSystem(() => source.subscription(id)),
+  };
   /**
    * One app client and router per app configuration, so the app's tokens and access answers
    * are reused across deliveries.
@@ -140,6 +157,7 @@ export function createReceive(deps: ReceiveDeps) {
           match: deps.match,
           enqueue: deps.enqueue,
           access,
+          ...(watches && { watches }),
           ...(deps.now && { now: deps.now }),
         }),
       };
