@@ -28,7 +28,7 @@ function setup(recordImpl?: jest.Mock, recordAuditEntries?: jest.Mock) {
   const write = jest.fn().mockResolvedValue('written');
   const run = (
     aclChanges: PermissionChange[],
-    failClosed: boolean,
+    failClosed: boolean | undefined,
     options: {
       insightsChanges?: PermissionChange[];
       getAgent?: jest.Mock;
@@ -185,6 +185,23 @@ describe('runAuditedPermissionUpdate', () => {
     expect(write).toHaveBeenCalledTimes(1);
     expect(logger.error).toHaveBeenCalledTimes(2);
   });
+
+  test.each([true, false, undefined])(
+    'sharing uses the deployment audit setting %p',
+    async (policy) => {
+      const { run, write } = setup(jest.fn().mockRejectedValue(new Error('audit down')));
+      const result = run([grantChange('u1')], undefined, {
+        r: Object.assign({}, req, { auditFailClosed: policy }),
+      });
+      if (policy === false) {
+        await expect(result).resolves.toBe('written');
+        expect(write).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(result).rejects.toMatchObject({ statusCode: 500 });
+        expect(write).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   test('an audit outage blocks a widening change but not a revocation', async () => {
     const down = jest.fn().mockRejectedValue(new Error('down'));

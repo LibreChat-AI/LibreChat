@@ -193,6 +193,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   rateLimits: 'operator',
   cloudfront: 'operator',
   permissions: 'operator',
+  audit: 'operator',
   openapi: 'operator',
   conversationList: 'operator',
   skillDeletion: 'startup',
@@ -5051,6 +5052,7 @@ export const configSchema = z.object({
   version: z.string(),
   telemetry: telemetrySchema.optional(),
   clientLimits: clientLimitsSchema.optional(),
+  audit: z.object({ failClosed: z.boolean().optional() }).optional(),
   permissions: z
     .object({
       maxWriteAttempts: permissionWriteAttemptsSchema,
@@ -5059,6 +5061,8 @@ export const configSchema = z.object({
         .removeDefault()
         .default(DEFAULT_ROLE_RENAME_LEASE_TTL_MS),
       leaseWaitMs: permissionLeaseWaitSchema,
+      leasePollMs: z.number().int().min(1).max(60000).default(50),
+      leaseIndexBuildWaitMs: z.number().int().min(1).max(60000).default(2000),
     })
     .optional(),
   cache: z.boolean().default(true),

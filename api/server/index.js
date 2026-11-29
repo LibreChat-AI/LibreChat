@@ -122,7 +122,12 @@ const initializeMCPs = require('./services/initializeMCPs');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
-const { getAppConfig, rederiveEndpoints, loadCustomConfig } = require('./services/Config');
+const {
+  attachAuditPolicy,
+  getAppConfig,
+  rederiveEndpoints,
+  loadCustomConfig,
+} = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
@@ -476,6 +481,7 @@ const startServer = async () => {
    * The reverse proxy / auth gateway sets `X-Tenant-Id` header for multi-tenant deployments. */
   app.use('/oauth', preAuthTenantMiddleware, routes.oauth);
   /* API Endpoints */
+  app.use('/api', attachAuditPolicy);
   app.use('/api/auth', preAuthTenantMiddleware, routes.auth);
   app.use('/api/insights', routes.insights);
   app.use('/api/admin', routes.adminAuth);

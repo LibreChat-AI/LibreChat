@@ -4653,6 +4653,23 @@ describe('MCP Routes', () => {
       expect(JSON.stringify(input)).not.toContain('super-secret-token');
     });
 
+    it('returns a safe message when the fail-closed audit store rejects a creation', async () => {
+      const { recordAuditEntry } = require('~/models');
+      const config = { type: 'sse', url: 'https://mcp-server.example.com/sse' };
+      mockRegistryInstance.addServer.mockResolvedValue({ serverName: 'audited-server', config });
+      recordAuditEntry.mockRejectedValueOnce(new Error('audit store private diagnostics'));
+      const deployment = express();
+      deployment.use((req, _res, next) => {
+        req.auditFailClosed = true;
+        next();
+      });
+      deployment.use(app);
+
+      const response = await request(deployment).post('/api/mcp/servers').send({ config });
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({ message: 'Failed to record audit entry' });
+    });
+
     it('audits a create that committed before the cache refresh failed, then returns 500', async () => {
       const { MCPCommittedWriteError } = require('@librechat/api');
       const { recordAuditEntry } = require('~/models');

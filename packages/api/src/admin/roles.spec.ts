@@ -2887,17 +2887,25 @@ describe('admin role audit entries', () => {
     expect(logged).not.toContain('secret-dsn');
   });
 
-  it('surfaces an audit write failure as a 5xx when auditFailClosed is set', async () => {
-    const recordAuditEntry = jest.fn().mockRejectedValue(new Error('audit down'));
-    const deps = createDeps({ recordAuditEntry, auditFailClosed: true });
-    const handlers = createAdminRolesHandlers(deps);
-    const { req, res, status } = createReqRes({ body: { name: 'editor' }, user: adminUser() });
+  it.each([
+    [true, false, 500],
+    [false, true, 201],
+    [undefined, true, 500],
+    [undefined, false, 201],
+  ] as const)(
+    'applies request audit policy %p over the role fallback %p',
+    async (policy, fallback, expected) => {
+      const recordAuditEntry = jest.fn().mockRejectedValue(new Error('audit down'));
+      const deps = createDeps({ recordAuditEntry, auditFailClosed: fallback });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status } = createReqRes({ body: { name: 'editor' }, user: adminUser() });
+      req.auditFailClosed = policy;
 
-    await handlers.createRole(req, res);
+      await handlers.createRole(req, res);
 
-    expect(recordAuditEntry).toHaveBeenCalledWith(expect.anything(), { failClosed: true });
-    expect(status).toHaveBeenCalledWith(500);
-  });
+      expect(status).toHaveBeenCalledWith(expected);
+    },
+  );
 });
 
 describe('createRolePermissionsUpdateHandler', () => {

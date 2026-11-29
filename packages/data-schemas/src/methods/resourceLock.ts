@@ -41,11 +41,11 @@ export function createResourceLockMethods(
 } {
   let indexesPromise: Promise<void> | null = null;
 
-  function ensureIndexes(): Promise<void> {
+  function ensureIndexes(indexBuildWaitMs: number): Promise<void> {
     if (!indexesPromise) {
       const ResourceLock = mongoose.models.ResourceLock as Model<IResourceLock>;
       indexesPromise = createIndexesWithRetry(ResourceLock, {
-        peerBuildDeadlineMs: INDEX_BUILD_WAIT_MS,
+        peerBuildDeadlineMs: indexBuildWaitMs,
       }).catch((error) => {
         indexesPromise = null;
         throw error;
@@ -55,13 +55,16 @@ export function createResourceLockMethods(
   }
 
   /** Resolves false instead of waiting past the deadline on a stuck index build. */
-  async function indexesReady(maxWaitMs: number): Promise<boolean> {
+  async function indexesReady(maxWaitMs: number, indexBuildWaitMs: number): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<false>((resolve) => {
       timer = setTimeout(() => resolve(false), maxWaitMs);
     });
     try {
-      return await Promise.race([ensureIndexes().then(() => true as const), timeout]);
+      return await Promise.race([
+        ensureIndexes(indexBuildWaitMs).then(() => true as const),
+        timeout,
+      ]);
     } finally {
       clearTimeout(timer);
     }
@@ -79,10 +82,11 @@ export function createResourceLockMethods(
     ownerId,
     ttlMs,
     readyWaitMs,
+    indexBuildWaitMs = INDEX_BUILD_WAIT_MS,
   }: ResourceLockAcquireData): Promise<boolean> {
     const ResourceLock = mongoose.models.ResourceLock as Model<IResourceLock>;
-    const waitMs = Math.min(readyWaitMs ?? INDEX_BUILD_WAIT_MS, INDEX_BUILD_WAIT_MS);
-    if (!(await indexesReady(waitMs))) {
+    const waitMs = Math.min(readyWaitMs ?? indexBuildWaitMs, indexBuildWaitMs);
+    if (!(await indexesReady(waitMs, indexBuildWaitMs))) {
       const error = new ResourceLockIndexesNotReadyError(waitMs);
       logger.error(`[ResourceLock] ${error.message}`, { code: error.code, waitMs });
       throw error;

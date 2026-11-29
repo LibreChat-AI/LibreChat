@@ -525,6 +525,27 @@ describe('passkey registration provider enforcement', () => {
     );
   });
 
+  it.each([
+    [true, 500],
+    [false, 201],
+    [undefined, 201],
+  ] as const)(
+    'uses request audit policy %p when registration auditing fails',
+    async (policy, expected) => {
+      const recordAuditEntry = jest.fn().mockRejectedValue(new Error('audit unavailable'));
+      const handlers = createPasskeyHandlers(buildDeps({ recordAuditEntry }));
+      const user = await createUser();
+      const req = Object.assign(authedReq(user, { credential: attestation, password: PASSWORD }), {
+        auditFailClosed: policy,
+      });
+      const res = buildRes();
+
+      await handlers.registerPasskeyVerify(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(expected);
+    },
+  );
+
   it('does not record passkey.registered when registration is rejected', async () => {
     const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
     const handlers = createPasskeyHandlers(buildDeps({ recordAuditEntry }));

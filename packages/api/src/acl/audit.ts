@@ -3,7 +3,7 @@ import type { RecordAuditEntryInput } from '@librechat/data-schemas';
 import type { RecordAuditEntry } from '~/admin/audit';
 import type { PermissionChange } from './types';
 import type { ServerRequest } from '~/types';
-import { getAuditActor, isAuditFailClosed } from '~/admin/audit';
+import { getAuditActor, isAuditFailClosed, resolveAuditPolicy } from '~/admin/audit';
 import { PERMISSION_AUDIT_UNAVAILABLE } from './codes';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { buildAuditContext } from '~/admin/context';
@@ -222,7 +222,7 @@ export async function runAuditedPermissionUpdate<T>({
   req,
   resourceType,
   resourceId: rawResourceId,
-  failClosed = isAuditFailClosed(),
+  failClosed = resolveAuditPolicy(req, isAuditFailClosed()),
   deps,
   update,
 }: {
