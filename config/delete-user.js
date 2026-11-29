@@ -17,6 +17,7 @@ const {
   createUserDeletionAttempt,
   GenerationJobManager,
   createStreamServices,
+  createCompactionRetirement,
   initializeFileStorage,
   openCheckpointDeletion,
   waitForKeyvRedisClient,
@@ -115,7 +116,11 @@ async function gracefulExit(code = 0) {
     }
     allProcessesStopped = true;
   } else {
-    GenerationJobManager.configure({ ...streamServices, cleanupOnComplete: false });
+    GenerationJobManager.configure({
+      ...streamServices,
+      cleanupOnComplete: false,
+      retireCompaction: createCompactionRetirement(methods),
+    });
     GenerationJobManager.initialize();
   }
 

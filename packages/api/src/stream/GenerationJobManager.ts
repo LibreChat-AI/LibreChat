@@ -1142,8 +1142,7 @@ class GenerationJobManagerClass {
     this.jobStore.setStaleGenerationHandler?.(undefined);
     this.jobStore.setCompactionRetirement?.(undefined);
     this.jobStore = services.jobStore;
-    this.retireCompaction = services.retireCompaction;
-    this.jobStore.setCompactionRetirement?.(this.retireCompaction);
+    this.setCompactionRetirement(services.retireCompaction);
     this.bindStaleGenerationHandler();
     this._approvals = this.createApprovalLifecycle(this.jobStore);
     this._steering = new SteeringLifecycle(this.jobStore);
@@ -1225,6 +1224,11 @@ class GenerationJobManagerClass {
     if (!admitted) {
       throw new GenerationAdmissionDeniedError();
     }
+  }
+
+  setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
+    this.retireCompaction = handler;
+    this.jobStore.setCompactionRetirement?.(handler);
   }
 
   /** Installs a durable, generation-fenced terminal lifecycle adapter. */

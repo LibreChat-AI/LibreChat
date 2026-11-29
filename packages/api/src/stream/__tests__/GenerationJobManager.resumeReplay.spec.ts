@@ -77,11 +77,8 @@ describe('GenerationJobManager resume replay events', () => {
   test('retires a disconnected compaction during shutdown @scenario:shutdown', async () => {
     const retireCompaction = jest.fn();
     manager = new GenerationJobManagerClass();
-    manager.configure({
-      jobStore: new InMemoryJobStore(),
-      eventTransport: new InMemoryEventTransport(),
-      retireCompaction,
-    });
+    manager.setCompactionRetirement(retireCompaction);
+    manager.initialize();
     const job = await manager.createJob('stream', 'user', 'conversation', {
       initialMetadata: { compact: true },
     });
