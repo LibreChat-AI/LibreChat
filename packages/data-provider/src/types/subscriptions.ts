@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ScheduleRunStatus } from './schedules';
 import { partialWithoutDefaults } from '../zod';
 
 /** Where a subscription's turn lands: a new conversation for each delivery. */
@@ -151,4 +152,31 @@ export interface Subscription {
 
 export interface SubscriptionsResponse {
   subscriptions: Subscription[];
+  /**
+   * Whether this deployment can put a subscription's runs on record. While it cannot, no
+   * delivery starts a run and none leaves a trace. Absent from a server that does not say.
+   */
+  recorded?: boolean;
 }
+
+/** One run of a subscription as its owner is shown it: codes and times, never an error's text. */
+export interface SubscriptionRun {
+  /** The delivery that started it, or was refused. */
+  key: string;
+  status: ScheduleRunStatus;
+  /** When the delivery fired, as an ISO time. */
+  firedAt: string;
+  /** A stable code for why it ended as it did, where one was kept. */
+  reason?: string;
+  /** The conversation it ran in, when one was created. */
+  conversationId?: string;
+}
+
+export interface SubscriptionRunsResponse {
+  /** The latest first. */
+  runs: SubscriptionRun[];
+}
+
+/** How many of a subscription's runs one read returns when it asks for no number, and at most. */
+export const SUBSCRIPTION_RUNS_DEFAULT = 5;
+export const SUBSCRIPTION_RUNS_MAX = 20;

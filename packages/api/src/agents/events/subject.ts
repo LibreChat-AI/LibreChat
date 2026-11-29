@@ -1,8 +1,17 @@
+import { logger } from '@librechat/data-schemas';
 import {
   Permissions,
   PermissionTypes,
+  readScheduleMCPOutcomes,
   SUBSCRIPTION_APPROVAL_REASON,
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
+} from 'librechat-data-provider';
+import type {
+  RunGrantFailureReason,
+  ScheduleMCPOutcome,
+  SubscriptionIdentity,
+  Subscription,
+  Connection,
 } from 'librechat-data-provider';
 import type {
   TriggerRunGeneration,
@@ -12,12 +21,6 @@ import type {
   TriggerRuns,
   IUser,
 } from '@librechat/data-schemas';
-import type {
-  ScheduleMCPOutcome,
-  SubscriptionIdentity,
-  Subscription,
-  Connection,
-} from 'librechat-data-provider';
 import type { RunGrantExecutionFactory, PolicyWording } from '~/agents/authority/execution';
 import type { SubjectAdapter, SubjectInput, Settle } from '~/agents/authority/subject';
 import type { PreflightDeps, PreflightOptions } from '~/agents/authority/preflight';
@@ -34,6 +37,7 @@ import { createPreflight } from '~/agents/authority/preflight';
 import { createRunGrantOffer } from '~/agents/authority/offer';
 import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 import { runSettings } from './settings';
 
@@ -106,8 +110,16 @@ export class RunRefusal extends RunGrantPolicyError {
     super(refusal === 'blocked' ? 'dependency_unavailable' : 'binding_mismatch', '', agentId);
     this.name = 'RunRefusal';
     this.refusal = refusal;
+    // Said in its own words wherever it is logged or stored. The grant failure it extends is
+    // only how the run host knows not to start the run: a record that cannot hold a row yet
+    // is not an MCP server that is down.
+    this.message = `${RUN_REFUSED}: ${refusal}`;
   }
 }
+
+/** What the message of a `RunRefusal` starts with, before its own code. */
+export const RUN_REFUSED = 'subscription_run_refused';
+const REFUSED = new RegExp(`^${RUN_REFUSED}: ([a-z_]+)$`);
 
 /**
  * The run's own record: the subscription and the delivery that started it. Nothing for a turn
@@ -151,10 +163,16 @@ const REASONS: Readonly<Record<string, string>> = {
   'Request aborted during initialization': 'initialization_aborted',
 };
 
-/** The code a run's row keeps for how it ended; nothing for a run that names no error. */
+/**
+ * The code a run's row keeps for how it ended; nothing for a run that names no error. A run
+ * refused where it was put under its subscription keeps the refusal's own reason, which is
+ * one of a fixed set: the refusal's server, agent and wording are not kept.
+ */
 export function runReason(error?: string): string | undefined {
   if (!error) return undefined;
-  return REASONS[error] ?? 'run_failed';
+  const fixed = REASONS[error] ?? REFUSED.exec(error)?.[1];
+  if (fixed) return fixed;
+  return readScheduleMCPOutcomes(error).find((outcome) => outcome.reason)?.reason ?? 'run_failed';
 }
 
 /**
@@ -423,7 +441,6 @@ export function createSubscriptionHost(deps: {
     owner: IUser,
     req: SubscriptionInput['req'],
   ) {
-    const { agentId } = subscription;
     // The conversation is the generation's own key, fixed before the run is initialized, so
     // a sweep can ask whether the run's generation still lives from the moment it is on record.
     const conversationId = req.body?.conversationId;
@@ -444,11 +461,48 @@ export function createSubscriptionHost(deps: {
     const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
     if (!(await deps.usage.take(subscription.id, owner.id, perHour))) {
       await deps.runs.skip(ref, { ...row, status: 'skipped_cap' });
-      throw new RunRefusal('capped', agentId);
+      throw refusal('capped', subscription);
     }
     const reserved = await deps.runs.reserve(ref, row);
     if ('conflict' in reserved) {
-      throw new RunRefusal(reserved.conflict === 'blocked' ? 'blocked' : 'duplicate', agentId);
+      throw refusal(reserved.conflict === 'blocked' ? 'blocked' : 'duplicate', subscription);
+    }
+  }
+
+  /** A delivery the run record refused, logged under what happened and for which subscription. */
+  function refusal(code: RunRefusalCode, { id, agentId }: Subscription): RunRefusal {
+    logger.warn(`[events] subscription ${id}: run refused (${code})`);
+    return new RunRefusal(code, agentId);
+  }
+
+  /**
+   * Leaves a row for a delivery refused before its run began, so its owner can see that an
+   * event arrived and why nothing ran. It is a skip: no run started, so it is never retried
+   * and counts neither for nor against the failure streak. Nothing is written while the
+   * record cannot hold a subscription's row, or for a delivery that already has one. A row
+   * that cannot be written does not change the refusal.
+   */
+  async function decline(
+    ref: RunRef,
+    subscription: Subscription,
+    reason: RunGrantFailureReason,
+  ): Promise<void> {
+    try {
+      const written = await deps.runs.skip(ref, {
+        user: subscription.user as never,
+        ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
+        configRevision: subscription.revision,
+        status: 'refused',
+        error: reason,
+      });
+      // Nothing of the subscription's own is owed for it, so no sweep has to come back.
+      if (written != null && !('conflict' in written)) await deps.runs.settled(ref);
+      logger.warn(`[events] subscription ${subscription.id}: delivery refused (${reason})`);
+    } catch (error) {
+      logger.warn(
+        '[events] a refused delivery could not be put on record',
+        getSafeErrorMetadata(error),
+      );
     }
   }
 
@@ -616,6 +670,18 @@ export function createSubscriptionHost(deps: {
         invocationMode: 'delegated',
       };
       const ref = recordOf(executionContext);
+      /**
+       * Refuses the turn. A delivery's own turn leaves a row that says why, where there is a
+       * subscription of this owner to file it under: one that is gone, or whose owner is, has
+       * nobody to show it to.
+       */
+      const refuse = async (
+        reason: RunGrantFailureReason,
+        subscription?: Subscription | null,
+      ): Promise<never> => {
+        if (ref && !source.resumed && subscription) await decline(ref, subscription, reason);
+        throw new RunGrantPolicyError(reason, '', agentId);
+      };
       /** The subscription and its owner, while the subscription is live; refused otherwise. */
       const admit = async () => {
         const [subscription, owner] = await Promise.all([
@@ -625,14 +691,13 @@ export function createSubscriptionHost(deps: {
         // Gone, for another agent, or turned off. That it is this owner's, in this tenant, is
         // held by the grant's own read below, which finds nothing for anyone else.
         if (!subscription || !owner || subscription.agentId !== agentId || !subscription.enabled)
-          throw new RunGrantPolicyError('binding_mismatch', '', agentId);
+          return refuse('binding_mismatch', owner && subscription);
         const [connection, allowed] = await Promise.all([
           deps.getConnection(subscription.connection),
           canUseAgent(agentId, owner),
         ]);
-        if (connection?.status !== 'active')
-          throw new RunGrantPolicyError('provider_missing', '', agentId);
-        if (!allowed) throw new RunGrantPolicyError('rbac_denied', '', agentId);
+        if (connection?.status !== 'active') return refuse('provider_missing', subscription);
+        if (!allowed) return refuse('rbac_denied', subscription);
         return { subscription, owner };
       };
       const { subscription, owner } = await admit().catch(async (error: unknown) => {

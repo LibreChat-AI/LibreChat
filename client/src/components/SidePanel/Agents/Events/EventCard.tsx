@@ -4,8 +4,8 @@ import { Ellipsis, Pencil, ShieldCheck, Trash } from 'lucide-react';
 import { Chip, Label, Switch, OGDialog, DropdownPopup, OGDialogTemplate } from '@librechat/client';
 import type { ConnectionChoice, AgentEventType, Subscription } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
-import { useEventGrant, useEventSubscriptionMutations } from '~/data-provider/Events';
-import { eventErrorLabel, eventLabels, grantLabels } from './labels';
+import { useEventGrant, useEventRuns, useEventSubscriptionMutations } from '~/data-provider/Events';
+import { eventErrorLabel, eventLabels, grantLabels, reasonLabels, runLabels } from './labels';
 import { rowActionClasses } from '~/utils';
 import EventDialog from './EventDialog';
 import { useLocalize } from '~/hooks';
@@ -128,6 +128,7 @@ export default function EventCard({
           <Chip tone="warning">{localize(grantState)}</Chip>
         </div>
       )}
+      <LastRun id={subscription.id} />
       {subscription.suspended != null && (
         <p className="text-text-secondary mt-1 text-xs">
           {localize('com_ui_events_suspended_failures', {
@@ -166,6 +167,39 @@ export default function EventCard({
         triggerRef={deleteRef}
       />
     </li>
+  );
+}
+
+/**
+ * What the latest event did for a subscription: started a run, waits for the owner, was
+ * skipped, or was refused before a run began, with when and, where the server kept one, why.
+ */
+function LastRun({ id }: { id: string }) {
+  const localize = useLocalize();
+  const runs = useEventRuns(id);
+  const line = 'text-text-secondary mt-1 text-xs';
+  if (runs.isLoading) {
+    return (
+      <p role="status" className={line}>
+        {localize('com_ui_events_run_loading')}
+      </p>
+    );
+  }
+  if (runs.isError) {
+    return <p className={line}>{localize('com_ui_events_run_load_error')}</p>;
+  }
+  const run = runs.data?.[0];
+  if (!run) {
+    return <p className={line}>{localize('com_ui_events_run_none')}</p>;
+  }
+  const reason = run.reason != null ? reasonLabels[run.reason] : undefined;
+  return (
+    <p data-testid="event-last-run" className={line}>
+      <span className="text-text-primary font-medium">{localize(runLabels[run.status])}</span>
+      {' · '}
+      <time dateTime={run.firedAt}>{new Date(run.firedAt).toLocaleString()}</time>
+      {reason != null && <span className="block">{localize(reason)}</span>}
+    </p>
   );
 }
 

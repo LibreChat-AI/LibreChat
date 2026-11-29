@@ -3,8 +3,10 @@ import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
 import type {
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
+  SubscriptionsResponse,
   ConnectionChoice,
   ConfirmRunGrant,
+  SubscriptionRun,
   Subscription,
   RunGrantView,
   ListedWatch,
@@ -12,10 +14,42 @@ import type {
 
 /** The caller's event subscriptions on one agent. Idle until the agent is saved. */
 export function useEventSubscriptions(agentId?: string) {
-  return useQuery<Subscription[]>(
+  return useQuery<SubscriptionsResponse, unknown, Subscription[]>(
     [QueryKeys.agentEventSubscriptions, agentId],
-    () => dataService.getAgentEventSubscriptions(agentId).then((res) => res.subscriptions),
-    { enabled: Boolean(agentId), retry: false, refetchOnWindowFocus: false },
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.subscriptions,
+    },
+  );
+}
+
+/**
+ * Whether this deployment can put a subscription's runs on record, read from the same answer
+ * as the list. False only when the server says so: until then no event starts a run.
+ */
+export function useEventsRecorded(agentId?: string): boolean {
+  const { data } = useQuery<SubscriptionsResponse, unknown, boolean>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.recorded !== false,
+    },
+  );
+  return data !== false;
+}
+
+/** The latest runs of one subscription, the latest first. */
+export function useEventRuns(id: string, limit = 1) {
+  return useQuery<SubscriptionRun[]>(
+    [QueryKeys.agentEventSubscriptionRuns, id, limit],
+    () => dataService.getAgentEventSubscriptionRuns(id, limit).then((res) => res.runs),
+    { retry: false, refetchOnWindowFocus: true },
   );
 }
 

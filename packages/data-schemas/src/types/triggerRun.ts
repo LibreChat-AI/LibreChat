@@ -166,9 +166,12 @@ export type TriggerRunSkip = TriggerRunRow & {
   status: Extract<ScheduleRunStatus, 'skipped_overlap' | 'skipped_balance'>;
 };
 
-/** The row of a subscription's run that never starts, which its hourly cap may also leave out. */
+/**
+ * The row of a subscription's run that never starts: left out by its hourly cap, or refused
+ * before it began, in which case the row's `error` holds the stable code for why.
+ */
 export type EventRunSkip = TriggerRunRow & {
-  status: TriggerRunSkip['status'] | 'skipped_cap';
+  status: TriggerRunSkip['status'] | 'skipped_cap' | 'refused';
 };
 
 /**

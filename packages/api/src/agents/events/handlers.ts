@@ -1,17 +1,20 @@
 import { logger } from '@librechat/data-schemas';
 import {
   isAgentEventType,
+  SUBSCRIPTION_RUNS_MAX,
   subscriptionCreateSchema,
   subscriptionUpdateSchema,
+  SUBSCRIPTION_RUNS_DEFAULT,
 } from 'librechat-data-provider';
 import type {
   SubscriptionIdentity,
   SubscriptionActors,
   ConnectionChoice,
+  SubscriptionRun,
   Subscription,
   Connection,
 } from 'librechat-data-provider';
-import type { Subscriptions, Connections, IUser } from '@librechat/data-schemas';
+import type { Subscriptions, Connections, TriggerRuns, IUser } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { RunGrantHandlers } from '~/agents/authority/handlers';
 import type { RunGrantService } from '~/agents/authority/service';
@@ -55,6 +58,11 @@ export interface SubscriptionHandlersDeps {
   actors?: (user: IUser) => SubscriptionActors;
   /** The service that holds subscriptions' grants, built on first use. */
   grants: () => RunGrantService<SubscriptionIdentity>;
+  /**
+   * The record of subscriptions' runs: an owner's latest, and whether a run can be put on
+   * record here at all. Absent, no run is listed and the list says nothing of the record.
+   */
+  runs?: Pick<TriggerRuns, 'recent' | 'recorded'>;
 }
 
 export interface SubscriptionHandlers {
@@ -62,6 +70,8 @@ export interface SubscriptionHandlers {
   create: (req: ServerRequest, res: Response) => Promise<void>;
   update: (req: ServerRequest, res: Response) => Promise<void>;
   remove: (req: ServerRequest, res: Response) => Promise<void>;
+  /** The latest runs of the caller's subscription in the request's path, the latest first. */
+  runs: (req: ServerRequest, res: Response) => Promise<void>;
   connections: (req: ServerRequest, res: Response) => Promise<void>;
   /** The grant of the caller's subscription in the request's path: read, confirm, revoke. */
   grant: Pick<RunGrantHandlers, 'get' | 'confirm' | 'revoke'>;
@@ -71,6 +81,32 @@ class Refusal extends Error {
   constructor(readonly code: SubscriptionCode) {
     super(code);
   }
+}
+
+/** A run's reason is shown only as a stable code: a row never hands an error's text on. */
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** How many runs a read asks for: the default when it names none, refused outside the bound. */
+function count(limit: unknown): number {
+  if (limit === undefined) return SUBSCRIPTION_RUNS_DEFAULT;
+  const asked = typeof limit === 'string' && /^\d{1,3}$/.test(limit) ? Number(limit) : 0;
+  if (asked < 1 || asked > SUBSCRIPTION_RUNS_MAX) throw new Refusal('subscription_invalid');
+  return asked;
+}
+
+/** One run as its owner is shown it, or nothing for a row that names no delivery or time. */
+function shown(run: Awaited<ReturnType<TriggerRuns['recent']>>[number]): SubscriptionRun[] {
+  const key = run.delivery?.key;
+  if (!key || run.firedAt == null) return [];
+  return [
+    {
+      key,
+      status: run.status,
+      firedAt: new Date(run.firedAt).toISOString(),
+      ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
+      ...(run.conversationId && { conversationId: run.conversationId }),
+    },
+  ];
 }
 
 /** Event types a connection's provider sends, and only those the catalog lists. */
@@ -144,10 +180,31 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       if (agentId !== undefined && (typeof agentId !== 'string' || agentId === ''))
         throw new Refusal('subscription_invalid');
       const tenantId = req.user.tenantId ?? null;
-      const subscriptions = (await deps.subscriptions.list(req.user.id, agentId)).filter(
+      // Whether a run can be put on record is the deployment's, not a subscription's: it is
+      // read beside the list, and once it holds it is remembered and costs nothing.
+      const [listed, recorded] = await Promise.all([
+        deps.subscriptions.list(req.user.id, agentId),
+        deps.runs?.recorded(),
+      ]);
+      const subscriptions = listed.filter(
         (subscription) => (subscription.tenantId ?? null) === tenantId,
       );
-      res.json({ subscriptions });
+      res.json({ subscriptions, ...(recorded != null && { recorded }) });
+    }),
+
+    runs: handler(async (req, res) => {
+      const limit = count((req.query as { limit?: unknown }).limit);
+      const current = await mine(req);
+      if (!current) throw new Refusal('subscription_not_found');
+      const runs = await deps.runs?.recent(
+        {
+          subject: { kind: 'subscription', id: current.id },
+          owner: req.user.id,
+          tenantId: req.user.tenantId ?? null,
+        },
+        limit,
+      );
+      res.json({ runs: (runs ?? []).flatMap(shown) });
     }),
 
     create: handler(async (req, res) => {
