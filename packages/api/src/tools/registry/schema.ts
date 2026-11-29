@@ -1,7 +1,8 @@
 /**
- * Largest `maxLength` a tool parameter schema may declare. Providers reject the whole request
- * when a tool schema exceeds it (Bedrock: `'maxLength' must not exceed 10000`), so a longer
- * limit is left out of the schema and enforced by the tool's handler instead.
+ * Largest `maxLength` a tool parameter schema may declare. Bedrock rejects the whole request for
+ * most model families when a tool schema exceeds it (`'maxLength' must not exceed 10000`), so a
+ * built-in tool leaves a longer limit out of its schema and enforces it in its handler, and
+ * third-party schemas are clamped for those models (see `capsToolSchemaStringLength`).
  */
 export const MAX_TOOL_SCHEMA_STRING_LENGTH = 10_000;
 

@@ -1,6 +1,7 @@
+import { Providers } from '@librechat/agents';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import { capsToolSchemaStringLength, clampSchemaMaxLength, clampToolSurface } from './clamp';
 import { MAX_TOOL_SCHEMA_STRING_LENGTH } from './registry/schema';
-import { clampSchemaMaxLength, clampToolSurface } from './clamp';
 
 type Frozen = Parameters<typeof clampSchemaMaxLength>[0];
 
@@ -175,4 +176,39 @@ describe('clampToolSurface', () => {
       undefined,
     );
   });
+});
+
+describe('capsToolSchemaStringLength', () => {
+  it.each([
+    'openai.gpt-oss-20b-1:0',
+    'xai.grok-4-7',
+    'qwen.qwen3-next-80b-a3b',
+    'apac.deepseek.v3.2-v1:0',
+    'us-gov.mistral.mistral-large-3-v1:0',
+    'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123',
+    'eu.unknown',
+    '',
+    undefined,
+  ])('caps Bedrock model %p', (model) => {
+    expect(capsToolSchemaStringLength(Providers.BEDROCK, model)).toBe(true);
+  });
+
+  it.each([
+    'anthropic.claude-haiku-4-5-20251001-v1:0',
+    'US.Anthropic.claude-sonnet-4-5-20250929-v1:0',
+    'global.anthropic.claude-opus-4-5-20251101-v1:0',
+    'apac.anthropic.claude-sonnet-4-5-20250929-v1:0',
+    'amazon.nova-2-lite-v1:0',
+    'eu.amazon.nova-pro-v1:0',
+  ])('leaves Bedrock model %p uncapped', (model) => {
+    expect(capsToolSchemaStringLength(Providers.BEDROCK, model)).toBe(false);
+  });
+
+  it.each([Providers.ANTHROPIC, Providers.OPENAI, Providers.GOOGLE, 'custom-endpoint'])(
+    'leaves provider %p uncapped for any model',
+    (provider) => {
+      expect(capsToolSchemaStringLength(provider, 'openai.gpt-oss-120b-1:0')).toBe(false);
+      expect(capsToolSchemaStringLength(provider, undefined)).toBe(false);
+    },
+  );
 });

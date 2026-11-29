@@ -154,14 +154,24 @@ function collectMaxLengths(value: unknown, found: number[] = []): number[] {
 
 const MODEL = 'openai.gpt-oss-120b-1:0';
 
-function makeAgent(toolDefinitions: LCTool[], toolRegistry: LCToolRegistry) {
+interface AgentTarget {
+  id?: string;
+  provider?: string;
+  model?: string;
+}
+
+function makeAgent(
+  toolDefinitions: LCTool[],
+  toolRegistry: LCToolRegistry,
+  { id = 'agent_1', provider = Providers.BEDROCK, model = MODEL }: AgentTarget = {},
+): RunAgentFixture {
   return {
-    id: 'agent_1',
-    provider: Providers.BEDROCK,
-    endpoint: Providers.BEDROCK,
-    model: MODEL,
+    id,
+    provider,
+    endpoint: provider,
+    model,
     tools: [],
-    model_parameters: { model: MODEL },
+    model_parameters: { model },
     maxContextTokens: 100_000,
     toolContextMap: {},
     subagents: { enabled: true, allowSelf: true },
@@ -170,19 +180,49 @@ function makeAgent(toolDefinitions: LCTool[], toolRegistry: LCToolRegistry) {
   };
 }
 
+interface RunAgentFixture {
+  id: string;
+  provider: string;
+  endpoint: string;
+  model: string;
+  tools: [];
+  model_parameters: { model: string };
+  maxContextTokens: number;
+  toolContextMap: Record<string, string>;
+  subagents: { enabled: boolean; allowSelf: boolean; agent_ids?: string[] };
+  subagentAgentConfigs?: RunAgentFixture[];
+  toolDefinitions: LCTool[];
+  toolRegistry: LCToolRegistry;
+}
+
 interface ConverseToolSpec {
   toolSpec: { name: string; inputSchema: { json: object } };
 }
 
 type AgentContext = NonNullable<ReturnType<StandardGraph['agentContexts']['get']>>;
+type BoundTools = ReturnType<StandardGraph['getPreparedToolsForBinding']>;
+
+/** The graph's own binding step (private in the SDK typings), as its model node calls it. */
+function boundTools(graph: StandardGraph, context: AgentContext): BoundTools {
+  return graph['getPreparedToolsForBinding'](context);
+}
+
+/** The JSON schema each bound tool carries into its provider's request, by tool name. */
+function boundSchemas(tools: BoundTools | undefined): Map<string, object> {
+  const schemas = new Map<string, object>();
+  for (const tool of tools ?? []) {
+    if ('name' in tool && 'schema' in tool) {
+      schemas.set(String(tool.name), tool.schema as object);
+    }
+  }
+  return schemas;
+}
 
 /**
- * The Converse `toolConfig` a real Bedrock chat model builds from the tools the SDK graph binds
- * for one agent context. Building the request parameters makes no network call.
+ * The Converse `toolConfig` a real Bedrock chat model builds from the bound tools. Building the
+ * request parameters makes no network call.
  */
-function bedrockToolSpecs(graph: StandardGraph, context: AgentContext): ConverseToolSpec[] {
-  /** The graph's own binding step (private in the SDK typings), as its model node calls it. */
-  const tools = graph['getPreparedToolsForBinding'](context);
+function bedrockToolSpecs(tools: BoundTools): ConverseToolSpec[] {
   const model = initializeModel({
     provider: Providers.BEDROCK,
     clientOptions: {
@@ -198,49 +238,57 @@ function bedrockToolSpecs(graph: StandardGraph, context: AgentContext): Converse
   return model.bound.invocationParams(model.config).toolConfig?.tools ?? [];
 }
 
-interface SentTools {
-  parent: ConverseToolSpec[];
-  children: ConverseToolSpec[][];
+interface BoundRun {
+  parent: BoundTools;
+  /** Bound tools of each single-agent subagent child graph, by subagent type. */
+  children: Map<string, BoundTools>;
 }
 
 /**
  * Creates the real run, marks deferred tools as discovered (as a `tool_search` result would),
- * and returns what Bedrock receives for the parent and for each subagent child graph.
+ * and returns what the parent and each subagent child graph bind for their models.
  */
-async function sendToBedrock(
-  toolDefinitions: LCTool[],
-  toolRegistry: LCToolRegistry,
-  discovered: string[] = [],
-): Promise<SentTools> {
+async function bindRun(agent: RunAgentFixture, discovered: string[] = []): Promise<BoundRun> {
   const run = await createRun({
-    agents: [makeAgent(toolDefinitions, toolRegistry)] as never,
+    agents: [agent] as never,
     signal: new AbortController().signal,
     streaming: true,
     streamUsage: true,
     subagentTasks: { store: new InMemorySubagentTaskStore(), scopeId: 'owner:thread' },
   });
   const graph = run.Graph as StandardGraph;
-  const context = graph.agentContexts.get('agent_1');
+  const context = graph.agentContexts.get(agent.id);
   if (context == null) {
     throw new Error('Agent context missing');
   }
   context.markToolsAsDiscovered(discovered);
-  const children = resolveSubagentConfigEntries(context.subagentConfigs ?? [], context).flatMap(
-    (entry, index) => {
-      if (isGraphSubagentConfig(entry)) {
-        return [];
-      }
-      const childInputs = buildChildInputs(entry, `child_${index}`, 1, true);
-      const child = createGraph({ kind: 'standard', input: { agents: [childInputs] } });
-      const childContext = child.agentContexts.get(childInputs.agentId);
-      if (childContext == null) {
-        return [];
-      }
-      childContext.markToolsAsDiscovered(discovered);
-      return [bedrockToolSpecs(child, childContext)];
-    },
-  );
-  return { parent: bedrockToolSpecs(graph, context), children };
+  const children = new Map<string, BoundTools>();
+  resolveSubagentConfigEntries(context.subagentConfigs ?? [], context).forEach((entry, index) => {
+    if (isGraphSubagentConfig(entry)) {
+      return;
+    }
+    const childInputs = buildChildInputs(entry, `child_${index}`, 1, true);
+    const child = createGraph({ kind: 'standard', input: { agents: [childInputs] } });
+    const childContext = child.agentContexts.get(childInputs.agentId);
+    if (childContext == null) {
+      return;
+    }
+    childContext.markToolsAsDiscovered(discovered);
+    children.set(entry.type, boundTools(child, childContext));
+  });
+  return { parent: boundTools(graph, context), children };
+}
+
+async function sendToBedrock(
+  toolDefinitions: LCTool[],
+  toolRegistry: LCToolRegistry,
+  discovered: string[] = [],
+): Promise<{ parent: ConverseToolSpec[]; children: ConverseToolSpec[][] }> {
+  const bound = await bindRun(makeAgent(toolDefinitions, toolRegistry), discovered);
+  return {
+    parent: bedrockToolSpecs(bound.parent),
+    children: [...bound.children.values()].map(bedrockToolSpecs),
+  };
 }
 
 function findSpec(specs: ConverseToolSpec[], name: string): ConverseToolSpec | undefined {
@@ -327,5 +375,99 @@ describe('createRun tool schema maxLength cap', () => {
     }
     expect(sent.children.some((specs) => findSpec(specs, deferredMCP.name) != null)).toBe(true);
     expect(collectMaxLengths(deferredMCP.parameters)).toContain(OVERSIZED);
+  });
+});
+
+describe('createRun tool schema cap scope', () => {
+  const TITLE_BOUND = 256;
+  const capped = [
+    MAX_TOOL_SCHEMA_STRING_LENGTH,
+    MAX_TOOL_SCHEMA_STRING_LENGTH,
+    MAX_TOOL_SCHEMA_STRING_LENGTH,
+  ];
+  const original = [OVERSIZED, OVERSIZED, OVERSIZED];
+
+  const oversizedBounds = (tools: BoundTools | undefined): number[] =>
+    collectMaxLengths(
+      [...boundSchemas(tools)].find(([name]) => name.startsWith(MCP_TOOL))?.[1],
+    ).filter((length) => length !== TITLE_BOUND);
+
+  /** The MCP tool's oversized bounds as one agent binds them. */
+  async function boundMCPLengths(target: AgentTarget): Promise<number[]> {
+    const mcp = await buildMCPDefinition(false);
+    const bound = await bindRun(makeAgent([mcp], new Map([[mcp.name, mcp]]), target));
+    return oversizedBounds(bound.parent);
+  }
+
+  it.each([
+    ['an OpenAI model', 'openai.gpt-oss-120b-1:0'],
+    ['a DeepSeek model', 'deepseek.v3.2-v1:0'],
+    ['a Mistral model with a region prefix', 'us.mistral.mistral-large-3-v1:0'],
+    ['an unknown model id', 'acme.future-model-v1:0'],
+    [
+      'an application inference profile ARN',
+      'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123',
+    ],
+  ])('clamps Bedrock with %s', async (_label, model) => {
+    expect(await boundMCPLengths({ provider: Providers.BEDROCK, model })).toEqual(capped);
+  });
+
+  it.each([
+    ['an Anthropic model', 'anthropic.claude-haiku-4-5-20251001-v1:0'],
+    ['a us. Anthropic profile', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0'],
+    ['a global. Anthropic profile', 'global.anthropic.claude-opus-4-5-20251101-v1:0'],
+    ['Amazon Nova', 'amazon.nova-2-lite-v1:0'],
+    ['an eu. Amazon profile', 'eu.amazon.nova-pro-v1:0'],
+  ])('passes Bedrock with %s through unclamped', async (_label, model) => {
+    expect(await boundMCPLengths({ provider: Providers.BEDROCK, model })).toEqual(original);
+  });
+
+  it.each([
+    ['Anthropic', Providers.ANTHROPIC, 'claude-sonnet-4-5'],
+    ['OpenAI', Providers.OPENAI, 'gpt-5.4'],
+    ['Google', Providers.GOOGLE, 'gemini-2.5-pro'],
+  ])('passes %s direct through unclamped', async (_label, provider, model) => {
+    expect(await boundMCPLengths({ provider, model })).toEqual(original);
+  });
+
+  async function boundChildLengths(
+    parentTarget: AgentTarget,
+    childTarget: AgentTarget,
+  ): Promise<{ parent: number[]; child: number[] }> {
+    const mcp = await buildMCPDefinition(false);
+    const child = makeAgent([mcp], new Map([[mcp.name, mcp]]), {
+      id: 'agent_child',
+      ...childTarget,
+    });
+    const parent: RunAgentFixture = {
+      ...makeAgent([mcp], new Map([[mcp.name, mcp]]), parentTarget),
+      subagents: { enabled: true, allowSelf: false, agent_ids: ['agent_child'] },
+      subagentAgentConfigs: [child],
+    };
+    const bound = await bindRun(parent);
+    return {
+      parent: oversizedBounds(bound.parent),
+      child: oversizedBounds(bound.children.get('agent_child')),
+    };
+  }
+
+  const bedrockAnthropic = {
+    provider: Providers.BEDROCK,
+    model: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+  };
+  const bedrockOpenAI = { provider: Providers.BEDROCK, model: 'openai.gpt-oss-120b-1:0' };
+
+  it('clamps a Bedrock OpenAI subagent under a Bedrock Anthropic parent', async () => {
+    expect(await boundChildLengths(bedrockAnthropic, bedrockOpenAI)).toEqual({
+      parent: original,
+      child: capped,
+    });
+  });
+
+  it('leaves a Bedrock Anthropic subagent under a Bedrock OpenAI parent unclamped', async () => {
+    expect(await boundChildLengths(bedrockOpenAI, bedrockAnthropic)).toEqual({
+      parent: capped,
+      child: original,
+    });
   });
 });

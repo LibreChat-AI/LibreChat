@@ -1,3 +1,4 @@
+import { Providers } from '@librechat/agents';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import { MAX_TOOL_SCHEMA_STRING_LENGTH } from './registry/schema';
 
@@ -196,20 +197,71 @@ function clampRegistry(
   return next ?? registry;
 }
 
+/** Bedrock model families verified to accept a tool schema `maxLength` above the cap. */
+const BEDROCK_UNCAPPED_FAMILIES: ReadonlySet<string> = new Set(['anthropic', 'amazon']);
+
+/** Cross-region inference profile prefixes, as in `us.anthropic.…` or `global.amazon.…`. */
+const BEDROCK_PROFILE_PREFIXES: ReadonlySet<string> = new Set([
+  'us',
+  'us-gov',
+  'eu',
+  'apac',
+  'jp',
+  'au',
+  'ca',
+  'global',
+]);
+
+function bedrockModelFamily(model: string): string | undefined {
+  const [first, second] = model.toLowerCase().split('.');
+  return BEDROCK_PROFILE_PREFIXES.has(first) ? second : first;
+}
+
+/**
+ * Whether a provider rejects tool schemas whose `maxLength` exceeds
+ * `MAX_TOOL_SCHEMA_STRING_LENGTH`. Bedrock Converse answers `'maxLength' must not exceed 10000`
+ * (10000 passes, 10001 fails) for every third-party family probed: OpenAI, xAI, DeepSeek,
+ * Mistral, Qwen, Kimi, MiniMax, GLM, Nemotron and Gemma. Its Anthropic and Amazon models accept
+ * any value. Deny by default: a Bedrock model outside those two families, or an id that cannot
+ * be classified (an ARN, an application inference profile), is capped.
+ */
+export function capsToolSchemaStringLength(provider: string, model: string | undefined): boolean {
+  if (provider !== Providers.BEDROCK) {
+    return false;
+  }
+  const family = model == null ? undefined : bedrockModelFamily(model);
+  return family == null || !BEDROCK_UNCAPPED_FAMILIES.has(family);
+}
+
+interface ToolSurface {
+  toolDefinitions: LCTool[];
+  toolRegistry: LCToolRegistry | undefined;
+}
+
 /**
  * Clamps the tool definitions and registry an agent hands to the model, at the boundary where
  * they leave LibreChat. Third-party schemas (MCP servers, OpenAPI actions) cannot be fixed at
- * their source, and providers reject the whole request over one oversized `maxLength`. Tool
- * execution keeps the original schemas, so each tool's real limit is still enforced by the
- * tool itself. An unchanged definition, list, or registry is returned as the same object, and
- * a definition shared by the list and the registry maps to one copy.
+ * their source, and a provider that enforces the cap rejects the whole request over one
+ * oversized `maxLength`. Tool execution keeps the original schemas, so each tool's real limit is
+ * still enforced by the tool itself. An unchanged definition, list, or registry is returned as
+ * the same object, and a definition shared by the list and the registry maps to one copy.
  */
-export function clampToolSurface(surface: {
-  toolDefinitions: LCTool[];
-  toolRegistry: LCToolRegistry | undefined;
-}): { toolDefinitions: LCTool[]; toolRegistry: LCToolRegistry | undefined } {
+export function clampToolSurface(surface: ToolSurface): ToolSurface {
   const clamped = new Map<LCTool, LCTool>();
   const toolDefinitions = clampDefinitions(surface.toolDefinitions, clamped);
   const toolRegistry = clampRegistry(surface.toolRegistry, clamped);
   return { toolDefinitions, toolRegistry };
+}
+
+/**
+ * The tool surface one agent sends to its own provider and model: clamped where
+ * {@link capsToolSchemaStringLength} says the provider enforces the cap, otherwise unchanged.
+ */
+export function limitToolSurfaceForModel(
+  target: { provider: string; model: string | undefined },
+  surface: ToolSurface,
+): ToolSurface {
+  return capsToolSchemaStringLength(target.provider, target.model)
+    ? clampToolSurface(surface)
+    : surface;
 }

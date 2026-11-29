@@ -168,11 +168,11 @@ import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { createRunPolicy } from '~/agents/authority/run';
+import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
-import { clampToolSurface } from '~/tools/clamp';
 import { isUserProvided } from '~/utils/common';
 
 /** Expected shape of JSON tool search results */
@@ -3008,8 +3008,11 @@ export async function createRun({
     }
 
     const reasoningKey = getReasoningKey(provider, llmConfig, agent.endpoint, agent.reasoningKey);
-    /** Every schema the model sees leaves LibreChat here; see `clampToolSurface`. */
-    const modelToolSurface = clampToolSurface({ toolDefinitions, toolRegistry });
+    /** Every schema this agent's model sees leaves LibreChat here; see `limitToolSurfaceForModel`. */
+    const modelToolSurface = limitToolSurfaceForModel(
+      { provider, model: selfModel },
+      { toolDefinitions, toolRegistry },
+    );
     const agentInput: AgentInputs = {
       provider,
       endpoint: agent.endpoint ?? provider,
@@ -3146,11 +3149,17 @@ export async function createRun({
           agent.id,
         ),
       });
-      /** The poll tool is injected after `buildAgentInput` clamped the surface. */
-      const modelToolSurface = clampToolSurface({
-        toolDefinitions: withBackgroundTool.toolDefinitions,
-        toolRegistry: agentInput.toolRegistry,
-      });
+      /** The poll tool is injected after `buildAgentInput` limited the surface. */
+      const modelToolSurface = limitToolSurfaceForModel(
+        {
+          provider: agentInput.provider,
+          model: agent.model_parameters?.model ?? agent.model ?? undefined,
+        },
+        {
+          toolDefinitions: withBackgroundTool.toolDefinitions,
+          toolRegistry: agentInput.toolRegistry,
+        },
+      );
       agentInput.toolDefinitions = modelToolSurface.toolDefinitions;
       agentInput.toolRegistry = modelToolSurface.toolRegistry;
     }
