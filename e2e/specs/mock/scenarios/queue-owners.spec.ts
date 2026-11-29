@@ -27,6 +27,15 @@ const messageTurns = (page: Page) => messagesView(page).locator('.message-render
 const uniqueLabel = (prefix: string) =>
   `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 
+/** Change chats through the router so the same in-memory queue remains mounted. */
+async function visit(page: Page, path: string) {
+  await page.evaluate((target) => {
+    window.history.pushState({}, '', target);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, path);
+  await expect(page).toHaveURL((url) => url.pathname === path);
+}
+
 async function establishConversation(page: Page, label: string): Promise<string> {
   const setup = await sendMessage(page, replyPrompt(label));
   expect(setup.ok()).toBeTruthy();
@@ -106,7 +115,7 @@ test.describe('chat-owned queue state', () => {
     await page.goto(NEW_CHAT_PATH);
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
     const saved = await establishConversation(page, uniqueLabel('other-chat'));
-    await page.getByTestId('new-chat-button').click();
+    await visit(page, NEW_CHAT_PATH);
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
     const prompt = `E2E_SLOW_REPLY:${followUp}`;
     const admitted = Promise.withResolvers<string>();
@@ -125,14 +134,11 @@ test.describe('chat-owned queue state', () => {
       await messageInput(page).press('Enter');
       const conversationId = await admitted.promise;
       await typeDuringRun(page, followUp);
-      await messageInput(page).press('ControlOrMeta+Enter');
+      await page.getByRole('button', { name: 'Queue message for after the response' }).click();
       await expect(queuedRows(page).filter({ hasText: followUp })).toBeVisible();
-      await page.evaluate((path) => {
-        window.history.pushState({}, '', path);
-        window.dispatchEvent(new PopStateEvent('popstate'));
-      }, `/c/${saved}`);
+      await visit(page, `/c/${saved}`);
       await expect(messagesView(page).locator('.user-turn')).toBeVisible();
-      await page.getByTestId('new-chat-button').click();
+      await visit(page, NEW_CHAT_PATH);
       await expect(queuedRows(page)).toHaveCount(0);
       release.resolve();
       await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
@@ -140,10 +146,7 @@ test.describe('chat-owned queue state', () => {
       await expect(queuedRows(page)).toHaveCount(0);
       await expect(messagesView(page).getByText(followUp, { exact: true })).toHaveCount(0);
       await waitForServerToFinish(page, conversationId);
-      await page.evaluate((path) => {
-        window.history.pushState({}, '', path);
-        window.dispatchEvent(new PopStateEvent('popstate'));
-      }, `/c/${conversationId}`);
+      await visit(page, `/c/${conversationId}`);
       const token = await getAccessToken(page);
       await expect
         .poll(
@@ -199,7 +202,7 @@ test.describe('chat-owned queue state', () => {
         expect(text === local ? response.status() === 404 : response.ok()).toBe(true);
         await expect(queuedRows(page).filter({ hasText: text })).toBeVisible();
       }
-      await page.getByTestId('new-chat-button').click();
+      await visit(page, NEW_CHAT_PATH);
       const history = () => fetchJson<TMessage[]>(page, `/api/messages/${conversationId}`, token);
       await expect
         .poll(
@@ -216,10 +219,7 @@ test.describe('chat-owned queue state', () => {
         )
         .toBeTruthy();
       expect((await history()).filter((row) => row.text === local)).toHaveLength(0);
-      await page.evaluate((path) => {
-        window.history.pushState({}, '', path);
-        window.dispatchEvent(new PopStateEvent('popstate'));
-      }, `/c/${conversationId}`);
+      await visit(page, `/c/${conversationId}`);
       await expect
         .poll(
           async () => {
