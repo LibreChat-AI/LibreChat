@@ -68,6 +68,7 @@ type ProjectHandlerDependencies = Pick<
   | 'addChatProjectFile'
   | 'removeChatProjectFile'
 > & {
+  isRagEnabled?: () => boolean;
   getProjectFiles: GetProjectFiles;
   getAvailableProjectFiles: (
     options: AvailableProjectFilesOptions,
@@ -383,6 +384,10 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     const fileId = req.body?.file_id;
     if (typeof fileId !== 'string' || fileId.length === 0) {
       return res.status(400).json({ error: 'file_id must be a string' });
+    }
+
+    if (deps.isRagEnabled?.() === false) {
+      return res.status(409).json({ error: 'Project file search is disabled' });
     }
 
     try {
