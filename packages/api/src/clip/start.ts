@@ -10,7 +10,7 @@ import type { ClipRequest } from './scene';
 import { CLIP_JOB_KIND, CLIP_POLL_MS } from './jobs';
 import { recordClipEvent } from './diagnostics';
 import { debugTrace } from '~/debug/recorder';
-import { pexelsKey } from './images';
+import { enabledStockProviders } from './stock';
 
 const FILE_ID = /^[A-Za-z0-9_-]{6,100}$/;
 /** Audio the worker can decode (its AUDIO_EXT table in deploy/remotion/src/server.mjs). */
@@ -236,7 +236,12 @@ export async function startClipJob(
       const lines = request.storyboard.scenes.flatMap((scene) =>
         typeof scene.narration === 'string' ? [scene.narration] : [],
       );
-      const held = await deps.narration.reserve(req, lines, request.audio.narration, conversationId);
+      const held = await deps.narration.reserve(
+        req,
+        lines,
+        request.audio.narration,
+        conversationId,
+      );
       if (!held.ok) {
         recordClipEvent({ event: 'tool.rejected', level: 'warn', reason: 'narration_refused' });
         return {
@@ -250,7 +255,7 @@ export async function startClipJob(
     }
     if (
       request.images.some((img) => img.source === 'stock') &&
-      !pexelsKey(config.stockImages, env)
+      enabledStockProviders(config, env).length === 0
     ) {
       return { ok: false, code: 'stock_off', message: 'Stock photos are off on this deployment.' };
     }

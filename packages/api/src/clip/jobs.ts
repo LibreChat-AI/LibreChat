@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { CLIP_FILE_CONTEXT, MEDIA_TRANSACTION_CONTEXTS } from 'librechat-data-provider';
 import type { MediaJobKind, MediaJobRecord, MediaJobUpdate } from '@librechat/data-schemas';
-import type { TClipToolsConfig } from 'librechat-data-provider';
+import type { TClipToolsConfig, TMediaCredit } from 'librechat-data-provider';
 import type { ClipImageRef, ClipRequest, WorkerJobRequest } from './scene';
 import type { RemotionServiceClient, WorkerJobView } from './client';
 import type { ClipImagePick, ClipImageService } from './images';
@@ -9,7 +9,13 @@ import type { ClipNarrationService } from './narration';
 import type { MediaFetch } from '~/media/types';
 import type { ServerRequest } from '~/types';
 import type { ClipFile } from './tools';
-import { pexelsKey, searchPexelsPhoto } from './images';
+import {
+  enabledStockProviders,
+  fetchStockPhoto,
+  pickStockProvider,
+  searchStock,
+  stockKey,
+} from './stock';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { RemotionServiceError } from './client';
 import { recordClipEvent } from './diagnostics';
@@ -54,8 +60,14 @@ export interface ClipJobRunnerDeps {
     req: ServerRequest,
     file: { buffer: Buffer; type: string; filename: string; context: string },
   ) => Promise<ClipFile>;
-  loadImage: (req: ServerRequest, fileId: string) => Promise<{ buffer: Buffer; type: string } | null>;
-  loadAudio: (req: ServerRequest, fileId: string) => Promise<{ buffer: Buffer; type: string } | null>;
+  loadImage: (
+    req: ServerRequest,
+    fileId: string,
+  ) => Promise<{ buffer: Buffer; type: string } | null>;
+  loadAudio: (
+    req: ServerRequest,
+    fileId: string,
+  ) => Promise<{ buffer: Buffer; type: string } | null>;
   /** The worker client; null when REMOTION_SERVICE_URL/TOKEN are missing */
   client: () => RemotionServiceClient | null;
   images?: ClipImageService;
@@ -110,12 +122,14 @@ type RefundOwed = NonNullable<ClipJobPayload['refundOwed']>;
 
 const pendingOf = (payload: ClipJobPayload, kind: 'ai' | 'narration'): number =>
   payload.pendingCharge?.kind === kind ? payload.pendingCharge.credits : 0;
-const aiSpent = (payload: ClipJobPayload): number => (payload.aiCredits ?? 0) + pendingOf(payload, 'ai');
+const aiSpent = (payload: ClipJobPayload): number =>
+  (payload.aiCredits ?? 0) + pendingOf(payload, 'ai');
 const narrationSpent = (payload: ClipJobPayload): number =>
   (payload.narrationCredits ?? 0) + pendingOf(payload, 'narration');
 
 /** Credits charged so far for what the job generated (AI images and narration). */
-const spentCredits = (payload: ClipJobPayload): number => aiSpent(payload) + narrationSpent(payload);
+const spentCredits = (payload: ClipJobPayload): number =>
+  aiSpent(payload) + narrationSpent(payload);
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const IMAGE_EXT: Record<string, string> = {
@@ -190,14 +204,18 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
   const now = deps.now ?? (() => new Date());
   const doFetch: MediaFetch = deps.fetch ?? ((url, init) => fetch(url, init));
   const later = (ms: number): Date => new Date(now().getTime() + ms);
-  const payloadOf = (job: MediaJobRecord): ClipJobPayload => job.payload as unknown as ClipJobPayload;
+  const payloadOf = (job: MediaJobRecord): ClipJobPayload =>
+    job.payload as unknown as ClipJobPayload;
 
   /**
    * Gives back what a provider failure already charged (AI images and narration), once. Returns
    * what is still charged per kind: a kind whose refund was recorded is not listed, one that
    * failed is, so the ledger stays truthful.
    */
-  async function refundProviderFailure(job: MediaJobRecord, payload: ClipJobPayload): Promise<RefundOwed> {
+  async function refundProviderFailure(
+    job: MediaJobRecord,
+    payload: ClipJobPayload,
+  ): Promise<RefundOwed> {
     const ai = aiSpent(payload);
     const narration = narrationSpent(payload);
     const refunded: NonNullable<ClipJobPayload['refundedCredits']> = {};
@@ -205,7 +223,10 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
     try {
       req = await deps.loadOwnerRequest(job);
     } catch (error) {
-      logger.error(`[clip] refund could not load the owner job=${job.id}`, getSafeErrorMetadata(error));
+      logger.error(
+        `[clip] refund could not load the owner job=${job.id}`,
+        getSafeErrorMetadata(error),
+      );
     }
     /** Marker writes run one after another, each with every marker so far, so none can be lost. */
     let markerWrites: Promise<unknown> = Promise.resolve();
@@ -222,9 +243,16 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
           refunded[kind === 'image' ? 'aiCredits' : 'narrationCredits'] = credits;
           /** Saved at once: a crash before the final write must not owe this amount again. */
           const write = markerWrites.then(async () => {
-            job.payload = { ...payload, refundStarted: true, refundedCredits: { ...refunded } } as unknown as Record<string, unknown>;
+            job.payload = {
+              ...payload,
+              refundStarted: true,
+              refundedCredits: { ...refunded },
+            } as unknown as Record<string, unknown>;
             await deps.updateMediaJob(job.id, { payload: job.payload }).catch((error: unknown) => {
-              logger.error(`[clip] refund marker not saved job=${job.id}`, getSafeErrorMetadata(error));
+              logger.error(
+                `[clip] refund marker not saved job=${job.id}`,
+                getSafeErrorMetadata(error),
+              );
             });
           });
           markerWrites = write;
@@ -232,16 +260,26 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
           return true;
         }
       } catch (error) {
-        logger.error(`[clip] ${kind} refund failed job=${job.id} credits=${credits}`, getSafeErrorMetadata(error));
+        logger.error(
+          `[clip] ${kind} refund failed job=${job.id} credits=${credits}`,
+          getSafeErrorMetadata(error),
+        );
         return false;
       }
       logger.error(`[clip] ${kind} refund was not recorded job=${job.id} credits=${credits}`);
       return false;
     };
     const [aiDone, narrationDone] = await Promise.all([
-      settle(ai, 'image', (owner) => deps.images?.refund(owner, ai, job.conversationId, payload.imagePick)),
+      settle(ai, 'image', (owner) =>
+        deps.images?.refund(owner, ai, job.conversationId, payload.imagePick),
+      ),
       settle(narration, 'narration', (owner) =>
-        deps.narration?.refund(owner, narration, job.conversationId, payload.request.audio.narration?.model),
+        deps.narration?.refund(
+          owner,
+          narration,
+          job.conversationId,
+          payload.request.audio.narration?.model,
+        ),
       ),
     ]);
     return {
@@ -290,12 +328,21 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
     await deps.images?.release(job.id);
     await deps.narration?.release(job.id);
     const event = code === 'cancelled' ? 'job.cancelled' : 'job.failed';
-    recordClipEvent({ event, level: code === 'cancelled' ? 'info' : 'warn', jobId: job.id, code, reason });
+    recordClipEvent({
+      event,
+      level: code === 'cancelled' ? 'info' : 'warn',
+      jobId: job.id,
+      code,
+      reason,
+    });
     logger.warn(`[clip] ${event} job=${job.id} code=${code}${reason ? ` reason=${reason}` : ''}`);
   }
 
   /** Stops the worker's render; one retry, then the failure is logged and recorded. */
-  async function stopWorker(client: RemotionServiceClient | null, job: MediaJobRecord): Promise<void> {
+  async function stopWorker(
+    client: RemotionServiceClient | null,
+    job: MediaJobRecord,
+  ): Promise<void> {
     if (!client || !job.workerJobId) {
       return;
     }
@@ -312,8 +359,17 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
       }
     }
     const code = lastError instanceof RemotionServiceError ? lastError.code : 'exception';
-    logger.error(`[clip] worker cancel failed job=${job.id} worker=${job.workerJobId} code=${code}`, getSafeErrorMetadata(lastError));
-    recordClipEvent({ event: 'worker.cancel_failed', level: 'error', jobId: job.id, workerJobId: job.workerJobId, code });
+    logger.error(
+      `[clip] worker cancel failed job=${job.id} worker=${job.workerJobId} code=${code}`,
+      getSafeErrorMetadata(lastError),
+    );
+    recordClipEvent({
+      event: 'worker.cancel_failed',
+      level: 'error',
+      jobId: job.id,
+      workerJobId: job.workerJobId,
+      code,
+    });
   }
 
   /**
@@ -350,7 +406,10 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
       if (ref.source !== 'ai') {
         continue;
       }
-      const pending = payload.pendingCharge?.kind === 'ai' && payload.pendingCharge.key === ref.id ? payload.pendingCharge : undefined;
+      const pending =
+        payload.pendingCharge?.kind === 'ai' && payload.pendingCharge.key === ref.id
+          ? payload.pendingCharge
+          : undefined;
       const image = await deps.images
         .generate(req, ref.prompt, payload.request.storyboard.aspectRatio, {
           conversationId: job.conversationId,
@@ -362,7 +421,10 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
                 beforeRecord: async (credits: number) => {
                   payload = { ...payload, pendingCharge: { kind: 'ai', key: ref.id, credits } };
                   job.payload = payload as unknown as Record<string, unknown>;
-                  await deps.updateMediaJob(job.id, { payload: job.payload, nextPollAt: later(LEASE_MS) });
+                  await deps.updateMediaJob(job.id, {
+                    payload: job.payload,
+                    nextPollAt: later(LEASE_MS),
+                  });
                 },
               }),
         })
@@ -373,7 +435,10 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
         });
       if (!image.ok) {
         dropUnrecorded(job, pending);
-        throw new ClipJobError(image.code === 'insufficient_credit' ? 'insufficient_credit' : 'image_failed', `ai_${image.code}`);
+        throw new ClipJobError(
+          image.code === 'insufficient_credit' ? 'insufficient_credit' : 'image_failed',
+          `ai_${image.code}`,
+        );
       }
       const type = IMAGE_TYPES.has(image.type) ? image.type : 'image/png';
       const { pendingCharge: _ai, ...settledAi } = payload;
@@ -440,7 +505,9 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
         continue;
       }
       const pending =
-        payload.pendingCharge?.kind === 'narration' && payload.pendingCharge.key === id ? payload.pendingCharge : undefined;
+        payload.pendingCharge?.kind === 'narration' && payload.pendingCharge.key === id
+          ? payload.pendingCharge
+          : undefined;
       const made = await deps.narration
         .generate(req, scene.narration, voice, {
           conversationId: job.conversationId,
@@ -451,7 +518,10 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
                 beforeRecord: async (credits: number) => {
                   payload = { ...payload, pendingCharge: { kind: 'narration', key: id, credits } };
                   job.payload = payload as unknown as Record<string, unknown>;
-                  await deps.updateMediaJob(job.id, { payload: job.payload, nextPollAt: later(LEASE_MS) });
+                  await deps.updateMediaJob(job.id, {
+                    payload: job.payload,
+                    nextPollAt: later(LEASE_MS),
+                  });
                 },
               }),
         })
@@ -468,7 +538,10 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
         );
       }
       const { pendingCharge: _line, ...settledLine } = payload;
-      payload = { ...settledLine, narrationCredits: (payload.narrationCredits ?? 0) + made.credits };
+      payload = {
+        ...settledLine,
+        narrationCredits: (payload.narrationCredits ?? 0) + made.credits,
+      };
       job.payload = payload as unknown as Record<string, unknown>;
       const saved = await deps
         .saveMedia(req, {
@@ -481,7 +554,10 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
           logger.warn(`[clip] narration save failed job=${job.id}`, getSafeErrorMetadata(error));
           throw new ClipJobError('narration_failed', 'narration_save');
         });
-      payload = { ...payload, narrationFiles: { ...payload.narrationFiles, [index]: saved.file_id } };
+      payload = {
+        ...payload,
+        narrationFiles: { ...payload.narrationFiles, [index]: saved.file_id },
+      };
       job.payload = payload as unknown as Record<string, unknown>;
       await deps.updateMediaJob(job.id, {
         payload: job.payload,
@@ -499,10 +575,20 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
     req: ServerRequest,
     payload: ClipJobPayload,
     config: TClipToolsConfig,
-  ): Promise<{ assets: WorkerJobRequest['assets']; audioAsset?: string }> {
+  ): Promise<{ assets: WorkerJobRequest['assets']; audioAsset?: string; credits: TMediaCredit[] }> {
     const { request } = payload;
     const assets: WorkerJobRequest['assets'] = {};
-    const stockKey = pexelsKey(config.stockImages, deps.env);
+    const credits: TMediaCredit[] = [];
+    const providers = enabledStockProviders(config, deps.env);
+    /** Scenes that ask the same query get the next result, not the same picture again. */
+    const seen = new Map<string, number>();
+    const wanted = new Map<string, number>();
+    for (const ref of request.images) {
+      if (ref.source === 'stock') {
+        const k = `${pickStockProvider(ref.provider, providers)}:${ref.query}`;
+        wanted.set(k, (wanted.get(k) ?? 0) + 1);
+      }
+    }
     for (const ref of request.images) {
       if (ref.source === 'file') {
         const file = await deps.loadImage(req, ref.fileId);
@@ -515,7 +601,9 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
         continue;
       } else if (ref.source === 'svg') {
         /** Sanitized again: the payload is stored, and the worker shows it as an image file only. */
-        const cleaned = sanitizeSvg(ref.svg, { maxBytes: config.wizard.sceneImages.maxSvgKb * 1024 });
+        const cleaned = sanitizeSvg(ref.svg, {
+          maxBytes: config.wizard.sceneImages.maxSvgKb * 1024,
+        });
         if (!cleaned.ok) {
           throw new ClipJobError('image_failed', 'svg_invalid');
         }
@@ -525,23 +613,39 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
           base64: Buffer.from(cleaned.svg, 'utf8').toString('base64'),
         };
       } else {
-        if (!stockKey) {
+        const provider = pickStockProvider(ref.provider, providers);
+        const key = provider ? stockKey(provider, deps.env) : null;
+        if (!provider || key == null) {
           throw new ClipJobError('image_failed', 'stock_off');
         }
-        const photo = await searchPexelsPhoto(doFetch, stockKey, ref.query, request.storyboard.aspectRatio).catch(
-          (error: unknown) => {
-            logger.warn('[clip] stock photo failed', getSafeErrorMetadata(error));
-            throw new ClipJobError('image_failed', 'stock_provider');
-          },
-        );
-        if (!photo) {
+        const group = `${provider}:${ref.query}`;
+        const index = seen.get(group) ?? 0;
+        seen.set(group, index + 1);
+        const found = await searchStock(
+          doFetch,
+          provider,
+          key,
+          ref.query,
+          request.storyboard.aspectRatio,
+          wanted.get(group) ?? 1,
+        ).catch((error: unknown) => {
+          logger.warn('[clip] stock photo failed', getSafeErrorMetadata(error));
+          throw new ClipJobError('image_failed', 'stock_provider');
+        });
+        const candidate = found[index] ?? found[found.length - 1];
+        if (!candidate) {
           throw new ClipJobError('image_failed', 'stock_no_match');
         }
+        const photo = await fetchStockPhoto(doFetch, candidate, key).catch((error: unknown) => {
+          logger.warn('[clip] stock photo failed', getSafeErrorMetadata(error));
+          throw new ClipJobError('image_failed', 'stock_provider');
+        });
+        credits.push(photo.credit);
         assets[ref.id] = {
           kind: 'image',
           mime: IMAGE_TYPES.has(photo.type) ? photo.type : 'image/jpeg',
           base64: photo.buffer.toString('base64'),
-          credit: photo.credit,
+          ...(photo.burnCredit ? { credit: photo.credit.text } : {}),
         };
       }
     }
@@ -552,13 +656,21 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
         throw new ClipJobError('audio_missing', 'audio_missing');
       }
       audioAsset = 'voice';
-      assets[audioAsset] = { kind: 'audio', mime: audio.type, base64: audio.buffer.toString('base64') };
+      assets[audioAsset] = {
+        kind: 'audio',
+        mime: audio.type,
+        base64: audio.buffer.toString('base64'),
+      };
     }
-    return { assets, audioAsset };
+    return { assets, audioAsset, credits };
   }
 
   /** A failed submit (worker 5xx, network, storage): retried with backoff up to the cap. */
-  async function retrySubmit(job: MediaJobRecord, config: TClipToolsConfig, code: string): Promise<void> {
+  async function retrySubmit(
+    job: MediaJobRecord,
+    config: TClipToolsConfig,
+    code: string,
+  ): Promise<void> {
     const payload = payloadOf(job);
     const failures = (payload.submitFailures ?? 0) + 1;
     if (failures > config.submitRetries) {
@@ -583,12 +695,22 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
   ): Promise<void> {
     /** Nothing is generated or uploaded for a worker that would answer busy. */
     const health = await client.health();
-    if ((health.active ?? 0) >= (health.maxConcurrent ?? 1) && (health.waiting ?? 0) >= (health.maxQueue ?? Infinity)) {
+    if (
+      (health.active ?? 0) >= (health.maxConcurrent ?? 1) &&
+      (health.waiting ?? 0) >= (health.maxQueue ?? Infinity)
+    ) {
       await deps.updateMediaJob(job.id, { stage: 'waiting', nextPollAt: later(BUSY_RETRY_MS) });
       return;
     }
-    await deps.updateMediaJob(job.id, { stage: 'assets', progress: 0.01, nextPollAt: later(LEASE_MS) });
-    const { assets: loaded, audioAsset } = await buildAssets(req, payloadOf(job), config);
+    await deps.updateMediaJob(job.id, {
+      stage: 'assets',
+      progress: 0.01,
+      nextPollAt: later(LEASE_MS),
+    });
+    const { assets: loaded, audioAsset, credits } = await buildAssets(req, payloadOf(job), config);
+    if (credits.length > 0) {
+      await deps.updateMediaJob(job.id, { credits: credits.slice(0, 40) });
+    }
     const aiImages = await makeAiImages(req, job, config);
     const spoken = await makeNarration(req, job);
     const assets = { ...loaded, ...aiImages, ...spoken.assets };
@@ -636,7 +758,12 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
       progress: 0.02,
       nextPollAt: later(CLIP_POLL_MS),
     });
-    recordClipEvent({ event: 'job.submitted', jobId: job.id, workerJobId: view.jobId, position: view.position });
+    recordClipEvent({
+      event: 'job.submitted',
+      jobId: job.id,
+      workerJobId: view.jobId,
+      position: view.position,
+    });
   }
 
   async function follow(
@@ -700,7 +827,12 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
     });
     for (const warning of view.warnings) {
       /** Only the warning's code (`unknown_icon`, `tts_failed`); its text may quote the storyboard. */
-      recordClipEvent({ event: 'worker.warning', level: 'warn', jobId: job.id, code: warning.split(':')[0].slice(0, 40) });
+      recordClipEvent({
+        event: 'worker.warning',
+        level: 'warn',
+        jobId: job.id,
+        code: warning.split(':')[0].slice(0, 40),
+      });
     }
   }
 
@@ -739,7 +871,10 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
         return;
       }
       const code = error instanceof RemotionServiceError ? error.code : 'exception';
-      logger.warn(`[clip] job ${job.id} step failed; retrying code=${code}`, getSafeErrorMetadata(error));
+      logger.warn(
+        `[clip] job ${job.id} step failed; retrying code=${code}`,
+        getSafeErrorMetadata(error),
+      );
       if (!job.workerJobId && config) {
         await retrySubmit(job, config, code);
         return;
@@ -750,7 +885,12 @@ export function createClipJobRunner(deps: ClipJobRunnerDeps): {
   }
 
   async function tick(): Promise<number> {
-    const due = await deps.claimDueMediaJobs({ now: now(), leaseMs: LEASE_MS, limit: 5, kinds: [CLIP_JOB_KIND] });
+    const due = await deps.claimDueMediaJobs({
+      now: now(),
+      leaseMs: LEASE_MS,
+      limit: 5,
+      kinds: [CLIP_JOB_KIND],
+    });
     await Promise.all(due.map((job) => step(job)));
     return due.length;
   }

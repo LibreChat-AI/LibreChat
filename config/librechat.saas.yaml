@@ -604,6 +604,14 @@ clipTools:
   maxAiImages: 3
   stockImages: true
   maxStockImages: 6
+  # Which stock sources a clip may use. Each needs its key in the api environment (PEXELS_API_KEY,
+  # UNSPLASH_ACCESS_KEY, PIXABAY_API_KEY); Openverse needs none and is off until you turn it on.
+  # Terms and licences: docs/saas/clip-wizard-fa.md
+  stockSources:
+    pexels: true
+    unsplash: true
+    pixabay: true
+    openverse: false
   maxConcurrent: 2
   # The «کلیپ‌ساز» wizard page (docs/saas/clip-wizard-fa.md). `access: pack` asks the same media
   # access rule as the image tools (mediaGeneration.paidOnly and pack grants.media); `everyone`

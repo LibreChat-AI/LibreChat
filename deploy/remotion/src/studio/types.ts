@@ -1,7 +1,7 @@
 /** Storyboard v2 as validated by `src/storyboard.mjs` (keep the two in sync). */
 export type Lang = 'fa' | 'en';
 export type AspectRatio = '9:16' | '4:5' | '1:1' | '16:9';
-export type ThemeId = 'midnight' | 'aurora' | 'daylight' | 'sunset' | 'editorial' | 'neon';
+export type ThemeId = 'midnight' | 'aurora' | 'daylight' | 'sunset' | 'editorial' | 'neon' | 'ocean' | 'sand';
 export type TransitionId = 'fade' | 'slide' | 'wipe' | 'flip' | 'clock-wipe' | 'none';
 export type ChartKind = 'bar' | 'line' | 'pie' | 'donut';
 export type ImageMotion = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right' | 'still';
@@ -21,6 +21,8 @@ interface SceneBase {
   transition: TransitionId;
   narration?: string;
   accent?: string;
+  /** This scene's backdrop texture; the theme's own when absent */
+  backdrop?: 'mesh' | 'grid' | 'paper' | 'neon' | 'waves' | 'dots';
 }
 
 export interface HookScene extends SceneBase {

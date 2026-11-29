@@ -114,6 +114,27 @@ const MediaJob = memo(function MediaJob({ jobId }: { jobId: string }) {
           data-testid="media-job-video"
           className="border-border-light bg-surface-media-overlay max-h-112 w-full rounded-lg border"
         />
+        {data.credits?.length ? (
+          <details className="text-text-secondary text-xs" data-testid="media-job-credits">
+            <summary className="cursor-pointer">
+              {localize('com_clip_job_credits', { 0: data.credits.length })}
+            </summary>
+            <ul className="mt-1 list-disc ps-5">
+              {data.credits.map((credit, i) => (
+                <li key={`${credit.source}-${i}`}>
+                  {credit.url && /^https:\/\//.test(credit.url) ? (
+                    <a href={credit.url} target="_blank" rel="noopener noreferrer" className="underline">
+                      {credit.text}
+                    </a>
+                  ) : (
+                    credit.text
+                  )}
+                  {` (${credit.licence})`}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
       </span>
     );
   }

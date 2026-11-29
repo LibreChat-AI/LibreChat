@@ -31,7 +31,7 @@ export const Icon: React.FC<{ name?: string; size: number; color?: string; strok
       strokeWidth={stroke}
       strokeLinecap="round"
       strokeLinejoin="round"
-      style={style}
+      style={{ color: color ?? theme.accent, ...style }}
     >
       {nodes.map(([tag, attrs], i) => React.createElement(tag, { key: i, ...attrs }))}
     </svg>

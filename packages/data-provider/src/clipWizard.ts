@@ -239,6 +239,8 @@ export const clipWizardConfigResponseSchema = z.object({
   imageSources: z.object({
     builtin: z.boolean(),
     stock: z.boolean(),
+    /** The stock sources this server can use right now (pexels, unsplash, pixabay, openverse) */
+    stockProviders: z.array(z.string()).optional(),
     ai: z.boolean(),
     /** True only when the Higgsfield keys resolve on the server */
     higgsfield: z.boolean(),

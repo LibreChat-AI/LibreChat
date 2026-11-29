@@ -3,6 +3,7 @@ import type { ClipOpenRouterVoice } from './voices';
 import type { ClipTheme } from './themes';
 import { resolveClipTheme } from './themes';
 import { resolveClipVoice } from './voices';
+import { isStockProvider } from './stock';
 import { sanitizeSvg } from './svg';
 
 /**
@@ -32,6 +33,8 @@ export const CLIP_ASPECT_RATIOS = ['9:16', '4:5', '1:1', '16:9'] as const;
 export type ClipAspectRatio = (typeof CLIP_ASPECT_RATIOS)[number];
 
 export const CLIP_TRANSITIONS = ['fade', 'slide', 'wipe', 'flip', 'clock-wipe', 'none'] as const;
+/** Backdrop textures a scene may pick; the theme's own applies when it picks none */
+export const CLIP_BACKDROPS = ['mesh', 'grid', 'paper', 'neon', 'waves', 'dots'] as const;
 export const CLIP_CHARTS = ['bar', 'line', 'pie', 'donut'] as const;
 export const CLIP_IMAGE_MOTIONS = [
   'zoom-in',
@@ -69,7 +72,7 @@ export type ClipAudioMode = 'none' | 'tts' | 'upload';
 export type ClipImageSource =
   | { source: 'file'; fileId: string }
   | { source: 'ai'; prompt: string }
-  | { source: 'stock'; query: string }
+  | { source: 'stock'; query: string; provider?: 'pexels' | 'unsplash' | 'pixabay' | 'openverse' }
   /** Sanitized SVG markup (see `svg.ts`), sent to the worker as an image file */
   | { source: 'svg'; svg: string };
 
@@ -319,8 +322,20 @@ function image(ctx: Ctx, path: string, value: unknown, required: boolean): strin
   }
   if (value.source === 'stock') {
     const query = str(ctx, `${path}.query`, value.query, 80, true);
+    const asked = value.provider;
+    if (asked != null && asked !== '' && !isStockProvider(asked)) {
+      ctx.p.error(
+        `${path}.provider`,
+        'must be one of pexels, unsplash, pixabay, openverse (or omitted for automatic)',
+      );
+    }
     if (query) {
-      ctx.images.push({ id, source: 'stock', query });
+      ctx.images.push({
+        id,
+        source: 'stock',
+        query,
+        ...(isStockProvider(asked) ? { provider: asked } : {}),
+      });
       return id;
     }
     return undefined;
@@ -579,6 +594,7 @@ export function parseClipInput(
       transition: pick(ctx, `${at}.transition`, raw.transition, CLIP_TRANSITIONS, 'fade'),
       narration: str(ctx, `${at}.narration`, raw.narration, 600),
       accent,
+      backdrop: raw.backdrop == null || raw.backdrop === '' ? undefined : pick(ctx, `${at}.backdrop`, raw.backdrop, CLIP_BACKDROPS, 'mesh'),
       ...PARSERS[type](ctx, at, raw),
     });
     scenes.push(scene as ClipScene);

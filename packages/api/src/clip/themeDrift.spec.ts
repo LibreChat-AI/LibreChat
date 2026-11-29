@@ -3,6 +3,7 @@ import path from 'node:path';
 import { CLIP_HARD_MAX_DURATION_SEC, clipWizardMusicTracks } from 'librechat-data-provider';
 import {
   CLIP_CHARTS,
+  CLIP_BACKDROPS,
   CLIP_SCENE_TYPES,
   CLIP_TRANSITIONS,
   CLIP_MUSIC_TRACKS,
@@ -35,6 +36,7 @@ describe('storyboard contract matches the Remotion worker (drift guard)', () => 
     ['CHART_KINDS', CLIP_CHARTS],
     ['IMAGE_MOTIONS', CLIP_IMAGE_MOTIONS],
     ['MUSIC_TRACKS', CLIP_MUSIC_TRACKS],
+    ['BACKDROPS', CLIP_BACKDROPS],
   ])('%s', (name, values) => {
     expect(list(worker, name)).toEqual([...values]);
   });

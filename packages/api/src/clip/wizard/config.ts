@@ -11,7 +11,7 @@ import { listWizardModels, publicModels } from './models';
 import { getMediaConfig } from '~/media/config';
 import { CLIP_ASPECT_RATIOS, CLIP_MUSIC_CATEGORIES, CLIP_MUSIC_TRACKS } from '../scene';
 import { wizardImagesOn } from './effect';
-import { pexelsKey } from '../images';
+import { enabledStockProviders } from '../stock';
 import { openWizard } from './access';
 import { clipTones } from '../tones';
 
@@ -109,7 +109,8 @@ export function wizardConfigBody(
     },
     imageSources: {
       builtin: true,
-      stock: pexelsKey(config.stockImages, env) != null,
+      stock: enabledStockProviders(config, env).length > 0,
+      stockProviders: enabledStockProviders(config, env),
       ai: imageModels.some((model) => model.source === 'openrouter'),
       higgsfield: imageModels.some((model) => model.source === 'higgsfield'),
     },

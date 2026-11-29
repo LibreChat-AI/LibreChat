@@ -174,7 +174,7 @@ export const HiveGPTStudio: React.FC<StudioProps> = (props) => {
   return (
     <StudioContext.Provider value={studio}>
       <AbsoluteFill style={{ background: studio.theme.base[0] }}>
-        <Background seed={storyboard.title} />
+        <Background seed={storyboard.title} scenes={storyboard.scenes} entries={timeline.scenes} />
         <TransitionSeries>
           {storyboard.scenes.map((scene, i) => {
             const entry = timeline.scenes[i];

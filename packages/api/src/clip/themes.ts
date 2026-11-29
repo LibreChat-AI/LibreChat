@@ -2,7 +2,7 @@
  * Motion studio themes (palette, typography, background motion, accent shapes). Keep in sync
  * with `THEMES` in `deploy/remotion/src/storyboard.mjs` (themeDrift.spec.ts checks it).
  */
-export const CLIP_THEMES = ['midnight', 'aurora', 'daylight', 'sunset', 'editorial', 'neon'] as const;
+export const CLIP_THEMES = ['midnight', 'aurora', 'daylight', 'sunset', 'editorial', 'neon', 'ocean', 'sand'] as const;
 
 export type ClipTheme = (typeof CLIP_THEMES)[number];
 
@@ -55,4 +55,6 @@ export const CLIP_THEME_LABELS: Readonly<Record<ClipTheme, string>> = {
   sunset: 'warm plum to orange glow (lifestyle, culture)',
   editorial: 'paper white, black type, red accent (news, essays)',
   neon: 'black with a cyan and magenta perspective grid (tech, gaming)',
+  ocean: 'deep sea blue with slow drifting noise waves (travel, nature, health)',
+  sand: 'warm light sand with a soft dot pattern (food, craft, lifestyle)',
 };

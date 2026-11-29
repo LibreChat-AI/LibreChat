@@ -7,6 +7,28 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.43] - 2026-12-14
+
+### Added
+- **Stock sources** `pexels`, `unsplash`, `pixabay` and `openverse` (CC0 and public domain only,
+  which includes Wikimedia Commons), each behind `clipTools.stockSources.*` and its env key
+  (`UNSPLASH_ACCESS_KEY`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`; added empty to `docker-compose.yml`
+  and `.env.coolify.example`). Stock refs take an optional `provider`; scenes with the same query
+  get successive results instead of the first one. Unsplash follows its API guidelines
+  (attribution links with utm, download-tracking call).
+- **Picture credits** are stored per job (`credits`) and listed under the finished clip on the job
+  card; they are not drawn on the video (Pexels keeps its on-screen credit).
+- **Icons** from Lucide (`lucide:name`) and Phosphor (`ph:name`) next to Tabler; unprefixed names
+  that Tabler lacks are looked up there before falling back to the sparkle.
+- **Themes** `ocean` and `sand`, and a per-scene `backdrop` texture (`mesh`, `grid`, `paper`,
+  `neon`, `waves`, `dots`).
+- `deploy/remotion/assets/manifest.json` and `test/assets.test.mjs`: every bundled file needs a
+  source URL and an allowed licence. Terms of the sources are tabulated in `docs/saas/clip-wizard-fa.md`.
+
+### Not done
+- Open Peeps and Lottie files are not bundled (licence and review reasons in
+  `deploy/remotion/LICENSES.md`). GIPHY and Tenor are excluded. Nothing was rendered or seen.
+
 ## [0.40.42] - 2026-12-13
 
 ### Added

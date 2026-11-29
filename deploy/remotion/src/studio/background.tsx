@@ -2,6 +2,7 @@ import React from 'react';
 import { noise2D } from '@remotion/noise';
 import { makeStar, makePolygon } from '@remotion/shapes';
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
+import type { BackgroundStyle } from './themes';
 import { alpha } from './themes';
 import { useStudio } from './layout';
 
@@ -11,11 +12,32 @@ import { useStudio } from './layout';
  * the theme's texture (grid, paper or neon lines), floating accent shapes and a periodic
  * light sweep.
  */
-export const Background: React.FC<{ seed: string }> = ({ seed }) => {
+/** The backdrop texture in force at a frame: the scene's own pick, else the theme's. */
+export function backdropAt(
+  scenes: Array<{ backdrop?: BackgroundStyle }>,
+  entries: Array<{ from: number }>,
+  frame: number,
+  fallback: BackgroundStyle,
+): { style: BackgroundStyle; sinceFrame: number } {
+  let index = 0;
+  entries.forEach((entry, i) => {
+    if (frame >= entry.from) {
+      index = i;
+    }
+  });
+  return { style: scenes[index]?.backdrop ?? fallback, sinceFrame: entries[index]?.from ?? 0 };
+}
+
+export const Background: React.FC<{
+  seed: string;
+  scenes?: Array<{ backdrop?: BackgroundStyle }>;
+  entries?: Array<{ from: number }>;
+}> = ({ seed, scenes = [], entries = [] }) => {
   const frame = useCurrentFrame();
   const { width, height, durationInFrames } = useVideoConfig();
   const { theme, u } = useStudio();
   const t = frame / 30;
+  const { style, sinceFrame } = backdropAt(scenes, entries, frame, theme.background);
 
   const blobs = theme.blobs.map((color, i) => {
     const x = 50 + noise2D(`${seed}-x${i}`, t * 0.05, i) * 38;
@@ -32,7 +54,7 @@ export const Background: React.FC<{ seed: string }> = ({ seed }) => {
   return (
     <AbsoluteFill style={{ background: `linear-gradient(165deg, ${theme.base[0]}, ${theme.base[1]})` }}>
       <AbsoluteFill style={{ background: blobs.join(',') }} />
-      <Texture />
+      <Texture style={style} fade={interpolate(frame - sinceFrame, [0, 12], [0, 1], { extrapolateRight: 'clamp' })} />
       <Shapes seed={seed} />
       <AbsoluteFill
         style={{
@@ -77,10 +99,18 @@ const ProgressBar: React.FC<{ frame: number; total: number; width: number; heigh
   );
 };
 
-const Texture: React.FC = () => {
+const Texture: React.FC<{ style: BackgroundStyle; fade: number }> = ({ style, fade }) => {
+  return (
+    <AbsoluteFill style={{ opacity: fade }}>
+      <TextureBody style={style} />
+    </AbsoluteFill>
+  );
+};
+
+const TextureBody: React.FC<{ style: BackgroundStyle }> = ({ style }) => {
   const frame = useCurrentFrame();
   const { theme, u } = useStudio();
-  if (theme.background === 'grid') {
+  if (style === 'grid') {
     const size = u * 8;
     return (
       <AbsoluteFill
@@ -95,7 +125,7 @@ const Texture: React.FC = () => {
       />
     );
   }
-  if (theme.background === 'neon') {
+  if (style === 'neon') {
     const size = u * 10;
     return (
       <AbsoluteFill style={{ perspective: u * 60, overflow: 'hidden' }}>
@@ -119,7 +149,7 @@ const Texture: React.FC = () => {
       </AbsoluteFill>
     );
   }
-  if (theme.background === 'paper') {
+  if (style === 'paper') {
     return (
       <AbsoluteFill
         style={{
@@ -128,7 +158,58 @@ const Texture: React.FC = () => {
       />
     );
   }
+  if (style === 'dots') {
+    const size = u * 4;
+    return (
+      <AbsoluteFill
+        style={{
+          backgroundImage: `radial-gradient(${alpha(theme.text, 0.1)} ${Math.max(1, u * 0.25)}px, transparent ${Math.max(
+            1,
+            u * 0.25,
+          )}px)`,
+          backgroundSize: `${size}px ${size}px`,
+          backgroundPosition: `${(frame * 0.2) % size}px ${(frame * 0.12) % size}px`,
+        }}
+      />
+    );
+  }
+  if (style === 'waves') {
+    return <Waves />;
+  }
   return null;
+};
+
+/** Slow noise-driven wave lines across the lower two thirds. */
+const Waves: React.FC = () => {
+  const frame = useCurrentFrame();
+  const { theme, u, width, height } = useStudio();
+  const t = frame / 30;
+  const lines = [0, 1, 2, 3, 4];
+  return (
+    <AbsoluteFill>
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+        {lines.map((i) => {
+          const base = height * (0.38 + i * 0.13);
+          const points: string[] = [];
+          for (let x = 0; x <= width; x += width / 24) {
+            const y = base + noise2D(`wave-${i}`, x / (width * 0.45), t * 0.15 + i) * u * 5;
+            points.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+          }
+          return (
+            <polyline
+              key={i}
+              points={points.join(' ')}
+              fill="none"
+              stroke={i % 2 ? theme.accent2 : theme.accent}
+              strokeWidth={Math.max(2, u * 0.3)}
+              strokeLinejoin="round"
+              opacity={0.1 + i * 0.03}
+            />
+          );
+        })}
+      </svg>
+    </AbsoluteFill>
+  );
 };
 
 const Shapes: React.FC<{ seed: string }> = ({ seed }) => {

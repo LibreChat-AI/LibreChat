@@ -176,6 +176,20 @@ export interface TMediaJobView {
   stage?: string;
   /** Clip jobs: a cancel was asked for and is being applied */
   cancelRequested?: boolean;
+  /** Clip jobs: who made the stock pictures used (photographer, source, licence) */
+  credits?: TMediaCredit[];
+}
+
+/** One credit line for a stock picture in a clip. */
+export interface TMediaCredit {
+  /** e.g. `Photo by Jane Doe on Unsplash` */
+  text: string;
+  /** The picture's page (with the source's referral parameters where it asks for them) */
+  url?: string;
+  /** pexels, unsplash, pixabay or openverse */
+  source: string;
+  /** e.g. `Unsplash License`, `CC0 1.0` */
+  licence: string;
 }
 
 /** The chat link of a background generation; the client renders it as a live card. */
