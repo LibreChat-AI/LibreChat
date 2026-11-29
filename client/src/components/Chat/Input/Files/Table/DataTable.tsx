@@ -40,13 +40,8 @@ import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 
 const ESTIMATED_ROW_HEIGHT = 60;
 
-function columnWidth(id: string, size: number, narrow: boolean) {
-  if (id === 'actions') {
-    // Include the table cell padding and the gaps between the four desktop buttons.
-    return narrow
-      ? 'calc(var(--theme-icon-button-size-sm, 2rem) + 2rem)'
-      : 'calc(4 * var(--theme-icon-button-size-sm, 2rem) + 3.5rem)';
-  }
+function columnWidth(id: string, size: number) {
+  if (id === 'actions') return 'calc(var(--theme-icon-button-size-sm, 2rem) + 2rem)';
   return size === Number.MAX_SAFE_INTEGER ? 'auto' : size;
 }
 
@@ -235,7 +230,7 @@ export default function DataTable({
         tabIndex={-1}
         role="region"
         aria-label={localize('com_nav_my_files')}
-        className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md"
+        className="border-border-light relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md border"
       >
         {/* Unwrapped: this div is the scroller the virtualizer observes, so the table
             must not add its own scrolling wrapper inside it. */}
@@ -255,7 +250,7 @@ export default function DataTable({
                       size="sm"
                       className="whitespace-nowrap"
                       style={{
-                        width: columnWidth(header.column.id, header.getSize(), isSmallScreen),
+                        width: columnWidth(header.column.id, header.getSize()),
                       }}
                     >
                       {header.isPlaceholder
@@ -300,7 +295,6 @@ export default function DataTable({
                           >
                             {cell.column.id === 'actions' ? (
                               <Actions
-                                narrow={isSmallScreen}
                                 file={row.original}
                                 onDelete={remove}
                                 deleting={isDeleting}

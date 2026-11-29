@@ -993,7 +993,7 @@
   "com_files_trash_empty": "Trash is empty.",
   "com_files_trashed_one": "Moved 1 file to Trash.",
   "com_files_trashed_other": "Moved {{count}} files to Trash.",
-  "com_files_purge_date": "Restore by {{date}}",
+  "com_files_purge_date": "Deletes {{date}}",
   "com_files_purge": "Delete permanently",
   "com_files_purge_confirm": "Permanently delete {{0}}? This cannot be undone.",
   "com_files_trash_change_error": "Some files could not be updated. Try again.",

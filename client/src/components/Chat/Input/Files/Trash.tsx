@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArchiveRestore, Trash2 } from 'lucide-react';
+import { MenuButton } from '@ariakit/react';
+import { getFileType } from '@librechat/chat/components';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { ArchiveRestore, Ellipsis, Trash2 } from 'lucide-react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, EmptyState, TooltipAnchor } from '@librechat/client';
+import { Alert, Button, EmptyState, DropdownPopup, FileIcon } from '@librechat/client';
 import type { TrashedFile } from 'librechat-data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
+import { formatFileSize } from '~/utils';
 import { useLocalize } from '~/hooks';
 import Confirm from './Table/Confirm';
 import { displayName } from './name';
@@ -26,6 +29,7 @@ export default function Trash() {
   const purge = useFileTrash('purgeFile');
   const trigger = useRef<HTMLButtonElement | null>(null);
   const [target, setTarget] = useState<TrashedFile>();
+  const [menu, setMenu] = useState<string>();
   const busy = restore.isLoading || purge.isLoading;
   const [clock, setClock] = useState(Date.now);
   const now = Math.max(clock, query.dataUpdatedAt);
@@ -85,7 +89,7 @@ export default function Trash() {
       id="my-files-trash-list"
       tabIndex={-1}
       aria-label={localize('com_files_trash')}
-      className="min-h-0 overflow-y-auto"
+      className="border-border-light mt-12 min-h-0 flex-1 overflow-y-auto rounded-md border"
     >
       {(restore.isError || purge.isError || Boolean(restore.data?.failed.length)) && (
         <Alert variant="error">{localize('com_files_trash_change_error')}</Alert>
@@ -97,62 +101,74 @@ export default function Trash() {
       <ul>
         {(small ? visible.map((_, index) => ({ index })) : rows).map((row) => {
           const file = visible[row.index];
+          const date = new Date(file.purgeAfter);
+          const deadline = localize('com_files_purge_date', {
+            date: date.toLocaleDateString(document.documentElement.lang || undefined, {
+              month: 'short',
+              day: 'numeric',
+            }),
+          });
           return (
             <li
               key={file.file_id}
               data-index={row.index}
               ref={virtualizer.measureElement}
-              className="flex flex-wrap items-center gap-2 py-2"
+              className="flex items-center gap-3 px-4 py-2"
             >
-              <div className="min-w-0 grow basis-40">
+              <FileIcon fileType={getFileType(file.type || 'application/octet-stream')} />
+              <div className="min-w-0 flex-1">
                 <p className="truncate" title={file.filename}>
                   {file.filename}
                 </p>
-                <p className="text-text-secondary text-sm">
-                  {localize('com_files_purge_date', {
-                    date: new Date(file.purgeAfter).toLocaleString(
-                      document.documentElement.lang || undefined,
-                      { dateStyle: 'medium', timeStyle: 'short' },
-                    ),
-                  })}
+                <p className="text-text-secondary text-xs sm:hidden">
+                  <time dateTime={file.purgeAfter} title={date.toLocaleString()}>
+                    {deadline}
+                  </time>
+                  {' · '}
+                  {formatFileSize(file.bytes)}
                 </p>
               </div>
-              <TooltipAnchor
-                description={localize('com_files_restore')}
-                render={
-                  <Button
-                    variant="row-action"
-                    size="icon-sm"
+              <time
+                dateTime={file.purgeAfter}
+                title={date.toLocaleString()}
+                className="hidden w-36 text-sm sm:block"
+              >
+                {deadline}
+              </time>
+              <span className="hidden w-24 text-sm sm:block">{formatFileSize(file.bytes)}</span>
+              <DropdownPopup
+                menuId={'trash-actions-' + file.file_id}
+                isOpen={menu === file.file_id}
+                setIsOpen={(open) => setMenu(open ? file.file_id : undefined)}
+                trigger={
+                  <MenuButton
+                    render={<Button variant="row-action" size="icon-sm" />}
                     aria-label={localize('com_files_action_for', {
-                      action: localize('com_files_restore'),
+                      action: localize('com_assistants_actions'),
                       name: file.filename,
                     })}
-                    disabled={busy}
-                    onClick={() => restore.mutate([file.file_id])}
                   >
-                    <ArchiveRestore className="size-4" />
-                  </Button>
+                    <Ellipsis aria-hidden="true" />
+                  </MenuButton>
                 }
-              />
-              <TooltipAnchor
-                description={localize('com_files_purge')}
-                render={
-                  <Button
-                    variant="row-action"
-                    size="icon-sm"
-                    aria-label={localize('com_files_action_for', {
-                      action: localize('com_files_purge'),
-                      name: file.filename,
-                    })}
-                    disabled={busy}
-                    onClick={(event) => {
-                      trigger.current = event.currentTarget;
-                      setTarget(file);
-                    }}
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
-                }
+                items={[
+                  {
+                    icon: <ArchiveRestore aria-hidden="true" className="size-4" />,
+                    label: localize('com_files_restore'),
+                    disabled: busy,
+                    onClick: () => restore.mutate([file.file_id]),
+                  },
+                  {
+                    icon: <Trash2 aria-hidden="true" className="size-4" />,
+                    label: localize('com_files_purge'),
+                    disabled: busy,
+                    hideOnClick: false,
+                    className: 'text-text-destructive',
+                    render: <Button variant="ghost" />,
+                    ref: menu === file.file_id ? trigger : undefined,
+                    onClick: () => setTarget(file),
+                  },
+                ]}
               />
             </li>
           );

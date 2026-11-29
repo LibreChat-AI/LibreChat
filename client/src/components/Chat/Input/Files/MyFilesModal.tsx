@@ -7,7 +7,6 @@ import {
   Button,
   OGDialog,
   OGDialogContent,
-  OGDialogHeader,
   OGDialogTitle,
   ToastViewport,
   Tabs,
@@ -129,16 +128,9 @@ export function MyFilesModal({
         onOpenAutoFocus={captureReturnFocus}
         className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden"
       >
-        <OGDialogHeader>
-          <OGDialogTitle tabIndex={-1} ref={title}>
-            {localize('com_nav_my_files')}
-          </OGDialogTitle>
-          {!trash && files && (
-            <p className="text-text-secondary text-sm">
-              {localize('com_files_total', { count: files.length })}
-            </p>
-          )}
-        </OGDialogHeader>
+        <OGDialogTitle className="sr-only" tabIndex={-1} ref={title}>
+          {localize('com_nav_my_files')}
+        </OGDialogTitle>
         <Tabs
           value={trash ? 'trash' : 'files'}
           onValueChange={(value) => setTrash(value === 'trash')}

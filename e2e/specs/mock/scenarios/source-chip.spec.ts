@@ -44,6 +44,7 @@ test('file thumbnails omit the provider badge and Details names the provider @sc
 
   await imageServed;
   await expect(row.locator('button div.rounded-full')).toHaveCount(0);
-  await row.getByRole('button', { name: 'Details: ' + file.filename }).click();
+  await row.getByRole('button', { name: 'Actions: ' + file.filename }).click();
+  await page.getByRole('menuitem', { name: 'Details', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Details' })).toContainText('OpenAI');
 });

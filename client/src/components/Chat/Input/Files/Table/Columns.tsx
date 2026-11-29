@@ -1,21 +1,17 @@
 import { useMemo } from 'react';
 import { atom, useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { FileContext } from 'librechat-data-provider';
 import { FileIcon, Checkbox, TooltipAnchor } from '@librechat/client';
 import { ImagePreview, getFileType } from '@librechat/chat/components';
 import type { ColumnDef } from '@tanstack/react-table';
 import type { TFile } from 'librechat-data-provider';
 import { formatFileSize } from '~/utils';
 import { useLocalize } from '~/hooks';
-import { labels } from './labels';
 
 function Filename({ file, detail }: { file: TFile; detail: string }) {
-  const localize = useLocalize();
   const image = file.type?.startsWith('image/') ? file.preview || file.filepath : undefined;
   const failure = useMemo(() => atom<string | undefined>(undefined), []);
   const [failedImage, setFailedImage] = useAtom(failure);
-  const contextLabel = file.context && labels[file.context];
   const index = file.filename.lastIndexOf('.');
   const extension = index > 0 && index < file.filename.length - 1 ? file.filename.slice(index) : '';
   const stem = extension ? file.filename.slice(0, index) : file.filename;
@@ -42,11 +38,6 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
             </span>
           }
         />
-        {file.context && file.context !== FileContext.unknown && (
-          <span className="text-text-secondary block truncate text-xs">
-            {contextLabel ? localize(contextLabel) : localize('com_ui_unknown')}
-          </span>
-        )}
         {detail && <span className="text-text-secondary block truncate text-xs">{detail}</span>}
       </div>
     </div>
