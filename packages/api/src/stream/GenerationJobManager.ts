@@ -54,6 +54,8 @@ import {
   GenerationAdmissionUnavailableError,
   isPendingActionStale,
   isPendingActionExpired,
+  REAPED_JOB_ERROR,
+  SHUTDOWN_JOB_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PROVIDER_DRAIN_TIMEOUT_MS,
   STEER_QUEUE_MAX_DEPTH,
@@ -111,9 +113,6 @@ import { sanitizeJobMetadata, isListedChatJob } from './metadata';
 /** Terminal error surfaced to a client still attached when its approval window lapses. */
 const APPROVAL_EXPIRED_ERROR = 'Approval expired before a decision was made';
 
-/** Error surfaced to any client still attached when a stale/hung job is reaped. */
-const REAPED_JOB_ERROR = 'Generation timed out';
-
 /** Un-awaited coalesced publications allowed per stream before the emitter
  * awaits a receipt. Healthy settlement keeps outstanding counts in the single
  * digits; this trips only when Redis stalls, bounding buffered batches and
@@ -161,7 +160,6 @@ const LEGACY_IDEMPOTENCY_TTL_SECONDS = 26 * 60 * 60;
 const OAUTH_TOOL_CALL_PREFIX = `oauth${Constants.mcp_delimiter}`;
 const SHUTDOWN_SUBSCRIBER_ERROR = 'Server is shutting down';
 const ACCOUNT_DELETION_JOB_ERROR = 'Generation stopped because the account is being deleted';
-const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 const SHUTTING_DOWN_ERROR = 'Generation job manager is shutting down';
 /** Internal transport signal: durable terminal state exists, but its DONE
  * publication failed. HTTP subscribers must reconnect rather than treating
@@ -4320,10 +4318,10 @@ class GenerationJobManagerClass {
       patch: {
         completedAt,
         ...(terminalError != null && { error: terminalError }),
-        ...(jobData.agentEventDeliveryKey != null &&
-          this.terminalHostActionHandler != null && {
-            terminalHostActionPending: true,
-          }),
+        ...(((jobData.agentEventDeliveryKey != null && this.terminalHostActionHandler != null) ||
+          (jobData.compact && terminalError === SHUTDOWN_JOB_ERROR && this.retireCompaction)) && {
+          terminalHostActionPending: true,
+        }),
         ...(persistencePending && {
           terminalPersistencePending: true,
           terminalPersistenceStartedAt: completedAt,
@@ -9829,6 +9827,16 @@ class GenerationJobManagerClass {
     job: SerializableJobData,
   ): Promise<boolean> {
     try {
+      if (
+        job.compact &&
+        job.status === 'error' &&
+        (job.error === REAPED_JOB_ERROR ||
+          job.error === SHUTDOWN_JOB_ERROR ||
+          job.preserveForScheduleReconcile)
+      ) {
+        if (!this.retireCompaction) return false;
+        await this.retireCompaction(job);
+      }
       if (job.agentEventDeliveryKey != null) {
         await this.terminalHostActionHandler?.(
           streamId,
@@ -9838,6 +9846,14 @@ class GenerationJobManagerClass {
         );
       }
       await this.jobStore.clearTerminalHostAction?.(streamId, job.createdAt);
+      if (
+        job.compact &&
+        job.error === REAPED_JOB_ERROR &&
+        !job.agentEventDeliveryKey &&
+        !job.preserveForScheduleReconcile
+      ) {
+        await this.jobStore.deleteJob(streamId, job.createdAt);
+      }
       this.jobStore.clearContentState(streamId, job.createdAt);
       const buffered = this.runStepBuffers?.get(streamId);
       if (buffered?.createdAt === job.createdAt) {
@@ -10370,7 +10386,7 @@ class GenerationJobManagerClass {
           return;
         }
         try {
-          if (job.compact) await this.retireCompaction?.(job);
+          if (job.compact && job.providerDrained === false) await this.retireCompaction?.(job);
         } finally {
           await this.finishTerminalJob(claim);
         }

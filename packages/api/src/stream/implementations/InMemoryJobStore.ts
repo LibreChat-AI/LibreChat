@@ -37,6 +37,7 @@ import {
   STEER_ENQUEUE_QUEUE_FULL,
   STEER_ENQUEUE_RECEIPT_FULL,
   STEER_QUEUE_MAX_DEPTH,
+  REAPED_JOB_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
@@ -1286,8 +1287,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
 
   async cleanup(): Promise<number> {
     const now = Date.now();
-    const toDelete: Array<{ streamId: string; createdAt: number; stale?: SerializableJobData }> =
-      [];
+    const toDelete: Array<{ streamId: string; createdAt: number }> = [];
     let staleRunning = 0;
     let retainedRecovered = 0;
 
@@ -1422,17 +1422,29 @@ export class InMemoryJobStore implements IJobStoreV2 {
             continue;
           }
           this.parkQueuedSteers(streamId, job, now);
-          if (job.preserveForScheduleReconcile === true) {
+          staleRunning++;
+          const retirement = job.compact ? this.retireCompaction : undefined;
+          if (job.preserveForScheduleReconcile || retirement) {
             job.status = 'error';
             job.completedAt = now;
-            job.error = 'Scheduled generation owner became unavailable';
+            job.error = job.preserveForScheduleReconcile
+              ? 'Scheduled generation owner became unavailable'
+              : REAPED_JOB_ERROR;
             job.steersClosed = true;
-            // Cancel the exact local owner before readers can observe retirement.
+            if (retirement) job.terminalHostActionPending = true;
             this.staleGenerationHandler?.(streamId, job.createdAt);
-            retainedRecovered++;
-            if (job.compact) await this.retireCompaction?.(job);
-          } else toDelete.push({ streamId, createdAt: job.createdAt, stale: job });
-          staleRunning++;
+            if (retirement) {
+              // A rejected write leaves the exact generation in the host-action retry set.
+              await retirement(job);
+              if (!job.agentEventDeliveryKey)
+                await this.clearTerminalHostAction(streamId, job.createdAt);
+            }
+            if (job.preserveForScheduleReconcile || job.terminalHostActionPending) {
+              retainedRecovered++;
+              continue;
+            }
+          }
+          toDelete.push({ streamId, createdAt: job.createdAt });
         }
       }
     }
@@ -1451,9 +1463,8 @@ export class InMemoryJobStore implements IJobStoreV2 {
       }
     }
 
-    for (const { streamId, createdAt, stale } of toDelete) {
-      const deleted = await this.deleteJob(streamId, createdAt);
-      if (deleted && stale?.compact) await this.retireCompaction?.(stale);
+    for (const { streamId, createdAt } of toDelete) {
+      await this.deleteJob(streamId, createdAt);
     }
 
     if (staleRunning > 0) {

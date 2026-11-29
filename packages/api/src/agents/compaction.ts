@@ -23,6 +23,7 @@ import type { IAgentEventActorSummary } from '@librechat/data-schemas';
 import type { ErrorTurnAnnouncement, ErrorTurnStampStore } from '~/conversations/announce';
 import type { filterPersistableAbortContent } from '../stream/abortContent';
 import type { SerializableJobData } from '../stream/interfaces/IJobStore';
+import { REAPED_JOB_ERROR, SHUTDOWN_JOB_ERROR } from '../stream/interfaces/IJobStore';
 import { getPreliminaryResponseMessageId } from '~/utils/message';
 import { createAgentEventActorSummary } from './compatibility';
 import { announceErrorTurn } from '~/conversations/announce';
@@ -574,7 +575,7 @@ export function createDisconnectSnapshotQueue({
     tenantId?: string;
     readJob: () => Promise<Pick<
       SerializableJobData,
-      'createdAt' | 'status' | 'preserveForScheduleReconcile'
+      'createdAt' | 'status' | 'error' | 'preserveForScheduleReconcile'
     > | null>;
     settle: MessageMethods['settleCompactionSnapshot'];
   };
@@ -624,7 +625,10 @@ export function createDisconnectSnapshotQueue({
         const job = await liveOwner.readJob();
         if (
           job?.createdAt !== liveOwner.createdAt ||
-          (job.status === 'error' && job.preserveForScheduleReconcile === true)
+          (job.status === 'error' &&
+            (job.error === REAPED_JOB_ERROR ||
+              job.error === SHUTDOWN_JOB_ERROR ||
+              job.preserveForScheduleReconcile === true))
         ) {
           await liveOwner.settle(
             {

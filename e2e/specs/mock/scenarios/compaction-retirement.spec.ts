@@ -16,7 +16,7 @@ test('shutdown settles a saved compaction snapshot @scenario:compaction-retireme
   const conversationId = randomUUID();
   const userId = randomUUID();
   try {
-    createModels(connection);
+    await Promise.all(Object.values(createModels(connection)).map((model) => model.init()));
     const methods = createMethods(connection);
     const manager = new GenerationJobManagerClass();
     const store = new InMemoryJobStore();
