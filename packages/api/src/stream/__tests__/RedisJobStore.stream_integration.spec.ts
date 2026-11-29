@@ -2527,6 +2527,7 @@ describe('RedisJobStore Integration Tests', () => {
       // Format must match what aggregateContent expects:
       // - on_run_step: { id, index, stepDetails: { type } }
       // - on_message_delta: { id, delta: { content: { type, text } } }
+      const image = { url: 'data:image/png;base64,AA==' };
       const chunks = [
         {
           event: 'on_run_step',
@@ -2545,6 +2546,19 @@ describe('RedisJobStore Integration Tests', () => {
           event: 'on_message_delta',
           data: { id: 'step-1', delta: { content: { type: 'text', text: 'world!' } } },
         },
+        {
+          event: 'on_run_step',
+          data: {
+            id: 'step-image',
+            runId: 'run-1',
+            index: 1,
+            stepDetails: { type: 'message_creation' },
+          },
+        },
+        {
+          event: 'on_message_delta',
+          data: { id: 'step-image', delta: { content: { type: 'image_url', image_url: image } } },
+        },
       ];
 
       for (const chunk of chunks) {
@@ -2554,9 +2568,10 @@ describe('RedisJobStore Integration Tests', () => {
       // Instance 2 reconstructs content (simulating reconnect to different instance)
       const result = await instance2.getContentParts(streamId);
 
-      // Should have reconstructed content
-      expect(result).not.toBeNull();
-      expect(result!.content.length).toBeGreaterThan(0);
+      expect(result?.content).toEqual([
+        { type: 'text', text: 'Hello, world!' },
+        { type: 'image_url', image_url: image },
+      ]);
 
       await instance1.destroy();
       await instance2.destroy();
