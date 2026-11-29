@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { InMemoryJobStore } from '../implementations/InMemoryJobStore';
 import { logGenerationStartFailure } from '../admission';
+import { RunRefusal } from '~/agents/events/subject';
 
 const STARTED = { generationProtocolVersion: 2 as const };
 
@@ -55,11 +56,13 @@ async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
 describe('logGenerationStartFailure', () => {
   let store: InMemoryJobStore;
   let warn: jest.SpyInstance;
+  let debug: jest.SpyInstance;
   let error: jest.SpyInstance;
 
   beforeEach(() => {
     store = new InMemoryJobStore();
     warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    debug = jest.spyOn(logger, 'debug').mockImplementation(() => logger);
     error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
   });
 
@@ -172,6 +175,44 @@ describe('logGenerationStartFailure', () => {
     expect(message).toMatch(
       /^\[ResumableAgentController\] Initialization error: Error: Agent not found/,
     );
+  });
+
+  it.each(['blocked', 'capped', 'duplicate'] as const)(
+    "says nothing at warn or above for a turn a subscription's record refused as %s",
+    (code) => {
+      // The subscription's host logged it once already, as a warning, where it was raised.
+      logGenerationStartFailure(new RunRefusal(code, 'agent_1'), {
+        streamId: 'refused-delivery',
+        conversationId: 'refused-delivery',
+        continuation: false,
+      });
+
+      expect(error).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug.mock.calls).toEqual([
+        [`[ResumableAgentController] Run refused before it started (${code}): refused-delivery`],
+      ]);
+      // One line, with no stack and nothing of the grant failure the refusal extends.
+      expect(String(debug.mock.calls[0][0])).not.toMatch(/\n|mcp_| {4}at /);
+    },
+  );
+
+  it('keeps an error that only borrows the name at error level', () => {
+    const borrowed = Object.assign(new Error('not a refusal'), { name: 'RunRefusal' });
+    const worded = Object.assign(new Error('worded'), {
+      name: 'RunRefusal',
+      refusal: 'Something Else Entirely',
+    });
+    for (const failure of [borrowed, worded]) {
+      logGenerationStartFailure(failure, {
+        streamId: 'genuine-failure',
+        conversationId: 'genuine-failure',
+        continuation: false,
+      });
+    }
+
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(debug).not.toHaveBeenCalled();
   });
 
   it('logs a non-error rejection at error level', () => {

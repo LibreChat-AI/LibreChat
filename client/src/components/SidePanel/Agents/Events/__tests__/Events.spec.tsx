@@ -15,6 +15,7 @@ import Events from '../Events';
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
+  useClockFormat: () => true,
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
@@ -372,12 +373,36 @@ describe('the last run on a subscription card', () => {
     expect(within(card).queryByTestId('event-last-run')).not.toBeInTheDocument();
   });
 
-  it('says that the last run could not be loaded, and keeps the card', async () => {
-    service.getAgentEventSubscriptionRuns.mockRejectedValue(new Error('down'));
-    renderEvents();
+  it('announces that the last run could not be loaded, keeps the card, and reads again on retry', async () => {
+    service.getAgentEventSubscriptionRuns.mockRejectedValueOnce(new Error('down'));
+    const onAgentSave = jest.fn();
+    renderEvents('agent-1', true, onAgentSave);
     const card = await screen.findByTestId('event-card');
-    expect(await within(card).findByText('com_ui_events_run_load_error')).toBeInTheDocument();
+    const alert = await within(card).findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_events_run_load_error');
     expect(within(card).getByText('com_ui_events_type_review')).toBeInTheDocument();
+
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran()] });
+    await userEvent.click(within(alert).getByRole('button', { name: 'com_ui_retry' }));
+    expect(await within(card).findByTestId('event-last-run')).toHaveTextContent(
+      'com_ui_events_run_success',
+    );
+    expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
+    expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledTimes(2);
+    // The retry is a plain button: it never submits the agent form the panel sits in.
+    expect(onAgentSave).not.toHaveBeenCalled();
+  });
+
+  it('shows when the last run fired in the short form, with the full time in its title', async () => {
+    const firedAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ firedAt })] });
+    renderEvents();
+    const time = (await screen.findByTestId('event-last-run')).querySelector('time');
+    expect(time).toHaveAttribute('datetime', firedAt);
+    expect(time).toHaveTextContent('5 minutes ago');
+    // The full date and time, to the minute: never the seconds the long form carried.
+    expect(time?.getAttribute('title')).toMatch(/\d{4}.*\d{1,2}:\d{2}/);
+    expect(`${time?.textContent} ${time?.getAttribute('title')}`).not.toMatch(/:\d{2}:\d{2}/);
   });
 
   it.each([

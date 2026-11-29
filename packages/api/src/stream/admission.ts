@@ -55,6 +55,21 @@ function getPredecessorMismatchState(error: unknown): PredecessorMismatchState |
   };
 }
 
+/** The codes a subscription's run record refuses a turn with. */
+const REFUSAL = /^[a-z_]{1,32}$/;
+
+/**
+ * The code of a turn a subscription's run record refused, matched by name and shape as the
+ * mismatch above is matched by code: the record cannot hold the run's row yet, the delivery
+ * already has a run, or the subscription is over its hourly cap. Undefined for anything else.
+ */
+function getRunRefusal(error: unknown): string | undefined {
+  if (error == null || typeof error !== 'object') return undefined;
+  if (!('name' in error) || error.name !== 'RunRefusal' || !('refusal' in error)) return undefined;
+  const { refusal } = error;
+  return typeof refusal === 'string' && REFUSAL.test(refusal) ? refusal : undefined;
+}
+
 /**
  * Logs why a resumable generation failed to start.
  *
@@ -62,13 +77,26 @@ function getPredecessorMismatchState(error: unknown): PredecessorMismatchState |
  * the store refused before replacing anything, an automatic continuation defers
  * without consuming an attempt, and a client restores its queued turn. Sibling
  * background-tool wake-ups for one conversation race this fence by design, so it
- * logs a concise warning. Every other initialization failure stays an error.
+ * logs a concise warning.
+ *
+ * A turn a subscription's run record refused is expected too, and the subscription's host
+ * already logged it once, as a warning that names the subscription and what happened. On a
+ * deployment that cannot record runs yet every delivery is refused that way, so it is not
+ * said again here above debug, and never with a stack. Every other initialization failure
+ * stays an error.
  */
 export function logGenerationStartFailure(
   error: unknown,
   context: GenerationStartFailureContext,
 ): void {
   const currentJob = getPredecessorMismatchState(error);
+  const refusal = currentJob === undefined ? getRunRefusal(error) : undefined;
+  if (refusal !== undefined) {
+    logger.debug(
+      `[ResumableAgentController] Run refused before it started (${refusal}): ${context.streamId}`,
+    );
+    return;
+  }
   if (currentJob === undefined) {
     logger.error(`[ResumableAgentController] Initialization error: ${getSafeErrorText(error)}`);
     return;
