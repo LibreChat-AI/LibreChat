@@ -39,8 +39,8 @@ async function openMyFiles(page: Page, records = files) {
   await page.route('**/api/files', (route) => route.fulfill({ json: records }));
   await page.goto('/c/new', { timeout: 15000 });
   await page.getByTestId('nav-user').click();
-  await page.getByRole('menu').getByRole('menuitem', { name: 'My Files', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'My Files', exact: true });
+  await page.getByRole('menu').getByRole('menuitem', { name: 'File library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'File library', exact: true });
   await expect(dialog).toBeVisible({ timeout: 15000 });
   const table = dialog.getByRole('table');
   await expect(table.locator('tbody tr[aria-rowindex="2"]')).toBeVisible();
@@ -198,42 +198,35 @@ test('row actions use the selected file for details, preview, download and confi
   await page.route('**/api/files/download/*/' + file.file_id, (route) =>
     route.fulfill({ contentType: 'text/plain', body: 'Preview fixture content' }),
   );
-  const trigger = dialog.getByRole('button', { name: 'Actions for ' + file.filename });
-  const menu = page.getByRole('menu').last();
-  await trigger.click();
-  await menu.getByRole('menuitem', { name: 'Details' }).click();
+  const action = (label: string, filename = file.filename) =>
+    dialog.getByRole('button', { name: label + ': ' + filename, exact: true });
+  await action('Details').click();
   const details = page.getByRole('dialog', { name: 'Details' });
   await expect(details).toContainText(file.filename);
-  await expect(details).toContainText('Host (local)');
-  await expect(details).toContainText('Attachment (message_attachment)');
+  await expect(details).toContainText('Host');
+  await expect(details).toContainText('Attachment');
   await details.press('Escape');
-  await menu.getByRole('menuitem', { name: 'Preview' }).click();
+  await action('Preview').click();
   const preview = page.getByRole('dialog').last();
   await expect(preview).toContainText('Preview fixture content');
   await preview.press('Escape');
   const download = page.waitForEvent('download');
-  await menu.getByRole('menuitem', { name: 'Download' }).click();
+  await action('Download').click();
   expect((await download).suggestedFilename()).toBe(file.filename);
-  await trigger.click();
-  await menu.getByRole('menuitem', { name: 'Delete' }).click();
+  await action('Delete').click();
   const confirmation = page.getByRole('alertdialog');
   await expect(confirmation).toContainText(file.filename);
   await confirmation.getByRole('button', { name: 'Cancel' }).click();
-  await expect(menu.getByRole('menuitem', { name: 'Delete' })).toBeFocused();
-  await trigger.click();
-  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
-  const unavailable = dialog.getByRole('button', { name: 'Actions for ' + files[0].filename });
-  await unavailable.click();
-  await expect(menu.getByRole('menuitem', { name: 'Details' })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: 'Download' })).toHaveCount(0);
-  await unavailable.click();
-  await expect(unavailable).toHaveAttribute('aria-expanded', 'false');
+  await expect(action('Delete')).toBeFocused();
+  await expect(action('Details', files[0].filename)).toBeVisible();
+  await expect(action('Download', files[0].filename)).toHaveCount(0);
+  const first = await action('Delete', files[0].filename).boundingBox();
+  expect((await action('Delete').boundingBox())?.x).toBe(first?.x);
   const output = files[2];
   await page.route('**' + output.filepath, (route) => route.fulfill({ body: 'code output' }));
-  await dialog.getByRole('button', { name: 'Actions for ' + output.filename }).click();
-  await expect(menu.getByRole('menuitem', { name: 'Preview' })).toHaveCount(0);
+  await expect(action('Preview', output.filename)).toHaveCount(0);
   const outputDownload = page.waitForEvent('download');
-  await menu.getByRole('menuitem', { name: 'Download' }).click();
+  await action('Download', output.filename).click();
   expect((await outputDownload).suggestedFilename()).toBe(output.filename);
 });
 
@@ -242,7 +235,7 @@ test('selection crossfades without moving the file list or retaining hidden cont
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const { dialog, table } = await openMyFiles(page);
-  const list = dialog.getByRole('region', { name: 'My Files' });
+  const list = dialog.getByRole('region', { name: 'File library' });
   await list.evaluate((node) => {
     node.scrollTop = 1800;
   });
@@ -309,12 +302,12 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
   await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(row).toBeVisible();
   await move();
-  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
   await dialog.getByRole('button', { name: 'Restore' }).click();
   await expect(dialog.getByText('Trash is empty.')).toBeVisible();
-  await dialog.getByRole('button', { name: 'My Files', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'Files', exact: true }).click();
   await move();
-  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
   await dialog.getByRole('button', { name: 'Delete permanently' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog.getByText(files[1].filename)).toBeVisible();
@@ -344,7 +337,7 @@ test('an open Trash view drops a file when its restore deadline passes @scenario
       },
     }),
   );
-  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Restore', exact: true })).toBeVisible();
   await page.clock.fastForward(timeout);
   await expect(dialog.getByText('Trash is empty.')).toBeVisible();
@@ -367,7 +360,7 @@ test('loads the next Trash page near the end and retries by keyboard @scenario:m
     if (!retry) return route.fulfill({ status: 503 });
     return route.fulfill({ json: { files: rows.slice(100), nextCursor: null } });
   });
-  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
   const list = dialog.locator('#my-files-trash-list');
   await expect(list.getByRole('button', { name: 'Load more' })).toBeAttached();
   await list.evaluate((element) => element.scrollTo(0, element.scrollHeight));
@@ -407,6 +400,6 @@ test('generated image names stay readable in the library and trash @scenario:lib
   const { dialog } = await openMyFiles(page, [generated, original]);
   await expect(dialog.getByLabel('research.png', { exact: true })).toBeVisible();
   await expect(dialog.getByLabel(original.filename, { exact: true })).toBeVisible();
-  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
   await expect(dialog.getByText('research.png', { exact: true })).toBeVisible();
 });

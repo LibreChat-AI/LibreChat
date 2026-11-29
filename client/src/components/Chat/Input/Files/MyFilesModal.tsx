@@ -1,4 +1,5 @@
 import { useCallback, useContext, useRef, useState } from 'react';
+import { Folder, Trash2 } from 'lucide-react';
 import * as Toast from '@radix-ui/react-toast';
 import { dataService, FileContext } from 'librechat-data-provider';
 import {
@@ -9,6 +10,10 @@ import {
   OGDialogHeader,
   OGDialogTitle,
   ToastViewport,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  TabsContent,
 } from '@librechat/client';
 import type { TFile } from 'librechat-data-provider';
 import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
@@ -19,6 +24,7 @@ import { useGetFiles } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 import { displayName } from './name';
 import { DataTable } from './Table';
+import Loading from './Loading';
 import Trash from './Trash';
 
 export function MyFilesModal({
@@ -121,7 +127,7 @@ export function MyFilesModal({
       <OGDialogContent
         title={localize('com_nav_my_files')}
         onOpenAutoFocus={captureReturnFocus}
-        className="text-text-primary flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-4xl flex-col overflow-hidden shadow-2xl"
+        className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden"
       >
         <OGDialogHeader>
           <OGDialogTitle tabIndex={-1} ref={title}>
@@ -133,24 +139,41 @@ export function MyFilesModal({
             </p>
           )}
         </OGDialogHeader>
-        <div role="group" aria-label={localize('com_nav_my_files')} className="flex gap-2">
-          <Button
-            variant={trash ? 'ghost' : 'outline'}
-            aria-pressed={!trash}
-            onClick={() => setTrash(false)}
-          >
-            {localize('com_nav_my_files')}
-          </Button>
-          <Button
-            variant={trash ? 'outline' : 'ghost'}
-            aria-pressed={trash}
-            onClick={() => setTrash(true)}
-          >
-            {localize('com_files_trash')}
-          </Button>
-        </div>
-        {trash && <Trash />}
-        {!trash && files && <DataTable data={files} onTrashed={onTrashed} capture={capture} />}
+        <Tabs
+          value={trash ? 'trash' : 'files'}
+          onValueChange={(value) => setTrash(value === 'trash')}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <div className="bg-surface-secondary mb-3 self-start rounded-lg p-1">
+            <TabsList asChild>
+              <div className="bg-surface-secondary">
+                <TabsTrigger value="files">
+                  <Folder className="me-2 size-4" />
+                  {localize('com_files_v2_files')}
+                </TabsTrigger>
+                <TabsTrigger value="trash">
+                  <Trash2 className="me-2 size-4" />
+                  {localize('com_files_trash')}
+                </TabsTrigger>
+              </div>
+            </TabsList>
+          </div>
+          <TabsContent value="trash" className="contents">
+            <Trash />
+          </TabsContent>
+          <TabsContent value="files" className="contents">
+            {files && <DataTable data={files} onTrashed={onTrashed} capture={capture} />}
+            {!files && isError && (
+              <Alert variant="error">
+                {localize('com_files_load_error')}
+                <Button variant="outline" onClick={() => void refetch()}>
+                  {localize('com_ui_retry')}
+                </Button>
+              </Alert>
+            )}
+            {!files && !isError && <Loading />}
+          </TabsContent>
+        </Tabs>
         <Toast.Provider>
           {offer && !offer.retry && (
             <Toast.Root
@@ -189,15 +212,6 @@ export function MyFilesModal({
             </Button>
           </Alert>
         )}
-        {!trash && !files && isError && (
-          <Alert variant="error">
-            {localize('com_files_load_error')}
-            <Button variant="outline" onClick={() => void refetch()}>
-              {localize('com_ui_retry')}
-            </Button>
-          </Alert>
-        )}
-        {!trash && !files && !isError && <p role="status">{localize('com_ui_loading')}</p>}
       </OGDialogContent>
     </OGDialog>
   );

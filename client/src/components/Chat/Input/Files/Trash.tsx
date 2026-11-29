@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button } from '@librechat/client';
+import { ArchiveRestore, Trash2 } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { Alert, Button, EmptyState, TooltipAnchor } from '@librechat/client';
 import type { TrashedFile } from 'librechat-data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { useLocalize } from '~/hooks';
 import Confirm from './Table/Confirm';
 import { displayName } from './name';
+import Loading from './Loading';
 
 export default function Trash() {
   const localize = useLocalize();
@@ -75,7 +77,7 @@ export default function Trash() {
           </Button>
         </Alert>
       );
-    return <p role="status">{localize('com_ui_loading')}</p>;
+    return <Loading />;
   }
   return (
     <section
@@ -88,7 +90,9 @@ export default function Trash() {
       {(restore.isError || purge.isError || Boolean(restore.data?.failed.length)) && (
         <Alert variant="error">{localize('com_files_trash_change_error')}</Alert>
       )}
-      {!visible.length && !hasNextPage && <p role="status">{localize('com_files_trash_empty')}</p>}
+      {!visible.length && !hasNextPage && (
+        <EmptyState icon={Trash2} title={localize('com_files_trash_empty')} />
+      )}
       {!small && <div aria-hidden="true" style={{ height: rows[0]?.start ?? 0 }} />}
       <ul>
         {(small ? visible.map((_, index) => ({ index })) : rows).map((row) => {
@@ -98,7 +102,7 @@ export default function Trash() {
               key={file.file_id}
               data-index={row.index}
               ref={virtualizer.measureElement}
-              className="border-border-light flex flex-wrap items-center gap-2 border-b py-2"
+              className="flex flex-wrap items-center gap-2 py-2"
             >
               <div className="min-w-0 grow basis-40">
                 <p className="truncate" title={file.filename}>
@@ -113,23 +117,37 @@ export default function Trash() {
                   })}
                 </p>
               </div>
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => restore.mutate([file.file_id])}
-              >
-                {localize('com_files_restore')}
-              </Button>
-              <Button
-                variant="destructive"
-                disabled={busy}
-                onClick={(event) => {
-                  trigger.current = event.currentTarget;
-                  setTarget(file);
-                }}
-              >
-                {localize('com_files_purge')}
-              </Button>
+              <TooltipAnchor
+                description={localize('com_files_restore')}
+                render={
+                  <Button
+                    variant="row-action"
+                    size="icon-sm"
+                    aria-label={localize('com_files_restore')}
+                    disabled={busy}
+                    onClick={() => restore.mutate([file.file_id])}
+                  >
+                    <ArchiveRestore className="size-4" />
+                  </Button>
+                }
+              />
+              <TooltipAnchor
+                description={localize('com_files_purge')}
+                render={
+                  <Button
+                    variant="row-action"
+                    size="icon-sm"
+                    aria-label={localize('com_files_purge')}
+                    disabled={busy}
+                    onClick={(event) => {
+                      trigger.current = event.currentTarget;
+                      setTarget(file);
+                    }}
+                  >
+                    <Trash2 className="size-4" />
+                  </Button>
+                }
+              />
             </li>
           );
         })}

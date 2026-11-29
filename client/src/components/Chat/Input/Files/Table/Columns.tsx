@@ -1,10 +1,9 @@
 import { useMemo } from 'react';
-import { File } from 'lucide-react';
 import { atom, useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { FileContext } from 'librechat-data-provider';
-import { ImagePreview } from '@librechat/chat/components';
-import { Checkbox, TooltipAnchor, useMediaQuery } from '@librechat/client';
+import { ImagePreview, getFileType } from '@librechat/chat/components';
+import { FileIcon, Checkbox, TooltipAnchor, useMediaQuery } from '@librechat/client';
 import type { ColumnDef } from '@tanstack/react-table';
 import type { TFile } from 'librechat-data-provider';
 import { formatFileSize } from '~/utils';
@@ -24,24 +23,10 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
     <div className="flex min-w-0 items-center gap-3">
       {image && image !== failedImage ? (
         <span className="shrink-0" onErrorCapture={() => setFailedImage(image)}>
-          <ImagePreview
-            url={image}
-            source={file.source}
-            alt={file.filename}
-            className="size-9 shrink-0"
-          />
+          <ImagePreview url={image} alt={file.filename} className="size-9 shrink-0" />
         </span>
       ) : (
-        <span
-          aria-hidden="true"
-          className="bg-surface-secondary text-text-secondary flex size-9 shrink-0 items-center justify-center rounded-lg text-xs font-semibold"
-        >
-          {extension.length > 1 && extension.length <= 5 ? (
-            extension.slice(1).toUpperCase()
-          ) : (
-            <File className="size-4" />
-          )}
-        </span>
+        <FileIcon fileType={getFileType(file.type)} />
       )}
       <div className="min-w-0">
         <TooltipAnchor
@@ -59,7 +44,7 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
         />
         {file.context && file.context !== FileContext.unknown && (
           <span className="text-text-secondary block truncate text-xs">
-            {contextLabel ? localize(contextLabel) : file.context}
+            {contextLabel ? localize(contextLabel) : localize('com_ui_unknown')}
           </span>
         )}
         {detail && <span className="text-text-secondary block truncate text-xs">{detail}</span>}
@@ -135,9 +120,13 @@ export function useColumns(): ColumnDef<TFile>[] {
       },
       {
         id: 'actions',
-        size: 48,
+        size: narrow ? 56 : 182,
         enableSorting: false,
-        header: () => <span className="sr-only">{localize('com_ui_more_options')}</span>,
+        header: () => (
+          <span className={narrow ? 'sr-only' : undefined}>
+            {localize('com_assistants_actions')}
+          </span>
+        ),
       },
       { accessorKey: 'source', filterFn: 'equalsString' },
       { accessorKey: 'context', filterFn: 'equalsString' },

@@ -85,8 +85,8 @@ async function openFiles(page: Page, theme: ThemeChoice, mode: Mode) {
   await page.goto(`/c/new?e2eTheme=${theme}&e2eThemeMode=${mode}`, { timeout: 15000 });
   await expect(page.locator('html')).toHaveClass(mode === 'dark' ? /\bdark\b/ : /\blight\b/);
   await page.getByTestId('nav-user').click();
-  await page.getByRole('menu').getByRole('menuitem', { name: 'My Files', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'My Files' });
+  await page.getByRole('menu').getByRole('menuitem', { name: 'File library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'File library' });
   await expect(dialog.getByText(files[0].filename)).toBeVisible();
   return dialog;
 }

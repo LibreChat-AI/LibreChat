@@ -105,7 +105,7 @@ describe('MyFilesModal query states', () => {
   it('shows loading before the first file list arrives', () => {
     mockGetFiles.mockReturnValue({});
     render(<MyFilesModal open onOpenChange={jest.fn()} />);
-    expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+    expect(screen.getByRole('status')).toHaveAccessibleName('com_ui_loading');
     expect(screen.queryByTestId('files-table')).toBeNull();
   });
 

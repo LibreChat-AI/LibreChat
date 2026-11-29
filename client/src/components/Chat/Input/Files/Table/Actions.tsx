@@ -1,11 +1,11 @@
-import { useId, useRef, useState } from 'react';
-import { Ellipsis } from 'lucide-react';
-import { MenuButton } from '@ariakit/react';
+import { useRef, useState } from 'react';
+import { Info, Download, Eye, Trash2 } from 'lucide-react';
 import { getPreviewKind, shouldUseExtractedTextPreview } from '@librechat/chat';
 import { apiBaseUrl, FileSources, checkOpenAIStorage } from 'librechat-data-provider';
 import {
   Button,
-  DropdownPopup,
+  TooltipAnchor,
+  useMediaQuery,
   OGDialog,
   OGDialogContent,
   OGDialogHeader,
@@ -13,7 +13,6 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { TFile } from 'librechat-data-provider';
-import type { MenuItemProps } from '~/common';
 import { isLocallyStoredSource } from '~/components/Chat/Messages/Content/Parts/LogLink';
 import FilePreviewDialog from '~/components/Chat/Messages/Content/FilePreviewDialog';
 import { formatFileSize, getDownloadFilename, triggerDownload } from '~/utils';
@@ -31,10 +30,9 @@ export default function Actions({
   onDelete: (files: TFile[]) => Promise<void>;
   deleting: boolean;
 }) {
-  const id = useId();
   const localize = useLocalize();
+  const narrow = useMediaQuery('(max-width: 639px)');
   const { showToast } = useToastContext();
-  const [menu, setMenu] = useState(false);
   const [dialog, setDialog] = useState<'details' | 'preview'>();
   const details = useRef<HTMLButtonElement>(null);
   const preview = useRef<HTMLButtonElement>(null);
@@ -55,30 +53,27 @@ export default function Actions({
     (file.source != null && checkOpenAIStorage(file.source) && 'model' in file && !!file.model);
   function describe(value?: string) {
     const key = value && labels[value];
-    return key
-      ? localize('com_files_label_and_identifier', { label: localize(key), value })
-      : value;
+    return key ? localize(key) : localize('com_ui_unknown');
   }
   const canPreview =
     (original && !!getPreviewKind(file.filename, file.type, file.source)) ||
     shouldUseExtractedTextPreview(file.llmDeliveryPath);
-  const items: MenuItemProps[] = [
+  const items = [
     {
+      icon: Info,
       label: localize('com_ui_details'),
-      hideOnClick: false,
       ref: details,
-      render: <Button variant="ghost" />,
       onClick: () => setDialog('details'),
     },
     {
+      icon: Eye,
       label: localize('com_ui_preview'),
       show: canPreview,
-      hideOnClick: false,
       ref: preview,
-      render: <Button variant="ghost" />,
       onClick: () => setDialog('preview'),
     },
     {
+      icon: Download,
       label: localize('com_ui_download'),
       show: original || !!codePath,
       disabled: download.isFetching,
@@ -92,30 +87,43 @@ export default function Actions({
       },
     },
     {
+      icon: Trash2,
       label: localize('com_ui_delete'),
-      hideOnClick: false,
       ref: remove,
-      render: <Button variant="ghost" />,
       disabled: deleting,
       onClick: () => setSnapshot(file),
     },
   ];
   return (
     <>
-      <DropdownPopup
-        menuId={id}
-        items={items}
-        isOpen={menu}
-        setIsOpen={setMenu}
-        trigger={
-          <MenuButton
-            render={<Button variant="ghost" size="icon" />}
-            aria-label={localize('com_files_actions_named', { 0: file.filename })}
-          >
-            <Ellipsis aria-hidden="true" />
-          </MenuButton>
-        }
-      />
+      <div className="grid w-fit grid-cols-1 gap-1 sm:grid-cols-4 sm:gap-2">
+        {items.map((item, index) => {
+          if (narrow && index > 0) return null;
+          if (item.show === false) return <span key={item.label} aria-hidden="true" />;
+          const Icon = item.icon;
+          return (
+            <TooltipAnchor
+              key={item.label}
+              description={item.label}
+              render={
+                <Button
+                  variant="row-action"
+                  size="icon-sm"
+                  ref={item.ref}
+                  aria-label={localize('com_files_action_for', {
+                    action: item.label,
+                    name: file.filename,
+                  })}
+                  disabled={item.disabled}
+                  onClick={item.onClick}
+                >
+                  <Icon className="size-4" />
+                </Button>
+              }
+            />
+          );
+        })}
+      </div>
       {dialog === 'details' && (
         <OGDialog open onOpenChange={(open) => !open && setDialog(undefined)} triggerRef={details}>
           <OGDialogContent title={localize('com_ui_details')} className="w-11/12 max-w-md">
@@ -135,6 +143,24 @@ export default function Actions({
                 </div>
               ))}
             </dl>
+            {narrow && (
+              <div className="flex flex-wrap gap-2">
+                {items
+                  .slice(1)
+                  .filter((item) => item.show !== false)
+                  .map((item) => (
+                    <Button
+                      key={item.label}
+                      ref={item.ref}
+                      variant="outline"
+                      disabled={item.disabled}
+                      onClick={item.onClick}
+                    >
+                      {item.label}
+                    </Button>
+                  ))}
+              </div>
+            )}
           </OGDialogContent>
         </OGDialog>
       )}
@@ -144,7 +170,6 @@ export default function Actions({
           triggerRef={remove}
           onClose={() => setSnapshot(undefined)}
           onConfirm={() => {
-            setMenu(false);
             void onDelete([snapshot]);
           }}
         />
@@ -153,7 +178,7 @@ export default function Actions({
         <FilePreviewDialog
           open
           onOpenChange={(open) => !open && setDialog(undefined)}
-          triggerRef={preview}
+          triggerRef={narrow ? details : preview}
           fileName={file.filename}
           fileId={file.file_id}
           fileType={file.type}

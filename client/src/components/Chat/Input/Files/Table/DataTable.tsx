@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
+import { Folder } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   flexRender,
@@ -18,6 +19,7 @@ import {
   TableHead,
   TrashIcon,
   FilterInput,
+  EmptyState,
   TableHeader,
   useMediaQuery,
 } from '@librechat/client';
@@ -160,7 +162,7 @@ export default function DataTable({
           value={(table.getColumn('filename')?.getFilterValue() as string | undefined) ?? ''}
           onChange={(event) => table.getColumn('filename')?.setFilterValue(event.target.value)}
           surface="dialog"
-          containerClassName="min-w-0 flex-1 basis-full sm:basis-0"
+          containerClassName="min-w-0 flex-1 "
         />
         <div className="grid min-w-0">
           <div
@@ -208,7 +210,7 @@ export default function DataTable({
               {isDeleting ? (
                 <Spinner className="size-3.5 sm:size-4" />
               ) : (
-                <TrashIcon className="text-text-destructive size-3.5 sm:size-4" />
+                <TrashIcon className="size-3.5 sm:size-4" />
               )}
               {!isSmallScreen && <span className="ms-2">{localize('com_ui_delete')}</span>}
             </Button>
@@ -237,7 +239,7 @@ export default function DataTable({
         <Table
           unwrapped
           aria-rowcount={rows.length > 0 ? rows.length + 1 : undefined}
-          className="w-full table-fixed border-separate border-spacing-0"
+          className="w-full table-fixed"
         >
           <TableHeader sticky>
             {table.getHeaderGroups().map((headerGroup) => (
@@ -253,7 +255,7 @@ export default function DataTable({
                       key={header.id}
                       aria-sort={sortLabels[header.column.getIsSorted() || 'none']}
                       size="sm"
-                      className="px-2 whitespace-nowrap sm:px-4"
+                      className="whitespace-nowrap"
                       style={{ ...style }}
                     >
                       {header.isPlaceholder
@@ -298,7 +300,6 @@ export default function DataTable({
                             key={cell.id}
                             size="compact"
                             className={cn(
-                              'px-2 text-xs sm:px-4 sm:text-sm [tr[data-disabled=true]_&]:opacity-50',
                               cell.column.id === 'select' ? 'overflow-visible' : 'overflow-hidden',
                             )}
                             style={style}
@@ -327,9 +328,14 @@ export default function DataTable({
             ) : (
               <TableRow>
                 <TableCell colSpan={visibleColumnCount} className="h-24 text-center">
-                  {data.length
-                    ? localize('com_files_no_results')
-                    : localize('com_files_empty_library')}
+                  <EmptyState
+                    icon={Folder}
+                    title={
+                      data.length
+                        ? localize('com_files_no_results')
+                        : localize('com_files_empty_library')
+                    }
+                  />
                   {data.length > 0 && (
                     <Button variant="link" onClick={() => table.resetColumnFilters()}>
                       {localize('com_ui_clear_filters')}
