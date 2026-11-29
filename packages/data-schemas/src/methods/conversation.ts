@@ -4059,9 +4059,12 @@ export function createConversationMethods(
         'conversationId endpoint title titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
       const facets: PipelineStage[] = [];
       // Joined collections do not inherit the conversation model's tenant middleware.
-      const lookup = (from: string, filter: PipelineStage.Match['$match']): PipelineStage => ({
+      const lookup = (
+        collection: { name: string },
+        filter: PipelineStage.Match['$match'],
+      ): PipelineStage => ({
         $lookup: {
-          from,
+          from: collection.name,
           localField: 'conversationId',
           foreignField: 'conversationId',
           let: { tenant: { $ifNull: ['$tenantId', null] } },
@@ -4080,7 +4083,7 @@ export function createConversationMethods(
         },
       });
       if (sharedOnly) {
-        facets.push(lookup(SharedLink.collection.name, activeExpirationFilter()), {
+        facets.push(lookup(SharedLink.collection, activeExpirationFilter()), {
           $match: { 'facetMatch.0': { $exists: true } },
         });
       }
@@ -4089,7 +4092,7 @@ export function createConversationMethods(
         const Message = mongoose.models.Message;
         if (Message) {
           facets.push(
-            lookup(Message.collection.name, {
+            lookup(Message.collection, {
               $or: [
                 { 'files.0': { $exists: true } },
                 { 'attachments.file_id': { $type: 'string' } },
