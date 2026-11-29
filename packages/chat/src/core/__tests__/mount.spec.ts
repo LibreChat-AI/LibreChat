@@ -158,6 +158,46 @@ describe('mountSubmission', () => {
     };
     const callOrder = (mock: unknown) => (mock as jest.Mock).mock.invocationCallOrder[0];
 
+    it('takes the first turn queue out of the shared composer on detach', async () => {
+      const { host, cleanup } = await startFirstTurn();
+      const detachFirstQueue = jest.fn();
+      Object.assign(host.queue, { detachFirstQueue });
+      cleanup();
+      expect(detachFirstQueue).toHaveBeenCalledWith(expect.anything(), 'c-9');
+    });
+
+    it.each(['started', 'refused', 'uncertain'] as const)(
+      'settles a detached first POST that is %s',
+      async (result) => {
+        const { run, host } = setup();
+        let finish!: () => void;
+        (host.start as jest.Mock).mockReturnValue(
+          new Promise((resolve, reject) => {
+            finish = () =>
+              result === 'started'
+                ? resolve({ streamId: 'late-conversation' })
+                : reject({ response: { status: result === 'refused' ? 400 : 503 } });
+          }),
+        );
+        const detachFirstQueue = jest.fn(() => true);
+        const settleFirstQueue = jest.fn();
+        Object.assign(host.queue, { detachFirstQueue, settleFirstQueue });
+        const cleanup = mountSubmission(run, host, newChat);
+        cleanup();
+        expect(detachFirstQueue).toHaveBeenCalledWith(newChat, undefined);
+        finish();
+        await flush();
+        if (result === 'uncertain') expect(settleFirstQueue).not.toHaveBeenCalled();
+        else
+          expect(settleFirstQueue).toHaveBeenCalledWith(
+            newChat,
+            result === 'started' ? 'late-conversation' : null,
+          );
+        expect(host.pane.replaceNewConversationUrl).not.toHaveBeenCalled();
+        expect(host.start).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it('is taken out of the new chat once its stream is closed', async () => {
       const { host, run, cleanup } = await startFirstTurn();
       cleanup();

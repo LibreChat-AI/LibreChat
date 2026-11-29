@@ -321,6 +321,8 @@ export interface AgentQueuedTurnMethods {
       admissionMode: 'warm' | 'ordinary';
       generationId?: string;
       generationCreatedAt?: number;
+      userMessageId?: string;
+      responseMessageId?: string;
       effectivePredecessorCreatedAt?: number;
       lineagePredecessorId?: string;
       settledAt: Date;
@@ -2382,6 +2384,8 @@ export function createAgentQueuedTurnMethods(
       admissionMode: 'warm' | 'ordinary';
       generationId?: string;
       generationCreatedAt?: number;
+      userMessageId?: string;
+      responseMessageId?: string;
       effectivePredecessorCreatedAt?: number;
       lineagePredecessorId?: string;
       settledAt: Date;
@@ -2433,6 +2437,8 @@ export function createAgentQueuedTurnMethods(
               settledAt: input.settledAt,
               admissionId,
               admissionMode: input.admissionMode,
+              ...(input.userMessageId && { userMessageId: input.userMessageId }),
+              ...(input.responseMessageId && { responseMessageId: input.responseMessageId }),
               ...(generationId != null && { generationId }),
               ...(generationCreatedAt != null && { generationCreatedAt }),
               ...(effectivePredecessorCreatedAt != null && { effectivePredecessorCreatedAt }),

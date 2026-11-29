@@ -107,6 +107,7 @@ async function initStream(
   mount: MountContext,
   resume: Partial<Pick<ResumeSubmission, 'resumeStreamId' | 'resumeGenerationCreatedAt'>> &
     Pick<ResumeSubmission, 'resumeGenerationProtocolVersion'>,
+  transportSignal: AbortSignal,
 ): Promise<void> {
   const { run, host, submission, signal, isCurrent } = mount;
   const { resumeStreamId, resumeGenerationCreatedAt, resumeGenerationProtocolVersion } = resume;
@@ -148,7 +149,7 @@ async function initStream(
   }
   // New generation: start and then subscribe
   host.logger.log('ResumableSSE', 'Starting NEW generation');
-  const startResult = await startGeneration(run, host, submission, signal);
+  const startResult = await startGeneration(run, host, submission, signal, transportSignal);
   if (!isCurrent()) {
     return;
   }
@@ -246,6 +247,7 @@ export function mountSubmission(
   }
   const startController = new AbortController();
   const { signal } = startController;
+  const transport = new AbortController();
   const mount: MountContext = {
     run,
     host,
@@ -257,11 +259,15 @@ export function mountSubmission(
   /* Fire-and-forget, but not silent: this sets the submitting flags before
      it does any work, so a throw would leave the composer generating with no
      stream, no final event and no way back but a reload. */
-  initStream(mount, {
-    resumeStreamId,
-    resumeGenerationCreatedAt,
-    resumeGenerationProtocolVersion: resumeGenerationProtocolVersion ?? 1,
-  }).catch((error: unknown) => {
+  initStream(
+    mount,
+    {
+      resumeStreamId,
+      resumeGenerationCreatedAt,
+      resumeGenerationProtocolVersion: resumeGenerationProtocolVersion ?? 1,
+    },
+    transport.signal,
+  ).catch((error: unknown) => {
     host.logger.error('[useResumableSSE] Failed to start the stream', error);
     host.pane.setIsSubmitting(false);
     host.pane.setShowStopButton(false);
@@ -270,7 +276,15 @@ export function mountSubmission(
 
   return () => {
     host.logger.log('ResumableSSE', 'Cleanup - closing SSE, resetting UI state');
+    const firstTurn = leavingFirstTurn(run);
+    const detachedQueue =
+      !run.runEndPublished &&
+      !resumeStreamId &&
+      isInitialNewConversation(submission) &&
+      host.queue.detachFirstQueue?.(submission, firstTurn);
     startController.abort();
+    // An outstanding first POST can still name the owner of these rows. Only observe its reply.
+    if (!detachedQueue || firstTurn != null) transport.abort();
     // Cleanup on unmount/navigation - close connection but DO NOT abort backend
     // Reset UI state so it doesn't leak to other conversations
     // If user returns to this conversation, useResumeOnLoad will restore the state
@@ -281,7 +295,6 @@ export function mountSubmission(
     // Reset reconnect counter before closing (so abort handler doesn't think we're reconnecting)
     run.reconnectAttempt = 0;
     rememberDetachedRun(run, host);
-    const firstTurn = leavingFirstTurn(run);
     run.stream?.abort();
     run.stream = null;
     // Clear handler maps to prevent memory leaks and stale state

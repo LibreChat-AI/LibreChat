@@ -166,6 +166,8 @@ export interface AgentQueuedTurnLifecycleDeps {
 }
 
 export interface AgentQueuedTurnExecutionAdmission {
+  userMessageId?: string;
+  responseMessageId?: string;
   userId: string;
   tenantId?: string;
   conversationId: string;
@@ -246,6 +248,8 @@ async function settleAgentQueuedTurnExecutionAdmission(
     admissionMode: 'ordinary',
     generationId: input.generationId,
     generationCreatedAt: input.generationCreatedAt,
+    userMessageId: input.userMessageId,
+    responseMessageId: input.responseMessageId,
     ...(source.effectivePredecessorCreatedAt != null && {
       effectivePredecessorCreatedAt: source.effectivePredecessorCreatedAt,
     }),

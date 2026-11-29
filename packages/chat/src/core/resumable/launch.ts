@@ -23,6 +23,7 @@ import {
 } from './start';
 import { GENERATION_PROTOCOL_VERSION, getGenerationProtocolVersion } from '../protocol';
 import { restoreRefusedStart, restoreReleasedSource } from './steers';
+import { isDefiniteSteerRejection } from '../steer/errors';
 
 /**
  * Starts a generation (the POST that returns the stream to attach to) through the host
@@ -36,6 +37,7 @@ export async function startGeneration(
   host: ResumableHost,
   currentSubmission: TSubmission,
   signal?: AbortSignal,
+  transportSignal: AbortSignal | undefined = signal,
 ): Promise<StartGenerationResult | null> {
   const payloadData = createPayload(currentSubmission);
   let { payload } = payloadData;
@@ -68,8 +70,12 @@ export async function startGeneration(
     }
     requestAttempts += 1;
     try {
-      const data = await host.start({ server: url, payload }, { signal });
+      const data = await host.start({ server: url, payload }, { signal: transportSignal });
       if (signal?.aborted) {
+        const owner = getStartGenerationConversationId(data) ?? getStartGenerationStreamId(data);
+        if (owner && !transportSignal?.aborted && !isUnnegotiatedV2StartControl(data)) {
+          host.queue.settleFirstQueue?.(currentSubmission, owner);
+        }
         return null;
       }
       if (isSettledStartResponse(data)) {
@@ -131,6 +137,10 @@ export async function startGeneration(
       break;
     } catch (error) {
       if (signal?.aborted) {
+        const status = toStartGenerationError(error)?.response?.status;
+        if (!transportSignal?.aborted && status !== 409 && isDefiniteSteerRejection(error)) {
+          host.queue.settleFirstQueue?.(currentSubmission, null);
+        }
         return null;
       }
 

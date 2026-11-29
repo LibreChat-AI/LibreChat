@@ -86,6 +86,8 @@ export type QueuedMessage = {
   needsExplicitSend?: boolean;
   /** Set when the user chose "Disable Queue" on this row, so only that choice can undo the hold. */
   heldByUser?: boolean;
+  /** Recovered after a rejected first turn. Stays in the new composer until manually sent. */
+  refusedFirstTurn?: true;
   /** Stable identity for server enqueue/retry. Recovered steer rows also use
    * it to dismiss their parked source; a later recovery attempt gets a fresh
    * identity. */
@@ -140,6 +142,9 @@ export type QueuedTurnAsk = (
 ) => false | void;
 
 export type SettledQueuedTurnReceipt = {
+  generationCreatedAt?: number;
+  userMessageId?: string;
+  responseMessageId?: string;
   clientRequestId: string;
   status: 'admitted' | 'admitted_pending_boundary' | 'indeterminate' | 'cancelled' | 'dead';
   effectivePredecessorCreatedAt?: number;

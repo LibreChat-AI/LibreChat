@@ -5,6 +5,9 @@ import { Constants } from 'librechat-data-provider';
 import { isStoppedRun, resolveDetachedRunEnd, clearMatchingDrainAfterAbort } from '@librechat/chat';
 import {
   abortScrollFamily,
+  detachFirstQueue,
+  settleFirstQueue,
+  requestDetachedResume,
   showStopButtonByIndex,
   submissionByIndex,
   runEndByIndex,
@@ -152,6 +155,22 @@ export default function useResumablePane({
     () => ({
       clearSupersededMarkers: (conversationId, isSameGeneration) =>
         clearSupersededRunMarkers(jotaiStore, conversationId, isSameGeneration),
+      detachFirstQueue: (submission, conversationId) =>
+        detachFirstQueue(
+          jotaiStore,
+          submission.clientRequestId ?? submission.userMessage.messageId,
+          conversationId,
+        ),
+      settleFirstQueue: (submission, conversationId) => {
+        const request = submission.clientRequestId ?? submission.userMessage.messageId;
+        if (settleFirstQueue(jotaiStore, request, conversationId) && conversationId) {
+          jotaiStore.set(detachedRunByConvoId(conversationId), {
+            clientRequestId: submission.clientRequestId,
+            userMessageId: submission.userMessage.messageId,
+          });
+          requestDetachedResume(jotaiStore, conversationId);
+        }
+      },
       isStopped: (conversationId, generationCreatedAt) =>
         isStoppedRun(jotaiStore.get(stopRequestedByConvoId(conversationId)), generationCreatedAt),
       rememberDetachedRun: (conversationId, detachedRun) =>

@@ -218,6 +218,10 @@ export interface ResumableQueue {
   ) => void;
   /** Whether the user stopped this generation. */
   isStopped: (conversationId: string, generationCreatedAt: number) => boolean;
+  /** Removes this first turn's rows from the shared composer, even before its id arrives. */
+  detachFirstQueue?: (submission: TSubmission, conversationId?: string) => boolean;
+  /** Adopts a pending start's rows, or restores them for manual send on a definite refusal. */
+  settleFirstQueue?: (submission: TSubmission, conversationId: string | null) => void;
   /** Records a run the pane left while it was still generating. */
   rememberDetachedRun: (conversationId: string, run: DetachedRun) => void;
 }
