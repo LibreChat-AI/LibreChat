@@ -222,6 +222,40 @@ export function resolveModelStreamError(error: unknown): string | undefined {
     : `${MODEL_STREAM_FALLBACK[failure]}\n${JSON.stringify({ type: MODEL_STREAM_ERROR_TYPES[failure] })}`;
 }
 
+/** Faults of the JavaScript runtime, which no provider SDK uses to report a rejection. */
+const RUNTIME_FAULTS = [TypeError, RangeError, ReferenceError];
+/** Fetch reports its own transport failures as a `TypeError` too. */
+const TRANSPORT_MESSAGES = new Set(['fetch failed', 'terminated']);
+
+/**
+ * Whether a failed model call broke in our own code rather than at the provider: a runtime fault
+ * with no HTTP status and no transport cause, such as a parser reading a field the response
+ * omitted. The provider never refused anything, so nothing the request carried is to blame.
+ */
+export function isInternalModelFault(error: unknown, status?: number): boolean {
+  if (status != null || error == null || typeof error !== 'object') {
+    return false;
+  }
+  if (!RUNTIME_FAULTS.some((Fault) => error instanceof Fault)) {
+    return false;
+  }
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && current != null; depth++) {
+    if (typeof current !== 'object') {
+      break;
+    }
+    const message = readErrorProperty(current, 'message');
+    if (typeof message === 'string' && TRANSPORT_MESSAGES.has(message)) {
+      return false;
+    }
+    if (typeof readErrorProperty(current, 'code') === 'string') {
+      return false;
+    }
+    current = readErrorProperty(current, 'cause');
+  }
+  return true;
+}
+
 /**
  * Provider failure text for OpenAI-compatible responses, which carry raw strings rather than the
  * typed payloads the LibreChat client localizes.

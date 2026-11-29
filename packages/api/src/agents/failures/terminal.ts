@@ -10,6 +10,7 @@ import type { SafeErrorMetadata } from '../../utils/errors';
 import type { ModelErrorTrackerCallback } from './tracker';
 import type { LangChainErrorOptions } from '../errors';
 import {
+  isInternalModelFault,
   resolveLangChainError,
   getModelStreamFailure,
   resolveModelStreamError,
@@ -154,9 +155,12 @@ export function createTerminalRunErrorObserver({
           ? undefined
           : (getProviderErrorMessage(upstreamModelError, maxProviderErrorChars) ??
             getProviderErrorMessage(error, maxProviderErrorChars));
+      /** `internal` lets the client tell our own fault from a refusal it cannot explain, so it
+       *  does not suggest leaving the conversation's files out of a failure they did not cause. */
       return `${UPSTREAM_MODEL_ERROR_FALLBACK}\n${JSON.stringify({
         type: ErrorTypes.UPSTREAM_MODEL_ERROR,
         ...(status != null ? { status } : {}),
+        ...(isInternalModelFault(upstreamModelError, status) ? { internal: true } : {}),
         ...(providerMessage != null ? { message: providerMessage } : {}),
       })}`;
     },
