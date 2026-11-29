@@ -25,6 +25,7 @@ export function useResumeAnnouncements({
   owed,
   processedConvoRef,
   answeredActiveJobRef,
+  unannouncedRef,
   setExternalRunArm,
   setSubmission,
   routeConversationLoaded,
@@ -37,6 +38,8 @@ export function useResumeAnnouncements({
   owed: OwedSuccessorState;
   processedConvoRef: MutableRefObject<string | null>;
   answeredActiveJobRef: MutableRefObject<{ conversationId: string; at: number } | null>;
+  /** The conversation whose pending status read was armed with its history left as it is. */
+  unannouncedRef: MutableRefObject<string | null>;
   setExternalRunArm: (update: (arm: number) => number) => void;
   setSubmission: (submission: TSubmission | null) => void;
   routeConversationLoaded: boolean;
@@ -153,8 +156,10 @@ export function useResumeAnnouncements({
      * An arm for an expected run alone says nothing about history: no run is
      * known to exist, and the status read decides whether one was missed. The
      * receipt signature is left as it was, so the first arm an owed turn causes
-     * still reads as the transition it is.
+     * still reads as the transition it is. A run that read does find is marked
+     * through `unannouncedRef`, and reads the history before it is attached to.
      */
+    unannouncedRef.current = announced ? null : conversationId;
     if (announced) {
       const receiptsTransitioned = lastArmedReceiptSignatureRef.current !== receiptSignature;
       lastArmedReceiptSignatureRef.current = receiptSignature;
@@ -179,6 +184,7 @@ export function useResumeAnnouncements({
     cache,
     processedConvoRef,
     answeredActiveJobRef,
+    unannouncedRef,
     setExternalRunArm,
   ]);
 
@@ -212,6 +218,7 @@ export function useResumeAnnouncements({
     }
     cache.refetchStreamStatus(conversationId);
     cache.invalidateMessages(conversationId);
+    unannouncedRef.current = null;
     processedConvoRef.current = null;
     setExternalRunArm((arm) => arm + 1);
   }, [
@@ -225,6 +232,7 @@ export function useResumeAnnouncements({
     setSubmission,
     cache,
     processedConvoRef,
+    unannouncedRef,
     setExternalRunArm,
   ]);
 }

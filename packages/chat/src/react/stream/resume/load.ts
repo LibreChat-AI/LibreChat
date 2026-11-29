@@ -7,6 +7,7 @@ import {
   isForcedTemporaryRetention,
 } from 'librechat-data-provider';
 import type { TMessage, Agents } from 'librechat-data-provider';
+import type { MissedRun } from './finished';
 import {
   hasSubmissionUserMessage,
   getGenerationProtocolVersion,
@@ -91,8 +92,15 @@ export function useResumeOnLoad(
    * enter a resume→404→resume loop. A genuinely newer handoff has a different
    * createdAt key and remains eligible. */
   const consumedHandoffGenerationRef = useRef<string | null>(null);
-  /** The generation whose missed turn this pane last refetched history for, per conversation. */
-  const drawnRef = useRef<Map<string, number>>(new Map());
+  /** The history read each conversation's last missed run caused. */
+  const drawnRef = useRef<Map<string, MissedRun>>(new Map());
+  /**
+   * The conversation whose status is being asked for an expected run alone. Such an arm leaves
+   * the history as it is, so a run it finds has to read the history before it is attached to.
+   */
+  const unannouncedRef = useRef<string | null>(null);
+  /** The history read asked for before attaching to a run nothing announced. */
+  const precededRef = useRef<{ run: string; askedAt: number; arm: number } | null>(null);
   const restoreResumeBranch = useCallback(
     (resumeState: Agents.ResumeState, messages: TMessage[], activeConversationId: string) => {
       const targetMessageId = getResumeBranchTargetMessageId(resumeState, messages);
@@ -299,6 +307,29 @@ export function useResumeOnLoad(
       return;
     }
 
+    /**
+     * A run found by asking, with nothing having announced it, may not be the first this pane
+     * missed: another can have started and finished since the history was read, and the
+     * submission built here carries that history into the cache when the run ends. So the
+     * history is read first, and the run is attached to once a read asked for after it was
+     * found has landed. A read that failed attaches nothing; the next heartbeat asks again.
+     */
+    if (unannouncedRef.current === conversationId) {
+      const run = `${conversationId}:${streamStatus.createdAt}`;
+      const asked = precededRef.current?.run === run ? precededRef.current : null;
+      const landed =
+        asked != null && (cache.messagesUpdatedAt(conversationId) ?? 0) >= asked.askedAt;
+      if (!landed) {
+        if (asked?.arm !== externalRunArm) {
+          precededRef.current = { run, askedAt: Date.now(), arm: externalRunArm };
+          cache.invalidateMessages(conversationId);
+        }
+        return;
+      }
+      unannouncedRef.current = null;
+      precededRef.current = null;
+    }
+
     /** Still generating: a marker left for this run stays until the resume's stream delivers its
      *  end or its recovery reads it from history, and the resume's start retires a marker left
      *  for any other run, so the job deleted between this read and the attach is not lost. */
@@ -420,6 +451,8 @@ export function useResumeOnLoad(
       processedConvoRef.current = null;
       consumedHandoffGenerationRef.current = null;
       answeredActiveJobRef.current = null;
+      unannouncedRef.current = null;
+      precededRef.current = null;
     }
   }, [conversationId]);
 
@@ -431,6 +464,7 @@ export function useResumeOnLoad(
     owed,
     processedConvoRef,
     answeredActiveJobRef,
+    unannouncedRef,
     setExternalRunArm,
     setSubmission,
     routeConversationLoaded: currentConversation?.conversationId === conversationId,
