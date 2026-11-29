@@ -1,32 +1,31 @@
 import { useSetAtom } from 'jotai';
 import { filesFamily } from '@librechat/chat/react';
+import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { FileSources, QueryKeys } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
-import { deletePreview, failedFileIdsFrom, removeTabAttachmentPresence } from '~/utils';
-import { useDeleteFilesMutation } from '~/data-provider';
+import type { CaptureAttachments, RestoreAttachments } from './useDraftUndo';
+import { deletePreview, removeTabAttachmentPresence } from '~/utils';
 import { clearUploadRecovery } from './useFileHandling';
 import useSetFilesToDelete from './useSetFilesToDelete';
+import useFileTrash from './useFileTrash';
+export type OnTrashed = (ids: string[], reattach?: RestoreAttachments) => void;
 
-export default function useDeleteFilesFromTable() {
+export default function useDeleteFilesFromTable(
+  onTrashed?: OnTrashed,
+  capture?: CaptureAttachments,
+) {
   const queryClient = useQueryClient();
   const setFiles = useSetAtom(filesFamily(0));
   const setFilesToDelete = useSetFilesToDelete();
-  const mutation = useDeleteFilesMutation();
+  const mutation = useFileTrash('trashFile');
 
   async function deleteFiles(files: TFile[]) {
+    const reattach = capture?.(files);
     let failed: Set<string>;
     try {
-      const result = await mutation.mutateAsync({
-        files: files.map(({ file_id, filepath, source, embedded, temp_file_id }) => ({
-          file_id,
-          filepath: filepath ?? '',
-          source: source ?? FileSources.local,
-          embedded: embedded ?? false,
-          temp_file_id,
-        })),
-      });
-      failed = new Set(failedFileIdsFrom(result));
+      const result = await mutation.mutateAsync(files.map((file) => file.file_id));
+      failed = new Set(result.failed);
+      if (result.changed.length) onTrashed?.(result.changed, reattach);
     } catch {
       failed = new Set(files.map((file) => file.file_id));
     }

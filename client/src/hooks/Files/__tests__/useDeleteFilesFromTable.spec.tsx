@@ -1,51 +1,52 @@
+import { createStore, Provider } from 'jotai';
+import { filesFamily } from '@librechat/chat/react';
 import { act, renderHook } from '@testing-library/react';
+import { request, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TFile } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import useDeleteFilesFromTable from '../useDeleteFilesFromTable';
 
-const mockDelete = jest.fn();
-const mockClearRecovery = jest.fn();
-jest.mock('~/data-provider', () => ({
-  useDeleteFilesMutation: () => ({ mutateAsync: mockDelete }),
-}));
-jest.mock('../useFileHandling', () => ({
-  clearUploadRecovery: (id: string) => mockClearRecovery(id),
-}));
-
-const files = ['failed', 'deleted'].map((file_id) => ({ file_id }) as TFile);
+const files = ['failed', 'deleted'].map((file_id) => ({ file_id, filename: file_id }) as TFile);
 
 function setup() {
+  const store = createStore();
+  const pane = filesFamily(0);
+  store.set(pane, new Map(files.map((file) => [file.file_id, { ...file, size: 5, progress: 1 }])));
   const client = new QueryClient();
-  const refresh = jest.spyOn(client, 'invalidateQueries');
+  client.setQueryData([QueryKeys.files], files);
   const { result } = renderHook(useDeleteFilesFromTable, {
     wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <Provider store={store}>
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      </Provider>
     ),
   });
-  return { result, refresh };
+  return { result, client, remaining: () => [...store.get(pane).keys()] };
 }
 
 describe('useDeleteFilesFromTable', () => {
-  beforeEach(() => jest.clearAllMocks());
+  afterEach(() => jest.restoreAllMocks());
 
-  it('keeps failed files available for retry and clears only confirmed attachment state', async () => {
-    mockDelete.mockResolvedValue({ failedFileIds: ['failed'], deletedFileIds: ['deleted'] });
-    const { result, refresh } = setup();
+  it('removes acknowledged files from the cache and composer and leaves failures available for retry', async () => {
+    jest.spyOn(request, 'post').mockResolvedValue({ failed: ['failed'], changed: ['deleted'] });
+    const { result, remaining, client } = setup();
     await act(async () => {
       expect(await result.current.deleteFiles(files)).toEqual(new Set(['failed']));
     });
-    expect(mockClearRecovery.mock.calls).toEqual([['deleted']]);
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(remaining()).toEqual(['failed']);
+    expect(client.getQueryData([QueryKeys.files])).toEqual([files[0]]);
+    expect(client.getQueryState([QueryKeys.files])?.isInvalidated).toBe(true);
   });
 
   it('refreshes an ambiguous failure and preserves attachment state', async () => {
-    mockDelete.mockRejectedValue(new Error('Connection lost'));
-    const { result, refresh } = setup();
+    jest.spyOn(request, 'post').mockRejectedValue(new Error('Connection lost'));
+    const { result, remaining, client } = setup();
     await act(async () => {
       expect(await result.current.deleteFiles(files)).toEqual(new Set(['failed', 'deleted']));
     });
-    expect(mockClearRecovery).not.toHaveBeenCalled();
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(remaining()).toEqual(['failed', 'deleted']);
+    expect(client.getQueryData([QueryKeys.files])).toEqual(files);
+    expect(client.getQueryState([QueryKeys.files])?.isInvalidated).toBe(true);
   });
 });

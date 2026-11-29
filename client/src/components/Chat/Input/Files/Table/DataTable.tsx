@@ -33,6 +33,9 @@ import { cn } from '~/utils';
 
 const sortLabels = { asc: 'ascending', desc: 'descending', none: undefined } as const;
 
+import type { CaptureAttachments } from '~/hooks/Files/useDraftUndo';
+import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
+
 const ESTIMATED_ROW_HEIGHT = 60;
 
 type Style = {
@@ -42,13 +45,21 @@ type Style = {
   zIndex?: number;
 };
 
-export default function DataTable({ data }: { data: TFile[] }) {
+export default function DataTable({
+  data,
+  onTrashed,
+  capture,
+}: {
+  data: TFile[];
+  onTrashed?: OnTrashed;
+  capture?: CaptureAttachments;
+}) {
   const localize = useLocalize();
   const [isDeleting, setIsDeleting] = useState(false);
   const [snapshot, setSnapshot] = useState<TFile[]>([]);
   const bulkTrigger = useRef<HTMLButtonElement>(null);
   const [hasFailure, setHasFailure] = useState(false);
-  const { deleteFiles } = useDeleteFilesFromTable();
+  const { deleteFiles } = useDeleteFilesFromTable(onTrashed, capture);
 
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   const remove = useCallback(
