@@ -72,15 +72,35 @@ function clampMap(map: SchemaNode, memo: ClampMemo): SchemaNode {
   return next ?? map;
 }
 
-function clampKeyword(
-  key: string,
+/** Marks a keyword the copy leaves out. */
+const OMIT = Symbol('omit');
+
+/**
+ * An oversized `maxLength` drops to the cap, unless the node's `minLength` is above the cap too:
+ * lowering it would leave no valid string, so the bound is left out and the tool's own schema
+ * keeps enforcing it at execution.
+ */
+function clampMaxLength(
+  node: SchemaNode,
   value: SchemaValue | undefined,
+): SchemaValue | undefined | typeof OMIT {
+  if (typeof value !== 'number' || value <= MAX_TOOL_SCHEMA_STRING_LENGTH) {
+    return value;
+  }
+  const { minLength } = node;
+  return typeof minLength === 'number' && minLength > MAX_TOOL_SCHEMA_STRING_LENGTH
+    ? OMIT
+    : MAX_TOOL_SCHEMA_STRING_LENGTH;
+}
+
+function clampKeyword(
+  node: SchemaNode,
+  key: string,
   memo: ClampMemo,
-): SchemaValue | undefined {
+): SchemaValue | undefined | typeof OMIT {
+  const value = node[key];
   if (key === 'maxLength') {
-    return typeof value === 'number' && value > MAX_TOOL_SCHEMA_STRING_LENGTH
-      ? MAX_TOOL_SCHEMA_STRING_LENGTH
-      : value;
+    return clampMaxLength(node, value);
   }
   if (SUBSCHEMA_KEYWORDS.has(key)) {
     return clampSubschema(value, memo);
@@ -105,9 +125,14 @@ function clampNode(node: SchemaNode, memo: ClampMemo): SchemaNode {
   let next: SchemaNode | undefined;
   for (const key of Object.keys(node)) {
     const value = node[key];
-    const clamped = clampKeyword(key, value, memo);
-    if (clamped !== value) {
-      next ??= { ...node };
+    const clamped = clampKeyword(node, key, memo);
+    if (clamped === value) {
+      continue;
+    }
+    next ??= { ...node };
+    if (clamped === OMIT) {
+      delete next[key];
+    } else {
       next[key] = clamped;
     }
   }
@@ -117,7 +142,8 @@ function clampNode(node: SchemaNode, memo: ClampMemo): SchemaNode {
 }
 
 /**
- * Returns `schema` with every `maxLength` above `MAX_TOOL_SCHEMA_STRING_LENGTH` lowered to it,
+ * Returns `schema` with every `maxLength` above `MAX_TOOL_SCHEMA_STRING_LENGTH` lowered to it
+ * (or left out where a `minLength` above the cap would make the lowered bound unsatisfiable),
  * walking subschemas only (so a `default` or `enum` value shaped like a schema is left alone).
  * The input is never written to: changed nodes are copied, and a schema that needs no change
  * is returned as the same object.

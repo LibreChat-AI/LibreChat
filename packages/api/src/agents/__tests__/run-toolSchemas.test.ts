@@ -3,9 +3,18 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { convertToOpenAITool } from '@langchain/core/utils/function_calling';
-import type { LCTool, LCToolRegistry, SubagentTaskConfig } from '@librechat/agents';
+import {
+  createGraph,
+  Providers,
+  initializeModel,
+  buildChildInputs,
+  isGraphSubagentConfig,
+  InMemorySubagentTaskStore,
+  resolveSubagentConfigEntries,
+} from '@librechat/agents';
+import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { StandardGraph } from '@librechat/agents';
 import type { OpenAPIV3 } from 'openapi-types';
 import {
   buildToolRegistryFromAgentOptions,
@@ -17,54 +26,6 @@ import { getToolDefinition } from '~/tools/registry/definitions';
 import { registerCodeExecutionTools } from '~/agents/tools';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { createRun } from '~/agents/run';
-
-jest.mock('winston', () => ({
-  createLogger: jest.fn(() => ({
-    debug: jest.fn(),
-    warn: jest.fn(),
-    error: jest.fn(),
-    info: jest.fn(),
-  })),
-  format: Object.assign(
-    jest.fn((fn) => () => ({ transform: fn })),
-    {
-      combine: jest.fn(),
-      colorize: jest.fn(),
-      simple: jest.fn(),
-      label: jest.fn(),
-      timestamp: jest.fn(),
-      printf: jest.fn(),
-      errors: jest.fn(),
-      splat: jest.fn(),
-      json: jest.fn(),
-    },
-  ),
-  addColors: jest.fn(),
-  transports: { Console: jest.fn(), DailyRotateFile: jest.fn(), File: jest.fn() },
-}));
-
-jest.mock('@librechat/data-schemas', () => ({
-  ...jest.requireActual('@librechat/data-schemas'),
-  logger: { debug: jest.fn(), warn: jest.fn(), error: jest.fn(), info: jest.fn() },
-}));
-
-jest.mock('@librechat/agents', () => {
-  const actual = jest.requireActual('@librechat/agents');
-  return {
-    ...actual,
-    Run: {
-      create: jest.fn().mockResolvedValue({
-        processStream: jest.fn().mockResolvedValue(undefined),
-      }),
-    },
-  };
-});
-
-jest.mock('~/agents/checkpointer', () => ({
-  getAgentCheckpointer: jest.fn().mockResolvedValue({}),
-}));
-
-import { Run, InMemorySubagentTaskStore, createSchemaOnlyTools } from '@librechat/agents';
 
 const OVERSIZED = 50_000;
 const MCP_TOOL = 'create_issue';
@@ -191,14 +152,16 @@ function collectMaxLengths(value: unknown, found: number[] = []): number[] {
   return found;
 }
 
+const MODEL = 'openai.gpt-oss-120b-1:0';
+
 function makeAgent(toolDefinitions: LCTool[], toolRegistry: LCToolRegistry) {
   return {
     id: 'agent_1',
-    provider: 'bedrock',
-    endpoint: 'bedrock',
-    model: 'openai.gpt-oss-120b-1:0',
+    provider: Providers.BEDROCK,
+    endpoint: Providers.BEDROCK,
+    model: MODEL,
     tools: [],
-    model_parameters: { model: 'openai.gpt-oss-120b-1:0' },
+    model_parameters: { model: MODEL },
     maxContextTokens: 100_000,
     toolContextMap: {},
     subagents: { enabled: true, allowSelf: true },
@@ -207,69 +170,98 @@ function makeAgent(toolDefinitions: LCTool[], toolRegistry: LCToolRegistry) {
   };
 }
 
-interface CapturedAgentInput {
-  toolDefinitions?: LCTool[];
-  toolRegistry?: LCToolRegistry;
-  subagentConfigs?: Array<{
-    agentInputs?: { toolDefinitions?: LCTool[]; toolRegistry?: LCToolRegistry };
-  }>;
+interface ConverseToolSpec {
+  toolSpec: { name: string; inputSchema: { json: object } };
 }
 
-async function captureAgentInput(
+type AgentContext = NonNullable<ReturnType<StandardGraph['agentContexts']['get']>>;
+
+/**
+ * The Converse `toolConfig` a real Bedrock chat model builds from the tools the SDK graph binds
+ * for one agent context. Building the request parameters makes no network call.
+ */
+function bedrockToolSpecs(graph: StandardGraph, context: AgentContext): ConverseToolSpec[] {
+  /** The graph's own binding step (private in the SDK typings), as its model node calls it. */
+  const tools = graph['getPreparedToolsForBinding'](context);
+  const model = initializeModel({
+    provider: Providers.BEDROCK,
+    clientOptions: {
+      model: MODEL,
+      region: 'us-east-1',
+      credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
+    },
+    tools,
+  }) as unknown as {
+    config: object;
+    bound: { invocationParams(options: object): { toolConfig?: { tools: ConverseToolSpec[] } } };
+  };
+  return model.bound.invocationParams(model.config).toolConfig?.tools ?? [];
+}
+
+interface SentTools {
+  parent: ConverseToolSpec[];
+  children: ConverseToolSpec[][];
+}
+
+/**
+ * Creates the real run, marks deferred tools as discovered (as a `tool_search` result would),
+ * and returns what Bedrock receives for the parent and for each subagent child graph.
+ */
+async function sendToBedrock(
   toolDefinitions: LCTool[],
   toolRegistry: LCToolRegistry,
-): Promise<CapturedAgentInput> {
-  const subagentTasks: SubagentTaskConfig = {
-    store: new InMemorySubagentTaskStore(),
-    scopeId: 'owner:thread',
-  };
-  await createRun({
+  discovered: string[] = [],
+): Promise<SentTools> {
+  const run = await createRun({
     agents: [makeAgent(toolDefinitions, toolRegistry)] as never,
     signal: new AbortController().signal,
     streaming: true,
     streamUsage: true,
-    subagentTasks,
+    subagentTasks: { store: new InMemorySubagentTaskStore(), scopeId: 'owner:thread' },
   });
-  const createMock = Run.create as jest.Mock;
-  expect(createMock).toHaveBeenCalledTimes(1);
-  const config = createMock.mock.calls[0][0] as { graphConfig: { agents: CapturedAgentInput[] } };
-  return config.graphConfig.agents[0];
+  const graph = run.Graph as StandardGraph;
+  const context = graph.agentContexts.get('agent_1');
+  if (context == null) {
+    throw new Error('Agent context missing');
+  }
+  context.markToolsAsDiscovered(discovered);
+  const children = resolveSubagentConfigEntries(context.subagentConfigs ?? [], context).flatMap(
+    (entry, index) => {
+      if (isGraphSubagentConfig(entry)) {
+        return [];
+      }
+      const childInputs = buildChildInputs(entry, `child_${index}`, 1, true);
+      const child = createGraph({ kind: 'standard', input: { agents: [childInputs] } });
+      const childContext = child.agentContexts.get(childInputs.agentId);
+      if (childContext == null) {
+        return [];
+      }
+      childContext.markToolsAsDiscovered(discovered);
+      return [bedrockToolSpecs(child, childContext)];
+    },
+  );
+  return { parent: bedrockToolSpecs(graph, context), children };
 }
 
-/** Everything the agent can bind: listed definitions, deferred registry entries, child graphs. */
-function modelFacingDefinitions(input: CapturedAgentInput): LCTool[] {
-  const children = (input.subagentConfigs ?? []).flatMap((config) => [
-    ...(config.agentInputs?.toolDefinitions ?? []),
-    ...(config.agentInputs?.toolRegistry?.values() ?? []),
-  ]);
-  return [...(input.toolDefinitions ?? []), ...(input.toolRegistry?.values() ?? []), ...children];
-}
-
-/** The provider-format tool payload the SDK binds from schema-only definitions. */
-function providerPayload(definitions: LCTool[]) {
-  return createSchemaOnlyTools(definitions).map((tool) => convertToOpenAITool(tool));
+function findSpec(specs: ConverseToolSpec[], name: string): ConverseToolSpec | undefined {
+  return specs.find((spec) => spec.toolSpec.name === name);
 }
 
 describe('createRun tool schema maxLength cap', () => {
-  beforeEach(() => jest.clearAllMocks());
-
   it('clamps an MCP tool schema with a nested oversized maxLength', async () => {
     const mcp = await buildMCPDefinition(false);
     const sourceSnapshot = JSON.stringify(mcp.parameters);
     expect(collectMaxLengths(mcp.parameters)).toContain(OVERSIZED);
 
-    const input = await captureAgentInput([mcp], new Map([[mcp.name, mcp]]));
-    const sent = input.toolDefinitions?.find((definition) => definition.name === mcp.name);
+    const sent = await sendToBedrock([mcp], new Map([[mcp.name, mcp]]));
+    const spec = findSpec(sent.parent, mcp.name);
 
-    expect(collectMaxLengths(sent?.parameters)).toEqual([
+    expect(collectMaxLengths(spec?.toolSpec.inputSchema.json)).toEqual([
       256,
       MAX_TOOL_SCHEMA_STRING_LENGTH,
       MAX_TOOL_SCHEMA_STRING_LENGTH,
       MAX_TOOL_SCHEMA_STRING_LENGTH,
     ]);
-    expect(input.toolRegistry?.get(mcp.name)).toBe(sent);
-    const [payload] = providerPayload(sent ? [sent] : []);
-    expect(Math.max(...collectMaxLengths(payload))).toBe(MAX_TOOL_SCHEMA_STRING_LENGTH);
     expect(JSON.stringify(mcp.parameters)).toBe(sourceSnapshot);
   });
 
@@ -278,10 +270,10 @@ describe('createRun tool schema maxLength cap', () => {
     const sourceSnapshot = JSON.stringify(action.parameters);
     expect(collectMaxLengths(action.parameters)).toContain(OVERSIZED);
 
-    const input = await captureAgentInput([action], new Map([[action.name, action]]));
-    const sent = input.toolDefinitions?.find((definition) => definition.name === action.name);
+    const sent = await sendToBedrock([action], new Map([[action.name, action]]));
+    const spec = findSpec(sent.parent, action.name);
 
-    expect(collectMaxLengths(sent?.parameters).sort((a, b) => a - b)).toEqual([
+    expect(collectMaxLengths(spec?.toolSpec.inputSchema.json).sort((a, b) => a - b)).toEqual([
       40,
       MAX_TOOL_SCHEMA_STRING_LENGTH,
     ]);
@@ -312,18 +304,28 @@ describe('createRun tool schema maxLength cap', () => {
     for (const definition of [...native, deferredMCP, action, toolSearch]) {
       toolRegistry.set(definition.name, definition);
     }
-    const toolDefinitions = [...codeDefinitions, ...native, action, toolSearch];
+    const toolDefinitions = [...codeDefinitions, ...native, deferredMCP, action, toolSearch];
 
-    const input = await captureAgentInput(toolDefinitions, toolRegistry);
-    const sent = modelFacingDefinitions(input);
-    const sentNames = new Set(sent.map((definition) => definition.name));
+    const sent = await sendToBedrock(toolDefinitions, toolRegistry, [deferredMCP.name]);
+    const parentNames = new Set(sent.parent.map((spec) => spec.toolSpec.name));
 
-    for (const name of [CHECK_BACKGROUND_TASK_NAME, deferredMCP.name, action.name, 'bash_tool']) {
-      expect(sentNames.has(name)).toBe(true);
+    for (const name of [
+      CHECK_BACKGROUND_TASK_NAME,
+      deferredMCP.name,
+      action.name,
+      'bash_tool',
+      'subagent',
+      toolSearch.name,
+    ]) {
+      expect(parentNames.has(name)).toBe(true);
     }
-    const lengths = collectMaxLengths(providerPayload(sent));
-    expect(lengths.length).toBeGreaterThan(0);
-    expect(lengths.filter((length) => length > MAX_TOOL_SCHEMA_STRING_LENGTH)).toEqual([]);
+    expect(sent.children.length).toBeGreaterThan(0);
+    for (const specs of [sent.parent, ...sent.children]) {
+      const lengths = collectMaxLengths(specs);
+      expect(lengths.length).toBeGreaterThan(0);
+      expect(lengths.filter((length) => length > MAX_TOOL_SCHEMA_STRING_LENGTH)).toEqual([]);
+    }
+    expect(sent.children.some((specs) => findSpec(specs, deferredMCP.name) != null)).toBe(true);
     expect(collectMaxLengths(deferredMCP.parameters)).toContain(OVERSIZED);
   });
 });

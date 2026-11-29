@@ -67,6 +67,28 @@ describe('clampSchemaMaxLength', () => {
     });
   });
 
+  it('leaves out an oversized maxLength when its minLength is above the cap too', () => {
+    const source = deepFreeze({
+      type: 'object',
+      properties: {
+        long: { type: 'string', minLength: 20_000, maxLength: over },
+        short: { type: 'string', minLength: 10, maxLength: over },
+      },
+    });
+    expect(clampSchemaMaxLength(source)).toEqual({
+      type: 'object',
+      properties: {
+        long: { type: 'string', minLength: 20_000 },
+        short: { type: 'string', minLength: 10, maxLength: MAX_TOOL_SCHEMA_STRING_LENGTH },
+      },
+    });
+    expect((source.properties as Frozen).long).toEqual({
+      type: 'string',
+      minLength: 20_000,
+      maxLength: over,
+    });
+  });
+
   it('never writes to the source schema', () => {
     const source = nestedSchema();
     const snapshot = JSON.parse(JSON.stringify(source));
