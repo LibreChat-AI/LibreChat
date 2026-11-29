@@ -9,7 +9,7 @@ import type {
   DeleteResult,
   FilterQuery,
   Model,
-  SortOrder,
+  PipelineStage,
   Types,
   UpdateQuery,
 } from 'mongoose';
@@ -3825,62 +3825,6 @@ export function createConversationMethods(
   }
 
   /**
-   * Conversations with a file on any of this user's messages. A message holds files in
-   * three places: uploads on `files`, tool and assistant output on `attachments` (a stored
-   * file, or a download-only one the client renders by its `filepath`), and content parts
-   * in every shape replay reads (a steer's `files`, a provider-native `file` or
-   * `image_file`, or a bare `file_id`).
-   */
-  async function getMessageFileConversationIds(user: string): Promise<string[] | null> {
-    const Message = mongoose.models.Message as Model<IMessage> | undefined;
-    if (!Message) {
-      return null;
-    }
-    return Message.find({
-      user,
-      $or: [
-        { 'files.0': { $exists: true } },
-        { 'attachments.file_id': { $type: 'string' } },
-        { 'attachments.filepath': { $type: 'string', $gt: '' } },
-        { 'content.files.0': { $exists: true } },
-        { 'content.file.file_id': { $type: 'string' } },
-        { 'content.image_file.file_id': { $type: 'string' } },
-        { 'content.file_id': { $type: 'string' } },
-      ],
-    }).distinct('conversationId');
-  }
-
-  /**
-   * The conversations this user is actively sharing.
-   *
-   * Shared state is not a field on the conversation: it is a live link that can expire,
-   * so a denormalized flag would keep saying "shared" after a link lapsed. This asks the
-   * links themselves, indexed by `{ user, conversationId }`, and returns `null` when the
-   * deployment has sharing switched off so the caller can tell "no links" from "not
-   * applicable".
-   */
-  async function getSharedConversationIds(user: string): Promise<string[] | null> {
-    const SharedLink = mongoose.models.SharedLink as Model<ISharedLink> | undefined;
-    if (!SharedLink) {
-      return null;
-    }
-    if (!allowSharedLinks) {
-      return null;
-    }
-
-    /* Distinct, not find: the only thing this caller can use is the set of IDs, so the
-       server dedupes and returns nothing else. Covered by `{ user, conversationId }`. */
-    const sharedIds = await SharedLink.find({
-      user,
-      ...activeExpirationFilter<ISharedLink>(),
-    }).distinct('conversationId');
-
-    return sharedIds.filter(
-      (conversationId): conversationId is string => typeof conversationId === 'string',
-    );
-  }
-
-  /**
    * Retrieves conversations using cursor-based pagination.
    */
   async function getConvosByCursor(
@@ -3962,39 +3906,9 @@ export function createConversationMethods(
       filters.push({ endpoint: { $in: endpoints } } as FilterQuery<IConversation>);
     }
 
-    /* The two facet lookups are independent user-scoped reads, so they start together
-       instead of adding their latencies on every page that combines them. */
-    const [messageFileIds, activeShares] = await Promise.all([
-      hasFiles === true ? getMessageFileConversationIds(user) : null,
-      sharedOnly === true ? getSharedConversationIds(user) : null,
-    ]);
-
-    /* Attachments are not one field: the standard flow rides them on messages, imports
-       can land them on the conversation, and `files` is absent or `[]` when empty. The
-       conversation-side predicate alone would miss every ordinary chat with an upload,
-       so the message-side conversation IDs are OR-matched in. */
-    if (hasFiles === true) {
-      const orClauses: FilterQuery<IConversation>[] = [
-        { files: { $exists: true, $not: { $size: 0 } } } as FilterQuery<IConversation>,
-      ];
-      if (messageFileIds != null && messageFileIds.length > 0) {
-        orClauses.push({ conversationId: { $in: messageFileIds } } as FilterQuery<IConversation>);
-      }
-      filters.push({ $or: orClauses } as FilterQuery<IConversation>);
-    }
-
-    /* When this filter runs, the page's rows are already known to be shared, so the set
-       is kept and used to mark `isShared` directly instead of issuing a second
-       SharedLink query after the conversation query for the same answers. */
-    let sharedIds: Set<string> | null = null;
-    if (sharedOnly === true) {
-      /* Nothing shared, or sharing switched off, means nothing can match. Returning early
-         also keeps an empty `$in` out of the query, which would match every document. */
-      if (activeShares == null || activeShares.length === 0) {
-        return { conversations: [], nextCursor: null };
-      }
-      sharedIds = new Set(activeShares);
-      filters.push({ conversationId: { $in: activeShares } } as FilterQuery<IConversation>);
+    const SharedLink = mongoose.models.SharedLink;
+    if (sharedOnly && (!allowSharedLinks || !SharedLink)) {
+      return { conversations: [], nextCursor: null };
     }
 
     filters.push(getVisibleConversationRetentionFilter());
@@ -4133,24 +4047,79 @@ export function createConversationMethods(
       filters.length === 1 ? filters[0] : ({ $and: filters } as FilterQuery<IConversation>);
 
     try {
-      const sortOrder: SortOrder = finalSortDirection === 'asc' ? 1 : -1;
-      const sortObj: Record<string, SortOrder> = { [finalSortBy]: sortOrder };
+      const sortOrder: 1 | -1 = finalSortDirection === 'asc' ? 1 : -1;
+      const sortObj: Record<string, 1 | -1> = { [finalSortBy]: sortOrder };
 
       if (finalSortBy !== secondaryField) {
         sortObj[secondaryField] = sortOrder;
       }
       sortObj._id = sortOrder;
 
-      const convos = await Conversation.find(query)
-        /* `isArchived` rides along so a row can offer archive or restore from its own state:
-           the sidebar lists archived and unarchived chats in the same session, and the
-           active list also carries the unarchived pins beside them. */
-        .select(
-          'conversationId endpoint title titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces',
-        )
-        .sort(sortObj)
-        .limit(pageSize + 1)
-        .lean<IConversation[]>();
+      const fields =
+        'conversationId endpoint title titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
+      const facets: PipelineStage[] = [];
+      // Joined collections do not inherit the conversation model's tenant middleware.
+      const lookup = (from: string, filter: PipelineStage.Match['$match']): PipelineStage => ({
+        $lookup: {
+          from,
+          localField: 'conversationId',
+          foreignField: 'conversationId',
+          let: { tenant: { $ifNull: ['$tenantId', null] } },
+          pipeline: [
+            {
+              $match: {
+                ...filter,
+                user,
+                $expr: { $eq: [{ $ifNull: ['$tenantId', null] }, '$$tenant'] },
+              },
+            },
+            { $limit: 1 },
+            { $project: { _id: 1 } },
+          ],
+          as: 'facetMatch',
+        },
+      });
+      if (sharedOnly) {
+        facets.push(lookup(SharedLink.collection.name, activeExpirationFilter()), {
+          $match: { 'facetMatch.0': { $exists: true } },
+        });
+      }
+      if (hasFiles) {
+        const files = { files: { $exists: true, $not: { $size: 0 } } };
+        const Message = mongoose.models.Message;
+        if (Message) {
+          facets.push(
+            lookup(Message.collection.name, {
+              $or: [
+                { 'files.0': { $exists: true } },
+                { 'attachments.file_id': { $type: 'string' } },
+                { 'attachments.filepath': { $type: 'string', $gt: '' } },
+                { 'content.files.0': { $exists: true } },
+                { 'content.file.file_id': { $type: 'string' } },
+                { 'content.image_file.file_id': { $type: 'string' } },
+                { 'content.file_id': { $type: 'string' } },
+              ],
+            }),
+            { $match: { $or: [files, { 'facetMatch.0': { $exists: true } }] } },
+          );
+        } else {
+          facets.push({ $match: files });
+        }
+      }
+
+      const convos = facets.length
+        ? await Conversation.aggregate<IConversation>([
+            { $match: query },
+            { $sort: sortObj },
+            ...facets,
+            { $limit: pageSize + 1 },
+            { $project: Object.fromEntries(fields.split(' ').map((field) => [field, 1])) },
+          ])
+        : await Conversation.find(query)
+            .select(fields)
+            .sort(sortObj)
+            .limit(pageSize + 1)
+            .lean<IConversation[]>();
 
       let nextCursor: string | null = null;
       if (convos.length > pageSize) {
@@ -4190,9 +4159,9 @@ export function createConversationMethods(
         convo.codeDecisionListed = true;
       }
 
-      if (sharedIds != null) {
+      if (sharedOnly) {
         for (const convo of convos) {
-          convo.isShared = sharedIds.has(convo.conversationId);
+          convo.isShared = true;
         }
       } else {
         await attachSharedFlags(user, convos);
