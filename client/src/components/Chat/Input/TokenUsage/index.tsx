@@ -1,19 +1,87 @@
-import { memo, useRef } from 'react';
-import * as Ariakit from '@ariakit/react';
-import { TooltipAnchor } from '@librechat/client';
+import { memo } from 'react';
+import { useAtom } from 'jotai';
+import { Spinner } from '@librechat/client';
+import { Constants } from 'librechat-data-provider';
+import {
+  CompactAction,
+  ContextBreakdown as Breakdown,
+  ContextGauge as Gauge,
+  ContextUsagePopover as UsagePopover,
+} from '@librechat/chat/components';
 import type { TConversation } from 'librechat-data-provider';
+import type { TokenUsageView } from '~/hooks/Chat/useTokenUsage';
 import type { CurrencyConfig } from '~/utils';
-import { formatTokens, formatCost, cn } from '~/utils';
+import useCompactConversation, { supportsCompaction } from '~/hooks/Chat/useCompactConversation';
+import { useGetLangfuseSessionLinkQuery, useGetStartupConfig } from '~/data-provider';
 import useTokenUsage from '~/hooks/Chat/useTokenUsage';
-import { useGetStartupConfig } from '~/data-provider';
+import { contextBreakdownExpandedAtom } from './store';
+import { formatTokens } from '~/utils';
 import { useLocalize } from '~/hooks';
-import Breakdown from './Breakdown';
-import Gauge from './Gauge';
 
 interface TokenUsageProps {
   index: number;
   conversation: TConversation | null;
   isSubmitting: boolean;
+}
+
+interface ContextCardProps {
+  view: TokenUsageView;
+  conversationId: string;
+  isSubmitting: boolean;
+  showCost: boolean;
+  currency?: CurrencyConfig;
+  langfuseConnectionAccess: boolean;
+  compaction: ReturnType<typeof useCompactConversation>;
+  compactionAvailable: boolean;
+}
+
+/** The context half of the card. Mounted only while the card is open, so the
+ *  Langfuse session link resolves on demand rather than per conversation. */
+function ContextCard({
+  view,
+  conversationId,
+  isSubmitting,
+  showCost,
+  currency,
+  langfuseConnectionAccess,
+  compaction,
+  compactionAvailable,
+}: ContextCardProps) {
+  const [breakdownExpanded, setBreakdownExpanded] = useAtom(contextBreakdownExpandedAtom);
+  const canResolveLangfuseSession =
+    langfuseConnectionAccess &&
+    !isSubmitting &&
+    conversationId !== '' &&
+    conversationId !== Constants.NEW_CONVO &&
+    conversationId !== Constants.PENDING_CONVO;
+  const { data: langfuseSession } = useGetLangfuseSessionLinkQuery(
+    conversationId,
+    canResolveLangfuseSession,
+  );
+
+  return (
+    <>
+      <Breakdown
+        view={view}
+        showCost={showCost}
+        currency={currency}
+        langfuseSessionUrl={langfuseSession?.url ?? undefined}
+        expanded={breakdownExpanded}
+        onExpandedChange={setBreakdownExpanded}
+      />
+      {compactionAvailable && (
+        <>
+          <div className="border-border-light border-t" role="separator" />
+          <CompactAction
+            reclaimableTokens={view.compactionReclaim}
+            compact={compaction.compact}
+            canCompact={compaction.canCompact}
+            isCompacting={compaction.isCompacting}
+          />
+        </>
+      )}
+    </>
+  );
 }
 
 function TokenUsageIndicator({
@@ -22,91 +90,76 @@ function TokenUsageIndicator({
   isSubmitting,
   showCost,
   currency,
+  langfuseConnectionAccess,
+  compactionEnabled,
 }: TokenUsageProps & {
   showCost: boolean;
   currency?: CurrencyConfig;
+  langfuseConnectionAccess: boolean;
+  compactionEnabled: boolean;
 }) {
   const localize = useLocalize();
   const view = useTokenUsage({ index, conversation, isSubmitting });
-  const popover = Ariakit.usePopoverStore({ placement: 'top' });
-  const disclosureRef = useRef<HTMLButtonElement>(null);
+  /** Owned here, not in the popover: `unmountOnHide` would otherwise lose the
+   *  in-flight state the moment the pointer leaves. */
+  const compaction = useCompactConversation();
+  const compactionAvailable = compactionEnabled && supportsCompaction(conversation?.endpoint);
+  const conversationId = conversation?.conversationId ?? '';
+  const hasContext = view.usedTokens > 0;
 
-  /** Hide until the branch has data — keeps a fresh, message-less chat clean and
-   *  lets the indicator animate into view once the first tokens land. */
-  if (view.usedTokens <= 0) {
+  if (!hasContext) {
     return null;
   }
 
   const hasMax = view.maxTokens != null && view.maxTokens > 0;
-  const ariaLabel = hasMax
+  const usageAriaLabel = hasMax
     ? localize('com_ui_context_usage_label', {
         0: formatTokens(view.usedTokens),
         1: formatTokens(view.maxTokens ?? 0),
         2: String(Math.round(view.percent)),
       })
     : localize('com_ui_context_usage_label_unknown', { 0: formatTokens(view.usedTokens) });
-
-  const snapshotSummary = hasMax
-    ? localize('com_ui_context_usage_snapshot', {
-        0: formatTokens(view.usedTokens),
-        1: formatTokens(view.maxTokens ?? 0),
-        2: String(Math.round(view.percent)),
-      })
-    : localize('com_ui_context_usage_snapshot_unknown', { 0: formatTokens(view.usedTokens) });
-  const snapshot =
-    showCost && view.hasUsage && view.branchUsage.costKnown
-      ? `${snapshotSummary} · ${formatCost(view.branchCost, currency)}`
-      : snapshotSummary;
+  const ariaLabel = compaction.isCompacting
+    ? localize('com_ui_context_compacting')
+    : usageAriaLabel;
 
   return (
-    <>
-      <TooltipAnchor
-        description={snapshot}
-        side="top"
-        render={
-          <Ariakit.PopoverDisclosure
-            ref={disclosureRef}
-            store={popover}
-            type="button"
-            data-testid="token-usage"
-            aria-label={ariaLabel}
-            aria-haspopup="dialog"
-            className={cn(
-              'flex size-9 items-center justify-center rounded-full p-1 transition-colors',
-              'hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              'duration-300 animate-in fade-in zoom-in-95',
-            )}
+    <UsagePopover
+      resetKey={conversationId}
+      label={ariaLabel}
+      cardLabel={localize('com_ui_context_usage')}
+      busy={compaction.isCompacting}
+      wide
+      trigger={(open) =>
+        compaction.isCompacting && !open ? (
+          <Spinner tone="secondary" className="size-5" />
+        ) : (
+          <span
+            role="meter"
+            aria-valuemin={0}
+            aria-valuemax={hasMax ? view.maxTokens : undefined}
+            aria-valuenow={view.usedTokens}
+            aria-label={localize('com_ui_context_usage')}
+            className="flex items-center justify-center"
           >
-            <span
-              role="meter"
-              aria-valuemin={0}
-              aria-valuemax={hasMax ? view.maxTokens : undefined}
-              aria-valuenow={view.usedTokens}
-              aria-label={localize('com_ui_context_usage')}
-              className="flex items-center justify-center"
-            >
-              <Gauge percent={view.percent} indeterminate={!hasMax} />
-            </span>
-          </Ariakit.PopoverDisclosure>
-        }
-      />
-      {/* Focus the labelled dialog on open so screen readers enter and announce
-          the breakdown, and so focus stays contained instead of falling back to
-          the body (which the composer's global focus logic would steal). The
-          visible ring is suppressed via focus:outline-none, and finalFocus
-          returns focus to the gauge trigger on close. */}
-      <Ariakit.Popover
-        store={popover}
-        gutter={8}
-        portal
-        unmountOnHide
-        finalFocus={disclosureRef}
-        aria-label={localize('com_ui_context_usage')}
-        className="z-[200] rounded-xl border border-border-medium bg-surface-secondary p-3 shadow-lg focus:outline-none"
-      >
-        <Breakdown view={view} showCost={showCost} currency={currency} />
-      </Ariakit.Popover>
-    </>
+            <Gauge percent={view.percent} indeterminate={hasContext && !hasMax} />
+          </span>
+        )
+      }
+    >
+      <div className="flex flex-col gap-3" data-testid="token-usage-card">
+        <ContextCard
+          view={view}
+          conversationId={conversationId}
+          isSubmitting={isSubmitting}
+          showCost={showCost}
+          currency={currency}
+          langfuseConnectionAccess={langfuseConnectionAccess}
+          compaction={compaction}
+          compactionAvailable={compactionAvailable}
+        />
+      </div>
+    </UsagePopover>
   );
 }
 
@@ -116,7 +169,10 @@ const TokenUsage = memo(function TokenUsage(props: TokenUsageProps) {
   /** Wait for config before mounting: until it loads `contextUsage === false`
    *  reads as undefined, so a disabled deployment would briefly mount the
    *  indicator and fire the token-config query on first load */
-  if (startupConfig == null || startupConfig.interface?.contextUsage === false) {
+  if (startupConfig == null) {
+    return null;
+  }
+  if (startupConfig.interface?.contextUsage === false) {
     return null;
   }
   return (
@@ -124,6 +180,12 @@ const TokenUsage = memo(function TokenUsage(props: TokenUsageProps) {
       {...props}
       showCost={startupConfig.interface?.contextCost === true}
       currency={startupConfig.interface?.currency}
+      langfuseConnectionAccess={startupConfig.langfuseConnectionAccess === true}
+      /** Same `summarization.enabled` switch that governs the automatic detour,
+       *  advertised positively: a server that does not know the capability
+       *  (a cached config from an older release) must not receive the request,
+       *  which it would run as an empty, billed ordinary turn. */
+      compactionEnabled={startupConfig.compactionEnabled === true}
     />
   );
 });

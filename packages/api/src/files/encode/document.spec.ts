@@ -1,23 +1,39 @@
 import { Providers } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import { mbToBytes } from 'librechat-data-provider';
 import type { AppConfig, IMongoFile } from '@librechat/data-schemas';
-import type { ServerRequest } from '~/types';
-import { encodeAndFormatDocuments } from './document';
+import type { BedrockDocumentBlock, ServerRequest } from '~/types';
+import type { PayloadContentPart } from './document';
+import {
+  CONTENT_TRAVERSAL_MAX_DEPTH,
+  CONTENT_TRAVERSAL_MAX_NODES,
+  ContentTraversalLimitError,
+} from '~/protection/adapters/nested';
+import { encodeAndFormatDocuments, dedupeDocumentNames } from './document';
 
 /** Mock the validation module */
 jest.mock('~/files/validation', () => ({
   validatePdf: jest.fn(),
   validateBedrockDocument: jest.fn(),
+  getBedrockDocumentLimit: jest.requireActual('~/files/validation').getBedrockDocumentLimit,
 }));
 
 /** Mock the utils module */
 jest.mock('./utils', () => ({
   getFileStream: jest.fn(),
   getConfiguredFileSizeLimit: jest.fn(),
+  skipMissingAttachment: jest.requireActual('./utils').skipMissingAttachment,
+  AttachmentObjectNotFoundError: jest.requireActual('./utils').AttachmentObjectNotFoundError,
+  AttachmentSizeError: jest.requireActual('./utils').AttachmentSizeError,
 }));
 
 import { validatePdf, validateBedrockDocument } from '~/files/validation';
-import { getFileStream, getConfiguredFileSizeLimit } from './utils';
+import {
+  getFileStream,
+  AttachmentSizeError,
+  getConfiguredFileSizeLimit,
+  AttachmentObjectNotFoundError,
+} from './utils';
 import { Types } from 'mongoose';
 
 const mockedValidatePdf = validatePdf as jest.MockedFunction<typeof validatePdf>;
@@ -555,15 +571,132 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
 
       expect(result.documents).toHaveLength(1);
       expect(result.documents[0]).toMatchObject({
-        type: 'document',
-        document: {
-          name: 'test_pdf',
-          format: 'pdf',
-          source: {
-            bytes: expect.any(Buffer),
-          },
-        },
+        type: 'file',
+        source_type: 'base64',
+        mime_type: 'application/pdf',
+        data: mockContent,
+        metadata: { name: 'test_pdf' },
       });
+    });
+
+    it('refuses a Bedrock document over the limit from its recorded size, without reading it', async () => {
+      const req = createMockRequest() as ServerRequest;
+      const file = createMockFile(8);
+      file.type = 'text/csv';
+
+      await expect(
+        encodeAndFormatDocuments(
+          req,
+          [file],
+          { provider: Providers.BEDROCK },
+          mockStrategyFunctions,
+        ),
+      ).rejects.toBeInstanceOf(AttachmentSizeError);
+      expect(mockedGetFileStream).not.toHaveBeenCalled();
+      expect(mockedGetConfiguredFileSizeLimit).toHaveBeenCalledWith(
+        req,
+        expect.objectContaining({ explicit: true }),
+      );
+    });
+
+    it('bounds the Bedrock read at the limit and reports an object larger than its record', async () => {
+      const req = createMockRequest() as ServerRequest;
+      const file = createMockFile(1);
+      file.type = 'text/csv';
+      const limit = mbToBytes(4.5);
+      mockedGetFileStream.mockRejectedValue(
+        new AttachmentSizeError(file.file_id, 'data.csv', limit),
+      );
+
+      await expect(
+        encodeAndFormatDocuments(
+          req,
+          [file],
+          { provider: Providers.BEDROCK },
+          mockStrategyFunctions,
+        ),
+      ).rejects.toBeInstanceOf(AttachmentSizeError);
+      expect(mockedGetFileStream.mock.calls[0][5]).toBe(limit);
+    });
+
+    it('reads a Bedrock document up to a limit the operator set above the provider default', async () => {
+      const req = createMockRequest(10, Providers.BEDROCK) as ServerRequest;
+      const file = createMockFile(8);
+      file.type = 'text/csv';
+      mockedGetFileStream.mockResolvedValue({
+        file,
+        content: Buffer.from('a,b').toString('base64'),
+        metadata: file,
+      });
+      mockedValidateBedrockDocument.mockResolvedValue({ isValid: true });
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.BEDROCK },
+        mockStrategyFunctions,
+      );
+      expect(result.documents).toHaveLength(1);
+      expect(mockedGetFileStream.mock.calls[0][5]).toBe(mbToBytes(10));
+    });
+
+    it('leaves out a replayed Bedrock document that is gone, whatever size was recorded', async () => {
+      const req = createMockRequest() as ServerRequest;
+      const file = createMockFile(8);
+      file.type = 'text/csv';
+      const onMissingFile = jest.fn();
+      mockedGetFileStream.mockRejectedValue(new AttachmentObjectNotFoundError(file.file_id));
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.BEDROCK, onMissingFile },
+        mockStrategyFunctions,
+      );
+      expect(result.documents).toHaveLength(0);
+      expect(onMissingFile).toHaveBeenCalledWith(file);
+      expect(mockedGetFileStream.mock.calls[0][5]).toBe(mbToBytes(4.5));
+    });
+
+    it('reads a document under timeouts.fileFetchMs', async () => {
+      const req = { config: { timeouts: { fileFetchMs: 1_234 } } } as unknown as ServerRequest;
+      const file = createMockFile(3);
+      mockedGetFileStream.mockResolvedValue({
+        file,
+        content: Buffer.from('%PDF-1.4 test').toString('base64'),
+        metadata: file,
+      });
+      mockedValidatePdf.mockResolvedValue({ isValid: true });
+
+      await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.ANTHROPIC },
+        mockStrategyFunctions,
+      );
+      expect(mockedGetFileStream.mock.calls[0][4]).toMatchObject({
+        timeout: 1_234,
+        timeoutErrorMessage: expect.stringContaining('timeouts.fileFetchMs (1234 ms)'),
+      });
+    });
+
+    it('leaves reads for other providers unbounded', async () => {
+      const req = createMockRequest() as ServerRequest;
+      const file = createMockFile(3);
+      mockedGetFileStream.mockResolvedValue({
+        file,
+        content: Buffer.from('%PDF-1.4 test').toString('base64'),
+        metadata: file,
+      });
+      mockedValidatePdf.mockResolvedValue({ isValid: true });
+
+      await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.ANTHROPIC },
+        mockStrategyFunctions,
+      );
+      expect(mockedGetFileStream.mock.calls[0][5]).toBeUndefined();
     });
 
     it('should format Bedrock CSV document', async () => {
@@ -588,14 +721,11 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
 
       expect(result.documents).toHaveLength(1);
       expect(result.documents[0]).toMatchObject({
-        type: 'document',
-        document: {
-          name: 'data_csv',
-          format: 'csv',
-          source: {
-            bytes: expect.any(Buffer),
-          },
-        },
+        type: 'file',
+        source_type: 'base64',
+        mime_type: 'text/csv',
+        data: mockContent,
+        metadata: { name: 'data_csv' },
       });
     });
 
@@ -622,14 +752,11 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
 
       expect(result.documents).toHaveLength(1);
       expect(result.documents[0]).toMatchObject({
-        type: 'document',
-        document: {
-          name: 'report_docx',
-          format: 'docx',
-          source: {
-            bytes: expect.any(Buffer),
-          },
-        },
+        type: 'file',
+        source_type: 'base64',
+        mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        data: mockContent,
+        metadata: { name: 'report_docx' },
       });
     });
 
@@ -655,14 +782,11 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
 
       expect(result.documents).toHaveLength(1);
       expect(result.documents[0]).toMatchObject({
-        type: 'document',
-        document: {
-          name: 'notes_txt',
-          format: 'txt',
-          source: {
-            bytes: expect.any(Buffer),
-          },
-        },
+        type: 'file',
+        source_type: 'base64',
+        mime_type: 'text/plain',
+        data: mockContent,
+        metadata: { name: 'notes_txt' },
       });
     });
 
@@ -698,7 +822,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
 
     it('should reject Bedrock document when validation fails', async () => {
       const req = createMockRequest() as ServerRequest;
-      const file = createMockDocFile(5, 'text/csv', 'big.csv');
+      const file = createMockDocFile(3, 'text/csv', 'big.csv');
 
       const mockContent = Buffer.from('large-csv-content').toString('base64');
       mockedGetFileStream.mockResolvedValue({
@@ -784,7 +908,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
   });
 
   describe('Generic document encoding path', () => {
-    it('should format text/plain for Anthropic with citations enabled', async () => {
+    it('should format text/plain for Anthropic as a plain-text document source', async () => {
       const req = createMockRequest(30) as ServerRequest;
       const file = createMockDocFile(1, 'text/plain', 'notes.txt');
 
@@ -806,9 +930,9 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
       expect(result.documents[0]).toMatchObject({
         type: 'document',
         source: {
-          type: 'base64',
+          type: 'text',
           media_type: 'text/plain',
-          data: mockContent,
+          data: 'plain text content',
         },
         citations: { enabled: true },
         context: 'File: "notes.txt"',
@@ -816,7 +940,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
       expect(result.files).toHaveLength(1);
     });
 
-    it('should format text/html for Anthropic with citations enabled', async () => {
+    it('should format text/html for Anthropic as a plain-text document source', async () => {
       const req = createMockRequest(30) as ServerRequest;
       const file = createMockDocFile(1, 'text/html', 'page.html');
 
@@ -837,12 +961,12 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
       expect(result.documents).toHaveLength(1);
       expect(result.documents[0]).toMatchObject({
         type: 'document',
-        source: { type: 'base64', media_type: 'text/html', data: mockContent },
+        source: { type: 'text', media_type: 'text/plain', data: '<html>content</html>' },
         citations: { enabled: true },
       });
     });
 
-    it('should format application/json for Anthropic without citations', async () => {
+    it('should format application/json for Anthropic as a plain-text document source', async () => {
       const req = createMockRequest(30) as ServerRequest;
       const file = createMockDocFile(1, 'application/json', 'data.json');
 
@@ -861,7 +985,160 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
       );
 
       expect(result.documents).toHaveLength(1);
-      expect(result.documents[0]).not.toHaveProperty('citations');
+      expect(result.documents[0]).toMatchObject({
+        type: 'document',
+        source: { type: 'text', media_type: 'text/plain', data: '{"key":"value"}' },
+        citations: { enabled: true },
+      });
+    });
+
+    it('should skip non-PDF binary documents for Anthropic without contacting storage', async () => {
+      const req = createMockRequest(30) as ServerRequest;
+      const file = createMockDocFile(
+        1,
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'report.docx',
+      );
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.ANTHROPIC },
+        mockStrategyFunctions,
+      );
+
+      expect(result.documents).toHaveLength(0);
+      expect(result.files).toHaveLength(0);
+      expect(mockedGetFileStream).not.toHaveBeenCalled();
+    });
+
+    it('should apply Claude document restrictions through an OpenAI-compatible gateway', async () => {
+      const req = createMockRequest(30) as ServerRequest;
+      const file = createMockDocFile(
+        1,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'report.xlsx',
+      );
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.OPENAI, model: 'anthropic/claude-sonnet-4-6' },
+        mockStrategyFunctions,
+      );
+
+      expect(result.documents).toHaveLength(0);
+      expect(result.files).toHaveLength(0);
+      expect(mockedGetFileStream).not.toHaveBeenCalled();
+    });
+
+    it('should send textual documents as text parts to Claude through an OpenAI-compatible gateway', async () => {
+      const req = createMockRequest(30) as ServerRequest;
+      const file = createMockDocFile(1, 'text/plain', 'notes.txt');
+      mockedGetFileStream.mockResolvedValue({
+        file,
+        content: Buffer.from('hello from test').toString('base64'),
+        metadata: file,
+      });
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.OPENAI, model: 'claude-auto-latest' },
+        mockStrategyFunctions,
+      );
+
+      expect(result.documents).toEqual([
+        { type: 'text', text: 'File: "notes.txt"\n\nhello from test' },
+      ]);
+      expect(result.files).toHaveLength(1);
+    });
+
+    it('should keep textual documents as file parts for non-Claude OpenAI models', async () => {
+      const req = createMockRequest(30) as ServerRequest;
+      const file = createMockDocFile(1, 'text/html', 'page.html');
+      const mockContent = Buffer.from('<p>hi</p>').toString('base64');
+      mockedGetFileStream.mockResolvedValue({
+        file,
+        content: mockContent,
+        metadata: file,
+      });
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.OPENAI, model: 'gemini-auto-latest' },
+        mockStrategyFunctions,
+      );
+
+      expect(result.documents).toEqual([
+        {
+          type: 'file',
+          file: { filename: 'page.html', file_data: `data:text/html;base64,${mockContent}` },
+        },
+      ]);
+    });
+
+    it('should retain XLSX support for non-Claude OpenAI models', async () => {
+      const req = createMockRequest(30) as ServerRequest;
+      const file = createMockDocFile(
+        1,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'report.xlsx',
+      );
+      const mockContent = Buffer.from('xlsx-content').toString('base64');
+      mockedGetFileStream.mockResolvedValue({
+        file,
+        content: mockContent,
+        metadata: file,
+      });
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.OPENAI, model: 'gpt-5.4' },
+        mockStrategyFunctions,
+      );
+
+      expect(result.documents).toMatchObject([
+        {
+          type: 'file',
+          file: {
+            filename: 'report.xlsx',
+            file_data: `data:${file.type};base64,${mockContent}`,
+          },
+        },
+      ]);
+      expect(result.files).toEqual([file]);
+      expect(mockedGetFileStream).toHaveBeenCalledTimes(1);
+    });
+
+    it('should still encode supported Anthropic documents when mixed with unsupported ones', async () => {
+      const req = createMockRequest(30) as ServerRequest;
+      const docxFile = createMockDocFile(1, 'application/vnd.ms-excel', 'sheet.xls');
+      const textFile = createMockDocFile(1, 'text/markdown', 'readme.md');
+
+      const mockContent = Buffer.from('# heading').toString('base64');
+      mockedGetFileStream.mockResolvedValue({
+        file: textFile,
+        content: mockContent,
+        metadata: textFile,
+      });
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [docxFile, textFile],
+        { provider: Providers.ANTHROPIC },
+        mockStrategyFunctions,
+      );
+
+      expect(result.documents).toHaveLength(1);
+      expect(result.documents[0]).toMatchObject({
+        type: 'document',
+        source: { type: 'text', media_type: 'text/plain', data: '# heading' },
+      });
+      expect(result.files).toHaveLength(1);
+      expect(mockedGetFileStream).toHaveBeenCalledTimes(1);
     });
 
     it('should format text/csv for OpenAI responses API', async () => {
@@ -1047,5 +1324,710 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
       expect(result.documents).toHaveLength(6);
       expect(result.files).toHaveLength(6);
     });
+  });
+});
+
+describe('dedupeDocumentNames', () => {
+  const bedrock = (name: string): BedrockDocumentBlock => ({
+    type: 'file',
+    source_type: 'base64',
+    mime_type: 'application/pdf',
+    data: Buffer.from(name).toString('base64'),
+    metadata: { name },
+  });
+  type Message = { content?: string | PayloadContentPart[] | null };
+  const names = (parts: PayloadContentPart[] = []): string[] =>
+    parts.flatMap((part) => {
+      const name = part.metadata?.name ?? part.document?.name;
+      return name != null ? [name] : names(part.media ?? []);
+    });
+  const contentOf = (message: Message) => (Array.isArray(message.content) ? message.content : []);
+
+  it('renames native Converse documents from imported history alongside base64 ones', () => {
+    const native = (name: string): PayloadContentPart => ({ type: 'document', document: { name } });
+    const imported = native('notes');
+    const messages: Message[] = [
+      { content: [imported, native('Notes')] },
+      { content: [bedrock('notes')] },
+    ];
+
+    dedupeDocumentNames(messages);
+
+    expect(names(contentOf(messages[0]))).toEqual(['notes', 'Notes (2)']);
+    expect(names(contentOf(messages[1]))).toEqual(['notes (3)']);
+    expect(imported.document?.name).toBe('notes');
+  });
+
+  it.each(Object.values(Providers).filter((provider) => provider !== Providers.BEDROCK))(
+    'does not inspect replay content for %s',
+    (provider) => {
+      const content = jest.fn(() => {
+        throw new Error('Non-Bedrock content must not be traversed');
+      });
+      const messages: Message[] = [
+        {
+          get content() {
+            return content();
+          },
+        },
+      ];
+      messages.length = CONTENT_TRAVERSAL_MAX_NODES + 1;
+
+      dedupeDocumentNames(messages, [{ provider }]);
+
+      expect(content).not.toHaveBeenCalled();
+    },
+  );
+
+  it('stops recipient traversal as soon as Bedrock naming is required', () => {
+    const descendants = jest.fn(() => {
+      throw new Error('Bedrock descendants must not be read');
+    });
+    const recipients = [
+      {
+        provider: Providers.BEDROCK,
+        get lazySubagentConfigs() {
+          return descendants();
+        },
+      },
+    ];
+    const messages: Message[] = [{ content: [bedrock('notes'), bedrock('notes')] }];
+
+    dedupeDocumentNames(messages, recipients);
+
+    expect(names(contentOf(messages[0]))).toEqual(['notes', 'notes (2)']);
+    expect(descendants).not.toHaveBeenCalled();
+  });
+
+  it('renames documents for a Bedrock recipient after a non-Bedrock primary', () => {
+    const messages: Message[] = [{ content: [bedrock('notes'), bedrock('notes')] }];
+    const recipients = new Map([
+      ['primary', { provider: Providers.OPENAI }],
+      ['secondary', { provider: Providers.BEDROCK }],
+    ]);
+
+    dedupeDocumentNames(messages, recipients.values());
+
+    expect(names(contentOf(messages[0]))).toEqual(['notes', 'notes (2)']);
+  });
+
+  it.each(['lazySubagentConfigs', 'subagentGraphMemberMetadata'] as const)(
+    'includes Bedrock providers in %s without resolving them',
+    (route) => {
+      const messages: Message[] = [{ content: [bedrock('notes'), bedrock('notes')] }];
+      const resolve = jest.fn();
+      const child = { provider: Providers.BEDROCK, resolve };
+      const recipients = [{ provider: Providers.OPENAI, [route]: [child] }];
+
+      dedupeDocumentNames(messages, recipients);
+
+      expect(names(contentOf(messages[0]))).toEqual(['notes', 'notes (2)']);
+      expect(resolve).not.toHaveBeenCalled();
+    },
+  );
+
+  it('handles cyclic metadata without losing distinct snapshots of the same agent', () => {
+    const child = { id: 'shared-id', provider: Providers.BEDROCK };
+    const root = {
+      id: 'shared-id',
+      provider: Providers.OPENAI,
+      lazySubagentConfigs: [] as Array<{ provider: Providers }>,
+    };
+    root.lazySubagentConfigs.push(root, child, child);
+    const messages: Message[] = [{ content: [bedrock('notes'), bedrock('notes')] }];
+
+    dedupeDocumentNames(messages, [root]);
+
+    expect(names(contentOf(messages[0]))).toEqual(['notes', 'notes (2)']);
+  });
+
+  it('leaves a large replay untouched without any Bedrock recipients', () => {
+    const content: PayloadContentPart[] = new Array(CONTENT_TRAVERSAL_MAX_NODES);
+    const messages: Message[] = [{ content }];
+    const recipients = new Map([
+      ['primary', { provider: Providers.OPENAI }],
+      ['secondary', { provider: Providers.ANTHROPIC }],
+    ]);
+
+    const resolve = jest.fn();
+    const lazy = {
+      provider: Providers.GOOGLE,
+      resolve,
+      subagentGraphMemberMetadata: [{ provider: Providers.ANTHROPIC }],
+      lazySubagentConfigs: [] as Array<{ provider: Providers }>,
+    };
+    lazy.lazySubagentConfigs.push(lazy);
+    const root = { provider: Providers.OPENAI, lazySubagentConfigs: [lazy] };
+
+    dedupeDocumentNames(messages, [...recipients.values(), root]);
+
+    expect(messages[0].content).toBe(content);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('renames repeated Bedrock document names across the payload in order', () => {
+    const first = bedrock('Stripe fees');
+    const messages: Message[] = [
+      { content: [{ type: 'text' }, first, bedrock('invoice')] },
+      { content: 'A plain answer' },
+      { content: [bedrock('Stripe fees'), bedrock('STRIPE FEES')] },
+      { content: [{ type: 'text' }, bedrock('Stripe fees')] },
+    ];
+
+    dedupeDocumentNames(messages);
+
+    expect(messages.map((message) => names(contentOf(message)))).toEqual([
+      ['Stripe fees', 'invoice'],
+      [],
+      ['Stripe fees (2)', 'STRIPE FEES (3)'],
+      ['Stripe fees (4)'],
+    ]);
+    /** The first occurrence keeps its own block object and its message keeps its array. */
+    expect(contentOf(messages[0])[1]).toBe(first);
+  });
+
+  it('includes documents inside replayed steer media', () => {
+    const steer: PayloadContentPart = {
+      type: 'steer',
+      media: [{ type: 'text' }, bedrock('notes')],
+    };
+    const messages: Message[] = [
+      { content: [bedrock('notes')] },
+      { content: [{ type: 'text' }, steer] },
+    ];
+
+    dedupeDocumentNames(messages);
+
+    expect(names(contentOf(messages[1]))).toEqual(['notes (2)']);
+    expect(names(steer.media)).toEqual(['notes']);
+  });
+
+  it('does not mutate the renamed source blocks or arrays', () => {
+    const repeated = bedrock('report');
+    const secondContent: PayloadContentPart[] = [repeated];
+    const messages: Message[] = [{ content: [bedrock('report')] }, { content: secondContent }];
+
+    dedupeDocumentNames(messages);
+
+    expect(repeated.metadata.name).toBe('report');
+    expect(secondContent[0]).toBe(repeated);
+    expect(names(contentOf(messages[1]))).toEqual(['report (2)']);
+  });
+
+  it('skips past a name a later upload already uses and keeps names within the limit', () => {
+    const long = 'a'.repeat(199) + ' ';
+    const messages: Message[] = [
+      { content: [bedrock('notes'), bedrock('notes (2)')] },
+      { content: [bedrock('notes'), bedrock(long), bedrock(long)] },
+    ];
+
+    dedupeDocumentNames(messages);
+
+    const second = names(contentOf(messages[1]));
+    expect(names(contentOf(messages[0]))).toEqual(['notes', 'notes (2)']);
+    expect(second[0]).toBe('notes (3)');
+    expect(second[2]).toBe(`${'a'.repeat(196)} (2)`);
+    expect(second[2].length).toBeLessThanOrEqual(200);
+  });
+
+  it.each([1000, 2000])('bounds collision lookups for %i shared-prefix documents', (count) => {
+    const content = Array.from({ length: count / 2 }, (_, index) => {
+      const name = 'a'.repeat(196) + index.toString(36).padStart(4, '0');
+      return [bedrock(name), bedrock(name)];
+    }).flat();
+    const messages: Message[] = [{ content }];
+    const has = jest.spyOn(Set.prototype, 'has');
+
+    dedupeDocumentNames(messages);
+
+    const lookups = has.mock.calls.length;
+    has.mockRestore();
+    const result = names(contentOf(messages[0]));
+    expect(lookups).toBeLessThan(count * 6);
+    expect(new Set(result.map((name) => name.toLowerCase())).size).toBe(count);
+    expect(result.every((name) => name.length <= 200)).toBe(true);
+    expect(names(content)).toEqual(content.map((part) => part.metadata.name));
+  });
+
+  it('shares progress after suffix digit widths change and skips occupied suffixes', () => {
+    const prefix = 'A'.repeat(196);
+    const occupied = Array.from({ length: 1000 }, (_, index) => {
+      const suffix = ` (${index + 2})`;
+      return bedrock(prefix.slice(0, 200 - suffix.length) + suffix);
+    });
+    const originals = [prefix + '0000', prefix.toLowerCase() + '0001', prefix + '    '];
+    const content = [...occupied, ...originals.flatMap((name) => [bedrock(name), bedrock(name)])];
+    const messages: Message[] = [{ content }];
+
+    dedupeDocumentNames(messages);
+
+    const result = names(contentOf(messages[0]));
+    expect(result.slice(-6)).toEqual([
+      originals[0],
+      `${prefix.slice(0, 193)} (1002)`,
+      originals[1],
+      `${prefix.toLowerCase().slice(0, 193)} (1003)`,
+      originals[2],
+      `${prefix.slice(0, 193)} (1004)`,
+    ]);
+    expect(new Set(result.map((name) => name.toLowerCase())).size).toBe(content.length);
+  });
+
+  it('bounds imported names before case folding and resolves truncation collisions', () => {
+    const prefix = 'a'.repeat(200);
+    const messages: Message[] = [
+      { content: [bedrock(prefix + 'x'.repeat(100000)), bedrock(prefix)] },
+    ];
+
+    dedupeDocumentNames(messages);
+
+    expect(names(contentOf(messages[0]))).toEqual([prefix, `${prefix.slice(0, 196)} (2)`]);
+  });
+
+  it('rejects oversized replay arrays before copying or naming their parts', () => {
+    const content = [bedrock('notes'), bedrock('notes')];
+    content.length = CONTENT_TRAVERSAL_MAX_NODES;
+    const messages: Message[] = [{ content }];
+
+    expect(() => dedupeDocumentNames(messages)).toThrow(ContentTraversalLimitError);
+    expect(() =>
+      dedupeDocumentNames(messages, [
+        { provider: Providers.OPENAI },
+        { provider: Providers.BEDROCK },
+      ]),
+    ).toThrow(ContentTraversalLimitError);
+    expect(messages[0].content).toBe(content);
+    expect(content[1].metadata.name).toBe('notes');
+  });
+
+  it('allows long histories while keeping document names unique across messages', () => {
+    const content: PayloadContentPart[] = [{ type: 'text' }, bedrock('notes')];
+    const messages: Message[] = Array.from({ length: CONTENT_TRAVERSAL_MAX_NODES + 1 }, () => ({
+      content,
+    }));
+
+    dedupeDocumentNames(messages, [{ provider: Providers.BEDROCK }]);
+
+    expect(names(contentOf(messages[0]))).toEqual(['notes']);
+    expect(names(contentOf(messages[messages.length - 1]))).toEqual([`notes (${messages.length})`]);
+    expect(new Set(messages.flatMap((message) => names(contentOf(message)))).size).toBe(
+      messages.length,
+    );
+    expect(names(content)).toEqual(['notes']);
+  });
+
+  it('resets the part budget for each message, including nested steer media', () => {
+    const media: PayloadContentPart[] = new Array(CONTENT_TRAVERSAL_MAX_NODES - 2).fill({
+      type: 'text',
+    });
+    const messages: Message[] = [
+      { content: [{ type: 'steer', media }] },
+      { content: [bedrock('x'), bedrock('x')] },
+    ];
+
+    dedupeDocumentNames(messages);
+
+    expect(names(contentOf(messages[1]))).toEqual(['x', 'x (2)']);
+  });
+
+  it('shares a message budget across its top-level parts and nested steer media', () => {
+    const media: PayloadContentPart[] = new Array(CONTENT_TRAVERSAL_MAX_NODES - 2);
+    const content = [{ type: 'steer', media }, bedrock('x')];
+    const messages: Message[] = [{ content }];
+
+    expect(() => dedupeDocumentNames(messages)).toThrow(ContentTraversalLimitError);
+    expect(messages[0].content).toBe(content);
+  });
+
+  it('accepts a message exactly at the node budget and rejects sparse histories', () => {
+    const messages: Message[] = [{ content: new Array(CONTENT_TRAVERSAL_MAX_NODES - 1) }];
+
+    expect(() => dedupeDocumentNames(messages)).not.toThrow();
+    expect(() => dedupeDocumentNames(new Array(CONTENT_TRAVERSAL_MAX_NODES + 1))).toThrow(
+      ContentTraversalLimitError,
+    );
+  });
+
+  it('bounds recursive media and cycles without overflowing the stack', () => {
+    const root: PayloadContentPart = { type: 'steer', media: [] };
+    let part = root;
+    for (let depth = 0; depth < CONTENT_TRAVERSAL_MAX_DEPTH; depth++) {
+      const child: PayloadContentPart = { type: 'steer', media: [] };
+      part.media = [child];
+      part = child;
+    }
+    const messages: Message[] = [{ content: [root] }];
+
+    expect(() => dedupeDocumentNames(messages)).toThrow(ContentTraversalLimitError);
+    root.media = [root];
+    expect(() => dedupeDocumentNames(messages)).toThrow(ContentTraversalLimitError);
+  });
+
+  it('leaves blocks without a Bedrock document name alone', () => {
+    const anthropic = {
+      type: 'document',
+      title: 'report.pdf',
+      source: { type: 'base64', media_type: 'application/pdf', data: 'x' },
+    } as PayloadContentPart;
+    const content = [anthropic, { ...anthropic }];
+    const messages: Message[] = [{ content }];
+
+    dedupeDocumentNames(messages);
+
+    expect(messages[0].content).toBe(content);
+  });
+});
+
+describe('encodeAndFormatDocuments - files missing from storage', () => {
+  const pdf = (file_id: string, filename: string): IMongoFile =>
+    ({
+      _id: new Types.ObjectId(),
+      user: new Types.ObjectId(),
+      file_id,
+      filename,
+      type: 'application/pdf',
+      bytes: 1024,
+      object: 'file',
+      usage: 0,
+      source: 's3',
+      filepath: `/uploads/${filename}`,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    }) as unknown as IMongoFile;
+  const missing = pdf('missing-1', 'expired.pdf');
+  const present = pdf('present-1', 'kept.pdf');
+  const req = { config: {} } as unknown as ServerRequest;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedValidatePdf.mockResolvedValue({ isValid: true });
+    mockedGetFileStream.mockImplementation(async (_req, file) => {
+      if (file.file_id === missing.file_id) {
+        throw new AttachmentObjectNotFoundError(file.file_id);
+      }
+      return {
+        file,
+        content: Buffer.from('%PDF-1.4').toString('base64'),
+        metadata: {
+          file_id: file.file_id,
+          filepath: file.filepath,
+          filename: file.filename,
+          type: file.type,
+        },
+      };
+    });
+  });
+
+  it('fails the request when the caller did not opt into skipping', async () => {
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [missing, present],
+        { provider: Providers.ANTHROPIC },
+        jest.fn(),
+      ),
+    ).rejects.toMatchObject({ code: 'ATTACHMENT_OBJECT_NOT_FOUND', fileId: missing.file_id });
+  });
+
+  it('reports the missing file and still encodes the rest', async () => {
+    const onMissingFile = jest.fn();
+    const result = await encodeAndFormatDocuments(
+      req,
+      [missing, present],
+      { provider: Providers.ANTHROPIC, onMissingFile },
+      jest.fn(),
+    );
+
+    expect(onMissingFile).toHaveBeenCalledTimes(1);
+    expect(onMissingFile).toHaveBeenCalledWith(missing);
+    expect(result.documents).toHaveLength(1);
+    expect(result.files.map((file) => file.file_id)).toEqual([present.file_id]);
+  });
+
+  it('still drops other storage failures without reporting them as missing', async () => {
+    mockedGetFileStream.mockRejectedValue(new Error('access denied'));
+    const onMissingFile = jest.fn();
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = await encodeAndFormatDocuments(
+      req,
+      [present],
+      { provider: Providers.ANTHROPIC, onMissingFile },
+      jest.fn(),
+    );
+    expect(onMissingFile).not.toHaveBeenCalled();
+    expect(result.documents).toEqual([]);
+  });
+});
+
+describe('encodeAndFormatDocuments - agents sharing a history', () => {
+  const file = (filename: string, type: string): IMongoFile =>
+    ({
+      _id: new Types.ObjectId(),
+      user: new Types.ObjectId(),
+      file_id: `file-${filename}`,
+      filename,
+      type,
+      bytes: 1024,
+      object: 'file',
+      usage: 0,
+      source: 'local',
+      filepath: `/uploads/${filename}`,
+    }) as unknown as IMongoFile;
+  const req = { config: {} } as unknown as ServerRequest;
+  const pdfData = Buffer.from('%PDF-1.4').toString('base64');
+  const csv = 'a,b\n1,2';
+  const pdf = file('Q3 report (final).pdf', 'application/pdf');
+  const claude = { provider: Providers.ANTHROPIC, model_parameters: { model: 'claude-opus-4-1' } };
+  const responses = { provider: Providers.OPENAI, model_parameters: { useResponsesApi: true } };
+  const bedrock = { provider: Providers.BEDROCK, model_parameters: { model: 'amazon.nova-pro' } };
+  const sharedPdf = {
+    type: 'file',
+    source_type: 'base64',
+    mime_type: 'application/pdf',
+    data: pdfData,
+    metadata: {
+      name: 'Q3 report (final)_pdf',
+      filename: 'Q3 report (final).pdf',
+      context: 'File: "Q3 report (final).pdf"',
+      citations: { enabled: true },
+    },
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedValidatePdf.mockResolvedValue({ isValid: true });
+    mockedValidateBedrockDocument.mockResolvedValue({ isValid: true });
+    mockedGetFileStream.mockImplementation(async (_req, attachment) => ({
+      file: attachment,
+      content:
+        attachment.type === 'application/pdf' ? pdfData : Buffer.from(csv).toString('base64'),
+      metadata: attachment,
+    }));
+  });
+
+  it.each([
+    [
+      'Claude agents',
+      { provider: Providers.ANTHROPIC, recipients: [claude] },
+      {
+        type: 'document',
+        source: { type: 'base64', media_type: 'application/pdf', data: pdfData },
+      },
+    ],
+    [
+      'Chat Completions agents',
+      { provider: Providers.OPENAI, recipients: [{ provider: Providers.XAI }] },
+      { type: 'file', file: { filename: pdf.filename, file_data: expect.any(String) } },
+    ],
+    [
+      'Responses API agents',
+      { provider: Providers.OPENAI, useResponsesApi: true, recipients: [responses] },
+      { type: 'input_file', filename: pdf.filename },
+    ],
+    [
+      'Gemini agents',
+      { provider: Providers.GOOGLE, recipients: [{ provider: Providers.VERTEXAI }] },
+      { type: 'media', mimeType: 'application/pdf', data: pdfData },
+    ],
+    [
+      'Bedrock agents',
+      { provider: Providers.BEDROCK, recipients: [bedrock] },
+      { type: 'file', metadata: { name: 'Q3 report (final)_pdf' } },
+    ],
+  ])('keeps the native block when only %s read the history', async (_name, params, block) => {
+    const result = await encodeAndFormatDocuments(req, [pdf], params, jest.fn());
+
+    expect(result.documents).toEqual([expect.objectContaining(block)]);
+    expect(result.documents[0]).not.toHaveProperty('metadata.filename');
+  });
+
+  it('builds a block every agent can read when an agent uses another API', async () => {
+    const result = await encodeAndFormatDocuments(
+      req,
+      [pdf, file('data.csv', 'text/csv')],
+      { provider: Providers.OPENAI, recipients: [responses] },
+      jest.fn(),
+    );
+
+    expect(result.documents).toEqual([
+      sharedPdf,
+      { type: 'text', text: `File: "data.csv"\n\n${csv}` },
+    ]);
+    expect(result.files).toHaveLength(2);
+  });
+
+  it('treats Claude behind an OpenAI-compatible gateway as its own document format', async () => {
+    const result = await encodeAndFormatDocuments(
+      req,
+      [file('data.csv', 'text/csv')],
+      {
+        provider: Providers.OPENAI,
+        model: 'gpt-4.1',
+        recipients: [{ provider: Providers.OPENROUTER, model_parameters: { model: 'claude-4' } }],
+      },
+      jest.fn(),
+    );
+
+    expect(result.documents).toEqual([{ type: 'text', text: `File: "data.csv"\n\n${csv}` }]);
+  });
+
+  it('leaves out a binary type a Bedrock agent cannot read and keeps the ones it can', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const docx = file(
+      'brief.docx',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+    const pptx = file(
+      'deck.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    );
+
+    const result = await encodeAndFormatDocuments(
+      req,
+      [pptx, docx, pdf],
+      { provider: Providers.OPENAI, recipients: [bedrock] },
+      jest.fn(),
+    );
+
+    expect(result.documents).toEqual([
+      expect.objectContaining({
+        mime_type: docx.type,
+        metadata: expect.objectContaining({ name: 'brief_docx' }),
+      }),
+      sharedPdf,
+    ]);
+    expect(result.files.map(({ filename }) => filename)).toEqual([docx.filename, pdf.filename]);
+    expect(mockedGetFileStream).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"deck.pptx"'));
+  });
+
+  it("fails the turn with a reader's reason when a PDF exceeds that reader's limits", async () => {
+    mockedValidatePdf.mockImplementation(async (_buffer, _size, provider) =>
+      provider === Providers.ANTHROPIC
+        ? { isValid: false, error: "PDF exceeds Anthropic's 100-page limit" }
+        : { isValid: true },
+    );
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [pdf],
+        { provider: Providers.OPENAI, recipients: [responses, claude] },
+        jest.fn(),
+      ),
+    ).rejects.toThrow("PDF validation failed: PDF exceeds Anthropic's 100-page limit");
+    expect(mockedValidatePdf.mock.calls.map((call) => call.slice(2))).toEqual([
+      [Providers.OPENAI, undefined, undefined],
+      [Providers.ANTHROPIC, undefined, 'claude-opus-4-1'],
+    ]);
+  });
+
+  it("checks a Bedrock reader's document limit for the binary types it reads", async () => {
+    const docx = file(
+      'brief.docx',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+    mockedValidateBedrockDocument.mockResolvedValue({ isValid: false, error: 'over 4.5MB' });
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [docx],
+        { provider: Providers.OPENAI, recipients: [bedrock] },
+        jest.fn(),
+      ),
+    ).rejects.toThrow('Document validation failed: over 4.5MB');
+    expect(mockedValidateBedrockDocument).toHaveBeenCalledWith(
+      Buffer.from(csv).length,
+      docx.type,
+      undefined,
+      undefined,
+      'amazon.nova-pro',
+    );
+  });
+
+  it("checks a reader on the primary agent's own format whose model has a stricter limit", async () => {
+    const llama = 'meta.llama3-70b-instruct-v1:0';
+    mockedValidatePdf.mockImplementation(async (_buffer, _size, _provider, _limit, model) =>
+      model === llama ? { isValid: false, error: 'over 4.5MB' } : { isValid: true },
+    );
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [pdf],
+        {
+          provider: Providers.BEDROCK,
+          model: 'anthropic.claude-sonnet-4-20250514-v1:0',
+          recipients: [{ provider: Providers.BEDROCK, model_parameters: { model: llama } }],
+        },
+        jest.fn(),
+      ),
+    ).rejects.toThrow('PDF validation failed: over 4.5MB');
+  });
+
+  it("applies a reader's configured size limit to every document type", async () => {
+    mockedGetConfiguredFileSizeLimit.mockImplementation((_req, params) =>
+      params.endpoint === 'small-gateway' ? 4 : undefined,
+    );
+    const docx = file(
+      'brief.docx',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [docx],
+        {
+          provider: Providers.OPENAI,
+          recipients: [{ provider: Providers.OPENAI, endpoint: 'small-gateway' }],
+        },
+        jest.fn(),
+      ),
+    ).rejects.toThrow('File size (~0.0MB) exceeds the configured limit for openAI');
+  });
+
+  it("refuses a file over a Bedrock reader's limit from its recorded size, without reading it", async () => {
+    const large = { ...pdf, bytes: 8 * 1024 * 1024 } as IMongoFile;
+    const llama = { provider: Providers.BEDROCK, model_parameters: { model: 'meta.llama3-70b' } };
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [large],
+        { provider: Providers.OPENAI, recipients: [llama] },
+        jest.fn(),
+      ),
+    ).rejects.toBeInstanceOf(AttachmentSizeError);
+    expect(mockedGetFileStream).not.toHaveBeenCalled();
+  });
+
+  it("does not repeat the primary agent's checks for a reader that shares them", async () => {
+    await encodeAndFormatDocuments(
+      req,
+      [pdf],
+      { provider: Providers.ANTHROPIC, model: 'claude-sonnet-4-5', recipients: [claude] },
+      jest.fn(),
+    );
+
+    expect(mockedValidatePdf).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count subagents, which never read the history, or agents without a provider', async () => {
+    const result = await encodeAndFormatDocuments(
+      req,
+      [pdf],
+      {
+        provider: Providers.ANTHROPIC,
+        recipients: [
+          { ...claude, subagentAgentConfigs: [{ provider: Providers.OPENAI }] },
+          { model_parameters: { useResponsesApi: true } },
+        ],
+      },
+      jest.fn(),
+    );
+
+    expect(result.documents).toEqual([expect.objectContaining({ type: 'document' })]);
   });
 });

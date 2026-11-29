@@ -1,6 +1,6 @@
-import { ContentTypes, ToolCallTypes } from 'librechat-data-provider';
-
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import { getActivityLabelPart, getActivityLabelText } from '@librechat/chat';
+import { ContentTypes, ToolCallTypes, stripOpaqueReasoning } from 'librechat-data-provider';
+import type { StoredContentPart, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
 
 export type ExportFormat = 'text' | 'md';
@@ -19,7 +19,7 @@ type ExportSummaryContentPart = Omit<SummaryContentPart, 'content'> & {
 };
 
 export type ExportableContentPart =
-  | Exclude<TMessageContentParts, SummaryContentPart>
+  | Exclude<StoredContentPart, SummaryContentPart>
   | ExportSummaryContentPart
   | TextDeltaContentPart;
 
@@ -34,6 +34,8 @@ export const handledExportContentTypes = [
   ContentTypes.INPUT_AUDIO,
   ContentTypes.AGENT_UPDATE,
   ContentTypes.SUMMARY,
+  ContentTypes.STEER,
+  ContentTypes.ACTIVITY_LABEL,
   ContentTypes.ERROR,
 ] satisfies readonly ContentTypes[];
 
@@ -55,9 +57,11 @@ const exportLabelKeys = {
   audio: 'com_ui_export_audio',
   video: 'com_ui_export_video',
   summary: 'com_ui_export_summary',
+  steer: 'com_ui_export_steer',
   retrieval: 'com_ui_export_retrieval',
   fileSearch: 'com_ui_export_file_search',
   agentUpdate: 'com_ui_export_agent_update',
+  activityLabel: 'com_ui_export_activity_label',
 } satisfies Record<string, Parameters<LocalizeFunction>[0]>;
 
 const stripThinkTags = (reasoning: string): string =>
@@ -131,7 +135,8 @@ export function formatMessageContent({
   }
 
   if (content.type === ContentTypes.THINK) {
-    const reasoning = stripThinkTags(getTextValue(content.think));
+    /** Encrypted provider reasoning is not something the reader can use. */
+    const reasoning = stripThinkTags(stripOpaqueReasoning(getTextValue(content.think)));
     if (reasoning.trim().length === 0) {
       return [];
     }
@@ -186,6 +191,22 @@ export function formatMessageContent({
   if (content.type === ContentTypes.SUMMARY) {
     const summary = getSummaryText(content);
     return [localize(exportLabelKeys.summary), summary ?? stringify(content)];
+  }
+
+  if (content.type === ContentTypes.STEER) {
+    const text = content.steer ?? '';
+    if (text.trim().length === 0) {
+      return [];
+    }
+    return [localize(exportLabelKeys.steer), text];
+  }
+
+  if (content.type === ContentTypes.ACTIVITY_LABEL) {
+    const text = getActivityLabelText(getActivityLabelPart(content as TMessageContentParts));
+    if (text.trim().length === 0) {
+      return [];
+    }
+    return [localize(exportLabelKeys.activityLabel), text];
   }
 
   return [sender, stringify(content)];

@@ -1,13 +1,38 @@
-import { webSearchAuth } from '@librechat/data-schemas';
-import { SafeSearchTypes, AuthType } from 'librechat-data-provider';
-import type {
-  ScraperProviders,
-  TWebSearchConfig,
-  SearchProviders,
-  TCustomConfig,
+import {
+  AuthType,
   RerankerTypes,
+  SafeSearchTypes,
+  SearchCategories,
+  SearchProviders,
+  ScraperProviders,
 } from 'librechat-data-provider';
-import { loadWebSearchAuth, extractWebSearchEnvVars } from './web';
+import {
+  logger,
+  webSearchAuth,
+  loadWebSearchConfig,
+  mergeConfigOverrides,
+  webSearchSelectionFields,
+  BASE_CONFIG_PRINCIPAL_ID,
+} from '@librechat/data-schemas';
+import type {
+  TCustomConfig,
+  TWebSearchConfig,
+  TWebSearchConfigInput,
+} from 'librechat-data-provider';
+import type { TWebSearchKeys, AppConfig, IConfig } from '@librechat/data-schemas';
+import {
+  loadWebSearchAuth,
+  extractWebSearchEnvVars,
+  getWebSearchInstallEntries,
+  getWebSearchUninstallFields,
+} from './web';
+import { encryptConfigSecretFields } from '~/admin/secrets';
+
+/** Encryption reads `CREDS_KEY` when data-schemas loads, before any spec code runs. */
+jest.mock('@librechat/data-schemas', () => {
+  process.env.CREDS_KEY ??= '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  return { ...jest.requireActual('@librechat/data-schemas') };
+});
 
 // Mock the extractVariableName function
 jest.mock('../utils', () => ({
@@ -24,6 +49,12 @@ const mockResolveHostnameSSRF = jest.fn().mockResolvedValue(false);
 jest.mock('../auth', () => ({
   isSSRFTarget: (...args: unknown[]) => mockIsSSRFTarget(...args),
   resolveHostnameSSRF: (...args: unknown[]) => mockResolveHostnameSSRF(...args),
+  getEffectivePort: (protocol: string, port?: string) => {
+    if (port) {
+      return port;
+    }
+    return protocol === 'https:' ? '443' : '80';
+  },
 }));
 
 describe('web.ts', () => {
@@ -66,6 +97,65 @@ describe('web.ts', () => {
       });
 
       expect(result).toEqual(['SERPER_API_KEY']);
+    });
+  });
+
+  describe('web search plugin auth mapping', () => {
+    it('keeps credential values paired with fields after unsupported keys are filtered', () => {
+      const config = {
+        keenableApiKey: '${KEENABLE_API_KEY}',
+      } as TWebSearchConfig;
+
+      const entries = getWebSearchInstallEntries({
+        auth: {
+          selectedProvider: 'keenable',
+          serperApiKey: 'serper-key',
+          keenableApiKey: 'keenable-key',
+        },
+        config,
+      });
+
+      expect(entries).toEqual([
+        ['KEENABLE_API_KEY', 'keenable-key'],
+        [webSearchSelectionFields.selectedProvider, 'keenable'],
+      ]);
+    });
+
+    it('rejects reranker selections that have no runtime service', () => {
+      const entries = getWebSearchInstallEntries({
+        auth: {
+          selectedReranker: 'infinity',
+        },
+        config: {} as TWebSearchConfig,
+      });
+
+      expect(entries).toEqual([]);
+    });
+
+    it('preserves explicit empty credential values as clear operations', () => {
+      const entries = getWebSearchInstallEntries({
+        auth: {
+          keenableApiUrl: '',
+        },
+        config: {
+          keenableApiUrl: '${KEENABLE_API_URL}',
+        } as TWebSearchConfig,
+      });
+
+      expect(entries).toEqual([['KEENABLE_API_URL', '']]);
+    });
+
+    it('clears persisted provider choices with web-search credentials', () => {
+      const fields = getWebSearchUninstallFields({
+        keenableApiKey: '${KEENABLE_API_KEY}',
+      } as TWebSearchConfig);
+
+      expect(fields).toEqual([
+        'KEENABLE_API_KEY',
+        webSearchSelectionFields.selectedProvider,
+        webSearchSelectionFields.selectedScraper,
+        webSearchSelectionFields.selectedReranker,
+      ]);
     });
   });
 
@@ -233,8 +323,9 @@ describe('web.ts', () => {
       mockLoadAuthValues.mockImplementation(({ authFields, optional }) => {
         const result: Record<string, string> = {};
         authFields.forEach((field: string) => {
-          // Don't provide values for optional fields
-          if (!optional?.has(field)) {
+          // Don't provide values for optional fields. FIRECRAWL_API_KEY is looked up
+          // as optional while the environment leaves it unset; a saved key still answers.
+          if (!optional?.has(field) || field === 'FIRECRAWL_API_KEY') {
             result[field] = 'test-api-key';
           }
         });
@@ -353,13 +444,67 @@ describe('web.ts', () => {
         expect(result.authenticated).toBe(true);
         expect(result.authResult.tavilySearchUrl).toBe('https://tenant-search.example/search');
         expect(result.authResult.tavilyExtractUrl).toBe('https://tenant-extract.example/extract');
-        expect(mockResolveHostnameSSRF).toHaveBeenCalledWith('tenant-search.example');
-        expect(mockResolveHostnameSSRF).toHaveBeenCalledWith('tenant-extract.example');
+        expect(mockResolveHostnameSSRF).toHaveBeenCalledWith(
+          'tenant-search.example',
+          undefined,
+          '443',
+        );
+        expect(mockResolveHostnameSSRF).toHaveBeenCalledWith(
+          'tenant-extract.example',
+          undefined,
+          '443',
+        );
         expect(result.authTypes).toEqual([
           ['providers', AuthType.USER_PROVIDED],
           ['scrapers', AuthType.USER_PROVIDED],
           ['rerankers', AuthType.SYSTEM_DEFINED],
         ]);
+      } finally {
+        process.env = originalEnv;
+      }
+    });
+
+    it('threads allowedAddresses and the effective port into the SSRF preflight for user-provided URLs', async () => {
+      mockIsSSRFTarget.mockClear();
+      mockResolveHostnameSSRF.mockClear();
+      mockIsSSRFTarget.mockReturnValue(false);
+      mockResolveHostnameSSRF.mockResolvedValue(false);
+
+      const originalEnv = process.env;
+      try {
+        process.env = { ...originalEnv };
+        delete process.env.SEARXNG_INSTANCE_URL;
+
+        const searxngConfig = {
+          searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}',
+          searchProvider: 'searxng' as SearchProviders,
+          rerankerType: 'none' as RerankerTypes,
+          allowedAddresses: ['localhost:8888'],
+        } as TWebSearchConfig;
+
+        mockLoadAuthValues.mockImplementation(({ authFields }) => {
+          const result: Record<string, string> = {};
+          authFields.forEach((field: string) => {
+            if (field === 'SEARXNG_INSTANCE_URL') {
+              result[field] = 'http://localhost:8888';
+            }
+          });
+          return Promise.resolve(result);
+        });
+
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: searxngConfig,
+          loadAuthValues: mockLoadAuthValues,
+        });
+
+        expect(mockIsSSRFTarget).toHaveBeenCalledWith('localhost', ['localhost:8888'], '8888');
+        expect(mockResolveHostnameSSRF).toHaveBeenCalledWith(
+          'localhost',
+          ['localhost:8888'],
+          '8888',
+        );
+        expect(result.authResult.searxngInstanceUrl).toBe('http://localhost:8888');
       } finally {
         process.env = originalEnv;
       }
@@ -388,6 +533,721 @@ describe('web.ts', () => {
       });
 
       expect(result.authResult).toHaveProperty('safeSearch', SafeSearchTypes.OFF);
+    });
+
+    it('should authenticate Keenable keyless (no API key configured)', async () => {
+      // Keenable works against the public endpoint with no key. Return nothing for
+      // the KEENABLE_* fields; other categories still authenticate normally.
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field.startsWith('KEENABLE_')) {
+            return;
+          }
+          result[field] =
+            field === 'FIRECRAWL_API_URL' ? 'https://api.firecrawl.dev' : 'test-api-key';
+        });
+        return Promise.resolve(result);
+      });
+
+      const keenableConfig = {
+        ...webSearchConfig,
+        keenableApiKey: '${KEENABLE_API_KEY}',
+        keenableApiUrl: '${KEENABLE_API_URL}',
+        searchProvider: 'keenable' as SearchProviders,
+        keenableSearchOptions: { maxResults: 7 },
+      } as TWebSearchConfig;
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: keenableConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authResult.searchProvider).toBe('keenable' as SearchProviders);
+      // No key was resolved, so it should not be set on the result.
+      expect(result.authResult.keenableApiKey).toBeUndefined();
+      // Provider-specific options are passed through untouched.
+      expect(result.authResult.keenableSearchOptions).toEqual({ maxResults: 7 });
+    });
+
+    it('should pick up a configured Keenable API key', async () => {
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field === 'KEENABLE_API_KEY') {
+            result[field] = 'user-keenable-key';
+          } else if (field === 'KEENABLE_API_URL') {
+            return;
+          } else {
+            result[field] =
+              field === 'FIRECRAWL_API_URL' ? 'https://api.firecrawl.dev' : 'test-api-key';
+          }
+        });
+        return Promise.resolve(result);
+      });
+
+      const keenableConfig = {
+        ...webSearchConfig,
+        keenableApiKey: '${KEENABLE_API_KEY}',
+        keenableApiUrl: '${KEENABLE_API_URL}',
+        searchProvider: 'keenable' as SearchProviders,
+      } as TWebSearchConfig;
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: keenableConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authResult.searchProvider).toBe('keenable' as SearchProviders);
+      expect(result.authResult.keenableApiKey).toBe('user-keenable-key');
+    });
+
+    it('should keep Keenable editable when the URL is user-provided but not saved yet', async () => {
+      const originalApiKey = process.env.KEENABLE_API_KEY;
+      const originalApiUrl = process.env.KEENABLE_API_URL;
+      process.env.KEENABLE_API_KEY = 'system-keenable-key';
+      process.env.KEENABLE_API_URL = AuthType.USER_PROVIDED;
+      mockLoadAuthValues.mockResolvedValue({
+        KEENABLE_API_KEY: 'system-keenable-key',
+      });
+
+      try {
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: {
+            keenableApiKey: '${KEENABLE_API_KEY}',
+            keenableApiUrl: '${KEENABLE_API_URL}',
+            searchProvider: SearchProviders.KEENABLE,
+            scraperProvider: ScraperProviders.KEENABLE,
+            rerankerType: RerankerTypes.NONE,
+            safeSearch: SafeSearchTypes.MODERATE,
+          } as TWebSearchConfig,
+          loadAuthValues: mockLoadAuthValues,
+        });
+
+        expect(result.authTypes).toEqual([
+          [SearchCategories.PROVIDERS, AuthType.USER_PROVIDED],
+          [SearchCategories.SCRAPERS, AuthType.USER_PROVIDED],
+          [SearchCategories.RERANKERS, AuthType.SYSTEM_DEFINED],
+        ]);
+      } finally {
+        if (originalApiKey == null) {
+          delete process.env.KEENABLE_API_KEY;
+        } else {
+          process.env.KEENABLE_API_KEY = originalApiKey;
+        }
+        if (originalApiUrl == null) {
+          delete process.env.KEENABLE_API_URL;
+        } else {
+          process.env.KEENABLE_API_URL = originalApiUrl;
+        }
+      }
+    });
+
+    it('should not send a system Keenable key to a user-provided API URL', async () => {
+      const originalApiKey = process.env.KEENABLE_API_KEY;
+      const originalApiUrl = process.env.KEENABLE_API_URL;
+      process.env.KEENABLE_API_KEY = 'system-keenable-key';
+      delete process.env.KEENABLE_API_URL;
+      mockLoadAuthValues.mockResolvedValue({
+        KEENABLE_API_KEY: 'system-keenable-key',
+        KEENABLE_API_URL: 'https://user-keenable.example.com',
+      });
+
+      try {
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: {
+            keenableApiKey: '${KEENABLE_API_KEY}',
+            keenableApiUrl: '${KEENABLE_API_URL}',
+            searchProvider: 'keenable' as SearchProviders,
+            scraperProvider: 'keenable' as ScraperProviders,
+            rerankerType: 'none' as RerankerTypes,
+            safeSearch: SafeSearchTypes.MODERATE,
+          } as TWebSearchConfig,
+          loadAuthValues: mockLoadAuthValues,
+        });
+
+        expect(result.authResult.keenableApiUrl).toBe('https://user-keenable.example.com');
+        expect(result.authResult.keenableApiKey).toBe('');
+        expect(result.authTypes).toEqual([
+          ['providers', AuthType.USER_PROVIDED],
+          ['scrapers', AuthType.USER_PROVIDED],
+          ['rerankers', AuthType.SYSTEM_DEFINED],
+        ]);
+      } finally {
+        if (originalApiKey == null) {
+          delete process.env.KEENABLE_API_KEY;
+        } else {
+          process.env.KEENABLE_API_KEY = originalApiKey;
+        }
+        if (originalApiUrl == null) {
+          delete process.env.KEENABLE_API_URL;
+        } else {
+          process.env.KEENABLE_API_URL = originalApiUrl;
+        }
+      }
+    });
+
+    it('should not send a system Jina key to a user-provided API URL', async () => {
+      const originalApiKey = process.env.JINA_API_KEY;
+      const originalApiUrl = process.env.JINA_API_URL;
+      process.env.JINA_API_KEY = 'system-jina-key';
+      process.env.JINA_API_URL = AuthType.USER_PROVIDED;
+      mockIsSSRFTarget.mockReturnValue(false);
+      mockResolveHostnameSSRF.mockResolvedValue(false);
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field === 'JINA_API_KEY') {
+            result[field] = 'system-jina-key';
+          } else if (field === 'JINA_API_URL') {
+            result[field] = 'https://user-jina.example.com/v1/rerank';
+          } else {
+            result[field] =
+              field === 'FIRECRAWL_API_URL' ? 'https://api.firecrawl.dev' : 'test-api-key';
+          }
+        });
+        return Promise.resolve(result);
+      });
+
+      try {
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: {
+            ...webSearchConfig,
+            rerankerType: RerankerTypes.JINA,
+          },
+          loadAuthValues: mockLoadAuthValues,
+        });
+
+        expect(result.authResult.jinaApiKey).toBe('system-jina-key');
+        expect(result.authResult.jinaApiUrl).toBe('https://api.jina.ai/v1/rerank');
+        expect(result.authTypes).toContainEqual([
+          SearchCategories.RERANKERS,
+          AuthType.SYSTEM_DEFINED,
+        ]);
+        expect(mockResolveHostnameSSRF).toHaveBeenCalledWith(
+          'user-jina.example.com',
+          undefined,
+          '443',
+        );
+      } finally {
+        if (originalApiKey == null) {
+          delete process.env.JINA_API_KEY;
+        } else {
+          process.env.JINA_API_KEY = originalApiKey;
+        }
+        if (originalApiUrl == null) {
+          delete process.env.JINA_API_URL;
+        } else {
+          process.env.JINA_API_URL = originalApiUrl;
+        }
+      }
+    });
+
+    it("should keep a user-provided Jina URL with the same user's key", async () => {
+      const originalApiKey = process.env.JINA_API_KEY;
+      const originalApiUrl = process.env.JINA_API_URL;
+      delete process.env.JINA_API_KEY;
+      delete process.env.JINA_API_URL;
+      mockIsSSRFTarget.mockReturnValue(false);
+      mockResolveHostnameSSRF.mockResolvedValue(false);
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field === 'JINA_API_KEY') {
+            result[field] = 'user-jina-key';
+          } else if (field === 'JINA_API_URL') {
+            result[field] = 'https://user-jina.example.com/v1/rerank';
+          } else {
+            result[field] =
+              field === 'FIRECRAWL_API_URL' ? 'https://api.firecrawl.dev' : 'test-api-key';
+          }
+        });
+        return Promise.resolve(result);
+      });
+
+      try {
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: {
+            ...webSearchConfig,
+            rerankerType: RerankerTypes.JINA,
+          },
+          loadAuthValues: mockLoadAuthValues,
+        });
+
+        expect(result.authResult.jinaApiKey).toBe('user-jina-key');
+        expect(result.authResult.jinaApiUrl).toBe('https://user-jina.example.com/v1/rerank');
+        expect(result.authTypes).toContainEqual([
+          SearchCategories.RERANKERS,
+          AuthType.USER_PROVIDED,
+        ]);
+      } finally {
+        if (originalApiKey == null) {
+          delete process.env.JINA_API_KEY;
+        } else {
+          process.env.JINA_API_KEY = originalApiKey;
+        }
+        if (originalApiUrl == null) {
+          delete process.env.JINA_API_URL;
+        } else {
+          process.env.JINA_API_URL = originalApiUrl;
+        }
+      }
+    });
+
+    it('should treat a whitespace-only Keenable URL env value as user-provided', async () => {
+      const originalApiKey = process.env.KEENABLE_API_KEY;
+      const originalApiUrl = process.env.KEENABLE_API_URL;
+      process.env.KEENABLE_API_KEY = 'system-keenable-key';
+      process.env.KEENABLE_API_URL = '   ';
+      mockLoadAuthValues.mockResolvedValue({
+        KEENABLE_API_KEY: 'system-keenable-key',
+        KEENABLE_API_URL: 'https://user-keenable.example.com',
+      });
+
+      try {
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: {
+            keenableApiKey: '${KEENABLE_API_KEY}',
+            keenableApiUrl: '${KEENABLE_API_URL}',
+            searchProvider: 'keenable' as SearchProviders,
+            scraperProvider: 'keenable' as ScraperProviders,
+            rerankerType: 'none' as RerankerTypes,
+            safeSearch: SafeSearchTypes.MODERATE,
+          } as TWebSearchConfig,
+          loadAuthValues: mockLoadAuthValues,
+        });
+
+        expect(result.authResult.keenableApiUrl).toBe('https://user-keenable.example.com');
+        expect(result.authResult.keenableApiKey).toBe('');
+      } finally {
+        if (originalApiKey == null) {
+          delete process.env.KEENABLE_API_KEY;
+        } else {
+          process.env.KEENABLE_API_KEY = originalApiKey;
+        }
+        if (originalApiUrl == null) {
+          delete process.env.KEENABLE_API_URL;
+        } else {
+          process.env.KEENABLE_API_URL = originalApiUrl;
+        }
+      }
+    });
+
+    it('should reject selected Keenable auth when its user API URL is blocked', async () => {
+      mockIsSSRFTarget.mockReturnValueOnce(true);
+      mockLoadAuthValues.mockResolvedValue({
+        KEENABLE_API_KEY: 'user-keenable-key',
+        KEENABLE_API_URL: 'http://127.0.0.1:8080',
+      });
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: {
+          keenableApiKey: '${KEENABLE_API_KEY}',
+          keenableApiUrl: '${KEENABLE_API_URL}',
+          searchProvider: 'keenable' as SearchProviders,
+          scraperProvider: 'keenable' as ScraperProviders,
+          rerankerType: 'none' as RerankerTypes,
+          safeSearch: SafeSearchTypes.MODERATE,
+        } as TWebSearchConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authResult.searchProvider).toBe(SearchProviders.KEENABLE);
+      expect(result.authResult.scraperProvider).toBe(ScraperProviders.KEENABLE);
+      expect(result.authResult.keenableApiKey).toBeUndefined();
+      expect(result.authResult.keenableApiUrl).toBeUndefined();
+    });
+
+    it('should authenticate a fully keyless Keenable stack (search + scrape + no reranker)', async () => {
+      // Nothing is authenticated anywhere: every field resolves empty.
+      mockLoadAuthValues.mockImplementation(() => Promise.resolve({}));
+
+      const keenableConfig = {
+        keenableApiKey: '${KEENABLE_API_KEY}',
+        keenableApiUrl: '${KEENABLE_API_URL}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+        jinaApiKey: '${JINA_API_KEY}',
+        searchProvider: 'keenable' as SearchProviders,
+        scraperProvider: 'keenable' as ScraperProviders,
+        rerankerType: 'none' as RerankerTypes,
+        safeSearch: SafeSearchTypes.MODERATE,
+      } as TWebSearchConfig;
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: keenableConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.authResult.searchProvider).toBe('keenable' as SearchProviders);
+      expect(result.authResult.scraperProvider).toBe('keenable' as ScraperProviders);
+      expect(result.authResult.rerankerType).toBe('none' as RerankerTypes);
+      // Keyless: no credential ends up on the result.
+      expect(result.authResult.keenableApiKey).toBeUndefined();
+      expect(result.authTypes).toEqual([
+        ['providers', AuthType.USER_PROVIDED],
+        ['scrapers', AuthType.USER_PROVIDED],
+        ['rerankers', AuthType.SYSTEM_DEFINED],
+      ]);
+    });
+
+    it('should fail closed when optional Keenable credential lookup fails', async () => {
+      mockLoadAuthValues.mockImplementation(({ authFields, failOnOptionalError }) => {
+        if (failOnOptionalError && authFields.includes('KEENABLE_API_URL')) {
+          return Promise.reject(new Error('Credential store unavailable'));
+        }
+        return Promise.resolve({});
+      });
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: {
+          keenableApiKey: '${KEENABLE_API_KEY}',
+          keenableApiUrl: '${KEENABLE_API_URL}',
+          searchProvider: SearchProviders.KEENABLE,
+          scraperProvider: ScraperProviders.KEENABLE,
+          rerankerType: RerankerTypes.NONE,
+          safeSearch: SafeSearchTypes.MODERATE,
+        } as TWebSearchConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authResult.keenableApiKey).toBeUndefined();
+      expect(result.authResult.keenableApiUrl).toBeUndefined();
+      expect(mockLoadAuthValues).toHaveBeenCalledWith(
+        expect.objectContaining({
+          authFields: ['KEENABLE_API_KEY', 'KEENABLE_API_URL'],
+          throwError: true,
+          failOnOptionalError: true,
+        }),
+      );
+    });
+
+    it('should restore a fully keyless Keenable stack from per-user selections', async () => {
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field === webSearchSelectionFields.selectedProvider) {
+            result[field] = 'keenable';
+          } else if (field === webSearchSelectionFields.selectedScraper) {
+            result[field] = 'keenable';
+          } else if (field === webSearchSelectionFields.selectedReranker) {
+            result[field] = 'none';
+          }
+        });
+        return Promise.resolve(result);
+      });
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: {
+          keenableApiKey: '${KEENABLE_API_KEY}',
+          keenableApiUrl: '${KEENABLE_API_URL}',
+          safeSearch: SafeSearchTypes.MODERATE,
+        } as TWebSearchConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.authResult.searchProvider).toBe('keenable');
+      expect(result.authResult.scraperProvider).toBe('keenable');
+      expect(result.authResult.rerankerType).toBe('none');
+      expect(result.authTypes.every(([, authType]) => authType === AuthType.USER_PROVIDED)).toBe(
+        true,
+      );
+    });
+
+    it('should fail closed when persisted-selection lookup fails', async () => {
+      mockLoadAuthValues.mockImplementation(({ authFields, failOnOptionalError }) => {
+        if (failOnOptionalError && authFields.includes(webSearchSelectionFields.selectedProvider)) {
+          return Promise.reject(new Error('Credential store unavailable'));
+        }
+        return Promise.resolve(
+          Object.fromEntries(authFields.map((field: string) => [field, 'system-value'])),
+        );
+      });
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: {
+          serperApiKey: '${SERPER_API_KEY}',
+          firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+          jinaApiKey: '${JINA_API_KEY}',
+          safeSearch: SafeSearchTypes.MODERATE,
+        } as TWebSearchConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authResult.searchProvider).toBeUndefined();
+      expect(result.authResult.scraperProvider).toBeUndefined();
+      expect(result.authResult.rerankerType).toBeUndefined();
+      expect(mockLoadAuthValues).toHaveBeenCalledWith(
+        expect.objectContaining({
+          authFields: [
+            webSearchSelectionFields.selectedProvider,
+            webSearchSelectionFields.selectedScraper,
+            webSearchSelectionFields.selectedReranker,
+          ],
+          throwError: true,
+          failOnOptionalError: true,
+        }),
+      );
+    });
+
+    it('should return a persisted provider selection when its credential is missing', async () => {
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        if (authFields.includes(webSearchSelectionFields.selectedProvider)) {
+          return Promise.resolve({
+            [webSearchSelectionFields.selectedProvider]: SearchProviders.TAVILY,
+          });
+        }
+        return Promise.resolve({});
+      });
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: {
+          tavilyApiKey: '${TAVILY_API_KEY}',
+          firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+          safeSearch: SafeSearchTypes.MODERATE,
+        } as TWebSearchConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authResult.searchProvider).toBe(SearchProviders.TAVILY);
+      expect(result.authTypes).toContainEqual(['providers', AuthType.USER_PROVIDED]);
+    });
+
+    it('should pass Keenable scraper options through and honor their timeout', async () => {
+      mockLoadAuthValues.mockImplementation(() => Promise.resolve({}));
+
+      const keenableConfig = {
+        keenableApiKey: '${KEENABLE_API_KEY}',
+        searchProvider: 'keenable' as SearchProviders,
+        scraperProvider: 'keenable' as ScraperProviders,
+        rerankerType: 'none' as RerankerTypes,
+        keenableScraperOptions: { timeout: 12000, attributionTitle: 'LibreChat' },
+        safeSearch: SafeSearchTypes.MODERATE,
+      } as TWebSearchConfig;
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: keenableConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authResult.keenableScraperOptions).toEqual({
+        timeout: 12000,
+        attributionTitle: 'LibreChat',
+      });
+      expect(result.authResult.scraperTimeout).toBe(12000);
+    });
+
+    it('should select Keenable when a key is supplied but no searchProvider is pinned', async () => {
+      // The API-key dialog can submit credentials but cannot pin a provider, and
+      // Keenable has no required auth field, so the generic loop would skip it.
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field === 'KEENABLE_API_KEY') {
+            result[field] = 'user-keenable-key';
+          }
+        });
+        return Promise.resolve(result);
+      });
+
+      const unpinnedConfig = {
+        serperApiKey: '${SERPER_API_KEY}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+        keenableApiKey: '${KEENABLE_API_KEY}',
+        jinaApiKey: '${JINA_API_KEY}',
+        safeSearch: SafeSearchTypes.MODERATE,
+      } as TWebSearchConfig;
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: unpinnedConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.authResult.searchProvider).toBe('keenable' as SearchProviders);
+      expect(result.authResult.keenableApiKey).toBe('user-keenable-key');
+      // The scraper completes the Keenable stack, since none of the keyed
+      // scrapers authenticated and no scraperProvider was pinned.
+      expect(result.authResult.scraperProvider).toBe('keenable' as ScraperProviders);
+      expect(result.authResult.rerankerType).toBe('none' as RerankerTypes);
+    });
+
+    it('should not select Keenable when nothing is configured for it', async () => {
+      // Guard against the keyless fallback hijacking installs that configured no
+      // provider at all: without a Keenable value, the category stays unauthenticated.
+      mockLoadAuthValues.mockImplementation(() => Promise.resolve({}));
+
+      const emptyConfig = {
+        serperApiKey: '${SERPER_API_KEY}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+        keenableApiKey: '${KEENABLE_API_KEY}',
+        jinaApiKey: '${JINA_API_KEY}',
+        safeSearch: SafeSearchTypes.MODERATE,
+      } as TWebSearchConfig;
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: emptyConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authResult.searchProvider).toBeUndefined();
+      expect(result.authResult.scraperProvider).toBeUndefined();
+    });
+
+    it('should scrape with Keenable for another search provider when a key is supplied', async () => {
+      // SearXNG stays the search provider while the user submits a Keenable key
+      // for the scraper. The dialog cannot pin `scraperProvider`, so a supplied
+      // Keenable value is the only signal that Keenable was chosen here.
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field === 'SEARXNG_INSTANCE_URL') {
+            result[field] = 'https://searx.example.com';
+          }
+          if (field === 'KEENABLE_API_KEY') {
+            result[field] = 'user-keenable-key';
+          }
+        });
+        return Promise.resolve(result);
+      });
+
+      const scraperOnlyConfig = {
+        searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+        keenableApiKey: '${KEENABLE_API_KEY}',
+        searchProvider: 'searxng' as SearchProviders,
+        rerankerType: 'none' as RerankerTypes,
+        safeSearch: SafeSearchTypes.MODERATE,
+      } as TWebSearchConfig;
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: scraperOnlyConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authResult.searchProvider).toBe('searxng' as SearchProviders);
+      expect(result.authResult.scraperProvider).toBe('keenable' as ScraperProviders);
+      expect(result.authResult.keenableApiKey).toBe('user-keenable-key');
+      expect(result.authenticated).toBe(true);
+    });
+
+    it('should ignore a saved Keenable search URL for scraper-only Keenable', async () => {
+      const originalApiKey = process.env.KEENABLE_API_KEY;
+      const originalSerperKey = process.env.SERPER_API_KEY;
+      process.env.KEENABLE_API_KEY = 'system-keenable-key';
+      process.env.SERPER_API_KEY = 'system-serper-key';
+      mockIsSSRFTarget.mockReturnValue(true);
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        for (const field of authFields) {
+          if (field === 'KEENABLE_API_KEY') {
+            result[field] = 'system-keenable-key';
+          } else if (field === 'KEENABLE_API_URL') {
+            result[field] = 'http://127.0.0.1:8080';
+          } else if (field === 'SERPER_API_KEY') {
+            result[field] = 'system-serper-key';
+          }
+        }
+        return Promise.resolve(result);
+      });
+
+      try {
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: {
+            serperApiKey: '${SERPER_API_KEY}',
+            keenableApiKey: '${KEENABLE_API_KEY}',
+            keenableApiUrl: '${KEENABLE_API_URL}',
+            searchProvider: SearchProviders.SERPER,
+            scraperProvider: ScraperProviders.KEENABLE,
+            rerankerType: RerankerTypes.NONE,
+            safeSearch: SafeSearchTypes.MODERATE,
+          } as TWebSearchConfig,
+          loadAuthValues: mockLoadAuthValues,
+        });
+
+        expect(result.authenticated).toBe(true);
+        expect(result.authResult.searchProvider).toBe(SearchProviders.SERPER);
+        expect(result.authResult.scraperProvider).toBe(ScraperProviders.KEENABLE);
+        expect(result.authResult.keenableApiKey).toBe('system-keenable-key');
+        expect(result.authResult.keenableApiUrl).toBeUndefined();
+        expect(mockLoadAuthValues).toHaveBeenCalledWith(
+          expect.objectContaining({ authFields: ['KEENABLE_API_KEY'] }),
+        );
+        expect(mockLoadAuthValues).not.toHaveBeenCalledWith(
+          expect.objectContaining({ authFields: ['KEENABLE_API_KEY', 'KEENABLE_API_URL'] }),
+        );
+        expect(mockIsSSRFTarget).not.toHaveBeenCalled();
+      } finally {
+        mockIsSSRFTarget.mockReturnValue(false);
+        if (originalApiKey == null) {
+          delete process.env.KEENABLE_API_KEY;
+        } else {
+          process.env.KEENABLE_API_KEY = originalApiKey;
+        }
+        if (originalSerperKey == null) {
+          delete process.env.SERPER_API_KEY;
+        } else {
+          process.env.SERPER_API_KEY = originalSerperKey;
+        }
+      }
+    });
+
+    it('should not scrape with Keenable for another search provider without a Keenable value', async () => {
+      // SearXNG authenticates as the provider (it is not also a scraper); with no
+      // scraper key configured and no Keenable value the scrapers category must
+      // stay unauthenticated rather than fall back to Keenable.
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field === 'SEARXNG_INSTANCE_URL') {
+            result[field] = 'https://searx.example.com';
+          }
+        });
+        return Promise.resolve(result);
+      });
+
+      const mixedConfig = {
+        searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+        keenableApiKey: '${KEENABLE_API_KEY}',
+        searchProvider: 'searxng' as SearchProviders,
+        rerankerType: 'none' as RerankerTypes,
+        safeSearch: SafeSearchTypes.MODERATE,
+      } as TWebSearchConfig;
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: mixedConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authResult.searchProvider).toBe('searxng' as SearchProviders);
+      expect(result.authResult.scraperProvider).toBeUndefined();
+      expect(result.authenticated).toBe(false);
     });
 
     it('should set the correct service types in authResult', async () => {
@@ -751,6 +1611,188 @@ describe('web.ts', () => {
     });
   });
 
+  describe('URL and API key credential pairing', () => {
+    const userId = 'test-user-id';
+    const providers = [
+      {
+        name: 'Firecrawl',
+        apiKey: 'firecrawlApiKey',
+        apiUrl: 'firecrawlApiUrl',
+        keyField: 'FIRECRAWL_API_KEY',
+        urlField: 'FIRECRAWL_API_URL',
+        category: SearchCategories.SCRAPERS,
+        authenticatedWithoutUrl: true,
+        config: {
+          searchProvider: SearchProviders.KEENABLE,
+          scraperProvider: ScraperProviders.FIRECRAWL,
+          rerankerType: RerankerTypes.NONE,
+        },
+      },
+      {
+        name: 'SearXNG',
+        apiKey: 'searxngApiKey',
+        apiUrl: 'searxngInstanceUrl',
+        keyField: 'SEARXNG_API_KEY',
+        urlField: 'SEARXNG_INSTANCE_URL',
+        category: SearchCategories.PROVIDERS,
+        authenticatedWithoutUrl: false,
+        config: {
+          searchProvider: SearchProviders.SEARXNG,
+          scraperProvider: ScraperProviders.KEENABLE,
+          rerankerType: RerankerTypes.NONE,
+        },
+      },
+    ] as const;
+
+    describe.each(providers)('$name', (provider) => {
+      let originalEnv: NodeJS.ProcessEnv;
+
+      beforeEach(() => {
+        originalEnv = process.env;
+        process.env = { ...originalEnv };
+        delete process.env[provider.keyField];
+        delete process.env[provider.urlField];
+        mockIsSSRFTarget.mockReturnValue(false);
+        mockResolveHostnameSSRF.mockResolvedValue(false);
+      });
+
+      afterEach(() => {
+        process.env = originalEnv;
+      });
+
+      const config: TWebSearchConfig = {
+        ...provider.config,
+        [provider.apiKey]: `\${${provider.keyField}}`,
+        [provider.apiUrl]: `\${${provider.urlField}}`,
+        safeSearch: SafeSearchTypes.MODERATE,
+      };
+
+      it.each([undefined, AuthType.USER_PROVIDED])(
+        'rejects a user URL with a system key when the URL environment value is %s',
+        async (urlEnv) => {
+          process.env[provider.keyField] = 'system-api-key';
+          if (urlEnv != null) {
+            process.env[provider.urlField] = urlEnv;
+          }
+
+          const result = await loadWebSearchAuth({
+            userId,
+            webSearchConfig: config,
+            loadAuthValues: async () => ({
+              [provider.keyField]: 'system-api-key',
+              [provider.urlField]: 'https://user-provider.example.com',
+            }),
+          });
+
+          expect(result.authenticated).toBe(provider.authenticatedWithoutUrl);
+          expect(result.authResult[provider.apiUrl]).toBeUndefined();
+          expect(result.authResult[provider.apiKey]).toBe(
+            provider.authenticatedWithoutUrl ? 'system-api-key' : undefined,
+          );
+          expect(result.authTypes).toContainEqual([
+            provider.category,
+            provider.authenticatedWithoutUrl ? AuthType.SYSTEM_DEFINED : AuthType.USER_PROVIDED,
+          ]);
+        },
+      );
+
+      it("preserves a user URL paired with the same user's key", async () => {
+        process.env[provider.keyField] = AuthType.USER_PROVIDED;
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: config,
+          loadAuthValues: async () => ({
+            [provider.keyField]: 'user-api-key',
+            [provider.urlField]: 'https://user-provider.example.com',
+          }),
+        });
+
+        expect(result.authenticated).toBe(true);
+        expect(result.authResult[provider.apiKey]).toBe('user-api-key');
+        expect(result.authResult[provider.apiUrl]).toBe('https://user-provider.example.com');
+        expect(result.authTypes).toContainEqual([provider.category, AuthType.USER_PROVIDED]);
+      });
+
+      it('preserves a system URL paired with a system key', async () => {
+        process.env[provider.keyField] = 'system-api-key';
+        process.env[provider.urlField] = 'https://admin-provider.example.com';
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: config,
+          loadAuthValues: async () => ({
+            [provider.keyField]: 'system-api-key',
+            [provider.urlField]: 'https://admin-provider.example.com',
+          }),
+        });
+
+        expect(result.authenticated).toBe(true);
+        expect(result.authResult[provider.apiKey]).toBe('system-api-key');
+        expect(result.authResult[provider.apiUrl]).toBe('https://admin-provider.example.com');
+        expect(result.authTypes).toContainEqual([provider.category, AuthType.SYSTEM_DEFINED]);
+      });
+
+      it('rejects mixed ownership with custom environment variable names', async () => {
+        process.env.CUSTOM_PROVIDER_API_KEY = 'system-api-key';
+        process.env.CUSTOM_PROVIDER_API_URL = AuthType.USER_PROVIDED;
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: {
+            ...config,
+            [provider.apiKey]: '${CUSTOM_PROVIDER_API_KEY}',
+            [provider.apiUrl]: '${CUSTOM_PROVIDER_API_URL}',
+          },
+          loadAuthValues: async () => ({
+            CUSTOM_PROVIDER_API_KEY: 'system-api-key',
+            CUSTOM_PROVIDER_API_URL: 'https://user-provider.example.com',
+          }),
+        });
+
+        expect(result.authenticated).toBe(provider.authenticatedWithoutUrl);
+        expect(result.authResult[provider.apiUrl]).toBeUndefined();
+      });
+    });
+
+    it.each([undefined, ''])(
+      'preserves keyless SearXNG with an API key value of %s',
+      async (apiKey) => {
+        const originalEnv = process.env;
+        process.env = { ...originalEnv };
+        delete process.env.SEARXNG_API_KEY;
+        delete process.env.SEARXNG_INSTANCE_URL;
+        mockIsSSRFTarget.mockReturnValue(false);
+        mockResolveHostnameSSRF.mockResolvedValue(false);
+
+        try {
+          const result = await loadWebSearchAuth({
+            userId,
+            webSearchConfig: {
+              searxngApiKey: '${SEARXNG_API_KEY}',
+              searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}',
+              searchProvider: SearchProviders.SEARXNG,
+              scraperProvider: ScraperProviders.KEENABLE,
+              rerankerType: RerankerTypes.NONE,
+              safeSearch: SafeSearchTypes.MODERATE,
+            },
+            loadAuthValues: async () => ({
+              ...(apiKey == null ? {} : { SEARXNG_API_KEY: apiKey }),
+              SEARXNG_INSTANCE_URL: 'https://user-provider.example.com',
+            }),
+          });
+
+          expect(result.authenticated).toBe(true);
+          expect(result.authResult.searxngInstanceUrl).toBe('https://user-provider.example.com');
+          expect(result.authResult.searxngApiKey).toBe('');
+          expect(result.authTypes).toContainEqual([
+            SearchCategories.PROVIDERS,
+            AuthType.USER_PROVIDED,
+          ]);
+        } finally {
+          process.env = originalEnv;
+        }
+      },
+    );
+  });
+
   describe('webSearchAuth', () => {
     it('should have the expected structure', () => {
       // Check that all expected categories exist
@@ -896,6 +1938,87 @@ describe('web.ts', () => {
       } finally {
         process.env = originalEnv;
       }
+    });
+
+    it('should authenticate SearXNG as a search provider and pass search options through', async () => {
+      const webSearchConfig: TCustomConfig['webSearch'] = {
+        searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}',
+        searxngApiKey: '${SEARXNG_API_KEY}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+        firecrawlApiUrl: '${FIRECRAWL_API_URL}',
+        safeSearch: SafeSearchTypes.MODERATE,
+        searchProvider: 'searxng' as SearchProviders,
+        scraperProvider: 'firecrawl' as ScraperProviders,
+        rerankerType: 'none' as RerankerTypes,
+        searxngSearchOptions: {
+          engines: 'google,bing,startpage,qwant',
+          language: 'en',
+          timeRange: 'month',
+          timeout: 15000,
+        },
+      };
+
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field === 'SEARXNG_INSTANCE_URL') {
+            result[field] = 'https://search.example';
+          } else if (field === 'SEARXNG_API_KEY') {
+            result[field] = 'searxng-api-key';
+          } else if (field === 'FIRECRAWL_API_URL') {
+            result[field] = 'https://api.firecrawl.dev';
+          } else {
+            result[field] = 'test-api-key';
+          }
+        });
+        return Promise.resolve(result);
+      });
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.authResult.searchProvider).toBe('searxng');
+      expect(result.authResult.searxngInstanceUrl).toBe('https://search.example');
+      expect(result.authResult.searxngSearchOptions).toEqual(webSearchConfig.searxngSearchOptions);
+    });
+
+    it('should leave searxngSearchOptions undefined when not configured', async () => {
+      const webSearchConfig: TCustomConfig['webSearch'] = {
+        searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+        firecrawlApiUrl: '${FIRECRAWL_API_URL}',
+        safeSearch: SafeSearchTypes.MODERATE,
+        searchProvider: 'searxng' as SearchProviders,
+        scraperProvider: 'firecrawl' as ScraperProviders,
+        rerankerType: 'none' as RerankerTypes,
+      };
+
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          if (field === 'SEARXNG_INSTANCE_URL') {
+            result[field] = 'https://search.example';
+          } else if (field === 'FIRECRAWL_API_URL') {
+            result[field] = 'https://api.firecrawl.dev';
+          } else {
+            result[field] = 'test-api-key';
+          }
+        });
+        return Promise.resolve(result);
+      });
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.authResult.searxngSearchOptions).toBeUndefined();
     });
 
     it('should fail authentication when Tavily search API key is missing', async () => {
@@ -1674,8 +2797,8 @@ describe('web.ts', () => {
         loadAuthValues: mockLoadAuthValues,
       });
 
-      expect(result.authResult.jinaApiUrl).toBeUndefined();
-      expect(mockIsSSRFTarget).toHaveBeenCalledWith('localhost');
+      expect(result.authResult.jinaApiUrl).toBe('https://api.jina.ai/v1/rerank');
+      expect(mockIsSSRFTarget).toHaveBeenCalledWith('localhost', undefined, '8080');
     });
 
     it('should block user-provided firecrawlApiUrl resolving to private IP', async () => {
@@ -1832,7 +2955,7 @@ describe('web.ts', () => {
         expect(result.authResult.tavilySearchUrl).toBeUndefined();
         expect(result.authResult.searchProvider).toBe('tavily');
         expect(result.authenticated).toBe(true);
-        expect(mockIsSSRFTarget).toHaveBeenCalledWith('localhost');
+        expect(mockIsSSRFTarget).toHaveBeenCalledWith('localhost', undefined, '8080');
       } finally {
         process.env = originalEnv;
       }
@@ -1880,7 +3003,11 @@ describe('web.ts', () => {
         expect(result.authResult.tavilyExtractUrl).toBeUndefined();
         expect(result.authResult.scraperProvider).toBe('tavily');
         expect(result.authenticated).toBe(true);
-        expect(mockResolveHostnameSSRF).toHaveBeenCalledWith('extract.internal-service.com');
+        expect(mockResolveHostnameSSRF).toHaveBeenCalledWith(
+          'extract.internal-service.com',
+          undefined,
+          '443',
+        );
       } finally {
         process.env = originalEnv;
       }
@@ -2145,13 +3272,1156 @@ describe('web.ts', () => {
           loadAuthValues: mockLoadAuthValues,
         });
 
-        expect(result.authResult.jinaApiUrl).toBeUndefined();
+        expect(result.authResult.jinaApiUrl).toBe('https://api.jina.ai/v1/rerank');
         expect(result.authenticated).toBe(true);
         const rerankersAuth = result.authTypes.find(([c]) => c === 'rerankers')?.[1];
         expect(rerankersAuth).toBe(AuthType.SYSTEM_DEFINED);
       } finally {
         process.env = originalEnv;
       }
+    });
+  });
+
+  describe('credentials stored in config', () => {
+    const userId = 'test-user-id';
+    const ENV_NAMES = [
+      'SERPER_API_KEY',
+      'SEARXNG_INSTANCE_URL',
+      'SEARXNG_API_KEY',
+      'FIRECRAWL_API_KEY',
+      'FIRECRAWL_API_URL',
+      'FIRECRAWL_VERSION',
+      'TAVILY_API_KEY',
+      'TAVILY_SEARCH_URL',
+      'TAVILY_EXTRACT_URL',
+      'KEENABLE_API_KEY',
+      'KEENABLE_API_URL',
+      'JINA_API_KEY',
+      'JINA_API_URL',
+      'COHERE_API_KEY',
+    ];
+    /** Keyless fillers so each case authenticates on the service under test alone. */
+    const KEYLESS = {
+      searchProvider: SearchProviders.KEENABLE,
+      scraperProvider: ScraperProviders.KEENABLE,
+      rerankerType: RerankerTypes.NONE,
+    };
+    let originalEnv: NodeJS.ProcessEnv;
+
+    beforeEach(() => {
+      originalEnv = process.env;
+      process.env = { ...originalEnv };
+      for (const name of ENV_NAMES) {
+        delete process.env[name];
+      }
+      mockIsSSRFTarget.mockReturnValue(false);
+      mockResolveHostnameSSRF.mockResolvedValue(false);
+    });
+
+    afterEach(() => {
+      process.env = originalEnv;
+    });
+
+    /** Mirrors `loadAuthValues`: a set environment value wins, otherwise the user's saved value. */
+    function authValuesFor(userValues: Record<string, string> = {}) {
+      return jest.fn(async ({ authFields }: { authFields: string[] }) => {
+        const values: Record<string, string> = {};
+        for (const field of authFields) {
+          const envValue = process.env[field];
+          const value =
+            envValue && envValue.trim() !== '' && envValue !== AuthType.USER_PROVIDED
+              ? envValue
+              : userValues[field];
+          if (value != null) {
+            values[field] = value;
+          }
+        }
+        return values;
+      });
+    }
+
+    /** The value the admin config API stores for a web search secret. */
+    function stored(key: TWebSearchKeys, secret: string): string {
+      const path = `webSearch.${key}`;
+      const value = encryptConfigSecretFields({ [path]: secret })[path];
+      expect(value).toMatch(/^v3:/);
+      return value as string;
+    }
+
+    function requestedFields(loadAuthValues: jest.Mock): string[] {
+      return loadAuthValues.mock.calls.flatMap(([params]) => params.authFields);
+    }
+
+    it.each([
+      { key: 'serperApiKey', category: SearchCategories.PROVIDERS, searchProvider: 'serper' },
+      {
+        key: 'searxngApiKey',
+        category: SearchCategories.PROVIDERS,
+        searchProvider: 'searxng',
+        searxngInstanceUrl: 'https://searx.example.com',
+      },
+      { key: 'tavilyApiKey', category: SearchCategories.PROVIDERS, searchProvider: 'tavily' },
+      {
+        key: 'keenableApiKey',
+        category: SearchCategories.PROVIDERS,
+        searchProvider: 'keenable',
+        keenableApiUrl: '',
+      },
+      { key: 'firecrawlApiKey', category: SearchCategories.SCRAPERS, scraperProvider: 'firecrawl' },
+      { key: 'jinaApiKey', category: SearchCategories.RERANKERS, rerankerType: 'jina' },
+      { key: 'cohereApiKey', category: SearchCategories.RERANKERS, rerankerType: 'cohere' },
+    ] as const)(
+      'authenticates with an encrypted $key stored by the admin config API',
+      async ({ key, category, ...selection }) => {
+        const secret = `${key}-admin-secret-0001`;
+        const loadAuthValues = authValuesFor();
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: loadWebSearchConfig({
+            ...KEYLESS,
+            ...selection,
+            [key]: stored(key, secret),
+          } as TWebSearchConfig),
+          loadAuthValues,
+        });
+
+        expect(result.authenticated).toBe(true);
+        expect(result.authResult[key]).toBe(secret);
+        expect(result.authTypes).toContainEqual([category, AuthType.SYSTEM_DEFINED]);
+        expect(JSON.stringify(result.authResult)).not.toContain('v3:');
+        expect(requestedFields(loadAuthValues)).not.toContain(`${key}`);
+      },
+    );
+
+    it('uses librechat.yaml literals as system credentials, each on its own key', async () => {
+      const loadAuthValues = authValuesFor();
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          searchProvider: SearchProviders.SERPER,
+          scraperProvider: ScraperProviders.FIRECRAWL,
+          rerankerType: RerankerTypes.COHERE,
+          serperApiKey: 'serper-yaml-literal',
+          firecrawlApiKey: 'firecrawl-yaml-literal',
+          firecrawlApiUrl: 'https://firecrawl.internal.example.com',
+          firecrawlVersion: 'v2',
+          cohereApiKey: 'cohere-yaml-literal',
+        }),
+        loadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.authResult).toMatchObject({
+        serperApiKey: 'serper-yaml-literal',
+        firecrawlApiKey: 'firecrawl-yaml-literal',
+        firecrawlApiUrl: 'https://firecrawl.internal.example.com',
+        firecrawlVersion: 'v2',
+        cohereApiKey: 'cohere-yaml-literal',
+      });
+      expect(result.authTypes).toEqual([
+        [SearchCategories.PROVIDERS, AuthType.SYSTEM_DEFINED],
+        [SearchCategories.SCRAPERS, AuthType.SYSTEM_DEFINED],
+        [SearchCategories.RERANKERS, AuthType.SYSTEM_DEFINED],
+      ]);
+      expect(loadAuthValues).not.toHaveBeenCalled();
+    });
+
+    it('keeps an environment-resolved value on its own key beside a literal sibling', async () => {
+      process.env.FIRECRAWL_API_KEY = 'firecrawl-env-key';
+      process.env.FIRECRAWL_VERSION = 'v1';
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          ...KEYLESS,
+          scraperProvider: ScraperProviders.FIRECRAWL,
+          firecrawlApiUrl: '',
+        }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authResult.firecrawlApiKey).toBe('firecrawl-env-key');
+      expect(result.authResult.firecrawlVersion).toBe('v1');
+      expect(result.authResult.firecrawlApiUrl).toBeUndefined();
+    });
+
+    it('uses a literal Keenable key as a system key', async () => {
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          ...KEYLESS,
+          keenableApiKey: 'keenable-literal-key',
+          keenableApiUrl: '',
+        }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.authResult.keenableApiKey).toBe('keenable-literal-key');
+      expect(result.authTypes).toEqual([
+        [SearchCategories.PROVIDERS, AuthType.SYSTEM_DEFINED],
+        [SearchCategories.SCRAPERS, AuthType.SYSTEM_DEFINED],
+        [SearchCategories.RERANKERS, AuthType.SYSTEM_DEFINED],
+      ]);
+    });
+
+    it.each([
+      {
+        name: 'Firecrawl',
+        apiKey: 'firecrawlApiKey',
+        apiUrl: 'firecrawlApiUrl',
+        urlField: 'FIRECRAWL_API_URL',
+        selection: { scraperProvider: ScraperProviders.FIRECRAWL },
+        authenticated: true,
+        expectedUrl: undefined,
+      },
+      {
+        name: 'SearXNG',
+        apiKey: 'searxngApiKey',
+        apiUrl: 'searxngInstanceUrl',
+        urlField: 'SEARXNG_INSTANCE_URL',
+        selection: { searchProvider: SearchProviders.SEARXNG },
+        authenticated: false,
+        expectedUrl: undefined,
+      },
+      {
+        name: 'Jina',
+        apiKey: 'jinaApiKey',
+        apiUrl: 'jinaApiUrl',
+        urlField: 'JINA_API_URL',
+        selection: { rerankerType: RerankerTypes.JINA },
+        authenticated: true,
+        expectedUrl: 'https://api.jina.ai/v1/rerank',
+      },
+      {
+        name: 'Tavily search (operator opt-in)',
+        apiKey: 'tavilyApiKey',
+        apiUrl: 'tavilySearchUrl',
+        urlField: 'TAVILY_SEARCH_URL',
+        selection: { searchProvider: SearchProviders.TAVILY },
+        authenticated: true,
+        expectedUrl: undefined,
+      },
+      {
+        name: 'Tavily extract (operator opt-in)',
+        apiKey: 'tavilyApiKey',
+        apiUrl: 'tavilyExtractUrl',
+        urlField: 'TAVILY_EXTRACT_URL',
+        selection: { scraperProvider: ScraperProviders.TAVILY },
+        authenticated: true,
+        expectedUrl: undefined,
+      },
+    ] as const)(
+      'never sends a stored $name key to a user-provided URL',
+      async ({ apiKey, apiUrl, urlField, selection, authenticated, expectedUrl }) => {
+        process.env[urlField] = AuthType.USER_PROVIDED;
+        const userUrl = 'https://user-provider.example.com';
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: loadWebSearchConfig({
+            ...KEYLESS,
+            ...selection,
+            [apiKey]: stored(apiKey, 'admin-stored-secret-0001'),
+          }),
+          loadAuthValues: authValuesFor({ [urlField]: userUrl }),
+        });
+
+        expect(result.authenticated).toBe(authenticated);
+        expect(result.authResult[apiUrl]).toBe(expectedUrl);
+        expect(JSON.stringify(result.authResult)).not.toContain(userUrl);
+      },
+    );
+
+    it('withholds a stored Keenable key from a user-provided Keenable URL', async () => {
+      const userUrl = 'https://user-keenable.example.com';
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          ...KEYLESS,
+          keenableApiKey: stored('keenableApiKey', 'keenable-admin-secret-0001'),
+        }),
+        loadAuthValues: authValuesFor({ KEENABLE_API_URL: userUrl }),
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.authResult.keenableApiUrl).toBe(userUrl);
+      expect(result.authResult.keenableApiKey).toBe('');
+    });
+
+    it.each([
+      {
+        origin: 'an environment key',
+        env: {
+          FIRECRAWL_API_KEY: 'firecrawl-outside-key',
+          TAVILY_API_KEY: 'tavily-outside-key',
+          SEARXNG_API_KEY: 'searxng-outside-key',
+          KEENABLE_API_KEY: 'keenable-outside-key',
+        },
+        userValues: {} as Record<string, string>,
+        authType: AuthType.SYSTEM_DEFINED,
+      },
+      {
+        origin: "a user's saved key",
+        env: {
+          FIRECRAWL_API_KEY: AuthType.USER_PROVIDED,
+          TAVILY_API_KEY: AuthType.USER_PROVIDED,
+          SEARXNG_API_KEY: AuthType.USER_PROVIDED,
+          KEENABLE_API_KEY: AuthType.USER_PROVIDED,
+        },
+        userValues: {
+          FIRECRAWL_API_KEY: 'firecrawl-outside-key',
+          TAVILY_API_KEY: 'tavily-outside-key',
+          SEARXNG_API_KEY: 'searxng-outside-key',
+          KEENABLE_API_KEY: 'keenable-outside-key',
+        },
+        authType: AuthType.USER_PROVIDED,
+      },
+      {
+        origin: "a user's key saved under an unset variable",
+        env: {},
+        userValues: {
+          FIRECRAWL_API_KEY: 'firecrawl-outside-key',
+          TAVILY_API_KEY: 'tavily-outside-key',
+          SEARXNG_API_KEY: 'searxng-outside-key',
+          KEENABLE_API_KEY: 'keenable-outside-key',
+        },
+        authType: AuthType.USER_PROVIDED,
+      },
+    ])('never sends $origin to a URL stored in config', async ({ env, userValues, authType }) => {
+      Object.assign(process.env, env);
+      const configUrl = 'https://config-host.example.com';
+
+      const keyed = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          searchProvider: SearchProviders.TAVILY,
+          scraperProvider: ScraperProviders.FIRECRAWL,
+          rerankerType: RerankerTypes.NONE,
+          tavilySearchUrl: configUrl,
+          firecrawlApiUrl: configUrl,
+        }),
+        loadAuthValues: authValuesFor(userValues),
+      });
+      expect(keyed.authenticated).toBe(true);
+      expect(keyed.authResult).toMatchObject({
+        tavilyApiKey: 'tavily-outside-key',
+        firecrawlApiKey: 'firecrawl-outside-key',
+      });
+      expect(keyed.authResult.tavilySearchUrl).toBeUndefined();
+      expect(keyed.authResult.firecrawlApiUrl).toBeUndefined();
+      expect(keyed.authTypes).toContainEqual([SearchCategories.PROVIDERS, authType]);
+
+      const searxng = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          ...KEYLESS,
+          searchProvider: SearchProviders.SEARXNG,
+          searxngInstanceUrl: configUrl,
+        }),
+        loadAuthValues: authValuesFor(userValues),
+      });
+      expect(searxng.authenticated).toBe(true);
+      expect(searxng.authResult.searxngInstanceUrl).toBe(configUrl);
+      expect(searxng.authResult.searxngApiKey).toBe('');
+      expect(JSON.stringify(searxng.authResult)).not.toContain('searxng-outside-key');
+
+      /** Keenable has a default endpoint, so the stored URL is ignored as it was before stored URLs were read. */
+      const keenable = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({ ...KEYLESS, keenableApiUrl: configUrl }),
+        loadAuthValues: authValuesFor(userValues),
+      });
+      expect(keenable.authenticated).toBe(true);
+      expect(keenable.authResult.keenableApiUrl).toBeUndefined();
+      expect(keenable.authResult.keenableApiKey).toBe('keenable-outside-key');
+      expect(keenable.authResult.keenableScraperOptions).toBeUndefined();
+      expect(JSON.stringify(keenable.authResult)).not.toContain(configUrl);
+    });
+
+    it('keeps a Keenable URL stored in config when no key sits beside it', async () => {
+      const configUrl = 'https://config-host.example.com';
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({ ...KEYLESS, keenableApiUrl: configUrl }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authResult.keenableApiUrl).toBe(configUrl);
+      expect(result.authResult.keenableApiKey).toBe('');
+    });
+
+    it('sends a stored key to a URL stored beside it', async () => {
+      process.env.FIRECRAWL_API_KEY = 'firecrawl-env-key';
+      const configUrl = 'https://firecrawl.admin.example.com';
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          ...KEYLESS,
+          scraperProvider: ScraperProviders.FIRECRAWL,
+          firecrawlApiKey: stored('firecrawlApiKey', 'firecrawl-admin-secret-0001'),
+          firecrawlApiUrl: configUrl,
+          keenableApiKey: stored('keenableApiKey', 'keenable-admin-secret-0001'),
+          keenableApiUrl: configUrl,
+        }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authResult).toMatchObject({
+        firecrawlApiKey: 'firecrawl-admin-secret-0001',
+        firecrawlApiUrl: configUrl,
+        keenableApiKey: 'keenable-admin-secret-0001',
+        keenableApiUrl: configUrl,
+      });
+    });
+
+    it('treats an undecryptable stored key as missing and never forwards ciphertext', async () => {
+      const serperApiKey = stored('serperApiKey', 'serper-admin-secret-0001');
+      const dataSchemas =
+        jest.requireMock<typeof import('@librechat/data-schemas')>('@librechat/data-schemas');
+      const decrypt = jest.spyOn(dataSchemas, 'decryptV3').mockImplementation(() => {
+        throw new Error('Invalid key length');
+      });
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          ...KEYLESS,
+          searchProvider: SearchProviders.SERPER,
+          serperApiKey,
+        }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(decrypt).toHaveBeenCalledWith(serperApiKey);
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authResult.serperApiKey).toBeUndefined();
+      expect(JSON.stringify(result.authResult)).not.toContain('v3:');
+    });
+
+    it('never expands environment references inside a stored value', async () => {
+      process.env.SPEC_PLATFORM_SECRET = 'platform-secret-value';
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          ...KEYLESS,
+          scraperProvider: ScraperProviders.FIRECRAWL,
+          firecrawlApiKey: 'fc-${SPEC_PLATFORM_SECRET}',
+          firecrawlApiUrl: 'https://firecrawl.example.com/${SPEC_PLATFORM_SECRET}',
+        }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authResult.firecrawlApiKey).toBe('fc-${SPEC_PLATFORM_SECRET}');
+      expect(result.authResult.firecrawlApiUrl).toBe(
+        'https://firecrawl.example.com/${SPEC_PLATFORM_SECRET}',
+      );
+      expect(JSON.stringify(result.authResult)).not.toContain('platform-secret-value');
+    });
+
+    it.each(['user_provided', '', '   '])(
+      'leaves a required key of %p unresolved, as before',
+      async (serperApiKey) => {
+        const loadAuthValues = authValuesFor({ SERPER_API_KEY: 'user-serper-key' });
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: loadWebSearchConfig({
+            ...KEYLESS,
+            searchProvider: SearchProviders.SERPER,
+            serperApiKey,
+          }),
+          loadAuthValues,
+        });
+
+        expect(result.authenticated).toBe(false);
+        expect(result.authResult.serperApiKey).toBeUndefined();
+        expect(requestedFields(loadAuthValues)).not.toContain('SERPER_API_KEY');
+      },
+    );
+
+    it('never sends a stored "user_provided" as a key', async () => {
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          ...KEYLESS,
+          searchProvider: SearchProviders.SERPER,
+          serperApiKey: stored('serperApiKey', AuthType.USER_PROVIDED),
+        }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authResult.serperApiKey).toBeUndefined();
+    });
+
+    it('passes only schema-defined fields of each provider option block', async () => {
+      const configUrl = 'https://config-host.example.com';
+      const destination = { apiUrl: configUrl, apiKey: 'option-block-key', httpAgent: {} };
+      const keenableScraperOptions = {
+        attributionTitle: 'LibreChat',
+        timeout: 9000,
+        ...destination,
+      };
+      const tavilyScraperOptions = { extractDepth: 'advanced' as const, ...destination };
+      const firecrawlOptions = { formats: ['markdown'], waitFor: 100, ...destination };
+      const searxngSearchOptions = { language: 'en', ...destination };
+      const tavilySearchOptions = { maxResults: 3, ...destination };
+      const keenableSearchOptions = { site: 'librechat.ai', ...destination };
+
+      const { authResult } = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          ...KEYLESS,
+          keenableScraperOptions,
+          tavilyScraperOptions,
+          firecrawlOptions,
+          searxngSearchOptions,
+          tavilySearchOptions,
+          keenableSearchOptions,
+        }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(authResult.keenableScraperOptions).toEqual({
+        attributionTitle: 'LibreChat',
+        timeout: 9000,
+      });
+      expect(authResult.tavilyScraperOptions).toEqual({ extractDepth: 'advanced' });
+      expect(authResult.firecrawlOptions).toEqual({ formats: ['markdown'], waitFor: 100 });
+      expect(authResult.searxngSearchOptions).toEqual({ language: 'en' });
+      expect(authResult.tavilySearchOptions).toEqual({ maxResults: 3 });
+      expect(authResult.keenableSearchOptions).toEqual({ site: 'librechat.ai' });
+      expect(JSON.stringify(authResult)).not.toContain(configUrl);
+      expect(JSON.stringify(authResult)).not.toContain('option-block-key');
+    });
+
+    describe('Keenable scraper key', () => {
+      const SEARCH_URL = 'https://keenable.example.com';
+
+      it.each([
+        {
+          name: 'a user-provided search URL',
+          env: { KEENABLE_API_KEY: 'platform-key-0001', KEENABLE_API_URL: AuthType.USER_PROVIDED },
+          config: {},
+          scraperKey: 'platform-key-0001',
+        },
+        {
+          name: 'a user-provided search URL beside a stored key',
+          env: { KEENABLE_API_URL: AuthType.USER_PROVIDED },
+          config: { keenableApiKey: stored('keenableApiKey', 'kn-admin-key-0001') },
+          scraperKey: 'kn-admin-key-0001',
+        },
+      ])(
+        'gives the Keenable scraper the key kept from $name',
+        async ({ env, config, scraperKey }) => {
+          Object.assign(process.env, env);
+
+          const { authResult } = await loadWebSearchAuth({
+            userId,
+            webSearchConfig: loadWebSearchConfig({
+              ...KEYLESS,
+              keenableScraperOptions: { attributionTitle: 'LibreChat' },
+              ...config,
+            }),
+            loadAuthValues: authValuesFor({ KEENABLE_API_URL: SEARCH_URL }),
+          });
+
+          expect(authResult.keenableApiUrl).toBe(SEARCH_URL);
+          expect(authResult.keenableApiKey).toBe('');
+          expect(authResult.keenableScraperOptions).toEqual({
+            attributionTitle: 'LibreChat',
+            apiKey: scraperKey,
+          });
+        },
+      );
+
+      it('keeps the key out of the option block when another scraper runs', async () => {
+        process.env.KEENABLE_API_KEY = 'platform-key-0001';
+        process.env.KEENABLE_API_URL = AuthType.USER_PROVIDED;
+        process.env.FIRECRAWL_API_KEY = 'firecrawl-key-0001';
+
+        const { authResult } = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: loadWebSearchConfig({
+            ...KEYLESS,
+            scraperProvider: ScraperProviders.FIRECRAWL,
+          }),
+          loadAuthValues: authValuesFor({ KEENABLE_API_URL: SEARCH_URL }),
+        });
+
+        expect(authResult.scraperProvider).toBe(ScraperProviders.FIRECRAWL);
+        expect(authResult.keenableApiKey).toBe('');
+        expect(JSON.stringify(authResult)).not.toContain('platform-key-0001');
+      });
+
+      it('leaves the option block alone when the search sends the key itself', async () => {
+        process.env.KEENABLE_API_KEY = 'platform-key-0001';
+        process.env.KEENABLE_API_URL = SEARCH_URL;
+
+        const { authResult } = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: loadWebSearchConfig(KEYLESS),
+          loadAuthValues: authValuesFor(),
+        });
+
+        expect(authResult.keenableApiKey).toBe('platform-key-0001');
+        expect(authResult.keenableScraperOptions).toBeUndefined();
+      });
+    });
+
+    it('does not let a user save a value over a stored credential', () => {
+      const entries = getWebSearchInstallEntries({
+        auth: { serperApiKey: 'user-serper-key', jinaApiKey: 'user-jina-key' },
+        config: loadWebSearchConfig({ serperApiKey: stored('serperApiKey', 'admin-key-0001') }),
+      });
+
+      expect(entries).toEqual([['JINA_API_KEY', 'user-jina-key']]);
+    });
+  });
+
+  describe('authentication gaps', () => {
+    const userId = 'test-user-id';
+    const ENV_NAMES = [
+      'SERPER_API_KEY',
+      'SEARXNG_INSTANCE_URL',
+      'SEARXNG_API_KEY',
+      'FIRECRAWL_API_KEY',
+      'FIRECRAWL_API_URL',
+      'FIRECRAWL_VERSION',
+      'TAVILY_API_KEY',
+      'TAVILY_SEARCH_URL',
+      'TAVILY_EXTRACT_URL',
+      'KEENABLE_API_KEY',
+      'KEENABLE_API_URL',
+    ];
+    /** What the admin panel stored in issue #17215, on a deployment without librechat.yaml. */
+    const REPORTED: TWebSearchConfigInput = {
+      searchProvider: SearchProviders.SEARXNG,
+      searxngInstanceUrl: 'http://searxng:8080/search',
+      searxngApiKey: '',
+      scraperProvider: ScraperProviders.FIRECRAWL,
+      firecrawlApiUrl: 'http://firecrawl:3002',
+      firecrawlApiKey: '',
+      firecrawlVersion: 'v1',
+      rerankerType: RerankerTypes.NONE,
+      scraperTimeout: 7500,
+    };
+    /** librechat.yaml scraping with Firecrawl, its key and URL left to their `${VAR}` defaults. */
+    const FIRECRAWL_SCRAPER: TWebSearchConfigInput = {
+      searchProvider: SearchProviders.SEARXNG,
+      searxngInstanceUrl: 'http://searxng:8080/search',
+      scraperProvider: ScraperProviders.FIRECRAWL,
+      rerankerType: RerankerTypes.NONE,
+    };
+    let originalEnv: NodeJS.ProcessEnv;
+    let debug: jest.SpyInstance;
+
+    beforeEach(() => {
+      originalEnv = process.env;
+      process.env = { ...originalEnv };
+      for (const name of ENV_NAMES) {
+        delete process.env[name];
+      }
+      mockIsSSRFTarget.mockReturnValue(false);
+      mockResolveHostnameSSRF.mockResolvedValue(false);
+      debug = jest.spyOn(logger, 'debug').mockImplementation(() => logger);
+    });
+
+    afterEach(() => {
+      process.env = originalEnv;
+      debug.mockRestore();
+    });
+
+    /**
+     * Mirrors `loadAuthValues`: a set environment value wins, then the user's
+     * saved value; a missing required value throws unless `throwError` is false.
+     */
+    function authValuesFor(userValues: Record<string, string> = {}) {
+      return jest.fn(
+        async ({
+          authFields,
+          optional,
+          throwError = true,
+        }: {
+          authFields: string[];
+          optional?: Set<string>;
+          throwError?: boolean;
+        }) => {
+          const values: Record<string, string> = {};
+          for (const field of authFields) {
+            const envValue = process.env[field];
+            const value =
+              envValue?.trim() && envValue !== AuthType.USER_PROVIDED
+                ? envValue
+                : userValues[field];
+            if (value) {
+              values[field] = value;
+            } else if (throwError && !optional?.has(field)) {
+              throw Object.assign(new Error(`No plugin auth ${field} found`), {
+                code: 'PLUGIN_AUTH_NOT_FOUND',
+              });
+            }
+          }
+          return values;
+        },
+      );
+    }
+
+    /** The web search config `getAppConfig` serves once a base-role override is stored. */
+    function withOverride(webSearch: TWebSearchConfigInput): TCustomConfig['webSearch'] {
+      const base = { config: {}, webSearch: loadWebSearchConfig(undefined) };
+      const override = {
+        principalType: 'role',
+        principalId: BASE_CONFIG_PRINCIPAL_ID,
+        principalModel: 'Role',
+        priority: 0,
+        overrides: { webSearch },
+        isActive: true,
+        configVersion: 1,
+      } as unknown as IConfig;
+      return mergeConfigOverrides(base as AppConfig, [override]).webSearch;
+    }
+
+    it('names the Firecrawl key an admin config override left blank without a Firecrawl URL', async () => {
+      const { firecrawlApiUrl: _firecrawlApiUrl, ...cloudDefault } = REPORTED;
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: withOverride(cloudDefault),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authTypes).toContainEqual([SearchCategories.SCRAPERS, AuthType.USER_PROVIDED]);
+      expect(result.gaps).toEqual([
+        {
+          category: SearchCategories.SCRAPERS,
+          service: ScraperProviders.FIRECRAWL,
+          field: 'firecrawlApiKey',
+          reason: 'missing',
+        },
+      ]);
+      expect(debug).toHaveBeenCalledWith(
+        '[loadWebSearchAuth] Web search is not authenticated for scrapers (firecrawl): firecrawlApiKey is not set',
+      );
+    });
+
+    it('authenticates the same override once it stores a Firecrawl key', async () => {
+      const path = 'webSearch.firecrawlApiKey';
+      const firecrawlApiKey = encryptConfigSecretFields({ [path]: 'fc-admin-key-0001' })[path];
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: withOverride({ ...REPORTED, firecrawlApiKey: firecrawlApiKey as string }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.gaps).toEqual([]);
+      expect(debug).not.toHaveBeenCalled();
+      expect(result.authResult).toMatchObject({
+        searxngInstanceUrl: 'http://searxng:8080/search',
+        firecrawlApiUrl: 'http://firecrawl:3002',
+        firecrawlApiKey: 'fc-admin-key-0001',
+      });
+    });
+
+    it('authenticates the reported override at its own Firecrawl URL without a key', async () => {
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: withOverride(REPORTED),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.gaps).toEqual([]);
+      expect(debug).not.toHaveBeenCalled();
+      expect(result.authTypes).toContainEqual([SearchCategories.SCRAPERS, AuthType.SYSTEM_DEFINED]);
+      expect(result.authResult).toMatchObject({
+        scraperProvider: ScraperProviders.FIRECRAWL,
+        firecrawlApiUrl: 'http://firecrawl:3002',
+        firecrawlApiKey: '',
+        firecrawlVersion: 'v1',
+      });
+    });
+
+    it.each([
+      { state: 'unset', value: undefined },
+      { state: 'blank', value: '' },
+    ])(
+      'picks Firecrawl without a key at an environment URL while FIRECRAWL_API_KEY is $state',
+      async ({ value }) => {
+        process.env.FIRECRAWL_API_URL = 'http://firecrawl:3002';
+        if (value != null) {
+          process.env.FIRECRAWL_API_KEY = value;
+        }
+        const { scraperProvider: _scraperProvider, ...openScraper } = FIRECRAWL_SCRAPER;
+
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: loadWebSearchConfig(openScraper),
+          loadAuthValues: authValuesFor(),
+        });
+
+        expect(result.authenticated).toBe(true);
+        expect(result.gaps).toEqual([]);
+        expect(result.authTypes).toContainEqual([
+          SearchCategories.SCRAPERS,
+          AuthType.SYSTEM_DEFINED,
+        ]);
+        expect(result.authResult).toMatchObject({
+          scraperProvider: ScraperProviders.FIRECRAWL,
+          firecrawlApiUrl: 'http://firecrawl:3002',
+          firecrawlApiKey: '',
+        });
+      },
+    );
+
+    it.each([
+      { state: 'unset', value: undefined },
+      { state: 'user_provided', value: AuthType.USER_PROVIDED },
+    ])(
+      'runs Firecrawl without a key at a URL the user saved while FIRECRAWL_API_KEY is $state',
+      async ({ value }) => {
+        if (value != null) {
+          process.env.FIRECRAWL_API_KEY = value;
+        }
+        const userUrl = 'https://firecrawl.user.example.com';
+
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: loadWebSearchConfig(FIRECRAWL_SCRAPER),
+          loadAuthValues: authValuesFor({ FIRECRAWL_API_URL: userUrl }),
+        });
+
+        expect(result.authenticated).toBe(true);
+        expect(result.authTypes).toContainEqual([
+          SearchCategories.SCRAPERS,
+          AuthType.USER_PROVIDED,
+        ]);
+        expect(result.authResult).toMatchObject({ firecrawlApiUrl: userUrl, firecrawlApiKey: '' });
+      },
+    );
+
+    it.each([
+      {
+        name: 'the deployment Firecrawl URL when users supply the key',
+        env: {
+          FIRECRAWL_API_KEY: AuthType.USER_PROVIDED,
+          FIRECRAWL_API_URL: 'http://firecrawl:3002',
+        },
+        config: FIRECRAWL_SCRAPER,
+        variable: 'FIRECRAWL_API_KEY',
+      },
+      {
+        name: "Firecrawl's hosted API",
+        env: {},
+        config: { ...REPORTED, firecrawlApiUrl: 'https://api.firecrawl.dev' },
+        variable: undefined,
+      },
+    ])('still asks for a Firecrawl key at $name', async ({ env, config, variable }) => {
+      Object.assign(process.env, env);
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: withOverride(config),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authTypes).toContainEqual([SearchCategories.SCRAPERS, AuthType.USER_PROVIDED]);
+      expect(result.gaps).toEqual([
+        {
+          category: SearchCategories.SCRAPERS,
+          service: ScraperProviders.FIRECRAWL,
+          field: 'firecrawlApiKey',
+          ...(variable != null && { variable }),
+          reason: 'missing',
+        },
+      ]);
+    });
+
+    it('leaves no keyless Firecrawl at its hosted API once a later profile drops the URL', async () => {
+      const profile = (principalId: string, priority: number, webSearch: TWebSearchConfigInput) =>
+        ({
+          principalType: 'role',
+          principalId,
+          principalModel: 'Role',
+          priority,
+          overrides: { webSearch },
+          isActive: true,
+          configVersion: 1,
+        }) as unknown as IConfig;
+      const base = { config: {}, webSearch: loadWebSearchConfig(undefined) };
+      const webSearchConfig = mergeConfigOverrides(base as AppConfig, [
+        profile(BASE_CONFIG_PRINCIPAL_ID, 0, REPORTED),
+        profile('ADMIN', 10, { firecrawlApiUrl: '' }),
+      ]).webSearch;
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig,
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.gaps).toEqual([
+        {
+          category: SearchCategories.SCRAPERS,
+          service: ScraperProviders.FIRECRAWL,
+          field: 'firecrawlApiKey',
+          reason: 'missing',
+        },
+      ]);
+    });
+
+    it('reports a Firecrawl URL the SSRF check blocks as rejected when no key sits beside it', async () => {
+      mockIsSSRFTarget.mockReturnValue(true);
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig(FIRECRAWL_SCRAPER),
+        loadAuthValues: authValuesFor({ FIRECRAWL_API_URL: 'http://169.254.169.254/firecrawl' }),
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.gaps).toEqual([
+        {
+          category: SearchCategories.SCRAPERS,
+          service: ScraperProviders.FIRECRAWL,
+          field: 'firecrawlApiUrl',
+          variable: 'FIRECRAWL_API_URL',
+          reason: 'rejected',
+        },
+      ]);
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('169.254.169.254');
+    });
+
+    it.each([
+      { name: 'stored in config', env: {}, config: REPORTED },
+      {
+        name: 'from the environment',
+        env: { FIRECRAWL_API_URL: 'http://firecrawl:3002' },
+        config: FIRECRAWL_SCRAPER,
+      },
+    ])(
+      'never lets the search library send FIRECRAWL_API_KEY to a Firecrawl URL $name when the key references another variable',
+      async ({ env, config }) => {
+        Object.assign(process.env, env, { FIRECRAWL_API_KEY: 'platform-env-key-0001' });
+
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: withOverride({
+            ...config,
+            firecrawlApiKey: '${LC_UNSET_FIRECRAWL_KEY}',
+          }),
+          loadAuthValues: authValuesFor(),
+        });
+
+        expect(result.authenticated).toBe(true);
+        expect(result.authResult.firecrawlApiUrl).toBe('http://firecrawl:3002');
+        expect(result.authResult.firecrawlApiKey).toBe('');
+      },
+    );
+
+    it.each([true, false])(
+      'names the variable a required key references when it is unset (throwError: %s)',
+      async (throwError) => {
+        const result = await loadWebSearchAuth({
+          userId,
+          webSearchConfig: loadWebSearchConfig({
+            searchProvider: SearchProviders.SEARXNG,
+            searxngInstanceUrl: 'http://searxng:8080/search',
+            scraperProvider: ScraperProviders.FIRECRAWL,
+            rerankerType: RerankerTypes.NONE,
+          }),
+          loadAuthValues: authValuesFor(),
+          throwError,
+        });
+
+        expect(result.authenticated).toBe(false);
+        expect(result.gaps).toEqual([
+          {
+            category: SearchCategories.SCRAPERS,
+            service: ScraperProviders.FIRECRAWL,
+            field: 'firecrawlApiKey',
+            variable: 'FIRECRAWL_API_KEY',
+            reason: 'missing',
+          },
+        ]);
+        expect(debug).toHaveBeenCalledWith(
+          '[loadWebSearchAuth] Web search is not authenticated for scrapers (firecrawl): firecrawlApiKey (FIRECRAWL_API_KEY) is not set',
+        );
+      },
+    );
+
+    it('reports a failed credential lookup as unreadable, not as a missing key', async () => {
+      /** Like `loadAuthValues`, a store failure surfaces for optional fields only with `failOnOptionalError`. */
+      const loadAuthValues = jest.fn(
+        async ({
+          authFields,
+          optional,
+          failOnOptionalError,
+        }: {
+          authFields: string[];
+          optional?: Set<string>;
+          failOnOptionalError?: boolean;
+        }) => {
+          if (failOnOptionalError || authFields.some((field) => !optional?.has(field))) {
+            throw new Error('Credential store unavailable');
+          }
+          return {};
+        },
+      );
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          searchProvider: SearchProviders.SEARXNG,
+          searxngInstanceUrl: 'http://searxng:8080/search',
+          scraperProvider: ScraperProviders.FIRECRAWL,
+          rerankerType: RerankerTypes.NONE,
+        }),
+        loadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.gaps).toEqual([
+        {
+          category: SearchCategories.SCRAPERS,
+          service: ScraperProviders.FIRECRAWL,
+          reason: 'unavailable',
+        },
+      ]);
+      expect(debug).toHaveBeenCalledWith(
+        '[loadWebSearchAuth] Web search is not authenticated for scrapers (firecrawl): saved settings could not be read',
+      );
+    });
+
+    it('reports a user URL the SSRF check blocks as rejected', async () => {
+      mockIsSSRFTarget.mockReturnValue(true);
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          searchProvider: SearchProviders.SEARXNG,
+          scraperProvider: ScraperProviders.KEENABLE,
+          rerankerType: RerankerTypes.NONE,
+        }),
+        loadAuthValues: authValuesFor({ SEARXNG_INSTANCE_URL: 'http://169.254.169.254/search' }),
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.gaps).toEqual([
+        {
+          category: SearchCategories.PROVIDERS,
+          service: SearchProviders.SEARXNG,
+          field: 'searxngInstanceUrl',
+          variable: 'SEARXNG_INSTANCE_URL',
+          reason: 'rejected',
+        },
+      ]);
+      expect(JSON.stringify(result.gaps)).not.toContain('169.254.169.254');
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('169.254.169.254');
+    });
+
+    it('reports a blocked Keenable URL as rejected in both categories that use it', async () => {
+      mockIsSSRFTarget.mockReturnValue(true);
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          searchProvider: SearchProviders.KEENABLE,
+          scraperProvider: ScraperProviders.KEENABLE,
+          rerankerType: RerankerTypes.NONE,
+        }),
+        loadAuthValues: authValuesFor({ KEENABLE_API_URL: 'http://169.254.169.254/v1/search' }),
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.gaps).toEqual(
+        [SearchCategories.PROVIDERS, SearchCategories.SCRAPERS].map((category) => ({
+          category,
+          service: SearchProviders.KEENABLE,
+          field: 'keenableApiUrl',
+          reason: 'rejected',
+        })),
+      );
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('169.254.169.254');
+    });
+
+    it('reports Keenable values that could not be read as unreadable', async () => {
+      const loadAuthValues = jest.fn(
+        async ({
+          authFields,
+          failOnOptionalError,
+        }: {
+          authFields: string[];
+          failOnOptionalError?: boolean;
+        }) => {
+          if (failOnOptionalError && authFields.includes('KEENABLE_API_URL')) {
+            throw new Error('Credential store unavailable');
+          }
+          return {};
+        },
+      );
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({
+          searchProvider: SearchProviders.KEENABLE,
+          scraperProvider: ScraperProviders.KEENABLE,
+          rerankerType: RerankerTypes.NONE,
+        }),
+        loadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(debug).toHaveBeenCalledWith(
+        '[loadWebSearchAuth] Web search is not authenticated for providers (keenable): saved settings could not be read; scrapers (keenable): saved settings could not be read',
+      );
+    });
+
+    it('reports saved selections that could not be read', async () => {
+      const loadAuthValues = jest.fn(async ({ failOnOptionalError }) => {
+        if (failOnOptionalError) {
+          throw new Error('Credential store unavailable');
+        }
+        return {};
+      });
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({ rerankerType: RerankerTypes.NONE }),
+        loadAuthValues,
+      });
+
+      expect(result.gaps).toEqual([
+        { category: SearchCategories.PROVIDERS, reason: 'unavailable' },
+        { category: SearchCategories.SCRAPERS, reason: 'unavailable' },
+      ]);
+      expect(debug).toHaveBeenCalledWith(
+        '[loadWebSearchAuth] Web search is not authenticated for providers: saved settings could not be read; scrapers: saved settings could not be read',
+      );
+    });
+
+    it('lists only the categories that failed, with every service an open category tried', async () => {
+      process.env.SEARXNG_INSTANCE_URL = 'http://searxng:8080/search';
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig: loadWebSearchConfig({ rerankerType: RerankerTypes.NONE }),
+        loadAuthValues: authValuesFor(),
+      });
+
+      expect(result.authenticated).toBe(false);
+      expect(result.authResult.searchProvider).toBe(SearchProviders.SEARXNG);
+      expect(result.gaps).toEqual(
+        ['firecrawlApiKey', 'serperApiKey', 'tavilyApiKey'].map((field) => ({
+          category: SearchCategories.SCRAPERS,
+          service: field.replace('ApiKey', ''),
+          field,
+          variable: field.replace(/([A-Z])/g, '_$1').toUpperCase(),
+          reason: 'missing',
+        })),
+      );
     });
   });
 });

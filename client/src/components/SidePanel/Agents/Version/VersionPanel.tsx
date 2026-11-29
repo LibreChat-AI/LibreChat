@@ -1,5 +1,4 @@
 import { useCallback, useMemo } from 'react';
-import { ChevronLeft } from 'lucide-react';
 import { useToastContext } from '@librechat/client';
 import type { AgentWithVersions, VersionContext, VersionRecord } from './types';
 import {
@@ -7,6 +6,7 @@ import {
   useRevertAgentVersionMutation,
   useGetExpandedAgentByIdQuery,
 } from '~/data-provider';
+import BackButton from '~/components/SidePanel/BackButton';
 import { isActiveVersion } from './isActiveVersion';
 import { useAgentPanelContext } from '~/Providers';
 import VersionContent from './VersionContent';
@@ -54,9 +54,11 @@ export default function VersionPanel() {
       name: agentWithVersions.name,
       description: agentWithVersions.description,
       instructions: agentWithVersions.instructions,
+      instructionsPrompt: agentWithVersions.instructionsPrompt,
       artifacts: agentWithVersions.artifacts,
       capabilities: agentWithVersions.capabilities,
       tools: agentWithVersions.tools,
+      edges: agentWithVersions.edges,
     };
   }, [agentWithVersions]);
 
@@ -139,27 +141,23 @@ export default function VersionPanel() {
       : null;
 
   return (
-    <div className="scrollbar-gutter-stable h-full min-h-[40vh] overflow-auto pb-12 text-sm">
-      <header className="grid grid-cols-[auto_1fr_auto] items-center gap-2 px-2 pb-2 pt-1">
-        <button
-          type="button"
-          onClick={() => setActivePanel(Panel.builder)}
-          aria-label={localize('com_ui_back_to_builder')}
-          className="inline-flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl border border-border-light text-text-secondary transition-colors hover:bg-surface-secondary hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-ring-primary"
-        >
-          <ChevronLeft className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
-        </button>
+    <div className="h-full min-h-[40vh] scrollbar-gutter-stable overflow-auto pb-12 text-sm">
+      <header className="grid grid-cols-[auto_1fr_auto] items-center gap-2 px-2 pt-1 pb-2">
+        <BackButton onClick={() => setActivePanel(Panel.builder)} />
         <div className="flex flex-col items-center">
-          <h2 className="text-base font-semibold text-text-primary">
+          <h2 className="text-text-primary text-base font-semibold">
             {localize('com_ui_agent_version_history')}
           </h2>
           {countLabel && (
-            <p className="text-xs text-text-secondary" aria-live="polite">
+            <p className="text-text-secondary text-xs" aria-live="polite">
               {countLabel}
             </p>
           )}
         </div>
-        <span aria-hidden="true" className="h-10 w-10" />
+        <span
+          aria-hidden="true"
+          className="size-theme-button min-h-theme-target min-w-theme-target"
+        />
       </header>
       <div className="flex flex-col px-2 pt-2">
         <VersionContent

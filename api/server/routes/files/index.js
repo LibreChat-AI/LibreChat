@@ -1,12 +1,13 @@
 const express = require('express');
 const {
+  createFileUsageLimiter,
   createFileLimiters,
   configMiddleware,
   requireJwtAuth,
   uaParser,
   checkBan,
 } = require('~/server/middleware');
-const { restoreTenantContextFromReq } = require('@librechat/api');
+const { isFileMetadataPath, restoreTenantContextFromReq } = require('@librechat/api');
 const { avatar: asstAvatarRouter } = require('~/server/routes/assistants/v1');
 const { avatar: agentAvatarRouter } = require('~/server/routes/agents/v1');
 const { createMulterInstance } = require('./multer');
@@ -30,18 +31,21 @@ const initialize = async () => {
   router.use('/speech', speech);
 
   const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
+  const fileUsageLimiter = createFileUsageLimiter();
 
-  /** Apply rate limiters to all POST routes (excluding /speech which is handled above) */
   router.use((req, res, next) => {
-    if (req.method === 'POST' && !req.path.startsWith('/speech')) {
-      return fileUploadIpLimiter(req, res, (err) => {
-        if (err) {
-          return next(err);
-        }
-        return fileUploadUserLimiter(req, res, next);
-      });
+    if (req.method !== 'POST' || req.path.startsWith('/speech')) {
+      return next();
     }
-    next();
+    if (isFileMetadataPath(req.path)) {
+      return fileUsageLimiter(req, res, next);
+    }
+    return fileUploadIpLimiter(req, res, (err) => {
+      if (err) {
+        return next(err);
+      }
+      return fileUploadUserLimiter(req, res, next);
+    });
   });
 
   router.post('/', upload.single('file'), restoreTenantContextFromReq);
