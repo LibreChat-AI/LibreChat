@@ -1,6 +1,6 @@
-import { createContext, useCallback, useContext, useMemo } from 'react';
+import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useLocalize, useMediaQuery, useToastContext } from '@librechat/client';
 import type {
   AgentDisplay,
   BalanceDisplay,
@@ -419,6 +419,7 @@ export interface MessagePartsHost {
 
 const noop = (): void => undefined;
 const unbound = (): Promise<unknown> => Promise.resolve(undefined);
+const noToast: MessagePartsToast = noop;
 const noClaim: [string | null, Dispatch<SetStateAction<string | null>>] = [null, noop];
 const noShare: MessagePartsShare = {};
 const noServers: readonly string[] = [];
@@ -446,6 +447,27 @@ function useFallbackLiveAppliedSteer(steerId: string): [boolean, (steerId: strin
   return [applied, consume];
 }
 
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+const canMatchMedia = (): boolean =>
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function';
+const readReducedMotion = (): boolean =>
+  canMatchMedia() && window.matchMedia(REDUCED_MOTION).matches;
+const readFullMotion = (): boolean => false;
+
+function watchReducedMotion(notify: () => void): () => void {
+  if (!canMatchMedia()) {
+    return noop;
+  }
+  const media = window.matchMedia(REDUCED_MOTION);
+  media.addEventListener('change', notify);
+  return () => media.removeEventListener('change', notify);
+}
+
+/** LibreChat's default: streamed text fades in, unless the reader asked for reduced motion. */
+function useFallbackSmoothStreaming(): boolean {
+  return !useSyncExternalStore(watchReducedMotion, readReducedMotion, readFullMotion);
+}
+
 const openUrl: ToolCallChrome['openUrl'] = (url) => {
   window.open(url, '_blank', 'noopener,noreferrer');
 };
@@ -455,10 +477,10 @@ const logError: ToolCallChrome['logError'] = (message, error) => {
 
 /** A card's strings from the shipped translations, with no MCP catalog and no sign-in to bind. */
 function useFallbackToolCallChrome(): ToolCallChrome {
-  const localize = useLocalize();
+  const { t } = useTranslation();
   return useMemo(
     () => ({
-      localize: (key, values) => localize(key, values),
+      localize: (key, values) => t(key, values),
       mcpServerNames: noServers,
       mcpIconUrl: () => undefined,
       bindMCPOAuth: unbound,
@@ -466,7 +488,7 @@ function useFallbackToolCallChrome(): ToolCallChrome {
       openUrl,
       logError,
     }),
-    [localize],
+    [t],
   );
 }
 
@@ -474,13 +496,16 @@ function useFallbackToolCallChrome(): ToolCallChrome {
  * The host parts read with no provider and no registered default: LibreChat's default settings,
  * the package's own stores for what its streams write (the message a part is in, the trace of a
  * programmatic call, a starting sandbox, a steer), and nothing for what only an app has (a user,
- * files, agents, a skill library, a share link). Each optional slot it leaves out draws the
- * package's own element.
+ * files, agents, a skill library, a share link, somewhere to show a toast). Each optional slot it
+ * leaves out draws the package's own element.
+ *
+ * It names no component and nothing from `@librechat/client`: this module is in every graph that
+ * touches a part, so what it loads, every such graph loads.
  */
 const fallbackHost: MessagePartsHost = {
   useMessage: useFallbackMessage,
   renderFilePreview: () => null,
-  useSmoothStreaming: () => !useMediaQuery('(prefers-reduced-motion: reduce)'),
+  useSmoothStreaming: useFallbackSmoothStreaming,
   useAgent: () => undefined,
   renderAgentIcon: () => null,
   renderAgentAvatar: () => null,
@@ -492,7 +517,7 @@ const fallbackHost: MessagePartsHost = {
   useUserTextPreferences: () => userText,
   useUser: () => undefined,
   useFileMap: () => undefined,
-  useToast: () => useToastContext().showToast,
+  useToast: () => noToast,
   useSandboxStarting: (toolCallId) => useAtomValue(sandboxStartingByToolCallId(toolCallId)),
   usePtcTrace: (messageId, toolCallId) =>
     useAtomValue(

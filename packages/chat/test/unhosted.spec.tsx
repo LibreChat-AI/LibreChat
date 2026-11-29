@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import { getDefaultStore } from 'jotai';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { act, render, screen } from '@testing-library/react';
 import { ContentParts, ContentRow } from '@librechat/chat/components';
@@ -13,8 +14,11 @@ import type {
 import type { MessagePartsHost } from '@librechat/chat/react';
 import type { ReactNode } from 'react';
 import {
+  ptcTraceKey,
   MessageContext,
   useMessagesHost,
+  ptcTraceByToolCallId,
+  sandboxStartingByToolCallId,
   createMessagesHost,
   useMessagePartsHost,
   createMessagePartsHost,
@@ -201,6 +205,59 @@ describe('a host built from a few members', () => {
     expect(
       screen.getByText('reply-1 2 text-base auto true false false true true false 0 Thoughts'),
     ).toBeInTheDocument();
+  });
+
+  it('fades streamed text in unless the reader asked for reduced motion', () => {
+    function Smooth() {
+      return <p>{String(useMessagePartsHost().useSmoothStreaming())}</p>;
+    }
+    const first = render(<Smooth />);
+    expect(screen.getByText('true')).toBeInTheDocument();
+    first.unmount();
+
+    const original = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }),
+    });
+    try {
+      render(<Smooth />);
+      expect(screen.getByText('false')).toBeInTheDocument();
+    } finally {
+      if (original) {
+        Object.defineProperty(window, 'matchMedia', original);
+      } else {
+        Reflect.deleteProperty(window, 'matchMedia');
+      }
+    }
+  });
+
+  it("reads what the package's stream handlers wrote", () => {
+    const store = getDefaultStore();
+    const trace = ptcTraceByToolCallId(ptcTraceKey('reply-9', 'call-9'));
+    store.set(trace, { entries: [], dropped: 3 });
+    store.set(sandboxStartingByToolCallId('call-9'), true);
+    function Live() {
+      const host = useMessagePartsHost();
+      return (
+        <p>
+          {host.usePtcTrace('reply-9', 'call-9').dropped}{' '}
+          {String(host.useSandboxStarting('call-9'))}
+        </p>
+      );
+    }
+    const view = render(<Live />);
+    try {
+      expect(screen.getByText('3 true')).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      store.set(trace, { entries: [], dropped: 0 });
+      store.set(sandboxStartingByToolCallId('call-9'), false);
+    }
   });
 
   it('is the host a provider hands down, as built', () => {

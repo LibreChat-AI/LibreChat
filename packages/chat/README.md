@@ -446,7 +446,7 @@ What the parts host is when a member is left out:
 | `useUser`, `useFileMap`, `useAgent`, `useLoadedSkill`                                 | No user, files, agents or skill library                                                                              |
 | `useShare`, `usePaneConversationId`                                                   | Not a share link; no panes                                                                                           |
 | `renderFilePreview`, `renderAgentIcon`, `renderAgentAvatar`                           | Draw nothing                                                                                                         |
-| `useToast`                                                                            | `@librechat/client`'s toast context, which is silent without its provider                                            |
+| `useToast`                                                                            | Nothing is shown; name `() => useToastContext().showToast` to use `@librechat/client`'s toasts                       |
 | `useSandboxStarting`, `usePtcTrace`, `useSteerEscalating`, `useLiveAppliedSteer`      | The package's own stores, which its stream handlers write                                                            |
 | `useToolArtifactClaim`                                                                | No card claims an artifact                                                                                           |
 | `useToolCallChrome`                                                                   | The shipped strings, no MCP catalog, no sign-in to bind; a link opens in a new tab and a failure goes to the console |
