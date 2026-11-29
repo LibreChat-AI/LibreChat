@@ -7,6 +7,24 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.40] - 2026-12-11
+
+### Added
+- **Saved multi-part clip projects in the wizard**: «پروژههای من» lists a user's projects with
+  Continue and Delete. A project holds the topic or script, shared settings, a continuity summary
+  and parts, each with its storyboard, status, job and file. At most 20 projects per user, kept 30
+  days after the last save (TTL index on `expiresAt`, reads ignore expired rows).
+- «Split this topic into N clips» (2 to 10): the model plans the parts, charged only after a usable
+  plan and after the 20-project check. Part n is drafted with the same draft path, continuing from
+  the summary of the parts before it, at no extra model cost.
+- Autosave of settings and the open part's storyboard, made from a version; a project saved from
+  elsewhere answers `version_conflict` and nothing is overwritten. `?project=&part=` in the address.
+- Endpoints under `/api/clip/wizard/projects` (list, create, series, read, save, part draft,
+  delete). Another user's project answers 404. Render accepts `project: { id, part }` and the part's
+  status follows its `MediaJob`.
+- Data-schemas `ClipProject` model (tenant isolation) and methods; new error codes `not_found`,
+  `project_limit`, `version_conflict`.
+
 ## [0.40.39] - 2026-12-10
 
 ### Added

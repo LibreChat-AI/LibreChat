@@ -1,5 +1,7 @@
 import { atom } from 'jotai';
 import type {
+  TClipProject,
+  TClipProjectSettings,
   TClipWizardEditTarget,
   TClipWizardEstimateResponse,
   TClipWizardImages,
@@ -131,6 +133,86 @@ export const clipWizardPreviewAtom = atom<{
 } | null>(null);
 export const clipWizardJobIdAtom = atom<string | null>(null);
 
+/** The saved project the wizard is working on, and where its autosave stands */
+export interface ClipWizardProjectState {
+  id: string;
+  /** The part (1-based) on screen */
+  part: number;
+  /** The version the next autosave is made from */
+  version: number;
+  /** Counts loads, so the autosave can tell a load from an edit */
+  token: number;
+  status: 'saved' | 'dirty' | 'saving' | 'conflict' | 'error';
+}
+export const clipWizardProjectAtom = atom<ClipWizardProjectState | null>(null);
+
+/** Settings shared by the parts, from what the wizard holds. */
+export function projectSettingsOf(
+  settings: ClipWizardSettingsState,
+  voiceId: string,
+  music: string,
+  modelId: string,
+  images: TClipWizardImages,
+): TClipProjectSettings {
+  return {
+    aspectRatio: settings.aspectRatio,
+    durationMode: settings.durationMode,
+    targetDurationSec: settings.targetDurationSec,
+    ...(voiceId ? { voiceId } : {}),
+    ...(music ? { music } : {}),
+    ...(modelId ? { modelId } : {}),
+    ...(images.source !== 'builtin' ? { images } : {}),
+  };
+}
+
+/** Puts a saved project's part on screen: its text, settings and storyboard replace what the wizard held. */
+export const loadClipWizardProjectAtom = atom(
+  null,
+  (get, set, load: { project: TClipProject; part: number }) => {
+    const { project } = load;
+    const part =
+      project.parts.find((candidate) => candidate.index === load.part) ?? project.parts[0];
+    const saved = project.settings;
+    const token = (get(clipWizardProjectAtom)?.token ?? 0) + 1;
+    set(clipWizardTopicAtom, project.mode === 'topic' ? project.source : '');
+    set(clipWizardScriptAtom, project.mode === 'script' ? project.source : '');
+    set(clipWizardModeAtom, project.mode);
+    set(clipWizardScriptResultAtom, null);
+    set(clipWizardSettingsAtom, {
+      aspectRatio: saved.aspectRatio ?? DEFAULT_CLIP_WIZARD_SETTINGS.aspectRatio,
+      targetDurationSec: saved.targetDurationSec ?? DEFAULT_CLIP_WIZARD_SETTINGS.targetDurationSec,
+      durationMode: saved.durationMode ?? DEFAULT_CLIP_WIZARD_SETTINGS.durationMode,
+    });
+    set(clipWizardSettingsConfirmedAtom, true);
+    set(clipWizardVoiceIdAtom, saved.voiceId ?? '');
+    set(clipWizardOwnVoiceAtom, null);
+    set(clipWizardMusicAtom, saved.music ?? '');
+    set(clipWizardModelIdAtom, saved.modelId ?? '');
+    set(clipWizardImagesAtom, saved.images ?? DEFAULT_CLIP_WIZARD_IMAGES);
+    set(clipWizardDraftFailureAtom, null);
+    set(clipWizardAiEditAtom, null);
+    set(clipWizardAiUndoAtom, null);
+    set(clipWizardCheckedAtom, null);
+    set(clipWizardEstimateAtom, null);
+    set(clipWizardPreviewAtom, null);
+    set(clipWizardJobIdAtom, null);
+    set(clipWizardSceneImageKindAtom, {});
+    set(clipWizardSceneImagePromptAtom, {});
+    set(
+      clipWizardStoryboardAtom,
+      (part?.storyboard as ClipWizardStoryboardState | undefined) ?? null,
+    );
+    set(clipWizardStepAtom, part?.storyboard ? 'storyboard' : 'topic');
+    set(clipWizardProjectAtom, {
+      id: project.id,
+      part: part?.index ?? 1,
+      version: project.version,
+      token,
+      status: 'saved',
+    });
+  },
+);
+
 /** Back to a blank wizard. */
 export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardStepAtom, 'topic');
@@ -156,4 +238,5 @@ export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardEstimateAtom, null);
   set(clipWizardPreviewAtom, null);
   set(clipWizardJobIdAtom, null);
+  set(clipWizardProjectAtom, null);
 });

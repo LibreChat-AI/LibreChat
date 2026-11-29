@@ -1,5 +1,10 @@
 import { clipWizardDraftRequestSchema, clipWizardChatRequestSchema } from 'librechat-data-provider';
-import type { TClipWizardChatResponse, TClipWizardDraftResponse } from 'librechat-data-provider';
+import type {
+  TClipToolsConfig,
+  TClipWizardChatResponse,
+  TClipWizardDraftRequest,
+  TClipWizardDraftResponse,
+} from 'librechat-data-provider';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
 import { chatSystem, draftSystem, draftUser, scriptSystem, scriptUser } from './prompt';
@@ -29,9 +34,24 @@ export async function draftStoryboard(
     // A long text in the topic tab is not cut: the user is told to use «my text» instead
     return fail(scriptMode ? 'invalid_request' : 'topic_too_long');
   }
-  const plan = scriptMode
-    ? planScript(body.data.topic, gate.config.maxDurationSec, body.data.part)
-    : null;
+  return runDraft(req, deps, gate.config, body.data);
+}
+
+/** What a draft is made from: the user's request, or one part of a saved project. */
+export type DraftInput = Pick<
+  TClipWizardDraftRequest,
+  'topic' | 'mode' | 'part' | 'modelId' | 'images'
+> & { settings: TClipWizardDraftRequest['settings'] };
+
+/** Writes one storyboard with the model; shared by the draft endpoint and project parts. */
+export async function runDraft(
+  req: ServerRequest,
+  deps: ClipWizardDeps,
+  wizardConfig: TClipToolsConfig,
+  input: DraftInput,
+): Promise<WizardReply<TClipWizardDraftResponse | WizardErrorBody>> {
+  const scriptMode = input.mode === 'script';
+  const plan = scriptMode ? planScript(input.topic, wizardConfig.maxDurationSec, input.part) : null;
   if (plan && !plan.ok) {
     return plan.reason === 'too_long'
       ? {
@@ -40,25 +60,25 @@ export async function draftStoryboard(
         }
       : fail('invalid_request');
   }
-  if (!scriptMode && body.data.part != null) {
+  if (!scriptMode && input.part != null) {
     return fail('invalid_request');
   }
   if (!deps.llm) {
     return fail('unavailable');
   }
-  const { topic, settings, modelId, images } = body.data;
-  const model = findWizardModel(req, gate.config, modelId);
+  const { topic, settings, modelId, images } = input;
+  const model = findWizardModel(req, wizardConfig, modelId);
   if (!model) {
     return fail('model_unavailable');
   }
-  const resolved = resolveImages(req, gate.config, deps, images);
+  const resolved = resolveImages(req, wizardConfig, deps, images);
   if (!resolved.ok) {
     return resolved.reply;
   }
   const { config, allowed } = resolved.value;
   const result = await deps.llm.run(
     req,
-    gate.config,
+    wizardConfig,
     model,
     plan?.ok
       ? {
@@ -71,8 +91,8 @@ export async function draftStoryboard(
           parse: scriptDraftParser(config, plan.text, settings.aspectRatio),
           maxOutputTokens: scriptOutputTokens(
             plan.text,
-            gate.config.wizard.llm.maxOutputTokens,
-            gate.config.wizard.llm.scriptMaxOutputTokens,
+            wizardConfig.wizard.llm.maxOutputTokens,
+            wizardConfig.wizard.llm.scriptMaxOutputTokens,
           ),
         }
       : {

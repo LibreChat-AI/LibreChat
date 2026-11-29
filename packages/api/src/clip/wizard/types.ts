@@ -5,6 +5,7 @@ import type {
 } from 'librechat-data-provider';
 import type { ClipNarrationService } from '../narration';
 import type { WorkerJobRequest } from '../scene';
+import type { ClipProjectMethods, MediaJobRecord } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
 import type { ClipStartDeps } from '../start';
 import type { WorkerStill } from '../client';
@@ -41,7 +42,23 @@ export interface ClipModelSampleStore {
   recordFailure: (modelId: string, failureCode: string, retryAt: number) => Promise<void>;
 }
 
+/** Where saved projects live (the data-schemas `ClipProject` methods); the project endpoints answer `unavailable` without it. */
+export type ClipProjectStore = Pick<
+  ClipProjectMethods,
+  | 'listClipProjects'
+  | 'countClipProjects'
+  | 'createClipProject'
+  | 'findClipProjectForUser'
+  | 'saveClipProject'
+  | 'updateClipProjectPart'
+  | 'deleteClipProject'
+>;
+
 export interface ClipWizardDeps extends ClipStartDeps {
+  /** Saved multi-part projects; absent when not wired */
+  projects?: ClipProjectStore;
+  /** A render job when it belongs to the user (refreshes a project part's status) */
+  findMediaJob?: (jobId: string, userId: string) => Promise<MediaJobRecord | null>;
   /** The sample voice and charging; the wizard needs it for paid voices */
   narration?: ClipNarrationService;
   /** The model calls behind draft and chat; absent when not wired */
@@ -83,6 +100,9 @@ export const STATUS: Record<TClipWizardErrorCode, number> = {
   topic_too_long: 422,
   invalid_image: 422,
   invalid_audio: 422,
+  not_found: 404,
+  project_limit: 409,
+  version_conflict: 409,
   server_error: 500,
 };
 

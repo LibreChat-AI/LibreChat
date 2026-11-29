@@ -1,4 +1,8 @@
 import type {
+  TClipProjectDraftResponse,
+  TClipProjectListResponse,
+  TClipProjectResponse,
+  TClipProjectSeriesResponse,
   TClipWizardChatResponse,
   TClipWizardConfigResponse,
   TClipWizardDraftResponse,
@@ -19,6 +23,15 @@ import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
 import { draftStoryboard, chatStoryboard } from './draft';
 import { editStoryboard } from './edit';
+import {
+  createProject,
+  createSeries,
+  deleteProject,
+  draftProjectPart,
+  listProjects,
+  readProject,
+  saveProject,
+} from './projects';
 import { validateWizardStoryboard } from './validate';
 import { previewWizardStoryboard } from './preview';
 import { createStyleSampler } from './styleSample';
@@ -31,7 +44,7 @@ import { previewTtsText } from './ttsText';
 import { startWizardRender } from './render';
 import { getWizardConfig } from './config';
 
-export type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
+export type { ClipWizardDeps, ClipProjectStore, WizardReply, WizardErrorBody } from './types';
 export { createWizardLlm } from './llm';
 export type { WizardLlm, WizardLlmDeps } from './llm';
 
@@ -72,6 +85,19 @@ export interface ClipWizard {
   voiceUpload: (
     req: ServerRequest,
   ) => Promise<WizardReply<TClipWizardVoiceUploadResponse | WizardErrorBody>>;
+  projects: {
+    list: (req: ServerRequest) => Promise<WizardReply<TClipProjectListResponse | WizardErrorBody>>;
+    create: (req: ServerRequest) => Promise<WizardReply<TClipProjectResponse | WizardErrorBody>>;
+    series: (
+      req: ServerRequest,
+    ) => Promise<WizardReply<TClipProjectSeriesResponse | WizardErrorBody>>;
+    read: (req: ServerRequest) => Promise<WizardReply<TClipProjectResponse | WizardErrorBody>>;
+    save: (req: ServerRequest) => Promise<WizardReply<TClipProjectResponse | WizardErrorBody>>;
+    draft: (
+      req: ServerRequest,
+    ) => Promise<WizardReply<TClipProjectDraftResponse | WizardErrorBody>>;
+    remove: (req: ServerRequest) => Promise<WizardReply<{ ok: true } | WizardErrorBody>>;
+  };
 }
 
 export function createClipWizard(deps: ClipWizardDeps): ClipWizard {
@@ -122,5 +148,14 @@ export function createClipWizard(deps: ClipWizardDeps): ClipWizard {
     sceneSvg: (req: ServerRequest) => generateSceneSvg(req, deps),
     sceneUpload: (req: ServerRequest) => uploadSceneImage(req, deps),
     voiceUpload: (req: ServerRequest) => uploadOwnVoice(req, deps),
+    projects: {
+      list: (req: ServerRequest) => listProjects(req, deps),
+      create: (req: ServerRequest) => createProject(req, deps),
+      series: (req: ServerRequest) => createSeries(req, deps),
+      read: (req: ServerRequest) => readProject(req, deps),
+      save: (req: ServerRequest) => saveProject(req, deps),
+      draft: (req: ServerRequest) => draftProjectPart(req, deps),
+      remove: (req: ServerRequest) => deleteProject(req, deps),
+    },
   };
 }

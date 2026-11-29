@@ -48,6 +48,9 @@ export const ERROR_TEXT: Record<TClipWizardErrorCode, TranslationKeys> = {
   topic_too_long: 'com_clipwizard_error_topic_too_long',
   invalid_image: 'com_clipwizard_error_image',
   invalid_audio: 'com_clipwizard_error_audio',
+  not_found: 'com_clipwizard_error_not_found',
+  project_limit: 'com_clipwizard_error_project_limit',
+  version_conflict: 'com_clipwizard_error_version_conflict',
   server_error: 'com_clipwizard_error_server',
 };
 

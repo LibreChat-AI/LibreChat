@@ -578,6 +578,11 @@ export const clipWizardSceneSvg = () => `${BASE_URL}/api/clip/wizard/scene-svg`;
 export const clipWizardScenePrompt = () => `${BASE_URL}/api/clip/wizard/scene-prompt`;
 export const clipWizardSceneUpload = () => `${BASE_URL}/api/clip/wizard/scene-upload`;
 export const clipWizardVoiceUpload = () => `${BASE_URL}/api/clip/wizard/voice-upload`;
+export const clipProjects = () => `${BASE_URL}/api/clip/wizard/projects`;
+export const clipProjectSeries = () => `${clipProjects()}/series`;
+export const clipProject = (id: string) => `${clipProjects()}/${encodeURIComponent(id)}`;
+export const clipProjectDraft = (id: string, part: number) =>
+  `${clipProject(id)}/parts/${part}/draft`;
 export const clipWizardEstimate = () => `${BASE_URL}/api/clip/wizard/estimate`;
 export const mediaJobCancel = (jobId: string) => `${mediaJob(jobId)}/cancel`;
 export const adminRoleMembers = (role: string, userId?: string) =>
