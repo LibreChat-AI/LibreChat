@@ -108,6 +108,31 @@ export async function persistForcedTemporaryMetadata(
   }
 }
 
+/** Applies the conversation deadline to the stored messages and the resumed generation. */
+export async function applyResumeRetention(
+  req: ForcedTemporaryRequest & { user: { id: string } },
+  conversationId: string,
+  streamId: string,
+  job: { createdAt: number; metadata: GenerationJobMetadata },
+  store: ForcedRetentionStore,
+  generations: Parameters<typeof persistForcedTemporaryMetadata>[2],
+): Promise<void> {
+  const { metadata, createdAt } = job;
+  const messageIds = [metadata.userMessage?.messageId, metadata.responseMessageId].filter(
+    (id): id is string => Boolean(id),
+  );
+  const deadline = await applyForcedRetention(store, {
+    ctx: { userId: req.user.id, interfaceConfig: req.config?.interfaceConfig },
+    conversationId,
+    messageIds,
+  });
+  await persistForcedTemporaryMetadata(
+    req,
+    { streamId, createdAt, metadata, deadline },
+    generations,
+  );
+}
+
 /**
  * Whether a turn runs in a temporary chat, counting one the administrator forces temporary
  * and a legacy conversation that stores only a deadline.

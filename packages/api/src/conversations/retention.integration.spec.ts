@@ -4,7 +4,7 @@ import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import type { GenerationJobMetadata } from '~/types';
-import { applyForcedRetention, persistForcedTemporaryMetadata } from './retention';
+import { applyForcedRetention, applyResumeRetention } from './retention';
 
 it('shares one fixed deadline across a first edit, untouched history and a resumed turn @scenario:converted-resume', async () => {
   const server = await MongoMemoryServer.create();
@@ -34,6 +34,8 @@ it('shares one fixed deadline across a first edit, untouched history and a resum
     }
     const shared = randomUUID();
     const unshared = randomUUID();
+    const laterFile = randomUUID();
+    const laterDeadline = new Date(Date.now() + 180 * 86400000);
     const fork = randomUUID();
     await Conversation.create({
       user: userId,
@@ -49,11 +51,20 @@ it('shares one fixed deadline across a first edit, untouched history and a resum
       isCreatedByUser: true,
       files: [{ file_id: shared }],
     });
+    await Conversation.create({
+      user: userId,
+      conversationId: randomUUID(),
+      title: 'Retained fork',
+      endpoint: 'openAI',
+      isTemporary: false,
+      files: [laterFile],
+      expiredAt: laterDeadline,
+    });
     await Message.updateOne(
       { messageId },
-      { $set: { files: [{ file_id: shared }, { file_id: unshared }] } },
+      { $set: { files: [{ file_id: shared }, { file_id: unshared }, { file_id: laterFile }] } },
     );
-    for (const file_id of [shared, unshared]) {
+    for (const file_id of [shared, unshared, laterFile]) {
       await File.create({
         user: userId,
         file_id,
@@ -68,11 +79,15 @@ it('shares one fixed deadline across a first edit, untouched history and a resum
     expect(deadline).toBeInstanceOf(Date);
     expect((await File.findOne({ file_id: shared }).lean())?.expiredAt ?? null).toBeNull();
     expect((await File.findOne({ file_id: unshared }).lean())?.expiredAt).toEqual(deadline);
-    const metadata: Pick<GenerationJobMetadata, 'isTemporary' | 'retentionExpiresAt'> = {};
+    expect((await File.findOne({ file_id: laterFile }).lean())?.expiredAt).toEqual(laterDeadline);
+    const metadata: GenerationJobMetadata = { userId, responseMessageId: sibling };
     const updateMetadata = jest.fn();
-    await persistForcedTemporaryMetadata(
-      { config: { interfaceConfig: ctx.interfaceConfig } },
-      { streamId: conversationId, createdAt: 1, deadline, metadata },
+    await applyResumeRetention(
+      { user: { id: userId }, config: { interfaceConfig: ctx.interfaceConfig } },
+      conversationId,
+      conversationId,
+      { createdAt: 1, metadata },
+      store,
       { updateMetadata },
     );
     expect(updateMetadata).toHaveBeenCalledWith(

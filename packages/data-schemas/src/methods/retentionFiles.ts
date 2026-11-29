@@ -24,7 +24,7 @@ export async function retainConversationFiles(
   const owner = { user: scope.user, tenantId: scope.tenantId };
   const others = {
     tenantId: scope.tenantId,
-    expiredAt: null,
+    $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: expiredAt } }] }],
     $nor: [{ user: scope.user, conversationId: scope.conversationId }],
   };
   const eligible = {
@@ -42,39 +42,41 @@ export async function retainConversationFiles(
   const flush = async () => {
     if (!pending.size) return;
     const ids = { $in: [...pending] };
-    const holders = Conversation.find({ ...others, files: ids })
-      .select('files')
-      .session(session ?? null)
-      .lean<Pick<IConversation, 'files'>[]>()
-      .cursor();
-    for await (const holder of holders) {
-      for (const id of holder.files ?? []) pending.delete(id);
-    }
-    if (pending.size) {
-      const rows = Message.find({
-        ...others,
-        $or: [{ 'files.file_id': ids }, { 'attachments.file_id': ids }],
-      })
-        .select('files.file_id attachments.file_id')
-        .session(session ?? null)
-        .lean<References[]>()
-        .cursor();
-      for await (const row of rows) {
-        for (const id of fileIds(row)) pending.delete(id);
+    const deadlines = new Map(ids.$in.map((id) => [id, expiredAt.getTime()]));
+    const hold = (references: string[], deadline?: Date | null) => {
+      const until = deadline?.getTime() ?? Infinity;
+      for (const id of references) {
+        const current = deadlines.get(id);
+        if (current != null && until > current) deadlines.set(id, until);
       }
+    };
+    const holders = Conversation.find({ ...others, files: ids })
+      .select('files expiredAt')
+      .session(session ?? null)
+      .lean<Pick<IConversation, 'files' | 'expiredAt'>[]>()
+      .cursor();
+    for await (const holder of holders) hold(holder.files ?? [], holder.expiredAt);
+
+    const rows = Message.find({
+      ...others,
+      $or: [{ 'files.file_id': ids }, { 'attachments.file_id': ids }],
+    })
+      .select('files.file_id attachments.file_id expiredAt')
+      .session(session ?? null)
+      .lean<(References & { expiredAt?: Date })[]>()
+      .cursor();
+    for await (const row of rows) hold(fileIds(row), row.expiredAt);
+    const groups = new Map<number, string[]>();
+    for (const [id, time] of deadlines) {
+      const group = groups.get(time);
+      if (group) group.push(id);
+      else groups.set(time, [id]);
     }
-    const shared = ids.$in.filter((id) => !pending.has(id));
-    if (shared.length) {
+    for (const [time, group] of groups) {
+      const deadline = Number.isFinite(time) ? new Date(time) : null;
       await File.updateMany(
-        { ...eligible, file_id: { $in: shared }, expiredAt: { $ne: null } },
-        { $unset: { expiredAt: 1 } },
-        { timestamps: false, session },
-      );
-    }
-    if (pending.size) {
-      await File.updateMany(
-        { ...eligible, file_id: { $in: [...pending] }, expiredAt: { $ne: expiredAt } },
-        { $set: { expiredAt } },
+        { ...eligible, file_id: { $in: group }, expiredAt: { $ne: deadline } },
+        deadline ? { $set: { expiredAt: deadline } } : { $unset: { expiredAt: 1 } },
         { timestamps: false, session },
       );
     }
