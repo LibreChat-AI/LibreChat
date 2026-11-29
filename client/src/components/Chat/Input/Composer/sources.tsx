@@ -102,6 +102,7 @@ export function usePaletteSources(input: PaletteSourcesInput): PaletteSources {
         />
         <Catalog
           section={input.catalog}
+          initialSearch={input.search}
           retrySkills={input.retrySkills}
           onClose={input.closeCatalog}
           entries={input.entries as PaletteEntry[]}

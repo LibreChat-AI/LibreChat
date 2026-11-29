@@ -229,6 +229,7 @@ export function CatalogContent({
 
 interface CatalogProps {
   section: CatalogSection | null;
+  initialSearch?: string;
   retrySkills?: () => void;
   onClose: () => void;
   entries: PaletteEntry[];
@@ -245,6 +246,7 @@ interface CatalogProps {
  */
 export default function Catalog({
   section,
+  initialSearch = '',
   onClose,
   retrySkills,
   entries,
@@ -252,14 +254,14 @@ export default function Catalog({
   returnFocusRef,
 }: CatalogProps) {
   const localize = useLocalize();
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(section === 'files' ? initialSearch : '');
   const [view, setView] = useState<View>('marketplace');
   const [fileView, setFileView] = useState<FileView>('all');
   const [shown, setShown] = useState(section);
   if (section !== shown) {
     setShown(section);
     if (section != null) {
-      setSearch('');
+      setSearch(section === 'files' ? initialSearch : '');
       setView('marketplace');
       setFileView('all');
     }

@@ -26,6 +26,12 @@ jest.mock('react-virtualized', () => {
   };
 });
 
+jest.mock('../Files', () => ({
+  __esModule: true,
+  default: () => null,
+  FILE_VIEWS: [{ value: 'all', labelKey: 'com_ui_all_proper' }],
+}));
+
 jest.mock('~/components/SharePoint', () => ({ SharePointPickerDialog: () => null }));
 
 const mockToggleFavorite = jest.fn();
@@ -370,6 +376,15 @@ describe('Palette', () => {
       const dialog = await screen.findByRole('dialog');
       fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_composer_retry_skills' }));
       expect(retrySkills).toHaveBeenCalledTimes(2);
+    });
+
+    it('@scenario:handoff opens the file catalog with the typed search', async () => {
+      mockRecentFiles = [{ file_id: 'f1', filename: 'Report.pdf', type: 'application/pdf' }];
+      renderPalette({ entries: [] });
+      search('Report');
+      fireEvent.click(screen.getByRole('button', { name: 'Show all Your files' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByRole('searchbox')).toHaveValue('Report');
     });
 
     it('caps skills, servers and files at five rows each', () => {
