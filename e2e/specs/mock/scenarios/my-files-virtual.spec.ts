@@ -303,7 +303,6 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
     await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
     await expect(row).toHaveCount(0);
   };
-  const filesTop = (await dialog.locator('#my-files-list').boundingBox())!.y;
   await move();
   await page.route(
     '**/api/files/trash/actions/restore',
@@ -314,6 +313,7 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
   await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(row).toBeVisible();
   await move();
+  const filesTop = (await dialog.locator('#my-files-list').boundingBox())!.y;
   await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
   expect((await dialog.locator('#my-files-trash-list').boundingBox())!.y).toBeCloseTo(filesTop, 0);
   await dialog.getByRole('button', { name: 'Actions: ' + files[1].filename }).click();
