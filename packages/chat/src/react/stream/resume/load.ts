@@ -91,6 +91,8 @@ export function useResumeOnLoad(
    * enter a resume→404→resume loop. A genuinely newer handoff has a different
    * createdAt key and remains eligible. */
   const consumedHandoffGenerationRef = useRef<string | null>(null);
+  /** The generation whose missed turn this pane last refetched history for, per conversation. */
+  const drawnRef = useRef<Map<string, number>>(new Map());
   const restoreResumeBranch = useCallback(
     (resumeState: Agents.ResumeState, messages: TMessage[], activeConversationId: string) => {
       const targetMessageId = getResumeBranchTargetMessageId(resumeState, messages);
@@ -284,6 +286,7 @@ export function useResumeOnLoad(
       settleFinishedRun({
         jotaiStore,
         cache,
+        drawn: drawnRef.current,
         steers: steerState,
         conversationId,
         streamStatus,

@@ -1874,6 +1874,293 @@ describe('useResumeOnLoad', () => {
     });
   });
 
+  describe('a conversation the server continues by itself', () => {
+    /** Mirrors `ACTIVE_JOB_REARM_INTERVAL_MS` in the hook. */
+    const REARM_INTERVAL_MS = 5_000;
+    const EVENT_REPLY_ID = 'event-reply-1';
+    const WATCH = { id: 'watch_1', conversationId: CONVERSATION_ID, item: 'github:pr:101#7' };
+
+    const inactive = (terminalOutcome?: Agents.TerminalOutcome) => ({
+      isSuccess: true,
+      isFetching: false,
+      data: { active: false, terminalOutcome },
+    });
+    const finished = (createdAt: number, responseMessageId = EVENT_REPLY_ID) =>
+      inactive({
+        createdAt,
+        status: 'complete',
+        userMessageId: 'event-turn-1',
+        responseMessageId,
+      });
+    /** The Watching row's list, cached the way that row leaves it. */
+    const following =
+      (...watches: Array<typeof WATCH & { paused?: string }>) =>
+      (client: QueryClient) =>
+        client.setQueryData([QueryKeys.agentEventWatches, CONVERSATION_ID], watches);
+
+    let clock: number;
+    let heartbeat: number;
+    beforeEach(() => {
+      clock = 1_000_000;
+      heartbeat = 1;
+      jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    });
+
+    /** One poll of the active list, a rearm interval later, with nothing listed. */
+    const beat = async (rerender: () => void) => {
+      clock += REARM_INTERVAL_MS + 1;
+      heartbeat += 1;
+      mockUseActiveJobs.mockReturnValue({ data: { activeJobIds: [] }, dataUpdatedAt: heartbeat });
+      rerender();
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+
+    const settle = () =>
+      act(async () => {
+        await Promise.resolve();
+      });
+
+    const historyReads = (invalidate: jest.SpyInstance) =>
+      invalidate.mock.calls.filter(
+        ([filters]) =>
+          JSON.stringify((filters as { queryKey?: unknown })?.queryKey) ===
+          JSON.stringify([QueryKeys.messages, CONVERSATION_ID]),
+      ).length;
+
+    it('keeps the active list being asked while it follows something', async () => {
+      mockUseStreamStatus.mockReturnValue(inactive());
+      renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: following(WATCH),
+      });
+      await settle();
+
+      expect(mockUseActiveJobs).toHaveBeenLastCalledWith(true, true);
+    });
+
+    it('expects nothing from a watch its subscription has paused, or from none', async () => {
+      mockUseStreamStatus.mockReturnValue(inactive());
+      renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: following({ ...WATCH, paused: 'subscription_off' }),
+      });
+      await settle();
+      expect(mockUseActiveJobs).toHaveBeenLastCalledWith(true, false);
+
+      renderUseResumeOnLoad({ messages: [buildUserMessage(CONVERSATION_ID)] });
+      await settle();
+      expect(mockUseActiveJobs).toHaveBeenLastCalledWith(true, false);
+    });
+
+    it('asks for the status again on each heartbeat, with nothing listed', async () => {
+      mockUseStreamStatus.mockReturnValue(inactive());
+      const { rerender, queryClient } = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: following(WATCH),
+      });
+      await settle();
+      const invalidate = jest.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+
+      mockUseStreamStatus.mockClear();
+      await beat(rerender);
+
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['streamStatus', CONVERSATION_ID] });
+      expect(mockUseStreamStatus).toHaveBeenCalledWith(CONVERSATION_ID, true);
+      /** No run is known to exist, so the conversation is not downloaded again for asking. */
+      expect(historyReads(invalidate)).toBe(0);
+    });
+
+    it('does not ask the moment it learns to expect a run', async () => {
+      mockUseStreamStatus.mockReturnValue(inactive());
+      const invalidate = jest.fn().mockResolvedValue(undefined);
+      renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: (client) => {
+          following(WATCH)(client);
+          client.invalidateQueries = invalidate;
+        },
+      });
+      await settle();
+
+      /** Arriving already read the status once; a second read now would only repeat it. */
+      expect(invalidate).not.toHaveBeenCalled();
+    });
+
+    it('waits a heartbeat after a run it was attached to ends', async () => {
+      mockUseStreamStatus.mockReturnValue(inactive());
+      const { rerender, queryClient, setSubmission, setIsSubmitting } = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: following(WATCH),
+      });
+      await settle();
+      const invalidate = jest.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+
+      /** The user sends a turn here, and it runs for longer than a heartbeat. */
+      await act(async () => {
+        setSubmission(buildSubmission(CONVERSATION_ID));
+        setIsSubmitting(true);
+      });
+      await beat(rerender);
+      await beat(rerender);
+      expect(invalidate).not.toHaveBeenCalled();
+
+      /** Its end is not the moment to ask: that run wrote this history itself, and its
+       *  submission is still what the pane holds. */
+      await act(async () => {
+        setIsSubmitting(false);
+      });
+      expect(invalidate).not.toHaveBeenCalled();
+
+      await beat(rerender);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['streamStatus', CONVERSATION_ID] });
+    });
+
+    it('stays quiet between heartbeats for a conversation that follows nothing', async () => {
+      mockUseStreamStatus.mockReturnValue(inactive());
+      const { rerender, queryClient } = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+      });
+      await settle();
+      const invalidate = jest.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+
+      mockUseStreamStatus.mockClear();
+      await beat(rerender);
+
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(mockUseStreamStatus).not.toHaveBeenCalledWith(CONVERSATION_ID, true);
+    });
+
+    it('draws a run that started and finished between two reads', async () => {
+      mockUseStreamStatus.mockReturnValue(inactive());
+      const { rerender, queryClient } = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: following(WATCH),
+      });
+      await settle();
+      const invalidate = jest.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+
+      /** The event's turn ran and ended inside the poll gap: the list never named it, and the
+       *  outcome the status read carries is the only trace of it this pane will get. */
+      mockUseStreamStatus.mockReturnValue(finished(7_000));
+      await beat(rerender);
+
+      expect(historyReads(invalidate)).toBe(1);
+    });
+
+    it('refetches once for a finished run, however often it is read again', async () => {
+      mockUseStreamStatus.mockReturnValue(inactive());
+      const { rerender, queryClient } = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: following(WATCH),
+      });
+      await settle();
+      const invalidate = jest.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+      mockUseStreamStatus.mockReturnValue(finished(7_000));
+      await beat(rerender);
+      await beat(rerender);
+      await beat(rerender);
+
+      /** The reply never reaches this history (the user deleted it, say); asking again on
+       *  every heartbeat would download the conversation every five seconds for nothing. */
+      expect(historyReads(invalidate)).toBe(1);
+
+      mockUseStreamStatus.mockReturnValue(finished(9_000, 'event-reply-2'));
+      await beat(rerender);
+      expect(historyReads(invalidate)).toBe(2);
+    });
+
+    it('leaves a history that already holds the reply alone', async () => {
+      const reply = {
+        ...buildUserMessage(CONVERSATION_ID, EVENT_REPLY_ID),
+        isCreatedByUser: false,
+      };
+      mockUseStreamStatus.mockReturnValue(inactive());
+      const { rerender, queryClient } = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID), reply as TMessage],
+        seedQueryClient: following(WATCH),
+      });
+      await settle();
+      const invalidate = jest.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+      mockUseStreamStatus.mockReturnValue(finished(7_000));
+      await beat(rerender);
+
+      expect(historyReads(invalidate)).toBe(0);
+    });
+
+    it('does not read a run that failed or was stopped as a missed reply', async () => {
+      mockUseStreamStatus.mockReturnValue(
+        inactive({
+          createdAt: 7_000,
+          status: 'error',
+          userMessageId: 'event-turn-1',
+          responseMessageId: EVENT_REPLY_ID,
+        }),
+      );
+      const invalidate = jest.fn().mockResolvedValue(undefined);
+      const { rerender } = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: (client) => {
+          following(WATCH)(client);
+          client.invalidateQueries = invalidate;
+        },
+      });
+      await settle();
+      await beat(rerender);
+
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['streamStatus', CONVERSATION_ID] });
+      expect(historyReads(invalidate as unknown as jest.SpyInstance)).toBe(0);
+    });
+
+    it('attaches to a run still going that the list has not named', async () => {
+      const observedSubmissions: Array<TSubmission | null> = [];
+      mockUseStreamStatus.mockReturnValue(inactive());
+      const { rerender } = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: following(WATCH),
+        onSubmission: (currentSubmission) => observedSubmissions.push(currentSubmission),
+      });
+      await settle();
+
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: true,
+          status: 'running',
+          createdAt: 4242,
+          streamId: CONVERSATION_ID,
+          resumeState: {
+            aggregatedContent: [{ type: ContentTypes.TEXT, text: 'partial' }],
+            responseMessageId: RESPONSE_MESSAGE_ID,
+            userMessage: { messageId: USER_MESSAGE_ID, conversationId: CONVERSATION_ID },
+          },
+        },
+      });
+      await beat(rerender);
+
+      const attached = observedSubmissions[observedSubmissions.length - 1] as
+        | (TSubmission & { resumeStreamId?: string })
+        | null;
+      expect(attached?.resumeStreamId).toBe(CONVERSATION_ID);
+    });
+
+    it('draws a finished run on arrival too, when the cached history predates it', async () => {
+      mockUseStreamStatus.mockReturnValue(finished(7_000));
+      const invalidate = jest.fn().mockResolvedValue(undefined);
+      renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: (client) => {
+          client.invalidateQueries = invalidate;
+        },
+      });
+      await settle();
+
+      expect(historyReads(invalidate as unknown as jest.SpyInstance)).toBe(1);
+    });
+  });
+
   it('does not replace a null-conversation submission when stream status matches its resume state', async () => {
     const submission = buildSubmission(null);
     const observedSubmissions: Array<TSubmission | null> = [];
