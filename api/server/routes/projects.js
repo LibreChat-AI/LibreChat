@@ -1,10 +1,11 @@
 const express = require('express');
-const { createProjectHandlers } = require('@librechat/api');
+const { createProjectHandlers, isRagEnabled } = require('@librechat/api');
 const { configMiddleware, requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
 
 const router = express.Router();
 const handlers = createProjectHandlers({
+  isRagEnabled: () => isRagEnabled(process.env.RAG_API_URL),
   listChatProjects: db.listChatProjects,
   createChatProject: db.createChatProject,
   getChatProject: db.getChatProject,
