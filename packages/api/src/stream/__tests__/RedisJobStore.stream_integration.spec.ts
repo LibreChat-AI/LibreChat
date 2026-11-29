@@ -568,6 +568,58 @@ describe('RedisJobStore Integration Tests', () => {
     }
   });
 
+  it.each(['memory', 'redis'])(
+    'retains the exact terminal outcome for its owner in %s',
+    async (engine) => {
+      const { InMemoryJobStore } = await import('../implementations/InMemoryJobStore');
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      expect(ioredisClient).not.toBeNull();
+      const store =
+        engine === 'memory' ? new InMemoryJobStore() : new RedisJobStore(ioredisClient!);
+      const id = 'detached-outcome';
+      await store.initialize();
+      try {
+        const job = await store.createJob(id, 'user', id, 'tenant', {
+          userMessage: { messageId: 'question' },
+          responseMessageId: 'reply',
+        });
+        expect(
+          await store.transitionStatus(id, {
+            from: 'running',
+            to: 'complete',
+            expectCreatedAt: job.createdAt,
+            patch: { terminalPersistencePending: true },
+          }),
+        ).toBe(true);
+        expect(await store.getTerminalOutcome(id, 'user', 'tenant')).toBeUndefined();
+        expect(
+          await store.finalizeTerminalPersistence(
+            id,
+            job.createdAt,
+            JSON.stringify({
+              final: true,
+              reconcile: true,
+              terminalStatus: 'error',
+            }),
+          ),
+        ).toBe(true);
+        await store.deleteJob(id, job.createdAt);
+        expect(await store.getTerminalOutcome(id, 'user', 'tenant')).toMatchObject({
+          createdAt: job.createdAt,
+          status: 'error',
+          userMessageId: 'question',
+          responseMessageId: 'reply',
+        });
+        expect(await store.getTerminalOutcome(id, 'other', 'tenant')).toBeUndefined();
+        expect(await store.getTerminalOutcome(id, 'user', 'other')).toBeUndefined();
+        await store.createJob(id, 'user', id, 'tenant');
+        expect(await store.getTerminalOutcome(id, 'user', 'tenant')).toBeUndefined();
+      } finally {
+        await store.destroy();
+      }
+    },
+  );
+
   describe('Job CRUD Operations', () => {
     test('should create and retrieve a job', async () => {
       if (!ioredisClient) {

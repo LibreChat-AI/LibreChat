@@ -134,7 +134,7 @@ export type ChatMessageCache = {
   /** When a conversation's messages were last fetched, if they ever were. */
   messagesUpdatedAt: (conversationId: string) => number | undefined;
   /** Refetches a conversation's messages; rejects when the fetch fails. */
-  reloadMessages: (conversationId: string) => Promise<void>;
+  reloadMessages: (conversationId: string) => Promise<TMessage[]>;
   /** The server's queued-turn receipts last read for a conversation. */
   readQueuedTurns: (conversationId: string) => TAgentQueuedTurnReceipt[] | undefined;
 };

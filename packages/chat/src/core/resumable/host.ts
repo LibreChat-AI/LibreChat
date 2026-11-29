@@ -18,7 +18,7 @@ import type {
   TSteerUpdatedEvent,
 } from 'librechat-data-provider';
 import type { GenerationProtocolVersion } from '../protocol';
-import type { RunEnd } from '../steer/types';
+import type { DetachedRun, RunEnd } from '../steer/types';
 import type { StepEvent } from '../reducer';
 import type { ResumableRun } from './run';
 
@@ -50,6 +50,7 @@ export interface StreamStatusResponse {
   /** Exact protocol selected by the job. Missing/1 is always legacy. */
   generationProtocolVersion?: number;
   active: boolean;
+  terminalOutcome?: Agents.TerminalOutcome;
   /** Client-local cache marker used to force useResumeOnLoad to replace a
    * stale generation attachment with the newer epoch occupying this stream. */
   generationHandoff?: boolean;
@@ -218,10 +219,7 @@ export interface ResumableQueue {
   /** Whether the user stopped this generation. */
   isStopped: (conversationId: string, generationCreatedAt: number) => boolean;
   /** Records a run the pane left while it was still generating. */
-  rememberDetachedRun: (
-    conversationId: string,
-    run: { userMessageId: string; responseMessageId?: string; generationCreatedAt: number },
-  ) => void;
+  rememberDetachedRun: (conversationId: string, run: DetachedRun) => void;
 }
 
 /** The pane's controls and run bookkeeping a resumable run drives. */
@@ -273,6 +271,7 @@ export interface ResumablePane {
   resolveDetachedEnd: (
     conversationId: string,
     messages: TMessage[] | undefined,
+    terminal?: Agents.TerminalOutcome,
   ) => { resolvable: boolean; end: RunEnd | null };
 }
 

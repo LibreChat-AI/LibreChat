@@ -1,5 +1,5 @@
 import { ContentTypes } from 'librechat-data-provider';
-import type { TMessage } from 'librechat-data-provider';
+import type { Agents, TMessage } from 'librechat-data-provider';
 import type { DetachedRun, QueuedMessage, RunEnd, StoppedRun } from './types';
 
 export const compareQueuedMessages = (a: QueuedMessage, b: QueuedMessage): number =>
@@ -119,8 +119,29 @@ export function resolveDetachedRunEnd(
   conversationId: string,
   run: DetachedRun,
   messages: TMessage[] | undefined,
+  terminal?: Agents.TerminalOutcome,
 ): RunEnd | null {
   const epoch = run.generationCreatedAt;
+  if (terminal != null) {
+    if (
+      (epoch != null && terminal.userMessageId !== run.userMessageId) ||
+      (epoch != null
+        ? terminal.createdAt !== epoch
+        : run.clientRequestId == null || run.clientRequestId !== terminal.clientRequestId) ||
+      (run.clientRequestId != null &&
+        terminal.clientRequestId != null &&
+        run.clientRequestId !== terminal.clientRequestId)
+    )
+      return null;
+    return {
+      conversationId,
+      generationCreatedAt: terminal.createdAt,
+      endedAt: Date.now(),
+      outcome: terminal.status === 'complete' ? 'completed' : terminal.status,
+      ...(terminal.status === 'complete' && { responseMessageId: terminal.responseMessageId }),
+    };
+  }
+  if (epoch == null || run.isRegenerate) return null;
   const responses = (messages ?? []).filter(
     (message) =>
       message.isCreatedByUser === false &&
@@ -145,7 +166,7 @@ export function resolveDetachedRunEnd(
     return null;
   }
   let outcome: RunEnd['outcome'] = 'completed';
-  if (response.error === true) {
+  if (response.error) {
     outcome = 'error';
   } else if (response.unfinished === true || endedWithoutSummary(response)) {
     outcome = 'aborted';

@@ -1047,6 +1047,20 @@ describe('useResumableSSE', () => {
       expect(detachedRun()).toBeNull();
     });
 
+    it('remembers the request id when the pane leaves before the POST returns', async () => {
+      (request.post as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
+      const chatHelpers = buildChatHelpers();
+      const submission = buildSubmission({ clientRequestId: 'pending-generation' });
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      unmount();
+      expect(detachedRun()).toMatchObject({
+        userMessageId: submission.userMessage.messageId,
+        clientRequestId: 'pending-generation',
+      });
+      expect(detachedRun()?.generationCreatedAt).toBeUndefined();
+    });
+
     it('records nothing for a run on a server that reports no epoch', async () => {
       (request.post as jest.Mock).mockResolvedValue({ streamId: 'stream-without-epoch' });
       const { unmount } = await renderLeavable();
@@ -1054,14 +1068,14 @@ describe('useResumableSSE', () => {
       expect(detachedRun()).toBeNull();
     });
 
-    it('records nothing for a regeneration, which waits for a manual send', async () => {
+    it('records a detached regeneration for exact outcome recovery', async () => {
       const chatHelpers = buildChatHelpers();
       const resumed = { ...resumeOf(4200), isRegenerate: true } as TSubmission;
       const { unmount } = renderHook(() => useResumableSSE(resumed, chatHelpers));
       await flushMicrotasks();
       await confirmResume();
       unmount();
-      expect(detachedRun()).toBeNull();
+      expect(detachedRun()).toMatchObject({ generationCreatedAt: 4200, isRegenerate: true });
     });
 
     it('carries a resumed epoch once the resume names its user message', async () => {
@@ -5579,8 +5593,9 @@ describe('useResumableSSE', () => {
     await flushMicrotasks();
 
     expect(mockFetchQuery).toHaveBeenCalledWith({
-      queryKey: [QueryKeys.messages, CONV_ID],
+      queryKey: [QueryKeys.messages, CONV_ID, expect.any(String)],
       queryFn: expect.any(Function),
+      cacheTime: 0,
     });
     expect(mockSettleAppliedSteerParts).toHaveBeenCalledWith(CONV_ID, persisted);
     unmount();

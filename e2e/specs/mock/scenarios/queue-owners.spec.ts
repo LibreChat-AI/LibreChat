@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import type { TMessage } from 'librechat-data-provider';
+import type { Agents, TMessage } from 'librechat-data-provider';
 import {
   selectMockEndpoint,
   getAccessToken,
@@ -123,6 +123,21 @@ test.describe('chat-owned queue state', () => {
 
     /** The run finishes while its chat is not on screen. */
     await waitForServerToFinish(page, conversationId);
+    const token = await getAccessToken(page);
+    await expect
+      .poll(async () => {
+        const status = await fetchJson<{
+          active: boolean;
+          terminalOutcome?: Agents.TerminalOutcome;
+        }>(page, `/api/agents/chat/status/${encodeURIComponent(conversationId)}`, token);
+        return status.active ? undefined : status.terminalOutcome;
+      })
+      .toMatchObject({
+        status: 'complete',
+        createdAt: expect.any(Number),
+        userMessageId: expect.any(String),
+        responseMessageId: expect.any(String),
+      });
     await expect(messagesView(page).getByText(followUp)).toHaveCount(0);
 
     await page.goBack();

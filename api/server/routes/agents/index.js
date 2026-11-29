@@ -117,14 +117,14 @@ async function sendJoblessStatus(req, res, conversationId) {
   // jobless branch IS the common reload-after-terminal case — parked steers
   // live under their own bounded-TTL key and authorize from their stored owner.
   const requestedProtocolVersion = getRequestedGenerationProtocol(req);
-  const claimed = await GenerationJobManager.steering.claimDetailed(
-    conversationId,
-    {
-      userId: req.user.id,
-      tenantId: req.user.tenantId,
-    },
-    requestedProtocolVersion,
-  );
+  const [terminalOutcome, claimed] = await Promise.all([
+    GenerationJobManager.getTerminalOutcome(conversationId, req.user),
+    GenerationJobManager.steering.claimDetailed(
+      conversationId,
+      { userId: req.user.id, tenantId: req.user.tenantId },
+      requestedProtocolVersion,
+    ),
+  ]);
   const generationProtocolVersion = Math.min(
     requestedProtocolVersion,
     claimed.steers.length > 0 ? claimed.generationProtocolVersion : getServerGenerationProtocol(),
@@ -132,6 +132,7 @@ async function sendJoblessStatus(req, res, conversationId) {
   res.set(GENERATION_PROTOCOL_HEADER, String(generationProtocolVersion));
   return res.json({
     active: false,
+    terminalOutcome,
     generationProtocolVersion,
     ...(claimed.steers.length > 0 && { unrecoveredSteers: claimed.steers }),
   });
@@ -599,6 +600,7 @@ router.get('/chat/status/:conversationId', async (req, res) => {
 
   res.json({
     active: isActive,
+    terminalOutcome: GenerationJobManager.getJobTerminalOutcome(job),
     generationProtocolVersion,
     ...(unrecoveredSteers && { unrecoveredSteers }),
     streamId: conversationId,

@@ -159,7 +159,34 @@ function assertCreateIdempotencyArguments(
  *     ...hsetPairs
  *   ]
  */
+const RETAIN_TERMINAL_LUA = `
+local function retainTerminal(job, key, ttl)
+  local row = redis.call('HMGET', job, 'status', 'terminalPersistencePending', 'createdAt',
+    'userId', 'tenantId', 'userMessage', 'responseMessageId', 'idempotencyClientRequestId', 'finalEvent')
+  if row[1] ~= 'complete' and row[1] ~= 'aborted' and row[1] ~= 'error' then return end
+  if row[2] == '1' or not row[4] or not row[6] or not row[7] then return end
+  local ok, user = pcall(cjson.decode, row[6])
+  if not ok or type(user) ~= 'table' or type(user.messageId) ~= 'string' then return end
+  local outcome = {status=row[1], createdAt=tonumber(row[3]), userMessageId=user.messageId, responseMessageId=row[7]}
+  if row[9] then
+    local valid, frame = pcall(cjson.decode, row[9])
+    if not valid or type(frame) ~= 'table' then return end
+    if frame.final == true then
+      local reply = type(frame.responseMessage) == 'table' and frame.responseMessage or {}
+      local request = type(frame.requestMessage) == 'table' and frame.requestMessage or {}
+      if type(request.messageId) == 'string' then outcome.userMessageId = request.messageId end
+      if type(reply.messageId) == 'string' then outcome.responseMessageId = reply.messageId end
+      if frame.aborted == true or frame.earlyAbort == true or reply.unfinished == true then outcome.status = 'aborted'
+      elseif frame.terminalStatus == 'error' or type(frame.error) == 'table' or reply.error == true or type(reply.error) == 'string' then outcome.status = 'error' end
+    end
+  end
+  if row[8] then outcome.clientRequestId = row[8] end
+  redis.call('SET', key, cjson.encode({userId=row[4],tenantId=row[5],outcome=outcome}), 'EX', ttl)
+end
+`;
+
 const JOB_CAS_LUA =
+  RETAIN_TERMINAL_LUA +
   SCHEDULE_MCP_RECEIPT_LUA +
   SCHEDULE_MEMBERSHIP_INVALIDATE_LUA +
   'if ARGV[3] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[3] then return 0 end ' +
@@ -230,6 +257,7 @@ const JOB_CAS_LUA =
   'if not terminal and redis.call("HGET", KEYS[1], "status") == "requires_action" then ' +
   'local currentTtl = redis.call("TTL", KEYS[1]) ' +
   'if currentTtl > ttl then ttl = currentTtl end end ' +
+  'if terminal then retainTerminal(KEYS[1], KEYS[11], parkedTtl) end ' +
   'expireScheduleJob(KEYS[1], ttl) ' +
   'local effectiveReceiptTtl = receiptTtl ' +
   'if not terminal and ttl > effectiveReceiptTtl then effectiveReceiptTtl = ttl end ' +
@@ -795,6 +823,7 @@ const PROVIDER_BEGIN_LUA =
  * terminal payload. Owner success/failure and stale-owner recovery share this
  * CAS, so a timeout cannot overwrite a normal FINAL (or vice versa). */
 const TERMINAL_PERSISTENCE_FINALIZE_LUA =
+  RETAIN_TERMINAL_LUA +
   'if redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[1] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "terminalPersistencePending") ~= "1" then ' +
   'if ARGV[3] ~= "" and redis.call("HGET", KEYS[1], "__terminalPersistenceAttempt") == ARGV[3] then return 1 end ' +
@@ -803,6 +832,7 @@ const TERMINAL_PERSISTENCE_FINALIZE_LUA =
   'if ARGV[3] ~= "" then redis.call("HSET", KEYS[1], "__terminalPersistenceAttempt", ARGV[3]) ' +
   'else redis.call("HDEL", KEYS[1], "__terminalPersistenceAttempt") end ' +
   'redis.call("HDEL", KEYS[1], "__terminalAttemptId", "__terminalAttemptSteers") ' +
+  'retainTerminal(KEYS[1], KEYS[2], ARGV[4]) ' +
   'return 1';
 
 /**
@@ -814,9 +844,11 @@ const TERMINAL_PERSISTENCE_FINALIZE_LUA =
  *   ARGV: [expectCreatedAt | "", expectMissing ("0" | "1")]
  */
 const JOB_DELETE_LUA =
+  RETAIN_TERMINAL_LUA +
   'if ARGV[1] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[1] then return 0 end ' +
   'local existed = redis.call("EXISTS", KEYS[1]) ' +
   'if ARGV[2] == "1" and existed == 1 then return 0 end ' +
+  'retainTerminal(KEYS[1], KEYS[6], ARGV[3]) ' +
   'redis.call("DEL", KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5]) ' +
   'return existed';
 
@@ -1872,6 +1904,7 @@ const KEYS = {
   steerReceipts: (streamId: string) => `stream:{${streamId}}:steer-receipts`,
   steerReceiptOrder: (streamId: string) => `stream:{${streamId}}:steer-receipt-order`,
   /** Latest generation epoch, retained briefly beyond the live job hash. */
+  terminalOutcome: (streamId: string) => `stream:{${streamId}}:terminal-outcome`,
   generationEpoch: (streamId: string) => `stream:{${streamId}}:generation-epoch`,
   /** Expiring, generation-scoped subscriber-group leases. */
   subscriberLeases: (streamId: string, createdAt: number) =>
@@ -2822,11 +2855,13 @@ export class RedisJobStore implements IJobStoreV2 {
       Number(
         await this.redis.eval(
           TERMINAL_PERSISTENCE_FINALIZE_LUA,
-          1,
+          2,
           KEYS.job(streamId),
+          KEYS.terminalOutcome(streamId),
           String(expectedCreatedAt),
           finalEvent,
           attemptId ?? '',
+          String(this.ttl.completed || PARKED_RECOVERY_TTL_S),
         ),
       ) === 1
     );
@@ -3245,7 +3280,7 @@ export class RedisJobStore implements IJobStoreV2 {
     //    resolves can never both win (and drive the run twice).
     const result = await this.redis.eval(
       JOB_CAS_LUA,
-      10,
+      11,
       key,
       KEYS.sequence(streamId),
       KEYS.chunks(streamId),
@@ -3256,6 +3291,7 @@ export class RedisJobStore implements IJobStoreV2 {
       KEYS.generationEpoch(streamId),
       KEYS.steerReceipts(streamId),
       KEYS.steerReceiptOrder(streamId),
+      KEYS.terminalOutcome(streamId),
       from,
       expectActionId ?? '',
       expectCreatedAt != null || reconcileEpoch != null
@@ -3436,20 +3472,44 @@ export class RedisJobStore implements IJobStoreV2 {
     );
   }
 
+  async getTerminalOutcome(
+    streamId: string,
+    userId: string,
+    tenantId?: string,
+  ): Promise<Agents.TerminalOutcome | undefined> {
+    const [value, epoch] = await this.redis.mget(
+      KEYS.terminalOutcome(streamId),
+      KEYS.generationEpoch(streamId),
+    );
+    if (!value) return undefined;
+    const record = JSON.parse(value) as {
+      userId: string;
+      tenantId: string | false;
+      outcome: Agents.TerminalOutcome;
+    };
+    return String(record.outcome.createdAt) === epoch &&
+      record.userId === userId &&
+      (record.tenantId || undefined) === tenantId
+      ? record.outcome
+      : undefined;
+  }
+
   async deleteJob(streamId: string, expectedCreatedAt?: number): Promise<boolean> {
     const observedJob = await this.getJob(streamId);
     const targetCreatedAt = expectedCreatedAt ?? observedJob?.createdAt;
     const expectMissing = expectedCreatedAt == null && observedJob == null;
     const deleted = await this.redis.eval(
       JOB_DELETE_LUA,
-      5,
+      6,
       KEYS.job(streamId),
       KEYS.chunks(streamId),
       KEYS.runSteps(streamId),
       KEYS.steers(streamId),
       KEYS.claimedSteers(streamId),
+      KEYS.terminalOutcome(streamId),
       targetCreatedAt != null ? String(targetCreatedAt) : '',
       expectMissing ? '1' : '0',
+      String(this.ttl.completed || PARKED_RECOVERY_TTL_S),
     );
     if (deleted !== 1) {
       return false;

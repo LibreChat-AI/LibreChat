@@ -1050,6 +1050,12 @@ export interface IJobStore {
     initialMetadata?: JobMetadataPatch,
   ): Promise<SerializableJobData>;
 
+  getTerminalOutcome?(
+    streamId: string,
+    userId: string,
+    tenantId?: string,
+  ): Promise<Agents.TerminalOutcome | undefined>;
+
   getJob(streamId: string): Promise<SerializableJobData | null>;
   updateJob(
     streamId: string,

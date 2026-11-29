@@ -93,7 +93,11 @@ export interface StreamHost {
   /** Restarts the active-job list's handover window after a run was seen live another way. */
   extendActiveJobsGrace(): void;
   /** A conversation's generation status, read only while `enabled`. */
-  useStreamStatus(conversationId: string | undefined, enabled: boolean): ResumeStatusQuery;
+  useStreamStatus(
+    conversationId: string | undefined,
+    enabled: boolean,
+    visit?: string,
+  ): ResumeStatusQuery;
   /** The settings a pane's resume check reads. */
   useResumeSettings(runIndex: number): ResumeSettings;
   /**
