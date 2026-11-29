@@ -338,10 +338,14 @@ test('an open Trash view drops a file when its restore deadline passes @scenario
     }),
   );
   await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
-  await expect(dialog.getByRole('button', { name: 'Restore', exact: true })).toBeVisible();
+  const restore = dialog.getByRole('button', {
+    name: 'Restore: ' + files[1].filename,
+    exact: true,
+  });
+  await expect(restore).toBeVisible();
   await page.clock.fastForward(timeout);
   await expect(dialog.getByText('Trash is empty.')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0);
+  await expect(restore).toHaveCount(0);
 });
 
 test('loads the next Trash page near the end and retries by keyboard @scenario:my-files-trash-paging', async ({
