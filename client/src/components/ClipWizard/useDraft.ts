@@ -12,6 +12,7 @@ import {
   clipWizardMusicAtom,
   clipWizardProjectAtom,
   clipWizardVoiceIdAtom,
+  clipWizardToneIdAtom,
   projectSettingsOf,
   clipWizardScriptAtom,
   clipWizardScriptResultAtom,
@@ -42,6 +43,8 @@ export function useClipWizardDraft(config: TClipWizardConfigResponse): {
   const topic = useAtomValue(clipWizardTopicAtom);
   const script = useAtomValue(clipWizardScriptAtom);
   const settings = useAtomValue(clipWizardSettingsAtom);
+  const voiceId = useAtomValue(clipWizardVoiceIdAtom);
+  const toneId = useAtomValue(clipWizardToneIdAtom);
   const images = useAtomValue(clipWizardImagesAtom);
   const drafting = useAtomValue(clipWizardDraftingAtom);
   const setDrafting = useSetAtom(clipWizardDraftingAtom);
@@ -96,6 +99,7 @@ export function useClipWizardDraft(config: TClipWizardConfigResponse): {
       settings: {
         aspectRatio: settings.aspectRatio,
         ...draftDurationSettings(settings, config.duration?.auto !== false),
+        ...(toneId && voiceId ? { toneId } : {}),
       },
       modelId,
       images,
@@ -123,6 +127,7 @@ export function useClipProjectAutosave(): void {
   const [project, setProject] = useAtom(clipWizardProjectAtom);
   const settings = useAtomValue(clipWizardSettingsAtom);
   const voiceId = useAtomValue(clipWizardVoiceIdAtom);
+  const toneId = useAtomValue(clipWizardToneIdAtom);
   const music = useAtomValue(clipWizardMusicAtom);
   const modelId = useAtomValue(clipWizardModelIdAtom);
   const images = useAtomValue(clipWizardImagesAtom);
@@ -132,7 +137,7 @@ export function useClipProjectAutosave(): void {
   const latest = useRef(project);
   latest.current = project;
 
-  const body = projectSettingsOf(settings, voiceId, music, modelId, images);
+  const body = projectSettingsOf(settings, voiceId, music, modelId, images, toneId);
   const key = JSON.stringify({ body, storyboard, part: project?.part });
   const token = project?.token;
   const status = project?.status;

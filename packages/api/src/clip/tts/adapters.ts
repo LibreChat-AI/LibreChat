@@ -22,6 +22,9 @@ export interface TtsRequest {
   voiceId?: string;
   personaId?: string;
   stylePreset?: string;
+  /** A narration tone chosen apart from the voice: Gemini reads the instruction, ElevenLabs the tag */
+  toneInstruction?: string;
+  toneTag?: string;
   format?: string;
 }
 
@@ -37,9 +40,13 @@ export const providerFormat = (selection: ResolvedTtsSelection): TtsFormat =>
 
 const MAX_GEMINI_VOICES = 2;
 
-function geminiInstructions(preset: StylePreset, personaId: ResolvedTtsSelection['personaId']): string {
+function geminiInstructions(
+  preset: StylePreset,
+  personaId: ResolvedTtsSelection['personaId'],
+  toneInstruction?: string,
+): string {
   const persona = personaId ? PERSONAS[personaId].geminiInstructions : '';
-  return [GEMINI_INSTRUCTIONS[preset], persona].filter(Boolean).join(' ');
+  return [GEMINI_INSTRUCTIONS[preset], persona, toneInstruction].filter(Boolean).join(' ');
 }
 
 /** Gemini: `instructions` per request or per turn, voice per turn, input stays the spoken text only. */
@@ -50,11 +57,17 @@ export const GeminiTtsAdapter: TtsAdapter = {
     if (request.turns?.length) {
       const voices = new Set(request.turns.map((turn) => turn.voiceId));
       if (voices.size > MAX_GEMINI_VOICES) {
-        throw new TtsError('unsupported_selection', 'A Gemini dialogue supports two distinct voices.');
+        throw new TtsError(
+          'unsupported_selection',
+          'A Gemini dialogue supports two distinct voices.',
+        );
       }
       for (const voice of voices) {
         if (!selection.model.voices.includes(voice)) {
-          throw new TtsError('unsupported_selection', `Voice "${voice}" is not available for ${selection.model.label}.`);
+          throw new TtsError(
+            'unsupported_selection',
+            `Voice "${voice}" is not available for ${selection.model.label}.`,
+          );
         }
       }
       return {
@@ -62,7 +75,11 @@ export const GeminiTtsAdapter: TtsAdapter = {
         input: request.turns.map((turn) => ({
           text: turn.text,
           voice: turn.voiceId,
-          instructions: geminiInstructions(turn.stylePreset ?? selection.stylePreset, selection.personaId),
+          instructions: geminiInstructions(
+            turn.stylePreset ?? selection.stylePreset,
+            selection.personaId,
+            request.toneInstruction,
+          ),
         })),
       };
     }
@@ -70,7 +87,11 @@ export const GeminiTtsAdapter: TtsAdapter = {
       ...base,
       input: request.text ?? '',
       voice: selection.voiceId,
-      instructions: geminiInstructions(selection.stylePreset, selection.personaId),
+      instructions: geminiInstructions(
+        selection.stylePreset,
+        selection.personaId,
+        request.toneInstruction,
+      ),
     };
   },
 };
@@ -88,7 +109,9 @@ export const ElevenLabsTtsAdapter: TtsAdapter = {
         `${selection.model.label} takes one string; make each turn as its own call.`,
       );
     }
-    const tag = elevenTag(selection.model.id, selection.stylePreset);
+    const tag = [elevenTag(selection.model.id, selection.stylePreset), request.toneTag]
+      .filter(Boolean)
+      .join(' ');
     return {
       model: selection.model.id,
       input: tag ? `${tag} ${request.text ?? ''}` : (request.text ?? ''),

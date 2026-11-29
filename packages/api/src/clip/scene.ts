@@ -33,8 +33,23 @@ export type ClipAspectRatio = (typeof CLIP_ASPECT_RATIOS)[number];
 
 export const CLIP_TRANSITIONS = ['fade', 'slide', 'wipe', 'flip', 'clock-wipe', 'none'] as const;
 export const CLIP_CHARTS = ['bar', 'line', 'pie', 'donut'] as const;
-export const CLIP_IMAGE_MOTIONS = ['zoom-in', 'zoom-out', 'pan-left', 'pan-right', 'still'] as const;
-export const CLIP_MUSIC_TRACKS = ['ambient', 'pulse', 'cinematic', 'lofi', 'uplift', 'suspense', 'playful', 'warm'] as const;
+export const CLIP_IMAGE_MOTIONS = [
+  'zoom-in',
+  'zoom-out',
+  'pan-left',
+  'pan-right',
+  'still',
+] as const;
+export const CLIP_MUSIC_TRACKS = [
+  'ambient',
+  'pulse',
+  'cinematic',
+  'lofi',
+  'uplift',
+  'suspense',
+  'playful',
+  'warm',
+] as const;
 export type ClipMusicTrack = (typeof CLIP_MUSIC_TRACKS)[number];
 export type ClipAudioMode = 'none' | 'tts' | 'upload';
 
@@ -89,7 +104,10 @@ export interface ClipRequest {
 /** The body of `POST /jobs` and `POST /stills` on the worker. */
 export interface WorkerJobRequest {
   storyboard: ClipStoryboard;
-  assets: Record<string, { kind: 'image' | 'audio'; mime: string; base64: string; credit?: string }>;
+  assets: Record<
+    string,
+    { kind: 'image' | 'audio'; mime: string; base64: string; credit?: string }
+  >;
   audio: {
     mode: ClipAudioMode | 'scenes';
     voice?: string;
@@ -248,7 +266,10 @@ const icon = (ctx: Ctx, path: string, value: unknown): string | undefined =>
 function image(ctx: Ctx, path: string, value: unknown, required: boolean): string | undefined {
   if (value == null || value === '') {
     if (required) {
-      ctx.p.error(path, 'is required: { source: "file", file_id } | { source: "ai", prompt } | { source: "stock", query }');
+      ctx.p.error(
+        path,
+        'is required: { source: "file", file_id } | { source: "ai", prompt } | { source: "stock", query }',
+      );
     }
     return undefined;
   }
@@ -271,7 +292,10 @@ function image(ctx: Ctx, path: string, value: unknown, required: boolean): strin
   }
   if (value.source === 'ai') {
     if (!ctx.config.aiImages) {
-      ctx.p.error(path, 'AI images are turned off on this deployment; use an attached image (source "file"), icons, or another scene type');
+      ctx.p.error(
+        path,
+        'AI images are turned off on this deployment; use an attached image (source "file"), icons, or another scene type',
+      );
       return undefined;
     }
     const prompt = str(ctx, `${path}.prompt`, value.prompt, 600, true);
@@ -294,7 +318,9 @@ function image(ctx: Ctx, path: string, value: unknown, required: boolean): strin
       ctx.p.error(path, 'SVG pictures are turned off on this deployment');
       return undefined;
     }
-    const cleaned = sanitizeSvg(value.svg, { maxBytes: ctx.config.wizard.sceneImages.maxSvgKb * 1024 });
+    const cleaned = sanitizeSvg(value.svg, {
+      maxBytes: ctx.config.wizard.sceneImages.maxSvgKb * 1024,
+    });
     if (!cleaned.ok) {
       ctx.p.error(`${path}.svg`, `is not a usable SVG (${cleaned.code})`);
       return undefined;
@@ -464,7 +490,11 @@ function prune(value: Obj): Obj {
       }
       continue;
     }
-    out[key] = isObj(inner) ? prune(inner) : Array.isArray(inner) ? inner.map((v) => (isObj(v) ? prune(v) : v)) : inner;
+    out[key] = isObj(inner)
+      ? prune(inner)
+      : Array.isArray(inner)
+        ? inner.map((v) => (isObj(v) ? prune(v) : v))
+        : inner;
   }
   return out;
 }
@@ -553,7 +583,10 @@ export function parseClipInput(
 
   const durationSec = Math.round(scenes.reduce((sum, s) => sum + s.durationSec, 0) * 10) / 10;
   if (durationSec > config.maxDurationSec) {
-    p.error('scenes', `scene durations add up to ${durationSec}s; the limit is ${config.maxDurationSec}s`);
+    p.error(
+      'scenes',
+      `scene durations add up to ${durationSec}s; the limit is ${config.maxDurationSec}s`,
+    );
   }
 
   const lang =
@@ -570,10 +603,11 @@ export function parseClipInput(
     p.error('audio.file_id', 'audio.mode=upload needs the id of an audio file the user attached');
   }
   const voiceInput = str(ctx, 'audio.voice', audioRaw.voice, 60);
+  const toneInput = str(ctx, 'audio.tone', audioRaw.tone, 40);
   let voice: string | undefined;
   let narration: ClipOpenRouterVoice | undefined;
   if (mode === 'tts' || voiceInput) {
-    const resolved = resolveClipVoice(config, voiceInput, lang);
+    const resolved = resolveClipVoice(config, voiceInput, lang, toneInput);
     if (!resolved.ok) {
       p.error('audio.voice', resolved.error);
     } else if (resolved.choice.provider === 'openrouter') {

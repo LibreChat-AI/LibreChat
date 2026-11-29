@@ -630,6 +630,10 @@ clipTools:
     # asks for 30 s unless the user sets one.
     duration:
       auto: true
+    # Saved multi-part projects: how many one user keeps, and for how many days after the last save.
+    projects:
+      maxPerUser: 20
+      retentionDays: 30
     # AI images in the wizard (this or aiImages above). ON here so the page shows image models; a
     # user still opts in per clip and pays credits at render. Needs media.image (an OpenRouter
     # image key); without it the page says no image model is available. Set false to hide them.
@@ -731,6 +735,75 @@ clipTools:
       lang: 'en'
       provider: 'edge'
       voice: 'en-US-JennyNeural'
+  # Narration tones, chosen apart from the voice. Each has a Persian `instruction` (Gemini TTS reads
+  # it), an English ElevenLabs v4 `elevenTag` (placed before the text; omit for none), `voices`
+  # (clipTools.voices ids suggested for the tone, a quick pick only) and `speed` (how fast it
+  # reads against a neutral voice, below 1 is slower; the length estimate uses it). A free Edge
+  # voice has no style control, so a tone only changes its length estimate. NOT HEARD: the owner
+  # listens on the server to every tone with each voice and tunes the wording, tags and speeds.
+  tones:
+    - id: 'documentary'
+      label: 'مستند'
+      instruction: 'آرام، مطمئن و موقر بخوان، مثل راوی مستند؛ بین جمله‌ها مکث کوتاه بگذار و روی نام‌ها تأکید ملایم داشته باش.'
+      voices: ['eleven-george', 'gemini-charon', 'eleven-brian']
+      speed: 0.95
+    - id: 'news'
+      label: 'خبری'
+      instruction: 'رسمی، شفاف و بی‌طرف بخوان، مثل گوینده خبر؛ ریتم یکنواخت و کلمات روشن، بدون احساسات اضافه.'
+      voices: ['gemini-kore', 'gemini-charon', 'eleven-alice']
+      speed: 1.05
+    - id: 'explainer'
+      label: 'آموزشی و توضیحی'
+      instruction: 'دوستانه و صبور بخوان، مثل معلمی که مطلب را قدم به قدم توضیح می‌دهد؛ روی نکته‌های کلیدی کمی مکث کن.'
+      voices: ['eleven-sarah', 'gemini-kore', 'eleven-alice']
+      speed: 1
+    - id: 'storytelling'
+      label: 'قصه‌گویی'
+      instruction: 'مثل قصه‌گو بخوان؛ شدت و سرعت صدا را با ماجرا تغییر بده و مکث‌های طبیعی داشته باش، بدون نمایش بیش از حد.'
+      voices: ['eleven-george', 'eleven-sarah']
+      speed: 0.92
+    - id: 'motivational'
+      label: 'انگیزشی'
+      instruction: 'پرانرژی، قاطع و امیدوار بخوان؛ روی کلمه‌های مهم تأکید بده و جمله‌های پایانی را با اطمینان تمام کن.'
+      elevenTag: '[excited]'
+      voices: ['eleven-brian', 'eleven-george']
+      speed: 1.02
+    - id: 'advertising'
+      label: 'تبلیغاتی'
+      instruction: 'شاد، پرانرژی و جذاب بخوان، مثل آگهی بازرگانی؛ سرعت کمی بالاتر و جملهٔ آخر را روشن و ماندگار بگو.'
+      elevenTag: '[excited]'
+      voices: ['eleven-sarah', 'eleven-alice']
+      speed: 1.08
+    - id: 'calm'
+      label: 'آرام و آرامش‌بخش'
+      instruction: 'بسیار آرام، نرم و آهسته بخوان؛ نفس‌های بلند و مکث‌های کشیده داشته باش، بدون هیجان.'
+      elevenTag: '[calm]'
+      voices: ['eleven-brian', 'gemini-charon']
+      speed: 0.88
+    - id: 'conversational'
+      label: 'گفت‌وگویی و صمیمی'
+      instruction: 'صمیمی و طبیعی بخوان، مثل صحبت با یک دوست؛ فارسی محاوره‌ای ملایم و بدون تندخوانی.'
+      elevenTag: '[casual]'
+      voices: ['eleven-sarah', 'fa-IR-DilaraNeural']
+      speed: 1.05
+    - id: 'luxury'
+      label: 'لوکس و باوقار'
+      instruction: 'آهسته، عمیق و باوقار بخوان؛ صدا را نرم نگه دار و هر کلمه را با ظرافت ادا کن.'
+      elevenTag: '[softly]'
+      voices: ['eleven-brian', 'eleven-alice']
+      speed: 0.9
+    - id: 'children'
+      label: 'کودکانه'
+      instruction: 'شاد، مهربان و با حوصله بخوان، مثل مربی کودک؛ واضح و آهسته، با آهنگ نرم و بالا و پایین.'
+      elevenTag: '[cheerful]'
+      voices: ['eleven-sarah', 'eleven-alice']
+      speed: 0.9
+    - id: 'suspense'
+      label: 'تعلیقی و هیجانی'
+      instruction: 'آهسته و محتاط بخوان؛ صدا را پایین بیاور، پیش از کلمه‌های مهم مکث کوتاه بگذار و حس تعلیق بساز.'
+      elevenTag: '[whispers]'
+      voices: ['eleven-brian', 'gemini-charon']
+      speed: 0.88
 
 # Agent browser (experimental): the `browser` service in docker-compose.yml. Who may open one is
 # set per pack and per user in the admin panel (admins always may); these are the server limits.

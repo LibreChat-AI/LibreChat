@@ -15,6 +15,9 @@ import {
   clipWizardSettingsAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
+  clipWizardEstimateAtom,
+  clipWizardEstimateKey,
+  clipWizardToneIdAtom,
   clipWizardVoiceIdAtom,
   resetClipWizardAtom,
 } from '~/store/clipWizard';
@@ -30,7 +33,9 @@ export default function Render() {
   const storyboard = useAtomValue(clipWizardStoryboardAtom);
   const settings = useAtomValue(clipWizardSettingsAtom);
   const voiceId = useAtomValue(clipWizardVoiceIdAtom);
+  const toneId = useAtomValue(clipWizardToneIdAtom);
   const ownVoice = useAtomValue(clipWizardOwnVoiceAtom);
+  const estimated = useAtomValue(clipWizardEstimateAtom);
   const images = useAtomValue(clipWizardImagesAtom);
   const music = useAtomValue(clipWizardMusicAtom);
   const project = useAtomValue(clipWizardProjectAtom);
@@ -40,6 +45,15 @@ export default function Render() {
   const render = useStartClipRenderMutation();
   const [error, setError] = useState<TClipWizardErrorCode | null>(null);
   const [issues, setIssues] = useState<TClipWizardIssue[]>([]);
+
+  /** The cost shown is the one made for exactly this storyboard, voice, tone and images */
+  const fresh =
+    estimated &&
+    estimated.storyboard === storyboard &&
+    estimated.key ===
+      clipWizardEstimateKey(ownVoice ? `own:${ownVoice.fileId}` : voiceId, toneId, images)
+      ? estimated.result
+      : null;
 
   const start = () => {
     if (!storyboard) {
@@ -58,7 +72,10 @@ export default function Render() {
                   fileId: ownVoice.fileId,
                   ...(ownVoice.markers?.length ? { markers: ownVoice.markers } : {}),
                 },
-              } : voiceId ? { voiceId } : {}),
+              }
+            : voiceId
+              ? { voiceId, ...(toneId ? { toneId } : {}) }
+              : {}),
           ...(images.source !== 'builtin' ? { images } : {}),
           ...(music ? { music: music as TClipWizardRenderRequest['settings']['music'] } : {}),
         },
@@ -91,6 +108,19 @@ export default function Render() {
       ) : (
         <>
           <p className="text-text-secondary text-sm">{localize('com_clipwizard_render_hint')}</p>
+          {fresh ? (
+            <p className="text-sm font-medium" data-testid="clipwizard-render-cost">
+              {localize('com_clipwizard_render_cost', { 0: fresh.totalCredits })}
+            </p>
+          ) : (
+            <p
+              role="status"
+              className="text-text-secondary text-xs"
+              data-testid="clipwizard-render-cost-stale"
+            >
+              {localize('com_clipwizard_render_cost_stale')}
+            </p>
+          )}
           {error ? <Notice code={error} /> : null}
           {issues.length > 0 ? (
             <ul className="text-text-destructive text-xs">

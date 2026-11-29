@@ -201,6 +201,35 @@ describe('clip projects endpoints', () => {
     expect(seen).toHaveLength(0);
   });
 
+  it('takes the project limit from clipTools.wizard.projects', async () => {
+    const { wizard, seen } = setup([SERIES]);
+    const small = (user: string, body: unknown = {}) =>
+      ({
+        user: { id: user },
+        config: {
+          ...config,
+          config: {
+            clipTools: {
+              wizard: {
+                enabled: true,
+                access: 'everyone',
+                projects: { maxPerUser: 2, retentionDays: 5 },
+              },
+            },
+          },
+        },
+        body,
+        params: {},
+      }) as unknown as ServerRequest;
+    await wizard.projects.create(small('u2', { title: 'A', source: 'topic text' }));
+    await wizard.projects.create(small('u2', { title: 'B', source: 'topic text' }));
+    const series = await wizard.projects.series(
+      small('u2', { topic: 'solar', parts: 2, modelId: 'fast' }),
+    );
+    expect(code(series)).toBe('project_limit');
+    expect(seen).toHaveLength(0);
+  });
+
   it('answers version_conflict when saving from an old version', async () => {
     const { wizard } = setup();
     const made = await wizard.projects.create(req('u1', { title: 'T', source: 'topic text' }));

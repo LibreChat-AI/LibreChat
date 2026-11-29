@@ -1,6 +1,7 @@
 import type { Model } from 'mongoose';
 import type {
   IClipProject,
+  ClipProjectLimits,
   ClipProjectPatch,
   ClipProjectRecord,
   ClipProjectCreateData,
@@ -13,7 +14,11 @@ import { isValidObjectIdString } from '~/utils/objectId';
 
 export interface ClipProjectMethods {
   /** The user's live projects, newest first, without storyboards. */
-  listClipProjects: (userId: string, now?: Date) => Promise<ClipProjectRecord[]>;
+  listClipProjects: (
+    userId: string,
+    now?: Date,
+    limits?: ClipProjectLimits,
+  ) => Promise<ClipProjectRecord[]>;
   /** How many live projects the user has. */
   countClipProjects: (userId: string, now?: Date) => Promise<number>;
   /** Creates a project unless the user already has the most allowed. */
@@ -21,6 +26,7 @@ export interface ClipProjectMethods {
     userId: string,
     data: ClipProjectCreateData,
     now?: Date,
+    limits?: ClipProjectLimits,
   ) => Promise<ClipProjectCreateResult>;
   /** The project when it is live and belongs to `userId`; null otherwise, so ids cannot be probed. */
   findClipProjectForUser: (
@@ -38,6 +44,7 @@ export interface ClipProjectMethods {
     version: number,
     patch: ClipProjectPatch,
     now?: Date,
+    limits?: ClipProjectLimits,
   ) => Promise<ClipProjectSaveResult>;
   /** Records a draft or a render on one part. The version stays, so an open editor can still save. */
   updateClipProjectPart: (
@@ -47,13 +54,19 @@ export interface ClipProjectMethods {
     update: ClipProjectPartUpdate,
     continuity?: string,
     now?: Date,
+    limits?: ClipProjectLimits,
   ) => Promise<ClipProjectRecord | null>;
   /** Removes the user's project; false when it is not theirs. */
   deleteClipProject: (id: string, userId: string) => Promise<boolean>;
 }
 
-const expiryFrom = (now: Date): Date =>
-  new Date(now.getTime() + CLIP_PROJECT_TTL_DAYS * 24 * 60 * 60 * 1000);
+const DEFAULT_LIMITS: ClipProjectLimits = {
+  maxPerUser: CLIP_PROJECT_MAX_PER_USER,
+  retentionDays: CLIP_PROJECT_TTL_DAYS,
+};
+
+const expiryFrom = (now: Date, limits: ClipProjectLimits = DEFAULT_LIMITS): Date =>
+  new Date(now.getTime() + limits.retentionDays * 24 * 60 * 60 * 1000);
 
 function toRecord(doc: unknown): ClipProjectRecord {
   const raw = doc as Record<string, unknown> & { _id: { toString(): string } };
@@ -83,6 +96,7 @@ export function createClipProjectMethods(mongoose: typeof import('mongoose')): C
   async function listClipProjects(
     userId: string,
     now: Date = new Date(),
+    limits: ClipProjectLimits = DEFAULT_LIMITS,
   ): Promise<ClipProjectRecord[]> {
     if (!isValidObjectIdString(userId)) {
       return [];
@@ -90,7 +104,7 @@ export function createClipProjectMethods(mongoose: typeof import('mongoose')): C
     const docs = await projects()
       .find({ user: userId, expiresAt: { $gt: now } }, { 'parts.storyboard': 0 })
       .sort({ updatedAt: -1 })
-      .limit(CLIP_PROJECT_MAX_PER_USER)
+      .limit(limits.maxPerUser)
       .lean();
     return docs.map(toRecord);
   }
@@ -99,21 +113,22 @@ export function createClipProjectMethods(mongoose: typeof import('mongoose')): C
     userId: string,
     data: ClipProjectCreateData,
     now: Date = new Date(),
+    limits: ClipProjectLimits = DEFAULT_LIMITS,
   ): Promise<ClipProjectCreateResult> {
     if (!isValidObjectIdString(userId)) {
       return { ok: false, reason: 'limit' };
     }
-    if ((await countClipProjects(userId, now)) >= CLIP_PROJECT_MAX_PER_USER) {
+    if ((await countClipProjects(userId, now)) >= limits.maxPerUser) {
       return { ok: false, reason: 'limit' };
     }
     const doc = await projects().create({
       ...data,
       user: userId,
       version: 1,
-      expiresAt: expiryFrom(now),
+      expiresAt: expiryFrom(now, limits),
     });
     /** Two requests can pass the check together: the one that finds itself over the limit backs out */
-    if ((await countClipProjects(userId, now)) > CLIP_PROJECT_MAX_PER_USER) {
+    if ((await countClipProjects(userId, now)) > limits.maxPerUser) {
       await projects().deleteOne({ _id: doc._id, user: userId });
       return { ok: false, reason: 'limit' };
     }
@@ -140,11 +155,12 @@ export function createClipProjectMethods(mongoose: typeof import('mongoose')): C
     version: number,
     patch: ClipProjectPatch,
     now: Date = new Date(),
+    limits: ClipProjectLimits = DEFAULT_LIMITS,
   ): Promise<ClipProjectSaveResult> {
     if (!isValidObjectIdString(id) || !isValidObjectIdString(userId)) {
       return { ok: false, reason: 'not_found' };
     }
-    const set: Record<string, unknown> = { expiresAt: expiryFrom(now) };
+    const set: Record<string, unknown> = { expiresAt: expiryFrom(now, limits) };
     if (patch.title !== undefined) {
       set.title = patch.title;
     }
@@ -199,11 +215,12 @@ export function createClipProjectMethods(mongoose: typeof import('mongoose')): C
     update: ClipProjectPartUpdate,
     continuity?: string,
     now: Date = new Date(),
+    limits: ClipProjectLimits = DEFAULT_LIMITS,
   ): Promise<ClipProjectRecord | null> {
     if (!isValidObjectIdString(id) || !isValidObjectIdString(userId)) {
       return null;
     }
-    const set: Record<string, unknown> = { expiresAt: expiryFrom(now) };
+    const set: Record<string, unknown> = { expiresAt: expiryFrom(now, limits) };
     for (const [key, value] of Object.entries(update)) {
       if (value !== undefined) {
         set[`parts.$[part].${key}`] = value;

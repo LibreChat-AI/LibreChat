@@ -1,6 +1,7 @@
 import type { TClipToolsConfig, TClipVoice } from 'librechat-data-provider';
 import { getTtsModel, resolveTtsSelection, usesPersianTts } from './tts/registry';
 import { isTtsError } from './tts/errors';
+import { findClipTone, toneChoice } from './tones';
 
 /** The voice the worker picks itself for a language (deploy/remotion/src/tts.mjs). */
 const WORKER_DEFAULTS: Record<'fa' | 'en', string> = {
@@ -22,6 +23,10 @@ export interface ClipOpenRouterVoice {
   personaId?: string;
   stylePreset?: string;
   textMode?: 'original' | 'optimized';
+  /** The narration tone chosen apart from the voice: its id, Gemini instruction and ElevenLabs tag */
+  toneId?: string;
+  toneInstruction?: string;
+  toneTag?: string;
   /** USD per 1000 characters, `media.speech.estimateUsd` per call when unset */
   estimateUsdPerKChar?: number;
 }
@@ -89,6 +94,29 @@ function choiceOf(entry: TClipVoice, explicit: boolean): ClipVoiceChoice {
  * naming the valid ids otherwise.
  */
 export function resolveClipVoice(
+  config: Pick<TClipToolsConfig, 'voices'> & Partial<Pick<TClipToolsConfig, 'tones'>>,
+  voice: string | undefined,
+  lang: 'fa' | 'en',
+  toneId?: string,
+): { ok: true; choice: ClipVoiceChoice } | { ok: false; error: string } {
+  const base = resolveVoiceOnly(config, voice, lang);
+  if (!toneId || !base.ok) {
+    return base;
+  }
+  const tone = findClipTone(config, toneId);
+  if (!tone) {
+    return {
+      ok: false,
+      error: `tone must be one of: ${(config.tones ?? []).map((item) => item.id).join(', ')}`,
+    };
+  }
+  /** A free Edge voice has no style control: the tone only changes the length estimate there */
+  return base.choice.provider === 'openrouter'
+    ? { ok: true, choice: { ...base.choice, ...toneChoice(tone) } }
+    : base;
+}
+
+function resolveVoiceOnly(
   config: Pick<TClipToolsConfig, 'voices'>,
   voice: string | undefined,
   lang: 'fa' | 'en',

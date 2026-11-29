@@ -13,6 +13,7 @@ export * from './office';
 export * from './clip';
 export * from './clipWizard';
 export * from './clipProject';
+export * from './clipTone';
 export * from './browser';
 export * from './debug';
 export * from './footer';

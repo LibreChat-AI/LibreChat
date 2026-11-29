@@ -5,6 +5,7 @@ import type { ServerRequest } from '~/types';
 import { resolveImages, imageRefusalCode } from './effect';
 import { parseClipInput } from '../scene';
 import { storyboardDurationSec } from './duration';
+import { findClipTone, toneSpeeds } from '../tones';
 import { openWizard } from './access';
 import { toIssue } from './validate';
 import { fail } from './types';
@@ -42,7 +43,17 @@ export async function estimateStoryboard(
     return resolved.reply;
   }
   const { config, pick, capCredits } = resolved.value;
-  const voice = settings.voiceId && !settings.ownVoice ? { mode: 'tts', voice: settings.voiceId } : { mode: 'none' };
+  if (settings.toneId && !findClipTone(gate.config, settings.toneId)) {
+    return fail('invalid_request');
+  }
+  const voice =
+    settings.voiceId && !settings.ownVoice
+      ? {
+          mode: 'tts',
+          voice: settings.voiceId,
+          ...(settings.toneId ? { tone: settings.toneId } : {}),
+        }
+      : { mode: 'none' };
   const parsed = parseClipInput(
     {
       ...storyboard,
@@ -83,7 +94,7 @@ export async function estimateStoryboard(
       durationSec: 0,
       narration: scene.narration,
     })),
-    { lang: parsed.storyboard.lang },
+    { lang: parsed.storyboard.lang, tone: settings.toneId, speeds: toneSpeeds(config) },
   );
 
   return {

@@ -109,6 +109,8 @@ export interface TtsOptions {
   personaId?: string;
   stylePreset?: string;
   textMode?: string;
+  /** A narration tone chosen apart from the voice */
+  toneId?: string;
 }
 
 /**
@@ -123,7 +125,7 @@ export function usesPersianTts(voice: TtsOptions): boolean {
   }
   return (
     model.family === 'elevenlabs' ||
-    Boolean(voice.personaId || voice.stylePreset || voice.textMode) ||
+    Boolean(voice.personaId || voice.stylePreset || voice.textMode || voice.toneId) ||
     voice.format === 'wav' ||
     voice.format === 'mp3'
   );
@@ -148,7 +150,9 @@ export function resolveTtsSelection(
   if (selection.personaId !== undefined && !isPersonaId(selection.personaId)) {
     throw refuse(`Persona "${selection.personaId}" is unknown.`);
   }
-  const persona = selection.personaId ? PERSONAS[selection.personaId as keyof typeof PERSONAS] : undefined;
+  const persona = selection.personaId
+    ? PERSONAS[selection.personaId as keyof typeof PERSONAS]
+    : undefined;
   const voiceId = selection.voiceId || persona?.defaultVoiceByModel[model.id];
   if (!voiceId) {
     throw refuse(`Choose a voice for ${model.label}.`);
@@ -158,7 +162,9 @@ export function resolveTtsSelection(
   const other = Object.values(TTS_MODELS).find((item) => item.family !== model.family);
   const foreign = Boolean(other?.voices.includes(voiceId));
   if (discovered?.voices?.length ? !known.includes(voiceId) : foreign) {
-    throw refuse(`Voice "${voiceId}" is not available for ${model.label}. Voice ids differ per model family.`);
+    throw refuse(
+      `Voice "${voiceId}" is not available for ${model.label}. Voice ids differ per model family.`,
+    );
   }
   const requested = selection.stylePreset ?? persona?.defaultStyle ?? 'neutral';
   if (!isStylePreset(requested)) {
@@ -178,7 +184,9 @@ export function resolveTtsSelection(
     ? model.formats.filter((item) => discovered.formats?.includes(item))
     : model.formats;
   if (!offered.includes(format)) {
-    throw refuse(`Format "${format}" is not offered by ${model.label}. Available: ${offered.join(', ')}.`);
+    throw refuse(
+      `Format "${format}" is not offered by ${model.label}. Available: ${offered.join(', ')}.`,
+    );
   }
   return { model, voiceId, personaId: persona?.id, stylePreset: requested, format };
 }
@@ -236,7 +244,10 @@ export function createModelDiscovery(options: {
           { method: 'GET', headers: options.headers(), signal: AbortSignal.timeout(8000) },
         );
         if (response.ok) {
-          const payload = (await response.json()) as { data?: Record<string, unknown> } & Record<string, unknown>;
+          const payload = (await response.json()) as { data?: Record<string, unknown> } & Record<
+            string,
+            unknown
+          >;
           const body = (payload.data ?? payload) as Record<string, unknown>;
           const voices = names(body.voices ?? body.supported_voices, ['id', 'voice_id', 'name']);
           const formats = names(

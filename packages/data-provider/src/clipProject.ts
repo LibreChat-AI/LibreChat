@@ -5,7 +5,10 @@ import {
   clipWizardStoryboardSchema,
 } from './clipWizard';
 
-/** Most projects a user keeps and how long one is kept after its last save (server rules, shown in the UI). */
+/**
+ * Defaults of the project rules. `clipTools.wizard.projects` sets the live values (`maxPerUser`,
+ * `retentionDays`) and the wizard config response carries them to the UI; `maxParts` is fixed.
+ */
 export const CLIP_PROJECT_LIMITS = { maxProjects: 20, retentionDays: 30, maxParts: 10 } as const;
 
 export const clipProjectPartStatuses = ['empty', 'drafted', 'rendering', 'done', 'failed'] as const;
@@ -14,6 +17,7 @@ export const clipProjectPartStatuses = ['empty', 'drafted', 'rendering', 'done',
 export const clipProjectSettingsSchema = z.object({
   aspectRatio: z.enum(clipWizardAspectRatios).optional(),
   voiceId: z.string().max(60).optional(),
+  toneId: z.string().max(40).optional(),
   music: z.string().max(40).optional(),
   modelId: z.string().max(100).optional(),
   images: clipWizardImagesSchema.optional(),

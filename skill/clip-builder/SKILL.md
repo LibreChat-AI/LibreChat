@@ -121,3 +121,5 @@ paid for without a button press. `POST /api/clip/wizard/scene-prompt` writes a d
 previous, current and next scene on request only.
 
 In the wizard, users can save a topic or script as a project of several clips (at most 20 per user, kept 30 days after the last save) and split a topic into N clips. Each clip is written on its own, continuing from the earlier ones, and its render status follows its job. Point users to «پروژههای من» for earlier work instead of asking them to retype a topic.
+
+The wizard separates the narration voice from the tone (`clipTools.tones`: documentary, news, explainer, storytelling, motivational, advertising, calm, conversational, luxury, children, suspense). A tone is optional; send it as `audio.tone` with a catalogue `audio.voice`. Paid Gemini voices read the tone's Persian instruction and ElevenLabs v4 voices get its tag; a free Edge voice only changes the length estimate. Project limits are `clipTools.wizard.projects.maxPerUser` and `retentionDays` (defaults 20 and 30). Tones have not been heard: the owner listens on the server.

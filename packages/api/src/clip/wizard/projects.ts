@@ -17,7 +17,11 @@ import type {
   TClipToolsConfig,
   TClipWizardDraftResponse,
 } from 'librechat-data-provider';
-import type { ClipProjectPart, ClipProjectRecord } from '@librechat/data-schemas';
+import type {
+  ClipProjectPart,
+  ClipProjectLimits,
+  ClipProjectRecord,
+} from '@librechat/data-schemas';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { MediaUser } from '~/media/types';
 import type { ServerRequest } from '~/types';
@@ -89,6 +93,12 @@ type Door =
     }
   | { ok: false; reply: WizardReply<WizardErrorBody> };
 
+/** The project rules from `clipTools.wizard.projects`, as the store takes them. */
+export function projectLimits(config: Pick<TClipToolsConfig, 'wizard'>): ClipProjectLimits {
+  const { maxPerUser, retentionDays } = config.wizard.projects;
+  return { maxPerUser, retentionDays };
+}
+
 /** The wizard's door plus the signed-in user and the project store. The owner always comes from `req.user`. */
 async function openProjects(req: ServerRequest, deps: ClipWizardDeps): Promise<Door> {
   const gate = await openWizard(req, deps);
@@ -122,6 +132,7 @@ async function refreshParts(
   record: ClipProjectRecord,
   userId: string,
   deps: ClipWizardDeps,
+  limits: ClipProjectLimits,
 ): Promise<ClipProjectRecord> {
   if (!deps.findMediaJob || !deps.projects) {
     return record;
@@ -140,7 +151,15 @@ async function refreshParts(
         job?.status === 'completed'
           ? { status: 'done' as const, ...(job.file_id ? { fileId: job.file_id } : {}) }
           : { status: 'failed' as const };
-      const next = await deps.projects.updateClipProjectPart(record.id, userId, part.index, update);
+      const next = await deps.projects.updateClipProjectPart(
+        record.id,
+        userId,
+        part.index,
+        update,
+        undefined,
+        undefined,
+        limits,
+      );
       current = next ?? current;
     } catch (error) {
       logger.error('[clip] project part status refresh failed', error);
@@ -158,7 +177,11 @@ export async function listProjects(
   if (!door.ok) {
     return door.reply;
   }
-  const records = await door.store.listClipProjects(door.userId);
+  const records = await door.store.listClipProjects(
+    door.userId,
+    undefined,
+    projectLimits(door.config),
+  );
   return { status: 200, body: { projects: records.map(toSummary) } };
 }
 
@@ -207,13 +230,18 @@ export async function createProject(
   if (storyboard && JSON.stringify(storyboard).length > MAX_STORYBOARD_CHARS) {
     return fail('invalid_request');
   }
-  const made = await door.store.createClipProject(door.userId, {
-    title,
-    source,
-    mode,
-    settings,
-    parts: initialParts(door.config, mode, source, storyboard),
-  });
+  const made = await door.store.createClipProject(
+    door.userId,
+    {
+      title,
+      source,
+      mode,
+      settings,
+      parts: initialParts(door.config, mode, source, storyboard),
+    },
+    undefined,
+    projectLimits(door.config),
+  );
   if (!made.ok) {
     return fail('project_limit');
   }
@@ -276,7 +304,7 @@ export async function createSeries(
     return fail('model_unavailable');
   }
   /** Checked before the model is paid for; the store checks again when it saves */
-  if ((await door.store.countClipProjects(door.userId)) >= CLIP_PROJECT_LIMITS.maxProjects) {
+  if ((await door.store.countClipProjects(door.userId)) >= door.config.wizard.projects.maxPerUser) {
     return fail('project_limit');
   }
   const result = await deps.llm.run(req, door.config, model, {
@@ -288,18 +316,23 @@ export async function createSeries(
   if (!result.ok) {
     return fail(result.code);
   }
-  const made = await door.store.createClipProject(door.userId, {
-    title: result.value.title,
-    source: topic,
-    mode: 'topic',
-    settings,
-    parts: result.value.parts.map((part, i) => ({
-      index: i + 1,
-      title: part.title,
-      outline: part.outline,
-      status: 'empty' as const,
-    })),
-  });
+  const made = await door.store.createClipProject(
+    door.userId,
+    {
+      title: result.value.title,
+      source: topic,
+      mode: 'topic',
+      settings,
+      parts: result.value.parts.map((part, i) => ({
+        index: i + 1,
+        title: part.title,
+        outline: part.outline,
+        status: 'empty' as const,
+      })),
+    },
+    undefined,
+    projectLimits(door.config),
+  );
   if (!made.ok) {
     return fail('project_limit');
   }
@@ -320,7 +353,7 @@ export async function readProject(
   if (!record) {
     return fail('not_found');
   }
-  const fresh = await refreshParts(record, door.userId, deps);
+  const fresh = await refreshParts(record, door.userId, deps, projectLimits(door.config));
   return { status: 200, body: { project: toProject(fresh) } };
 }
 
@@ -345,10 +378,17 @@ export async function saveProject(
   if (part && JSON.stringify(part.storyboard).length > MAX_STORYBOARD_CHARS) {
     return fail('invalid_request');
   }
-  const saved = await door.store.saveClipProject(id, door.userId, version, {
-    ...rest,
-    ...(part ? { part } : {}),
-  });
+  const saved = await door.store.saveClipProject(
+    id,
+    door.userId,
+    version,
+    {
+      ...rest,
+      ...(part ? { part } : {}),
+    },
+    undefined,
+    projectLimits(door.config),
+  );
   if (saved.ok) {
     return { status: 200, body: { project: toProject(saved.project) } };
   }
@@ -429,6 +469,8 @@ export async function draftProjectPart(
         : {}),
     },
     nextContinuity(record.continuity, part.index, boardNarration(storyboard)),
+    undefined,
+    projectLimits(door.config),
   );
   if (!updated) {
     return fail('not_found');

@@ -3,11 +3,14 @@ import type { TClipToolsConfig } from 'librechat-data-provider';
 import { clipToolDefinitions } from '../definitions';
 import { CLIP_THEMES } from '../themes';
 import { durationInstruction } from './duration';
+import { findClipTone } from '../tones';
 
 export interface PromptSettings {
   aspectRatio?: string;
   targetDurationSec?: number;
   language?: 'fa' | 'en';
+  /** A `clipTools.tones` id: the narration is written to suit it */
+  toneId?: string;
 }
 
 /** How many AI images the prompt may ask for; 0 forbids image scenes. */
@@ -21,6 +24,14 @@ const RULES = [
   'Vary transitions (fade, slide, wipe, flip, clock-wipe); keep fade for calm topics.',
   'Icons are Tabler names in kebab-case (bolt, chart-bar, users, rocket, shield-check, world, brain, coin, trending-up).',
 ];
+
+/** The narration tone line of the prompt; empty when no known tone is chosen. */
+function toneLine(config: TClipToolsConfig, toneId: string | undefined): string {
+  const tone = findClipTone(config, toneId);
+  return tone
+    ? `Narration tone: ${tone.id}. Write the narration in this manner: ${tone.instruction}`
+    : '';
+}
 
 /** The storyboard rules and field list the drafting model works from. */
 export function storyboardSystem(
@@ -42,11 +53,16 @@ export function storyboardSystem(
     `Storyboard JSON: {"title":string,"lang":"fa"|"en","aspect_ratio":"9:16"|"4:5"|"1:1"|"16:9","theme":one of ${CLIP_THEMES.join('|')},"scenes":[{"type","duration_sec","transition","narration", ...fields of the type}]}.`,
     fields,
     `Limits: at most ${config.maxScenes} scenes.`,
-    durationInstruction(config.maxDurationSec, settings.targetDurationSec, config.wizard.duration.auto),
+    durationInstruction(
+      config.maxDurationSec,
+      settings.targetDurationSec,
+      config.wizard.duration.auto,
+    ),
     settings.aspectRatio ? `Use aspect_ratio "${settings.aspectRatio}".` : '',
     settings.language
       ? `Write all on-screen text and narration in ${settings.language === 'fa' ? 'Persian' : 'English'} and set lang to "${settings.language}".`
       : '',
+    toneLine(config, settings.toneId),
     imageRule,
     'Rules:',
     ...RULES.map((rule) => `- ${rule}`),

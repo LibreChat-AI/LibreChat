@@ -1,38 +1,36 @@
+import { DEFAULT_CLIP_TONES } from 'librechat-data-provider';
+
 /** Spoken words per second by language (Persian about 2.2), before the tone's speed factor. */
 export const WORDS_PER_SEC = { fa: 2.2, en: 2.5 } as const;
 /** Seconds added after a scene's narration so speech never ends on the cut. */
 export const SCENE_PAD_SEC = 0.6;
 
 /**
- * How fast each tone reads compared with a neutral voice (below 1 is slower). An unknown or
- * absent tone reads at 1, so today's estimates do not change.
+ * How fast each built-in tone reads compared with a neutral voice (below 1 is slower), taken from
+ * the default `clipTools.tones`. A deployment's own speeds arrive in `DurationOptions.speeds`. An
+ * unknown or absent tone reads at 1, so today's estimates do not change.
  */
-export const TONE_SPEED: Readonly<Record<string, number>> = {
-  documentary: 0.95,
-  news: 1.05,
-  explainer: 1,
-  storytelling: 0.92,
-  motivational: 1.02,
-  advertising: 1.08,
-  calm: 0.88,
-  conversational: 1.05,
-  luxury: 0.9,
-  children: 0.9,
-  suspense: 0.88,
-};
+export const TONE_SPEED: Readonly<Record<string, number>> = Object.fromEntries(
+  DEFAULT_CLIP_TONES.map((tone) => [tone.id, tone.speed]),
+);
 
 export type DurationLang = 'fa' | 'en';
 
 export interface DurationOptions {
   lang?: DurationLang;
   tone?: string;
+  /** Speed by tone id from `clipTools.tones`; the built-in table when absent */
+  speeds?: Readonly<Record<string, number>>;
   /** Seconds added after the narration; `SCENE_PAD_SEC` when absent */
   padSec?: number;
 }
 
 /** The tone's speed factor; 1 for a missing or unknown tone. */
-export function toneSpeedFactor(tone?: string): number {
-  return (tone && TONE_SPEED[tone]) || 1;
+export function toneSpeedFactor(
+  tone?: string,
+  speeds: Readonly<Record<string, number>> = TONE_SPEED,
+): number {
+  return (tone && speeds[tone]) || 1;
 }
 
 /** Words in a text, counting spaces and ZWNJ as breaks only where a space stands. */
@@ -42,7 +40,7 @@ export function countWords(text: string): number {
 
 /** Seconds a narration line takes to say. */
 export function narrationSec(text: string, options: DurationOptions = {}): number {
-  const rate = WORDS_PER_SEC[options.lang ?? 'fa'] * toneSpeedFactor(options.tone);
+  const rate = WORDS_PER_SEC[options.lang ?? 'fa'] * toneSpeedFactor(options.tone, options.speeds);
   return countWords(text) / rate;
 }
 

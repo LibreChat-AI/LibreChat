@@ -8,6 +8,7 @@ import type { ServerRequest } from '~/types';
 import { createRemotionServiceClient } from '../client';
 import { getRemotionServiceTarget } from '../config';
 import { resolveClipVoice } from '../voices';
+import { findClipTone } from '../tones';
 import { usesPersianTts } from '../tts/registry';
 import { openWizard } from './access';
 import { fail } from './types';
@@ -70,7 +71,11 @@ export function createVoiceSampler(now: () => number = () => Date.now()): VoiceS
     choice.provider === 'openrouter'
       ? `openrouter|${choice.model}|${choice.voice}|${lang}${
           usesPersianTts(choice)
-            ? `|${choice.personaId ?? ''}|${choice.stylePreset ?? ''}|${choice.textMode ?? ''}|${choice.format ?? ''}`
+            ? `|${choice.personaId ?? ''}|${choice.stylePreset ?? ''}|${choice.textMode ?? ''}|${choice.format ?? ''}${
+                choice.toneId
+                  ? `|tone:${choice.toneId}|${choice.toneInstruction ?? ''}|${choice.toneTag ?? ''}`
+                  : ''
+              }`
             : ''
         }`
       : `edge|${choice.voice ?? ''}|${lang}`;
@@ -170,12 +175,15 @@ export function createVoiceSampler(now: () => number = () => Date.now()): VoiceS
     if (!body.success) {
       return fail('invalid_request');
     }
-    const { voiceId } = body.data;
+    const { voiceId, toneId } = body.data;
     const entry = gate.config.voices.find((item) => item.id === voiceId);
     if (!entry) {
       return fail('invalid_request');
     }
-    const resolved = resolveClipVoice(gate.config, voiceId, entry.lang);
+    if (toneId && !findClipTone(gate.config, toneId)) {
+      return fail('invalid_request');
+    }
+    const resolved = resolveClipVoice(gate.config, voiceId, entry.lang, toneId);
     if (!resolved.ok) {
       return fail('no_sample');
     }

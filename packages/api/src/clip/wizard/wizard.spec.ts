@@ -319,6 +319,17 @@ describe('wizard voice sample', () => {
     expect(inputs).toEqual([SAMPLE_TEXT.fa, SAMPLE_TEXT.en]);
   });
 
+  it('refuses an unknown tone and shares the sample of a model that takes no tone', async () => {
+    const { wizard, speechClient } = setup();
+    const unknown = await wizard.voiceSample(request({ voiceId: 'eleven-sarah', toneId: 'nope' }));
+    expect(unknown.status).toBe(400);
+    expect(speechClient.synthesize).not.toHaveBeenCalled();
+    await wizard.voiceSample(request({ voiceId: 'eleven-sarah' }));
+    const toned = await wizard.voiceSample(request({ voiceId: 'eleven-sarah', toneId: 'calm' }));
+    expect(toned.body).toMatchObject({ cached: true });
+    expect(speechClient.synthesize).toHaveBeenCalledTimes(1);
+  });
+
   it('shares one provider call between simultaneous requests for the same voice', async () => {
     const { wizard, speechClient } = setup();
     const replies = await Promise.all(

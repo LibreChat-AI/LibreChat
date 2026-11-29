@@ -12,6 +12,7 @@ import {
   clipWizardSettingsAtom,
   clipWizardStoryboardAtom,
   clipWizardTopicAtom,
+  clipWizardToneIdAtom,
   clipWizardVoiceIdAtom,
   loadClipWizardProjectAtom,
   projectSettingsOf,
@@ -41,6 +42,7 @@ export default function Projects({ config }: { config: TClipWizardConfigResponse
   const script = useAtomValue(clipWizardScriptAtom);
   const settings = useAtomValue(clipWizardSettingsAtom);
   const voiceId = useAtomValue(clipWizardVoiceIdAtom);
+  const toneId = useAtomValue(clipWizardToneIdAtom);
   const music = useAtomValue(clipWizardMusicAtom);
   const images = useAtomValue(clipWizardImagesAtom);
   const storyboard = useAtomValue(clipWizardStoryboardAtom);
@@ -51,7 +53,9 @@ export default function Projects({ config }: { config: TClipWizardConfigResponse
   const [opening, setOpening] = useState<string | null>(null);
 
   const projects = list.data?.projects ?? [];
-  const full = projects.length >= CLIP_PROJECT_LIMITS.maxProjects;
+  const maxProjects = config.projects?.maxPerUser ?? CLIP_PROJECT_LIMITS.maxProjects;
+  const retentionDays = config.projects?.retentionDays ?? CLIP_PROJECT_LIMITS.retentionDays;
+  const full = projects.length >= maxProjects;
   const source = (mode === 'script' ? script : topic).trim();
   const canSave = source.length >= 3 && !full && !create.isLoading;
   const canSeries =
@@ -61,7 +65,7 @@ export default function Projects({ config }: { config: TClipWizardConfigResponse
     !!modelId &&
     !full &&
     !series.isLoading;
-  const shared = projectSettingsOf(settings, voiceId, music, modelId, images);
+  const shared = projectSettingsOf(settings, voiceId, music, modelId, images, toneId);
 
   const open = async (id: string, part?: number): Promise<void> => {
     setError(null);
@@ -95,8 +99,8 @@ export default function Projects({ config }: { config: TClipWizardConfigResponse
       </h2>
       <p className="text-text-secondary text-xs">
         {localize('com_clipwizard_projects_hint', {
-          0: CLIP_PROJECT_LIMITS.maxProjects,
-          1: CLIP_PROJECT_LIMITS.retentionDays,
+          0: maxProjects,
+          1: retentionDays,
         })}
       </p>
       {list.isLoading ? (
@@ -179,7 +183,7 @@ export default function Projects({ config }: { config: TClipWizardConfigResponse
       )}
       {full ? (
         <p role="status" className="text-text-secondary text-xs">
-          {localize('com_clipwizard_projects_full', { 0: CLIP_PROJECT_LIMITS.maxProjects })}
+          {localize('com_clipwizard_projects_full', { 0: maxProjects })}
         </p>
       ) : null}
       <div className="flex flex-wrap items-end gap-2">
