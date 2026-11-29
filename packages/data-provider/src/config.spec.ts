@@ -1816,6 +1816,19 @@ describe('agent background task config', () => {
   });
 });
 
+describe('speech.tts.cacheMaxEntries', () => {
+  it.each([0, 2, 50])('preserves an entry limit of %i', (cacheMaxEntries) => {
+    const config = configSchema.parse({ version: '1.0', speech: { tts: { cacheMaxEntries } } });
+    expect(config.speech?.tts?.cacheMaxEntries).toBe(cacheMaxEntries);
+  });
+
+  it.each([-1, 0.5])('rejects an invalid entry limit of %s', (cacheMaxEntries) => {
+    expect(
+      configSchema.safeParse({ version: '1.0', speech: { tts: { cacheMaxEntries } } }).success,
+    ).toBe(false);
+  });
+});
+
 describe('speechTab schema', () => {
   it.each(['browser', 'external', 'openai', 'azureOpenAI'])(
     'accepts the speech-to-text engine "%s"',
