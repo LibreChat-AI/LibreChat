@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { getFileType } from '@librechat/chat/components';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -29,7 +30,8 @@ export default function Trash() {
   const purge = useFileTrash('purgeFile');
   const trigger = useRef<HTMLButtonElement | null>(null);
   const [target, setTarget] = useState<TrashedFile>();
-  const [menu, setMenu] = useState<string>();
+  const visibility = useMemo(() => atom<string | undefined>(undefined), []);
+  const [menu, setMenu] = useAtom(visibility);
   const busy = restore.isLoading || purge.isLoading;
   const [clock, setClock] = useState(Date.now);
   const now = Math.max(clock, query.dataUpdatedAt);

@@ -7,6 +7,7 @@ import type { ColumnDef } from '@tanstack/react-table';
 import type { TFile } from 'librechat-data-provider';
 import { formatFileSize } from '~/utils';
 import { useLocalize } from '~/hooks';
+import { fileLabel } from './labels';
 
 function Filename({ file, detail }: { file: TFile; detail: string }) {
   const image = file.type?.startsWith('image/') ? file.preview || file.filepath : undefined;
@@ -117,8 +118,16 @@ export function useColumns(narrow: boolean): ColumnDef<TFile>[] {
           </span>
         ),
       },
-      { accessorKey: 'source', filterFn: 'equalsString' },
-      { accessorKey: 'context', filterFn: 'equalsString' },
+      {
+        id: 'source',
+        accessorFn: (file) => fileLabel('source', file.source),
+        filterFn: 'equalsString',
+      },
+      {
+        id: 'context',
+        accessorFn: (file) => fileLabel('context', file.context),
+        filterFn: 'equalsString',
+      },
     ];
   }, [localize, i18n.language, narrow]);
 }

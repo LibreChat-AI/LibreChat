@@ -7,7 +7,7 @@ import type { TFile } from 'librechat-data-provider';
 import type { Table } from '@tanstack/react-table';
 import type { MenuItemProps } from '~/common';
 import { useLocalize } from '~/hooks';
-import { labels } from './labels';
+import { fileLabel } from './labels';
 
 function Menu({
   title,
@@ -43,10 +43,8 @@ export function Controls({ table }: { table: Table<TFile> }) {
   const data = table.options.data;
   const choices = useMemo(
     () => ({
-      source: [...new Set(data.map((file) => file.source).filter((value) => value != null))].sort(),
-      context: [
-        ...new Set(data.map((file) => file.context).filter((value) => value != null)),
-      ].sort(),
+      source: [...new Set(data.map((file) => fileLabel('source', file.source)))],
+      context: [...new Set(data.map((file) => fileLabel('context', file.context)))],
     }),
     [data],
   );
@@ -56,8 +54,7 @@ export function Controls({ table }: { table: Table<TFile> }) {
     return [
       { label: title, disabled: true },
       ...values.map((value) => {
-        const key = labels[value];
-        const label = key ? localize(key) : value;
+        const label = localize(value);
         return {
           label,
           ariaLabel: label,

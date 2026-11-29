@@ -19,7 +19,7 @@ const file: TFile = {
   user: 'source-chip-user',
   bytes: STRIPES.length,
   object: 'file',
-  source: FileSources.openai,
+  source: FileSources.s3,
   type: 'image/svg+xml',
   usage: 0,
   embedded: false,
@@ -46,5 +46,5 @@ test('file thumbnails omit the provider badge and Details names the provider @sc
   await expect(row.locator('button div.rounded-full')).toHaveCount(0);
   await row.getByRole('button', { name: 'Actions: ' + file.filename }).click();
   await page.getByRole('menuitem', { name: 'Details', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Details' })).toContainText('OpenAI');
+  await expect(page.getByRole('dialog', { name: 'Details' })).toContainText('Amazon S3');
 });

@@ -1,4 +1,5 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { Ellipsis, Info, Eye, Download, Trash2 } from 'lucide-react';
 import { getPreviewKind, shouldUseExtractedTextPreview } from '@librechat/chat';
@@ -19,7 +20,7 @@ import FilePreviewDialog from '~/components/Chat/Messages/Content/FilePreviewDia
 import { formatFileSize, getDownloadFilename, triggerDownload } from '~/utils';
 import { useCodeOutputDownload, useFileDownload } from '~/data-provider';
 import { useLocalize } from '~/hooks';
-import { labels } from './labels';
+import { fileLabel } from './labels';
 import Confirm from './Confirm';
 
 export default function Actions({
@@ -34,7 +35,8 @@ export default function Actions({
   const id = useId();
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const [menu, setMenu] = useState(false);
+  const visibility = useMemo(() => atom(false), []);
+  const [menu, setMenu] = useAtom(visibility);
   const [dialog, setDialog] = useState<'details' | 'preview'>();
   const details = useRef<HTMLButtonElement>(null);
   const preview = useRef<HTMLButtonElement>(null);
@@ -53,10 +55,6 @@ export default function Actions({
   const original =
     isLocallyStoredSource(file.source) ||
     (file.source != null && checkOpenAIStorage(file.source) && 'model' in file && !!file.model);
-  function describe(value?: string) {
-    const key = value && labels[value];
-    return key ? localize(key) : localize('com_ui_unknown');
-  }
   const canPreview =
     (original && !!getPreviewKind(file.filename, file.type, file.source)) ||
     shouldUseExtractedTextPreview(file.llmDeliveryPath);
@@ -132,8 +130,8 @@ export default function Actions({
               {[
                 [localize('com_ui_name'), file.filename],
                 [localize('com_ui_size'), formatFileSize(file.bytes)],
-                [localize('com_ui_storage'), describe(file.source)],
-                [localize('com_ui_context'), describe(file.context)],
+                [localize('com_ui_storage'), localize(fileLabel('source', file.source))],
+                [localize('com_ui_context'), localize(fileLabel('context', file.context))],
               ].map(([label, value]) => (
                 <div className="contents" key={label}>
                   <dt className="text-text-secondary">{label}</dt>

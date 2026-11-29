@@ -205,7 +205,7 @@ test('row actions use the selected file for details, preview, download and confi
   await action('Details').click();
   const details = page.getByRole('dialog', { name: 'Details' });
   await expect(details).toContainText(file.filename);
-  await expect(details).toContainText('Host');
+  await expect(details).toContainText('LibreChat server');
   await expect(details).toContainText('Attachment');
   await details.press('Escape');
   await action('Preview').click();
