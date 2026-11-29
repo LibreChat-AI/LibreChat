@@ -590,9 +590,9 @@ export function createDisconnectSnapshotQueue({
   };
   return {
     save: async (write, context, message) => {
-      const owned = revision && revision.messageId === message.messageId ? revision : 'insert';
+      const owned = revision?.messageId === message.messageId ? revision : undefined;
       const saved = await write(context, message, {
-        snapshot: message.unfinished ? owned : 'promote',
+        snapshot: owned ?? (message.unfinished ? 'insert' : 'promote'),
         context: 'ResumableAgentController - disconnect snapshot',
       });
       if (saved === undefined) {

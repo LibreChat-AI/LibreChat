@@ -1859,16 +1859,15 @@ describe('createDisconnectSnapshotQueue', () => {
       persist: jest.fn(),
       readContent: jest.fn(),
     });
-    const write = jest
-      .fn()
-      .mockResolvedValueOnce({ _id: 'row', __v: 0 })
-      .mockResolvedValueOnce(null);
+    const write = jest.fn().mockResolvedValueOnce({ _id: 'row', __v: 0 }).mockResolvedValue(null);
     const ctx = { userId: 'owner' };
     const message = { messageId: 'response', unfinished: true };
     await expect(queue.save(write, ctx, message)).resolves.toBe(true);
     await expect(queue.save(write, ctx, message)).resolves.toBe(false);
+    await expect(queue.save(write, ctx, { ...message, unfinished: false })).resolves.toBe(false);
     expect(write.mock.calls.map(([, , metadata]) => metadata.snapshot)).toEqual([
       'insert',
+      { id: 'row', version: 0, messageId: 'response' },
       { id: 'row', version: 0, messageId: 'response' },
     ]);
   });
