@@ -4,7 +4,7 @@ import type { TFile } from 'librechat-data-provider';
 import type { Page } from '@playwright/test';
 
 /**
- * The My Files table renders only the rows near its scroll position. With a list
+ * The File library table renders only the rows near its scroll position. With a list
  * far longer than the dialog, scrolling has to keep mounting rows down to the
  * last file, and each mounted row has to report its place in the whole list.
  * The account menu sits behind the mobile drawer on a phone-width viewport, so
@@ -174,8 +174,8 @@ test('filters and sorts files without scrolling the surrounding dialog @scenario
   await expect(table).toContainText('No results.');
   await table.getByRole('button', { name: 'Clear filters' }).click();
   const desktop = await dialog.boundingBox();
-  expect(desktop!.width).toBeLessThanOrEqual(896);
-  expect(desktop!.height).toBeLessThanOrEqual(673);
+  expect(desktop!.width).toBeCloseTo(1024, 0);
+  expect(desktop!.height).toBeCloseTo(800 * 0.84, 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(table.getByRole('columnheader', { name: 'Size' })).toHaveCount(0);
   await expect(table.locator('tbody tr[aria-rowindex="2"]')).toContainText('100 B');
