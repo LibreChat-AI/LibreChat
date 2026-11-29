@@ -146,6 +146,87 @@ async function uploadFile(
 }
 
 test.describe('composer palette show all', () => {
+  test('opens the file catalog while recent files are loading @scenario:files-loading', async ({
+    page,
+  }) => {
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    await page.route(/\/api\/files\?limit=\d+$/, async (route) => {
+      await pending;
+      await route.fulfill({ json: [] });
+    });
+    try {
+      await gotoMockChat(page);
+      await useMockEndpoint(page);
+      await openPalette(page);
+      await openShowAll(page, 'Your files', 'Your files');
+    } finally {
+      resume();
+    }
+  });
+
+  test('can retry failed recent files @scenario:files-error', async ({ page }) => {
+    let failed = true;
+    await page.route(/\/api\/files\?limit=\d+$/, (route) =>
+      route.fulfill(
+        failed
+          ? { status: 503, json: {} }
+          : {
+              json: [{ file_id: 'recovered', filename: 'recovered.pdf', type: 'application/pdf' }],
+            },
+      ),
+    );
+    await gotoMockChat(page);
+    await useMockEndpoint(page);
+    await openPalette(page);
+    const retry = palette(page).getByRole('button', { name: 'Couldn’t load files. Retry' });
+    await expect(retry).toBeVisible({ timeout: 25000 });
+    await expect(palette(page).getByRole('button', { name: 'Show all Your files' })).toBeVisible();
+    failed = false;
+    await retry.click();
+    await expect(palette(page).getByText('recovered.pdf')).toBeVisible();
+    await expect(retry).toHaveCount(0);
+  });
+
+  test('recovers a partially loaded skills catalog @scenario:skills-error', async ({ page }) => {
+    let failed = true;
+    await page.route(/\/api\/skills\?.*limit=50/, (route) => {
+      const later = new URL(route.request().url()).searchParams.has('cursor');
+      if (later && failed) {
+        return route.fulfill({ status: 503, json: {} });
+      }
+      const name = later ? 'second-page' : 'first-page';
+      return route.fulfill({
+        json: {
+          skills: [
+            { _id: name, name, source: 'deployment', description: 'Palette pagination fixture' },
+          ],
+          has_more: !later,
+          after: later ? null : 'page-two',
+        },
+      });
+    });
+    await gotoMockChat(page);
+    await useMockEndpoint(page);
+    await enableSkills(page);
+    await openPalette(page);
+    await palette(page).getByTestId('composer-palette-search').fill('second-page');
+    const label = 'Couldn’t load all skills. Retry';
+    await expect(palette(page).getByRole('button', { name: label })).toBeVisible({
+      timeout: 25000,
+    });
+    const dialog = await openShowAll(page, 'Skills', 'Skills');
+    await expect(dialog.getByRole('button', { name: 'first-page', exact: true })).toBeVisible();
+    await dialog.getByRole('searchbox').fill('second-page');
+    await expect(dialog.getByText('No matches')).toHaveCount(0);
+    failed = false;
+    await dialog.getByRole('button', { name: label }).click();
+    await expect(dialog.getByRole('button', { name: 'second-page', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: label })).toHaveCount(0);
+  });
+
   test('matches the composer bounds beside an expanded sidebar @scenario:palette-matches-composer-bounds', async ({
     page,
   }) => {

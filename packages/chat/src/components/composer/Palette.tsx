@@ -120,6 +120,7 @@ type PaletteRow =
       pin?: PalettePinView;
     }
   | { type: 'attach'; key: string; entry: PaletteAttachView }
+  | { type: 'retry'; key: string; label: string; retry: () => void }
   | { type: 'more'; key: string; label: string }
   | { type: 'file'; key: string; file: TFile }
   | { type: 'entry'; key: string; entry: PaletteEntryView; isFavorite: boolean };
@@ -227,6 +228,7 @@ export interface ComposerPaletteProps {
   /** Owned by `Bar`, which also renders the active ones as chips (derived once
    *  there so the skills catalog is not walked twice per render). */
   entries: readonly PaletteEntryView[];
+  retrySkills?: () => void;
   /** The composer box the popover anchors to, so it matches its width. */
   anchorRef: React.RefObject<HTMLElement | null>;
 }
@@ -266,6 +268,7 @@ function Palette({
   setFilesLoading,
   canAttach,
   entries,
+  retrySkills,
   anchorRef,
 }: ComposerPaletteProps): React.JSX.Element {
   const localize = useLocalize();
@@ -306,6 +309,8 @@ function Palette({
     fileInputRef,
     onFileChange,
     recentFiles,
+    filesLoading,
+    retryFiles,
     attachFile,
     catalogs,
     overlays,
@@ -316,6 +321,7 @@ function Palette({
     search,
     canAttach,
     catalog,
+    retrySkills,
     closeCatalog: () => setCatalog(null),
     catalogReturnRef,
     agentId,
@@ -560,7 +566,7 @@ function Palette({
          Favourites, since the header is the only place its pin is drawn. A
          search that matches none of its own rows still drops it. */
       const pinHeld = pin != null && query === '' && starred.has(section);
-      if (list.length === 0 && !pinHeld) {
+      if (list.length === 0 && !pinHeld && !(section === 'skill' && retrySkills)) {
         return;
       }
       /* Tools are a short fixed set; skills and servers run to hundreds, so
@@ -582,9 +588,17 @@ function Palette({
 
     pushSection('tool');
     pushSection('skill');
+    if (retrySkills) {
+      next.push({
+        type: 'retry',
+        key: 'retry:skills',
+        label: localize('com_ui_composer_retry_skills'),
+        retry: retrySkills,
+      });
+    }
     pushSection('mcp');
 
-    if (canAttach && recentFiles.length > 0) {
+    if (canAttach && (recentFiles.length > 0 || filesLoading || retryFiles)) {
       const filesCatalog = catalogs.includes('files');
       next.push({
         type: 'header',
@@ -594,6 +608,14 @@ function Palette({
       });
       for (const file of filesCatalog ? recentFiles.slice(0, SECTION_LIMIT) : recentFiles) {
         next.push({ type: 'file', key: `file:${file.file_id}`, file });
+      }
+      if (retryFiles) {
+        next.push({
+          type: 'retry',
+          key: 'retry:files',
+          label: localize('com_ui_composer_retry_files'),
+          retry: retryFiles,
+        });
       }
     }
 
@@ -608,6 +630,9 @@ function Palette({
     showAllAttach,
     expanded,
     recentFiles,
+    filesLoading,
+    retryFiles,
+    retrySkills,
     canAttach,
     catalogs,
     localize,
@@ -804,6 +829,10 @@ function Palette({
         setCatalog(row.showAll);
         return;
       }
+      if (row.type === 'retry') {
+        row.retry();
+        return;
+      }
       if (row.type === 'attach') {
         popover.hide();
         row.entry.onSelect();
@@ -993,7 +1022,7 @@ function Palette({
 
       const isActive = index === activeIndex;
 
-      if (row.type === 'more') {
+      if (row.type === 'more' || row.type === 'retry') {
         return (
           <div
             key={row.key}
@@ -1020,10 +1049,15 @@ function Palette({
               className="min-w-0 flex-1"
             >
               <Button variant="row-content" tabIndex={-1} className="h-full w-full">
-                <ChevronDown
-                  aria-hidden="true"
-                  className={cn('animate-composer-icon size-4 shrink-0', expanded && '-rotate-180')}
-                />
+                {row.type === 'more' && (
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={cn(
+                      'animate-composer-icon size-4 shrink-0',
+                      expanded && '-rotate-180',
+                    )}
+                  />
+                )}
                 <span className="truncate">{row.label}</span>
               </Button>
             </div>

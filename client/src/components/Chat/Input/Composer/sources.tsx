@@ -86,6 +86,8 @@ export function usePaletteSources(input: PaletteSourcesInput): PaletteSources {
     fileInputRef: attach.inputRef,
     onFileChange: attach.onFileChange,
     recentFiles: recent.files,
+    filesLoading: recent.loading,
+    retryFiles: recent.retry,
     attachFile: recent.attach,
     catalogs: CATALOGS,
     overlays: (
@@ -100,6 +102,7 @@ export function usePaletteSources(input: PaletteSourcesInput): PaletteSources {
         />
         <Catalog
           section={input.catalog}
+          retrySkills={input.retrySkills}
           onClose={input.closeCatalog}
           entries={input.entries as PaletteEntry[]}
           returnFocusRef={input.catalogReturnRef}

@@ -3,7 +3,7 @@ import { RecoilRoot } from 'recoil';
 import { getDefaultStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { composerLiftFamily } from '@librechat/chat/react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
 import type { PaletteEntry } from '~/hooks/Input/usePaletteEntries';
 import type { AttachEntry } from '~/hooks/Input/useAttachItems';
@@ -40,7 +40,12 @@ jest.mock('~/hooks/Input/useToolFavorites', () => ({
 
 jest.mock('~/hooks/Input/useRecentFiles', () => ({
   __esModule: true,
-  default: () => ({ files: mockRecentFiles, attach: jest.fn() }),
+  default: () => ({
+    files: mockRecentFiles,
+    loading: mockFilesLoading,
+    retry: mockRetryFiles,
+    attach: jest.fn(),
+  }),
 }));
 
 jest.mock('~/hooks/Input/useAttachItems', () => ({
@@ -89,6 +94,8 @@ let mockFavoriteKeys: string[] = [];
 let mockMcpPinned = false;
 let mockSetMcpPinned: jest.Mock | undefined;
 let mockRecentFiles: Array<Record<string, unknown>> = [];
+let mockFilesLoading = false;
+let mockRetryFiles: jest.Mock | undefined;
 let mockAttachEntries: AttachEntry[] = [];
 let mockPopupHeight = 0;
 const defaultInnerHeight = window.innerHeight;
@@ -132,6 +139,7 @@ function renderPalette(
   over: {
     canAttach?: boolean;
     entries?: PaletteEntry[];
+    retrySkills?: () => void;
     onContainerClick?: () => void;
     dictating?: boolean;
     onCancel?: () => void;
@@ -165,6 +173,7 @@ function renderPalette(
           setFilesLoading={jest.fn()}
           canAttach={over.canAttach ?? true}
           entries={over.entries ?? ENTRIES}
+          retrySkills={over.retrySkills}
           dictating={over.dictating}
           onCancel={over.onCancel}
           anchorRef={anchorRef as React.RefObject<HTMLElement>}
@@ -210,6 +219,8 @@ describe('Palette', () => {
     mockMcpPinned = false;
     mockSetMcpPinned = undefined;
     mockRecentFiles = [];
+    mockFilesLoading = false;
+    mockRetryFiles = undefined;
     mockAttachEntries = ATTACH;
 
     mockPopupHeight = 0;
@@ -333,6 +344,33 @@ describe('Palette', () => {
       Array.from({ length: count }, (_, i) =>
         entry({ key: `${section}:item${i}`, itemId: `item${i}`, label: `item${i}`, section }),
       );
+
+    it('@scenario:files-loading keeps Show all available during the first fetch', () => {
+      mockFilesLoading = true;
+      renderPalette({ entries: [] });
+      expect(keys()).toContain('h:files');
+      expect(screen.getByRole('button', { name: 'Show all Your files' })).toBeInTheDocument();
+    });
+
+    it('@scenario:files-error offers a retry beside Show all after a file request fails', () => {
+      mockRetryFiles = jest.fn();
+      renderPalette({ entries: [] });
+      expect(screen.getByRole('button', { name: 'Show all Your files' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /load files.*retry/i }));
+      expect(mockRetryFiles).toHaveBeenCalledTimes(1);
+    });
+
+    it('@scenario:skills-error keeps retry available for an unmatched search in both views', async () => {
+      const retrySkills = jest.fn();
+      renderPalette({ canAttach: false, entries: many('skill', 1), retrySkills });
+      search('absent');
+      fireEvent.click(screen.getByRole('button', { name: /load all skills.*retry/i }));
+      expect(retrySkills).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Show all Skills' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_composer_retry_skills' }));
+      expect(retrySkills).toHaveBeenCalledTimes(2);
+    });
 
     it('caps skills, servers and files at five rows each', () => {
       mockRecentFiles = Array.from({ length: 7 }, (_, i) => ({
