@@ -221,7 +221,9 @@ test('row actions use the selected file for details, preview, download and confi
   await expect(confirmation).toContainText(file.filename);
   await confirmation.getByRole('button', { name: 'Cancel' }).click();
   await expect(action('Delete')).toBeFocused();
-  await page.keyboard.press('Escape');
+  await trigger(file.filename).click();
+  await expect(trigger(file.filename)).toHaveAttribute('aria-expanded', 'false');
+  await expect(action('Details')).toBeHidden();
   const first = trigger(files[0].filename);
   expect((await first.boundingBox())?.x).toBe((await trigger(file.filename).boundingBox())?.x);
   await first.click();
@@ -229,6 +231,7 @@ test('row actions use the selected file for details, preview, download and confi
   await expect(action('Download')).toHaveCount(0);
   await first.click();
   await expect(first).toHaveAttribute('aria-expanded', 'false');
+  await expect(action('Details')).toBeHidden();
   const output = files[2];
   await page.route('**' + output.filepath, (route) => route.fulfill({ body: 'code output' }));
   await trigger(output.filename).click();
