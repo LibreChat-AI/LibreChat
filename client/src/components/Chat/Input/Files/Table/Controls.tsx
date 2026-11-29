@@ -1,6 +1,7 @@
 import { useId, useMemo } from 'react';
 import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
+import { useTranslation } from 'react-i18next';
 import { ArrowUpDown, ListFilter } from 'lucide-react';
 import { Button, DropdownPopup } from '@librechat/client';
 import type { TFile } from 'librechat-data-provider';
@@ -39,22 +40,24 @@ function Menu({
 
 export function Controls({ table }: { table: Table<TFile> }) {
   const localize = useLocalize();
+  const { i18n } = useTranslation();
   const filters = table.getState().columnFilters.filter((filter) => filter.id !== 'filename');
   const data = table.options.data;
-  const choices = useMemo(
-    () => ({
-      source: [...new Set(data.map((file) => fileLabel('source', file.source)))],
-      context: [...new Set(data.map((file) => fileLabel('context', file.context)))],
-    }),
-    [data],
-  );
+  const choices = useMemo(() => {
+    const collator = new Intl.Collator(i18n.language);
+    function choicesFor(group: 'source' | 'context') {
+      return [...new Set(data.map((file) => fileLabel(group, file[group])))]
+        .map((key) => ({ key, label: localize(key) }))
+        .sort((a, b) => collator.compare(a.label, b.label));
+    }
+    return { source: choicesFor('source'), context: choicesFor('context') };
+  }, [data, i18n.language, localize]);
   const options = (id: 'source' | 'context', title: string): MenuItemProps[] => {
     const column = table.getColumn(id);
     const values = choices[id];
     return [
       { label: title, disabled: true },
-      ...values.map((value) => {
-        const label = localize(value);
+      ...values.map(({ key: value, label }) => {
         return {
           label,
           ariaLabel: label,
