@@ -227,7 +227,8 @@ test('row actions use the selected file for details, preview, download and confi
   await first.click();
   await expect(action('Details')).toBeVisible();
   await expect(action('Download')).toHaveCount(0);
-  await page.keyboard.press('Escape');
+  await first.click();
+  await expect(first).toHaveAttribute('aria-expanded', 'false');
   const output = files[2];
   await page.route('**' + output.filepath, (route) => route.fulfill({ body: 'code output' }));
   await trigger(output.filename).click();

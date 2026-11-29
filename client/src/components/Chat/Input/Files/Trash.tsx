@@ -83,6 +83,7 @@ export default function Trash() {
       );
     return <Loading />;
   }
+  // Reserve the Files search field height (h-9) and its following gap (gap-3).
   return (
     <section
       ref={scroll}
@@ -102,8 +103,10 @@ export default function Trash() {
         {(small ? visible.map((_, index) => ({ index })) : rows).map((row) => {
           const file = visible[row.index];
           const date = new Date(file.purgeAfter);
+          const language = document.documentElement.lang || undefined;
+          const fullDeadline = date.toLocaleString(language);
           const deadline = localize('com_files_purge_date', {
-            date: date.toLocaleDateString(document.documentElement.lang || undefined, {
+            date: date.toLocaleDateString(language, {
               month: 'short',
               day: 'numeric',
             }),
@@ -121,7 +124,7 @@ export default function Trash() {
                   {file.filename}
                 </p>
                 <p className="text-text-secondary text-xs sm:hidden">
-                  <time dateTime={file.purgeAfter} title={date.toLocaleString()}>
+                  <time dateTime={file.purgeAfter} title={fullDeadline} aria-label={fullDeadline}>
                     {deadline}
                   </time>
                   {' · '}
@@ -130,7 +133,8 @@ export default function Trash() {
               </div>
               <time
                 dateTime={file.purgeAfter}
-                title={date.toLocaleString()}
+                title={fullDeadline}
+                aria-label={fullDeadline}
                 className="hidden w-36 text-sm sm:block"
               >
                 {deadline}
@@ -207,7 +211,10 @@ export default function Trash() {
           files={[target]}
           triggerRef={trigger}
           onClose={() => setTarget(undefined)}
-          onConfirm={() => purge.mutate([target.file_id])}
+          onConfirm={() => {
+            setMenu(undefined);
+            purge.mutate([target.file_id]);
+          }}
         />
       )}
     </section>

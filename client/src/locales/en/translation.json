@@ -1008,8 +1008,6 @@
   "com_files_smallest_first": "Smallest first",
   "com_files_action_for": "{{action}}: {{name}}",
   "com_files_select_named": "Select {{0}}",
-  "com_files_total_one": "{{count}} file",
-  "com_files_total_other": "{{count}} files",
   "com_files_filter": "Filter files...",
   "com_files_no_results": "No results.",
   "com_files_preparing_download": "Preparing download...",
