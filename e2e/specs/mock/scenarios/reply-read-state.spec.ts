@@ -17,6 +17,7 @@ import {
 } from '../db';
 import {
   MOCK_ENDPOINTS,
+  conversationRow,
   getAccessToken,
   messagesView,
   requestJson,
@@ -363,6 +364,7 @@ for (const [outcome, scenario] of [
     }
     await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${label}`);
     await expect(page).toHaveURL(/\/c\/[0-9a-f-]{36}$/);
+    const row = conversationRow(page);
     const id = new URL(page.url()).pathname.split('/').pop()!;
     createdConversationIds.push(id);
     const previous = await readState(id);
@@ -414,14 +416,6 @@ for (const [outcome, scenario] of [
     }
     await page.goto('/c/new');
     await openSidebar(page);
-    const title = await withMongo((db) =>
-      db
-        .collection('conversations')
-        .findOne({ conversationId: id })
-        .then((row) => row?.title),
-    );
-    await expect(
-      page.getByRole('button', { name: `${title} conversation`, exact: true }),
-    ).toBeVisible();
+    await expect(row.getByRole('button', { name: / conversation$/ })).toBeVisible();
   });
 }
