@@ -10143,6 +10143,57 @@ describe('Conversation Operations', () => {
       await SharedLink.deleteMany({ user });
     });
 
+    it('pages the intersection of live shares and attachments in the same tenant', async () => {
+      const rows = await Promise.all(['a', 'b', 'c', 'd'].map((title) => makeConvo({ title })));
+      // The second match lies beyond one candidate batch.
+      await Conversation.insertMany(
+        Array.from({ length: 102 }, (_, index) => ({
+          conversationId: uuidv4(),
+          user,
+          title: `c-${index}`,
+          endpoint: EModelEndpoint.openAI,
+        })),
+      );
+      const shares = mongoose.models.SharedLink.collection;
+      const messages = mongoose.models.Message.collection;
+      const docs = rows.map(({ conversationId }) => ({ conversationId, user }));
+      try {
+        await shares.insertMany(
+          docs.map((doc, index) => ({
+            ...doc,
+            shareId: uuidv4(),
+            ...(index === 1 && { tenantId: 'another-tenant' }),
+          })),
+        );
+        await messages.insertMany(
+          docs.map((doc, index) => ({
+            ...doc,
+            messageId: uuidv4(),
+            files: ['file'],
+            ...(index === 2 && { tenantId: 'another-tenant' }),
+          })),
+        );
+        const options = {
+          sharedOnly: true,
+          hasFiles: true,
+          limit: 1,
+          sortBy: 'title',
+          sortDirection: 'asc',
+        } as const;
+        const first = await getConvosByCursor(user, options);
+        expect(first.conversations.map((row) => row.title)).toEqual(['a']);
+        expect(first.nextCursor).toEqual(expect.any(String));
+        const second = await getConvosByCursor(user, {
+          ...options,
+          cursor: first.nextCursor ?? undefined,
+        });
+        expect(second.conversations.map((row) => row.title)).toEqual(['d']);
+        expect(second.nextCursor).toBeNull();
+      } finally {
+        await Promise.all([shares.deleteMany({ user }), messages.deleteMany({ user })]);
+      }
+    });
+
     it('returns nothing when the user shares nothing', async () => {
       await makeConvo({ title: 'present' });
 
