@@ -210,25 +210,43 @@ async function expectClearOfRail(page: Page, name: string, control: Locator, hov
         .toBe(true);
     }
   }
-  const at = await control.evaluate((el, selector) => {
-    const rail = document.querySelector(selector)!.getBoundingClientRect();
-    const box = el.getBoundingClientRect();
-    const x = box.left + box.width / 2;
-    const y = box.top + box.height / 2;
-    const hit = document.elementFromPoint(x, y);
-    return {
-      y,
-      end: box.right,
-      railTop: rail.top,
-      railBottom: rail.bottom,
-      railStart: rail.left,
-      hit: hit != null && (hit === el || el.contains(hit)),
-    };
-  }, RAIL);
+  const measure = () =>
+    control.evaluate((el, selector) => {
+      const rail = document.querySelector(selector)!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      const label = hit?.getAttribute('aria-label') ?? hit?.getAttribute('data-testid');
+      return {
+        y,
+        end: box.right,
+        railTop: rail.top,
+        railBottom: rail.bottom,
+        railStart: rail.left,
+        hit: hit != null && (hit === el || el.contains(hit)),
+        top: hit == null ? 'nothing' : `${hit.tagName.toLowerCase()}${label ? ` "${label}"` : ''}`,
+      };
+    }, RAIL);
+  /**
+   * What the rail would cover stays covered, so a control is given a moment for the page to
+   * settle: a just-opened thread can cover it for an instant (CI saw this only on the first
+   * check after a thread opened, and the retry passed). What was on top at first is kept as
+   * an annotation, so a report names it even when the control clears.
+   */
+  let at = await measure();
+  if (!at.hit) {
+    test.info().annotations.push({ type: 'covered at first', description: `${name}: ${at.top}` });
+    for (const end = Date.now() + 5_000; !at.hit && Date.now() < end; ) {
+      await page.waitForTimeout(100);
+      await control.evaluate(levelWithRail, RAIL);
+      at = await measure();
+    }
+  }
   expect.soft(at.y, `${name} is level with the rail`).toBeGreaterThan(at.railTop);
   expect.soft(at.y, `${name} is level with the rail`).toBeLessThan(at.railBottom);
   expect.soft(at.end, `${name} ends clear of the rail`).toBeLessThanOrEqual(at.railStart - 7);
-  expect.soft(at.hit, `${name} takes a pointer at its center`).toBe(true);
+  expect.soft(at.hit, `${name} takes a pointer at its center, not ${at.top}`).toBe(true);
 }
 
 /** The message row holding `text`. */
