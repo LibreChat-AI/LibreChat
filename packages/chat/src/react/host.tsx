@@ -1,4 +1,6 @@
-import { createContext, useContext } from 'react';
+import { createContext, useCallback, useContext, useMemo } from 'react';
+import { useAtomValue, useSetAtom } from 'jotai';
+import { useLocalize, useMediaQuery, useToastContext } from '@librechat/client';
 import type {
   AgentDisplay,
   BalanceDisplay,
@@ -19,6 +21,14 @@ import type { CurrencyConfig } from '../core/usage/format';
 import type { ApprovalResumeHost } from './approval';
 import type { AskCardMode } from './parts/ask';
 import type { PtcTrace } from '../core/ptc';
+import {
+  liveAppliedSteerIdsAtom,
+  liveAppliedSteerFamily,
+  escalatingSteerFamily,
+} from './steer/atoms';
+import { ptcTraceByToolCallId, ptcTraceKey } from './stream/ptc';
+import { sandboxStartingByToolCallId } from './stream/sandbox';
+import { useMessageContext } from './message';
 
 /** The message a part renders in, as its host reports it. */
 export type MessagePartMessage = {
@@ -103,10 +113,7 @@ export type LoadedSkill = {
 /** Strings a tool call card asks the host to resolve. Values fill `{0}`-style placeholders. */
 export type ToolCallLocalize = (key: string, values?: Record<string, string | number>) => string;
 
-/**
- * App services for a generic tool call card, and its one renderer: the attachment stack stays
- * in the app because other cards still share it.
- */
+/** App services for a generic tool call card, and its one renderer. */
 export type ToolCallChrome = {
   localize: ToolCallLocalize;
   /** Configured MCP server names in the normalized form tool keys use. */
@@ -118,7 +125,9 @@ export type ToolCallChrome = {
   /** Opens a URL in a new tab. Called synchronously inside the sign-in click. */
   openUrl: (url: string) => void;
   logError: (message: string, error?: unknown) => void;
-  renderAttachments: (attachments: TAttachment[]) => ReactNode;
+  /** Draws a call's attachments, for a host with a stack of its own. Without it a card draws the
+   *  package's `AttachmentGroup`. */
+  renderAttachments?: (attachments: TAttachment[]) => ReactNode;
 };
 
 const emptyChrome: ToolCallChrome = {
@@ -253,6 +262,9 @@ export type MessagePartsMarkdownProps = {
  * A host must stay the same object for
  * the life of the tree it wraps. Setters are typed as React dispatchers, so
  * the contract names no state library.
+ *
+ * An app writes only the members it has something for and builds the rest with
+ * `createMessagePartsHost`; with no host at all the parts read the package's own.
  *
  * It is an interface so an app can declare the members of parts it has not handed to this
  * package yet, by augmenting `@librechat/chat/react`.
@@ -405,9 +417,111 @@ export interface MessagePartsHost {
   renderErrorActions?: (props: ErrorActionsProps) => ReactNode;
 }
 
+const noop = (): void => undefined;
+const unbound = (): Promise<unknown> => Promise.resolve(undefined);
+const noClaim: [string | null, Dispatch<SetStateAction<string | null>>] = [null, noop];
+const noShare: MessagePartsShare = {};
+const noServers: readonly string[] = [];
+/** A page with no user has no name to put on a turn, so a user turn keeps the package's label. */
+const userText: MessagePartsUserTextPreferences = {
+  enableUserMsgMarkdown: true,
+  collapseLongUserMessages: true,
+  usernameDisplay: false,
+};
+
+function useFallbackMessage(): MessagePartMessage {
+  const { messageId, isSubmitting, isLatestMessage, nextType, conversationId, partIndex } =
+    useMessageContext();
+  return { messageId, isSubmitting, isLatestMessage, nextType, conversationId, partIndex };
+}
+
+function useFallbackLiveAppliedSteer(steerId: string): [boolean, (steerId: string) => void] {
+  const applied = useAtomValue(liveAppliedSteerFamily(steerId));
+  const setIds = useSetAtom(liveAppliedSteerIdsAtom);
+  const consume = useCallback(
+    (id: string) =>
+      setIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : prev)),
+    [setIds],
+  );
+  return [applied, consume];
+}
+
+const openUrl: ToolCallChrome['openUrl'] = (url) => {
+  window.open(url, '_blank', 'noopener,noreferrer');
+};
+const logError: ToolCallChrome['logError'] = (message, error) => {
+  console.error(message, error);
+};
+
+/** A card's strings from the shipped translations, with no MCP catalog and no sign-in to bind. */
+function useFallbackToolCallChrome(): ToolCallChrome {
+  const localize = useLocalize();
+  return useMemo(
+    () => ({
+      localize: (key, values) => localize(key, values),
+      mcpServerNames: noServers,
+      mcpIconUrl: () => undefined,
+      bindMCPOAuth: unbound,
+      bindActionOAuth: unbound,
+      openUrl,
+      logError,
+    }),
+    [localize],
+  );
+}
+
+/**
+ * The host parts read with no provider and no registered default: LibreChat's default settings,
+ * the package's own stores for what its streams write (the message a part is in, the trace of a
+ * programmatic call, a starting sandbox, a steer), and nothing for what only an app has (a user,
+ * files, agents, a skill library, a share link). Each optional slot it leaves out draws the
+ * package's own element.
+ */
+const fallbackHost: MessagePartsHost = {
+  useMessage: useFallbackMessage,
+  renderFilePreview: () => null,
+  useSmoothStreaming: () => !useMediaQuery('(prefers-reduced-motion: reduce)'),
+  useAgent: () => undefined,
+  renderAgentIcon: () => null,
+  renderAgentAvatar: () => null,
+  useFontSize: () => 'text-base',
+  useShowThinking: () => false,
+  useAutoExpandTools: () => false,
+  useLaTeXParsing: () => true,
+  useChatDirection: () => 'auto',
+  useUserTextPreferences: () => userText,
+  useUser: () => undefined,
+  useFileMap: () => undefined,
+  useToast: () => useToastContext().showToast,
+  useSandboxStarting: (toolCallId) => useAtomValue(sandboxStartingByToolCallId(toolCallId)),
+  usePtcTrace: (messageId, toolCallId) =>
+    useAtomValue(
+      ptcTraceByToolCallId(toolCallId && messageId ? ptcTraceKey(messageId, toolCallId) : ''),
+    ),
+  useToolArtifactClaim: () => noClaim,
+  useSteerEscalating: (conversationId) => useAtomValue(escalatingSteerFamily(conversationId)),
+  usePaneConversationId: () => null,
+  useLiveAppliedSteer: useFallbackLiveAppliedSteer,
+  useShare: () => noShare,
+  useLoadedSkill: () => undefined,
+  useToolCallChrome: useFallbackToolCallChrome,
+};
+
+/**
+ * A host from the members an app has something for; every other member is the package's own, as
+ * `useMessagePartsHost` returns it with no host at all. Build it once, outside render: a host stays
+ * the same object for the life of the tree it wraps.
+ */
+export function createMessagePartsHost(
+  overrides: Partial<MessagePartsHost> = {},
+): MessagePartsHost {
+  const supplied = Object.entries(overrides).filter(([, member]) => member !== undefined);
+  return { ...fallbackHost, ...Object.fromEntries(supplied) };
+}
+
 const MessagePartsHostContext = createContext<MessagePartsHost | null>(null);
 
-let defaultHost: MessagePartsHost | null = null;
+let defaultHost: MessagePartsHost = fallbackHost;
 
 /**
  * Registers the host that parts rendered outside any `MessagePartsHostProvider` read, the way
@@ -431,13 +545,7 @@ export function MessagePartsHostProvider({
   );
 }
 
-/** The host of the nearest provider, or the registered default. */
+/** The host of the nearest provider, else the registered default, else the package's own. */
 export function useMessagePartsHost(): MessagePartsHost {
-  const host = useContext(MessagePartsHostContext) ?? defaultHost;
-  if (host == null) {
-    throw new Error(
-      'Message parts need a host: render them inside MessagePartsHostProvider or register one with setDefaultMessagePartsHost.',
-    );
-  }
-  return host;
+  return useContext(MessagePartsHostContext) ?? defaultHost;
 }

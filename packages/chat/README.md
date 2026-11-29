@@ -212,7 +212,7 @@ const extensions = {
   elements: { mention: ({ name }) => <Mention name={name} /> },
 };
 
-const host = { ...rest, markdownExtensions: () => extensions };
+const host = createMessagePartsHost({ markdownExtensions: () => extensions });
 ```
 
 Return the same object until the additions change. A host that runs code composes the package's
@@ -282,7 +282,7 @@ A host supplies it with the optional `useApprovalResumeHost` member of its parts
 `ApprovalResumeHostProvider` above the messages:
 
 ```tsx
-const host = { ...rest, useApprovalResumeHost: () => resumeHost };
+const host = createMessagePartsHost({ useApprovalResumeHost: () => resumeHost });
 ```
 
 Without either, the controls still draw, disabled, and say the request cannot be answered from
@@ -333,9 +333,10 @@ the host's `renderContentParts`. A host that leaves it out gets `ContentParts` w
 there. To give those surfaces the same slots, build the member from them:
 
 ```tsx
+import { createMessagePartsHost } from '@librechat/chat/react';
 import { contentPartsRenderer } from '@librechat/chat/components';
 
-const host = { ...rest, renderContentParts: contentPartsRenderer(slots) };
+const host = createMessagePartsHost({ renderContentParts: contentPartsRenderer(slots) });
 ```
 
 ### A message with no content parts
@@ -364,8 +365,9 @@ icons of its own names them with `renderMessageIcon`.
 
 [`e2e/outside-host`](../../e2e/outside-host) is such an app: a page built with plain Vite that
 draws recorded conversations with this package, `@librechat/client`, `standalone.css` and the
-shipped strings, and no LibreChat code. Its `host.tsx` fills every member of the parts host with
-what an app that has no server knows. The mock browser lane draws each of its conversations in
+shipped strings, and no LibreChat code. Its `host.tsx` names the two members of the parts host
+that page has something for, where an MCP App goes and how a paused run resumes, and takes the
+package's own for the rest. The mock browser lane draws each of its conversations in
 LibreChat's chat view and on that page and compares the two element by element
 (`outside-host.spec.ts`). What the package cannot draw the same way yet is listed there, each
 with the change that closes it.
@@ -391,10 +393,64 @@ copy; what only the host knows comes from five optional members of `MessageParts
   `@librechat/chat/react` (`MessagePartsHostProvider`, `MessagesHostProvider`) to draw file
   previews and audio; LibreChat's are still in its app. Markdown and images are the package's
   unless the host names its own. A code highlighting theme comes from the app; KaTeX's
-  stylesheet is loaded by `useRehypeModules`.
+  stylesheet is loaded by `useRehypeModules`. No member of either host is required: see
+  [The hosts](#the-hosts).
 - **The backend.** The transport speaks LibreChat's routes and payloads; the app supplies the
   request functions and the session.
 - **The font files.** The client package's stylesheet names its fonts by package path
   (`@librechat/client/fonts/*`) for the app's bundler to resolve.
 - **Peer dependencies.** React, `@librechat/client`, `librechat-data-provider` and the rest of the
   `peerDependencies` in `package.json`.
+
+### The hosts
+
+The parts and the rows read what only an app knows from two hosts, `MessagePartsHost` and
+`MessagesHost`. An app supplies neither to draw a transcript: with no provider and nothing
+registered, both are the package's own, and `ContentParts` and `ContentRow` draw text, reasoning,
+tool calls and code calls as they are.
+
+An app names the members it has something for and takes the rest from the package:
+
+```tsx
+import {
+  createMessagesHost,
+  MessagesHostProvider,
+  createMessagePartsHost,
+  MessagePartsHostProvider,
+} from '@librechat/chat/react';
+
+const parts = createMessagePartsHost({
+  useUser: () => useSession().user,
+  renderFilePreview: (props) => <FilePreview {...props} />,
+});
+const messages = createMessagesHost({ useHour12: () => true });
+
+<MessagesHostProvider host={messages}>
+  <MessagePartsHostProvider host={parts}>{rows}</MessagePartsHostProvider>
+</MessagesHostProvider>;
+```
+
+Build a host once, outside render: it must stay the same object for the life of the tree it wraps,
+and its `use*` members are hooks the parts call on every render. `setDefaultMessagePartsHost` and
+`setDefaultMessagesHost` register one for trees with no provider.
+
+What the parts host is when a member is left out:
+
+| Member                                                                                | Left out                                                                                                             |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `useMessage`                                                                          | The message the row put the part in, from `MessageContext`                                                           |
+| `useSmoothStreaming`                                                                  | Streamed text fades in, unless the reader asked for reduced motion                                                   |
+| `useFontSize`, `useChatDirection`, `useLaTeXParsing`                                  | `text-base`, `auto`, math on                                                                                         |
+| `useShowThinking`, `useAutoExpandTools`                                               | Reasoning and tool cards start collapsed                                                                             |
+| `useUserTextPreferences`                                                              | Prompts as light markdown, long ones collapsed, the turn labelled "You" rather than by name                          |
+| `useUser`, `useFileMap`, `useAgent`, `useLoadedSkill`                                 | No user, files, agents or skill library                                                                              |
+| `useShare`, `usePaneConversationId`                                                   | Not a share link; no panes                                                                                           |
+| `renderFilePreview`, `renderAgentIcon`, `renderAgentAvatar`                           | Draw nothing                                                                                                         |
+| `useToast`                                                                            | `@librechat/client`'s toast context, which is silent without its provider                                            |
+| `useSandboxStarting`, `usePtcTrace`, `useSteerEscalating`, `useLiveAppliedSteer`      | The package's own stores, which its stream handlers write                                                            |
+| `useToolArtifactClaim`                                                                | No card claims an artifact                                                                                           |
+| `useToolCallChrome`                                                                   | The shipped strings, no MCP catalog, no sign-in to bind; a link opens in a new tab and a failure goes to the console |
+| `renderMarkdown`, `renderImage`, `renderContentParts`, `renderCodeBlock` and the rest | Optional on the contract; each section above says what draws without it                                              |
+
+`ToolCallChrome.renderAttachments` is optional as well: without it a tool, subagent or background
+task card draws its files with the package's `AttachmentGroup`.

@@ -319,6 +319,28 @@ describe('ToolCall', () => {
       expect(attachmentGroup.textContent).toBe(JSON.stringify(attachments));
     });
 
+    it("draws the package's file rows when the host's chrome names no attachment renderer", () => {
+      const bare = createMessagePartsHost({
+        useToolCallChrome: () => ({
+          ...chrome,
+          localize: (key) => key,
+          renderAttachments: undefined,
+        }),
+      });
+      const attachments = [
+        { type: 'text/csv', file_id: 'log', filename: 'log.csv', filepath: '/files/log.csv' },
+      ];
+
+      render(
+        <MessagePartsHostProvider host={bare}>
+          <ToolCall {...mockProps} attachments={attachments as never} />
+        </MessagePartsHostProvider>,
+      );
+
+      expect(screen.getByRole('button', { name: 'log.csv' })).toBeInTheDocument();
+      expect(screen.queryByTestId('attachment-group')).not.toBeInTheDocument();
+    });
+
     it('should not render AttachmentGroup when no attachments', () => {
       renderWithRecoil(<ToolCall {...mockProps} />);
 

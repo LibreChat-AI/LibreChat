@@ -354,6 +354,15 @@ const fallbackHost: MessagesHost = {
   useFileMap: () => undefined,
 };
 
+/**
+ * A host from the members an app has something for; every other member is the fallback rows read
+ * with no host at all. Build it once, outside render.
+ */
+export function createMessagesHost(overrides: Partial<MessagesHost> = {}): MessagesHost {
+  const supplied = Object.entries(overrides).filter(([, member]) => member !== undefined);
+  return { ...fallbackHost, ...Object.fromEntries(supplied) };
+}
+
 const MessagesHostContext = createContext<MessagesHost | null>(null);
 
 let defaultMessageIcon: ((props: MessageIconProps) => ReactNode) | null = null;
