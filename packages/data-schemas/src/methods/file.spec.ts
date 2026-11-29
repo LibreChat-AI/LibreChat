@@ -49,6 +49,51 @@ describe('File Methods', () => {
     await File.deleteMany({});
   });
 
+  it('pages matching catalog files across equal timestamps within the owner and tenant (@scenario:catalog)', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const updatedAt = new Date();
+    const records = [
+      { file_id: 'a', type: 'text/plain' },
+      { file_id: 'b', type: 'application/pdf' },
+      { file_id: 'legacy', updatedAt: null },
+      { file_id: 'image', type: 'image/png' },
+      { file_id: 'audio', type: 'audio/wav' },
+      { file_id: 'video', type: 'video/mp4' },
+      { file_id: 'trash', trashedAt: updatedAt },
+      { file_id: 'tenant', tenantId: 'elsewhere' },
+      { file_id: 'other', user: new mongoose.Types.ObjectId() },
+      { file_id: 'unrelated', filename: 'reportXpdf' },
+    ];
+    await File.collection.insertMany(
+      records.map((record) => ({
+        user,
+        updatedAt,
+        filename: 'Report.pdf',
+        text: 'private content',
+        ...record,
+      })),
+    );
+    const scope = { userId: user.toString(), limit: 1, view: 'documents' as const, search: 't.p' };
+    const first = await fileMethods.listCatalogFiles(scope);
+    expect(first.files.map((file) => file.file_id)).toEqual(['b']);
+    expect(first.files[0]).not.toHaveProperty('text');
+    const [time, id] = first.nextCursor!.split('.');
+    const last = await fileMethods.listCatalogFiles({
+      ...scope,
+      before: { time: Number(time), id },
+    });
+    expect(last.files.map((file) => file.file_id)).toEqual(['a']);
+    const [legacyTime, legacyId] = last.nextCursor!.split('.');
+    const legacy = await fileMethods.listCatalogFiles({
+      ...scope,
+      before: { time: Number(legacyTime), id: legacyId },
+    });
+    expect(legacy.files.map((file) => file.file_id)).toEqual(['legacy']);
+    expect(legacy.nextCursor).toBeNull();
+    const images = await fileMethods.listCatalogFiles({ ...scope, view: 'images' });
+    expect(images.files.map((file) => file.file_id)).toEqual(['image']);
+  });
+
   it('continues through equal deletion timestamps even when the cursor file is restored', async () => {
     const user = new mongoose.Types.ObjectId();
     const scope = { userId: user.toString(), limit: 2 };

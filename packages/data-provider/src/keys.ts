@@ -50,6 +50,7 @@ export enum QueryKeys {
   channelLinks = 'channelLinks',
   agentChannelManifest = 'agentChannelManifest',
   files = 'files',
+  fileCatalog = 'fileCatalog',
   trashedFiles = 'trashedFiles',
   fileConfig = 'fileConfig',
   tools = 'tools',

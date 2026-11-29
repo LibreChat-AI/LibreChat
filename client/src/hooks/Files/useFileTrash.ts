@@ -54,6 +54,7 @@ export default function useFileTrash(action: 'trashFile' | 'restoreFile' | 'purg
       void Promise.all(
         [
           QueryKeys.files,
+          QueryKeys.fileCatalog,
           QueryKeys.trashedFiles,
           QueryKeys.messages,
           QueryKeys.projectFiles,

@@ -280,6 +280,7 @@ file.index(
     partialFilterExpression: { 'metadata.searchDestination': true },
   },
 );
+file.index({ user: 1, tenantId: 1, trashedAt: 1, updatedAt: -1, _id: -1 });
 file.index({ createdAt: 1, updatedAt: 1 });
 file.index(
   { filename: 1, conversationId: 1, context: 1, tenantId: 1 },

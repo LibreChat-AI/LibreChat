@@ -10,6 +10,7 @@ const {
   getActivePreview,
   checkTrashedCodeOutput,
   handleFileListRequest,
+  sendFileCatalog,
   refreshS3FileUrls,
   handleFilesUsageRequest,
   buildDeleteFilesResponse,
@@ -65,6 +66,15 @@ const db = require('~/models');
 
 const router = express.Router();
 const trash = createTrashHandlers({ ...db, processDeleteRequest });
+router.get('/catalog', (req, res) =>
+  sendFileCatalog(req, res, {
+    listCatalogFiles: db.listCatalogFiles,
+    batchUpdateFiles: db.batchUpdateFiles,
+    refreshS3FileUrls,
+    getLogStores,
+    logger,
+  }),
+);
 router.get('/trash', trash.list);
 router.delete('/trash/:fileId', trash.purge);
 router.post('/trash', trash.trash);

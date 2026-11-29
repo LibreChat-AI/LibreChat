@@ -16,11 +16,19 @@ const file = (over: Partial<TFile> & Pick<TFile, 'file_id' | 'filename'>): TFile
 
 let mockFiles: TFile[] | undefined = [];
 let mockQueryState = { isLoading: false, isError: false };
+const mockNext = jest.fn();
+let mockHasNext = false;
 const mockRefetch = jest.fn();
 const mockFetchPreview = jest.fn();
 
 jest.mock('~/data-provider', () => ({
-  useGetFiles: () => ({ data: mockFiles, refetch: mockRefetch, ...mockQueryState }),
+  useFileCatalog: () => ({
+    hasNextPage: mockHasNext,
+    fetchNextPage: mockNext,
+    data: { pages: [{ files: mockFiles ?? [] }] },
+    refetch: mockRefetch,
+    ...mockQueryState,
+  }),
   useFilePreviewBlob: () => ({ refetch: mockFetchPreview }),
   useFilePreview: () => ({ refetch: jest.fn() }),
   useFileDownload: () => ({ refetch: jest.fn() }),
@@ -52,6 +60,7 @@ const renderGrid = (props: Partial<React.ComponentProps<typeof FileGrid>> = {}) 
 
 describe('FileGrid', () => {
   beforeEach(() => {
+    mockHasNext = false;
     mockFetchPreview.mockReset().mockResolvedValue({ data: undefined });
     mockQueryState = { isLoading: false, isError: false };
     mockFiles = [
@@ -69,6 +78,13 @@ describe('FileGrid', () => {
     expect(cards[1]).toHaveTextContent('PDF · 2.0 KB');
   });
 
+  it('requests another page from the catalog control (@scenario:more)', () => {
+    mockHasNext = true;
+    renderGrid();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_load_more' }));
+    expect(mockNext).toHaveBeenCalledWith({ cancelRefetch: false });
+  });
+
   it('offers a preview for images and PDFs only', () => {
     renderGrid();
     expect(
@@ -83,7 +99,10 @@ describe('FileGrid', () => {
   });
 
   it('filters by kind and by name', () => {
-    renderGrid({ view: 'images' });
+    renderGrid({
+      source: { files: mockFiles ?? [], isError: false, isLoading: false, refetch: mockRefetch },
+      view: 'images',
+    });
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(1);
   });
 
@@ -93,7 +112,10 @@ describe('FileGrid', () => {
       file({ file_id: 'mp3', filename: 'memo.mp3', type: 'audio/mpeg' }),
       file({ file_id: 'mp4', filename: 'clip.mp4', type: 'video/mp4' }),
     ];
-    renderGrid({ view: 'documents' });
+    renderGrid({
+      source: { files: mockFiles ?? [], isError: false, isLoading: false, refetch: mockRefetch },
+      view: 'documents',
+    });
     const list = within(screen.getByRole('list'));
     expect(list.getAllByRole('listitem')).toHaveLength(2);
     expect(list.queryByText('memo.mp3')).not.toBeInTheDocument();
@@ -101,14 +123,20 @@ describe('FileGrid', () => {
   });
 
   it('matches a search against the file name', () => {
-    renderGrid({ query: 'repo' });
+    renderGrid({
+      source: { files: mockFiles ?? [], isError: false, isLoading: false, refetch: mockRefetch },
+      query: 'repo',
+    });
     const cards = within(screen.getByRole('list')).getAllByRole('listitem');
     expect(cards).toHaveLength(1);
     expect(cards[0]).toHaveTextContent('report.pdf');
   });
 
   it('says so when nothing matches', () => {
-    renderGrid({ query: 'nothing-here' });
+    renderGrid({
+      source: { files: mockFiles ?? [], isError: false, isLoading: false, refetch: mockRefetch },
+      query: 'nothing-here',
+    });
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_composer_no_results');
   });
 
