@@ -20,6 +20,7 @@ export const clipProjectSettingsSchema = z.object({
   toneId: z.string().max(40).optional(),
   music: z.string().max(40).optional(),
   musicVolume: z.number().min(0).max(1).optional(),
+  musicDuck: z.number().min(0).max(1).optional(),
   modelId: z.string().max(100).optional(),
   images: clipWizardImagesSchema.optional(),
   durationMode: z.enum(['auto', 'manual']).optional(),

@@ -1,6 +1,10 @@
 import { Provider, createStore } from 'jotai';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { clipWizardMusicAtom, clipWizardMusicVolumeAtom } from '~/store/clipWizard';
+import {
+  clipWizardMusicAtom,
+  clipWizardMusicDuckAtom,
+  clipWizardMusicVolumeAtom,
+} from '~/store/clipWizard';
 import { wizardConfig as config } from 'test/clipwizard';
 import Music from '../Music';
 
@@ -66,5 +70,23 @@ describe('ClipWizard Music', () => {
     const slider = screen.getByTestId('clipwizard-music-volume');
     fireEvent.change(slider, { target: { value: '40' } });
     expect(store.get(clipWizardMusicVolumeAtom)).toBe(0.4);
+  });
+
+  it('sets the ducking depth next to the volume once a track is picked', () => {
+    const { store } = setup();
+    expect(screen.queryByTestId('clipwizard-music-duck')).toBeNull();
+    act(() => store.set(clipWizardMusicAtom, 'lofi'));
+    fireEvent.change(screen.getByTestId('clipwizard-music-duck'), { target: { value: '50' } });
+    expect(store.get(clipWizardMusicDuckAtom)).toBe(0.5);
+  });
+
+  it('shows each track\'s category from the manifest', () => {
+    setup({ ...config, musicCategories: { ambient: 'calm', lofi: 'relaxed' } });
+    expect(screen.getByTestId('clipwizard-music-category-lofi')).toHaveTextContent(
+      'com_clipwizard_music_cat_relaxed',
+    );
+    expect(screen.getByTestId('clipwizard-music-category-ambient')).toHaveTextContent(
+      'com_clipwizard_music_cat_calm',
+    );
   });
 });

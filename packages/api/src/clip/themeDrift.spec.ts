@@ -6,6 +6,7 @@ import {
   CLIP_SCENE_TYPES,
   CLIP_TRANSITIONS,
   CLIP_MUSIC_TRACKS,
+  CLIP_MUSIC_CATEGORIES,
   CLIP_ASPECT_RATIOS,
   CLIP_IMAGE_MOTIONS,
 } from './scene';
@@ -71,6 +72,14 @@ describe('storyboard contract matches the Remotion worker (drift guard)', () => 
       expect(fs.statSync(preview).size).toBeLessThan(200 * 1024);
       expect(licenses).toContain(`\`${track}.mp3\``);
     }
+  });
+
+  it('the track categories match the music manifest', () => {
+    const manifest = JSON.parse(read('deploy/remotion/music/manifest.json')) as {
+      tracks: Array<{ id: string; category: string }>;
+    };
+    const fromManifest = Object.fromEntries(manifest.tracks.map((t) => [t.id, t.category]));
+    expect(CLIP_MUSIC_CATEGORIES).toEqual(fromManifest);
   });
 
   it('the wizard and the api list the same music tracks', () => {

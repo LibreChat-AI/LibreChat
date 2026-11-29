@@ -102,8 +102,13 @@ on screen). Without photos, prefer icons and data scenes.
 `neon` (black with a cyan grid, tech). `brand_color` sets the accent.
 Music: `ambient` (calm), `pulse` (upbeat), `cinematic` (slow swell), `lofi` (relaxed beat),
 `uplift` (bright, four on the floor), `suspense` (dark drone), `playful` (bouncy), `warm`
-(slow arpeggio), or `none`; it ducks under
-the narration.
+(slow arpeggio), or `none`. Every track is CC0 or public domain and is listed in
+`deploy/remotion/music/manifest.json` with its category: calm (`ambient`, `warm`), upbeat
+(`pulse`, `uplift`), cinematic, relaxed (`lofi`), tense (`suspense`), light (`playful`). Pick by
+mood. `music_volume` (0 to 1, default 0.22) sets the level. `music_duck` (0 to 1, default 0.72)
+sets how far the music drops under a voice: 0 keeps it level, 1 silences it. The music fades in
+and out with the clip. A clip longer than the track repeats it with a crossfade; a shorter clip
+plays part of it and fades out. Never promise a track that is not in the list.
 
 ## Honest limits
 

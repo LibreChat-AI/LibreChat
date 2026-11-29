@@ -25,6 +25,8 @@ import { scenePresentation } from './presentations';
 import { Captions } from './captions';
 import { loadFonts } from './fonts';
 import { themeFor } from './themes';
+import { musicSegments, segmentGain } from './musicLoop.mjs';
+import { getAudioDurationInSeconds } from '@remotion/media-utils';
 
 const SceneView: React.FC<{ scene: Scene; frames: number }> = ({ scene, frames }) => {
   switch (scene.type) {
@@ -128,6 +130,23 @@ export const HiveGPTStudio: React.FC<StudioProps> = (props) => {
       .catch((error: unknown) => cancelRender(error));
   }, [handle]);
 
+  /** Length of the music track in frames, 0 until measured (or when the clip has no music) */
+  const { fps } = useVideoConfig();
+  const musicTrack = storyboard.music?.track;
+  const [musicFrames, setMusicFrames] = useState(0);
+  const [musicHandle] = useState(() => (storyboard.music ? delayRender('Measuring the music track') : null));
+  useEffect(() => {
+    if (!musicTrack || musicHandle == null) {
+      return;
+    }
+    getAudioDurationInSeconds(staticFile(`music/${musicTrack}.mp3`))
+      .then((seconds) => {
+        setMusicFrames(Math.floor(seconds * fps));
+        continueRender(musicHandle);
+      })
+      .catch((error: unknown) => cancelRender(error));
+  }, [musicTrack, musicHandle, fps]);
+
   const studio = useMemo<Studio>(() => {
     const safe = safeArea(storyboard.aspectRatio, width, height);
     const rtl = storyboard.lang === 'fa';
@@ -183,13 +202,19 @@ export const HiveGPTStudio: React.FC<StudioProps> = (props) => {
           </Sequence>
         ))}
         {uploadAudio ? <Html5Audio src={uploadAudio} /> : null}
-        {music ? (
-          <Html5Audio
-            src={staticFile(`music/${music.track}.mp3`)}
-            loop
-            volume={(f) => duckedVolume(f, music.volume, narration, durationInFrames, Boolean(uploadAudio), music.duck ?? DEFAULT_DUCK_DEPTH)}
-          />
-        ) : null}
+        {music
+          ? musicSegments(musicFrames, durationInFrames).map((seg) => (
+              <Sequence key={seg.from} from={seg.from} durationInFrames={seg.frames} layout="none">
+                <Html5Audio
+                  src={staticFile(`music/${music.track}.mp3`)}
+                  volume={(f) =>
+                    segmentGain(f, seg) *
+                    duckedVolume(f + seg.from, music.volume, narration, durationInFrames, Boolean(uploadAudio), music.duck ?? DEFAULT_DUCK_DEPTH)
+                  }
+                />
+              </Sequence>
+            ))
+          : null}
       </AbsoluteFill>
     </StudioContext.Provider>
   );

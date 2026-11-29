@@ -19,6 +19,15 @@ LibreChat versions are tracked separately in `package.json`.
 - **Music volume** slider in the clip wizard (`settings.musicVolume`, saved with the project) and
   a configurable ducking depth (`settings.musicDuck` / storyboard `music.duck`, 0 to 1). The
   default stays 0.72.
+- The wizard shows a **ducking depth** slider next to the music volume (saved with the project as
+  `settings.musicDuck`) and the **category** of each track, from the manifest, in the track picker
+  (`musicCategories` in the wizard config). The `create_remotion_clip` tool accepts `music_duck`,
+  and `skill/clip-builder/SKILL.md` documents the manifest, volume and ducking.
+
+### Changed
+- **Music loop handling** in the Studio: a clip no longer than its track plays it once and fades
+  out at the end instead of looping; a longer clip repeats the track with a one second crossfade
+  (`src/studio/musicLoop.mjs`, covered by `test/musicLoop.test.mjs`).
 
 ## [0.40.41] - 2026-12-12
 

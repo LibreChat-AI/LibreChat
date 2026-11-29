@@ -233,6 +233,8 @@ export const clipWizardConfigResponseSchema = z.object({
   preview: z.boolean(),
   /** Background tracks the user may pick; empty when `clipTools.music` is off */
   music: z.array(z.enum(clipWizardMusicTracks)).optional(),
+  /** Mood of each listed track (calm, upbeat, ...), for grouping the picker */
+  musicCategories: z.record(z.string()).optional(),
   themes: z.array(z.object({ id: z.string(), label: z.string() })),
   imageSources: z.object({
     builtin: z.boolean(),
