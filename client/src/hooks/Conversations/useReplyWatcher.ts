@@ -123,6 +123,18 @@ const reconcileFirstPage = (
   return pagesChanged || pageParamsChanged ? { ...current, pages, pageParams } : current;
 };
 
+const discoverReplies = (
+  queryClient: QueryClient,
+  discovered: readonly string[] = [],
+  limit: number = REPLY_NOTIFICATION_DEFAULTS.pollLimit,
+) =>
+  queryClient.fetchInfiniteQuery({
+    queryKey: [QueryKeys.allConversations, { isArchived: false, replyDiscovery: true }],
+    meta: { replyDiscovery: discovered },
+    queryFn: () => dataService.listConversations({ isArchived: false, limit }),
+    getNextPageParam: () => undefined,
+  });
+
 /**
  * Refresh the visible sidebar and the unfiltered cache read by global reply indicators.
  *
@@ -193,12 +205,7 @@ const refreshConversationLists = async (
     invalidation,
     ...refreshes,
     queryClient.invalidateQueries([QueryKeys.pinnedConversations]),
-    queryClient.fetchInfiniteQuery({
-      queryKey: [QueryKeys.allConversations, { isArchived: false, replyDiscovery: true }],
-      meta: { replyDiscovery: discovered },
-      queryFn: () => dataService.listConversations({ isArchived: false, limit }),
-      getNextPageParam: () => undefined,
-    }),
+    discoverReplies(queryClient, discovered, limit),
   ]);
 };
 
@@ -490,6 +497,25 @@ export default function useReplyWatcher() {
         });
     }
   }, [activeJobIds, queryClient]);
+
+  useEffect(() => {
+    const cache = queryClient.getQueryCache();
+    const scopedKey = [QueryKeys.allConversations, { projectId: 'unassigned' }];
+    const seed = () => void discoverReplies(queryClient).catch(() => {});
+    if (cache.find(scopedKey, { exact: false })) {
+      seed();
+      return;
+    }
+
+    // The sidebar may mount after the watcher. Only its project filter needs a startup read.
+    const unsubscribe = cache.subscribe((event) => {
+      if (event.type === 'added' && cache.find(scopedKey, { exact: false })) {
+        unsubscribe();
+        seed();
+      }
+    });
+    return unsubscribe;
+  }, [queryClient]);
 
   useEffect(() => {
     /* Sidebar dots are unconditional, even when every optional away alert is disabled. The

@@ -52,7 +52,11 @@ const withLoadedConfig = (client: QueryClient): QueryClient => {
 
 type Toggles = { notifications?: boolean; sound?: boolean; badge?: boolean };
 
-function setup(toggles: Toggles = {}, replyNotifications?: Record<string, number | boolean>) {
+function setup(
+  toggles: Toggles = {},
+  replyNotifications?: Record<string, number | boolean>,
+  restored = false,
+) {
   const { notifications = false, sound = false, badge = false } = toggles;
   const queryClient = withLoadedConfig(
     new QueryClient({ defaultOptions: { queries: { retry: false } } }),
@@ -76,6 +80,12 @@ function setup(toggles: Toggles = {}, replyNotifications?: Record<string, number
     ],
     pageParams: [null],
   });
+
+  const scopedKey = [QueryKeys.allConversations, { projectId: 'unassigned' }];
+  const scopedData = { pages: [{ conversations: [], nextCursor: null }], pageParams: [null] };
+  if (restored) {
+    queryClient.setQueryData(scopedKey, scopedData);
+  }
 
   const settings = createStore();
   settings.set(replyNotificationsAtom, notifications);
@@ -103,7 +113,7 @@ function setup(toggles: Toggles = {}, replyNotifications?: Record<string, number
     queryClient.getQueryData<InfiniteData<ConversationCursorData>>(listKey)?.pages[0]
       .conversations[0];
 
-  return { ...view, cachedConvo, queryClient };
+  return { ...view, cachedConvo, queryClient, scopedKey, scopedData };
 }
 
 describe('useReplyWatcher', () => {
@@ -119,6 +129,30 @@ describe('useReplyWatcher', () => {
     jest.useRealTimers();
     jest.restoreAllMocks();
   });
+
+  it.each([false, true])(
+    'discovers collapsed project replies before the first tick (restored %s) @scenario:startup',
+    async (restored) => {
+      mockListConversations.mockResolvedValue({
+        conversations: [{ conversationId: 'project-chat', lastResponseAt: RESPONDED_AT }],
+        nextCursor: null,
+      });
+      const { result, queryClient, scopedKey, scopedData } = setup({}, undefined, restored);
+      if (!restored) {
+        act(() => {
+          queryClient.setQueryData(scopedKey, scopedData);
+        });
+      }
+      await waitFor(() =>
+        expect(result.current?.unseen).toContainEqual(
+          expect.objectContaining({ conversationId: 'project-chat' }),
+        ),
+      );
+      expect(result.current?.arrivalStamps).toEqual([]);
+      expect(mockListConversations).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryData(scopedKey)).toEqual(scopedData);
+    },
+  );
 
   it('pulls the reply timestamp in when a tracked job stops running', async () => {
     mockGetConversationById.mockResolvedValue({
