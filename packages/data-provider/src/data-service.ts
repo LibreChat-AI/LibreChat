@@ -955,6 +955,13 @@ export const restoreTrashedFiles = (fileIds: string[]): Promise<f.FileTrashResul
   changeFileTrash(endpoints.restoreTrashedFiles(), fileIds);
 export const purgeFile = (id: string): Promise<void> => request.delete(endpoints.trashedFile(id));
 
+export const getFileCatalog = (
+  filter: f.FileCatalogFilter,
+  cursor?: string,
+  signal?: AbortSignal,
+): Promise<f.FilePage<f.TFile>> =>
+  request.get(endpoints.fileCatalog(), { params: { ...filter, cursor }, signal });
+
 export const getFiles = (params?: { limit?: number }): Promise<f.TFile[]> => {
   return request.get(
     endpoints.files(),

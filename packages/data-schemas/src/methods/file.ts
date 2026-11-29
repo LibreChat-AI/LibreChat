@@ -3,6 +3,9 @@ import { createHash } from 'crypto';
 import { EToolResources, FileContext, FileSources, getCodeEnvRefs } from 'librechat-data-provider';
 import type {
   TFile,
+  FilePage,
+  FilePageOptions,
+  FileCatalogFilter,
   CodeEnvRef,
   TFileWorkspaceImport,
   TFileWorkspaceImports,
@@ -412,6 +415,18 @@ function serializeRunArtifact(
   return { ...fields, user: user.toString(), ...(_id == null ? {} : { _id: String(_id) }) };
 }
 
+type CatalogOptions = FileCatalogFilter &
+  FilePageOptions & {
+    userId: string;
+    tenantId?: string;
+    limit: number;
+  };
+type CatalogRecord = Omit<TFile, '_id' | 'user' | 'updatedAt'> & {
+  _id: Types.ObjectId;
+  user: Types.ObjectId;
+  updatedAt?: Date;
+};
+
 /** Factory function that takes mongoose instance and returns the file methods */
 export function createFileMethods(mongoose: typeof import('mongoose')): ReturnType<
   typeof createFileTrashMethods
@@ -430,6 +445,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     query: ResponseArtifactQuery,
   ) => Promise<ResponseArtifactFile[] | null>;
   findFileById: (file_id: string, options?: Record<string, unknown>) => Promise<IMongoFile | null>;
+  listCatalogFiles: (options: CatalogOptions) => Promise<FilePage<TFile>>;
   getFiles: (
     filter: FilterQuery<IMongoFile>,
     _sortOptions?: Record<string, SortOrder> | null,
@@ -719,6 +735,44 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     }
     return await query.sort(sortOptions).lean<IMongoFile[]>();
   }
+  async function listCatalogFiles({
+    userId,
+    tenantId,
+    limit,
+    before,
+    view,
+    search,
+  }: CatalogOptions) {
+    const date = before && before.time >= 0 ? new Date(before.time) : null;
+    const filter = {
+      user: userId,
+      tenantId: tenantId || null,
+      trashedAt: null,
+      ...(search && { filename: { $regex: escapeRegExp(search), $options: 'i' } }),
+      ...(view === 'images' && { type: /^image\// }),
+      ...(view === 'documents' && { type: { $not: /^(image|audio|video)\// } }),
+      ...(before && {
+        $or: [
+          ...(date ? [{ updatedAt: { $lt: date } }, { updatedAt: null }] : []),
+          { updatedAt: date, _id: { $lt: new Types.ObjectId(before.id) } },
+        ],
+      }),
+    };
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const files = await File.find(filter)
+      .select({ text: 0 })
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .lean<CatalogRecord[]>();
+    const more = files.length > limit;
+    if (more) files.pop();
+    const last = files[files.length - 1];
+    return {
+      files: files.map((file) => ({ ...file, _id: String(file._id), user: String(file.user) })),
+      nextCursor: more ? `${last.updatedAt?.getTime() ?? -1}.${last._id}` : null,
+    };
+  }
+
   async function getProjectFiles({
     fileIds,
     userId,
@@ -2055,6 +2109,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     readResponseArtifacts: (scope, query) => readResponseArtifactCatalog(mongoose, scope, query),
     findFileById,
     getFiles,
+    listCatalogFiles,
     getProjectFiles,
     getAvailableProjectFiles,
     getExpiredFiles,

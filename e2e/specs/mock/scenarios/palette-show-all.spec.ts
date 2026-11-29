@@ -299,7 +299,16 @@ test.describe('composer palette show all', () => {
 
     await views.getByRole('radio', { name: 'All', exact: true }).click();
     const search = dialog.getByRole('searchbox', { name: 'Search files', exact: true });
+    const filtered = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname.endsWith('/api/files/catalog') &&
+        url.searchParams.get('search') === docName.toLowerCase() &&
+        response.ok()
+      );
+    });
     await search.fill(docName);
+    await filtered;
     await expect(dialog.locator('li', { hasText: docName })).toHaveCount(1);
     await expect(dialog.locator('li', { hasText: imageName })).toHaveCount(0);
 

@@ -359,6 +359,8 @@ export type TFilesUsageResponse = {
   held: number;
 };
 
+export type FileCatalogView = 'all' | 'images' | 'documents';
+export type FileCatalogFilter = { search: string; view: FileCatalogView };
 export type FilePageOptions = { limit?: number; before?: { time: number; id: string } };
 export type FilePage<T> = { files: T[]; nextCursor: string | null };
 
