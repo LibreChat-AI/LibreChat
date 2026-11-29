@@ -161,6 +161,8 @@ export interface RunSettings {
   failures: number;
   /** How long a run may stay active with no live generation before it is ended. */
   staleMs: number;
+  /** The most of a subscription's runs one request for its history may ask for. */
+  listed: number;
 }
 
 export const RUN_DEFAULTS: RunSettings = {
@@ -168,6 +170,7 @@ export const RUN_DEFAULTS: RunSettings = {
   maxPerHour: 100,
   failures: 5,
   staleMs: 30 * 60_000,
+  listed: 20,
 };
 
 /** The run bounds `endpoints.agents.events.runs` sets, each default where it sets none. */
@@ -179,5 +182,6 @@ export function runSettings(config: Partial<EventConfig> | null | undefined): Ru
     maxPerHour,
     failures: runs?.failures ?? RUN_DEFAULTS.failures,
     staleMs: runs?.staleMinutes != null ? runs.staleMinutes * 60_000 : RUN_DEFAULTS.staleMs,
+    listed: runs?.listed ?? RUN_DEFAULTS.listed,
   };
 }

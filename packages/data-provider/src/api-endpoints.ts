@@ -598,6 +598,8 @@ export const agentEventSubscriptionGrant = (id: string) => `${agentEventSubscrip
 export const agentEventWatches = (conversationId: string) =>
   `${agentEvents()}/watches${buildQuery({ conversationId })}`;
 export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
+export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
+  `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
 
 /* Skills */
 export const skills = () => `${BASE_URL}/api/skills`;

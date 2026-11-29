@@ -1563,6 +1563,10 @@ describe('agent events config', () => {
     ['a body limit under 64 KiB', { maxBodyBytes: 65_535 }],
     ['a body limit over 25 MiB', { maxBodyBytes: 26_214_401 }],
     ['a fractional body limit', { maxBodyBytes: 100_000.5 }],
+    ['a history request of no runs', { runs: { listed: 0 } }],
+    ['a history request of over 100 runs', { runs: { listed: 101 } }],
+    ['a fractional history request', { runs: { listed: 2.5 } }],
+    ['a history request that is not a number', { runs: { listed: '20' } }],
   ])('rejects %s', (_name, events) => {
     expect(parse(events).success).toBe(false);
   });
@@ -1575,8 +1579,17 @@ describe('agent events config', () => {
     ['the longest access lifetime', { github: { ...github, accessTtlSeconds: 3600 } }],
     ['the smallest body limit', { maxBodyBytes: 65_536 }],
     ['the largest body limit', { maxBodyBytes: 26_214_400 }],
+    ['the smallest history request', { runs: { listed: 1 } }],
+    ['the largest history request', { runs: { listed: 100 } }],
   ])('accepts %s', (_name, events) => {
     expect(parse(events).success).toBe(true);
+  });
+
+  it('keeps the most runs a history request may ask for, and none where it is unset', () => {
+    const set = parse({ enabled: true, runs: { listed: 50 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.runs).toEqual({ listed: 50 });
+    const unset = parse({ enabled: true, runs: { perHour: 5 } });
+    expect(unset.success && unset.data.endpoints?.agents?.events?.runs).toEqual({ perHour: 5 });
   });
 
   it('is set in librechat.yaml only', () => {

@@ -26,17 +26,18 @@ import type {
   AdminConnection,
 } from './types/connections';
 import type {
+  SubscriptionCreateInput,
+  SubscriptionUpdateInput,
+  SubscriptionsResponse,
+  SubscriptionRunsResponse,
+  Subscription,
+} from './types/subscriptions';
+import type {
   ResponseReviewView,
   ResponseCancelReceipt,
   ResponseReviewDecision,
   ResponseReviewDecisionReceipt,
 } from './types/responseReview';
-import type {
-  SubscriptionCreateInput,
-  SubscriptionUpdateInput,
-  SubscriptionsResponse,
-  Subscription,
-} from './types/subscriptions';
 import type {
   TTracePage,
   TTracePageParams,
@@ -2453,6 +2454,12 @@ export function getAgentEventWatches(conversationId: string): Promise<WatchesRes
 }
 export function deleteAgentEventWatch(id: string): Promise<void> {
   return request.delete(endpoints.agentEventWatch(id));
+}
+export function getAgentEventSubscriptionRuns(
+  id: string,
+  limit?: number,
+): Promise<SubscriptionRunsResponse> {
+  return request.get(endpoints.agentEventSubscriptionRuns(id, limit));
 }
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));

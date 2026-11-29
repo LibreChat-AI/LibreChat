@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const { Permissions, PermissionTypes } = require('librechat-data-provider');
 const {
   createWatches,
+  createTriggerRuns,
   createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
@@ -36,6 +37,8 @@ const handlers = createSubscriptionHandlers({
   connections: createConnections(mongoose),
   access: resolveAgentFireAccess,
   grants: () => require('~/server/services/Events/subject').service,
+  runs: createTriggerRuns(mongoose),
+  bounds: () => require('~/server/services/Events/subject').bounds(),
 });
 
 const watches = createWatchHandlers({
@@ -48,6 +51,7 @@ router.get('/subscriptions', checkUse, handlers.list);
 router.post('/subscriptions', checkCreate, handlers.create);
 router.patch('/subscriptions/:id', checkCreate, handlers.update);
 router.delete('/subscriptions/:id', checkUse, handlers.remove);
+router.get('/subscriptions/:id/runs', checkUse, handlers.runs);
 router.get('/subscriptions/:id/grant', checkUse, handlers.grant.get);
 router.post('/subscriptions/:id/grant', checkCreate, handlers.grant.confirm);
 router.delete('/subscriptions/:id/grant', checkUse, handlers.grant.revoke);

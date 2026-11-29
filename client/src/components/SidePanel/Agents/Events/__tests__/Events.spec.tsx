@@ -3,13 +3,19 @@ import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
-import type { ConnectionChoice, Subscription, RunGrantView } from 'librechat-data-provider';
+import type {
+  ConnectionChoice,
+  SubscriptionRun,
+  Subscription,
+  RunGrantView,
+} from 'librechat-data-provider';
 import { changes, filtersFrom, seconds, windowFrom } from '../EventDialog';
 import Events from '../Events';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
+  useClockFormat: () => true,
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
@@ -21,6 +27,7 @@ jest.mock('librechat-data-provider', () => ({
     updateAgentEventSubscription: jest.fn(),
     deleteAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
+    getAgentEventSubscriptionRuns: jest.fn(),
   },
 }));
 
@@ -75,6 +82,14 @@ beforeEach(() => {
   service.getAgentEventConnections.mockResolvedValue({ connections: [connection] });
   service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [subscription] });
   service.getAgentEventSubscriptionGrant.mockResolvedValue(grant('active'));
+  service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [] });
+});
+
+const ran = (overrides: Partial<SubscriptionRun> = {}): SubscriptionRun => ({
+  key: 'trigger_delivery_1',
+  status: 'success',
+  firedAt: '2026-11-29T08:00:00.000Z',
+  ...overrides,
 });
 
 describe('Events', () => {
@@ -338,6 +353,144 @@ describe('Events', () => {
         expectedRevision: 3,
       }),
     );
+  });
+});
+
+describe('the last run on a subscription card', () => {
+  it('says that it is loading, and asks for the latest run alone', () => {
+    service.getAgentEventSubscriptionRuns.mockReturnValue(new Promise(() => undefined));
+    renderEvents();
+    return screen.findByTestId('event-card').then((card) => {
+      expect(within(card).getByRole('status')).toHaveTextContent('com_ui_events_run_loading');
+      expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledWith('sub_1', 1);
+    });
+  });
+
+  it('says when no event has arrived yet', async () => {
+    renderEvents();
+    const card = await screen.findByTestId('event-card');
+    expect(await within(card).findByText('com_ui_events_run_none')).toBeInTheDocument();
+    expect(within(card).queryByTestId('event-last-run')).not.toBeInTheDocument();
+  });
+
+  it('announces that the last run could not be loaded, keeps the card, and reads again on retry', async () => {
+    service.getAgentEventSubscriptionRuns.mockRejectedValueOnce(new Error('down'));
+    const onAgentSave = jest.fn();
+    renderEvents('agent-1', true, onAgentSave);
+    const card = await screen.findByTestId('event-card');
+    const alert = await within(card).findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_events_run_load_error');
+    expect(within(card).getByText('com_ui_events_type_review')).toBeInTheDocument();
+
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran()] });
+    await userEvent.click(within(alert).getByRole('button', { name: 'com_ui_retry' }));
+    expect(await within(card).findByTestId('event-last-run')).toHaveTextContent(
+      'com_ui_events_run_success',
+    );
+    expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
+    expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledTimes(2);
+    // The retry is a plain button: it never submits the agent form the panel sits in.
+    expect(onAgentSave).not.toHaveBeenCalled();
+  });
+
+  it('shows when the last run fired in the short form, with the full time in its title', async () => {
+    const firedAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ firedAt })] });
+    renderEvents();
+    const time = (await screen.findByTestId('event-last-run')).querySelector('time');
+    expect(time).toHaveAttribute('datetime', firedAt);
+    expect(time).toHaveTextContent('5 minutes ago');
+    // The full date and time, to the minute: never the seconds the long form carried.
+    expect(time?.getAttribute('title')).toMatch(/\d{4}.*\d{1,2}:\d{2}/);
+    expect(`${time?.textContent} ${time?.getAttribute('title')}`).not.toMatch(/:\d{2}:\d{2}/);
+  });
+
+  it('keeps the time whole and lets the status give way, whatever their lengths', async () => {
+    // The longest pairing the card can show: the longest status with a long relative time.
+    const firedAt = new Date(Date.now() - 59 * 60_000).toISOString();
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({
+      runs: [ran({ status: 'requires_action', firedAt, reason: 'approval_expired' })],
+    });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    const time = line.querySelector('time') as HTMLElement;
+    const status = within(line).getByText('com_ui_events_run_waiting');
+    expect(time).toHaveTextContent('59 minutes ago');
+    // The time is one unbreakable, unshrinkable box at the end of the row.
+    expect(time).toHaveClass('whitespace-nowrap', 'shrink-0');
+    expect(time.parentElement).toHaveClass('flex');
+    expect(time.parentElement).toBe(status.parentElement);
+    expect(time.previousElementSibling).toBe(status);
+    // The status takes what is left and truncates, with all of it still in its title.
+    expect(status).toHaveClass('min-w-0', 'flex-1', 'truncate');
+    expect(status).toHaveAttribute('title', 'com_ui_events_run_waiting');
+    // Nothing loose sits between them for a line to break on.
+    expect(time.parentElement?.childNodes).toHaveLength(2);
+    // The reason is on a line of its own, outside that row.
+    const reason = within(line).getByText('com_ui_events_reason_approval_expired');
+    expect(reason.parentElement).toBe(line);
+    expect(time.parentElement).not.toContainElement(reason);
+  });
+
+  it.each([
+    ['success', 'com_ui_events_run_success'],
+    ['started', 'com_ui_events_run_started'],
+    ['requires_action', 'com_ui_events_run_waiting'],
+    ['skipped_cap', 'com_ui_events_run_skipped_cap'],
+  ] as const)('shows a run that is %s, with when it fired', async (status, label) => {
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ status })] });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    expect(within(line).getByText(label)).toBeInTheDocument();
+    expect(line.querySelector('time')).toHaveAttribute('datetime', '2026-11-29T08:00:00.000Z');
+  });
+
+  it.each([
+    ['refused', 'binding_mismatch', 'com_ui_events_run_refused', 'com_ui_events_reason_changed'],
+    ['refused', 'provider_missing', 'com_ui_events_run_refused', 'com_ui_events_reason_connection'],
+    ['refused', 'rbac_denied', 'com_ui_events_run_refused', 'com_ui_events_reason_access'],
+    [
+      'interrupted',
+      'approval_expired',
+      'com_ui_events_run_interrupted',
+      'com_ui_events_reason_approval_expired',
+    ],
+  ] as const)('says why a %s run ended: %s', async (status, reason, label, why) => {
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ status, reason })] });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    expect(within(line).getByText(label)).toBeInTheDocument();
+    expect(within(line).getByText(why)).toBeInTheDocument();
+  });
+
+  it('shows the status alone for a code it has no words for, never the code', async () => {
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({
+      runs: [ran({ status: 'error', reason: 'run_failed' })],
+    });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    expect(within(line).getByText('com_ui_events_run_error')).toBeInTheDocument();
+    expect(line).not.toHaveTextContent('run_failed');
+  });
+
+  it('says once, for the deployment, that events cannot start runs yet', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [subscription, { ...subscription, id: 'sub_2' }],
+      recorded: false,
+    });
+    renderEvents();
+    await screen.findAllByTestId('event-card');
+    expect(screen.getAllByText('com_ui_events_not_recorded')).toHaveLength(1);
+  });
+
+  it('says nothing of the record where the server says runs are recorded, or says nothing', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [subscription],
+      recorded: true,
+    });
+    renderEvents();
+    await screen.findByTestId('event-card');
+    expect(screen.queryByText('com_ui_events_not_recorded')).not.toBeInTheDocument();
   });
 });
 

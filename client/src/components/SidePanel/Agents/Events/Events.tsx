@@ -1,7 +1,11 @@
 import { useId, useRef, useState } from 'react';
 import { Info, Plus } from 'lucide-react';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
-import { useEventConnections, useEventSubscriptions } from '~/data-provider/Events';
+import {
+  useEventsRecorded,
+  useEventConnections,
+  useEventSubscriptions,
+} from '~/data-provider/Events';
 import EventDialog from './EventDialog';
 import { useLocalize } from '~/hooks';
 import EventCard from './EventCard';
@@ -23,6 +27,7 @@ export default function Events({
   const addRef = useRef<HTMLButtonElement | null>(null);
   const [adding, setAdding] = useState(false);
   const subscriptions = useEventSubscriptions(agentId);
+  const recorded = useEventsRecorded(agentId);
   const connections = useEventConnections(Boolean(agentId));
   const choices = connections.data ?? [];
   const failed = subscriptions.isError || connections.isError;
@@ -83,6 +88,7 @@ export default function Events({
       {none && (
         <p className="text-text-secondary text-xs">{localize('com_ui_events_no_connection')}</p>
       )}
+      {!recorded && <Alert variant="warning">{localize('com_ui_events_not_recorded')}</Alert>}
       {agentId && subscriptions.data != null && subscriptions.data.length > 0 && (
         <ul className="flex flex-col gap-0.5">
           {subscriptions.data.map((subscription) => (

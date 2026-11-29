@@ -371,6 +371,17 @@ export type TriggerRuns = {
   /** Marks a run as settled with its subject, once the subject's own step has landed. */
   settled: (ref: TriggerRunRef) => Promise<void>;
   /**
+   * The latest runs of one subscription that belong to one owner, the latest fired first and
+   * at most `limit`: started, ended, skipped and refused alike. Nothing for any other kind.
+   */
+  recent: (scope: TriggerRunScope, limit: number) => Promise<Array<Pick<TriggerRun, RecentField>>>;
+  /**
+   * Whether a subscription's row can be written here: `false` while the collection still
+   * holds an index that would hold the row to a schedule's rule, when every write of one
+   * answers `blocked`. Remembered once it holds.
+   */
+  recorded: () => Promise<boolean>;
+  /**
    * Claims the right to count a run into its subject's own tally, once: `true` for the one
    * caller whose write marked the row, `false` for every later one and for a ref no row is
    * kept under. Mark first, count after: a crash between the two leaves the run uncounted,
@@ -391,6 +402,10 @@ export type TriggerRuns = {
     limit: number,
   ) => Promise<Array<{ ref: RecordedRunRef; run: Pick<TriggerRun, StrandedField> }>>;
 };
+
+/** What an owner's read is handed of each of a subscription's latest runs. */
+type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId';
+const RECENT: readonly RecentField[] = ['delivery', 'status', 'firedAt', 'error', 'conversationId'];
 
 /** What a sweep is handed of a stranded run. */
 type StrandedField =
@@ -866,6 +881,22 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     await Run().updateOne(at, { $set: { bookkept: true } });
   }
 
+  async function recent(
+    scope: TriggerRunScope,
+    limit: number,
+  ): Promise<Array<Pick<TriggerRun, RecentField>>> {
+    const { kind, id } = scope.subject;
+    if (kind !== 'subscription' || limit < 1) return [];
+    const of = { kind, subject: id };
+    const rows = await Run()
+      .find({ ...of, user: scope.owner, tenantId: scope.tenantId })
+      .sort({ firedAt: -1 })
+      .limit(limit)
+      .select(project(RECENT, of))
+      .lean<Row[]>();
+    return rows.map((row) => view(row, RECENT));
+  }
+
   async function stranded(
     kind: 'subscription',
     before: Date,
@@ -945,5 +976,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     finish,
     skip,
     settled,
+    recent,
+    recorded: writable,
   };
 }
