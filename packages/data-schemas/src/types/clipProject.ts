@@ -1,9 +1,15 @@
 import type { Document, Types } from 'mongoose';
 
-/** Most projects one user keeps; creating another past this answers `limit`. */
+/** Most projects one user keeps by default; creating another past this answers `limit`. */
 export const CLIP_PROJECT_MAX_PER_USER = 20;
-/** Days a project is kept after its last save. */
+/** Days a project is kept after its last save, by default. */
 export const CLIP_PROJECT_TTL_DAYS = 30;
+
+/** The two project rules, set by `clipTools.wizard.projects`; the defaults above apply when absent. */
+export interface ClipProjectLimits {
+  maxPerUser: number;
+  retentionDays: number;
+}
 
 export type ClipProjectPartStatus = 'empty' | 'drafted' | 'rendering' | 'done' | 'failed';
 

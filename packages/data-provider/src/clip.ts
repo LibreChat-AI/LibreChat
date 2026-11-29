@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { clipWizardConfigSchema } from './clipWizard';
+import { clipToneSchema, DEFAULT_CLIP_TONES } from './clipTone';
 
 /** In-chat tool that builds a storyboard motion clip on the HiveGPT Remotion worker. */
 export enum ClipTools {
@@ -49,7 +50,9 @@ export const clipVoiceSchema = z
      * reading role), the performance preset and the text mode. Combinations the model does not
      * support are refused with a message, never changed.
      */
-    personaId: z.enum(['support_agent', 'documentary_narrator', 'friendly_host', 'storyteller']).optional(),
+    personaId: z
+      .enum(['support_agent', 'documentary_narrator', 'friendly_host', 'storyteller'])
+      .optional(),
     stylePreset: z.enum(['neutral', 'warm', 'curious', 'dramatic', 'whisper']).optional(),
     /** `optimized` rewrites numbers, times, dates and ticket numbers for clearer reading; `original` speaks the text as written */
     textMode: z.enum(['original', 'optimized']).optional(),
@@ -63,9 +66,27 @@ export type TClipVoice = z.infer<typeof clipVoiceSchema>;
 
 /** The narration voices offered when `clipTools.voices` is not set (Edge, as before). */
 export const DEFAULT_CLIP_VOICES: TClipVoice[] = [
-  { id: 'fa-IR-DilaraNeural', label: 'دیلارا', lang: 'fa', provider: 'edge', voice: 'fa-IR-DilaraNeural' },
-  { id: 'fa-IR-FaridNeural', label: 'فرید', lang: 'fa', provider: 'edge', voice: 'fa-IR-FaridNeural' },
-  { id: 'en-US-JennyNeural', label: 'جنی', lang: 'en', provider: 'edge', voice: 'en-US-JennyNeural' },
+  {
+    id: 'fa-IR-DilaraNeural',
+    label: 'دیلارا',
+    lang: 'fa',
+    provider: 'edge',
+    voice: 'fa-IR-DilaraNeural',
+  },
+  {
+    id: 'fa-IR-FaridNeural',
+    label: 'فرید',
+    lang: 'fa',
+    provider: 'edge',
+    voice: 'fa-IR-FaridNeural',
+  },
+  {
+    id: 'en-US-JennyNeural',
+    label: 'جنی',
+    lang: 'en',
+    provider: 'edge',
+    voice: 'en-US-JennyNeural',
+  },
 ];
 
 export const clipToolsSchema = z.object({
@@ -106,6 +127,11 @@ export const clipToolsSchema = z.object({
   captions: z.boolean().default(true),
   /** Narration voices the user may pick from; the first entry of the clip's language is the default */
   voices: z.array(clipVoiceSchema).min(1).max(30).default(DEFAULT_CLIP_VOICES),
+  /**
+   * Narration tones, separate from the voice: each carries a Persian Gemini instruction, an
+   * ElevenLabs v4 tag, suggested voice ids and a speed factor for the duration estimate.
+   */
+  tones: z.array(clipToneSchema).max(30).default(DEFAULT_CLIP_TONES),
   /** Bundled CC0 background music with ducking under narration */
   music: z.boolean().default(true),
   /** AI images generated for a clip (opt-in per storyboard), charged like the image tool */

@@ -16,6 +16,8 @@ import {
   clipWizardScriptResultAtom,
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
+  clipWizardEstimateKey,
+  clipWizardToneIdAtom,
   clipWizardVoiceIdAtom,
   clipWizardOwnVoiceAtom,
 } from '~/store/clipWizard';
@@ -100,6 +102,7 @@ function SceneMenu({
 }
 
 const NO_VOICE = '__none__';
+const NO_TONE = '__none_tone__';
 const NO_THEME = '__default__';
 const OWN_VOICE = '__own__';
 
@@ -116,6 +119,7 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
   const validate = useValidateClipStoryboardMutation();
   const estimate = useEstimateClipWizardMutation();
   const [voiceId, setVoiceId] = useAtom(clipWizardVoiceIdAtom);
+  const [toneId, setToneId] = useAtom(clipWizardToneIdAtom);
   const [ownVoice, setOwnVoice] = useAtom(clipWizardOwnVoiceAtom);
   const images = useAtomValue(clipWizardImagesAtom);
   const scriptResult = useAtomValue(clipWizardScriptResultAtom);
@@ -144,7 +148,11 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
 
   /** Checked only while this is still the object the server approved: any edit makes a new one. */
   const valid = checked?.storyboard === storyboard ? checked : null;
-  const estimateKey = `${ownVoice ? `own:${ownVoice.fileId}` : voiceId}|${JSON.stringify(images)}`;
+  const estimateKey = clipWizardEstimateKey(
+    ownVoice ? `own:${ownVoice.fileId}` : voiceId,
+    toneId,
+    images,
+  );
   const shownEstimate =
     estimated?.storyboard === storyboard && estimated.key === estimateKey ? estimated.result : null;
 
@@ -196,7 +204,10 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
                   fileId: ownVoice.fileId,
                   ...(ownVoice.markers?.length ? { markers: ownVoice.markers } : {}),
                 },
-              } : voiceId ? { voiceId } : {}),
+              }
+            : voiceId
+              ? { voiceId, ...(toneId ? { toneId } : {}) }
+              : {}),
           images,
         },
       },
@@ -235,7 +246,9 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
 
   const general = issues.filter((issue) => sceneOf(issue) === -1);
   /** The scene that carries the one note saying scene pictures are not turned on */
-  const firstImageScene = storyboard.scenes.findIndex((scene) => IMAGE_SCENES.has(String(scene.type)));
+  const firstImageScene = storyboard.scenes.findIndex((scene) =>
+    IMAGE_SCENES.has(String(scene.type)),
+  );
   return (
     <section className="flex flex-col gap-4" aria-labelledby="clipwizard-storyboard-title">
       <h2 id="clipwizard-storyboard-title" className="text-lg font-semibold">
@@ -285,7 +298,9 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
             }}
             options={[
               { value: NO_VOICE, label: localize('com_clipwizard_voice_none') },
-              ...(ownVoice ? [{ value: OWN_VOICE, label: localize('com_clipwizard_own_title') }] : []),
+              ...(ownVoice
+                ? [{ value: OWN_VOICE, label: localize('com_clipwizard_own_title') }]
+                : []),
               ...config.voices.map((voice) => ({ value: voice.id, label: voice.label })),
             ]}
             aria-labelledby="clipwizard-sb-voice"
@@ -293,6 +308,25 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
             variant="field"
           />
         </div>
+        {(config.tones?.length ?? 0) > 0 && voiceId && !ownVoice ? (
+          <div className="flex min-w-48 flex-col gap-1 text-sm">
+            <span id="clipwizard-sb-tone">{localize('com_clipwizard_tone')}</span>
+            <Dropdown
+              value={toneId || NO_TONE}
+              onChange={(value) => {
+                setChecked(null);
+                setToneId(value === NO_TONE ? '' : value);
+              }}
+              options={[
+                { value: NO_TONE, label: localize('com_clipwizard_tone_none') },
+                ...(config.tones ?? []).map((tone) => ({ value: tone.id, label: tone.label })),
+              ]}
+              aria-labelledby="clipwizard-sb-tone"
+              testId="clipwizard-tone-select"
+              variant="field"
+            />
+          </div>
+        ) : null}
         {config.themes.length > 0 ? (
           <div className="flex min-w-48 flex-col gap-1 text-sm">
             <span id="clipwizard-sb-theme">{localize('com_clipwizard_theme')}</span>
@@ -367,7 +401,10 @@ export default function Storyboard({ config }: { config: TClipWizardConfigRespon
               {IMAGE_SCENES.has(String(scene.type)) &&
               !sceneImagesOffered(config) &&
               index === firstImageScene ? (
-                <p className="text-text-secondary text-xs" data-testid="clipwizard-scene-images-off">
+                <p
+                  className="text-text-secondary text-xs"
+                  data-testid="clipwizard-scene-images-off"
+                >
                   {localize('com_clipwizard_scene_images_off')}
                 </p>
               ) : null}

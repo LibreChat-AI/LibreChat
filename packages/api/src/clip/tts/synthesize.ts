@@ -1,5 +1,10 @@
 import { logger } from '@librechat/data-schemas';
-import type { DiscoveredCapabilities, ModelDiscovery, ResolvedTtsSelection, TtsFormat } from './registry';
+import type {
+  DiscoveredCapabilities,
+  ModelDiscovery,
+  ResolvedTtsSelection,
+  TtsFormat,
+} from './registry';
 import type { SpeechFetch } from '~/speech/client';
 import type { SpeechTarget } from '~/speech/types';
 import type { FfmpegRunner } from './convert';
@@ -36,7 +41,8 @@ export interface TtsSynthesisResult {
 }
 
 const MAX_RETRY_WAIT_MS = 10_000;
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
 const MIME: Record<TtsFormat, string> = { wav: 'audio/wav', mp3: 'audio/mpeg', pcm: 'audio/pcm' };
 
@@ -44,7 +50,11 @@ const MIME: Record<TtsFormat, string> = { wav: 'audio/wav', mp3: 'audio/mpeg', p
  * Accepts only audio. A JSON or HTML body (an error page with a 200) is refused before anything
  * is saved; raw PCM may come as an octet stream. A WAV must start with the RIFF header.
  */
-export function checkAudioResponse(contentType: string | null, format: TtsFormat, audio: Buffer): void {
+export function checkAudioResponse(
+  contentType: string | null,
+  format: TtsFormat,
+  audio: Buffer,
+): void {
   const type = (contentType ?? '').split(';')[0].trim().toLowerCase();
   const ok = type.startsWith('audio/') || (format === 'pcm' && type === 'application/octet-stream');
   if (!ok) {
@@ -70,7 +80,9 @@ async function errorOf(response: Response): Promise<TtsError> {
   }
   const error = errorForStatus(response.status, { param, generationId });
   const wait = Number(response.headers.get('retry-after'));
-  return Object.assign(error, { retryAfterMs: Number.isFinite(wait) && wait > 0 ? wait * 1000 : undefined });
+  return Object.assign(error, {
+    retryAfterMs: Number.isFinite(wait) && wait > 0 ? wait * 1000 : undefined,
+  });
 }
 
 async function attempt(
@@ -94,9 +106,13 @@ async function attempt(
     });
   } catch (error) {
     /** The call may have been processed: never repeated here. */
-    throw new TtsError('unknown_outcome', 'The speech request did not finish; its outcome is unknown.', {
-      cause: error,
-    });
+    throw new TtsError(
+      'unknown_outcome',
+      'The speech request did not finish; its outcome is unknown.',
+      {
+        cause: error,
+      },
+    );
   }
   if (!response.ok) {
     throw await errorOf(response);
@@ -185,7 +201,10 @@ export async function synthesizeTts(options: TtsSynthesisOptions): Promise<TtsSy
 export async function synthesizeTurns(options: TtsSynthesisOptions): Promise<TtsSynthesisResult> {
   const { request } = options;
   const turns = request.turns ?? [];
-  const model = resolveTtsSelection({ modelId: request.modelId, voiceId: turns[0]?.voiceId ?? request.voiceId }).model;
+  const model = resolveTtsSelection({
+    modelId: request.modelId,
+    voiceId: turns[0]?.voiceId ?? request.voiceId,
+  }).model;
   if (model.family === 'gemini') {
     return synthesizeTts(options);
   }
@@ -200,6 +219,8 @@ export async function synthesizeTurns(options: TtsSynthesisOptions): Promise<Tts
           voiceId: turn.voiceId,
           stylePreset: turn.stylePreset ?? request.stylePreset,
           personaId: request.personaId,
+          toneInstruction: request.toneInstruction,
+          toneTag: request.toneTag,
           format: request.format,
         },
       }),

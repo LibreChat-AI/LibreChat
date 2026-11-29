@@ -38,6 +38,10 @@ export interface ClipNarrationVoice {
   personaId?: string;
   stylePreset?: string;
   textMode?: TtsTextMode;
+  /** Narration tone chosen apart from the voice (Gemini instruction, ElevenLabs tag) */
+  toneId?: string;
+  toneInstruction?: string;
+  toneTag?: string;
   /** USD per 1000 characters held and assumed; `media.speech.estimateUsd` per call when unset */
   estimateUsdPerKChar?: number;
 }
@@ -61,7 +65,10 @@ export interface ClipNarrationService {
     texts: readonly string[],
     voice: ClipNarrationVoice,
     conversationId?: string,
-  ): Promise<{ ok: true; hold: ClipNarrationHold } | { ok: false; message: string; code: ClipNarrationRefusal }>;
+  ): Promise<
+    | { ok: true; hold: ClipNarrationHold }
+    | { ok: false; message: string; code: ClipNarrationRefusal }
+  >;
   /**
    * Speaks one scene's line and records its charge (provider cost, else the estimate). Access and
    * balance are checked again first; a refusal charges nothing. Throws when the provider fails.
@@ -222,7 +229,11 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
     async reserve(req, texts, voice, conversationId) {
       const s = setup(req);
       if (!s) {
-        return { ok: false, code: 'unconfigured', message: 'AI narration is not configured on this deployment.' };
+        return {
+          ok: false,
+          code: 'unconfigured',
+          message: 'AI narration is not configured on this deployment.',
+        };
       }
       if (!req.user?.id) {
         return { ok: false, code: 'not_allowed', message: 'No user.' };
@@ -231,7 +242,9 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
       if (!allowed.ok) {
         return { ok: false, code: 'not_allowed', message: REFUSALS[allowed.code] };
       }
-      const chunks = texts.flatMap((text) => chunkNarration(spoken(text, voice), s.speech.maxChars));
+      const chunks = texts.flatMap((text) =>
+        chunkNarration(spoken(text, voice), s.speech.maxChars),
+      );
       const total = estimateChunks(s, chunks, voice);
       const slots: Slot[] = [];
       for (const chunk of chunks) {
@@ -330,6 +343,8 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
                   voiceId: voice.voice,
                   personaId: voice.personaId,
                   stylePreset: voice.stylePreset,
+                  toneInstruction: voice.toneInstruction,
+                  toneTag: voice.toneTag,
                   format,
                 },
                 timeoutMs: s.speech.timeoutMs,
@@ -362,7 +377,8 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
           }
           pieces.push(synthesized.audio);
           /** Persian TTS models name the format they made; others keep the configured one. */
-          made = (synthesized as { format?: 'mp3' | 'wav' | 'pcm' }).format ?? (format as 'mp3' | 'pcm');
+          made =
+            (synthesized as { format?: 'mp3' | 'wav' | 'pcm' }).format ?? (format as 'mp3' | 'pcm');
         } catch (error) {
           await undo();
           throw error;
@@ -396,7 +412,9 @@ export function createClipNarrationService(deps: ClipNarrationServiceDeps): Clip
       if (!s) {
         return { ok: false, code: 'unconfigured' };
       }
-      const chunks = texts.flatMap((text) => chunkNarration(spoken(text, voice), s.speech.maxChars));
+      const chunks = texts.flatMap((text) =>
+        chunkNarration(spoken(text, voice), s.speech.maxChars),
+      );
       return { ok: true, credits: estimateChunks(s, chunks, voice) };
     },
 

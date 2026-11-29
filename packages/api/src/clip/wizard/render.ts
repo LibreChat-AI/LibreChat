@@ -4,6 +4,7 @@ import type { TClipWizardRenderResponse } from 'librechat-data-provider';
 import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
 import { openWizard, renderAvailable } from './access';
+import { projectLimits } from './projects';
 import { applyOwnVoice } from './ownVoice';
 import { resolveImages, imageRefusalCode } from './effect';
 import { RemotionServiceError } from '../client';
@@ -67,7 +68,11 @@ export async function startWizardRender(
     audio: own
       ? { mode: 'upload', file_id: own.fileId }
       : settings.voiceId
-        ? { mode: 'tts', voice: settings.voiceId }
+        ? {
+            mode: 'tts',
+            voice: settings.voiceId,
+            ...(settings.toneId ? { tone: settings.toneId } : {}),
+          }
         : { mode: 'none' },
     preview: false,
   };
@@ -83,10 +88,18 @@ export async function startWizardRender(
     if (started.ok) {
       if (project && deps.projects) {
         try {
-          await deps.projects.updateClipProjectPart(project.id, userId, project.part, {
-            status: 'rendering',
-            jobId: started.job.id,
-          });
+          await deps.projects.updateClipProjectPart(
+            project.id,
+            userId,
+            project.part,
+            {
+              status: 'rendering',
+              jobId: started.job.id,
+            },
+            undefined,
+            undefined,
+            projectLimits(config),
+          );
         } catch (error) {
           logger.error('[clip] recording the render on the project failed', error);
         }

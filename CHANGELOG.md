@@ -7,6 +7,26 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.41] - 2026-12-12
+
+### Added
+- **Narration tone, separate from the voice** in the clip wizard: all eleven tones (documentary,
+  news, explainer/educational, storytelling, motivational, advertising, calm, conversational,
+  luxury, children, suspense) in `clipTools.tones`. Each has a Persian Gemini instruction, an
+  ElevenLabs v4 tag, suggested voice ids and a speed factor. The tone reaches the Gemini
+  `instructions` and the ElevenLabs tag, the AI draft prompt, the voice sample (`toneId`), the
+  estimate and the render (`audio.tone`). A tone picker sits in Settings and beside the voice on
+  the storyboard step. The duration helper reads the configured speeds (its `TONE_SPEED` table now
+  comes from the defaults).
+- The render step shows the estimated credits only when the estimate matches the storyboard, voice,
+  tone and images; otherwise it says the estimate is out of date.
+- `clipTools.wizard.projects.maxPerUser` (default 20) and `retentionDays` (default 30) replace the
+  fixed project limits; the wizard config response carries them to the UI.
+
+### Notes
+- No tone has been heard and the ElevenLabs tags are unverified. The owner runs the listening tests
+  on the server and tunes `clipTools.tones`.
+
 ## [0.40.40] - 2026-12-11
 
 ### Added

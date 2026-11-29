@@ -69,6 +69,17 @@ export const clipWizardDraftFailureAtom = atom<{
 export const clipWizardStoryboardAtom = atom<ClipWizardStoryboardState | null>(null);
 /** A catalogue voice id; empty renders without narration */
 export const clipWizardVoiceIdAtom = atom('');
+/** A narration tone id, chosen apart from the voice; empty reads in the voice's own style */
+export const clipWizardToneIdAtom = atom('');
+
+/** What an estimate was made for: the voice or own voice, the tone and the image choice. */
+export function clipWizardEstimateKey(
+  voice: string,
+  toneId: string,
+  images: TClipWizardImages,
+): string {
+  return `${voice}|${toneId}|${JSON.stringify(images)}`;
+}
 /**
  * The user's own narration, saved on the server as their file. When set it replaces the catalogue
  * voice: the clip plays this audio, scene lengths follow it and no speech is made or charged.
@@ -153,12 +164,14 @@ export function projectSettingsOf(
   music: string,
   modelId: string,
   images: TClipWizardImages,
+  toneId = '',
 ): TClipProjectSettings {
   return {
     aspectRatio: settings.aspectRatio,
     durationMode: settings.durationMode,
     targetDurationSec: settings.targetDurationSec,
     ...(voiceId ? { voiceId } : {}),
+    ...(toneId ? { toneId } : {}),
     ...(music ? { music } : {}),
     ...(modelId ? { modelId } : {}),
     ...(images.source !== 'builtin' ? { images } : {}),
@@ -185,6 +198,7 @@ export const loadClipWizardProjectAtom = atom(
     });
     set(clipWizardSettingsConfirmedAtom, true);
     set(clipWizardVoiceIdAtom, saved.voiceId ?? '');
+    set(clipWizardToneIdAtom, saved.toneId ?? '');
     set(clipWizardOwnVoiceAtom, null);
     set(clipWizardMusicAtom, saved.music ?? '');
     set(clipWizardModelIdAtom, saved.modelId ?? '');
@@ -226,6 +240,7 @@ export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardDraftFailureAtom, null);
   set(clipWizardStoryboardAtom, null);
   set(clipWizardVoiceIdAtom, '');
+  set(clipWizardToneIdAtom, '');
   set(clipWizardOwnVoiceAtom, null);
   set(clipWizardMusicAtom, '');
   set(clipWizardModelIdAtom, '');

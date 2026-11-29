@@ -13,6 +13,7 @@ import { CLIP_ASPECT_RATIOS, CLIP_MUSIC_TRACKS } from '../scene';
 import { wizardImagesOn } from './effect';
 import { pexelsKey } from '../images';
 import { openWizard } from './access';
+import { clipTones } from '../tones';
 
 /** What the deployment can make, beyond the clip settings: models, image models, paid speech. */
 export interface WizardCapabilities {
@@ -32,6 +33,12 @@ export function wizardConfigBody(
   capabilities: WizardCapabilities = NONE,
 ): TClipWizardConfigResponse {
   const imagesOn = wizardImagesOn(config);
+  /** A tone suggests only voices the user is offered (paid voices hide when speech is not set up) */
+  const voiceIds = new Set(
+    config.voices
+      .filter((entry) => entry.provider !== 'openrouter' || capabilities.speech)
+      .map((entry) => entry.id),
+  );
   const imageModels = imagesOn
     ? capabilities.imageModels.filter(
         (model) => model.source !== 'higgsfield' || capabilities.higgsfield,
@@ -69,6 +76,16 @@ export function wizardConfigBody(
       maxScriptChars: config.wizard.llm.maxScriptChars,
     },
     duration: { auto: config.wizard.duration.auto },
+    tones: clipTones(config).map((tone) => ({
+      id: tone.id,
+      label: tone.label,
+      voices: tone.voices.filter((id) => voiceIds.has(id)),
+      speed: tone.speed,
+    })),
+    projects: {
+      maxPerUser: config.wizard.projects.maxPerUser,
+      retentionDays: config.wizard.projects.retentionDays,
+    },
     aspectRatios: [...CLIP_ASPECT_RATIOS],
     sceneImages: {
       svg: config.wizard.sceneImages.svg,

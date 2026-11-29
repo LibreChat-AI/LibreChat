@@ -1,9 +1,10 @@
 import { Provider, createStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import {
   clipWizardStepAtom,
   clipWizardStoryboardAtom,
+  clipWizardToneIdAtom,
   clipWizardVoiceIdAtom,
 } from '~/store/clipWizard';
 import { wizardConfig as config } from 'test/clipwizard';
@@ -117,6 +118,39 @@ describe('ClipWizard Settings', () => {
     expect(play).toHaveBeenCalledTimes(2);
   });
 
+  it('offers tones only once a voice is chosen, with suggested voices and the cost note', () => {
+    const withTones = {
+      ...config,
+      tones: [
+        { id: 'calm', label: 'Calm', voices: ['eleven-sarah'], speed: 0.88 },
+        { id: 'news', label: 'News', voices: [], speed: 1.05 },
+      ],
+    };
+    const store = setup(withTones);
+    expect(screen.queryByTestId('clipwizard-tones')).not.toBeInTheDocument();
+    act(() => store.set(clipWizardVoiceIdAtom, 'fa-IR-DilaraNeural'));
+    expect(screen.getByTestId('clipwizard-tone-cost')).toHaveTextContent(
+      'com_clipwizard_tone_cost',
+    );
+    fireEvent.click(screen.getByTestId('clipwizard-tone-calm'));
+    expect(store.get(clipWizardToneIdAtom)).toBe('calm');
+    fireEvent.click(within(screen.getByTestId('clipwizard-tone-voices')).getByText('Sarah'));
+    expect(store.get(clipWizardVoiceIdAtom)).toBe('eleven-sarah');
+  });
+
+  it('asks for a sample in the chosen tone for a paid voice only', () => {
+    mockMutate.mockImplementation((_vars, options) =>
+      options.onSuccess({ voiceId: 'x', mime: 'audio/mpeg', base64: 'AAAA', cached: false }),
+    );
+    const store = setup({
+      ...config,
+      tones: [{ id: 'calm', label: 'Calm', voices: [], speed: 1 }],
+    });
+    act(() => store.set(clipWizardToneIdAtom, 'calm'));
+    fireEvent.click(screen.getByRole('button', { name: /com_clipwizard_voice_play/ }));
+    expect(mockMutate.mock.calls[0][0]).toEqual({ voiceId: 'eleven-sarah', toneId: 'calm' });
+  });
+
   it('shows a loading state while the sample is made', () => {
     mockMutate.mockImplementation(() => undefined);
     setup();
@@ -161,7 +195,11 @@ describe('ClipWizard Settings', () => {
 
   it('previews the optimized text for a voice that reads optimized text', () => {
     mockTextMutate.mockImplementation((_vars, options) =>
-      options.onSuccess({ original: 'a', text: 'چهارده و سی دقیقه', changes: [{ rule: 'time', from: '۱۴:۳۰', to: 'x' }] }),
+      options.onSuccess({
+        original: 'a',
+        text: 'چهارده و سی دقیقه',
+        changes: [{ rule: 'time', from: '۱۴:۳۰', to: 'x' }],
+      }),
     );
     const store = createStore();
     store.set(clipWizardVoiceIdAtom, 'tts-optimized');

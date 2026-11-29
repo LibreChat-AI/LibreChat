@@ -106,6 +106,13 @@ export const clipWizardConfigSchema = z.object({
       auto: z.boolean().default(true),
     })
     .default({}),
+  /** Saved multi-part projects: how many one user keeps and for how many days after the last save */
+  projects: z
+    .object({
+      maxPerUser: z.number().int().min(1).max(500).default(20),
+      retentionDays: z.number().int().min(1).max(365).default(30),
+    })
+    .default({}),
   /**
    * Deprecated and ignored: voice samples are always pre-generated at the platform's cost and
    * never charged to a user. Kept so existing configs still parse.
@@ -191,6 +198,21 @@ export const clipWizardConfigResponseSchema = z.object({
     /** Longest pasted script, in characters */
     maxScriptChars: z.number(),
   }),
+  /** Narration tones the user may pick, apart from the voice (instructions and tags stay on the server) */
+  tones: z
+    .array(
+      z.object({
+        id: z.string(),
+        label: z.string(),
+        /** Voice ids that suit the tone, only those the user may use */
+        voices: z.array(z.string()),
+        /** Reading speed against a neutral voice; below 1 is slower */
+        speed: z.number(),
+      }),
+    )
+    .optional(),
+  /** Saved project rules (`clipTools.wizard.projects`) */
+  projects: z.object({ maxPerUser: z.number(), retentionDays: z.number() }).optional(),
   /** Whether the length is decided automatically by default (`clipTools.wizard.duration.auto`) */
   duration: z.object({ auto: z.boolean() }).optional(),
   aspectRatios: z.array(z.enum(clipWizardAspectRatios)),
@@ -284,6 +306,8 @@ export type TClipWizardTextPreviewResponse = {
 
 export const clipWizardVoiceSampleRequestSchema = z.object({
   voiceId: z.string().min(1).max(60),
+  /** A tone to hear the voice in; absent plays the voice as it is */
+  toneId: z.string().min(1).max(40).optional(),
 });
 
 export type TClipWizardVoiceSampleRequest = z.infer<typeof clipWizardVoiceSampleRequestSchema>;
@@ -330,6 +354,8 @@ export const clipWizardRenderRequestSchema = z.object({
       aspectRatio: z.enum(clipWizardAspectRatios).optional(),
       /** A catalogue voice id; empty or absent renders without narration */
       voiceId: z.string().min(1).max(60).optional(),
+      /** A `clipTools.tones` id; absent reads in the voice's own style */
+      toneId: z.string().min(1).max(40).optional(),
       /** The user's own narration file (from `voice-upload`); replaces `voiceId` and makes no speech charge */
       ownVoice: clipWizardOwnVoiceSchema.optional(),
       /** Where AI images come from; absent means the deployment's own `aiImages` rule */
@@ -353,6 +379,8 @@ const clipWizardDraftSettingsSchema = z.object({
   aspectRatio: z.enum(clipWizardAspectRatios).optional(),
   targetDurationSec: z.number().min(5).max(300).optional(),
   language: z.enum(['fa', 'en']).optional(),
+  /** The narration tone, so the drafted length follows its reading speed */
+  toneId: z.string().min(1).max(40).optional(),
 });
 
 /** Key frames of the storyboard before the full render; nothing is charged. */
@@ -479,6 +507,7 @@ export const clipWizardEstimateRequestSchema = z.object({
     .object({
       aspectRatio: z.enum(clipWizardAspectRatios).optional(),
       voiceId: z.string().min(1).max(60).optional(),
+      toneId: z.string().min(1).max(40).optional(),
       ownVoice: clipWizardOwnVoiceSchema.optional(),
       images: clipWizardImagesSchema.optional(),
     })

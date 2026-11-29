@@ -62,6 +62,31 @@ describe('clip projects', () => {
     expect(await methods.countClipProjects(owner)).toBe(CLIP_PROJECT_MAX_PER_USER);
   });
 
+  it('takes the limit and the retention from the configured rules', async () => {
+    const now = new Date('2026-01-01T00:00:00Z');
+    const limits = { maxPerUser: 2, retentionDays: 7 };
+    const first = await methods.createClipProject(owner, data('a'), now, limits);
+    expect(first.ok).toBe(true);
+    if (first.ok) {
+      expect(first.project.expiresAt.getTime()).toBe(now.getTime() + 7 * DAY);
+      const saved = await methods.saveClipProject(
+        first.project.id,
+        owner,
+        1,
+        { title: 'again' },
+        now,
+        limits,
+      );
+      expect(saved.ok && saved.project.expiresAt.getTime()).toBe(now.getTime() + 7 * DAY);
+    }
+    expect((await methods.createClipProject(owner, data('b'), now, limits)).ok).toBe(true);
+    expect(await methods.createClipProject(owner, data('c'), now, limits)).toEqual({
+      ok: false,
+      reason: 'limit',
+    });
+    expect(await methods.listClipProjects(owner, now, limits)).toHaveLength(2);
+  });
+
   it('does not count an expired project against the limit', async () => {
     const past = new Date(Date.now() - 31 * DAY);
     await methods.createClipProject(owner, data('old'), past);

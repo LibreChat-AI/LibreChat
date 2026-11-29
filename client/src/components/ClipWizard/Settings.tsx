@@ -15,6 +15,7 @@ import {
   clipWizardSettingsConfirmedAtom,
   clipWizardStoryboardAtom,
   clipWizardStepAtom,
+  clipWizardToneIdAtom,
   clipWizardVoiceIdAtom,
   clipWizardOwnVoiceAtom,
 } from '~/store/clipWizard';
@@ -85,6 +86,76 @@ function VoiceRow({
       </div>
       {state?.status === 'error' ? <Notice code={state.code} /> : null}
     </li>
+  );
+}
+
+/**
+ * The narration tone, chosen apart from the voice. A paid voice is told how to read; a free voice
+ * only changes the length estimate. Voices that suit the tone are one tap away, never forced.
+ */
+function ToneSettings({ config }: { config: TClipWizardConfigResponse }) {
+  const localize = useLocalize();
+  const [toneId, setToneId] = useAtom(clipWizardToneIdAtom);
+  const [voiceId, setVoiceId] = useAtom(clipWizardVoiceIdAtom);
+  const [ownVoice, setOwnVoice] = useAtom(clipWizardOwnVoiceAtom);
+  const tones = config.tones ?? [];
+  if (tones.length === 0 || !voiceId || ownVoice) {
+    return null;
+  }
+  const tone = tones.find((item) => item.id === toneId);
+  const suggested = (tone?.voices ?? [])
+    .map((id) => config.voices.find((voice) => voice.id === id))
+    .filter((voice): voice is TClipWizardVoice => voice != null);
+  return (
+    <fieldset className="flex flex-col gap-2" data-testid="clipwizard-tones">
+      <legend className="mb-1 text-sm font-medium">{localize('com_clipwizard_tone')}</legend>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant={toneId === '' ? 'default' : 'outline'}
+          aria-pressed={toneId === ''}
+          onClick={() => setToneId('')}
+        >
+          {localize('com_clipwizard_tone_none')}
+        </Button>
+        {tones.map((item) => (
+          <Button
+            key={item.id}
+            size="sm"
+            variant={toneId === item.id ? 'default' : 'outline'}
+            aria-pressed={toneId === item.id}
+            onClick={() => setToneId(item.id)}
+            data-testid={`clipwizard-tone-${item.id}`}
+          >
+            {item.label}
+          </Button>
+        ))}
+      </div>
+      {suggested.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2" data-testid="clipwizard-tone-voices">
+          <span className="text-text-secondary text-xs">
+            {localize('com_clipwizard_tone_suggested')}
+          </span>
+          {suggested.map((voice) => (
+            <Button
+              key={voice.id}
+              size="sm"
+              variant={voice.id === voiceId ? 'default' : 'outline'}
+              aria-pressed={voice.id === voiceId}
+              onClick={() => {
+                setVoiceId(voice.id);
+                setOwnVoice(null);
+              }}
+            >
+              {voice.label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+      <p className="text-text-secondary text-xs" data-testid="clipwizard-tone-cost">
+        {localize('com_clipwizard_tone_cost')}
+      </p>
+    </fieldset>
   );
 }
 
@@ -301,6 +372,7 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
   const localize = useLocalize();
   const [settings, setSettings] = useAtom(clipWizardSettingsAtom);
   const [voiceId, setVoiceId] = useAtom(clipWizardVoiceIdAtom);
+  const toneId = useAtomValue(clipWizardToneIdAtom);
   const [ownVoice, setOwnVoice] = useAtom(clipWizardOwnVoiceAtom);
   const setStep = useSetAtom(clipWizardStepAtom);
   const setConfirmed = useSetAtom(clipWizardSettingsConfirmedAtom);
@@ -318,18 +390,22 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
   };
 
   const onPlay = (id: string) => {
-    const known = heard.current.get(id);
+    /** Only a paid voice reads in a tone, so a free voice keeps one sample for every tone */
+    const paid = config.voices.find((voice) => voice.id === id)?.provider === 'openrouter';
+    const tone = paid && toneId ? toneId : undefined;
+    const cacheKey = `${id}|${tone ?? ''}`;
+    const known = heard.current.get(cacheKey);
     if (known) {
       play(known);
       return;
     }
     setState({ voiceId: id, status: 'loading' });
     sample.mutate(
-      { voiceId: id },
+      { voiceId: id, ...(tone ? { toneId: tone } : {}) },
       {
         onSuccess: (data) => {
           const src = `data:${data.mime};base64,${data.base64}`;
-          heard.current.set(id, src);
+          heard.current.set(cacheKey, src);
           setState(undefined);
           play(src);
         },
@@ -402,6 +478,7 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
             ))}
           </ul>
         )}
+        <ToneSettings config={config} />
         {config.voices.some((voice) => voice.id === voiceId && voice.textMode === 'optimized') &&
         !ownVoice ? (
           <TtsTextPreview />
