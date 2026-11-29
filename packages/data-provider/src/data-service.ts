@@ -48,6 +48,8 @@ import type {
   TClipWizardValidateResponse,
   TClipWizardPreviewRequest,
   TClipWizardPreviewResponse,
+  TClipWizardScenePromptRequest,
+  TClipWizardScenePromptResponse,
   TClipWizardSceneSvgRequest,
   TClipWizardSceneSvgResponse,
   TClipWizardSceneUploadRequest,
@@ -251,6 +253,12 @@ export function chatClipWizard(payload: TClipWizardChatRequest): Promise<TClipWi
 
 export function editClipWizard(payload: TClipWizardEditRequest): Promise<TClipWizardEditResponse> {
   return request.post(endpoints.clipWizardEdit(), payload);
+}
+
+export function scenePromptClipWizard(
+  payload: TClipWizardScenePromptRequest,
+): Promise<TClipWizardScenePromptResponse> {
+  return request.post(endpoints.clipWizardScenePrompt(), payload);
 }
 
 export function sceneSvgClipWizard(

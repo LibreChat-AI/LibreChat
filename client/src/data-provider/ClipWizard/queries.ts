@@ -16,6 +16,8 @@ import type {
   TClipWizardRenderResponse,
   TClipWizardValidateRequest,
   TClipWizardValidateResponse,
+  TClipWizardScenePromptRequest,
+  TClipWizardScenePromptResponse,
   TClipWizardSceneSvgRequest,
   TClipWizardSceneSvgResponse,
   TClipWizardSceneUploadRequest,
@@ -158,6 +160,16 @@ export const usePreviewClipWizardMutation = (): UseMutationResult<
 > =>
   useMutation([MutationKeys.clipWizardPreview], (payload: TClipWizardPreviewRequest) =>
     dataService.previewClipWizard(payload),
+  );
+
+/** The model writes a picture description from a scene and its neighbours; charged after a usable answer. */
+export const useScenePromptClipWizardMutation = (): UseMutationResult<
+  TClipWizardScenePromptResponse,
+  unknown,
+  TClipWizardScenePromptRequest
+> =>
+  useMutation([MutationKeys.clipWizardScenePrompt], (payload: TClipWizardScenePromptRequest) =>
+    dataService.scenePromptClipWizard(payload),
   );
 
 /** The model draws one scene picture as SVG; charged only after a usable result. */

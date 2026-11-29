@@ -222,6 +222,50 @@ describe('scene svg', () => {
   });
 });
 
+describe('scene prompt', () => {
+  const storyboard = {
+    title: 't',
+    scenes: [
+      { type: 'hook', narration: 'first' },
+      { type: 'image', narration: 'a lighthouse at dusk', image: { source: 'svg', svg: '<svg/>' } },
+      { type: 'outro', narration: 'last' },
+    ],
+  };
+  const body = { modelId: 'fast', storyboard, scene: 1 };
+
+  it('writes a description from the neighbours and charges once', async () => {
+    const { wizard, billing, open } = build([{ content: '{"description":" A lighthouse at dusk, flat style. "}' }]);
+    const reply = await wizard.scenePrompt(req(body));
+    expect(reply.status).toBe(200);
+    expect((reply.body as { prompt: string }).prompt).toBe('A lighthouse at dusk, flat style.');
+    expect(billing.record).toHaveBeenCalledTimes(1);
+    expect(open()).toBe(0);
+  });
+
+  it('refuses a scene that does not exist and an unknown model', async () => {
+    const { wizard, billing } = build([{ content: '{"description":"x"}' }]);
+    expect(code(await wizard.scenePrompt(req({ ...body, scene: 7 })))).toBe('invalid_request');
+    expect(code(await wizard.scenePrompt(req({ ...body, modelId: 'nope' })))).toBe('model_unavailable');
+    expect(billing.hold).not.toHaveBeenCalled();
+  });
+
+  it('charges nothing when the provider fails or the answer is unusable', async () => {
+    const failed = build([{ status: 500 }]);
+    expect(code(await failed.wizard.scenePrompt(req(body)))).toBe('provider_failed');
+    expect(failed.billing.record).not.toHaveBeenCalled();
+    expect(failed.open()).toBe(0);
+    const junk = build([{ content: 'no json' }, { content: 'still none' }, { content: 'nope' }]);
+    const reply = await junk.wizard.scenePrompt(req(body));
+    expect(reply.status).not.toBe(200);
+    expect(junk.billing.record).not.toHaveBeenCalled();
+  });
+
+  it('does not leak provider text', async () => {
+    const { wizard } = build([{ status: 500 }]);
+    expect(JSON.stringify((await wizard.scenePrompt(req(body))).body)).not.toContain('sk-secret');
+  });
+});
+
 describe('svg scene source', () => {
   const board = (svg: unknown) => ({
     title: 'T',

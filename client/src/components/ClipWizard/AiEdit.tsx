@@ -1,6 +1,6 @@
 import { Sparkles } from 'lucide-react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { Button, Spinner, Textarea } from '@librechat/client';
+import { Button, Dropdown, Spinner, Textarea } from '@librechat/client';
 import { useRef, useState } from 'react';
 import type {
   TClipWizardConfigResponse,
@@ -35,11 +35,45 @@ const LABELS: Record<TClipWizardEditTarget['kind'], TranslationKeys> = {
   sceneType: 'com_clipwizard_ai_ask_type',
 };
 
-/** The «ask AI» button of one part of the storyboard; it opens that part's prompt box. */
-export function AskAiButton({ target }: { target: TClipWizardEditTarget }) {
+const PARTS = ['scene', 'narration', 'onScreenText', 'sceneType'] as const;
+
+const PART_LABELS: Record<(typeof PARTS)[number], TranslationKeys> = {
+  scene: 'com_clipwizard_ai_part_scene',
+  narration: 'com_clipwizard_ai_part_narration',
+  onScreenText: 'com_clipwizard_ai_part_text',
+  sceneType: 'com_clipwizard_ai_part_type',
+};
+
+/** Quick instructions; the chosen one fills the box and can still be edited before it is sent */
+const PRESETS: TranslationKeys[] = [
+  'com_clipwizard_ai_preset_shorter',
+  'com_clipwizard_ai_preset_engaging',
+  'com_clipwizard_ai_preset_simpler',
+  'com_clipwizard_ai_preset_formal',
+];
+
+/**
+ * The «ask AI» button. The whole clip and each scene get one clearly labelled button; a scene's
+ * button opens a box where the user chooses what to change. The narration field only carries a
+ * small rewrite icon (`compact`).
+ */
+export function AskAiButton({
+  target,
+  compact = false,
+}: {
+  target: TClipWizardEditTarget;
+  compact?: boolean;
+}) {
   const localize = useLocalize();
   const [open, setOpen] = useAtom(clipWizardAiEditAtom);
-  const active = open != null && sameTarget(open.target, target);
+  /** The scene button counts as active for any field of that scene */
+  const active =
+    open != null &&
+    (compact
+      ? sameTarget(open.target, target)
+      : open.target.kind === 'storyboard'
+        ? target.kind === 'storyboard'
+        : target.kind !== 'storyboard' && open.target.scene === target.scene);
   const label = localize(LABELS[target.kind], {
     0: target.kind === 'storyboard' ? '' : target.scene + 1,
   });
@@ -49,11 +83,12 @@ export function AskAiButton({ target }: { target: TClipWizardEditTarget }) {
       variant="outline"
       aria-label={label}
       aria-pressed={active}
+      title={label}
       data-testid={`clipwizard-ai-ask-${target.kind}${target.kind === 'storyboard' ? '' : `-${target.scene}`}`}
       onClick={() => setOpen(active ? null : { target, instruction: '' })}
     >
       <Sparkles className="size-4" aria-hidden="true" />
-      <span aria-hidden="true">{localize('com_clipwizard_ai_short')}</span>
+      {compact ? null : <span aria-hidden="true">{label}</span>}
     </Button>
   );
 }
@@ -161,6 +196,39 @@ function AiPrompt({
       data-testid="clipwizard-ai-box"
       className="border-border-light flex flex-col gap-2 rounded-lg border p-2"
     >
+      {target.kind !== 'storyboard' ? (
+        <div className="flex flex-col gap-1 text-sm">
+          <span id={`clipwizard-ai-part-${target.scene}`}>
+            {localize('com_clipwizard_ai_part_label')}
+          </span>
+          <Dropdown
+            value={target.kind}
+            onChange={(value) =>
+              setOpen({
+                target: { kind: value as typeof PARTS[number], scene: target.scene },
+                instruction,
+              })
+            }
+            options={PARTS.map((part) => ({ value: part, label: localize(PART_LABELS[part]) }))}
+            aria-labelledby={`clipwizard-ai-part-${target.scene}`}
+            testId="clipwizard-ai-part"
+            variant="field"
+          />
+        </div>
+      ) : null}
+      <div className="flex flex-wrap gap-1" data-testid="clipwizard-ai-presets">
+        {PRESETS.map((preset) => (
+          <Button
+            key={preset}
+            size="sm"
+            variant="outline"
+            disabled={edit.isLoading}
+            onClick={() => setOpen({ target, instruction: localize(preset) })}
+          >
+            {localize(preset)}
+          </Button>
+        ))}
+      </div>
       <label className="flex flex-col gap-1 text-sm">
         {localize('com_clipwizard_ai_prompt_label')}
         <Textarea

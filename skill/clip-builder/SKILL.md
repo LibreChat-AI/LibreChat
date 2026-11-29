@@ -111,3 +111,12 @@ the narration.
 - One clip renders at a time per user; a 60 s clip takes a few minutes.
 - The clip itself costs nothing beyond the chat's tokens; AI images are charged like the image
   tool.
+
+## Wizard AI controls (0.40.38)
+
+In the wizard storyboard step, the user asks the AI to change the whole clip or one scene through
+one labelled button each; a scene's box picks what to change (scene, narration, on-screen text,
+scene type) and offers presets. A scene picture description starts empty and is never written or
+paid for without a button press. `POST /api/clip/wizard/scene-prompt` writes a description from the
+previous, current and next scene on request only.
+

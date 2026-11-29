@@ -7,6 +7,26 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.38] - 2026-12-09
+
+### Changed
+- **Clearer AI controls in the clip wizard**: one labelled «ask AI» button for the whole clip and
+  one per scene. The scene box has a «what to change» selector (scene, narration, on-screen text,
+  scene type) and quick presets; narration keeps one small rewrite icon, and move up/down/delete
+  sit behind a «...» menu.
+- **Scene pictures**: the description starts empty and nothing is written or spent unasked. One
+  «generate image» button covers SVG and AI pictures; there is no «SVG for all scenes» button. The
+  AI picture cost shown is that of the selected image model. Source and description persist
+  across step switches.
+
+### Added
+- `POST /api/clip/wizard/scene-prompt`: writes a picture description from the previous, current
+  and next scene, only on request, charged at the model's token rates after a usable answer.
+
+### Fixed
+- `config/librechat.saas.yaml` voices: ElevenLabs moved from `eleven-v3` to `eleven-v4` and Gemini
+  from `pcm` to `wav`; a new test checks every voice against the TTS registry. Not heard.
+
 ## [0.40.37] - 2026-12-08
 
 ### Added

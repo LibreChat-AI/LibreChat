@@ -67,6 +67,9 @@ const estimateOk = {
   render: { durationSec: 30, estimatedSec: 60, timeoutSec: 600, fits: true },
 };
 
+const openMenus = () =>
+  screen.getAllByTestId(/^clipwizard-scene-menu-/).forEach((button) => fireEvent.click(button));
+
 describe('ClipWizard manual edits', () => {
   beforeEach(() => {
     [mockValidate, mockEstimate, mockModel].forEach((fn) => fn.mockReset());
@@ -76,6 +79,7 @@ describe('ClipWizard manual edits', () => {
 
   it('reorders, deletes and edits without any request and needs a new check each time', () => {
     const store = mount();
+    openMenus();
     check();
     expect(screen.getByTestId('clipwizard-valid')).toBeInTheDocument();
     mockValidate.mockClear();
@@ -125,6 +129,7 @@ describe('ClipWizard manual edits', () => {
 
   it('disables move and delete at the edges', () => {
     mount();
+    openMenus();
     expect(screen.getByRole('button', { name: /com_clipwizard_scene_up.*1/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: /com_clipwizard_scene_down.*3/ })).toBeDisabled();
   });
