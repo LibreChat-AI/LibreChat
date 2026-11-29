@@ -60,6 +60,7 @@ const file: Schema<IMongoFile> = new Schema(
       type: String,
       required: true,
     },
+    originalName: String,
     filepath: {
       type: String,
       required: true,

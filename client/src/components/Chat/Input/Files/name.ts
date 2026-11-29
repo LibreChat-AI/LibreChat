@@ -2,9 +2,10 @@ import { FileContext, getDocumentFileExtension } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 
 export function displayName(
-  file: Pick<TFile, 'filename' | 'file_id' | 'context' | 'type'>,
+  file: Pick<TFile, 'filename' | 'originalName' | 'file_id' | 'context' | 'type'>,
   unnamed: string,
 ): string {
+  if (file.originalName?.trim()) return file.originalName;
   const prefix = file.file_id + '-';
   if (
     file.context === FileContext.image_generation &&

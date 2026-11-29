@@ -13,6 +13,13 @@ describe('file display names', () => {
     expect(displayName({ ...generated, filename }, 'Unnamed file')).toBe(name);
   });
 
+  it('prefers the saved original, including a genuine ID prefix', () => {
+    const originalName = 'image-id-original.png';
+    expect(displayName({ ...generated, originalName, filename: 'stored.png' }, 'Unnamed')).toBe(
+      originalName,
+    );
+  });
+
   it('keeps the original name of an uploaded image', () => {
     const file = {
       ...generated,

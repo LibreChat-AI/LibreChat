@@ -53,7 +53,8 @@ describe('saveBase64Image records the media type of the bytes it saves', () => {
     const file = await save(dataUrl('image/svg+xml', svg));
 
     expect(file.type).toBe('image/png');
-    expect(file.filename).toBe('tool_img_abc.png');
+    expect(file.filename).toBe('file-1-tool_img_abc.png');
+    expect(file.originalName).toBe('tool_img_abc.png');
     expect(file.filepath).toBe('/images/user-1/file-1-tool_img_abc.png');
     expect(db.createFile).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'image/png' }),
@@ -71,7 +72,8 @@ describe('saveBase64Image records the media type of the bytes it saves', () => {
     const file = await save(dataUrl('image/png', png));
 
     expect(file.type).toBe('image/png');
-    expect(file.filename).toBe('tool_img_abc.png');
+    expect(file.filename).toBe('file-1-tool_img_abc.png');
+    expect(file.originalName).toBe('tool_img_abc.png');
     expect(file.filepath).toBe('/images/user-1/file-1-tool_img_abc.png');
   });
 
@@ -85,7 +87,8 @@ describe('saveBase64Image records the media type of the bytes it saves', () => {
     const file = await save(dataUrl('image/png', webp));
 
     expect(file.type).toBe('image/webp');
-    expect(file.filename).toBe('tool_img_abc.webp');
+    expect(file.filename).toBe('file-1-tool_img_abc.webp');
+    expect(file.originalName).toBe('tool_img_abc.webp');
     expect(file.filepath).toBe('/images/user-1/file-1-tool_img_abc.webp');
   });
 
