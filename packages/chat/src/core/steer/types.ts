@@ -186,8 +186,10 @@ export type DrainAfterAbort = {
 export type DetachedRun = {
   clientRequestId?: string;
   isRegenerate?: boolean;
-  /** The user message the run answers, as the server named it. */
+  /** The user message the run answers, or its local ID until the first stream frame. */
   userMessageId: string;
+  /** The first POST can name its server-assigned reply before the stream names its parent. */
+  confirmedResponseMessageId?: string;
   /** The response placeholder's id, when the submission carried one. */
   responseMessageId?: string;
   /** The run's generation epoch. It dates the run's response and lets the queue drain match

@@ -99,9 +99,16 @@ export function resolveDetachedRunEnd(
   terminal?: Agents.TerminalOutcome,
 ): RunEnd | null {
   const epoch = run.generationCreatedAt;
+  // A detached first start can miss the frame naming the server's user message.
+  const confirmedReply = run.confirmedResponseMessageId;
+  const userMessageId = confirmedReply
+    ? messages?.find((row) => row.messageId === confirmedReply && row.isCreatedByUser === false)
+        ?.parentMessageId
+    : run.userMessageId;
   if (terminal != null) {
     if (
-      (epoch != null && terminal.userMessageId !== run.userMessageId) ||
+      (epoch != null && userMessageId != null && terminal.userMessageId !== userMessageId) ||
+      (confirmedReply != null && terminal.responseMessageId !== confirmedReply) ||
       (epoch != null
         ? terminal.createdAt !== epoch
         : run.clientRequestId == null || run.clientRequestId !== terminal.clientRequestId) ||
@@ -129,18 +136,18 @@ export function resolveDetachedRunEnd(
       ...(terminal.status === 'complete' && { responseMessageId: terminal.responseMessageId }),
     };
   }
-  if (epoch == null || run.isRegenerate) return null;
+  if (epoch == null || run.isRegenerate || !userMessageId) return null;
   const responses = (messages ?? []).filter(
     (message) =>
       message.isCreatedByUser === false &&
-      message.parentMessageId === run.userMessageId &&
+      message.parentMessageId === userMessageId &&
       writtenAt(message) >= epoch,
   );
   /** A fresh turn's placeholder is the user message id padded with `_`, which names no response;
    *  a real id is matched exactly first, since persisted ids may themselves end in `_`. */
-  const exact = run.responseMessageId;
+  const exact = confirmedReply ?? run.responseMessageId;
   const unpadded = exact?.replace(/_+$/, '');
-  const namesResponse = exact != null && unpadded !== run.userMessageId;
+  const namesResponse = exact != null && unpadded !== userMessageId;
   let response: TMessage | undefined;
   if (namesResponse) {
     response =

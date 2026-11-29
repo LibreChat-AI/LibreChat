@@ -161,13 +161,14 @@ export default function useResumablePane({
           submission.clientRequestId ?? submission.userMessage.messageId,
           conversationId,
         ),
-      settleFirstQueue: (submission, conversationId, generationCreatedAt) => {
+      settleFirstQueue: (submission, conversationId, generationCreatedAt, responseMessageId) => {
         const request = submission.clientRequestId ?? submission.userMessage.messageId;
         if (settleFirstQueue(jotaiStore, request, conversationId) && conversationId) {
           jotaiStore.set(detachedRunByConvoId(conversationId), {
             generationCreatedAt,
             clientRequestId: submission.clientRequestId,
             userMessageId: submission.userMessage.messageId,
+            confirmedResponseMessageId: responseMessageId,
           });
           requestDetachedResume(jotaiStore, conversationId);
         }

@@ -225,6 +225,7 @@ export interface ResumableQueue {
     submission: TSubmission,
     conversationId: string | null,
     generationCreatedAt?: number,
+    responseMessageId?: string,
   ) => void;
   /** Records a run the pane left while it was still generating. */
   rememberDetachedRun: (conversationId: string, run: DetachedRun) => void;

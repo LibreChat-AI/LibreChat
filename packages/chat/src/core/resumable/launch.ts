@@ -79,12 +79,20 @@ export async function startGeneration(
       if (signal?.aborted) {
         const owner = getStartGenerationConversationId(data) ?? getStartGenerationStreamId(data);
         if (owner && !transportSignal?.aborted && !isUnnegotiatedV2StartControl(data)) {
+          const original = !isReplacedStartResponse(data);
+          const responseMessageId =
+            original &&
+            data &&
+            typeof data === 'object' &&
+            'responseMessageId' in data &&
+            typeof data.responseMessageId === 'string'
+              ? data.responseMessageId
+              : undefined;
           host.queue.settleFirstQueue?.(
             currentSubmission,
             owner,
-            isReplacedStartResponse(data)
-              ? undefined
-              : (getStartGenerationCreatedAt(data) ?? undefined),
+            original ? (getStartGenerationCreatedAt(data) ?? undefined) : undefined,
+            responseMessageId,
           );
         }
         return null;

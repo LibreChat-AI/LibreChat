@@ -189,7 +189,11 @@ describe('mountSubmission', () => {
           new Promise((resolve, reject) => {
             finish = () =>
               result === 'started'
-                ? resolve({ streamId: 'late-conversation', generationCreatedAt: 1234 })
+                ? resolve({
+                    streamId: 'late-conversation',
+                    generationCreatedAt: 1234,
+                    responseMessageId: 'reply',
+                  })
                 : reject({ response: { status: result === 'refused' ? 400 : 503 } });
           }),
         );
@@ -203,7 +207,12 @@ describe('mountSubmission', () => {
         await flush();
         if (result === 'uncertain') expect(settleFirstQueue).not.toHaveBeenCalled();
         else if (result === 'started')
-          expect(settleFirstQueue).toHaveBeenCalledWith(newChat, 'late-conversation', 1234);
+          expect(settleFirstQueue).toHaveBeenCalledWith(
+            newChat,
+            'late-conversation',
+            1234,
+            'reply',
+          );
         else expect(settleFirstQueue).toHaveBeenCalledWith(newChat, null);
         expect(host.pane.replaceNewConversationUrl).not.toHaveBeenCalled();
         expect(host.start).toHaveBeenCalledTimes(1);
