@@ -23,16 +23,19 @@ export type {
 } from './components/contentTypes';
 export { partRenderers, extendPartRenderers } from './components/partRenderers';
 export { ParallelColumns, ParallelContentRenderer } from './components/Parallel';
+export { default as ColumnHeader } from './components/ColumnHeader';
 export {
   withFullToolCall,
   PreviewedToolCallPart,
   isPreviewedToolCallPart,
 } from './components/parts/hydration';
+export type { ParallelColumnsProps, ParallelContentRendererProps } from './components/Parallel';
 export type {
-  ParallelColumnsProps,
   ParallelColumnHeaderProps,
-  ParallelContentRendererProps,
-} from './components/Parallel';
+  ColumnBranchOutcome,
+  UseColumnBranch,
+  ColumnBranch,
+} from './components/ColumnHeader';
 export { default as Text } from './components/Text';
 export { default as Summary } from './components/Summary';
 export { default as EmptyText } from './components/EmptyText';

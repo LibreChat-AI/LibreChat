@@ -1242,6 +1242,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
           isSubmitting={effectiveIsSubmitting}
           renderPart={renderPart}
           renderColumnHeader={slots.renderColumnHeader}
+          useColumnBranch={slots.useColumnBranch}
           renderResumeAttribution={renderResumeAttribution}
           showDecorations={!nestedActivityPhase && !continuation}
           contentIndexOffset={contentIndexOffset}

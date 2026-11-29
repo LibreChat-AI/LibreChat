@@ -6,11 +6,11 @@ import type {
   TAttachment,
 } from 'librechat-data-provider';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
+import type { ParallelColumnHeaderProps, UseColumnBranch } from './ColumnHeader';
 import type { ToolCallGroupExpansionState } from './parts/ToolCallGroup';
 import type { WorkspaceChangeAttachment } from '../core/attachments';
 import type { ToolCallStepOwners } from '../core/parts/owners';
 import type { MCPAppResourceOccurrence } from '../core/apps';
-import type { ParallelColumnHeaderProps } from './Parallel';
 import type { PartRenderers } from './partTypes';
 
 /** What the content renderer hands a host's editor for a message in edit mode. */
@@ -56,8 +56,17 @@ export type ContentPartsSlots = {
   renderEdit?: (props: ContentEditProps) => ReactNode;
   /** Draws the sources of a web search above a reply that splits into columns. */
   renderSources?: (props: { messageId: string; conversationId?: string }) => ReactNode;
-  /** Draws the header of one column where agents ran side by side. */
+  /**
+   * Draws the header of one column where agents ran side by side, in place of the package's
+   * (`ColumnHeader`: the agent's icon and name, and the time of the message).
+   */
   renderColumnHeader?: (props: ParallelColumnHeaderProps) => ReactNode;
+  /**
+   * A hook that starts a conversation branched from one agent's column, and calls the outcome it
+   * is given once the branch settles. The package's column header calls it on every render and
+   * draws its branch button from it; without it that header has no button.
+   */
+  useColumnBranch?: UseColumnBranch;
   /**
    * A hook that asks the server, in batches, which subagent transcripts hold the given files:
    * one a background task delivers after the message loaded names a child call the loaded

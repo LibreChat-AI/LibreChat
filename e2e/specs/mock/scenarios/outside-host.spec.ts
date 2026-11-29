@@ -89,15 +89,9 @@ const GAPS: Gap[] = [
     }),
   },
   {
-    id: 'parallel-column-header',
-    why: "Agents that ran side by side get a column header (the agent's name and a branch button) only from the `renderColumnHeader` slot. Closed by a default header in the package.",
-    matches: elements('parallel', {
-      missing: [
-        'span:agent_lane_one',
-        'span:agent_lane_two',
-        'button:Create branch from this response',
-      ],
-    }),
+    id: 'column-branch',
+    why: "The header of a column where agents ran side by side offers a branch from that agent's reply only through the `useColumnBranch` slot, which LibreChat backs with its server. A page with no server has no branch to offer, so its header has the agent's icon, name and time and no button. A capability of the host, listed so the check notices if the default changes.",
+    matches: elements('parallel', { missing: ['button:Create branch from this response'] }),
   },
   {
     id: 'subagent-panel',
