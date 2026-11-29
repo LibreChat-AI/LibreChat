@@ -45,7 +45,7 @@ const iconButtonVariants: (props?: IconButtonVariantProps & ClassProp) => string
         ),
       },
       size: {
-        xs: 'size-theme-target',
+        xs: 'size-theme-icon-button-xs',
         sm: 'size-theme-icon-button-sm',
         md: 'size-theme-control',
         lg: 'size-theme-button',

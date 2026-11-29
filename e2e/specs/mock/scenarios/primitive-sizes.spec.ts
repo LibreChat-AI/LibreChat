@@ -174,8 +174,13 @@ test.describe('primitive size roles', () => {
       root.style.fontSize = '10px';
     });
     expect(await probeStyle(page, 'min-w-theme-tab', 'min-width')).toBe('24px');
-    expect(await probeStyle(page, 'size-theme-target', 'width')).toBe('24px');
+    expect(await probeStyle(page, 'size-theme-icon-button-xs', 'width')).toBe('24px');
     expect(await probeStyle(page, 'h-theme-button-xs', 'height')).toBe('24px');
     expect(await probeStyle(page, 'size-theme-icon-button-sm', 'width')).toBe('24px');
+
+    await page.locator('html').evaluate((root) => {
+      root.style.fontSize = '20px';
+    });
+    expect(await probeStyle(page, 'size-theme-icon-button-xs', 'width')).toBe('30px');
   });
 });

@@ -77,7 +77,7 @@ module.exports = {
           'max(var(--theme-switch-width, 2.75rem), var(--theme-switch-height, 1.5rem))',
       },
       spacing: {
-        'theme-target': '24px',
+        'theme-icon-button-xs': 'max(calc(var(--spacing, 0.25rem) * 6), 24px)',
         'theme-compact': 'var(--theme-space-compact, 0.375rem)',
         'theme-normal': 'var(--theme-space-normal, 0.75rem)',
         'theme-control': 'var(--theme-control-height, 2.25rem)',
