@@ -16,6 +16,7 @@ const RESOURCE_MANAGEMENT_FIELDS: Permissions[] = [
 const RESOURCE_PERMISSION_TYPES: PermissionTypes[] = [
   PermissionTypes.MCP_SERVERS,
   PermissionTypes.REMOTE_AGENTS,
+  PermissionTypes.AGENT_EVENTS,
 ];
 
 describe('roleDefaults', () => {
@@ -90,7 +91,8 @@ describe('roleDefaults', () => {
           permType === PermissionTypes.PROMPTS ||
           permType === PermissionTypes.AGENTS ||
           permType === PermissionTypes.SKILLS ||
-          permType === PermissionTypes.SHARED_LINKS;
+          permType === PermissionTypes.SHARED_LINKS ||
+          permType === PermissionTypes.SCHEDULES;
 
         expect({
           permType,

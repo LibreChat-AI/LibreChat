@@ -1,5 +1,5 @@
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import { EnvHttpProxyAgent, ProxyAgent } from 'undici';
+import { Agent, EnvHttpProxyAgent, Pool, ProxyAgent } from 'undici';
 import type { AxiosRequestConfig, AxiosProxyConfig } from 'axios';
 import type { Dispatcher } from 'undici';
 
@@ -15,8 +15,8 @@ type ProxyResolution = {
   bypassed: boolean;
 };
 
-let envProxyDispatcher: EnvHttpProxyAgent | undefined;
-let envProxyDispatcherKey: string | undefined;
+const directDispatchers = new Map<string, Agent>();
+const envProxyDispatchers = new Map<string, EnvHttpProxyAgent>();
 const explicitDispatchers = new Map<string, ProxyAgent>();
 const httpsProxyAgents = new Map<string, HttpsProxyAgentInstance>();
 
@@ -47,38 +47,105 @@ function getProxyConfigKey(config: ProxyEnvConfig): string {
   return [config.httpProxy ?? '', config.httpsProxy ?? '', config.noProxy ?? ''].join('|');
 }
 
-export function getEnvProxyDispatcher(): Dispatcher | undefined {
-  const proxyConfig = getProxyEnvConfig();
-  if (!proxyConfig) return undefined;
-
-  const key = getProxyConfigKey(proxyConfig);
-  if (!envProxyDispatcher || envProxyDispatcherKey !== key) {
-    envProxyDispatcher = new EnvHttpProxyAgent(proxyConfig);
-    envProxyDispatcherKey = key;
-  }
-
-  return envProxyDispatcher;
+export interface DispatcherTimeoutOptions {
+  bodyTimeout?: number;
+  headersTimeout?: number;
 }
 
-function getExplicitProxyDispatcher(proxyUrl: string): Dispatcher {
-  const cached = explicitDispatchers.get(proxyUrl);
+/** Discard extra runtime properties too: TypeScript cannot prevent structurally wider callers. */
+function pickDispatcherTimeouts({
+  bodyTimeout,
+  headersTimeout,
+}: DispatcherTimeoutOptions): DispatcherTimeoutOptions {
+  return {
+    ...(bodyTimeout != null ? { bodyTimeout } : {}),
+    ...(headersTimeout != null ? { headersTimeout } : {}),
+  };
+}
+
+function getDispatcherOptionsKey(options: DispatcherTimeoutOptions): string {
+  return `${options.bodyTimeout ?? ''}|${options.headersTimeout ?? ''}`;
+}
+
+/** How long undici's own client waits for a proxy to answer CONNECT unless it is told otherwise. */
+const TUNNEL_HEADERS_TIMEOUT_MS = 300_000;
+
+/**
+ * `ProxyAgent` opens each CONNECT tunnel through a client it builds from `{ connect }` alone, so
+ * `headersTimeout` bounds the request inside the tunnel but not the handshake with the proxy. A
+ * proxy that accepts the connection and never answers then holds the handshake open for undici's
+ * 300 s default, however short the timeout configured for the request. This gives that client the
+ * configured headers timeout. It only tightens the handshake: a disabled or longer timeout keeps
+ * the default, so a hung proxy never waits longer than it did before.
+ */
+export function getTunnelOptions({
+  headersTimeout,
+}: DispatcherTimeoutOptions): Pick<ProxyAgent.Options, 'clientFactory'> {
+  if (!headersTimeout || headersTimeout >= TUNNEL_HEADERS_TIMEOUT_MS) return {};
+  return { clientFactory: (origin, opts) => new Pool(origin, { ...opts, headersTimeout }) };
+}
+
+export function getDirectDispatcher(options: DispatcherTimeoutOptions = {}): Dispatcher {
+  options = pickDispatcherTimeouts(options);
+  const key = getDispatcherOptionsKey(options);
+  const cached = directDispatchers.get(key);
   if (cached) return cached;
 
-  const dispatcher = new ProxyAgent(proxyUrl);
-  explicitDispatchers.set(proxyUrl, dispatcher);
+  const dispatcher = new Agent(options);
+  directDispatchers.set(key, dispatcher);
   return dispatcher;
 }
 
-export function getProxyDispatcher(proxyUrl?: string | null): Dispatcher | undefined {
+export function getEnvProxyDispatcher(
+  options: DispatcherTimeoutOptions = {},
+): Dispatcher | undefined {
+  options = pickDispatcherTimeouts(options);
+  const proxyConfig = getProxyEnvConfig();
+  if (!proxyConfig) return undefined;
+
+  const key = `${getProxyConfigKey(proxyConfig)}|${getDispatcherOptionsKey(options)}`;
+  const cached = envProxyDispatchers.get(key);
+  if (cached) return cached;
+
+  const dispatcher = new EnvHttpProxyAgent({
+    ...proxyConfig,
+    ...options,
+    ...getTunnelOptions(options),
+  });
+  envProxyDispatchers.set(key, dispatcher);
+  return dispatcher;
+}
+
+function getExplicitProxyDispatcher(
+  proxyUrl: string,
+  options: DispatcherTimeoutOptions,
+): Dispatcher {
+  options = pickDispatcherTimeouts(options);
+  const key = `${proxyUrl}|${getDispatcherOptionsKey(options)}`;
+  const cached = explicitDispatchers.get(key);
+  if (cached) return cached;
+
+  const dispatcher =
+    Object.keys(options).length === 0
+      ? new ProxyAgent(proxyUrl)
+      : new ProxyAgent({ uri: proxyUrl, ...options, ...getTunnelOptions(options) });
+  explicitDispatchers.set(key, dispatcher);
+  return dispatcher;
+}
+
+export function getProxyDispatcher(
+  proxyUrl?: string | null,
+  options: DispatcherTimeoutOptions = {},
+): Dispatcher | undefined {
   const trimmedProxy = proxyUrl?.trim();
-  if (!trimmedProxy) return getEnvProxyDispatcher();
+  if (!trimmedProxy) return getEnvProxyDispatcher(options);
 
   const proxyConfig = getProxyEnvConfig();
   if (proxyConfig?.httpProxy === trimmedProxy && proxyConfig?.httpsProxy === trimmedProxy) {
-    return getEnvProxyDispatcher();
+    return getEnvProxyDispatcher(options);
   }
 
-  return getExplicitProxyDispatcher(trimmedProxy);
+  return getExplicitProxyDispatcher(trimmedProxy, options);
 }
 
 function parseUrl(value: string | URL | undefined): URL | undefined {

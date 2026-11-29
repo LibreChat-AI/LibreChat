@@ -129,7 +129,7 @@ export default function SharedImages() {
                   href={`/c/${row.original.conversationId}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex h-8 w-8 items-center justify-center rounded-md p-0 transition-colors hover:bg-surface-hover focus:outline-none focus:ring-2 focus:ring-ring"
+                  className="hover:bg-surface-hover focus:ring-ring flex h-8 w-8 items-center justify-center rounded-md p-0 transition-colors focus:ring-2 focus:outline-none"
                   aria-label={localize('com_ui_open_source_chat_new_tab_title', {
                     title: row.original.shareTitle || localize('com_ui_untitled'),
                   })}
@@ -143,7 +143,7 @@ export default function SharedImages() {
               render={
                 <Button
                   variant="ghost"
-                  className="h-8 w-8 p-0 hover:bg-surface-hover"
+                  className="hover:bg-surface-hover h-8 w-8 p-0"
                   onClick={() => {
                     setRevokeRow(row.original);
                     setIsRevokeOpen(true);
@@ -176,19 +176,19 @@ export default function SharedImages() {
 
         <OGDialogContent
           title={localize('com_nav_shared_images')}
-          className="w-11/12 max-w-4xl bg-background text-text-primary shadow-2xl"
+          className="bg-background text-text-primary w-11/12 max-w-4xl shadow-2xl"
         >
           <OGDialogHeader>
             <OGDialogTitle>{localize('com_nav_shared_images')}</OGDialogTitle>
           </OGDialogHeader>
           {isLoading && <Spinner className="mx-auto h-6 w-6" />}
           {!isLoading && isError && (
-            <p className="py-6 text-center text-sm text-text-secondary">
+            <p className="text-text-secondary py-6 text-center text-sm">
               {localize('com_ui_shared_images_load_error')}
             </p>
           )}
           {!isLoading && !isError && allImages.length === 0 && (
-            <p className="py-6 text-center text-sm text-text-secondary">
+            <p className="text-text-secondary py-6 text-center text-sm">
               {localize('com_ui_shared_images_empty')}
             </p>
           )}

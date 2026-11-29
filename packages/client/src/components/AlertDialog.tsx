@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { JSX } from 'react/jsx-runtime';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
-import { cn } from '~/utils';
+import { usePortalContainer } from '../Providers/PortalContext';
+import { useDialogDepth } from './OriginalDialog';
+import { cn, disabledFillClasses } from '~/utils';
 
 const AlertDialog: React.FC<AlertDialogPrimitive.AlertDialogProps> = AlertDialogPrimitive.Root;
 
@@ -11,28 +13,47 @@ const AlertDialogTrigger: React.ForwardRefExoticComponent<
 
 type AlertPortalProps = AlertDialogPrimitive.AlertDialogPortalProps & { className?: string };
 
-const AlertDialogPortal = ({ className = '', children, ...props }: AlertPortalProps) => (
-  <AlertDialogPrimitive.Portal className={cn(className)} {...(props as AlertPortalProps)}>
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
-      {children}
-    </div>
-  </AlertDialogPrimitive.Portal>
-);
+const AlertDialogPortal = ({ className = '', children, container, ...props }: AlertPortalProps) => {
+  const fallback = usePortalContainer();
+  const dialogDepth = useDialogDepth();
+  const zIndex = dialogDepth > 0 ? 190 + (dialogDepth - 1) * 60 : 50;
+
+  return (
+    <AlertDialogPrimitive.Portal
+      className={cn(className)}
+      container={container ?? fallback}
+      {...(props as AlertPortalProps)}
+    >
+      <div
+        className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
+        style={{ zIndex }}
+      >
+        {children}
+      </div>
+    </AlertDialogPrimitive.Portal>
+  );
+};
 AlertDialogPortal.displayName = AlertDialogPrimitive.Portal.displayName;
 
 const AlertDialogOverlay = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Overlay>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Overlay>
->(({ className = '', ...props }, ref) => (
-  <AlertDialogPrimitive.Overlay
-    className={cn(
-      'fixed inset-0 z-50 bg-gray-500/90 transition-opacity animate-in fade-in dark:bg-gray-800/90',
-      className,
-    )}
-    {...props}
-    ref={ref}
-  />
-));
+>(({ className = '', style, ...props }, ref) => {
+  const dialogDepth = useDialogDepth();
+  const zIndex = dialogDepth > 0 ? 190 + (dialogDepth - 1) * 60 : 50;
+
+  return (
+    <AlertDialogPrimitive.Overlay
+      className={cn(
+        'bg-scrim-alert animate-in fade-in fixed inset-0 z-50 transition-opacity',
+        className,
+      )}
+      style={{ ...style, zIndex }}
+      {...props}
+      ref={ref}
+    />
+  );
+});
 AlertDialogOverlay.displayName = AlertDialogPrimitive.Overlay.displayName;
 
 const AlertDialogContent: React.ForwardRefExoticComponent<
@@ -41,27 +62,34 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
 > = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content>
->(({ className = '', ...props }, ref) => (
-  <AlertDialogPortal>
-    <AlertDialogOverlay />
-    <AlertDialogPrimitive.Content
-      ref={ref}
-      className={cn(
-        'fixed z-50 grid w-full max-w-lg scale-100 gap-4 bg-white p-6 opacity-100 animate-in fade-in-90 slide-in-from-bottom-10 sm:rounded-lg sm:zoom-in-90 sm:slide-in-from-bottom-0 md:w-full',
-        'dark:bg-gray-900',
-        className,
-      )}
-      {...props}
-    />
-  </AlertDialogPortal>
-));
+>(({ className = '', style, ...props }, ref) => {
+  const dialogDepth = useDialogDepth();
+  const zIndex = dialogDepth > 0 ? 200 + (dialogDepth - 1) * 60 : 50;
+
+  return (
+    <AlertDialogPortal>
+      <AlertDialogOverlay />
+      <AlertDialogPrimitive.Content
+        ref={ref}
+        className={cn(
+          /** The dialog surface is otherwise borderless: in high contrast it sits on
+           *  a canvas of its own colour, so it needs a drawn edge. */
+          'bg-surface-dialog animate-in fade-in-90 slide-in-from-bottom-10 high-contrast:border high-contrast:border-solid high-contrast:border-border-medium sm:zoom-in-90 sm:slide-in-from-bottom-0 fixed z-50 grid w-full max-w-lg scale-100 gap-4 rounded-t-2xl p-6 opacity-100 max-sm:pb-[calc(--spacing(6)+env(safe-area-inset-bottom,0px))] sm:rounded-lg md:w-full',
+          className,
+        )}
+        style={{ ...style, zIndex }}
+        {...props}
+      />
+    </AlertDialogPortal>
+  );
+});
 AlertDialogContent.displayName = AlertDialogPrimitive.Content.displayName;
 
 const AlertDialogHeader: {
   ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element;
   displayName: string;
 } = ({ className = '', ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element => (
-  <div className={cn('flex flex-col space-y-2 text-center sm:text-left', className)} {...props} />
+  <div className={cn('flex flex-col space-y-2 text-center sm:text-start', className)} {...props} />
 );
 AlertDialogHeader.displayName = 'AlertDialogHeader';
 
@@ -88,7 +116,7 @@ const AlertDialogTitle: React.ForwardRefExoticComponent<
 >(({ className = '', ...props }, ref) => (
   <AlertDialogPrimitive.Title
     ref={ref}
-    className={cn('text-lg font-semibold text-gray-900', 'dark:text-gray-50', className)}
+    className={cn('text-text-primary font-display text-lg font-semibold', className)}
     {...props}
   />
 ));
@@ -106,7 +134,7 @@ const AlertDialogDescription: React.ForwardRefExoticComponent<
 >(({ className = '', ...props }, ref) => (
   <AlertDialogPrimitive.Description
     ref={ref}
-    className={cn('text-sm text-gray-500', 'dark:text-gray-400', className)}
+    className={cn('text-text-secondary text-sm', className)}
     {...props}
   />
 ));
@@ -125,7 +153,8 @@ const AlertDialogAction: React.ForwardRefExoticComponent<
   <AlertDialogPrimitive.Action
     ref={ref}
     className={cn(
-      'inline-flex h-10 items-center justify-center rounded-md bg-gray-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-gray-100 dark:focus:ring-gray-400 dark:focus:ring-offset-gray-900',
+      'bg-surface-inverted text-text-inverted hover:bg-surface-inverted-hover focus:ring-focus-control inline-flex h-10 items-center justify-center rounded-md px-4 py-2 text-sm font-semibold transition-colors focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
+      disabledFillClasses,
       className,
     )}
     {...props}
@@ -146,7 +175,8 @@ const AlertDialogCancel: React.ForwardRefExoticComponent<
   <AlertDialogPrimitive.Cancel
     ref={ref}
     className={cn(
-      'mt-2 inline-flex h-10 items-center justify-center rounded-md border border-gray-200 bg-transparent px-4 py-2 text-sm font-semibold text-gray-900 transition-colors hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:text-gray-100 dark:hover:bg-gray-800 dark:focus:ring-gray-400 dark:focus:ring-offset-gray-900 sm:mt-0',
+      'border-border-light text-text-primary hover:bg-surface-hover focus:ring-focus-control mt-2 inline-flex h-10 items-center justify-center rounded-md border bg-transparent px-4 py-2 text-sm font-semibold transition-colors focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 sm:mt-0',
+      disabledFillClasses,
       className,
     )}
     {...props}

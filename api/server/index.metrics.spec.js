@@ -1,9 +1,13 @@
 const fs = require('fs');
+const { promisify } = require('util');
+const express = require('express');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
 
 jest.mock('~/server/services/Config', () => ({
+  attachAuditPolicy: (_req, _res, next) => next(),
+  syncStaticTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
     paths: {
@@ -15,6 +19,7 @@ jest.mock('~/server/services/Config', () => ({
     fileStrategy: 'local',
     imageOutputType: 'PNG',
   }),
+  mergeAppTools: jest.fn().mockResolvedValue(undefined),
   setCachedTools: jest.fn(),
 }));
 
@@ -32,11 +37,28 @@ jest.mock('~/config', () => ({
   }),
 }));
 
+jest.mock('~/server/services/Agents/triggers', () => ({
+  initializeAgentTriggerService: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('~/server/services/Events/reconcile', () => ({
+  initialize: jest.fn(),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('~/server/services/Schedules', () => ({
+  initializeScheduleEngine: jest.fn().mockResolvedValue(undefined),
+}));
+
+// A cold Jest cache (a fresh CI runner, the Change Quality coverage job) boots this in over 30 s,
+// and in over 60 s on a busy host.
+const BOOT_TIMEOUT_MS = 120_000;
+
 describe('Server metrics route', () => {
   jest.setTimeout(30_000);
 
   let mongoServer;
   let app;
+  let server;
 
   const originalReadFileSync = fs.readFileSync;
 
@@ -54,6 +76,7 @@ describe('Server metrics route', () => {
   });
 
   beforeAll(async () => {
+    const bootDeadline = Date.now() + BOOT_TIMEOUT_MS;
     const fs = require('fs');
     const path = require('path');
 
@@ -73,10 +96,14 @@ describe('Server metrics route', () => {
     process.env.MONGO_URI = mongoServer.getUri();
     process.env.PORT = '0';
     process.env.METRICS_SECRET = 'test-secret';
+    /* index.js listens at module scope and exports only the app, so capture the server to close it. */
+    const listenSpy = jest.spyOn(express.application, 'listen');
     app = require('~/server');
 
-    await healthCheckPoll(app);
-  });
+    await healthCheckPoll(app, bootDeadline);
+    server = listenSpy.mock.results[0].value;
+    listenSpy.mockRestore();
+  }, BOOT_TIMEOUT_MS);
 
   afterEach(() => {
     process.env.METRICS_SECRET = 'test-secret';
@@ -84,7 +111,10 @@ describe('Server metrics route', () => {
 
   afterAll(async () => {
     delete process.env.METRICS_SECRET;
-    await mongoServer.stop();
+    if (server) {
+      await promisify(server.close).call(server);
+    }
+    await mongoServer?.stop();
     await mongoose.disconnect();
   });
 
@@ -145,8 +175,7 @@ describe('Server metrics route', () => {
   });
 });
 
-async function healthCheckPoll(app, retries = 0) {
-  const maxRetries = Math.floor(10000 / 30);
+async function healthCheckPoll(app, deadline) {
   try {
     const response = await request(app).get('/health');
     if (response.status === 200) {
@@ -156,11 +185,11 @@ async function healthCheckPoll(app, retries = 0) {
     // Ignore connection errors during polling.
   }
 
-  if (retries < maxRetries) {
+  if (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 30));
-    await healthCheckPoll(app, retries + 1);
+    await healthCheckPoll(app, deadline);
     return;
   }
 
-  throw new Error('App did not become healthy within 10 seconds.');
+  throw new Error(`App did not become healthy within ${BOOT_TIMEOUT_MS / 1000} seconds.`);
 }

@@ -1,6 +1,9 @@
 import { logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import { getScoreDestinations, type LangfuseScoreDestination } from './destinations';
+import { isLangfuseTraceAllowed } from './policy';
+import { mergeHeaders } from '~/utils/headers';
+import { redirectPolicyFor } from './utils';
 
 export type LangfuseFeedback = {
   rating?: 'thumbsUp' | 'thumbsDown';
@@ -12,10 +15,31 @@ export type LangfuseFeedbackMetadata = Record<string, string | number | boolean 
 
 export type SendFeedbackScoreParams = {
   traceId: string;
+  /** Stable source-specific identity; omitted for the existing browser feedback score. */
+  scoreId?: string;
+  /** Retained provider identity date for durable channel feedback updates. */
+  scoreTimestamp?: string;
+  signal?: AbortSignal;
+  /** Internal dispatch fence for callers holding a bounded export lease. Never serialized. */
+  assertActive?: () => void;
+  sampled?: boolean;
+  destinationIds?: string[];
   feedback?: LangfuseFeedback | null;
   metadata?: LangfuseFeedbackMetadata;
   observationId?: string;
   appConfig?: AppConfig;
+  /**
+   * Must mirror the value used when the trace was generated. `destinationIds`
+   * only restricts feedback to destinations that carry a stable id, so a caller
+   * that opts out of central export has to re-assert it here for destinations
+   * whose project identity is unknown.
+   */
+  centralTraceExportEnabled?: boolean;
+  /**
+   * Whether the message belongs to a temporary chat. Checked on its own because
+   * a resumed turn's response stores no trace record to carry the decision.
+   */
+  isTemporary?: boolean | null;
 };
 
 const ENVIRONMENT = process.env.LANGFUSE_TRACING_ENVIRONMENT;
@@ -24,6 +48,7 @@ type LangfuseScorePayload = {
   id: string;
   traceId: string;
   name: 'user-feedback';
+  timestamp?: string;
   value: number;
   dataType: 'BOOLEAN';
   comment?: string;
@@ -47,12 +72,18 @@ function cleanMetadata(
   );
 }
 
-async function deleteScore(destination: LangfuseScoreDestination, scoreId: string): Promise<void> {
+async function deleteScore(
+  destination: LangfuseScoreDestination,
+  scoreId: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const res = await fetch(
     `${destination.baseUrl}/api/public/scores/${encodeURIComponent(scoreId)}`,
     {
       method: 'DELETE',
-      headers: { Authorization: destination.authorization },
+      signal,
+      headers: mergeHeaders(destination.headers, { Authorization: destination.authorization }),
+      ...redirectPolicyFor(destination.headers),
     },
   );
   if (!res.ok && res.status !== 404) {
@@ -63,11 +94,17 @@ async function deleteScore(destination: LangfuseScoreDestination, scoreId: strin
 async function createScore(
   destination: LangfuseScoreDestination,
   payload: LangfuseScorePayload,
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch(`${destination.baseUrl}/api/public/scores`, {
     method: 'POST',
-    headers: { Authorization: destination.authorization, 'Content-Type': 'application/json' },
+    signal,
+    headers: mergeHeaders(destination.headers, {
+      Authorization: destination.authorization,
+      'Content-Type': 'application/json',
+    }),
     body: JSON.stringify(payload),
+    ...redirectPolicyFor(destination.headers),
   });
   if (!res.ok) {
     throw new Error(`score create ${res.status}: ${await res.text()}`);
@@ -76,12 +113,14 @@ async function createScore(
 
 function buildScorePayload({
   scoreId,
+  scoreTimestamp,
   traceId,
   feedback,
   metadata,
   observationId,
 }: {
   scoreId: string;
+  scoreTimestamp?: string;
   traceId: string;
   feedback: LangfuseFeedback;
   metadata: LangfuseFeedbackMetadata;
@@ -89,6 +128,7 @@ function buildScorePayload({
 }): LangfuseScorePayload {
   return {
     id: scoreId,
+    ...(scoreTimestamp ? { timestamp: scoreTimestamp } : {}),
     traceId,
     name: 'user-feedback',
     value: feedback.rating === 'thumbsUp' ? 1 : 0,
@@ -102,28 +142,45 @@ function buildScorePayload({
 
 export async function sendFeedbackScore({
   traceId,
+  scoreId: requestedScoreId,
+  scoreTimestamp,
+  signal,
+  assertActive,
+  sampled,
+  destinationIds,
   feedback,
   metadata = {},
   observationId,
   appConfig,
+  centralTraceExportEnabled,
+  isTemporary,
 }: SendFeedbackScoreParams): Promise<void> {
-  if (!traceId) {
+  assertActive?.();
+  signal?.throwIfAborted();
+  if (!traceId || !isLangfuseTraceAllowed(appConfig, isTemporary)) {
     return;
   }
 
-  const destinations = getScoreDestinations(appConfig);
+  const destinationIdSet = destinationIds == null ? undefined : new Set(destinationIds);
+  const destinations = (
+    await getScoreDestinations(appConfig, traceId, sampled, { centralTraceExportEnabled })
+  ).filter(({ id }) => destinationIdSet == null || (id != null && destinationIdSet.has(id)));
+  assertActive?.();
+  signal?.throwIfAborted();
   if (destinations.length === 0) {
     return;
   }
 
-  const scoreId = `feedback-${traceId}`;
+  const scoreId = requestedScoreId ?? `feedback-${traceId}`;
   const payload = feedback?.rating
-    ? buildScorePayload({ scoreId, traceId, feedback, metadata, observationId })
+    ? buildScorePayload({ scoreId, scoreTimestamp, traceId, feedback, metadata, observationId })
     : undefined;
 
   const results = await Promise.allSettled(
     destinations.map((destination) =>
-      payload ? createScore(destination, payload) : deleteScore(destination, scoreId),
+      payload
+        ? createScore(destination, payload, signal)
+        : deleteScore(destination, scoreId, signal),
     ),
   );
   const failures: string[] = [];
