@@ -1941,17 +1941,20 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
 
       req.turnStartedAt = job.createdAt;
 
-      await persistForcedTemporaryMetadata(
-        req,
-        { streamId, createdAt: job.createdAt },
-        GenerationJobManager,
-      );
-      await applyForcedRetention(
+      const deadline = await applyForcedRetention(
         { stampForcedRetention },
         {
           ctx: { userId: req.user.id, interfaceConfig: req.config?.interfaceConfig },
           conversationId,
+          messageIds: [job.metadata.userMessage?.messageId, job.metadata.responseMessageId].filter(
+            Boolean,
+          ),
         },
+      );
+      await persistForcedTemporaryMetadata(
+        req,
+        { streamId, createdAt: job.createdAt, deadline, metadata: job.metadata },
+        GenerationJobManager,
       );
       if (userSubmittedPaths.length > 0) {
         job.metadata.userSubmittedPaths = userSubmittedPaths;

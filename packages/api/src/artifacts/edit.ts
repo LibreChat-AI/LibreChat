@@ -156,7 +156,7 @@ export async function handleArtifactEdit(
       res.status(409).json({ error: 'artifact_revision_conflict' });
       return;
     }
-    await deps.applyForcedRetention(deps.retentionStore, { ctx, conversationId });
+    await deps.applyForcedRetention(deps.retentionStore, { ctx, conversationId, messageId });
     res.status(200).json(
       deps.withMessageToolCallPreviews(
         req,

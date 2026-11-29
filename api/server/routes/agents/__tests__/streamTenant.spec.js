@@ -47,6 +47,7 @@ jest.mock('~/models', () => ({
 
 let mockUserId = 'user-123';
 let mockTenantId;
+let mockInterfaceConfig;
 
 jest.mock('~/server/middleware', () => {
   const middleware = {
@@ -58,7 +59,10 @@ jest.mock('~/server/middleware', () => {
     },
     moderateText: (req, res, next) => next(),
     messageIpLimiter: (req, res, next) => next(),
-    configMiddleware: (req, res, next) => next(),
+    configMiddleware: (req, res, next) => {
+      req.config = { interfaceConfig: mockInterfaceConfig };
+      next();
+    },
     requireTermsAcceptance: (req, res, next) => next(),
     loadStreamKeepaliveMs: (req) =>
       jest
@@ -127,6 +131,7 @@ describe('SSE stream tenant isolation', () => {
     jest.clearAllMocks();
     mockUserId = 'user-123';
     mockTenantId = undefined;
+    mockInterfaceConfig = undefined;
     mockCaptureAgentCheckpointGeneration.mockResolvedValue({
       threadId: 'stream-123',
       checkpointIds: ['checkpoint-a'],
@@ -679,6 +684,18 @@ describe('SSE stream tenant isolation', () => {
         expect(res.body.isTemporary).toBe(isTemporary);
       },
     );
+
+    it('reports forced retention for a job admitted before the policy', async () => {
+      mockInterfaceConfig = { retentionMode: 'ephemeral' };
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: mockUserId, isTemporary: false },
+        status: 'running',
+        createdAt: Date.now(),
+      });
+      const res = await request(app).get('/agents/chat/status/conv-123');
+      expect(res.status).toBe(200);
+      expect(res.body.isTemporary).toBe(true);
+    });
 
     it('preserves the immutable v2 marker on an active status response', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue({

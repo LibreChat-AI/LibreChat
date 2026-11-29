@@ -3844,6 +3844,8 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           retentionMode: 'ephemeral',
           temporaryChatRetention: 1,
         };
+        const deadline = new Date('2030-01-01T00:00:00.000Z');
+        mockStampForcedRetention.mockResolvedValueOnce(deadline);
         mockGenerationJobManager.getJob.mockResolvedValue(
           makeToolApprovalJob({ metadata: { isTemporary: false } }),
         );
@@ -3866,14 +3868,14 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         expect(mockInitializeClient.mock.calls[0][0].req.body.isTemporary).toBe(true);
         expect(mockGenerationJobManager.updateMetadata).toHaveBeenCalledWith(
           CONVO_ID,
-          { isTemporary: true },
+          { isTemporary: true, retentionExpiresAt: deadline.toISOString() },
           1000,
         );
         expect(mockGenerationJobManager.updateMetadata.mock.invocationCallOrder[0]).toBeLessThan(
           mockInitializeClient.mock.invocationCallOrder[0],
         );
         expect(mockSaveMessage).toHaveBeenCalledWith(
-          expect.objectContaining({ isTemporary: true }),
+          expect.objectContaining({ isTemporary: true, expiredAt: deadline }),
           expect.anything(),
           expect.anything(),
         );
@@ -3884,7 +3886,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         expect(mockSaveMessage.mock.calls[0][1].messageId).toEqual(expect.any(String));
         expect(mockStampForcedRetention.mock.calls[0][1]).toEqual({
           conversationId: CONVO_ID,
-          messageIds: [],
+          messageIds: [USER_MSG_ID, RESPONSE_MSG_ID],
         });
         expect(mockStampForcedRetention.mock.invocationCallOrder[0]).toBeLessThan(
           mockInitializeClient.mock.invocationCallOrder[0],
@@ -3921,7 +3923,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockSaveMessage).not.toHaveBeenCalled();
       expect(mockStampForcedRetention).toHaveBeenCalledWith(
         { userId: USER_ID, interfaceConfig: requestConfigOverrides.interfaceConfig },
-        { conversationId: CONVO_ID, messageIds: [] },
+        { conversationId: CONVO_ID, messageIds: [USER_MSG_ID, RESPONSE_MSG_ID] },
       );
     });
 

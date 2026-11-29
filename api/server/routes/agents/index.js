@@ -12,6 +12,7 @@ const {
   isPendingActionStale,
   toClientPendingAction,
   getGenerationElapsedMs,
+  isTemporaryGeneration,
   getJoblessStatus,
   isHITLEnabled,
   captureAgentCheckpointGeneration,
@@ -486,7 +487,7 @@ router.get('/chat/active', async (req, res) => {
  * @access Private
  * @returns { active, streamId, status, aggregatedContent, createdAt, resumeState }
  */
-router.get('/chat/status/:conversationId', async (req, res) => {
+router.get('/chat/status/:conversationId', chatConfigMiddleware, async (req, res) => {
   const { conversationId } = req.params;
   const requestProtocolVersion = negotiateRequestGenerationProtocol(req);
 
@@ -595,7 +596,7 @@ router.get('/chat/status/:conversationId', async (req, res) => {
     aggregatedContent: resumeState?.aggregatedContent ?? [],
     createdAt: job.createdAt,
     elapsedMs: getGenerationElapsedMs(job),
-    isTemporary: job.metadata?.isTemporary === true,
+    isTemporary: isTemporaryGeneration(req, job.metadata),
     resumeState,
     // Surface the live pending approval so a client rebuilding from /chat/status
     // (reload / cross-replica) has the action id + payload to render and submit
