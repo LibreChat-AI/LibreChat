@@ -8,14 +8,15 @@ import {
   isCompactionSemanticIndexProjection,
 } from '@librechat/data-schemas';
 import type {
+  MessageMethods,
+  ICompactionSemanticIndexProjection,
+  TCompactionSemanticIndexEntry,
+} from '@librechat/data-schemas';
+import type {
   CompactionSemanticIndex,
   CompactionSemanticIndexEntry,
   CompactionSemanticIndexSnapshot,
 } from '@librechat/agents';
-import type {
-  ICompactionSemanticIndexProjection,
-  TCompactionSemanticIndexEntry,
-} from '@librechat/data-schemas';
 import type { SummaryContentPart, TMessageContentParts } from 'librechat-data-provider';
 import type { IAgentEventActorSummary } from '@librechat/data-schemas';
 import type { ErrorTurnAnnouncement, ErrorTurnStampStore } from '~/conversations/announce';
@@ -571,9 +572,16 @@ export function createDisconnectSnapshotQueue({
   onSettleError?: (error: unknown) => void;
 }): {
   onDisconnect: (content: TMessageContentParts[]) => Promise<void>;
+  save: (
+    write: MessageMethods['saveMessage'],
+    context: Parameters<MessageMethods['saveMessage']>[0],
+    message: Parameters<MessageMethods['saveMessage']>[1],
+  ) => Promise<boolean>;
   settle: () => Promise<void>;
 } {
   let pending: Promise<void> = Promise.resolve();
+  // Only this queue's successful write supplies the revision that a refresh may replace.
+  let revision: { messageId?: string; id: string; version: number } | undefined;
   let disconnected = false;
   const enqueue = (write: () => Promise<void>): Promise<void> => {
     const next = pending.then(write);
@@ -581,6 +589,21 @@ export function createDisconnectSnapshotQueue({
     return next;
   };
   return {
+    save: async (write, context, message) => {
+      const owned = revision && revision.messageId === message.messageId ? revision : 'insert';
+      const saved = await write(context, message, {
+        snapshot: message.unfinished ? owned : 'promote',
+        context: 'ResumableAgentController - disconnect snapshot',
+      });
+      if (saved === undefined) {
+        throw new Error('Partial response could not be persisted after disconnect');
+      }
+      if (saved === null) return false;
+      if (saved._id != null && saved.__v != null) {
+        revision = { messageId: message.messageId, id: String(saved._id), version: saved.__v };
+      }
+      return true;
+    },
     onDisconnect: (content) => {
       disconnected = true;
       return enqueue(() => persist(content));
