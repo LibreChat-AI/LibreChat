@@ -16,8 +16,7 @@
  *
  * The per-file checks see the exact staged content of a commit, because the
  * pre-commit hook runs them through lint-staged. The tree-wide gates read the
- * working tree, the same as running them by hand — reading the index instead
- * would mean materializing a second checkout with its own installs and builds.
+ * working tree only when it matches the index. CI runs the deferred gates.
  *
  * Runs on Node 24+ via native type-stripping (`.mts` keeps ESM semantics under
  * the CommonJS repo root):
@@ -327,6 +326,7 @@ interface CheckOutcome {
 }
 
 interface CheckContext {
+  staged: boolean;
   files: string[];
   sourceFiles: string[];
   groups: Record<FilterName, boolean>;
@@ -812,13 +812,20 @@ function validateEslintConfig(): CheckOutcome {
   };
 }
 
-async function validatePackageJson(): Promise<CheckOutcome> {
+async function validatePackageJson(context: CheckContext): Promise<CheckOutcome> {
   const invalid: string[] = [];
-  for (const file of PACKAGE_JSON_FILES) {
+  const manifests = context.staged
+    ? captureStdout(GIT, ['ls-files', '-z', '--', ...PACKAGE_JSON_FILES])
+        .split('\0')
+        .filter(Boolean)
+    : PACKAGE_JSON_FILES;
+  for (const file of manifests) {
     const path = resolve(ROOT, file);
-    if (!existsSync(path)) continue;
+    if (!context.staged && !existsSync(path)) continue;
     try {
-      JSON.parse(await readFile(path, 'utf8'));
+      JSON.parse(
+        context.staged ? captureStdout(GIT, ['show', `:${file}`]) : await readFile(path, 'utf8'),
+      );
     } catch (error) {
       invalid.push(`${file}: ${(error as Error).message}`);
     }
@@ -1468,14 +1475,15 @@ async function introducedWithinAllowance(
 
   let lintText: (source: string, options: { filePath: string }) => Promise<LintReport[]>;
   try {
-    const { ESLint } = createRequire(import.meta.url)('eslint') as {
+    const lintRoot = process.env.STATIC_CHECKS_BASE_ROOT ?? ROOT;
+    const { ESLint } = createRequire(resolve(lintRoot, 'package.json'))('eslint') as {
       ESLint: new (options: Record<string, unknown>) => {
         lintText: (source: string, options: { filePath: string }) => Promise<LintReport[]>;
       };
     };
     const instance = new ESLint({
-      cwd: ROOT,
-      overrideConfigFile: resolve(ROOT, 'eslint.config.mjs'),
+      cwd: lintRoot,
+      overrideConfigFile: resolve(lintRoot, 'eslint.config.mjs'),
       warnIgnored: false,
     });
     lintText = (source, options) => instance.lintText(source, options);
@@ -1508,7 +1516,7 @@ async function introducedWithinAllowance(
     const base = inheritedFrom && {
       path: inheritedFrom.path,
       reports: await lintText(inheritedFrom.source, {
-        filePath: resolve(ROOT, inheritedFrom.path),
+        filePath: resolve(process.env.STATIC_CHECKS_BASE_ROOT ?? ROOT, inheritedFrom.path),
       }),
     };
     // ESLint can omit source when every diagnostic was suppressed.
@@ -2294,6 +2302,7 @@ async function main(): Promise<void> {
   ) as Record<FilterName, boolean>;
 
   const context: CheckContext = {
+    staged: target.label === 'staged diff',
     files: target.files,
     groups,
     sourceFiles: target.existing
@@ -2328,6 +2337,11 @@ async function main(): Promise<void> {
     return;
   }
 
+  const mixed =
+    context.staged &&
+    (runCommand(GIT, ['diff', '--quiet', '--']).status !== 0 ||
+      captureStdout(GIT, ['ls-files', '--others', '--exclude-standard', '-z']).length > 0);
+  const deferred: string[] = [];
   const failures: string[] = [];
   let skipped = 0;
 
@@ -2347,6 +2361,10 @@ async function main(): Promise<void> {
       continue;
     }
 
+    if (mixed && check.id !== 'json') {
+      deferred.push(check.title);
+      continue;
+    }
     const started = Date.now();
     // The CI job gives every step continue-on-error; a check that throws
     // (malformed translation JSON, say) must not cancel the ones after it.
@@ -2375,6 +2393,12 @@ async function main(): Promise<void> {
     for (const hint of outcome.hints ?? []) printBlock(hint);
   }
 
+  if (deferred.length) {
+    console.log(
+      `Skipped against the index because the working tree has unstaged files: ${deferred.join(', ')}. CI will run these checks.`,
+    );
+    if (failures.length === 0) return;
+  }
   const tail = skipped > 0 ? ` (${skipped} skipped)` : '';
   if (failures.length === 0) {
     console.log(`\nAll affected static checks passed${tail}.`);
