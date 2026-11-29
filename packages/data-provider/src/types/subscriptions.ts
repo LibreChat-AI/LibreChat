@@ -177,6 +177,8 @@ export interface SubscriptionRunsResponse {
   runs: SubscriptionRun[];
 }
 
-/** How many of a subscription's runs one read returns when it asks for no number, and at most. */
+/**
+ * How many of a subscription's runs one read returns when it asks for no number. The most a
+ * read may ask for is the deployment's: `endpoints.agents.events.runs.listed`.
+ */
 export const SUBSCRIPTION_RUNS_DEFAULT = 5;
-export const SUBSCRIPTION_RUNS_MAX = 20;

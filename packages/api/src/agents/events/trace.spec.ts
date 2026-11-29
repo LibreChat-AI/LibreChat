@@ -28,8 +28,12 @@ let runs: TriggerRuns;
 let app: express.Express;
 
 /** Each request acts as the user its headers name, in that user's tenant as the app scopes it. */
-function build(record: Pick<TriggerRuns, 'recent' | 'recorded'> | undefined): express.Express {
+function build(
+  record: Pick<TriggerRuns, 'recent' | 'recorded'> | undefined,
+  listed?: number,
+): express.Express {
   const handlers = createSubscriptionHandlers({
+    ...(listed != null && { bounds: async () => ({ listed }) }),
     subscriptions,
     connections,
     access: async () => 'ok',
@@ -154,6 +158,28 @@ describe("a subscription's latest runs", () => {
       const res = await read(subscription, `?limit=${limit}`);
       expect([limit, res.status, res.body]).toEqual([limit, 400, { code: 'subscription_invalid' }]);
     }
+  });
+
+  it('lets a request ask for as many as the deployment sets, and refuses one above it', async () => {
+    const subscription = await subscribe();
+    for (let i = 0; i < 30; i++) await ran(subscription, `d${i}`, i);
+    app = build(runs, 25);
+    expect((await read(subscription, '?limit=25')).body.runs).toHaveLength(25);
+    const over = await read(subscription, '?limit=26');
+    expect([over.status, over.body]).toEqual([400, { code: 'subscription_invalid' }]);
+    // The default page is unchanged by a higher bound.
+    expect((await read(subscription)).body.runs).toHaveLength(5);
+  });
+
+  it('holds a request, and the default page, to a bound set below them', async () => {
+    const subscription = await subscribe();
+    for (let i = 0; i < 6; i++) await ran(subscription, `d${i}`, i);
+    app = build(runs, 3);
+    expect((await read(subscription)).body.runs).toHaveLength(3);
+    expect((await read(subscription, '?limit=3')).body.runs).toHaveLength(3);
+    expect((await read(subscription, '?limit=4')).status).toBe(400);
+    // Twenty was only ever the default: it is refused here like any other number above three.
+    expect((await read(subscription, '?limit=20')).status).toBe(400);
   });
 
   it("shows a run's reason only as a stable code, never as text a row might hold", async () => {

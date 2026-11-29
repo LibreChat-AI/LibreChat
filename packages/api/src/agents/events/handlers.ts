@@ -1,7 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import {
   isAgentEventType,
-  SUBSCRIPTION_RUNS_MAX,
   subscriptionCreateSchema,
   subscriptionUpdateSchema,
   SUBSCRIPTION_RUNS_DEFAULT,
@@ -19,9 +18,11 @@ import type { Response } from 'express';
 import type { RunGrantHandlers } from '~/agents/authority/handlers';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { AgentAccess } from '~/schedules/access';
+import type { RunSettings } from './settings';
 import type { ServerRequest } from '~/types';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { RUN_DEFAULTS } from './settings';
 
 /** The fallback when the deployment sets no rule for who may start a run. */
 export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
@@ -63,6 +64,11 @@ export interface SubscriptionHandlersDeps {
    * record here at all. Absent, no run is listed and the list says nothing of the record.
    */
   runs?: Pick<TriggerRuns, 'recent' | 'recorded'>;
+  /**
+   * The deployment's bounds on a subscription's runs, as its configuration now sets them:
+   * the most runs one request may ask for. Absent, the default every deployment starts with.
+   */
+  bounds?: () => Promise<Pick<RunSettings, 'listed'>>;
 }
 
 export interface SubscriptionHandlers {
@@ -86,11 +92,16 @@ class Refusal extends Error {
 /** A run's reason is shown only as a stable code: a row never hands an error's text on. */
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
-/** How many runs a read asks for: the default when it names none, refused outside the bound. */
-function count(limit: unknown): number {
-  if (limit === undefined) return SUBSCRIPTION_RUNS_DEFAULT;
+/**
+ * How many runs a read asks for, inside the most the deployment lets one request ask for. A
+ * read that names no number gets the default page, held to that most; one that names a
+ * number outside the bound is refused, not cut down, so a caller is never handed fewer rows
+ * than it believes it asked for.
+ */
+function count(limit: unknown, most: number): number {
+  if (limit === undefined) return Math.min(SUBSCRIPTION_RUNS_DEFAULT, most);
   const asked = typeof limit === 'string' && /^\d{1,3}$/.test(limit) ? Number(limit) : 0;
-  if (asked < 1 || asked > SUBSCRIPTION_RUNS_MAX) throw new Refusal('subscription_invalid');
+  if (asked < 1 || asked > most) throw new Refusal('subscription_invalid');
   return asked;
 }
 
@@ -193,7 +204,8 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     }),
 
     runs: handler(async (req, res) => {
-      const limit = count((req.query as { limit?: unknown }).limit);
+      const { listed } = (await deps.bounds?.()) ?? RUN_DEFAULTS;
+      const limit = count((req.query as { limit?: unknown }).limit, listed);
       const current = await mine(req);
       if (!current) throw new Refusal('subscription_not_found');
       const runs = await deps.runs?.recent(

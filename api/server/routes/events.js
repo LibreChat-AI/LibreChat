@@ -38,6 +38,7 @@ const handlers = createSubscriptionHandlers({
   access: resolveAgentFireAccess,
   grants: () => require('~/server/services/Events/subject').service,
   runs: createTriggerRuns(mongoose),
+  bounds: () => require('~/server/services/Events/subject').bounds(),
 });
 
 const watches = createWatchHandlers({
