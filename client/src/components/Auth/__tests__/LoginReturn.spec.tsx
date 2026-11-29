@@ -3,6 +3,7 @@
  */
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
+import { interfaceSchema } from 'librechat-data-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { SESSION_KEY } from '~/utils/redirect';
@@ -27,6 +28,9 @@ jest.mock('~/hooks/AuthContext', () => ({
 jest.mock('../LoginForm', () => () => null);
 
 const destination = '/code/setup/setup-attempt';
+const policy = interfaceSchema.parse({
+  termsOfService: { externalUrl: 'https://example.com/terms' },
+});
 const entry = `/login?redirect_to=${encodeURIComponent(destination)}`;
 
 beforeEach(() => {
@@ -68,6 +72,7 @@ it('persists the same setup destination before automatic OIDC navigation', async
     openidLoginEnabled: true,
     openidAutoRedirect: true,
     openidLabel: 'OpenID',
+    interface: policy,
   };
   render(
     <MemoryRouter initialEntries={[entry]}>
@@ -77,5 +82,23 @@ it('persists the same setup destination before automatic OIDC navigation', async
   await waitFor(() =>
     expect(window.location.href).toBe('http://localhost:3080/librechat/oauth/openid'),
   );
+  expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
+});
+
+it('keeps an explicit redirect opt-out on the login page with policies configured', () => {
+  mockConfig = {
+    ...mockConfig,
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    registrationEnabled: true,
+    interface: policy,
+  };
+  render(
+    <MemoryRouter initialEntries={[`${entry}&redirect=false`]}>
+      <Login />
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole('link', { name: 'com_auth_sign_up' })).toBeInTheDocument();
+  expect(window.location.pathname).toBe('/librechat/login');
   expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
 });
