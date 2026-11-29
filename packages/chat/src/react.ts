@@ -15,6 +15,7 @@ export {
 } from './react/message';
 export {
   useMessagePartsHost,
+  createMessagePartsHost,
   MessagePartsHostProvider,
   setDefaultMessagePartsHost,
 } from './react/host';
@@ -191,6 +192,7 @@ export {
 } from './react/messages/messageLayout';
 export {
   useMessagesHost,
+  createMessagesHost,
   MessagesHostProvider,
   setDefaultMessagesHost,
   setDefaultMessageIcon,
