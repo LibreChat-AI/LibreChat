@@ -414,6 +414,41 @@ function createResponse(): Response {
 }
 
 describe('two-factor setup tokens', () => {
+  it.each([
+    {
+      name: 'defaults',
+      config: undefined,
+      expected: [600, 300, 300, 300],
+    },
+    {
+      name: 'custom settings',
+      config: {
+        setupTtlSeconds: 18,
+        acknowledgementTtlSeconds: 31,
+        finalizationTtlSeconds: 63,
+        loginChallengeTtlSeconds: 127,
+      },
+      expected: [18, 31, 63, 127],
+    },
+  ])(
+    'signs each credential with its own lifetime using $name @scenario:issued',
+    ({ config, expected }) => {
+      const tokens = [
+        generateTwoFactorSetupToken('user-1', jwtSecret, config),
+        generateTwoFactorSetupAcknowledgementToken('user-1', nonce, jwtSecret, config),
+        generateTwoFactorSetupFinalizationToken('user-1', nonce, jwtSecret, config),
+        generateTwoFactorLoginChallengeToken('user-1', jwtSecret, config),
+      ];
+      for (const [index, token] of tokens.entries()) {
+        const { payload } = jwt.verify(token, jwtSecret, { complete: true });
+        if (typeof payload === 'string' || payload.iat == null) {
+          throw new Error('Missing issued-at claim');
+        }
+        expect(payload.exp).toBe(payload.iat + expected[index]);
+      }
+    },
+  );
+
   it('round-trips only a purpose-scoped login challenge token', () => {
     const loginToken = generateTwoFactorLoginChallengeToken('user-1', jwtSecret);
     const setupToken = generateTwoFactorSetupToken('user-1', jwtSecret);
@@ -834,7 +869,7 @@ describe('requireTwoFactorSetupSignOutToken', () => {
   });
 
   /** A setup token as it was minted `ageSeconds` ago, so its own ten minutes may already be spent. */
-  const mintAged = (ageSeconds: number) => {
+  const mintAged = (ageSeconds: number, lifetime = 600) => {
     const issuedAt = Math.floor(Date.now() / 1000) - ageSeconds;
     return jwt.sign(
       {
@@ -844,7 +879,7 @@ describe('requireTwoFactorSetupSignOutToken', () => {
         iat: issuedAt,
       },
       jwtSecret,
-      { expiresIn: 10 * 60 },
+      { expiresIn: lifetime },
     );
   };
 
@@ -910,6 +945,12 @@ describe('requireTwoFactorSetupSignOutToken', () => {
     /** A refresh lifetime shorter than the token's own ten minutes must not cut a live token short. */
     process.env.REFRESH_TOKEN_EXPIRY = '1000 * 60 * 2';
     expect(run(mintAged(9 * 60)).next).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors the signed setup lifetime after a policy change @scenario:signout', () => {
+    process.env.REFRESH_TOKEN_EXPIRY = '1000 * 60';
+    expect(run(mintAged(900, 1800)).next).toHaveBeenCalledTimes(1);
+    expect(run(mintAged(1900, 1800)).res.status).toHaveBeenCalledWith(401);
   });
 
   it('still refuses forged tokens, other purposes, and a disabled policy', () => {

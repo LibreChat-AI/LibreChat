@@ -108,6 +108,7 @@ export interface AppConfig {
   /** Chat Projects limits resolved from the deployment configuration */
   projects?: TChatProjectsConfig;
   /** Registration configurations */
+  twoFactor?: TCustomConfig['twoFactor'];
   registration?: TCustomConfig['registration'];
   /** Changing the registered email address */
   emailChange?: TCustomConfig['emailChange'];

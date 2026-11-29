@@ -70,10 +70,11 @@ describe('loginController', () => {
   it('uses the existing 2FA challenge for enrolled users', async () => {
     const req = { user: { _id: 'user-1', twoFactorEnabled: true } };
     const res = createResponse();
+    res.locals = { twoFactor: { loginChallengeTtlSeconds: 45 } };
 
     await loginController(req, res);
 
-    expect(mockGenerate2FATempToken).toHaveBeenCalledWith('user-1');
+    expect(mockGenerate2FATempToken).toHaveBeenCalledWith('user-1', res.locals.twoFactor);
     expect(res.json).toHaveBeenCalledWith({
       twoFAPending: true,
       tempToken: 'challenge-token',
@@ -264,7 +265,7 @@ describe('loginController', () => {
 
       await loginController(req, res);
 
-      expect(mockGenerate2FATempToken).toHaveBeenCalledWith('user-9');
+      expect(mockGenerate2FATempToken).toHaveBeenCalledWith('user-9', undefined);
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.json).toHaveBeenCalledWith({ message: 'Invalid credentials' });
       expect(res.json).not.toHaveBeenCalledWith(

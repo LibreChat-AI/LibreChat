@@ -509,6 +509,13 @@ interface:
 #   enabled: true
 #   tokenTTLSeconds: 900
 
+# Two-factor credential lifetimes in seconds (positive integers).
+# twoFactor:
+#   setupTtlSeconds: 600
+#   acknowledgementTtlSeconds: 300
+#   finalizationTtlSeconds: 300
+#   loginChallengeTtlSeconds: 300
+
 # Passkey (WebAuthn) enrollment limits.
 # Omitted, perUserMax falls back to MAX_PASSKEYS_PER_USER, then 20.
 # passkeys:

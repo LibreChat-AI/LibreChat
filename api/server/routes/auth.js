@@ -3,6 +3,7 @@ const {
   limiterCache,
   requirePreAuthTenantContext,
   createSetBalanceConfig,
+  createTwoFactorConfig,
   requireTwoFactorSetupToken,
   requireTwoFactorSetupSignOutToken,
   createTwoFactorManagementLimiter,
@@ -54,6 +55,7 @@ const setBalanceConfig = createSetBalanceConfig({
 });
 
 const router = express.Router();
+const loadTwoFactorConfig = createTwoFactorConfig(() => getAppConfig({ baseOnly: true }));
 const twoFactorManagementLimiter = createTwoFactorManagementLimiter({
   getAppConfig: () => getAppConfig({ baseOnly: true }),
   store: limiterCache('two_factor_management_user_limiter'),
@@ -80,6 +82,7 @@ router.post(
   middleware.validateEmailLogin,
   ldapAuth ? middleware.requireLdapAuth : middleware.requireLocalAuth,
   setBalanceConfig,
+  loadTwoFactorConfig,
   loginController,
 );
 router.post('/refresh', refreshController);
@@ -142,6 +145,7 @@ router.post(
   middleware.checkBan,
   requireTwoFactorSetupToken,
   middleware.blockRetiredSetupToken,
+  loadTwoFactorConfig,
   confirm2FASetupWithTempToken,
 );
 router.post(
@@ -151,6 +155,7 @@ router.post(
   middleware.twoFactorSetupLimiter,
   middleware.checkBan,
   requireTwoFactorSetupAcknowledgementToken,
+  loadTwoFactorConfig,
   acknowledge2FASetup,
 );
 router.post(
@@ -215,6 +220,7 @@ router.post(
   middleware.checkBan,
   authenticatePasskey,
   setBalanceConfig,
+  loadTwoFactorConfig,
   loginController,
 );
 router.get('/passkey', middleware.requireJwtAuth, listPasskeys);

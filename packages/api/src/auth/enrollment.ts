@@ -247,6 +247,7 @@ export function createEnrollmentControllers(
         userId,
         result.acknowledgementNonce,
         process.env.JWT_SECRET!,
+        res.locals?.twoFactor,
       );
       return res.status(200).json({ backupCodes: result.plainCodes, acknowledgementToken });
     } catch (err) {
@@ -273,6 +274,7 @@ export function createEnrollmentControllers(
         userId,
         result.finalizationNonce,
         process.env.JWT_SECRET!,
+        res.locals?.twoFactor,
       );
       return res.status(200).json({ finalizationToken });
     } catch (err) {
