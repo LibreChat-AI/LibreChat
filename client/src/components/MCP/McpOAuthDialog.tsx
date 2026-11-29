@@ -152,7 +152,7 @@ export default function McpOAuthDialog({
                  window-open request nothing may handle. See #18252. */}
               <a href={oauthUrl} target="_blank" rel="noopener noreferrer">
                 {localize('com_ui_continue_oauth')}
-                <ExternalLink className="size-4 shrink-0" aria-hidden="true" />
+                <ExternalLink className="size-theme-icon shrink-0" aria-hidden="true" />
               </a>
             </Button>
           </div>

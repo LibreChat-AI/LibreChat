@@ -3,7 +3,12 @@ import type { useStore } from 'jotai';
 import type { StreamStatusResponse, GenerationProtocolVersion } from '../../../core';
 import type useSteerConvert from '../../steering/useSteerConvert';
 import type { ChatMessageCache } from '../../chat/host';
-import { parkDetachedRunEnd, isDetachedRunManual, detachedRunByConvoId } from '../../steer/queue';
+import {
+  settleFirstQueue,
+  parkDetachedRunEnd,
+  isDetachedRunManual,
+  detachedRunByConvoId,
+} from '../../steer/queue';
 import { settleFinishedSteers, isQueuedTurnSuccessorOwed } from '../../../core';
 import { revealedQueuedTurnFamily } from '../../steer/atoms';
 
@@ -75,24 +80,35 @@ export function settleFinishedRun({
     { ...streamStatus, generationProtocolVersion },
     getMessages(),
   );
-  /** A run this pane stopped watching when the user left has ended on the server, which
-   *  deleted the job. Its persisted response tells how it ended; parking that end lets the
-   *  queue drain send a follow-up queued during the run, as an attached run would have.
-   *  The cached history still holds the optimistic response the pane left, which lacks the
-   *  persisted stop and error flags, so only a successful refetch of history may resolve it;
-   *  when that fails or predates the saved response, the next visit tries again. */
+  // A terminal outcome identifies the generation even if its reply replaced an existing row.
+  // Legacy or expired outcomes can only be inferred from rows returned by a fresh server read.
   const detachedFamily = detachedRunByConvoId(conversationId);
-  const detachedRun = jotaiStore.get(detachedFamily);
-  const parkDetachedEnd = () => {
-    if (detachedRun != null) {
-      parkDetachedRunEnd(jotaiStore, conversationId, detachedRun, getMessages());
-    }
-  };
-  /** A run left for a manual send is retired without a read instead of refetching on every
-   *  visit; the check repeats after the read, since a receipt can settle meanwhile. */
-  if (detachedRun != null && isDetachedRunManual(jotaiStore.get, conversationId, detachedRun)) {
-    jotaiStore.set(detachedFamily, null);
-  } else if (detachedRun != null) {
-    cache.reloadMessages(conversationId).then(parkDetachedEnd, () => undefined);
+  const terminal = streamStatus.terminalOutcome;
+  if (
+    terminal?.clientRequestId &&
+    settleFirstQueue(jotaiStore, terminal.clientRequestId, conversationId)
+  ) {
+    jotaiStore.set(detachedFamily, {
+      clientRequestId: terminal.clientRequestId,
+      userMessageId: terminal.userMessageId,
+      generationCreatedAt: terminal.createdAt,
+    });
   }
+  const detachedRun = jotaiStore.get(detachedFamily);
+  if (detachedRun == null) return;
+  if (isDetachedRunManual(jotaiStore.get, conversationId, detachedRun)) {
+    jotaiStore.set(detachedFamily, null);
+    return;
+  }
+  if (terminal && terminal.status !== 'complete') {
+    parkDetachedRunEnd(jotaiStore, conversationId, detachedRun, undefined, terminal);
+    return;
+  }
+  if (!terminal && (detachedRun.isRegenerate || detachedRun.generationCreatedAt == null)) return;
+  cache.reloadMessages(conversationId).then(
+    (rows) => {
+      parkDetachedRunEnd(jotaiStore, conversationId, detachedRun, rows, terminal);
+    },
+    () => undefined,
+  );
 }

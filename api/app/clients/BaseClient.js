@@ -1710,6 +1710,7 @@ class BaseClient {
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
         useResponsesApi: this.usesResponsesApi(),
         model: this.modelOptions?.model ?? this.model,
+        recipients: this.agentConfigs?.values(),
         onMissingFile,
       },
       getStrategyFunctions,
@@ -1728,6 +1729,7 @@ class BaseClient {
       {
         provider: this.options.agent?.provider ?? this.options.endpoint,
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
+        recipients: this.agentConfigs?.values(),
         onMissingFile,
       },
       getStrategyFunctions,
@@ -1744,6 +1746,7 @@ class BaseClient {
       {
         provider: this.options.agent?.provider ?? this.options.endpoint,
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
+        recipients: this.agentConfigs?.values(),
         onMissingFile,
       },
       getStrategyFunctions,

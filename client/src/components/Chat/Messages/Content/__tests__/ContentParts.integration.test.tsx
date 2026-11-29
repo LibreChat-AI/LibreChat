@@ -265,6 +265,11 @@ jest.mock('@librechat/chat/dist/components/parts/ImageGen.cjs', () => ({
   __esModule: true,
   default: mockCards().ImageGen,
 }));
+jest.mock('@librechat/chat/dist/components/parts/SubagentCall.cjs', () => ({
+  ...jest.requireActual('@librechat/chat/dist/components/parts/SubagentCall.cjs'),
+  __esModule: true,
+  default: mockCards().SubagentCall,
+}));
 jest.mock('@librechat/chat/dist/components/parts/MemoryCall.cjs', () => ({
   __esModule: true,
   default: mockCards().MemoryCall,
@@ -316,9 +321,9 @@ jest.mock('~/components/Web/Sources', () => ({
   },
 }));
 
-jest.mock('../WebSearch', () => ({
-  __esModule: true,
-  default: ({ attachments }: { attachments?: TAttachment[] }) => (
+jest.mock('@librechat/chat/dist/components/parts/WebSearch.cjs', () => ({
+  ...jest.requireActual('@librechat/chat/dist/components/parts/WebSearch.cjs'),
+  WebSearchCall: ({ attachments }: { attachments?: TAttachment[] }) => (
     <div data-testid="web-search" data-count={attachments?.length ?? 0} />
   ),
 }));

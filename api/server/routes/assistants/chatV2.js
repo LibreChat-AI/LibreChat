@@ -2,7 +2,9 @@ const express = require('express');
 const {
   createMessageFilterPii,
   reportLocatorTraversalFailure,
+  validateAssistantAttachments,
   validateAssistantId,
+  rejectLegacyAssistantOutput,
 } = require('@librechat/api');
 
 const router = express.Router();
@@ -33,6 +35,7 @@ const filterMessageContent = createMessageFilterPii({
  */
 router.post(
   '/',
+  rejectLegacyAssistantOutput,
   filterMessageContent,
   validateAssistantId,
   validateModel,
@@ -40,6 +43,7 @@ router.post(
   validateAssistant,
   validateConvoAccess,
   guardSubagentThreadTurn,
+  validateAssistantAttachments,
   chatController,
 );
 

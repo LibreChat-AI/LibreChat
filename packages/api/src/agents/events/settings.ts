@@ -7,17 +7,37 @@ import { LIMITS } from './catalog';
 
 export type EventConfig = NonNullable<TAgentsEndpoint['events']>;
 
+/** The part of the deployment's configuration events are read from. */
+export interface EventsConfigSource {
+  endpoints?: { agents?: { events?: Partial<EventConfig> | null } | null } | null;
+}
+
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** The GitHub App's resolved credentials. Never log or return either field. */
+/**
+ * Largest webhook body accepted when none is set: 1 MiB. The largest catalog delivery is a
+ * comment or review whose text GitHub caps at 65,536 characters (at most 256 KiB as UTF-8),
+ * plus the pull request and repository objects around it, so this is about four times the
+ * biggest one. GitHub itself sends nothing over 25 MB.
+ */
+export const MAX_BODY_BYTES = 1_048_576;
+
+/** How long an answer about an account's write access is reused when none is set: 5 minutes. */
+export const ACCESS_TTL_MS = 300_000;
+
+/** The GitHub App's resolved credentials. Never log or return `app.key` or `secret`. */
 export interface GitHubSettings {
   app: AppConfig;
   /** The app's webhook secret, which `github.verify` checks deliveries against. */
   secret: string;
+  /** How long an answer about an account's write access is reused; 0 asks every time. */
+  accessTtlMs: number;
 }
 
 export interface EventSettings {
   limits: Limits;
+  /** The largest webhook body read; a longer one is refused before it is parsed. */
+  maxBodyBytes: number;
   /** `null` when no app is configured, a reference does not resolve, or the host is not one. */
   github: GitHubSettings | null;
 }
@@ -42,7 +62,18 @@ function resolveGitHub(config: EventConfig['github'], env: Env): GitHubSettings 
     config.requestTimeoutSeconds == null
       ? DEFAULT_REQUEST_TIMEOUT_MS
       : config.requestTimeoutSeconds * 1000;
-  return { app: { id, key: pem(key), host, timeoutMs }, secret };
+  // Only binding needs the OAuth client, so deliveries are verified without it.
+  const clientId = config.clientId == null ? null : resolveTokenReference(config.clientId, env);
+  const clientSecret =
+    config.clientSecret == null ? null : resolveTokenReference(config.clientSecret, env);
+  const client = clientId && clientSecret ? { id: clientId, secret: clientSecret } : undefined;
+  const accessTtlMs =
+    config.accessTtlSeconds == null ? ACCESS_TTL_MS : config.accessTtlSeconds * 1000;
+  return {
+    app: { id, key: pem(key), host, timeoutMs, ...(client && { client }) },
+    secret,
+    accessTtlMs,
+  };
 }
 
 /**
@@ -62,6 +93,38 @@ export function eventSettings(
       excerpt: config.limits?.excerpt ?? LIMITS.excerpt,
       fanout: config.limits?.fanout ?? LIMITS.fanout,
     },
+    maxBodyBytes: config.maxBodyBytes ?? MAX_BODY_BYTES,
     github: resolveGitHub(config.github, env),
+  };
+}
+
+/** How a subscription's runs are bounded and kept. */
+export interface RunSettings {
+  /** Runs per clock hour for a subscription whose owner set no cap. */
+  perHour: number;
+  /** The most runs per hour any subscription may start. */
+  maxPerHour: number;
+  /** Runs in a row that may fail before the subscription is turned off; 0 never. */
+  failures: number;
+  /** How long a run may stay active with no live generation before it is ended. */
+  staleMs: number;
+}
+
+export const RUN_DEFAULTS: RunSettings = {
+  perHour: 20,
+  maxPerHour: 100,
+  failures: 5,
+  staleMs: 30 * 60_000,
+};
+
+/** The run bounds `endpoints.agents.events.runs` sets, each default where it sets none. */
+export function runSettings(config: Partial<EventConfig> | null | undefined): RunSettings {
+  const runs = config?.runs;
+  const maxPerHour = runs?.maxPerHour ?? RUN_DEFAULTS.maxPerHour;
+  return {
+    perHour: Math.min(runs?.perHour ?? RUN_DEFAULTS.perHour, maxPerHour),
+    maxPerHour,
+    failures: runs?.failures ?? RUN_DEFAULTS.failures,
+    staleMs: runs?.staleMinutes != null ? runs.staleMinutes * 60_000 : RUN_DEFAULTS.staleMs,
   };
 }

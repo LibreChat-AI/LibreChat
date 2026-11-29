@@ -360,6 +360,8 @@ jest.mock('@librechat/api', () => ({
   cleanupMCPRequestContext: (...args) => mockCleanupMCPRequestContext(...args),
   createMCPRequestContext: (...args) => mockCreateMCPRequestContext(...args),
   getMCPRequestContext: (...args) => mockGetMCPRequestContext(...args),
+  createChatFinalization: (...args) =>
+    jest.requireActual('@librechat/api').createChatFinalization(...args),
   filterPersistableAbortContent: (...args) => mockFilterPersistableAbortContent(...args),
   cleanupMCPRequestContextForReq: (...args) => mockCleanupMCPRequestContextForReq(...args),
   decrementPendingRequest: (...args) => mockDecrementPendingRequest(...args),
@@ -460,6 +462,8 @@ jest.mock('~/server/services/Endpoints/agents/eventChildLease', () => ({
   acquireEventChildGenerationLease: (...args) => mockAcquireEventChildGenerationLease(...args),
 }));
 
+// Settles a triggered run that is not a schedule's; these requests are neither.
+jest.mock('~/server/services/Events/settle', () => jest.fn(async () => true));
 jest.mock('~/server/services/Schedules', () => ({
   recordScheduleOutcome: (...args) => mockRecordScheduleOutcome(...args),
   isScheduleLive: (...args) => mockIsScheduleLive(...args),
@@ -1547,6 +1551,9 @@ describe('ResumableAgentController resume metadata', () => {
     await AgentController(req, res, jest.fn(), initializeClient, null);
     await nextTick();
 
+    const [, options] = sendMessage.mock.calls[0];
+    expect(options.preallocatedUserMessageId).toEqual(expect.any(String));
+    expect(options.preallocatedResponseMessageId).toEqual(expect.any(String));
     expect(mockSettleAgentQueuedTurnExecutionAdmission).toHaveBeenCalledWith(admissionSource, {
       userId: 'user-123',
       tenantId: 'tenant-1',
@@ -1554,6 +1561,8 @@ describe('ResumableAgentController resume metadata', () => {
       clientRequestId: 'queued-delivery-1',
       generationId: 'conversation-123',
       generationCreatedAt: 1000,
+      userMessageId: options.preallocatedUserMessageId,
+      responseMessageId: options.preallocatedResponseMessageId,
     });
     expect(initializeClient.mock.invocationCallOrder[0]).toBeLessThan(
       sendMessage.mock.invocationCallOrder[0],

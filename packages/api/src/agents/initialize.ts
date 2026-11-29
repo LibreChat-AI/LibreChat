@@ -26,6 +26,7 @@ import type {
   StatefulCodeEnvironment,
   TurnDeliveryRouting,
   ImageDetail,
+  TModelSpec,
   TFile,
   Agent,
   TUser,
@@ -155,16 +156,13 @@ import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
 import { applyTurnDelivery } from './files/delivery';
 import { generateArtifactsPrompt } from '~/prompts';
+import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
 import { getProviderConfig } from '~/endpoints';
 import { primeResources } from './resources';
 import { pinAgentModel } from './pin';
 
-/**
- * Fraction of context budget reserved as headroom when no explicit maxContextTokens is set.
- * Reduced from 0.10 to 0.05 alongside the introduction of summarization, which actively
- * manages overflow. `createRun` can further override this via `SummarizationConfig.reserveRatio`.
- */
+/** Legacy headroom when no explicit context limit or reserve ratio is used. */
 const DEFAULT_RESERVE_RATIO = 0.05;
 
 /**
@@ -810,7 +808,7 @@ export type InitializedAgent = Agent & {
   toolContextMap: Record<string, unknown>;
   dynamicToolContextMap?: Record<string, unknown>;
   maxContextTokens: number;
-  /** Pre-ratio context budget (agentMaxContextNum - maxOutputTokensNum). Used by createRun to apply a configurable reserve ratio. */
+  /** Input budget after output reservation and input limits, before any headroom. */
   baseContextTokens?: number;
   useLegacyContent: boolean;
   resendFiles: boolean;
@@ -820,6 +818,9 @@ export type InitializedAgent = Agent & {
   /** Detail level LibreChat encodes image content blocks with, from the agent's
    * model parameters. Absent when the agent does not configure one. */
   imageDetail?: ImageDetail;
+  /** Whether the agent's model reads images, as the agent, its spec or librechat.yaml declares
+   *  it; `false` gives it a text note in place of each image. Absent when nothing is declared. */
+  vision?: boolean;
   /** How this agent receives its attachments this turn, settled once every routing input is final. */
   deliveryRouting: TurnDeliveryRouting;
   tool_resources?: AgentToolResources;
@@ -1044,6 +1045,9 @@ export interface InitializeAgentParams {
   } | null>;
   /** Endpoint option (contains model_parameters and endpoint info) */
   endpointOption?: Partial<TEndpointOption>;
+  /** The model spec this agent runs under: the conversation's for the primary agent, the added
+   *  pane's for its agent, a handoff target's own. Its `vision` outranks the endpoint config. */
+  modelSpec?: TModelSpec | null;
   /** Set of allowed providers */
   allowedProviders: Set<string>;
   /** Whether this is the initial agent */
@@ -1621,6 +1625,14 @@ export async function initializeAgent(
   if (overrideProvider !== agent.provider) {
     agent.provider = overrideProvider;
   }
+  const vision = resolveVision({
+    appConfig,
+    endpoint: provider,
+    model: agent.model,
+    customEndpointConfig,
+    modelSpec: params.modelSpec,
+    textOnly: agent.text_only,
+  });
 
   const inference = resolveAgentInferenceParameters({
     parameters: {
@@ -1669,13 +1681,14 @@ export async function initializeAgent(
     llmConfig?.maxTokens as number | undefined,
     0,
   );
+  const modelContextTokens = getModelMaxTokens(
+    tokensModel ?? '',
+    providerEndpointMap[overrideProvider as keyof typeof providerEndpointMap],
+    options.endpointTokenConfig,
+  );
   const agentMaxContextTokens = optionalChainWithEmptyCheck(
     maxContextTokens,
-    getModelMaxTokens(
-      tokensModel ?? '',
-      providerEndpointMap[overrideProvider as keyof typeof providerEndpointMap],
-      options.endpointTokenConfig,
-    ),
+    modelContextTokens,
     DEFAULT_MAX_CONTEXT_TOKENS,
   );
 
@@ -2889,9 +2902,13 @@ export async function initializeAgent(
     agent.provider === Providers.GOOGLE || agent.provider === Providers.VERTEXAI
       ? (getGoogleInputTokenLimit(tokensModel ?? '', maxOutputTokensNum) ?? Infinity)
       : Infinity;
+  const contextLimit =
+    maxContextTokens != null && maxContextTokens > 0 ? maxContextTokens : undefined;
+  // An explicit limit supplies the window only when the provider window is unknown.
+  const contextWindow = modelContextTokens ?? contextLimit ?? DEFAULT_MAX_CONTEXT_TOKENS;
   const baseContextTokens = Math.max(
     0,
-    Math.min(agentMaxContextNum - maxOutputTokensNum, sharedInputLimit),
+    Math.min(contextWindow - maxOutputTokensNum, sharedInputLimit, contextLimit ?? Infinity),
   );
 
   const toMongoFiles = (files: Array<TFile | undefined> | undefined): IMongoFile[] =>
@@ -2988,6 +3005,7 @@ export async function initializeAgent(
     resendFiles,
     ...(excludedFileIds.length > 0 ? { excludedFiles: excludedFileIds } : {}),
     imageDetail,
+    ...(vision != null ? { vision } : {}),
     deliveryRouting,
     toolRegistry,
     mcpAvailableTools,
@@ -3033,9 +3051,15 @@ export async function initializeAgent(
     provisionWarnings:
       provisionWarnings != null && provisionWarnings.length > 0 ? provisionWarnings : undefined,
     maxContextTokens:
-      maxContextTokens != null && maxContextTokens > 0
-        ? Math.min(maxContextTokens, sharedInputLimit)
-        : Math.max(1024, Math.round(baseContextTokens * (1 - DEFAULT_RESERVE_RATIO))),
+      contextLimit != null
+        ? Math.min(contextLimit, sharedInputLimit)
+        : Math.max(
+            1024,
+            Math.round(
+              Math.min(agentMaxContextNum - maxOutputTokensNum, sharedInputLimit) *
+                (1 - DEFAULT_RESERVE_RATIO),
+            ),
+          ),
     primedCodeFiles,
     codeContextEntries,
     endpointTokenConfig: options.endpointTokenConfig,

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { v4 } from 'uuid';
 import { useStore, useSetAtom, useAtomValue } from 'jotai';
 import {
   Constants,
@@ -20,6 +21,7 @@ import { useSubmission, useIsSubmitting, submissionByIndex } from '../../submiss
 import { activeGenerationCreatedAtByConvoId } from '../../steer/atoms';
 import { pendingApprovalActionFamily } from '../../approval';
 import { siblingIdxFamily, siblingKey } from '../../thread';
+import { detachedRunByConvoId } from '../../steer/queue';
 import { submissionStartFamily } from '../../generation';
 import { useResumeAnnouncements } from './announcements';
 import { useOwedSuccessor } from './successor';
@@ -156,12 +158,19 @@ export function useResumeOnLoad(
     conversationId !== Constants.NEW_CONVO &&
     processedConvoRef.current !== conversationId; // Don't re-check processed convos
 
+  const detachedConversation =
+    shouldCheck && jotaiStore.get(detachedRunByConvoId(conversationId))
+      ? conversationId
+      : undefined;
+  // A returning pane must not share a status request issued before it left.
+  const visit = useMemo(() => (detachedConversation ? v4() : undefined), [detachedConversation]);
+
   const {
     data: streamStatus,
     dataUpdatedAt: streamStatusUpdatedAt,
     isSuccess,
     isFetching,
-  } = streamHost.useStreamStatus(conversationId, shouldCheck);
+  } = streamHost.useStreamStatus(conversationId, shouldCheck, visit);
 
   useEffect(() => {
     console.log('[ResumeOnLoad] Effect check', {

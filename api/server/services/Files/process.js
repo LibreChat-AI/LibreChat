@@ -35,6 +35,7 @@ const {
   finalizeFileDeletion,
   parseText,
   processAudioFile,
+  extractDocumentText,
   extractInspectableFileText,
   assertExtractedTextInspectable,
   getFileExtractionLogDetails,
@@ -54,7 +55,7 @@ const {
   withStoredUploadCleanup,
   recordAgentUpload,
   resolveStoredUploadTarget,
-  startExpiredFileSweep: startExpiredFileSweepWithDeps,
+  startFileSweeps,
   resolveToolRoleGrants,
   createCodeApiRateLimitBudget,
   getCodeApiUploadOptions,
@@ -325,7 +326,10 @@ async function sweepExpiredFiles(options = {}) {
 }
 
 function startExpiredFileSweep(options = {}) {
-  return startExpiredFileSweepWithDeps(options, {
+  return startFileSweeps(options, {
+    claimTrashedFile: db.claimTrashedFile,
+    retryTrashedFile: db.retryTrashedFile,
+    processDeleteRequest,
     sweepExpiredFiles,
     runAsSystem,
     isLeader,
@@ -1097,32 +1101,16 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
 
     const shouldUseOCR = shouldUseConfiguredOCR || shouldUseDocumentParser;
 
-    const resolveDocumentText = async () => {
-      if (shouldUseConfiguredOCR) {
-        try {
-          const ocrStrategy = appConfig?.ocr?.strategy ?? FileSources.document_parser;
-          const { handleFileUpload } = getStrategyFunctions(ocrStrategy);
-          return await handleFileUpload({ req, file, loadAuthValues });
-        } catch (err) {
-          const { errorMetadata } = getExtractionLogDetails(err);
-          logger.error(
-            `[processAgentFileUpload] Configured OCR failed for ${extractionFileLabel}, falling back to document_parser:`,
-            errorMetadata,
-          );
-        }
-      }
-      try {
-        const { handleFileUpload } = getStrategyFunctions(FileSources.document_parser);
-        return await handleFileUpload({ req, file, loadAuthValues });
-      } catch (err) {
-        const { errorMetadata } = getExtractionLogDetails(err);
-        logger.error(
-          `[processAgentFileUpload] Document parser failed for ${extractionFileLabel}:`,
-          errorMetadata,
-        );
-        throw err;
-      }
-    };
+    const resolveDocumentText = () =>
+      extractDocumentText({
+        response: res,
+        configured: shouldUseConfiguredOCR,
+        strategy: appConfig?.ocr?.strategy,
+        upload: (strategy, signal) =>
+          getStrategyFunctions(strategy).handleFileUpload({ req, file, loadAuthValues, signal }),
+        log: logger,
+        details: getExtractionLogDetails,
+      });
 
     if (shouldUseConfiguredOCR && !(await checkCapability(req, AgentCapabilities.ocr))) {
       throw new Error('OCR capability is not enabled for Agents');

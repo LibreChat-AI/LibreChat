@@ -490,6 +490,8 @@ export class AccessControlService {
     maxWriteAttempts,
     leaseTtlMs = RESOURCE_LOCK_TTL_MS,
     leaseWaitMs = RESOURCE_LOCK_WAIT_MS,
+    leasePollMs = RESOURCE_LOCK_POLL_MS,
+    leaseIndexBuildWaitMs,
     beforeWrite,
     afterWrite,
   }: {
@@ -504,6 +506,8 @@ export class AccessControlService {
     leaseTtlMs?: number;
     /** Longest wait for a contended lease, from `permissions.leaseWaitMs`. */
     leaseWaitMs?: number;
+    leasePollMs?: number;
+    leaseIndexBuildWaitMs?: number;
     /** Called with the computed changes before any ACL write; a throw leaves the ACL untouched. */
     beforeWrite?: (plan: PermissionPlan) => Promise<void>;
     /** Runs after the write while the resource lease is still held; its failure never fails the update. */
@@ -551,6 +555,7 @@ export class AccessControlService {
             .acquireResourceLock({
               ...lock,
               ttlMs: leaseTtlMs,
+              indexBuildWaitMs: leaseIndexBuildWaitMs,
               readyWaitMs: Math.max(0, deadline - Date.now()),
             })
             .catch((error) => {
@@ -563,7 +568,9 @@ export class AccessControlService {
           if (Date.now() >= deadline) {
             throw new ResourcePermissionsBusyError();
           }
-          await new Promise((resolve) => setTimeout(resolve, RESOURCE_LOCK_POLL_MS));
+          await new Promise((resolve) =>
+            setTimeout(resolve, Math.min(leasePollMs, Math.max(0, deadline - Date.now()))),
+          );
         }
       }
       if (lockHeld) {

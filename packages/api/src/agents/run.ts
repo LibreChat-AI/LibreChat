@@ -2,7 +2,14 @@ import { randomUUID } from 'crypto';
 import { logger } from '@librechat/data-schemas';
 import { resolveSubagents } from 'librechat-data-provider';
 import { ensureHandler } from '@langchain/core/callbacks/manager';
-import { Run, Providers, Constants, GraphEvents, HookRegistry } from '@librechat/agents';
+import {
+  Run,
+  Providers,
+  Constants,
+  GraphEvents,
+  HookRegistry,
+  ProviderTextProtectionError,
+} from '@librechat/agents';
 import {
   hasActivePiiPatterns,
   KnownEndpoints,
@@ -88,18 +95,21 @@ import {
   resolveAttachedCodeApprovalMode,
 } from '~/agents/hitl/byom';
 import {
-  CHECK_BACKGROUND_TASK_NAME,
-  registerBackgroundTaskTool,
-  stripBackgroundFromToolRegistry,
-  stripBackgroundFromToolDefinitions,
-} from '~/agents/background';
-import {
+  takesReasoningEffort,
+  clearSamplingControls,
   extractDefaultParams,
+  limitsSamplingToNoEffort,
   getOpenAILLMConfig,
   isNativeCyberRequest,
   resolveReasoningParams,
   applySol62Constraints,
 } from '~/endpoints/openai/llm';
+import {
+  CHECK_BACKGROUND_TASK_NAME,
+  registerBackgroundTaskTool,
+  stripBackgroundFromToolRegistry,
+  stripBackgroundFromToolDefinitions,
+} from '~/agents/background';
 import {
   createSubagentWakeupHandleHook,
   agentUsesSubagentCompletionWakeups,
@@ -116,6 +126,11 @@ import {
   isSteerPreemptSupported,
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
+import {
+  createAssistantModel,
+  createAssistantProtection,
+  inspectAssistantHistory,
+} from '~/protection/assistant';
 import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
@@ -136,6 +151,7 @@ import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
@@ -485,10 +501,12 @@ type RunAgent = Omit<Agent, 'tools'> & {
   azureOptions?: t.AzureOptions;
   tools?: GenericTool[];
   maxContextTokens?: number;
-  /** Pre-ratio context budget from initializeAgent. */
+  /** Input budget before headroom, from initializeAgent. */
   baseContextTokens?: number;
   useLegacyContent?: boolean;
   imageDetail?: ImageDetail;
+  /** `false` when the agent's model cannot read images (see `resolveVision`). */
+  vision?: boolean;
   toolContextMap?: Record<string, unknown>;
   dynamicToolContextMap?: Record<string, unknown>;
   toolRegistry?: LCToolRegistry;
@@ -697,11 +715,13 @@ function agentModelKwargs(
   return isPlainObject(modelParameters.modelKwargs) ? modelParameters.modelKwargs : undefined;
 }
 
-/** The SDK inherits same-provider kwargs. Model switches must drop deployment aliases and Cyber access. */
+/** The SDK inherits same-provider kwargs. Model switches must drop deployment aliases, Cyber
+ *  access, and a reasoning effort the summary model does not take (`dropEffort`). */
 function summarizationModelKwargs(
   agentKwargs: Record<string, unknown> | undefined,
   agentModel: string | undefined,
   summarizationModel: string | undefined,
+  dropEffort = false,
 ): Record<string, unknown> | undefined {
   if (
     agentKwargs == null ||
@@ -711,12 +731,16 @@ function summarizationModelKwargs(
     return undefined;
   }
   const cyberAccess = agentModel === 'gpt-6-cyber' && 'access_programs' in agentKwargs;
-  if (!('model' in agentKwargs) && !cyberAccess) {
+  const effort = dropEffort && 'reasoning_effort' in agentKwargs;
+  if (!('model' in agentKwargs) && !cyberAccess && !effort) {
     return undefined;
   }
   const { model: _alias, ...kwargs } = agentKwargs;
   if (cyberAccess) {
     delete kwargs.access_programs;
+  }
+  if (effort) {
+    delete kwargs.reasoning_effort;
   }
   return kwargs;
 }
@@ -1181,6 +1205,11 @@ function resolveAzureSummarization(
       dropParams: group?.dropParams?.filter(
         (key) => key !== 'useResponsesApi' || typeof parameters?.useResponsesApi !== 'boolean',
       ),
+      reasoningEfforts: getOpenAIEndpointParameters(
+        appConfig,
+        EModelEndpoint.azureOpenAI,
+        source?.model ?? model,
+      ).reasoningEfforts,
       transportTimeouts: resolveModelTransportTimeouts(appConfig?.endpoints?.agents),
     },
     EModelEndpoint.azureOpenAI,
@@ -1536,10 +1565,23 @@ function shapeSummarizationConfig(
           azureOverrides != null || openAIOverrides != null,
         )
       : userParameters;
+  /** A summary on another model of the agent's OpenAI endpoint inherits the agent's client
+   *  options, so an effort that model does not take has to stay behind. */
+  const dropEffort =
+    agentEndpoint === EModelEndpoint.openAI &&
+    provider === fallbackProvider &&
+    isNonEmptyString(model) &&
+    model !== fallbackModel &&
+    !takesReasoningEffort(model);
   /** Placed first so an explicit user `modelKwargs` still replaces the agent's wholesale. */
   const modelKwargs =
     provider === fallbackProvider
-      ? summarizationModelKwargs(agentModelKwargs(agent?.model_parameters), fallbackModel, model)
+      ? summarizationModelKwargs(
+          agentModelKwargs(agent?.model_parameters),
+          fallbackModel,
+          model,
+          dropEffort,
+        )
       : undefined;
   /**
    * A scalar `reasoning_effort` — the only reasoning shape the yaml schema
@@ -1552,6 +1594,65 @@ function shapeSummarizationConfig(
     model,
     parameters: modelKwargs != null ? { modelKwargs, ...mergedParameters } : mergedParameters,
   });
+  if (dropEffort && parameters?.reasoning === undefined) {
+    parameters = { ...parameters, reasoning: undefined };
+  }
+  /** An agent's Chat Completions effort rides in its `modelKwargs`, which the SDK's Azure client
+   *  sends even for a deployment name it cannot classify, where it ignores `reasoning`. A summary
+   *  that sets its own effort replaces the inherited one there too. */
+  const summaryEffort = isPlainObject(parameters?.reasoning)
+    ? parameters.reasoning.effort
+    : undefined;
+  const agentKwargs =
+    provider === fallbackProvider ? agentModelKwargs(agent?.model_parameters) : undefined;
+  const carriedKwargs = isPlainObject(parameters?.modelKwargs)
+    ? parameters.modelKwargs
+    : agentKwargs;
+  if (
+    typeof mergedParameters?.reasoning_effort === 'string' &&
+    typeof summaryEffort === 'string' &&
+    carriedKwargs != null &&
+    'reasoning_effort' in carriedKwargs
+  ) {
+    parameters = {
+      ...parameters,
+      modelKwargs: { ...carriedKwargs, reasoning_effort: summaryEffort },
+    };
+  }
+  /** The summary's effective effort, its own or the agent's it inherits, follows the main
+   *  request's rule on the OpenAI and Azure clients: a model that takes sampling controls only at
+   *  `none` cannot keep them beside another effort, whether the agent or the summary
+   *  configuration supplies them. */
+  const inheritedOptions = provider === fallbackProvider ? agent?.model_parameters : undefined;
+  const effortKwargs = isPlainObject(parameters?.modelKwargs)
+    ? parameters.modelKwargs
+    : agentModelKwargs(inheritedOptions);
+  const effortReasoning =
+    parameters != null && 'reasoning' in parameters
+      ? parameters.reasoning
+      : (inheritedOptions as Record<string, unknown> | undefined)?.reasoning;
+  const effectiveEffort =
+    (isPlainObject(effortReasoning) ? effortReasoning.effort : undefined) ??
+    effortKwargs?.reasoning_effort;
+  const summaryKey =
+    model === fallbackModel ? ((agent?.model as string | undefined) ?? model) : model;
+  if (
+    (provider === Providers.OPENAI || provider === Providers.AZURE) &&
+    typeof effectiveEffort === 'string' &&
+    effectiveEffort !== ReasoningEffort.none &&
+    limitsSamplingToNoEffort(
+      summaryKey,
+      targetsAzure
+        ? getOpenAIEndpointParameters(appConfig, EModelEndpoint.azureOpenAI, summaryKey)
+            .reasoningEfforts
+        : undefined,
+    )
+  ) {
+    parameters = clearSamplingControls(
+      parameters ?? {},
+      inheritedOptions as Record<string, unknown> | undefined,
+    );
+  }
 
   const inheritedParameters: Record<string, unknown> | undefined =
     provider === fallbackProvider ? agent?.model_parameters : undefined;
@@ -1690,7 +1791,6 @@ function shapeSummarizationConfig(
       retainRecent: config?.retainRecent,
     } satisfies AgentSummarizationConfig,
     contextPruning: config?.contextPruning as ContextPruningConfig | undefined,
-    reserveRatio: config?.reserveRatio,
   };
 }
 
@@ -1701,25 +1801,19 @@ function shapeSummarizationConfig(
  * the recursion limit aborts the run. Dozens of wasted LLM calls surfaced to
  * the user as an opaque LangGraph error. Falling back to plain pruning instead
  * either fits the request or fails fast with the actionable `empty_messages`
- * token-budget breakdown. Matches the floor `initializeAgent` applies when the
- * user supplies no override.
+ * token-budget breakdown.
  */
 const MIN_SUMMARIZATION_CONTEXT_TOKENS = 1024;
 
-/**
- * Applies `reserveRatio` against the pre-ratio base context budget, falling
- * back to the pre-computed `maxContextTokens` from initializeAgent.
- */
+/** Mirror SDK rounding for viability only; leave the unconfigured behavior unchanged. */
 function computeEffectiveMaxContextTokens(
-  reserveRatio: number | undefined,
-  baseContextTokens: number | undefined,
   maxContextTokens: number | undefined,
+  reserveRatio: number | undefined,
 ): number | undefined {
-  if (reserveRatio == null || reserveRatio <= 0 || reserveRatio >= 1 || baseContextTokens == null) {
+  if (maxContextTokens == null || reserveRatio == null || reserveRatio <= 0 || reserveRatio >= 1) {
     return maxContextTokens;
   }
-  const ratioComputed = Math.max(1024, Math.round(baseContextTokens * (1 - reserveRatio)));
-  return Math.min(maxContextTokens ?? ratioComputed, ratioComputed);
+  return maxContextTokens - Math.round(maxContextTokens * reserveRatio);
 }
 
 type CallbackClientOptions = {
@@ -2106,6 +2200,7 @@ function buildSubagentConfigs(
 
   const configs: SubagentConfigEntry[] = [];
   const allowSelf = agent.subagents.allowSelf !== false;
+  let selfConfig: SubagentConfig | undefined;
 
   if (allowSelf) {
     const selfName = agentInput.name ?? agent.name ?? 'self';
@@ -2125,7 +2220,7 @@ function buildSubagentConfigs(
       stripBackgroundFromToolRegistry(agentInput.toolRegistry, agent.backgroundToolNames),
       agent.intentToolNames,
     );
-    configs.push({
+    selfConfig = {
       self: true,
       type: SELF_SUBAGENT_TYPE,
       name: selfName,
@@ -2156,7 +2251,8 @@ function buildSubagentConfigs(
             },
           }
         : {}),
-    });
+    };
+    configs.push(selfConfig);
   }
 
   /** Cycle-safety: include the current agent in `ancestors` before
@@ -2273,6 +2369,32 @@ function buildSubagentConfigs(
     });
   }
 
+  const delegates = configs.filter((config) => config !== selfConfig);
+  if (selfConfig != null && delegates.length > 0) {
+    /**
+     * A copy keeps the agent's explicit subagents, never the self entry, so a copy cannot spawn
+     * a copy. The description tells the model which it got: nothing else says a copy cannot
+     * reach data only a subagent holds.
+     *
+     * `depth` counts saved hops only. Each agent above may itself have been reached through its
+     * own copy, a hop the run counts and this builder cannot see, so an agent `depth` hops down
+     * can sit up to `2 * depth` hops down when it runs. A copy is given subagents only where it
+     * would still have a hop to spend on the longest such path, so the promise holds on all.
+     */
+    const nests =
+      agentsEConfig?.subagentSelfNesting !== false && 2 * depth + 1 < MAX_SUBAGENT_DEPTH;
+    if (nests) {
+      selfConfig.allowNested = true;
+      selfConfig.agentInputs = {
+        ...(selfConfig.agentInputs ?? agentInput),
+        subagentConfigs: delegates,
+      };
+    }
+    selfConfig.description += nests
+      ? ' The copy can delegate to the same subagents.'
+      : ' The copy cannot delegate to subagents; give a subtask that needs one to that subagent directly.';
+  }
+
   return configs;
 }
 
@@ -2363,6 +2485,7 @@ export async function createRun({
   sdkResumeState,
   streaming = true,
   streamUsage = true,
+  interactiveAssistant = false,
   eagerToolExecution = true,
 }: {
   agents: RunAgent[];
@@ -2373,6 +2496,7 @@ export async function createRun({
   conversationId?: string;
   streaming?: boolean;
   streamUsage?: boolean;
+  interactiveAssistant?: boolean;
   /** Host-owned execution policy; observed Chat results require post-acceptance execution. */
   eagerToolExecution?: boolean;
   requestBody?: t.RequestBody;
@@ -2550,6 +2674,27 @@ export async function createRun({
         (callback) => callback.name === 'librechat-model-bound-content-filter',
       ) === true,
   );
+  const output = appConfig?.config?.outputProtection;
+  if (
+    output !== undefined &&
+    (!interactiveAssistant ||
+      output?.version !== 1 ||
+      output.assistantText == null ||
+      registration != null ||
+      summarizeOnly ||
+      initialSummary != null ||
+      eventActorCheckpointing ||
+      !streaming ||
+      grantExecution != null ||
+      agents.some((agent) => agent.reasoningKey != null || agentRequestsAskUserQuestion(agent)))
+  ) {
+    throw new ProviderTextProtectionError('unsupported');
+  }
+  const protection = output == null ? undefined : createAssistantProtection(output.assistantText!);
+  if (protection != null) {
+    hitlCapable = false;
+    if (messages != null) inspectAssistantHistory(protection, messages, signal);
+  }
   const runFilesActive =
     runFiles?.activate(
       resolvedRunId,
@@ -2834,21 +2979,25 @@ export async function createRun({
       tools = eventOnlyRunFileTools(tools, toolDefinitions);
     }
 
-    const effectiveMaxContextTokens = computeEffectiveMaxContextTokens(
-      summarization.reserveRatio,
-      agent.baseContextTokens,
-      agent.maxContextTokens,
+    const { reserveRatio } = summarization.config;
+    const maxContextTokens =
+      reserveRatio != null
+        ? (agent.baseContextTokens ?? agent.maxContextTokens)
+        : agent.maxContextTokens;
+    const summarizationContextTokens = computeEffectiveMaxContextTokens(
+      maxContextTokens,
+      reserveRatio,
     );
 
     const summarizationViable =
-      effectiveMaxContextTokens == null ||
-      effectiveMaxContextTokens >= MIN_SUMMARIZATION_CONTEXT_TOKENS;
+      summarizationContextTokens == null ||
+      summarizationContextTokens >= MIN_SUMMARIZATION_CONTEXT_TOKENS;
     if (summarization.enabled && !summarizationViable) {
       logger.warn(
         '[createRun] Summarization disabled for this run: context budget below viable minimum',
         {
           agentId: agent.id,
-          effectiveMaxContextTokens,
+          summarizationContextTokens,
           minimum: MIN_SUMMARIZATION_CONTEXT_TOKENS,
         },
       );
@@ -2872,11 +3021,12 @@ export async function createRun({
         }) || undefined,
       name: agent.name ?? undefined,
       toolRegistry,
-      maxContextTokens: effectiveMaxContextTokens,
+      maxContextTokens,
       useLegacyContent: agent.useLegacyContent ?? false,
+      vision: agent.vision,
       discoveredTools:
         !isSubagent && discoveredTools.size > 0 ? Array.from(discoveredTools) : undefined,
-      summarizationEnabled: summarization.enabled && summarizationViable,
+      summarizationEnabled: protection == null && summarization.enabled && summarizationViable,
       summarizationConfig: summarization.config,
       ...(!isSubagent && compactionSemanticIndex != null ? { compactionSemanticIndex } : {}),
       initialSummary: isSubagent ? undefined : initialSummary,
@@ -3295,11 +3445,16 @@ export async function createRun({
         }
       : customHandlers;
 
+  const assistantModel =
+    protection == null
+      ? undefined
+      : createAssistantModel(agentInputs, graphConfig.type !== 'standard');
   const runConfig = {
     runId: resolvedRunId,
     graphConfig,
     tokenCounter,
     customHandlers: runHandlers,
+    ...(protection != null && { providerTextProtection: protection }),
     initialSessions,
     calibrationRatio,
     fadingTier,
@@ -3370,15 +3525,23 @@ export async function createRun({
     // feedback can be scored against the trace without a lookup (see the
     // feedback route in api/server/routes/messages.js). No-op unless Langfuse
     // tracing is enabled. Requires @librechat/agents >= 3.2.21.
-    langfuse: buildLangfuseConfig({
-      appConfig,
-      runId: resolvedRunId,
-      tenantId: tenantId ?? user?.tenantId,
-      centralTraceExportEnabled,
-      isTemporary,
-      user,
-      traceContext: resolveRunTraceContext({ agents, conversationId, requestBody, traceContext }),
-    }),
+    langfuse:
+      protection != null
+        ? { enabled: false }
+        : buildLangfuseConfig({
+            appConfig,
+            runId: resolvedRunId,
+            tenantId: tenantId ?? user?.tenantId,
+            centralTraceExportEnabled,
+            isTemporary,
+            user,
+            traceContext: resolveRunTraceContext({
+              agents,
+              conversationId,
+              requestBody,
+              traceContext,
+            }),
+          }),
     ...(enableToolOutputReferences && {
       toolOutputReferences: { enabled: true },
     }),
@@ -3417,6 +3580,12 @@ export async function createRun({
         },
       })
     : await Run.create(runConfig);
+  if (assistantModel != null) {
+    if (run.Graph == null || run.Graph.providerTextProtection !== protection) {
+      throw new ProviderTextProtectionError('incompatible');
+    }
+    run.Graph.overrideModel = assistantModel;
+  }
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
   runMCPToolAliases.set(run, mcpToolAliases);
 

@@ -1,6 +1,7 @@
 const express = require('express');
 const {
   isEnabled,
+  isRagEnabled,
   resolveEmailChangeSettings,
   checkEmailConfig,
   isLangfuseSettingsAvailable,
@@ -165,7 +166,7 @@ function buildPostLoginPayload(appConfig) {
     sharedLinksEnabled,
     publicSharedLinksEnabled,
     openidReuseTokens,
-    ragEnabled: Boolean(process.env.RAG_API_URL?.trim()),
+    ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     /** Read inline (not module-level) for per-request evaluation and test isolation */
     allowAccountDeletion:
       process.env.ALLOW_ACCOUNT_DELETION === undefined ||

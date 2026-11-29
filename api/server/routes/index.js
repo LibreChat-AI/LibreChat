@@ -12,6 +12,7 @@ const adminRoles = require('./admin/roles');
 const adminSkills = require('./admin/skills');
 const adminUsers = require('./admin/users');
 const adminAuditLog = require('./admin/audit');
+const adminEvents = require('./admin/events');
 const endpoints = require('./endpoints');
 const staticRoute = require('./static');
 const messages = require('./messages');
@@ -21,6 +22,7 @@ const projects = require('./projects');
 const prompts = require('./prompts');
 const schedules = require('./schedules');
 const events = require('./events');
+const ingress = require('./ingress');
 const skills = require('./skills');
 const balance = require('./balance');
 const actions = require('./actions');
@@ -64,6 +66,7 @@ module.exports = {
   adminSkills,
   adminUsers,
   adminAuditLog,
+  adminEvents,
   keys,
   apiKeys,
   user,
@@ -85,6 +88,7 @@ module.exports = {
   projects,
   schedules,
   events,
+  ingress,
   skills,
   actions,
   presets,

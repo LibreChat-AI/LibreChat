@@ -24,6 +24,7 @@ import type {
 } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import { getToolOptionsLimitError } from './options';
+import { AgentModelPolicyError } from './errors';
 
 /**
  * Permissive Request alias used by {@link validateAgentModel}. Accepts either
@@ -288,6 +289,7 @@ type AgentBaseShape = {
   skills_enabled: z.ZodOptional<z.ZodBoolean>;
   skill_authoring_enabled: z.ZodOptional<z.ZodBoolean>;
   skills_scope: z.ZodOptional<z.ZodEnum<typeof SkillsScope>>;
+  text_only: z.ZodOptional<z.ZodBoolean>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
   /** @deprecated Use edges instead */
   agent_ids: z.ZodOptional<z.ZodArray<z.ZodString>>;
@@ -325,6 +327,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   skills_enabled: z.boolean().optional(),
   skill_authoring_enabled: z.boolean().optional(),
   skills_scope: z.nativeEnum(SkillsScope).optional(),
+  text_only: z.boolean().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),
   /** @deprecated Use edges instead */
   agent_ids: z.array(z.string()).optional(),
@@ -389,7 +392,7 @@ export interface ValidateAgentModelParams {
    * so a request never loads the model lists of endpoints none of its agents use.
    */
   getEndpointModels: (endpoint: string) => Promise<TModelsConfig>;
-  logViolation: (
+  logViolation?: (
     req: LooseRequest,
     res: Response,
     type: string,
@@ -417,6 +420,24 @@ export async function validateAgentModel(
   params: ValidateAgentModelParams,
 ): Promise<ValidateAgentModelResult> {
   const { req, res, agent, getEndpointModels, logViolation } = params;
+  return checkAgentModel(agent, getEndpointModels, async () => {
+    const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};
+    const type = ViolationTypes.ILLEGAL_MODEL_REQUEST;
+    await logViolation?.(
+      req,
+      res,
+      type,
+      { type, model: agent.model, endpoint: agent.provider },
+      score,
+    );
+  });
+}
+
+async function checkAgentModel(
+  agent: Agent,
+  getEndpointModels: ValidateAgentModelParams['getEndpointModels'],
+  onMismatch?: () => Promise<void>,
+): Promise<ValidateAgentModelResult> {
   const { model, provider: endpoint } = agent;
 
   if (!model) {
@@ -454,15 +475,7 @@ export async function validateAgentModel(
     return { isValid: true };
   }
 
-  const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};
-  const type = ViolationTypes.ILLEGAL_MODEL_REQUEST;
-  const errorMessage = {
-    type,
-    model,
-    endpoint,
-  };
-
-  await logViolation(req, res, type, errorMessage, score);
+  await onMismatch?.();
 
   return {
     isValid: false,
@@ -470,4 +483,15 @@ export async function validateAgentModel(
       message: `{ "type": "${ViolationTypes.ILLEGAL_MODEL_REQUEST}", "info": "${endpoint}|${model}" }`,
     },
   };
+}
+
+/** Enforces the primary remote agent's model policy before provider initialization. */
+export async function assertAgentModelAllowed({
+  agent,
+  getEndpointModels,
+}: Pick<ValidateAgentModelParams, 'agent' | 'getEndpointModels'>): Promise<void> {
+  const result = await checkAgentModel(agent, getEndpointModels);
+  if (!result.isValid) {
+    throw new AgentModelPolicyError();
+  }
 }

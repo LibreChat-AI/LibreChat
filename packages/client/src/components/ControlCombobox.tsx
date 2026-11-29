@@ -235,7 +235,7 @@ function ControlCombobox({
         aria-invalid={ariaInvalid || undefined}
         aria-describedby={ariaDescribedBy}
         className={cn(
-          'bg-surface-secondary flex items-center justify-center gap-2 rounded-full',
+          'bg-surface-secondary min-h-theme-target min-w-theme-target flex items-center justify-center gap-2 rounded-full',
           'text-text-primary hover:bg-surface-tertiary',
           'border-border-control border',
           isCollapsed ? 'h-9 w-9' : 'h-9 w-full rounded-xl px-3 py-2 text-sm',
@@ -259,7 +259,7 @@ function ControlCombobox({
             {SelectIcon != null && iconSide === 'right' && (
               <div className={selectIconClassName}>{SelectIcon}</div>
             )}
-            {showCarat && <ChevronDown className="text-text-secondary h-4 w-4" />}
+            {showCarat && <ChevronDown className="text-text-secondary size-theme-icon" />}
           </>
         )}
       </Ariakit.Select>
@@ -293,7 +293,7 @@ function ControlCombobox({
       >
         <div className="flex shrink-0 items-center gap-2 py-1.5">
           <div className="relative min-w-0 flex-1">
-            <Search className="text-text-primary absolute inset-s-3 top-1/2 h-4 w-4 -translate-y-1/2" />
+            <Search className="text-text-primary size-theme-icon absolute inset-s-3 top-1/2 -translate-y-1/2" />
             <Ariakit.Combobox
               store={combobox}
               autoSelect

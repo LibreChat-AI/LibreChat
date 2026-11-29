@@ -106,6 +106,22 @@ test.describe('auth path reads', () => {
       expect(await viaShare.json()).toMatchObject({ file_id: fileId, status: 'ready' });
       expect((await preview(author)).status()).toBe(200);
       expect((await preview(stranger)).status()).toBe(403);
+      const trashPath = `/api/files/trash/${fileId}`;
+      expect((await request.post(trashPath, { headers: viewer.headers })).status()).toBe(404);
+      expect((await request.post(trashPath, { headers: owner.headers })).status()).toBe(204);
+      expect((await preview(viewer)).status()).toBe(404);
+      expect((await preview(owner)).status()).toBe(404);
+      const trash = await request.get('/api/files/trash', { headers: owner.headers });
+      expect((await trash.json()).files).toEqual(
+        expect.arrayContaining([expect.objectContaining({ file_id: fileId })]),
+      );
+      expect(
+        (await request.post(`${trashPath}/restore`, { headers: viewer.headers })).status(),
+      ).toBe(404);
+      expect(
+        (await request.post(`${trashPath}/restore`, { headers: owner.headers })).status(),
+      ).toBe(204);
+      expect((await preview(viewer)).status()).toBe(200);
       expect((await preview(owner)).status()).toBe(200);
     } finally {
       await withMongo(async (db) => {

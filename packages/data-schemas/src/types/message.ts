@@ -31,11 +31,27 @@ export type SubagentTriggerProjection = {
 
 type MessageTriggerEvent = { type: string; occurredAt: Date };
 
+/** What an outside event was about. See `tTriggerDetailSchema` for each field. */
+export type MessageTriggerDetail = {
+  repo: string;
+  number: number;
+  actor: string;
+  bot?: boolean;
+  url?: string;
+  title?: string;
+  state?: string;
+  text?: string;
+  sha?: string;
+  branch?: string;
+  labels?: string[];
+};
+
 /** What started a turn no person sent. See `tMessageTriggerSchema` for the form a client reads. */
 export type MessageTrigger = {
   event: MessageTriggerEvent;
   subject?: { kind: string; id: string };
   origin?: { event: MessageTriggerEvent };
+  detail?: MessageTriggerDetail;
 };
 
 /** Server-private durable receipt for one parent-to-child control invocation. */
@@ -79,11 +95,13 @@ export interface IMessage extends Document {
   /** True when the complete stored row came from outside the model. */
   isUserSubmitted?: boolean;
   /** JSON pointers to caller-authored fields in an otherwise mixed model response. */
+  artifactRevisions?: Record<string, number>;
   userSubmittedPaths?: string[];
   /** Exact HITL message fields stored at caller-authored paths in a mixed response. */
   userSubmittedMessageFieldPaths?: UserSubmittedMessageFieldPath[];
   isTemporary?: boolean;
   unfinished?: boolean;
+  snapshotOwner?: { streamId: string; createdAt: number; version: number };
   error?: boolean;
   finish_reason?: string;
   feedback?: {

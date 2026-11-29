@@ -36,6 +36,12 @@ const ASSERT_PROVIDER_FILE_MARKER = 'E2E_ASSERT_PROVIDER_FILE:';
 /** `E2E_LIST_PROVIDER_FILES:<label>` names every provider file in the request, earlier turns'
  *  included; `E2E_ASSERT_PROVIDER_FILE` looks only at the latest user message. */
 const LIST_PROVIDER_FILES_MARKER = 'E2E_LIST_PROVIDER_FILES:';
+/** `E2E_REPORT_IMAGES:<label>`: each agent in the run reports the images in its own request and
+ *  the text markers that replaced images, and takes its first handoff edge unless the request
+ *  already holds a handoff result. */
+const REPORT_IMAGES_MARKER = 'E2E_REPORT_IMAGES:';
+/** What `@librechat/agents` sends a model declared text-only in place of each image. */
+const OMITTED_IMAGE_TEXT = '[Image omitted because this model does not accept image input.]';
 const ASSERT_AGENT_CONTEXT_MARKER = 'E2E_ASSERT_AGENT_CONTEXT:';
 const REPORT_LLM_CONFIG_MARKER = 'E2E_REPORT_LLM_CONFIG';
 const REPORT_TOOLS_MARKER = 'E2E_REPORT_TOOLS';
@@ -49,6 +55,9 @@ const THINK_REPLY_MARKER = 'E2E_THINK_REPLY:';
 const LONG_THINK_REPLY_MARKER = 'E2E_LONG_THINK_REPLY:';
 const LONG_THINK_WORDS = 400;
 const SLOW_THINK_REPLY_MARKER = 'E2E_SLOW_THINK_REPLY:';
+/** `E2E_LIST_THINK_REPLY:<label>`: a slow thought written as markdown, with a numbered plan,
+ *  bullets and web-search citation anchors in both forms, for the collapsed live header. */
+const LIST_THINK_REPLY_MARKER = 'E2E_LIST_THINK_REPLY:';
 /** `E2E_OUTPUT_BUDGET:<label>`: a Gemini call that spends its whole output budget on reasoning,
  *  ending with the raw `MAX_TOKENS` finish reason and no answer text. */
 const OUTPUT_BUDGET_MARKER = 'E2E_OUTPUT_BUDGET:';
@@ -149,6 +158,9 @@ const BACKGROUND_COLLECT_MARKER = 'E2E_BACKGROUND_COLLECT:';
 const TOOL_APPROVAL_MARKER = 'E2E_TOOL_APPROVAL:';
 /** `E2E_FLUX_IMAGE:<generate|finetuned>:<polling|legacy|foreign>:<label>` calls the Flux tool. */
 const FLUX_IMAGE_MARKER = 'E2E_FLUX_IMAGE:';
+/** `E2E_IMAGE_CODE:<both|code>:<label>`: `both` generates a Flux image and then runs bash_tool in
+ *  the same turn, `code` only runs bash_tool, for a turn after the image was generated. */
+const IMAGE_CODE_MARKER = 'E2E_IMAGE_CODE:';
 const FLUX_TOOL_NAME = 'flux';
 const INVALID_TOOL_ARGS_MARKER = 'E2E_INVALID_TOOL_ARGS:';
 const TOOL_APPROVAL_BATCH_MARKER = 'E2E_TOOL_APPROVAL_BATCH:';
@@ -158,7 +170,9 @@ const DEFERRED_HITL_MARKER = 'E2E_DEFERRED_HITL:';
 const DEFERRED_OAUTH_MARKER = 'E2E_DEFERRED_OAUTH:';
 const HANDOFF_MARKER = 'E2E_HANDOFF:';
 const SUBAGENT_RESULT_MARKER = 'E2E_SUBAGENT_RESULT:';
+const SUBAGENT_VIA_SELF_MARKER = 'E2E_SUBAGENT_VIA_SELF:';
 const SUBAGENT_CHILD_MARKER = 'E2E_SUBAGENT_CHILD:';
+const SUBAGENT_COPY_MARKER = 'E2E_SUBAGENT_COPY:';
 const SUBAGENT_CHAIN_MARKER = 'E2E_SUBAGENT_CHAIN:';
 const SUBAGENT_RELAY_MARKER = 'E2E_SUBAGENT_RELAY:';
 const SUBAGENT_ACTIVITY_MARKER = 'E2E_SUBAGENT_ACTIVITY:';
@@ -553,6 +567,61 @@ function providerFileAssertionResponses({ messages, text }) {
   };
 }
 
+/**
+ * The images a request carries and the text markers that replaced images, in every message. A
+ * custom endpoint sends legacy string content, so a message whose image was replaced arrives as
+ * one string holding the marker.
+ */
+function countImages(messages) {
+  const counts = { images: 0, omitted: 0 };
+  for (const message of messages ?? []) {
+    const content = message?.content;
+    const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+    if (!Array.isArray(parts)) {
+      continue;
+    }
+    for (const part of parts) {
+      if (part?.type === 'image_url' || part?.type === 'image' || part?.type === 'input_image') {
+        counts.images += 1;
+      } else if (part?.type === 'text' && typeof part.text === 'string') {
+        counts.omitted += part.text.split(OMITTED_IMAGE_TEXT).length - 1;
+      }
+    }
+  }
+  return counts;
+}
+
+function imageReportResponses(graph, text) {
+  const label = getMarkerValue(text, REPORT_IMAGES_MARKER);
+  if (!label) {
+    return null;
+  }
+  return {
+    responses: [''],
+    resolveInvocation: (messages, options, runManager) => {
+      const agentId = getAgentIdFromInvocationOptions(options, runManager);
+      const { images, omitted } = countImages(messages);
+      const response = `E2E images ${label}: agent=${agentId}; images=${images}; omitted=${omitted}`;
+      const handedOff = (messages ?? []).some(
+        (message) =>
+          messageType(message) === 'tool' && message.name?.startsWith(HANDOFF_TOOL_PREFIX),
+      );
+      const handoff = handedOff
+        ? undefined
+        : [...getGraphTools(graph?.agentContexts?.get(agentId)).keys()].find((name) =>
+            name.startsWith(HANDOFF_TOOL_PREFIX),
+          );
+      if (!handoff) {
+        return { response };
+      }
+      return {
+        response,
+        toolCalls: [{ id: `call_e2e_images_${label}`, name: handoff, args: {}, type: 'tool_call' }],
+      };
+    },
+  };
+}
+
 function agentContextAssertionResponses({ messages, text }) {
   const expected = getMarkerValue(text, ASSERT_AGENT_CONTEXT_MARKER);
   if (!expected) {
@@ -595,6 +664,7 @@ function llmConfigReportResponses(graph) {
     model: clientOptions.model ?? clientOptions.modelName ?? null,
     sampling,
     reasoningEffort: modelKwargs.reasoning_effort ?? null,
+    location: clientOptions.location ?? null,
     thinkingLevel: clientOptions.thinkingConfig?.thinkingLevel ?? null,
     maxOutputTokens: clientOptions.maxOutputTokens ?? null,
     maxContextTokens: agent?.maxContextTokens ?? null,
@@ -891,6 +961,19 @@ function replyResponses(text) {
       responses: [
         '<think>First I read the request slowly. Then I gather the evidence with some care. ' +
           `Finally I decide how to answer it.</think>\n\nE2E slow think reply done ${slowThinkName}`,
+      ],
+      sleep: 120,
+    };
+  }
+
+  const listThinkName = getMarkerValue(text, LIST_THINK_REPLY_MARKER);
+  if (listThinkName) {
+    return {
+      responses: [
+        '<think>I read the request first. Here is my plan:\n1. Check the refs.\n2. Compare the ordering.\n' +
+          '3. Read the notes.\nThe docs confirm the flag exists.\ue202turn0search0 The notes agree.' +
+          '\\ue202turn0search1 Options to weigh:\n- Use the cache.\n- Skip the read.\n4. ' +
+          `</think>\n\nE2E list think reply done ${listThinkName}`,
       ],
       sleep: 120,
     };
@@ -2323,8 +2406,11 @@ function findLastToolMessageText(messages, requiredToken) {
   return '';
 }
 
+/** `E2E_SUBAGENT_VIA_SELF:` asks for the same result by way of a copy of the parent: the parent
+ *  spawns itself, and the copy is the one that calls the child. */
 function parseSubagentResultMarker(text) {
-  const value = getMarkerValue(text, SUBAGENT_RESULT_MARKER);
+  const viaSelf = text.includes(SUBAGENT_VIA_SELF_MARKER);
+  const value = getMarkerValue(text, viaSelf ? SUBAGENT_VIA_SELF_MARKER : SUBAGENT_RESULT_MARKER);
   const separator = value.indexOf(':');
   if (separator <= 0 || separator === value.length - 1) {
     return null;
@@ -2332,6 +2418,7 @@ function parseSubagentResultMarker(text) {
   return {
     childId: value.slice(0, separator),
     label: value.slice(separator + 1),
+    viaSelf,
   };
 }
 
@@ -2342,6 +2429,7 @@ function subagentResultResponses(text) {
   }
 
   const childPrompt = `${SUBAGENT_CHILD_MARKER}${marker.label}`;
+  const copyPrompt = `${SUBAGENT_COPY_MARKER}${marker.label}`;
   const expectedResult = `E2E subagent streamed result ${marker.label}`;
   return {
     responses: [''],
@@ -2352,19 +2440,21 @@ function subagentResultResponses(text) {
         return { response: toolResult };
       }
 
-      if (getLatestUserText(messages).includes(childPrompt)) {
+      const task = getLatestUserText(messages);
+      if (task.includes(childPrompt)) {
         return { response: expectedResult, textDeltaBlocks: true };
       }
 
+      const copies = marker.viaSelf && !task.includes(copyPrompt);
       return {
         response: '',
         toolCalls: [
           {
-            id: `call_e2e_subagent_${marker.label}`,
+            id: `call_e2e_subagent_${copies ? 'copy_' : ''}${marker.label}`,
             name: 'subagent',
             args: {
-              description: childPrompt,
-              subagent_type: marker.childId,
+              description: copies ? copyPrompt : childPrompt,
+              subagent_type: copies ? 'self' : marker.childId,
             },
             type: 'tool_call',
           },
@@ -2569,6 +2659,40 @@ function readThenBashResponses(text) {
         });
       }
       return { response: `E2E read then bash complete: ${label}` };
+    },
+  };
+}
+
+/** A bash_tool call that lists the sandbox after an image tool ran, in this turn (`both`) or an
+ *  earlier one (`code`). The scenario reads which files the fake code server mounted for it. */
+function imageCodeResponses(text, toolNames) {
+  const [step, label] = getMarkerValue(text, IMAGE_CODE_MARKER).split(':');
+  if (!label) return null;
+  const generate = step === 'both';
+  if (!toolNames.has(BASH_TOOL_NAME) || (generate && !toolNames.has(FLUX_TOOL_NAME))) {
+    return { responses: [`E2E image code unavailable: ${JSON.stringify([...toolNames])}`] };
+  }
+  const id = (phase) => `call_e2e_image_code_${phase}_${label}`;
+  const call = (phase, name, args) => ({
+    response: '',
+    toolCalls: [{ id: id(phase), name, args, type: 'tool_call' }],
+  });
+  return {
+    responses: [''],
+    resolveInvocation: (messages) => {
+      if (generate && !findLastToolMessage(messages, id('flux'))) {
+        return call('flux', FLUX_TOOL_NAME, {
+          action: 'generate',
+          prompt: `flux-e2e:polling:${label}`,
+          endpoint: '/v1/flux-dev',
+        });
+      }
+      if (!findLastToolMessage(messages, id('bash'))) {
+        return call('bash', BASH_TOOL_NAME, {
+          command: `ls /mnt/data\n# ${IMAGE_CODE_MARKER}${label}`,
+        });
+      }
+      return { response: `E2E image code complete: ${label}` };
     },
   };
 }
@@ -3925,6 +4049,30 @@ function codeExecResponses({ filename, toolCallId, finalText, code }, toolNames)
 }
 
 function resolveResponses({ graph, messages, text, toolNames }) {
+  if (text.startsWith('E2E_STORED_CLIENT_TOOLS:')) {
+    const results = messages.filter((message) => messageType(message) === 'tool');
+    if (results.length) {
+      return {
+        responses: [
+          `E2E_CLIENT_RESULTS:${JSON.stringify(
+            results.map((message) => ({
+              id: message.tool_call_id,
+              content: message.content,
+            })),
+          )}`,
+        ],
+      };
+    }
+    const ids = text.includes(':parallel') ? ['call_a', 'call_b'] : ['call_a'];
+    return {
+      responses: [''],
+      toolCalls: ids.map((id) => ({
+        id,
+        name: 'client_lookup',
+        args: { key: id },
+      })),
+    };
+  }
   const history = subagentHistory.responsesForText(text, {
     getLatestUserText,
     messageType,
@@ -3945,6 +4093,9 @@ function resolveResponses({ graph, messages, text, toolNames }) {
 
   const readThenBash = readThenBashResponses(text);
   if (readThenBash) return readThenBash;
+
+  const imageCode = imageCodeResponses(text, toolNames);
+  if (imageCode) return imageCode;
 
   const runFileVersions = runFileVersionsResponses(text);
   if (runFileVersions) {
@@ -4186,6 +4337,11 @@ function resolveResponses({ graph, messages, text, toolNames }) {
     return providerFileList;
   }
 
+  const imageReport = imageReportResponses(graph, text);
+  if (imageReport) {
+    return imageReport;
+  }
+
   const quoteAssertion = quoteAssertionResponses({ messages, text });
   if (quoteAssertion) {
     return quoteAssertion;
@@ -4287,6 +4443,8 @@ module.exports = function fakeModelHook(run, context) {
   }
 
   const text = getLatestUserText(context?.messages);
+  // This scenario exercises the native provider boundary; its endpoint runs locally.
+  if (graph.providerTextProtection && text?.startsWith('E2E_ASSISTANT_OUTPUT:')) return;
   /** Recorded-session replay outranks marker routing: a conversation whose
    * prompt matches a fixture's next recorded invocation streams that recording
    * through the real pipeline instead of a scripted mock response. */

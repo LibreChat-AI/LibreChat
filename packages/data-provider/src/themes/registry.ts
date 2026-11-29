@@ -608,11 +608,12 @@ function withComposableShadows(appearance: IThemeAppearance): IThemeAppearance {
   );
 }
 
-/** The Button heights are drawn inside `max()` to hold the 24px target floor, where a unitless
+/** Target dimensions are drawn inside `max()` to hold the 24px target floor, where a unitless
  *  `0` is a number and would void the declaration, so it is written as the length it means. */
 const flooredAppearanceKeys: ReadonlyArray<keyof IThemeAppearance> = [
   'buttonHeight',
   'buttonHeightSm',
+  'tabMinWidth',
 ];
 
 function withFloorableLengths(appearance: IThemeAppearance): IThemeAppearance {

@@ -8,6 +8,7 @@ import type {
   SubagentControlReceipt,
   SubagentControlRequest,
   SubagentUpdatePhase,
+  StoredContentPart,
   TMessageContentParts,
   TAttachment,
   SubagentUpdateEvent,
@@ -510,7 +511,7 @@ type NestedToolCallFields = {
 
 /** The tool call of a content part, read with the fields nested runs carry. */
 export const nestedToolCallOf = (
-  part: TMessageContentParts | SubagentContentPart | undefined,
+  part: StoredContentPart | SubagentContentPart | undefined,
 ): NestedToolCallFields | undefined =>
   part?.type === ContentTypes.TOOL_CALL
     ? (part[ContentTypes.TOOL_CALL] as NestedToolCallFields | undefined)
@@ -525,14 +526,14 @@ export const nestedToolCallOf = (
  * `subagentAttachmentCalls`.
  */
 export function collectNestedCalls(
-  parts: ReadonlyArray<TMessageContentParts | SubagentContentPart | undefined> | undefined,
+  parts: ReadonlyArray<StoredContentPart | SubagentContentPart | undefined> | undefined,
   calls: Agents.SubagentAttachmentCall[] = [],
   ownerAgentId?: string,
 ): Agents.SubagentAttachmentCall[] {
   /** An explicit stack, in transcript order: stored chains can nest thousands deep. Each level
    *  carries the agent of the run it belongs to, for parts that do not stamp their own. */
   const stack: Array<
-    [ReadonlyArray<TMessageContentParts | SubagentContentPart | undefined>, number, string?]
+    [ReadonlyArray<StoredContentPart | SubagentContentPart | undefined>, number, string?]
   > = parts == null ? [] : [[parts, 0, ownerAgentId]];
   while (stack.length > 0) {
     const frame = stack[stack.length - 1];

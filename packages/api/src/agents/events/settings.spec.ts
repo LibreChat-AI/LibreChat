@@ -1,6 +1,6 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import type { EventConfig } from './settings';
-import { eventSettings } from './settings';
+import { eventSettings, MAX_BODY_BYTES } from './settings';
 import { createApp } from './github/app';
 import { LIMITS } from './catalog';
 
@@ -30,8 +30,42 @@ describe('eventSettings', () => {
     expect(eventSettings(config, env)).toBeNull();
   });
 
-  it('uses the catalog bounds when none are set', () => {
-    expect(eventSettings({ enabled: true }, env)).toEqual({ limits: LIMITS, github: null });
+  it('resolves the OAuth client only when both of its references resolve', () => {
+    const client = {
+      clientId: '${GITHUB_APP_CLIENT_ID}',
+      clientSecret: '${GITHUB_APP_CLIENT_SECRET}',
+    };
+    const withClient = {
+      ...env,
+      GITHUB_APP_CLIENT_ID: 'Iv23.client',
+      GITHUB_APP_CLIENT_SECRET: 'cs',
+    };
+    expect(
+      eventSettings({ enabled: true, github: { ...github, ...client } }, withClient)?.github?.app
+        .client,
+    ).toEqual({ id: 'Iv23.client', secret: 'cs' });
+    // Deliveries are verified without the client; only binding needs it.
+    const partial = eventSettings(
+      { enabled: true, github: { ...github, ...client } },
+      { ...env, GITHUB_APP_CLIENT_ID: 'Iv23.client' },
+    );
+    expect(partial?.github?.secret).toBe(env.GITHUB_APP_WEBHOOK_SECRET);
+    expect(partial?.github?.app).not.toHaveProperty('client');
+    expect(eventSettings({ enabled: true, github }, withClient)?.github?.app).not.toHaveProperty(
+      'client',
+    );
+  });
+
+  it('uses the catalog bounds and the body limit when none are set', () => {
+    expect(eventSettings({ enabled: true }, env)).toEqual({
+      limits: LIMITS,
+      maxBodyBytes: MAX_BODY_BYTES,
+      github: null,
+    });
+  });
+
+  it('takes the body limit that is set', () => {
+    expect(eventSettings({ enabled: true, maxBodyBytes: 65_536 }, env)?.maxBodyBytes).toBe(65_536);
   });
 
   it('takes each bound that is set and keeps the default for the other', () => {
@@ -49,7 +83,16 @@ describe('eventSettings', () => {
     expect(eventSettings({ enabled: true, github }, env)?.github).toEqual({
       app: { id: '123456', key: PEM.trim(), host: 'github.com', timeoutMs: 10_000 },
       secret: 'whsec-example-0123456789abcdef',
+      accessTtlMs: 300_000,
     });
+  });
+
+  it.each([
+    [0, 0],
+    [60, 60_000],
+  ])('reuses access answers for the %s seconds that are set', (seconds, ms) => {
+    const config = { enabled: true, github: { ...github, accessTtlSeconds: seconds } };
+    expect(eventSettings(config, env)?.github?.accessTtlMs).toBe(ms);
   });
 
   it('takes the host and the request timeout that are set', () => {

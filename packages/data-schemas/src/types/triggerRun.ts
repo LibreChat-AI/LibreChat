@@ -40,20 +40,23 @@ export type TriggerRun = {
   abortRequestedAt?: Date;
   abortSource?: 'stop' | 'deletion';
   abortPersistedAt?: Date;
+  /** When the generation job running the run was created, on a subscription's row. */
+  jobCreatedAt?: Date;
 };
+
+/** A ref to a schedule's run, which always names a row: its schedule and the event's time. */
+export type ScheduleRunRef = TriggerRunRef & { readonly subject: { readonly kind: 'schedule' } };
 
 /**
  * A ref that always names a row: a schedule's, by its id and the time of the event, or a
  * subscription's with the key of its delivery.
  */
-export type RecordedRunRef = TriggerRunRef &
-  (
-    | { readonly subject: { readonly kind: 'schedule' } }
-    | {
-        readonly subject: { readonly kind: 'subscription' };
-        readonly delivery: { readonly key: string };
-      }
-  );
+export type RecordedRunRef =
+  | ScheduleRunRef
+  | (TriggerRunRef & {
+      readonly subject: { readonly kind: 'subscription' };
+      readonly delivery: { readonly key: string };
+    });
 
 /**
  * The stored columns a run's row starts with, written as given. Which row it is comes from
@@ -83,6 +86,13 @@ export type TriggerRunReservation =
  * on record, or a subscription's delivery that names no key.
  */
 export type TriggerRunUnrecorded = { conflict: 'unrecorded' };
+
+/**
+ * The row of a subscription's run cannot be written yet, so nothing was: the collection still
+ * holds an index that would hold the row to a schedule's rule. The release after the one that
+ * adds the schedule-only indexes drops those, and the row can be written from then on.
+ */
+export type TriggerRunBlocked = { conflict: 'blocked' };
 
 /**
  * Outcome of moving a paused run back among the started ones. Both conflicts are decided by
@@ -138,6 +148,11 @@ export type TriggerRunPause = Replay & {
 /** The row of a run that never starts: its columns as given, with the skip it is recorded as. */
 export type TriggerRunSkip = TriggerRunRow & {
   status: Extract<ScheduleRunStatus, 'skipped_overlap' | 'skipped_balance'>;
+};
+
+/** The row of a subscription's run that never starts, which its hourly cap may also leave out. */
+export type EventRunSkip = TriggerRunRow & {
+  status: TriggerRunSkip['status'] | 'skipped_cap';
 };
 
 /**

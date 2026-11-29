@@ -20,6 +20,7 @@ import {
   supportsConversationTitleOwnership,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
   excludedKeys,
+  MAX_IDLE_POLLING_INTERVAL_MS,
   DEFAULT_MCP_APP_ADMISSION_REQUESTS_PER_MINUTE,
   DEFAULT_MCP_APP_PERSISTED_BYTES,
   DEFAULT_MCP_APP_MAX_ACTIVE_VIEWS,
@@ -31,6 +32,7 @@ import {
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
   endpointSchema,
+  azureEndpointSchema,
   isTwoFactorPolicyProvider,
   resolveEndpointType,
   webSearchSchema,
@@ -103,7 +105,7 @@ describe('telemetry.stackTraceLimit', () => {
 import { EModelEndpoint, isDocumentSupportedProvider } from './schemas';
 import { getEndpointFileConfig, mergeFileConfig } from './file-config';
 import { DEFAULT_MCP_APP_CSP_LIMITS } from './mcp/csp';
-import { modelSpecSubagentsSchema } from './models';
+import { modelSpecSubagentsSchema, tModelSpecSchema } from './models';
 
 const endpointsConfig: TEndpointsConfig = {
   [EModelEndpoint.openAI]: { userProvide: false, order: 0 },
@@ -186,6 +188,29 @@ describe('stream keepalive interval', () => {
 
   it.each([1, 999])('rejects a sub-second interval of %p ms', (streamKeepaliveIntervalMs) => {
     expect(agentsEndpointSchema.safeParse({ streamKeepaliveIntervalMs }).success).toBe(false);
+  });
+});
+
+describe('Redis finalization recovery', () => {
+  it.each([
+    [undefined, 30_000],
+    [1200, 1200],
+    [0, 0],
+  ])('parses %s with a %s ms budget', (timeout, expected) => {
+    const config = configSchema.parse({
+      version: '1.0',
+      endpoints: { agents: { redisFinalizationRecoveryTimeoutMs: timeout } },
+    });
+    expect(config.endpoints?.agents?.redisFinalizationRecoveryTimeoutMs).toBe(expected);
+  });
+
+  it.each([-1, 1.5, 300_001])('rejects a retry budget of %p', (timeout) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { redisFinalizationRecoveryTimeoutMs: timeout } },
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -1526,12 +1551,18 @@ describe('agent events config', () => {
     ['a host with a path', { github: { ...github, host: 'github.example.com/api' } }],
     ['a request timeout of zero', { github: { ...github, requestTimeoutSeconds: 0 } }],
     ['a request timeout over a minute', { github: { ...github, requestTimeoutSeconds: 61 } }],
+    ['a negative access lifetime', { github: { ...github, accessTtlSeconds: -1 } }],
+    ['an access lifetime over an hour', { github: { ...github, accessTtlSeconds: 3601 } }],
+    ['a fractional access lifetime', { github: { ...github, accessTtlSeconds: 1.5 } }],
     ['an excerpt under 16 characters', { limits: { excerpt: 15 } }],
     ['an excerpt over 65,536 characters', { limits: { excerpt: 65_537 } }],
     ['a fractional excerpt', { limits: { excerpt: 100.5 } }],
     ['a fan-out of zero', { limits: { fanout: 0 } }],
     ['a fan-out over 100', { limits: { fanout: 101 } }],
     ['a switch that is not a boolean', { enabled: 'yes' }],
+    ['a body limit under 64 KiB', { maxBodyBytes: 65_535 }],
+    ['a body limit over 25 MiB', { maxBodyBytes: 26_214_401 }],
+    ['a fractional body limit', { maxBodyBytes: 100_000.5 }],
   ])('rejects %s', (_name, events) => {
     expect(parse(events).success).toBe(false);
   });
@@ -1540,6 +1571,10 @@ describe('agent events config', () => {
     ['the smallest bounds', { limits: { excerpt: 16, fanout: 1 } }],
     ['the largest bounds', { limits: { excerpt: 65_536, fanout: 100 } }],
     ['the longest request timeout', { github: { ...github, requestTimeoutSeconds: 60 } }],
+    ['no reuse of access answers', { github: { ...github, accessTtlSeconds: 0 } }],
+    ['the longest access lifetime', { github: { ...github, accessTtlSeconds: 3600 } }],
+    ['the smallest body limit', { maxBodyBytes: 65_536 }],
+    ['the largest body limit', { maxBodyBytes: 26_214_400 }],
   ])('accepts %s', (_name, events) => {
     expect(parse(events).success).toBe(true);
   });
@@ -1782,6 +1817,19 @@ describe('agent background task config', () => {
         version: '1.0',
         endpoints: { agents: { backgroundTasks: { completionResultMaxChars: limit } } },
       }).success,
+    ).toBe(false);
+  });
+});
+
+describe('speech.tts.cacheMaxEntries', () => {
+  it.each([0, 2, 50])('preserves an entry limit of %i', (cacheMaxEntries) => {
+    const config = configSchema.parse({ version: '1.0', speech: { tts: { cacheMaxEntries } } });
+    expect(config.speech?.tts?.cacheMaxEntries).toBe(cacheMaxEntries);
+  });
+
+  it.each([-1, 0.5])('rejects an invalid entry limit of %s', (cacheMaxEntries) => {
+    expect(
+      configSchema.safeParse({ version: '1.0', speech: { tts: { cacheMaxEntries } } }).success,
     ).toBe(false);
   });
 });
@@ -3180,6 +3228,69 @@ describe('built-in endpoint model lists', () => {
   );
 });
 
+describe('image input declarations', () => {
+  const parse = (endpoints: Record<string, unknown>) =>
+    configSchema.safeParse({ version: '1.0', endpoints });
+
+  it.each([
+    EModelEndpoint.openAI,
+    EModelEndpoint.google,
+    EModelEndpoint.anthropic,
+    EModelEndpoint.bedrock,
+  ])('keeps the endpoint and model entries of %s', (endpoint) => {
+    const config = {
+      vision: false,
+      models: ['model-a', { name: 'model-b', vision: true }],
+    };
+    const result = parse({ [endpoint]: config });
+    expect(result.success && result.data.endpoints?.[endpoint]).toMatchObject(config);
+  });
+
+  it('keeps a custom endpoint and its model entries', () => {
+    const endpoint = {
+      name: 'LiteLLM',
+      apiKey: 'key',
+      baseURL: 'https://litellm.example.com/v1',
+      vision: false,
+      models: { default: ['gpt-4o', { name: 'qwen3', vision: false }] },
+    };
+    const result = endpointSchema.safeParse(endpoint);
+    expect(result.success && result.data).toMatchObject(endpoint);
+  });
+
+  it('keeps an Azure endpoint and its model entries', () => {
+    const result = azureEndpointSchema.safeParse({
+      vision: true,
+      groups: [
+        {
+          group: 'east',
+          apiKey: 'key',
+          models: { 'gpt-4o': true, phi: { deploymentName: 'phi', vision: false } },
+        },
+      ],
+    });
+    expect(result.success && result.data).toMatchObject({
+      vision: true,
+      groups: [{ models: { phi: { deploymentName: 'phi', vision: false } } }],
+    });
+  });
+
+  it('keeps a model spec declaration', () => {
+    const result = tModelSpecSchema.safeParse({
+      name: 'qwen',
+      label: 'Qwen',
+      vision: false,
+      preset: { endpoint: 'LiteLLM', model: 'qwen3' },
+    });
+    expect(result.success && result.data.vision).toBe(false);
+  });
+
+  it('rejects a declaration that is not a boolean', () => {
+    expect(parse({ openAI: { vision: 'no' } }).success).toBe(false);
+    expect(parse({ openAI: { models: [{ name: 'gpt-4o', vision: 'no' }] } }).success).toBe(false);
+  });
+});
+
 describe('subagent activity policy', () => {
   it('defaults operational controls through the config schema', () => {
     const parsed = configSchema.parse({
@@ -3438,6 +3549,7 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
       clientLimits: 'operator',
       conversationList: 'operator',
       passwordHashing: 'startup',
+      'endpoints.agents.eventDriven': 'startup',
       'interface.colorModeFromUrl': 'startup',
       'fileConfig.skills.deletionCleanupConcurrency': 'operator',
       'endpoints.agents.managementApi': 'operator',
@@ -3451,6 +3563,50 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
       const prefixes = segments.map((_, index) => segments.slice(0, index + 1).join('.'));
       expect(prefixes.filter((prefix) => baseOnly.has(prefix))).toEqual([]);
     }
+  });
+});
+
+describe('idle polling configuration', () => {
+  const parse = (idlePolling: unknown) =>
+    configSchema.safeParse({
+      version: '1.3.19',
+      endpoints: { agents: { eventDriven: { idlePolling } } },
+    });
+
+  it('leaves the deployment-wide ceiling unset, and every loop on its own default, when absent', () => {
+    expect(
+      parse({}).data?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs,
+    ).toBeUndefined();
+    expect(configSchema.parse({ version: '1.3.19' }).endpoints?.agents).toBeUndefined();
+  });
+
+  it.each([1_000, 900_000, MAX_IDLE_POLLING_INTERVAL_MS])(
+    'accepts a deployment-wide ceiling of %s ms',
+    (maxIntervalMs) => {
+      expect(
+        parse({ maxIntervalMs }).data?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs,
+      ).toBe(maxIntervalMs);
+    },
+  );
+
+  it.each([
+    ['below one second', { maxIntervalMs: 999 }],
+    ['above one hour', { maxIntervalMs: MAX_IDLE_POLLING_INTERVAL_MS + 1 }],
+    ['fractional', { maxIntervalMs: 1500.5 }],
+    ['not a number', { maxIntervalMs: '15m' }],
+  ])('rejects a ceiling that is %s', (_name, idlePolling) => {
+    expect(parse(idlePolling).success).toBe(false);
+  });
+
+  it('allows up to about one hour, and keeps the per-feature caps on their own defaults', () => {
+    expect(MAX_IDLE_POLLING_INTERVAL_MS).toBe(3_600_000);
+    expect(
+      parse({ maxIntervalMs: 900_000 }).data?.endpoints?.agents?.eventDriven?.idlePolling,
+    ).toMatchObject({
+      maxIntervalMs: 900_000,
+      queuedTurnMaxIntervalMs: 120_000,
+      maintenanceMaxIntervalMs: 120_000,
+    });
   });
 });
 
@@ -3707,5 +3863,33 @@ describe('remote SDK runtime configuration', () => {
     expect(agentsEndpointSchema.safeParse({ sdkRuntimes: { invalid: registration } }).success).toBe(
       false,
     );
+  });
+});
+
+describe('two-factor credential lifetimes', () => {
+  it('defaults omitted lifetimes independently @scenario:defaults', () => {
+    const defaults = {
+      setupTtlSeconds: 600,
+      acknowledgementTtlSeconds: 300,
+      finalizationTtlSeconds: 300,
+      loginChallengeTtlSeconds: 300,
+    };
+    expect(configSchema.parse({ version: '1' }).twoFactor).toEqual(defaults);
+    expect(
+      configSchema.parse({ version: '1', twoFactor: { setupTtlSeconds: 25 } }).twoFactor,
+    ).toEqual({ ...defaults, setupTtlSeconds: 25 });
+  });
+
+  it.each([
+    'setupTtlSeconds',
+    'acknowledgementTtlSeconds',
+    'finalizationTtlSeconds',
+    'loginChallengeTtlSeconds',
+  ])('rejects invalid values for %s @scenario:invalid', (key) => {
+    for (const value of [0, -1, 1.5, '300']) {
+      expect(configSchema.safeParse({ version: '1', twoFactor: { [key]: value } }).success).toBe(
+        false,
+      );
+    }
   });
 });
