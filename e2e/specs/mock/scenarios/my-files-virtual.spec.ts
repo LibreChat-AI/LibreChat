@@ -321,6 +321,7 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
   await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog.getByText(files[1].filename)).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Delete permanently' })).toBeFocused();
   await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete permanently' }).click();
   await expect(dialog.getByText('Trash is empty.')).toBeVisible();

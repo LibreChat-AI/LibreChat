@@ -83,14 +83,14 @@ export default function Trash() {
       );
     return <Loading />;
   }
-  // Reserve the Files search field height (h-9) and its following gap (gap-3).
+  // Match the taller of FilterInput (h-9) and its themed small buttons, plus gap-3.
   return (
     <section
       ref={scroll}
       id="my-files-trash-list"
       tabIndex={-1}
       aria-label={localize('com_files_trash')}
-      className="border-border-light mt-12 min-h-0 flex-1 overflow-y-auto rounded-md border"
+      className="border-border-light mt-[calc(max(2.25rem,var(--theme-button-height-sm,2.25rem))_+_0.75rem)] min-h-0 flex-1 overflow-y-auto rounded-md border"
     >
       {(restore.isError || purge.isError || Boolean(restore.data?.failed.length)) && (
         <Alert variant="error">{localize('com_files_trash_change_error')}</Alert>
@@ -124,7 +124,11 @@ export default function Trash() {
                   {file.filename}
                 </p>
                 <p className="text-text-secondary text-xs sm:hidden">
-                  <time dateTime={file.purgeAfter} title={fullDeadline} aria-label={fullDeadline}>
+                  <time
+                    dateTime={file.purgeAfter}
+                    title={fullDeadline}
+                    aria-label={localize('com_files_purge_date', { date: fullDeadline })}
+                  >
                     {deadline}
                   </time>
                   {' · '}
@@ -134,7 +138,7 @@ export default function Trash() {
               <time
                 dateTime={file.purgeAfter}
                 title={fullDeadline}
-                aria-label={fullDeadline}
+                aria-label={localize('com_files_purge_date', { date: fullDeadline })}
                 className="hidden w-36 text-sm sm:block"
               >
                 {deadline}
