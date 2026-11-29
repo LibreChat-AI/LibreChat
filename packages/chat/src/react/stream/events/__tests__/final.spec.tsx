@@ -98,8 +98,21 @@ function setup(initial = original as TConversation) {
     const finish = useFinalHandler({ ...context, setConversation });
     return { conversation, setConversation, finish };
   });
-  return { ...hook, setMessages, queryClient };
+  return { ...hook, setMessages, queryClient, services };
 }
+
+it('removes a converted chat from history when its submission predates the policy', () => {
+  const { result, services } = setup();
+  act(() =>
+    result.current.finish(
+      { ...finalFrame, conversation: { ...server, isTemporary: true } },
+      submission,
+    ),
+  );
+  expect(services.conversations.remove).toHaveBeenCalledWith(original.conversationId);
+  expect(services.conversations.commitReply).not.toHaveBeenCalled();
+  expect(result.current.conversation?.isTemporary).toBe(true);
+});
 
 it.each(['original submission', 'reattached stream'])(
   'keeps the next target coherent after finalizing the %s',

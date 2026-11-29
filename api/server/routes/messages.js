@@ -421,6 +421,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
         interfaceConfig: req?.config?.interfaceConfig,
       },
       conversationId: sourceMessage.conversationId,
+      messageId: savedMessage.messageId,
     });
 
     res.status(201).json(withMessageToolCallPreviews(req, toClientMessage(savedMessage)));

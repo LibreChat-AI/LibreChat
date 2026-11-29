@@ -61,7 +61,7 @@ const {
   recoverTurnMessageReference,
   applyForcedRetention,
   applyForcedTemporaryRequest,
-  persistForcedTemporaryMetadata,
+  applyResumeRetention,
   announceReply,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
@@ -1941,17 +1941,13 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
 
       req.turnStartedAt = job.createdAt;
 
-      await persistForcedTemporaryMetadata(
+      await applyResumeRetention(
         req,
-        { streamId, createdAt: job.createdAt },
-        GenerationJobManager,
-      );
-      await applyForcedRetention(
+        conversationId,
+        streamId,
+        job,
         { stampForcedRetention },
-        {
-          ctx: { userId: req.user.id, interfaceConfig: req.config?.interfaceConfig },
-          conversationId,
-        },
+        GenerationJobManager,
       );
       if (userSubmittedPaths.length > 0) {
         job.metadata.userSubmittedPaths = userSubmittedPaths;

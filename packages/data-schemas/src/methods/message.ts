@@ -16,6 +16,7 @@ import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/winston';
@@ -1137,6 +1138,8 @@ export function createMessageMethods(
       .join(' ');
   }
 
+  const { stampForcedRetention } = createConversationRetention(mongoose, deps.saveSession);
+
   async function prepareAppUpdate(
     update: Record<string, unknown>,
     current: Record<string, unknown> | null,
@@ -1487,6 +1490,15 @@ export function createMessageMethods(
           }
         }
         if (!verified) return null;
+      }
+
+      if (forcedTemporary) {
+        const deadline = await stampForcedRetention(
+          { userId, interfaceConfig },
+          { conversationId, messageIds: [message.messageId] },
+          message.expiredAt ?? undefined,
+        );
+        if (deadline) message.expiredAt = deadline;
       }
 
       /** Reuse the saved row's chat type when callers omit it, preserving existing deadlines. */
