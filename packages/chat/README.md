@@ -324,7 +324,8 @@ same for the life of the tree (two of its members are hooks):
 | `renderWorkspaceChanges`     | The files an agent changed in a stateful workspace, once a message | They stay beside the calls that wrote them  |
 | `renderEdit`                 | The message in edit mode                                           | A message asked to edit draws read-only     |
 | `renderSources`              | Web search sources above a reply that splits into columns          | No sources row                              |
-| `renderColumnHeader`         | The header of one column                                           | Columns have no header                      |
+| `renderColumnHeader`         | The header of one column, in place of the package's                | `ColumnHeader`: agent icon, name and time   |
+| `useColumnBranch`            | A hook that branches the conversation from one agent's column      | The column header has no branch button      |
 | `useSubagentAttachmentCalls` | A hook that asks which subagent transcript holds a late file       | The file stays with the call matching by id |
 
 The package's own surfaces that nest a message, such as a subagent's transcript, draw it through

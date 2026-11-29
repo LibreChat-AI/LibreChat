@@ -148,11 +148,6 @@
       "count": 5
     }
   },
-  "client/src/components/Chat/Messages/Content/SiblingHeader.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    }
-  },
   "client/src/components/Chat/Messages/Content/UIResourceCarousel.tsx": {
     "shadcn/no-inline-styles": {
       "count": 1

@@ -337,10 +337,14 @@ jest.mock('@librechat/chat/components', () => ({
   ...jest.requireActual('@librechat/chat/components'),
   Container: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }));
-jest.mock('../SiblingHeader', () => ({
+jest.mock('@librechat/chat/dist/components/ColumnHeader.cjs', () => ({
   __esModule: true,
-  default: ({ agentId }: { agentId?: string }) => (
-    <div data-testid="sibling-header" data-agent-id={agentId} />
+  default: ({ agentId, useBranch }: { agentId?: string; useBranch?: unknown }) => (
+    <div
+      data-testid="sibling-header"
+      data-agent-id={agentId}
+      data-branch={String(typeof useBranch === 'function')}
+    />
   ),
 }));
 
@@ -2153,6 +2157,8 @@ describe('ContentParts integration: lane groups backed by one agent', () => {
       'agent_a',
       'agent_b____1',
     ]);
+    /** This app can branch, so the package's header gets the hook that does it. */
+    expect(headers.map((header) => header.getAttribute('data-branch'))).toEqual(['true', 'true']);
   });
 
   it('only lets a later part in the same lane settle an artifact text part', () => {
