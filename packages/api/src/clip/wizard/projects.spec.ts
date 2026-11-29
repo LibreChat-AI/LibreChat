@@ -109,7 +109,7 @@ function setup(answers: string[] = [], max = 20) {
   const queue = [...answers];
   const llm: WizardLlm = {
     run: async (_req, _config, _model, job) => {
-      seen.push(job.turns.map((turn) => turn.content).join('\n'));
+      seen.push([job.system, ...job.turns.map((turn) => turn.content)].join('\n'));
       const parsed = job.parse(queue.shift() ?? '');
       return parsed.ok
         ? { ok: true, value: parsed.value, credits: 3 }
@@ -240,6 +240,34 @@ describe('clip projects endpoints', () => {
     const stale = await wizard.projects.save(req('u1', { version: 1, title: 'B' }, { id }));
     expect(stale.status).toBe(409);
     expect(code(stale)).toBe('version_conflict');
+  });
+
+  it('carries the project tone into a part draft', async () => {
+    const { wizard, seen } = setup([JSON.stringify({ storyboard: board })]);
+    const made = await wizard.projects.create(
+      req('u1', {
+        title: 'T',
+        source: 'topic text',
+        storyboard: board,
+        settings: { toneId: 'news' },
+      }),
+    );
+    const id = (made.body as { project: { id: string } }).project.id;
+    await wizard.projects.draft(req('u1', { modelId: 'fast' }, { id, n: '1' }));
+    expect(seen[0]).toContain('Narration tone: news');
+  });
+
+  it('refuses to render a part that is already rendering', async () => {
+    const { wizard, rows } = setup();
+    const made = await wizard.projects.create(
+      req('u1', { title: 'T', source: 'topic text', storyboard: board }),
+    );
+    const id = (made.body as { project: { id: string } }).project.id;
+    Object.assign(rows[0].parts[0], { status: 'rendering', jobId: 'job9' });
+    const reply = await wizard.render(
+      req('u1', { storyboard: board, settings: {}, project: { id, part: 1 } }),
+    );
+    expect(code(reply)).toBe('busy');
   });
 
   it('refreshes a rendering part from its job on read', async () => {

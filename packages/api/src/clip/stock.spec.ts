@@ -96,4 +96,19 @@ describe('stock sources', () => {
     expect(found).toHaveLength(1);
     expect(found[0].credit.licence).toBe('CC0 1.0');
   });
+
+  it('refuses redirects and oversized stock pictures', async () => {
+    const candidate = {
+      downloadUrl: 'https://images.unsplash.com/p',
+      credit: { text: 't', url: 'u', source: 'unsplash', licence: 'l' },
+      burnCredit: false,
+    } as never;
+    let init: RequestInit | undefined;
+    const big = (async (_url: string, options?: RequestInit) => {
+      init = options;
+      return new Response('x', { headers: { 'content-length': String(50 * 1024 * 1024) } });
+    }) as unknown as MediaFetch;
+    await expect(fetchStockPhoto(big, candidate, 'k')).rejects.toThrow('too large');
+    expect(init?.redirect).toBe('error');
+  });
 });

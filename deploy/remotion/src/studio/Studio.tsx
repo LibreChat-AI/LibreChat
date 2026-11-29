@@ -144,7 +144,12 @@ export const HiveGPTStudio: React.FC<StudioProps> = (props) => {
         setMusicFrames(Math.floor(seconds * fps));
         continueRender(musicHandle);
       })
-      .catch((error: unknown) => cancelRender(error));
+      .catch((error: unknown) => {
+        /** The music is optional: one copy of the track is played instead of failing a paid render */
+        console.warn('Could not measure the music track, playing one copy', error);
+        setMusicFrames(0);
+        continueRender(musicHandle);
+      });
   }, [musicTrack, musicHandle, fps]);
 
   const studio = useMemo<Studio>(() => {

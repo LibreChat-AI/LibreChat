@@ -241,6 +241,9 @@ export async function searchStock(
   return out;
 }
 
+/** Largest stock picture the render accepts */
+const MAX_STOCK_PHOTO_BYTES = 15 * 1024 * 1024;
+
 /**
  * Downloads the candidate and, for Unsplash, pings its download-tracking endpoint (its guideline
  * for a picture a user chose to use). The ping never fails the clip.
@@ -250,9 +253,21 @@ export async function fetchStockPhoto(
   candidate: StockCandidate,
   key: string,
 ): Promise<StockPhoto> {
-  const image = await doFetch(candidate.downloadUrl, { signal: AbortSignal.timeout(30_000) });
+  /** A redirect could leave the host allow-list, so none is followed */
+  const image = await doFetch(candidate.downloadUrl, {
+    signal: AbortSignal.timeout(30_000),
+    redirect: 'error',
+  });
   if (!image.ok) {
     throw new Error(`stock image answered ${image.status}`);
+  }
+  const declared = Number(image.headers.get('content-length') ?? 0);
+  if (declared > MAX_STOCK_PHOTO_BYTES) {
+    throw new Error('stock image is too large');
+  }
+  const buffer = Buffer.from(await image.arrayBuffer());
+  if (buffer.length > MAX_STOCK_PHOTO_BYTES) {
+    throw new Error('stock image is too large');
   }
   if (candidate.trackUrl) {
     void doFetch(candidate.trackUrl, {
@@ -261,7 +276,7 @@ export async function fetchStockPhoto(
     }).catch(() => undefined);
   }
   return {
-    buffer: Buffer.from(await image.arrayBuffer()),
+    buffer,
     type: image.headers.get('content-type')?.split(';')[0] ?? 'image/jpeg',
     credit: candidate.credit,
     burnCredit: candidate.burnCredit,

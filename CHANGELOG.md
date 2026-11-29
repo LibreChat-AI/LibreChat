@@ -16,6 +16,11 @@ LibreChat versions are tracked separately in `package.json`.
   and `.env.coolify.example`). Stock refs take an optional `provider`; scenes with the same query
   get successive results instead of the first one. Unsplash follows its API guidelines
   (attribution links with utm, download-tracking call).
+- **Review fixes**: a music length read failure in the Remotion worker now plays one copy of the
+  track instead of cancelling the render; project part drafts use the project's tone; rendering a
+  project part that is already rendering answers `busy` before anything is held; stock downloads
+  refuse redirects and pictures over 15 MB. The unenforced `targetLufs` claim was removed from the
+  music manifest (loudness of the synthesised tracks is not measured in this build).
 - **Picture credits** are stored per job (`credits`) and listed under the finished clip on the job
   card; they are not drawn on the video (Pexels keeps its on-screen credit).
 - **Icons** from Lucide (`lucide:name`) and Phosphor (`ph:name`) next to Tabler; unprefixed names
@@ -99,6 +104,9 @@ LibreChat versions are tracked separately in `package.json`.
   (`packages/api/src/clip/wizard/duration.ts`) also used by the estimate. Settings show the
   estimated length once a storyboard exists.
 - Config lever `clipTools.wizard.duration.auto` (default `true`); `false` keeps the old 30 s target.
+- **Behaviour change**: automatic length is the owner's deliberate default, so a draft without a
+  user length no longer aims for 30 s and may produce longer (costlier) clips. The estimate step
+  still shows the cost before any paid render.
 - `POST /api/clip/wizard/estimate` returns an optional `narrationSec`.
 
 ## [0.40.38] - 2026-12-09
