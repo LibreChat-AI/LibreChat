@@ -9,6 +9,7 @@ jest.mock('@librechat/api', () => ({
   generateCheckAccess: () => mockNext,
   createSharedLinkConfigMiddleware: () => mockNext,
   createSharedLangfuseSessionResolver: () => jest.fn(),
+  createSharedFileResolver: () => mockNext,
   buildSharedLinkStartupPayload: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({
