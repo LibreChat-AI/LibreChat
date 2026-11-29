@@ -109,6 +109,7 @@ const {
   releaseScheduleResumeFence,
   isScheduleLive,
 } = require('~/server/services/Schedules');
+const settleResumedRun = require('~/server/services/Events/resumed');
 const {
   GENERATION_PROTOCOL_HEADER,
   negotiateNewGenerationProtocol,
@@ -707,6 +708,10 @@ async function finalizeResumedTurn({
         }),
       });
     }
+    await settleResumedRun(req, job, {
+      conversationId,
+      ...completedOutcome({ preempted: preemptIncomplete, stepLimit: stepLimitReached, content }),
+    });
 
     const { pendingSteers, promotedSteers } = await promoteUnappliedSteers(req, {
       claim: terminalClaim,
@@ -2302,6 +2307,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         sendGenerationJson(res, 500, { error: GENERIC_RESUME_ERROR }, generationProtocolVersion);
       }
     } finally {
+      // However the resumed turn ended, a triggered run that is not a schedule's is recorded
+      // as its generation was left: paused again, failed or stopped.
+      await settleResumedRun(req, job, {
+        conversationId,
+        checkpointNamespace: client?.checkpointNamespace,
+      });
       try {
         // Tear down the MCP request-context store seeded before the ACK (parity with
         // request.js's finishResumableRequest). No-op if it was never seeded.

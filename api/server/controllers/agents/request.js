@@ -1612,6 +1612,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         status,
         error,
         conversationId,
+        jobCreatedAt,
         clearConversationId,
         checkpointNamespace: client?.checkpointNamespace,
       });
