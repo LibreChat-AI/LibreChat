@@ -176,7 +176,16 @@ local function retainTerminal(job, key, ttl)
       local request = type(frame.requestMessage) == 'table' and frame.requestMessage or {}
       if type(request.messageId) == 'string' then outcome.userMessageId = request.messageId end
       if type(reply.messageId) == 'string' then outcome.responseMessageId = reply.messageId end
-      if frame.aborted == true or frame.earlyAbort == true or reply.unfinished == true then outcome.status = 'aborted'
+      local failedCompaction = false
+      if type(reply.content) == 'table' then
+        for _, part in ipairs(reply.content) do
+          if type(part) == 'table' and part.initiatedBy == 'user' then
+            if part.type == 'summary' and part.failed ~= true then failedCompaction = false break end
+            if part.type == 'summary' or part.type == 'error' then failedCompaction = true end
+          end
+        end
+      end
+      if frame.aborted == true or frame.earlyAbort == true or reply.unfinished == true or failedCompaction then outcome.status = 'aborted'
       elseif frame.terminalStatus == 'error' or type(frame.error) == 'table' or reply.error == true or type(reply.error) == 'string' then outcome.status = 'error' end
     end
   end

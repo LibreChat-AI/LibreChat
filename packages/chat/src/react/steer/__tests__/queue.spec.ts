@@ -48,7 +48,7 @@ describe('resolveDetachedRunEnd', () => {
     'uses the recorded %s outcome of a regeneration',
     (status) => {
       expect(
-        resolveDetachedRunEnd(CONVO_ID, run({ isRegenerate: true }), undefined, {
+        resolveDetachedRunEnd(CONVO_ID, run({ isRegenerate: true }), [response()], {
           ...terminal,
           status,
         }),
@@ -61,7 +61,7 @@ describe('resolveDetachedRunEnd', () => {
 
   it('matches a run left before admission by its request id', () => {
     const left = run({ generationCreatedAt: undefined, clientRequestId: 'request' });
-    expect(resolveDetachedRunEnd(CONVO_ID, left, undefined, terminal)?.responseMessageId).toBe(
+    expect(resolveDetachedRunEnd(CONVO_ID, left, [response()], terminal)?.responseMessageId).toBe(
       'response-1',
     );
     expect(

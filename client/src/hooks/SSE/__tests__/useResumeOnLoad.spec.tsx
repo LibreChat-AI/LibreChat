@@ -2814,6 +2814,48 @@ describe('useResumeOnLoad', () => {
       expect(jotaiStore.get(pendingRunEndByConvoId(CONVERSATION_ID))).toBeNull();
     });
 
+    it('waits for the recorded reply to reach history before publishing completion', async () => {
+      const user = buildUserMessage(CONVERSATION_ID);
+      const reply = {
+        ...user,
+        messageId: RESPONSE_MESSAGE_ID,
+        parentMessageId: USER_MESSAGE_ID,
+        isCreatedByUser: false,
+      };
+      const history = [user];
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: false,
+          terminalOutcome: {
+            status: 'complete',
+            createdAt: 41,
+            userMessageId: USER_MESSAGE_ID,
+            responseMessageId: RESPONSE_MESSAGE_ID,
+          },
+        },
+      });
+      let finish!: (rows: TMessage[]) => void;
+      const read = new Promise<TMessage[]>((resolve) => {
+        finish = resolve;
+      });
+      const { jotaiStore } = renderUseResumeOnLoad({
+        getMessages: () => history,
+        fetchHistory: () => read,
+        detachedRun: { userMessageId: USER_MESSAGE_ID, generationCreatedAt: 41 },
+      });
+      await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith(CONVERSATION_ID));
+      expect(jotaiStore.get(pendingRunEndByConvoId(CONVERSATION_ID))).toBeNull();
+      history.push(reply);
+      await act(async () => finish(history));
+      await waitFor(() =>
+        expect(jotaiStore.get(pendingRunEndByConvoId(CONVERSATION_ID))).toEqual(
+          expect.objectContaining({ outcome: 'completed', responseMessageId: RESPONSE_MESSAGE_ID }),
+        ),
+      );
+    });
+
     it('parks the end of a run that finished after the user left, so its queue drains', async () => {
       mockUseStreamStatus.mockReturnValue({
         isSuccess: true,

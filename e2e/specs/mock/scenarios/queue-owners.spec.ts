@@ -140,12 +140,27 @@ test.describe('chat-owned queue state', () => {
       });
     await expect(messagesView(page).getByText(followUp)).toHaveCount(0);
 
+    const { terminalOutcome } = await fetchJson<{ terminalOutcome: Agents.TerminalOutcome }>(
+      page,
+      `/api/agents/chat/status/${encodeURIComponent(conversationId)}`,
+      token,
+    );
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/c/${conversationId}(\\?.*)?$`));
     await expect(
       messagesView(page).locator('.user-turn').filter({ hasText: followUp }),
     ).toBeVisible({ timeout: 30000 });
     await expect(queuedRows(page).filter({ hasText: followUp })).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const rows = await fetchJson<TMessage[]>(
+          page,
+          `/api/messages/${encodeURIComponent(conversationId)}`,
+          token,
+        );
+        return rows.find((row) => row.isCreatedByUser && row.text === followUp)?.parentMessageId;
+      })
+      .toBe(terminalOutcome.responseMessageId);
   });
 
   test('a follow-up queued before the user stopped and left the run stays queued on return @scenario:stopped-run-left-keeps-follow-up-queued', async ({

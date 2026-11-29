@@ -193,7 +193,6 @@ export function parkDetachedRunEnd(
   }
   const end = resolveDetachedRunEnd(conversationId, detachedRun, messages, terminal);
   if (end == null) {
-    if (terminal) store.set(detachedFamily, null);
     return;
   }
   store.set(detachedFamily, null);

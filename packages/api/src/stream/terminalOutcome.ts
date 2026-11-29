@@ -1,3 +1,4 @@
+import { endedWithoutSummary } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { JobStatus } from './interfaces/IJobStore';
 import type { ServerSentEvent } from '../types/events';
@@ -32,7 +33,13 @@ export function terminalOutcome(
   const userMessageId = final?.requestMessage?.messageId ?? source.userMessage?.messageId;
   const responseMessageId = reply?.messageId ?? source.responseMessageId;
   if (!userMessageId || !responseMessageId) return;
-  if (final?.aborted || final?.earlyAbort || reply?.unfinished) status = 'aborted';
+  if (
+    final?.aborted ||
+    final?.earlyAbort ||
+    reply?.unfinished ||
+    endedWithoutSummary(reply?.content)
+  )
+    status = 'aborted';
   else if (final?.error || reply?.error || final?.terminalStatus === 'error') status = 'error';
   return {
     createdAt: source.createdAt,

@@ -155,6 +155,8 @@ export type SettledQueuedTurnReceipt = {
  * `Constants.NEW_CONVO` to the real conversation id.
  */
 export type RunEnd = {
+  /** A resumed queue uses the recorded reply as its parent, independently of the selected branch. */
+  detached?: true;
   conversationId: string | null;
   outcome: 'completed' | 'aborted' | 'error';
   startedAsNewConvo?: boolean;

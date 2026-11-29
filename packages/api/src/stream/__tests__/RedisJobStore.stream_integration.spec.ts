@@ -612,8 +612,27 @@ describe('RedisJobStore Integration Tests', () => {
         });
         expect(await store.getTerminalOutcome(id, 'other', 'tenant')).toBeUndefined();
         expect(await store.getTerminalOutcome(id, 'user', 'other')).toBeUndefined();
-        await store.createJob(id, 'user', id, 'tenant');
+        const compact = await store.createJob(id, 'user', id, 'tenant', {
+          userMessage: { messageId: 'question' },
+          responseMessageId: 'compaction',
+        });
         expect(await store.getTerminalOutcome(id, 'user', 'tenant')).toBeUndefined();
+        await store.transitionStatus(id, {
+          from: 'running',
+          to: 'complete',
+          expectCreatedAt: compact.createdAt,
+          patch: {
+            finalEvent: JSON.stringify({
+              final: true,
+              responseMessage: { content: [{ type: 'error', initiatedBy: 'user' }] },
+            }),
+          },
+        });
+        await store.deleteJob(id, compact.createdAt);
+        expect(await store.getTerminalOutcome(id, 'user', 'tenant')).toMatchObject({
+          status: 'aborted',
+          responseMessageId: 'compaction',
+        });
       } finally {
         await store.destroy();
       }

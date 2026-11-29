@@ -35,7 +35,7 @@ export function settleFinishedRun({
   generationProtocolVersion,
 }: {
   jotaiStore: ReturnType<typeof useStore>;
-  cache: Pick<ChatMessageCache, 'messagesUpdatedAt' | 'reloadMessages' | 'refetchMessages'>;
+  cache: Pick<ChatMessageCache, 'messagesUpdatedAt' | 'reloadMessages'>;
   steers: FinishedRunSteers;
   conversationId: string;
   streamStatus: StreamStatusResponse;
@@ -85,14 +85,17 @@ export function settleFinishedRun({
     return;
   }
   const terminal = streamStatus.terminalOutcome;
-  if (terminal != null) {
+  if (terminal && terminal.status !== 'complete') {
     parkDetachedRunEnd(jotaiStore, conversationId, detachedRun, undefined, terminal);
-    cache.refetchMessages(conversationId);
     return;
   }
-  if (detachedRun.isRegenerate || detachedRun.generationCreatedAt == null) return;
+  if (!terminal && (detachedRun.isRegenerate || detachedRun.generationCreatedAt == null)) return;
   cache.reloadMessages(conversationId).then(
-    (rows) => parkDetachedRunEnd(jotaiStore, conversationId, detachedRun, rows),
+    (rows) => {
+      if (terminal && !getMessages()?.some((row) => row.messageId === terminal.responseMessageId))
+        return;
+      parkDetachedRunEnd(jotaiStore, conversationId, detachedRun, rows, terminal);
+    },
     () => undefined,
   );
 }

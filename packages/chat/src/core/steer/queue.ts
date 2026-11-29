@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { endedWithoutSummary } from 'librechat-data-provider';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import type { DetachedRun, QueuedMessage, RunEnd, StoppedRun } from './types';
 
@@ -59,29 +59,6 @@ export function isStoppedRun(stopped: StoppedRun | null, generationCreatedAt: nu
   return stopped?.generationCreatedAt === generationCreatedAt;
 }
 
-/** A compaction's outcome is the part the server stamps `initiatedBy: 'user'`. One that ended
- *  without a usable summary persists the same failed summary or error part whether it failed or
- *  was stopped, from this tab or another, and is settled rather than `unfinished`; history cannot
- *  tell which, so it never drains the queue. Failed rounds of an ordinary run carry no stamp, and
- *  a usable summary means the compaction succeeded. */
-const endedWithoutSummary = (message: TMessage): boolean => {
-  if (!Array.isArray(message.content)) {
-    return false;
-  }
-  let failed = false;
-  for (const part of message.content) {
-    if (part?.type === ContentTypes.SUMMARY && part.initiatedBy === 'user') {
-      if (part.failed !== true) {
-        return false;
-      }
-      failed = true;
-    } else if (part?.type === ContentTypes.ERROR && part.initiatedBy === 'user') {
-      failed = true;
-    }
-  }
-  return failed;
-};
-
 /**
  * How a run ended whose connection gave up before it did, from a status that says nothing is
  * running any more. It completed only if the status says so of this very generation and its
@@ -133,7 +110,18 @@ export function resolveDetachedRunEnd(
         run.clientRequestId !== terminal.clientRequestId)
     )
       return null;
+    if (
+      terminal.status === 'complete' &&
+      !messages?.some(
+        (row) =>
+          row.messageId === terminal.responseMessageId &&
+          row.parentMessageId === terminal.userMessageId &&
+          row.isCreatedByUser === false,
+      )
+    )
+      return null;
     return {
+      detached: true,
       conversationId,
       generationCreatedAt: terminal.createdAt,
       endedAt: Date.now(),
@@ -168,10 +156,11 @@ export function resolveDetachedRunEnd(
   let outcome: RunEnd['outcome'] = 'completed';
   if (response.error) {
     outcome = 'error';
-  } else if (response.unfinished === true || endedWithoutSummary(response)) {
+  } else if (response.unfinished === true || endedWithoutSummary(response.content)) {
     outcome = 'aborted';
   }
   return {
+    detached: true,
     conversationId,
     outcome,
     endedAt: Date.now(),

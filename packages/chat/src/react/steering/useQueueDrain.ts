@@ -169,6 +169,7 @@ export default function useQueueDrain(
   const drainNext = useCallback(():
     | {
         kind: 'drain';
+        parentMessageId?: string;
         next: QueuedMessage;
         conversationId: string;
         queuedMessageOrigin: QueuedMessageOrigin;
@@ -307,6 +308,7 @@ export default function useQueueDrain(
     return next != null && origin != null
       ? {
           kind: 'drain',
+          parentMessageId: end.detached ? end.responseMessageId : undefined,
           next,
           conversationId,
           queuedMessageOrigin: origin,
@@ -391,6 +393,7 @@ export default function useQueueDrain(
     const accepted = ask(
       {
         text: next.text,
+        ...(drained.parentMessageId && { parentMessageId: drained.parentMessageId }),
         // Recovery can fail after the user-row save but before the parked
         // source commit. Every attempt upserts the same source-derived row
         // while its generation idempotency key rotates independently.
