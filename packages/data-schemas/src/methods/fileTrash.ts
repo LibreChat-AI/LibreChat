@@ -1,6 +1,7 @@
 import type { FilePage, FilePageOptions, TrashedFile } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IMongoFile } from '~/types';
+import { escapeRegExp } from '~/utils/string';
 
 type Scope = { userId: string; tenantId?: string | null };
 type Target = Scope & { fileId: string };
@@ -19,6 +20,8 @@ type StoredTrash = Omit<TrashedFile, 'trashedAt' | 'purgeAfter'> & {
 
 interface FileTrashMethods {
   isTrashedFilePath(userId: string, paths: string[]): Promise<boolean>;
+  isTrashedImagePath(userId: string, paths: string[]): Promise<boolean>;
+  hasOtherImageReference(userId: string, path: string, fileId: string): Promise<boolean>;
   trashFile(target: Target, now: Date, purgeAfter: Date): Promise<boolean>;
   restoreFile(target: Target, now: Date): Promise<boolean>;
   listTrashedFiles(scope: Scope & FilePageOptions, now?: Date): Promise<FilePage<TrashedFile>>;
@@ -36,6 +39,48 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         user: userId,
         filepath: { $in: paths },
         trashedAt: { $ne: null },
+      })) != null
+    );
+  }
+
+  // Query and fragment decorate a local image URL without identifying different bytes.
+  function physicalPaths(userId: string, paths: string[]) {
+    const prefix = `/images/${userId}/`;
+    const clean = [...new Set(paths.map((path) => path.split(/[?#]/, 1)[0]))];
+    return clean
+      .filter((path) => {
+        const index = path.lastIndexOf(prefix);
+        const name = index < 0 ? '' : path.slice(index + prefix.length);
+        return (
+          path.startsWith('/') &&
+          name !== '' &&
+          name !== '.' &&
+          name !== '..' &&
+          !/[/\\]/.test(name)
+        );
+      })
+      .map((path) => new RegExp(`^${escapeRegExp(path)}(?:[?#]|$)`));
+  }
+
+  async function isTrashedImagePath(userId: string, paths: string[]) {
+    return (
+      (await files().exists({
+        user: userId,
+        source: { $in: ['local', null] },
+        filepath: { $in: physicalPaths(userId, paths) },
+        trashedAt: { $ne: null },
+      })) != null
+    );
+  }
+
+  async function hasOtherImageReference(userId: string, path: string, fileId: string) {
+    return (
+      (await files().exists({
+        user: userId,
+        file_id: { $ne: fileId },
+        source: { $in: ['local', null] },
+        filepath: { $in: physicalPaths(userId, [path]) },
+        purgeStartedAt: null,
       })) != null
     );
   }
@@ -164,6 +209,8 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
   return {
     isTrashedFilePath,
+    isTrashedImagePath,
+    hasOtherImageReference,
     trashFile,
     restoreFile,
     listTrashedFiles,
