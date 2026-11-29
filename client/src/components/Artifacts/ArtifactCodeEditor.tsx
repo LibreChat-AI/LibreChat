@@ -348,28 +348,26 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
     onError: (error) => {
       const attempted = currentUpdateRef.current;
       currentUpdateRef.current = null;
-      if (getResponseStatus(error) === 409) {
+      if (isStaleSession()) {
+        return;
+      }
+      const status = getResponseStatus(error);
+      if (status === 409) {
         const owner = mutationArtifactIdRef.current ?? artifactRef.current.id;
         draftBases.current[owner] = 'conflict';
         if (artifactRef.current.id === owner) {
           debouncedMutation.cancel();
         }
-        if (!isStaleSession()) {
-          if (pendingUpdateRef.current?.artifactId === owner) {
-            pendingUpdateRef.current = null;
-          }
-          setCurrentUpdate(null);
-          showToast({ status: 'error', message: localize('com_ui_artifact_save_conflict') });
+        if (pendingUpdateRef.current?.artifactId === owner) {
+          pendingUpdateRef.current = null;
         }
-        return;
-      }
-      if (isStaleSession()) {
+        setCurrentUpdate(null);
+        showToast({ status: 'error', message: localize('com_ui_artifact_save_conflict') });
         return;
       }
       const pending = pendingUpdateRef.current;
       pendingUpdateRef.current = null;
 
-      const status = getResponseStatus(error);
       if (status === 400 && attempted != null) {
         setRejectedCode(attempted, mutationArtifactIdRef.current ?? artifactRef.current.id);
       }

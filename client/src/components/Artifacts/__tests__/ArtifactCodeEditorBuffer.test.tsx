@@ -712,6 +712,32 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
     expect(session.buffer.code).toBe('MY REVISED DRAFT');
   });
 
+  it('does not block a reopened editor when the previous session receives a conflict', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 1 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('OLD SESSION');
+    settleDebounce();
+    await flush();
+    act(() => session.endCodeSession());
+    view.closePane();
+    view.select({ ...artifactA, revision: 2, content: 'REMOTE' });
+    view.reopenPane();
+    type('NEW SESSION');
+    settleDebounce();
+    await flush();
+    await act(async () => inFlight?.reject({ status: 409 }));
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 2,
+        original: 'REMOTE',
+        updated: 'NEW SESSION',
+      }),
+    );
+  });
+
   it('keeps the original revision if a refetch lands during the debounce', async () => {
     const view = renderEditor(
       { ...artifactA, revision: 1 },
