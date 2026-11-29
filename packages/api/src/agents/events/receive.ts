@@ -264,6 +264,7 @@ export function createReceive(deps: ReceiveDeps) {
         verified,
         occurrences: outcome.value,
         connection,
+        window: settings.window,
       });
       return reply(202, { code: 'routed', ...routed });
     } catch (error) {

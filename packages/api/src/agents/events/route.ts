@@ -4,12 +4,14 @@ import type { Connection, Subscription, Watch } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
 import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import type { WindowSettings } from './settings';
 import type { Occurrence } from './catalog';
 import type { AccessCheck } from './access';
 import type { Verified } from './provider';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { isId, itemKey } from './item';
+import { windowOf } from './settings';
 import { governs } from './controls';
 
 /** A check suite reports on a commit, whoever pushed it, so no actor rule applies to one. */
@@ -55,10 +57,15 @@ export interface Delivery {
   verified: Pick<Verified, 'digest'>;
   occurrences: readonly Occurrence[];
   connection: Pick<Connection, 'id' | 'tenantId' | 'installation'>;
+  /**
+   * How long events about one item are gathered into a single turn. Absent, nothing is
+   * gathered: every event starts its own turn at once.
+   */
+  window?: WindowSettings;
 }
 
 export interface Routed {
-  /** Runs newly queued. */
+  /** Events newly queued: each its own turn, or one of the events a window gathers into one. */
   enqueued: number;
   /** Runs this delivery had already queued: a redelivery, or the same body posted again. */
   duplicates: number;
@@ -165,6 +172,18 @@ function payload(occurrence: Occurrence, key: string) {
   };
 }
 
+/**
+ * The enqueue option that gathers the events sharing `parts` into one turn, or nothing for a
+ * window of 0, so an ungathered event is queued exactly as it was before windows existed. The
+ * window's length is part of what is shared: no batch holds events gathered for two lengths.
+ */
+function gathered(
+  parts: readonly unknown[],
+  ms: number,
+): Pick<AgentTriggerEnqueueOptions, 'window'> {
+  return ms > 0 ? { window: { key: hash([...parts, ms]), ms } } : {};
+}
+
 /** True for an enqueue refused because the same delivery is already queued with other content. */
 function conflicted(error: unknown): boolean {
   return error instanceof Error && error.name === 'AgentTriggerDeliveryConflictError';
@@ -218,6 +237,7 @@ export function createRoute(deps: RouteDeps): Route {
     subscription: Subscription,
     occurrence: Occurrence,
     digest: string,
+    ms: number,
   ): Promise<boolean> => {
     const key = itemKey(occurrence.item);
     const id = `github_${hash([digest, occurrence.type, key])}`;
@@ -245,6 +265,7 @@ export function createRoute(deps: RouteDeps): Route {
       // One lane per subscription and item: runs about one pull request start in order.
       const receipt = await deps.enqueue(envelope, {
         orderingKey: `event_${hash([subscription.id, key])}`,
+        ...gathered([key, subscription.revision], ms),
       });
       return !receipt.replayed;
     } catch (error) {
@@ -265,6 +286,7 @@ export function createRoute(deps: RouteDeps): Route {
     subscription: Subscription,
     occurrence: Occurrence,
     digest: string,
+    ms: number,
   ): Promise<boolean> => {
     const key = itemKey(occurrence.item);
     const id = `github_${hash([digest, occurrence.type, key, watch.id])}`;
@@ -294,6 +316,7 @@ export function createRoute(deps: RouteDeps): Route {
     try {
       const receipt = await deps.enqueue(envelope, {
         orderingKey: `watch_${hash([watch.user, watch.conversationId])}`,
+        ...gathered([key, subscription.revision, watch.id], ms),
       });
       return !receipt.replayed;
     } catch (error) {
@@ -312,8 +335,11 @@ export function createRoute(deps: RouteDeps): Route {
     watch.connection === connection.id &&
     (watch.tenantId ?? null) === (connection.tenantId ?? null);
 
-  return async ({ verified, occurrences, connection }) => {
+  return async ({ verified, occurrences, connection, window }) => {
     const routed: Routed = { enqueued: 0, duplicates: 0, skipped: {} };
+    /** How long a subscription's events are gathered for under this delivery's settings. */
+    const span = (subscription: Subscription) =>
+      window == null ? 0 : windowOf(subscription, window);
     const skip = (reason: Skip) => {
       routed.skipped[reason] = (routed.skipped[reason] ?? 0) + 1;
     };
@@ -385,7 +411,9 @@ export function createRoute(deps: RouteDeps): Route {
               skip(refused);
               return;
             }
-            await settle(() => continueWatch(watch, subscription, occurrence, verified.digest));
+            await settle(() =>
+              continueWatch(watch, subscription, occurrence, verified.digest, span(subscription)),
+            );
           })(),
         );
       }
@@ -419,7 +447,9 @@ export function createRoute(deps: RouteDeps): Route {
               skip(refused);
               return;
             }
-            await settle(() => enqueue(subscription, occurrence, verified.digest));
+            await settle(() =>
+              enqueue(subscription, occurrence, verified.digest, span(subscription)),
+            );
           })(),
         );
       }

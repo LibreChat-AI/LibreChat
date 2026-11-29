@@ -2520,6 +2520,21 @@ export const agentsEndpointSchema = baseEndpointSchema
               ttlDays: z.number().int().min(1).max(90).optional(),
             })
             .optional(),
+          /** How long events about one pull request are gathered into a single turn. The window
+           *  opens with the first event and is not extended by later ones; a turn answers at most
+           *  eight events, and a ninth inside the window opens the next turn. Set a window only
+           *  once every replica runs a version that knows it: an older replica refuses a gathered
+           *  delivery, which then waits as a dead letter. */
+          window: z
+            .object({
+              /** Milliseconds a subscription gathers for when its owner set none. Default 0:
+               *  every event starts its own turn at once. */
+              defaultMs: z.number().int().min(0).max(3_600_000).optional(),
+              /** The longest window any subscription may use; an owner's longer one is held to
+               *  it, and 0 turns gathering off for the deployment. Default 300000 (5 minutes). */
+              maxMs: z.number().int().min(0).max(3_600_000).optional(),
+            })
+            .optional(),
           /** The GitHub App the operator registered for events: one app, one webhook secret and
            *  one webhook URL for the deployment. The same app may also be the OAuth client of
            *  `pullRequests`. */

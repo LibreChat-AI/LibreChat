@@ -21,15 +21,16 @@ import type { ReceiveDeps, Received } from './receive';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { Payload } from './fixtures.helper';
 import {
-  INSTALLATION_ID,
+  set,
   REPOSITORY_ID,
+  INSTALLATION_ID,
   reviewSubmitted,
   checkSuiteCompleted,
-  set,
+  issueCommentCreated,
 } from './fixtures.helper';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
 import { createIngressHandler, createReceive } from './receive';
-import { MAX_BODY_BYTES } from './settings';
+import { MAX_BODY_BYTES, WINDOW_DEFAULTS } from './settings';
 import { itemKey } from './item';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
@@ -111,6 +112,7 @@ const settings = (overrides: Partial<EventSettings> = {}): EventSettings => ({
     secret: SECRET,
     accessTtlMs: 300_000,
   },
+  window: WINDOW_DEFAULTS,
   ...overrides,
 });
 
@@ -416,6 +418,35 @@ describe('receive', () => {
       expect(envelope.principal).toEqual({ userId: OWNER, tenantId: 'tenant-a' });
       expect(envelope.event.source).toEqual({ type: 'subscription', id: subscription.id });
       expect(envelope.event.payload).toMatchObject({ item: { key: ITEM }, watch: watch.id });
+    });
+
+    it('gathers a burst into one turn of that conversation when a window is set', async () => {
+      const connection = await bind('tenant-a');
+      const subscription = await subscribe(connection, {
+        watch: true,
+        events: [REVIEW, 'github.issue_comment.created'],
+      });
+      await follow(subscription, 'tenant-a');
+      const receive = createReceive(following());
+      const gathering = settings({ window: { defaultMs: 60_000, maxMs: 300_000 } });
+      for (const inbound of [
+        signed('pull_request_review', reviewSubmitted()),
+        signed('issue_comment', issueCommentCreated()),
+      ]) {
+        const result = await receive(gathering, 'github', inbound);
+        expect(result.body).toMatchObject({ code: 'routed', enqueued: 1, duplicates: 0 });
+      }
+      const rows = await mongoose.models.AgentTriggerDelivery.find({}).sort({ _id: 1 }).lean<
+        Array<{
+          _id: unknown;
+          status: string;
+          batchRootId?: unknown;
+          envelope: AgentTriggerEnvelope;
+        }>
+      >();
+      expect(rows.map((row) => row.status)).toEqual(['pending', 'batched']);
+      expect(String(rows[1].batchRootId)).toBe(String(rows[0]._id));
+      expect(rows.map((row) => row.envelope.mode)).toEqual(['continue', 'continue']);
     });
 
     it('starts the usual run where the watch lookups are not wired', async () => {
@@ -933,6 +964,43 @@ describe('createIngressHandler', () => {
     const { res, sent } = response();
     await handler(request(inbound.body, inbound.headers), res);
     expect(sent).toMatchObject({ status: 202, body: { code: 'routed', enqueued: 1 } });
+  });
+
+  it('gathers nothing while no window is configured, and one turn once it is', async () => {
+    const connection = await bind();
+    await subscribe(connection, { events: [REVIEW, 'github.issue_comment.created'] });
+    const post = async (source: EventsConfigSource, event: string, body: Payload) => {
+      const handler = createIngressHandler({ ...deps(), getAppConfig: async () => source, env });
+      const inbound = signed(event, body);
+      const { res, sent } = response();
+      await handler(request(inbound.body, inbound.headers), res);
+      expect(sent).toMatchObject({ status: 202, body: { code: 'routed', enqueued: 1 } });
+    };
+    const statuses = async () =>
+      (
+        await mongoose.models.AgentTriggerDelivery.find({})
+          .sort({ _id: 1 })
+          .lean<Array<{ status: string; coalesceKey?: string }>>()
+      ).map((row) => [row.status, row.coalesceKey != null]);
+
+    await post(enabled, 'pull_request_review', reviewSubmitted());
+    await post(enabled, 'issue_comment', issueCommentCreated());
+    expect(await statuses()).toEqual([
+      ['pending', false],
+      ['pending', false],
+    ]);
+
+    await mongoose.models.AgentTriggerDelivery.deleteMany({});
+    const gathering = config({
+      ...enabled.endpoints!.agents!.events,
+      window: { defaultMs: 60_000 },
+    });
+    await post(gathering, 'pull_request_review', reviewSubmitted());
+    await post(gathering, 'issue_comment', issueCommentCreated());
+    expect(await statuses()).toEqual([
+      ['pending', true],
+      ['batched', true],
+    ]);
   });
 
   it('refuses a body that declares more than the limit, without reading it', async () => {
