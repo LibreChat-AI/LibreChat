@@ -1,0 +1,23 @@
+{
+  "allowedLicences": ["CC0-1.0", "PD", "OFL-1.1", "MIT", "ISC"],
+  "entries": [
+    {
+      "path": "public/fonts/Vazirmatn-",
+      "name": "Vazirmatn 33.003",
+      "sourceUrl": "https://github.com/rastikerdar/vazirmatn",
+      "licence": "OFL-1.1"
+    },
+    {
+      "path": "public/fonts/Inter",
+      "name": "Inter 4.1",
+      "sourceUrl": "https://github.com/rsms/inter",
+      "licence": "OFL-1.1"
+    },
+    {
+      "path": "public/music/",
+      "name": "Synthesised background music (scripts/music.mjs)",
+      "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "licence": "CC0-1.0"
+    }
+  ]
+}

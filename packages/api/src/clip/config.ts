@@ -4,7 +4,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import { readConfigSection } from '~/app/config';
 import { describeClipVoices } from './voices';
 import { CLIP_MUSIC_TRACKS } from './scene';
-import { pexelsKey } from './images';
+import { enabledStockProviders } from './stock';
 
 export function getClipConfig(appConfig: AppConfig | null | undefined): TClipToolsConfig {
   const parsed = clipToolsSchema.safeParse(readConfigSection(appConfig, 'clipTools') ?? {});
@@ -72,7 +72,11 @@ export function buildClipToolContext(
   const sources = [
     'file (attached, or generated_image_id from this chat)',
     ...(config.aiImages ? [`ai (at most ${config.maxAiImages}, charged like the image tool)`] : []),
-    ...(pexelsKey(config.stockImages, env) ? [`stock (Pexels, at most ${config.maxStockImages})`] : []),
+    ...(enabledStockProviders(config, env).length > 0
+      ? [
+          `stock (${enabledStockProviders(config, env).join(', ')}; at most ${config.maxStockImages}; optional provider, else automatic)`,
+        ]
+      : []),
   ];
   const parts = [
     `create_remotion_clip renders storyboard motion graphics in the background (up to ${config.maxDurationSec}s, at most ${config.maxScenes} scenes, one clip job per user at a time). Image sources here: ${sources.join(', ')}. Music: ${config.music ? CLIP_MUSIC_TRACKS.join(', ') : 'off'}. Brief the user and get the outline approved before rendering. Narration voices for audio.voice (the user may pick one by label; "charged" voices are billed like AI images; omit audio.voice for the default): ${describeClipVoices(config)}.`,

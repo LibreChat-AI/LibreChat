@@ -142,6 +142,19 @@ export const clipToolsSchema = z.object({
   stockImages: z.boolean().default(true),
   /** Most stock photos in one clip */
   maxStockImages: z.number().int().min(1).max(12).default(6),
+  /**
+   * Which stock sources a clip may use (each also needs `stockImages` and, except Openverse, its
+   * key in the environment: PEXELS_API_KEY, UNSPLASH_ACCESS_KEY, PIXABAY_API_KEY). Openverse
+   * needs no key and is off by default; only CC0 and public domain results are used.
+   */
+  stockSources: z
+    .object({
+      pexels: z.boolean().default(true),
+      unsplash: z.boolean().default(true),
+      pixabay: z.boolean().default(true),
+      openverse: z.boolean().default(false),
+    })
+    .default({}),
   /** Remotion renders the worker runs at once (informational; the worker reads REMOTION_MAX_CONCURRENT) */
   maxConcurrent: z.number().int().min(1).max(4).default(1),
   /** The dedicated clip builder page (a step-by-step wizard) */

@@ -7,6 +7,33 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.43] - 2026-12-14
+
+### Added
+- **Stock sources** `pexels`, `unsplash`, `pixabay` and `openverse` (CC0 and public domain only,
+  which includes Wikimedia Commons), each behind `clipTools.stockSources.*` and its env key
+  (`UNSPLASH_ACCESS_KEY`, `PIXABAY_API_KEY`, `PEXELS_API_KEY`; added empty to `docker-compose.yml`
+  and `.env.coolify.example`). Stock refs take an optional `provider`; scenes with the same query
+  get successive results instead of the first one. Unsplash follows its API guidelines
+  (attribution links with utm, download-tracking call).
+- **Review fixes**: a music length read failure in the Remotion worker now plays one copy of the
+  track instead of cancelling the render; project part drafts use the project's tone; rendering a
+  project part that is already rendering answers `busy` before anything is held; stock downloads
+  refuse redirects and pictures over 15 MB. The unenforced `targetLufs` claim was removed from the
+  music manifest (loudness of the synthesised tracks is not measured in this build).
+- **Picture credits** are stored per job (`credits`) and listed under the finished clip on the job
+  card; they are not drawn on the video (Pexels keeps its on-screen credit).
+- **Icons** from Lucide (`lucide:name`) and Phosphor (`ph:name`) next to Tabler; unprefixed names
+  that Tabler lacks are looked up there before falling back to the sparkle.
+- **Themes** `ocean` and `sand`, and a per-scene `backdrop` texture (`mesh`, `grid`, `paper`,
+  `neon`, `waves`, `dots`).
+- `deploy/remotion/assets/manifest.json` and `test/assets.test.mjs`: every bundled file needs a
+  source URL and an allowed licence. Terms of the sources are tabulated in `docs/saas/clip-wizard-fa.md`.
+
+### Not done
+- Open Peeps and Lottie files are not bundled (licence and review reasons in
+  `deploy/remotion/LICENSES.md`). GIPHY and Tenor are excluded. Nothing was rendered or seen.
+
 ## [0.40.42] - 2026-12-13
 
 ### Added
@@ -77,6 +104,9 @@ LibreChat versions are tracked separately in `package.json`.
   (`packages/api/src/clip/wizard/duration.ts`) also used by the estimate. Settings show the
   estimated length once a storyboard exists.
 - Config lever `clipTools.wizard.duration.auto` (default `true`); `false` keeps the old 30 s target.
+- **Behaviour change**: automatic length is the owner's deliberate default, so a draft without a
+  user length no longer aims for 30 s and may produce longer (costlier) clips. The estimate step
+  still shows the cost before any paid render.
 - `POST /api/clip/wizard/estimate` returns an optional `narrationSec`.
 
 ## [0.40.38] - 2026-12-09

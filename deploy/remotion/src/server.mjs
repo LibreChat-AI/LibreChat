@@ -22,7 +22,7 @@ import {
   dimensionsFor,
   validateStoryboard,
 } from './storyboard.mjs';
-import { iconNodes } from './icons.mjs';
+import { iconNodesFor } from './icons.mjs';
 import { parseSceneLines, proportionalWords } from './narration.mjs';
 import { pickVoice, probeAudioSec, synthesizeScenes } from './tts.mjs';
 
@@ -535,11 +535,11 @@ async function buildAudio(ctx, job, prepared, assetRefs) {
 }
 
 function buildProps(prepared, built, assetRefs) {
-  const nodes = iconNodes();
   const icons = {};
   for (const name of new Set([...prepared.iconNames, ...BUILTIN_ICONS])) {
-    if (nodes[name]) {
-      icons[name] = nodes[name];
+    const nodes = iconNodesFor(name);
+    if (nodes) {
+      icons[name] = nodes;
     }
   }
   const assets = {};

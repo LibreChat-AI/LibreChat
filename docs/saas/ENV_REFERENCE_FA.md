@@ -17,6 +17,8 @@
 | `REMOTION_SERVICE_URL` | `http://remotion:3200` (در compose ثابت است) | لازم ولی خودکار | `docker-compose.yml:92`؛ خوانده می‌شود در `packages/api/src/clip/config.ts:46`؛ هشدار تشخیصی در `packages/api/src/clip/probe.ts:77-80`. باید با `http://` یا `https://` شروع شود، وگرنه ابزار کلیپ خاموش است |
 | `REMOTION_SERVICE_TOKEN` | `${SERVICE_HEX_64_REMOTION}` | لازم ولی خودکار | `docker-compose.yml:93`؛ `packages/api/src/clip/config.ts:47`؛ کمتر از ۳۲ نویسه یعنی ابزار کلیپ خاموش (`config.ts:48`، `probe.ts:82`). باید با توکن سرویس `remotion` یکی باشد، وگرنه کد 401 می‌دهد (`probe.ts:96`) |
 | `PEXELS_API_KEY` | خالی | اختیاری | `docker-compose.yml:95`؛ `packages/api/src/clip/images.ts:432`. خالی یعنی عکس‌های استوک خاموش |
+| `UNSPLASH_ACCESS_KEY` | خالی | اختیاری | `docker-compose.yml`؛ `packages/api/src/clip/stock.ts`. فقط Access Key لازم است (Secret Key و Application ID استفاده نمیشوند) و فقط از محیط خوانده میشود. خالی یعنی Unsplash خاموش |
+| `PIXABAY_API_KEY` | خالی | اختیاری | `docker-compose.yml`؛ `packages/api/src/clip/stock.ts`. خالی یعنی Pixabay خاموش |
 | `HIGGSFIELD_API_KEY_ID` | خالی | اختیاری | `docker-compose.yml:137`؛ از طریق `config/librechat.saas.yaml:515` (`mediaGeneration.higgsfield.apiKeyId`) |
 | `HIGGSFIELD_API_KEY_SECRET` | خالی | اختیاری | `docker-compose.yml:138`؛ `config/librechat.saas.yaml:516`. هر دو کلید باید با هم باشند؛ بدون آن، مسیر API هیگزفیلد خاموش است (`packages/data-provider/src/types/status.ts:102`) |
 | `HIGGSFIELD_SHARED_OWNER_EMAIL` | خالی | اختیاری | `docker-compose.yml:139`؛ `config/librechat.saas.yaml:261` (`sharedOAuth.ownerEmail`). فقط جایگزین است؛ انتخاب پنل ادمین (وضعیت سرویس‌ها ← Higgsfield) مقدم است (`packages/api/src/admin/higgsfield.ts:25`) |
@@ -91,7 +93,8 @@
 | `submitRetries` | ۳ (۰ تا ۱۰) | ۳ | |
 | `captions` / `music` | `true` | `true` | |
 | `aiImages` / `maxAiImages` | `false` / ۳ | `false` / ۳ | تصویر هوش مصنوعی در ابزار چت |
-| `stockImages` / `maxStockImages` | `true` / ۶ | `true` / ۶ | نیاز به `PEXELS_API_KEY` |
+| `stockImages` / `maxStockImages` | `true` / ۶ | `true` / ۶ | کلید مستر عکس استوک |
+| `stockSources.pexels` / `unsplash` / `pixabay` / `openverse` | `true` / `true` / `true` / `false` | همان | هر منبع کلید خودش را میخواهد (`PEXELS_API_KEY`، `UNSPLASH_ACCESS_KEY`، `PIXABAY_API_KEY`)؛ Openverse بدون کلید است و فقط نتایج CC0 و مالکیت عمومی را میآورد |
 | `maxConcurrent` | ۱ (۱ تا ۴) | ۲ | |
 | `voices` | فهرست پیش‌فرض داخل کد | هشت صدا؛ اولین صدای فارسی `eleven-sarah` | هر صدا: `provider: edge` رایگان یا `provider: openrouter` پولی با `model`، `voice`، `format`، `estimateUsdPerKChar`. Edge فارسی (دیلارا) آخرین جایگزین رایگان است |
 
@@ -155,7 +158,7 @@
 1. **کلیپ‌ساز با صدای Edge:** هیچ چیز اضافه‌ای لازم نیست؛ سرویس `remotion` را بدون دامنه نگه دارید.
 2. **صدای پولی ElevenLabs و Gemini، پیش‌نویس هوش مصنوعی، تصویر هوش مصنوعی:** فقط `OPENROUTER_KEY` و اعتبار حساب OpenRouter.
 3. **همزمانی رندر:** `REMOTION_MAX_CONCURRENT=2`، `REMOTION_CPUS`، `REMOTION_MEMORY`، `REMOTION_RENDER_CONCURRENCY` خالی.
-4. **عکس استوک:** `PEXELS_API_KEY`.
+4. **عکس استوک:** `PEXELS_API_KEY`، `UNSPLASH_ACCESS_KEY`، `PIXABAY_API_KEY` (هر کدام اختیاری).
 5. **Higgsfield:** `HIGGSFIELD_API_KEY_ID` و `HIGGSFIELD_API_KEY_SECRET` برای مسیر API؛ ایمیل حساب اشتراکی را ترجیحاً از پنل ادمین انتخاب کنید و `HIGGSFIELD_SHARED_OWNER_EMAIL` فقط جایگزین است.
 6. **پلن نامحدود Claude:** `CLAUDE_TIME_KEY` و `CLAUDE_TIME_BASE_URL`.
 7. پس از تغییر هر متغیر، سرویس مربوط را دوباره مستقر کنید (`api` برای بخش ۱، `remotion` برای بخش ۲). تغییر `librechat.saas.yaml` هم فقط با استقرار مجدد از `main` اثر می‌کند.

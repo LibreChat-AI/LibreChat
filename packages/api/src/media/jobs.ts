@@ -29,6 +29,8 @@ export interface MediaJobView {
   progress?: number;
   stage?: string;
   cancelRequested?: boolean;
+  /** Clip jobs: credit lines for the stock pictures used */
+  credits?: NonNullable<MediaJobRecord['credits']>;
 }
 
 export function toMediaJobView(job: MediaJobRecord): MediaJobView {
@@ -47,6 +49,7 @@ export function toMediaJobView(job: MediaJobRecord): MediaJobView {
           progress: job.status === 'completed' ? 1 : Math.round((job.progress ?? 0) * 100) / 100,
           ...(job.stage ? { stage: job.stage } : {}),
           ...(job.cancelRequested && job.status === 'pending' ? { cancelRequested: true } : {}),
+          ...(job.credits?.length ? { credits: job.credits } : {}),
         }
       : {}),
   };

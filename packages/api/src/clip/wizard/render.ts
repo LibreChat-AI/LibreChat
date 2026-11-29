@@ -37,8 +37,12 @@ export async function startWizardRender(
     const owned = deps.projects
       ? await deps.projects.findClipProjectForUser(project.id, userId)
       : null;
-    if (!owned?.parts.some((part) => part.index === project.part)) {
+    const ownedPart = owned?.parts.find((part) => part.index === project.part);
+    if (!ownedPart) {
       return fail('not_found');
+    }
+    if (ownedPart.status === 'rendering') {
+      return fail('busy');
     }
   }
   const resolved = resolveImages(req, gate.config, deps, settings.images);

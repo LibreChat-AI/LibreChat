@@ -40,6 +40,7 @@ const mediaJobSchema: Schema<IMediaJob> = new Schema<IMediaJob>(
     workerJobId: { type: String },
     cancelRequested: { type: Boolean },
     warnings: { type: [String], default: undefined },
+    credits: { type: [Schema.Types.Mixed], default: undefined },
   },
   { timestamps: true },
 );

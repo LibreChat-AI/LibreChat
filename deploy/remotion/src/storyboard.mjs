@@ -32,7 +32,9 @@ export const SCENE_TYPES = [
   'cta',
   'logo',
 ];
-export const THEMES = ['midnight', 'aurora', 'daylight', 'sunset', 'editorial', 'neon'];
+export const THEMES = ['midnight', 'aurora', 'daylight', 'sunset', 'editorial', 'neon', 'ocean', 'sand'];
+/** Backdrop textures; a scene may pick its own, else the theme's applies */
+export const BACKDROPS = ['mesh', 'grid', 'paper', 'neon', 'waves', 'dots'];
 /** Pre-0.40 theme ids: brand shells map to the closest theme, chai style films to midnight. */
 export const LEGACY_THEMES = {
   'brand-dark': 'midnight',
@@ -413,7 +415,7 @@ function sceneStrings(scene) {
       value.forEach(walk);
     } else if (isObject(value)) {
       for (const [key, inner] of Object.entries(value)) {
-        if (!['type', 'transition', 'icon', 'image', 'chart', 'layout', 'motion', 'side', 'id'].includes(key)) {
+        if (!['type', 'transition', 'backdrop', 'icon', 'image', 'chart', 'layout', 'motion', 'side', 'id'].includes(key)) {
           walk(inner);
         }
       }
@@ -485,6 +487,7 @@ export function validateStoryboard(input, { assets = {}, maxDurationSec = 90 } =
         p.error(`${at}.accent`, 'must be a hex color like #ff8800');
       }
     }
+    const backdrop = oneOf(p, `${at}.backdrop`, raw.backdrop, BACKDROPS, undefined);
     const fields = PARSERS[type](p, at, raw, ctx);
     scenes.push(
       prune({
@@ -494,6 +497,7 @@ export function validateStoryboard(input, { assets = {}, maxDurationSec = 90 } =
         transition,
         narration,
         accent,
+        backdrop,
         ...fields,
       }),
     );

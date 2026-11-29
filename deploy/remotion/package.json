@@ -15,6 +15,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@phosphor-icons/core": "2.1.1",
     "@remotion/bundler": "4.0.544",
     "@remotion/google-fonts": "4.0.544",
     "@remotion/layout-utils": "4.0.544",
@@ -25,6 +26,7 @@
     "@remotion/shapes": "4.0.544",
     "@remotion/transitions": "4.0.544",
     "@tabler/icons": "3.35.0",
+    "lucide-static": "1.83.0",
     "react": "19.0.0",
     "react-dom": "19.0.0",
     "remotion": "4.0.544"

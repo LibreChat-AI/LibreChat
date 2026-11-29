@@ -3,6 +3,7 @@ import {
   CLIP_CHARTS,
   CLIP_SCENE_TYPES,
   CLIP_TRANSITIONS,
+  CLIP_BACKDROPS,
   CLIP_MUSIC_TRACKS,
   CLIP_ASPECT_RATIOS,
   CLIP_IMAGE_MOTIONS,
@@ -43,6 +44,11 @@ const IMAGE_REF = {
     file_id: { type: 'string' },
     prompt: { type: 'string' },
     query: { type: 'string' },
+    provider: {
+      type: 'string',
+      enum: ['pexels', 'unsplash', 'pixabay', 'openverse'],
+      description: 'stock only: omit to let the server pick an available source',
+    },
   },
   required: ['source'],
 };
@@ -74,12 +80,16 @@ const SIDE = {
 export const clipToolDefinitions: Record<ClipTools, ClipToolDefinition> = {
   [ClipTools.clip]: {
     name: ClipTools.clip,
-    description: `Renders a motion-graphics MP4 from a storyboard on the HiveGPT worker, in the background: the call returns at once with a progress card, the video replaces it when done. Plan with the «clip-builder» skill and get the user's OK on the outline first; call once per clip and never retry on your own. Every scene's visuals come from its own fields. Scene types and fields: ${SCENE_FIELDS}. Icons are Tabler names (kebab-case, e.g. bolt, solar-panel, chart-bar). Each scene: duration_sec 1-30, transition, narration (spoken line when audio.mode=tts; scenes stretch to fit it). preview:true returns key frames instead of rendering.`,
+    description: `Renders a motion-graphics MP4 from a storyboard on the HiveGPT worker, in the background: the call returns at once with a progress card, the video replaces it when done. Plan with the «clip-builder» skill and get the user's OK on the outline first; call once per clip and never retry on your own. Every scene's visuals come from its own fields. Scene types and fields: ${SCENE_FIELDS}. Icons are Tabler names (kebab-case, e.g. bolt, solar-panel, chart-bar); a name Tabler lacks is looked up in Lucide, then Phosphor, or prefix it (lucide:rocket, ph:rocket). Each scene: duration_sec 1-30, transition, narration (spoken line when audio.mode=tts; scenes stretch to fit it). preview:true returns key frames instead of rendering.`,
     schema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Clip title (filename)' },
-        lang: { type: 'string', enum: ['fa', 'en'], description: 'Default: detected from the text' },
+        lang: {
+          type: 'string',
+          enum: ['fa', 'en'],
+          description: 'Default: detected from the text',
+        },
         aspect_ratio: { type: 'string', enum: [...CLIP_ASPECT_RATIOS] },
         theme: { type: 'string', enum: [...CLIP_THEMES] },
         brand_name: { type: 'string' },
@@ -88,12 +98,19 @@ export const clipToolDefinitions: Record<ClipTools, ClipToolDefinition> = {
         captions: { type: 'boolean', description: 'Word-synced captions with TTS (default true)' },
         music: { type: 'string', enum: [...CLIP_MUSIC_TRACKS, 'none'] },
         music_volume: { type: 'number', description: '0-1, default 0.22; ducked under narration' },
-        music_duck: { type: 'number', description: '0-1, default 0.72; how far music drops under narration (0 none, 1 silent)' },
+        music_duck: {
+          type: 'number',
+          description: '0-1, default 0.72; how far music drops under narration (0 none, 1 silent)',
+        },
         audio: {
           type: 'object',
           properties: {
             mode: { type: 'string', enum: ['none', 'tts', 'upload'] },
-            voice: { type: 'string', description: 'Narration voice id from the list in the tool context (the user picks by label); default: first voice for the clip language' },
+            voice: {
+              type: 'string',
+              description:
+                'Narration voice id from the list in the tool context (the user picks by label); default: first voice for the clip language',
+            },
             file_id: { type: 'string', description: 'upload: an attached audio file id' },
           },
           required: ['mode'],
@@ -106,6 +123,11 @@ export const clipToolDefinitions: Record<ClipTools, ClipToolDefinition> = {
               type: { type: 'string', enum: [...CLIP_SCENE_TYPES] },
               duration_sec: { type: 'number' },
               transition: { type: 'string', enum: [...CLIP_TRANSITIONS] },
+              backdrop: {
+                type: 'string',
+                enum: [...CLIP_BACKDROPS],
+                description: "This scene's background texture; omit to use the theme's",
+              },
               narration: { type: 'string' },
               headline: { type: 'string' },
               subline: { type: 'string' },

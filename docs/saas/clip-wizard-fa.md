@@ -431,3 +431,29 @@ Mongo، Docker، مسیر موفق Higgsfield، و تعامل واقعی منو�
 - **آزمون شنیداری با مالک روی سرور است.** در این سندباکس به ارائه‌دهنده یا صدا دسترسی نبود و هیچ لحنی شنیده نشد. متن دستورها، برچسب‌های ElevenLabs (`[excited]`، `[calm]`، `[casual]`، `[softly]`، `[cheerful]`، `[whispers]` تأیید نشده‌اند) و ضریب‌های سرعت حدسی هستند. مالک روی سرور هر لحن را با هر صدا گوش می‌دهد و در `clipTools.tones` اصلاح می‌کند؛ نمونه‌ای به جایی فرستاده نمی‌شود.
 - **اهرم‌ها:** `clipTools.tones` (فهرست، پیش‌فرض یازده لحن)، `clipTools.wizard.projects.maxPerUser` و `retentionDays`. هیچ متغیر محیطی تازه‌ای لازم نیست.
 - **آزموده نشده:** Jest و tsc گذشت (نگاشت هر یازده لحن به Gemini و ElevenLabs، سرعت، پیکربندی، نمونه، سقف پروژه). صدا، مرورگر و ارائه‌دهندهٔ واقعی آزموده نشد.
+
+## منابع تصویر، آیکن و جلوهها (۰.۴۰.۴۳)
+
+- **چند نتیجه به جای اولی:** صحنههایی که جستوجوی استوک یکسان دارند، نتیجههای متوالی میگیرند (نه یک عکس تکراری). هر مرجع تصویر استوک فیلد اختیاری `provider` دارد (`pexels`، `unsplash`، `pixabay`، `openverse`)؛ بدون آن، سرور اولین منبع روشن را برمیدارد (خودکار) و کاربر میتواند منبع را خودش انتخاب کند. `GET config` فهرست منابع فعال را در `imageSources.stockProviders` میدهد.
+- **اهرمها:** `clipTools.stockImages` (کلید مستر) و `clipTools.stockSources.{pexels,unsplash,pixabay,openverse}`. کلیدها فقط از محیط خوانده میشوند: `PEXELS_API_KEY`، `UNSPLASH_ACCESS_KEY`، `PIXABAY_API_KEY`؛ Openverse بدون کلید است و پیشفرض خاموش. برای Unsplash فقط Access Key کافی است؛ Secret Key و Application ID استفاده نمیشوند. هیچ کلیدی در مخزن نیست.
+- **اعتبار عکسها:** هر عکس استوک یک سطر اعتبار (`text`، `url`، `source`، `licence`) میسازد که روی کار (`MediaJob.credits`) ذخیره میشود و زیر ویدیوی تمامشده در کارت کار با عنوان «Picture credits» دیده میشود. روی خود ویدیو چاپ نمیشود، مگر برای Pexels که از قبل اعتبار روی صحنه میگرفت و همان ماند.
+- **Unsplash:** طبق راهنمای API، پیوند عکاس با `utm_source=hivegpt&utm_medium=referral` ذخیره میشود، عکس از `urls.regular` (دامنهٔ `images.unsplash.com`) خوانده میشود و پس از انتخاب عکس نقطهٔ `download_location` فراخوانی میشود (ناهمگام؛ خطای آن کلیپ را خراب نمیکند).
+- **Pixabay:** طبق مستندات، عکس باید روی سرور دانلود شود (پیوند دائمی ممنوع است): همین کار انجام میشود و عکس فقط برای همان رندر نگه داشته میشود. مستندات خواستهاند هنگام نمایش نتایج جستوجو منبع نشان داده شود؛ اعتبار کار این را برآورده میکند. کش ۲۴ ساعتهٔ نتایج را هنوز نداریم (هر رندر یک جستوجو میزند)؛ سقف ۱۰۰ درخواست در دقیقه برای هر کلید است.
+- **Openverse (شامل Wikimedia Commons):** فقط مجوزهای `cc0` و `pdm` پذیرفته میشود، چون به اعتبار روی ویدیو نیاز ندارند؛ نتایج CC BY عمداً کنار گذاشته شدهاند. دانلود فقط از `upload.wikimedia.org`، `live.staticflickr.com` و `images-assets.nasa.gov` انجام میشود.
+- **آیکنها:** افزون بر Tabler، Lucide (ISC) و Phosphor (MIT). نام بدون پیشوند ابتدا در Tabler، سپس Lucide، سپس Phosphor جستوجو میشود؛ `lucide:name` و `ph:name` مجموعه را مشخص میکند. فقط نامی که هیچکدام ندارند به جرقه برمیگردد.
+- **زمینه و پوستهٔ تازه:** دو پوسته `ocean` (موجهای نویز با `@remotion/noise`) و `sand` (نقطهچین)، و فیلد اختیاری `backdrop` برای هر صحنه (`mesh`، `grid`، `paper`، `neon`، `waves`، `dots`) تا هر صحنه زمینهٔ خود را داشته باشد. تغییر زمینه با محو ۱۲ فریمی انجام میشود. `@remotion/shapes` از قبل برای شکلهای شناور بهکار میرفت.
+- **آنچه باندل نشد:** Open Peeps (CC0) و انیمیشنهای Lottie؛ دلیلها در `deploy/remotion/LICENSES.md` است. هر فایل باندلشده زیر `public/` یا `assets/` باید در `deploy/remotion/assets/manifest.json` با نشانی منبع و مجوزی از فهرست مجاز (CC0-1.0، PD، OFL-1.1، MIT، ISC) ثبت شود و `test/assets.test.mjs` در غیر این صورت رد میکند.
+- **آزموده نشده:** رندر واقعی (نه Chromium و نه Remotion در این سندباکس)، کلید واقعی هیچ منبع، و ظاهر پوستهها و زمینهها دیده نشد؛ فقط Jest، tsc و `node --test`.
+
+### جدول مجوز و شرایط (خوانده شده از صفحههای رسمی هنگام ساخت)
+
+| منبع | نتیجه | دلیل و نشانی |
+| --- | --- | --- |
+| Unsplash | استفاده با اعتبار و ثبت دانلود | [API Guidelines](https://help.unsplash.com/en/articles/2511245-unsplash-api-guidelines)، [Attribution](https://help.unsplash.com/en/articles/2511315-guideline-attribution) (عکاس، Unsplash و پیوند با utm)، [Triggering a download](https://help.unsplash.com/en/articles/2511258-guideline-triggering-a-download) |
+| Openverse / Wikimedia Commons | فقط CC0 و Public Domain Mark | [Openverse API](https://docs.openverse.org/api/reference/made_with_ov.html)؛ مجوز هر فایل را API میدهد؛ [Commons:Reuse](https://commons.wikimedia.org/wiki/Commons:Reuse) |
+| Pixabay | استفاده؛ دانلود روی سرور، نشان دادن منبع | [API docs](https://pixabay.com/api/docs/) (مجوز Content License، hotlink دائمی ممنوع، کش ۲۴ ساعت) |
+| Pexels | ادامهٔ استفادهٔ قبلی با اعتبار روی صحنه | صفحههای [Pexels API](https://www.pexels.com/api/documentation/) و [License](https://www.pexels.com/license/) از سندباکس HTTP 403 دادند و خوانده نشدند؛ رفتار قبلی (اعتبار عکاس) حفظ شد. ویدیوی Pexels اضافه نشد |
+| GIPHY، Tenor | کنار گذاشته شد | شرایط GIPHY (HTTP 403) خوانده نشد. Tenor [Attribution](https://developers.google.com/tenor/guides/attribution) نشان «Via Tenor» میخواهد و مجوز بازنشر در ویدیوی تولیدی نمیدهد؛ بدون تأیید روشن مجاز نیست |
+| LottieFiles | باندل نشد | [Lottie Simple License](https://lottiefiles.com/page/license): استفادهٔ تجاری آزاد است ولی بازتوزیع باید با همان مجوز باشد و جمعآوری برای سرویس رقیب ممنوع است؛ نیاز به تأیید مالک |
+| Open Peeps | باندل نشد | [CC0](https://www.openpeeps.com/)؛ بستهٔ SVG دانلود و بررسی نشده است |
+| Phosphor، Lucide، Tabler | باندل با npm | MIT، ISC، MIT؛ در `LICENSES.md` |

@@ -4686,6 +4686,7 @@
   "com_clip_job_cancel": "Stop",
   "com_clip_job_cancelling": "Stopping",
   "com_clip_job_cancel_failed": "The clip could not be stopped. Try again.",
+  "com_clip_job_credits": "Picture credits ({{0}})",
   "com_clip_job_progress_label": "Clip progress",
   "com_clip_job_cancelled": "The clip was stopped.",
   "com_clip_job_error": "The clip could not be made. Ask again to retry.",

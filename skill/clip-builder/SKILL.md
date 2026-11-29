@@ -69,7 +69,12 @@ history becomes `timeline`, a choice becomes `compare`, things and ideas get Tab
 - Icons: Tabler names in kebab-case (https://tabler.io/icons), e.g. `bolt`, `solar-panel`,
   `windmill`, `droplet`, `leaf`, `atom`, `chart-bar`, `users`, `school`, `heart`, `rocket`,
   `shield-check`, `clock`, `world`, `building-factory`, `car`, `plane`, `brain`, `robot`,
-  `coin`, `trending-up`. An unknown name shows a neutral sparkle and the result says so.
+  `coin`, `trending-up`. A name Tabler lacks is looked up in Lucide (https://lucide.dev), then in
+  Phosphor (https://phosphoricons.com); force a set with `lucide:rocket` or `ph:rocket`. A name
+  none has shows a neutral sparkle and the result says so.
+- Themes: `midnight`, `aurora`, `daylight`, `sunset`, `editorial`, `neon`, `ocean` (sea blue,
+  noise waves), `sand` (warm light, dots). A scene may set `backdrop` (`mesh`, `grid`, `paper`,
+  `neon`, `waves`, `dots`) to change the background texture for that scene only.
 
 ## Scene types
 
@@ -92,8 +97,11 @@ history becomes `timeline`, a choice becomes `compare`, things and ideas get Tab
 
 Images: `{ "source": "file", "file_id": "…" }` (attached, or a `generated_image_id` from this
 chat), `{ "source": "ai", "prompt": "…" }` (only when offered; charged like the image tool,
-tell the user first), `{ "source": "stock", "query": "…" }` (only when offered; Pexels, credited
-on screen). Without photos, prefer icons and data scenes.
+tell the user first), `{ "source": "stock", "query": "…", "provider"?: "…" }` (only when offered;
+the context lists the available sources: pexels, unsplash, pixabay, openverse; omit `provider`
+to let the server choose). Scenes with the same query get different results. Credits for the
+photos are saved with the clip and listed under the finished video; Pexels also draws a credit
+on screen. Without photos, prefer icons and data scenes.
 
 ## Themes and music
 

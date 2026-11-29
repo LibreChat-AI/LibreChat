@@ -25,6 +25,25 @@ describe('MediaJob', () => {
     expect(screen.getByTestId('media-job-video')).toHaveAttribute('src', '/images/u/v.mp4');
   });
 
+  it('lists the picture credits under a finished clip', () => {
+    mockJob = {
+      data: {
+        id: 'c',
+        kind: 'clip',
+        status: 'completed',
+        filepath: '/images/u/c.mp4',
+        credits: [
+          { text: 'Photo by Jane on Unsplash', url: 'https://unsplash.com/@jane', source: 'unsplash', licence: 'Unsplash License' },
+          { text: 'Bad link', url: 'javascript:alert(1)', source: 'pixabay', licence: 'Pixabay Content License' },
+        ],
+      },
+    };
+    render(<MediaJob jobId="c" />);
+    expect(screen.getByTestId('media-job-credits')).toHaveTextContent('Photo by Jane on Unsplash (Unsplash License)');
+    expect(screen.getByRole('link', { name: 'Photo by Jane on Unsplash' })).toHaveAttribute('href', 'https://unsplash.com/@jane');
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+  });
+
   it('says why it failed and that nothing was charged', () => {
     mockJob = { data: { id: 'j', status: 'failed', errorCode: 'blocked' } };
     render(<MediaJob jobId="j" />);

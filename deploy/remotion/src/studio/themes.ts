@@ -1,6 +1,6 @@
 import type { ThemeId } from './types';
 
-export type BackgroundStyle = 'mesh' | 'grid' | 'paper' | 'neon';
+export type BackgroundStyle = 'mesh' | 'grid' | 'paper' | 'neon' | 'waves' | 'dots';
 export type AccentShape = 'rings' | 'polygons' | 'stars' | 'dots';
 
 export interface Theme {
@@ -120,6 +120,38 @@ export const THEMES: Record<ThemeId, Theme> = {
     palette: ['#22d3ee', '#f0abfc', '#a3e635', '#facc15', '#fb7185', '#818cf8', '#34d399', '#fdba74'],
     background: 'neon',
     shape: 'stars',
+  },
+  ocean: {
+    id: 'ocean',
+    dark: true,
+    base: ['#04121f', '#07263a'],
+    blobs: ['#0ea5e955', '#14b8a655', '#3b82f644'],
+    text: '#ecfaff',
+    muted: '#9cc6d8',
+    accent: '#38d5f2',
+    accent2: '#5eead4',
+    surface: 'rgba(56,213,242,0.08)',
+    border: 'rgba(125,211,252,0.2)',
+    onAccent: '#031521',
+    palette: ['#38d5f2', '#5eead4', '#60a5fa', '#fde047', '#fb7185', '#a78bfa', '#4ade80', '#fdba74'],
+    background: 'waves',
+    shape: 'rings',
+  },
+  sand: {
+    id: 'sand',
+    dark: false,
+    base: ['#fbf5ea', '#f3e8d3'],
+    blobs: ['#d9770622', '#0d948822', '#be123c1c'],
+    text: '#292524',
+    muted: '#6b5e52',
+    accent: '#c2410c',
+    accent2: '#0f766e',
+    surface: 'rgba(255,255,255,0.72)',
+    border: 'rgba(41,37,36,0.12)',
+    onAccent: '#ffffff',
+    palette: ['#c2410c', '#0f766e', '#b45309', '#be123c', '#4d7c0f', '#1d4ed8', '#7e22ce', '#0369a1'],
+    background: 'dots',
+    shape: 'dots',
   },
 };
 

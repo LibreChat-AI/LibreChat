@@ -19,6 +19,8 @@ interface ClipJobFields {
   cancelRequested?: boolean;
   /** Non-fatal worker notes (unknown icon names, a trimmed upload, a failed narration) */
   warnings?: string[];
+  /** Credit lines for the stock pictures the clip used (shown on the job card, not on the video) */
+  credits?: Array<{ text: string; url?: string; source: string; licence: string }>;
 }
 
 export interface IMediaJob extends Document, ClipJobFields {
@@ -99,5 +101,6 @@ export type MediaJobUpdate = Partial<
     | 'stage'
     | 'workerJobId'
     | 'warnings'
+    | 'credits'
   >
 > & { payload?: Record<string, unknown> | null };

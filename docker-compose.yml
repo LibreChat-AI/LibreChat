@@ -93,6 +93,9 @@ services:
       REMOTION_SERVICE_TOKEN: ${SERVICE_HEX_64_REMOTION}
       # Optional stock photos for clips (Pexels); empty = off
       PEXELS_API_KEY: ${PEXELS_API_KEY:-}
+      # Optional stock photos from Unsplash and Pixabay; empty = that source is off
+      UNSPLASH_ACCESS_KEY: ${UNSPLASH_ACCESS_KEY:-}
+      PIXABAY_API_KEY: ${PIXABAY_API_KEY:-}
 
       # Users' own sites over MCP (cPanel, WordPress, NewsWatch): the `sitemcp` service below.
       # Only this token may call it; each user's site credentials travel per request.

@@ -449,6 +449,7 @@ export async function draftProjectPart(
     settings: {
       ...(settings.aspectRatio ? { aspectRatio: settings.aspectRatio } : {}),
       ...(manual ? { targetDurationSec: settings.targetDurationSec } : {}),
+      ...(settings.toneId ? { toneId: settings.toneId } : {}),
     },
     modelId: body.data.modelId,
     ...(settings.images ? { images: settings.images } : {}),
