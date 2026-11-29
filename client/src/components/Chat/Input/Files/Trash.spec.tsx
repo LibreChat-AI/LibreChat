@@ -58,27 +58,32 @@ it('restores from Trash without adding the file to the current composer', async 
   }
 });
 
-it('retries a failed background refresh when the cached final page has no next cursor', async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const page = { files: [], nextCursor: null };
-  client.setQueryData([QueryKeys.trashedFiles], { pages: [page], pageParams: [undefined] });
-  const list = jest
-    .spyOn(dataService, 'getTrashedFiles')
-    .mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValue(page);
-  try {
-    render(
-      <Provider>
-        <QueryClientProvider client={client}>
-          <Trash />
-        </QueryClientProvider>
-      </Provider>,
-    );
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
-    await waitFor(() => expect(screen.queryByText('com_files_load_error')).not.toBeInTheDocument());
-    expect(list).toHaveBeenCalledTimes(2);
-  } finally {
-    list.mockRestore();
-    client.clear();
-  }
-});
+it.each([null, 'second'])(
+  'retries a failed background refresh with cached next cursor %s',
+  async (nextCursor) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const page = { files: [], nextCursor };
+    client.setQueryData([QueryKeys.trashedFiles], { pages: [page], pageParams: [undefined] });
+    const list = jest
+      .spyOn(dataService, 'getTrashedFiles')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ files: [], nextCursor: null });
+    try {
+      render(
+        <Provider>
+          <QueryClientProvider client={client}>
+            <Trash />
+          </QueryClientProvider>
+        </Provider>,
+      );
+      await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+      await waitFor(() =>
+        expect(screen.queryByText('com_files_load_error')).not.toBeInTheDocument(),
+      );
+      expect(list.mock.calls).toEqual([[undefined], [undefined]]);
+    } finally {
+      list.mockRestore();
+      client.clear();
+    }
+  },
+);

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button } from '@librechat/client';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useInfiniteQuery } from '@tanstack/react-query';
 import { dataService, QueryKeys } from 'librechat-data-provider';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { TrashedFile } from 'librechat-data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { useLocalize } from '~/hooks';
@@ -10,6 +10,7 @@ import Confirm from './Table/Confirm';
 
 export default function Trash() {
   const localize = useLocalize();
+  const client = useQueryClient();
   const query = useInfiniteQuery(
     [QueryKeys.trashedFiles],
     ({ pageParam }) => dataService.getTrashedFiles(pageParam),
@@ -146,9 +147,14 @@ export default function Trash() {
           variant="outline"
           size="sm"
           disabled={isFetching}
-          onClick={() =>
-            void (hasNextPage ? fetchNextPage({ cancelRefetch: false }) : query.refetch())
-          }
+          onClick={() => {
+            const fetch = client.getQueryState([QueryKeys.trashedFiles])?.fetchMeta;
+            if (isError && fetch?.fetchMore?.direction !== 'forward') {
+              void query.refetch();
+            } else {
+              void fetchNextPage({ cancelRefetch: false });
+            }
+          }}
         >
           {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
         </Button>
