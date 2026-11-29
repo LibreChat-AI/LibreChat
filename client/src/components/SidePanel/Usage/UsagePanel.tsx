@@ -12,8 +12,8 @@ import {
   OGDialogContent,
 } from '@librechat/client';
 import { useAdminUsageSummaryQuery, useGetStartupConfig } from '~/data-provider';
-import { useLocalize } from '~/hooks';
 import { formatCost } from '~/utils/tokens';
+import { useLocalize } from '~/hooks';
 
 const USAGE_SUMMARY_LIMIT = 100;
 
@@ -28,7 +28,7 @@ export default function UsagePanel() {
   const { data, isLoading, isError, refetch } = useAdminUsageSummaryQuery(
     {
       startDate: startDate || undefined,
-      endDate: endDate ? endDate + 'T23:59:59.999Z' : undefined,
+      endDate: endDate || undefined,
       offset,
       limit: USAGE_SUMMARY_LIMIT,
     },
@@ -39,11 +39,7 @@ export default function UsagePanel() {
     () => [
       {
         accessorKey: 'name',
-        header: () => (
-          <Label className="px-2 py-0 text-xs sm:px-2 sm:py-2 sm:text-sm">
-            {localize('com_ui_name')}
-          </Label>
-        ),
+        header: () => localize('com_ui_name'),
         cell: ({ row }) => (
           <div className="flex flex-col gap-0.5">
             <span className="truncate text-sm">
@@ -58,22 +54,14 @@ export default function UsagePanel() {
       },
       {
         accessorKey: 'totalCost',
-        header: () => (
-          <Label className="px-2 py-0 text-xs sm:px-2 sm:py-2 sm:text-sm">
-            {localize('com_ui_admin_usage_cost')}
-          </Label>
-        ),
+        header: () => localize('com_ui_admin_usage_cost'),
         cell: ({ row }) =>
           formatCost(row.original.totalCost / 1_000_000, startupConfig?.interface?.currency),
         meta: { size: '30%', mobileSize: '25%' },
       },
       {
         accessorKey: 'transactionCount',
-        header: () => (
-          <Label className="px-2 py-0 text-xs sm:px-2 sm:py-2 sm:text-sm">
-            {localize('com_ui_admin_usage_transactions')}
-          </Label>
-        ),
+        header: () => localize('com_ui_admin_usage_transactions'),
         meta: { size: '25%', mobileSize: '20%' },
       },
     ],
@@ -85,16 +73,13 @@ export default function UsagePanel() {
       <OGDialogTrigger asChild onClick={() => setIsOpen(true)}>
         <Button variant="outline">{localize('com_ui_admin_usage')}</Button>
       </OGDialogTrigger>
-      <OGDialogContent
-        title={localize('com_ui_admin_usage')}
-        className="bg-background text-text-primary w-11/12 max-w-4xl shadow-2xl"
-      >
+      <OGDialogContent title={localize('com_ui_admin_usage')} className="w-11/12 max-w-4xl">
         <OGDialogHeader>
           <OGDialogTitle>{localize('com_ui_admin_usage')}</OGDialogTitle>
         </OGDialogHeader>
         <div className="flex flex-wrap items-end gap-3 pb-3">
           <div className="flex flex-col gap-1">
-            <Label htmlFor="usage-start-date" className="text-text-secondary text-xs">
+            <Label htmlFor="usage-start-date" variant="secondary">
               {localize('com_ui_admin_usage_start_date')}
             </Label>
             <Input
@@ -108,7 +93,7 @@ export default function UsagePanel() {
             />
           </div>
           <div className="flex flex-col gap-1">
-            <Label htmlFor="usage-end-date" className="text-text-secondary text-xs">
+            <Label htmlFor="usage-end-date" variant="secondary">
               {localize('com_ui_admin_usage_end_date')}
             </Label>
             <Input

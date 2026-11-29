@@ -7,6 +7,7 @@ import { createTxMethods, tokenValues, premiumTokenValues, defaultRate } from '.
 import { matchModelName, findMatchingPattern } from './test-helpers';
 import { createSpendTokensMethods } from './spendTokens';
 import { createTransactionMethods } from './transaction';
+import { tenantStorage } from '~/config/tenantContext';
 import { createModels } from '~/models';
 
 jest.mock('~/config/winston', () => ({
@@ -1151,6 +1152,57 @@ describe('getUserUsageSummary', () => {
     });
     expect(result.items[0].totalCost).toBeGreaterThan(result.items[1].totalCost);
     expect(result.items.every((item) => item.totalCost > 0)).toBe(true);
+  });
+
+  test('scopes both charges and current user profiles to the reporting tenant', async () => {
+    const alice = new mongoose.Types.ObjectId();
+    const bob = new mongoose.Types.ObjectId();
+    const moved = new mongoose.Types.ObjectId();
+    const options = { limit: 10, offset: 0 };
+
+    await tenantStorage.run({ tenantId: 'a' }, async () => {
+      await User.create({ _id: alice, name: 'Alice', email: 'alice@example.com' });
+      await Transaction.create([
+        { user: alice, tokenType: 'prompt', tokenValue: -12 },
+        { user: moved, tokenType: 'prompt', tokenValue: -5 },
+      ]);
+    });
+    await tenantStorage.run({ tenantId: 'b' }, async () => {
+      await User.create([
+        { _id: bob, name: 'Bob', email: 'bob@example.com' },
+        { _id: moved, name: 'Moved', email: 'moved@example.com' },
+      ]);
+      await Transaction.create({ user: bob, tokenType: 'prompt', tokenValue: -20 });
+    });
+
+    const summaryA = await tenantStorage.run({ tenantId: 'a' }, () => getUserUsageSummary(options));
+    expect(summaryA).toEqual({
+      total: 2,
+      items: [
+        {
+          user: alice.toString(),
+          name: 'Alice',
+          email: 'alice@example.com',
+          totalCost: 12,
+          transactionCount: 1,
+        },
+        { user: moved.toString(), totalCost: 5, transactionCount: 1 },
+      ],
+    });
+    const summaryB = await tenantStorage.run({ tenantId: 'b' }, () => getUserUsageSummary(options));
+    expect(summaryB).toEqual({
+      total: 1,
+      items: [
+        {
+          user: bob.toString(),
+          name: 'Bob',
+          email: 'bob@example.com',
+          totalCost: 20,
+          transactionCount: 1,
+        },
+      ],
+    });
+    await expect(getUserUsageSummary(options)).resolves.toEqual({ items: [], total: 0 });
   });
 
   test('respects the date range filter', async () => {

@@ -9,7 +9,7 @@ jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 
-function createReqRes(query: Record<string, string> = {}) {
+function createReqRes(query: Record<string, string | undefined> = {}) {
   const req = {
     query,
     params: {},
@@ -58,24 +58,43 @@ describe('createAdminUsageHandlers', () => {
       expect(json).toHaveBeenCalledWith({ items, total: 1, limit: 10, offset: 0 });
     });
 
-    it('parses valid startDate/endDate query params into Date objects', async () => {
+    it('includes the entire UTC day in a date-only report', async () => {
       const { handlers, getUserUsageSummary } = createHandlers();
-      const { req, res } = createReqRes({ startDate: '2026-01-01', endDate: '2026-02-01' });
+      const { req, res } = createReqRes({ startDate: '2026-02-01', endDate: '2026-02-01' });
 
       await handlers.getUsageSummary(req, res);
 
-      const callArgs = getUserUsageSummary.mock.calls[0][0];
-      expect(callArgs.startDate).toBeInstanceOf(Date);
-      expect(callArgs.endDate).toBeInstanceOf(Date);
+      expect(getUserUsageSummary).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startDate: new Date('2026-02-01T00:00:00.000Z'),
+          endDate: new Date('2026-02-01T23:59:59.999Z'),
+        }),
+      );
     });
 
-    it('ignores an invalid date string rather than passing an Invalid Date', async () => {
+    it('honors an explicit timestamp including its offset', async () => {
       const { handlers, getUserUsageSummary } = createHandlers();
-      const { req, res } = createReqRes({ startDate: 'not-a-date' });
+      const { req, res } = createReqRes({ endDate: '2026-02-01T09:30:45+01:00' });
 
       await handlers.getUsageSummary(req, res);
 
-      expect(getUserUsageSummary.mock.calls[0][0].startDate).toBeUndefined();
+      expect(getUserUsageSummary.mock.calls[0][0].endDate).toEqual(
+        new Date('2026-02-01T08:30:45Z'),
+      );
+    });
+
+    it.each([
+      { startDate: 'not-a-date' },
+      { endDate: '2026-02-30' },
+      { startDate: '2026-03-02', endDate: '2026-03-01' },
+    ])('rejects invalid date filters before querying: %o', async (query) => {
+      const { handlers, getUserUsageSummary } = createHandlers();
+      const { req, res, status } = createReqRes(query);
+
+      await handlers.getUsageSummary(req, res);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(getUserUsageSummary).not.toHaveBeenCalled();
     });
 
     it('returns 500 when the aggregation throws', async () => {
