@@ -153,6 +153,12 @@ interface ContentState {
  * - No chunk persistence needed - same instance handles generation and reconnects
  */
 export class InMemoryJobStore implements IJobStoreV2 {
+  private retireCompaction?: (job: SerializableJobData) => Promise<void>;
+
+  setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
+    this.retireCompaction = handler;
+  }
+
   readonly providerGuardedStatusTransitions = true as const;
   readonly providerStartOwnership = true as const;
   readonly providerTerminalPersistence = true as const;
@@ -1280,7 +1286,8 @@ export class InMemoryJobStore implements IJobStoreV2 {
 
   async cleanup(): Promise<number> {
     const now = Date.now();
-    const toDelete: Array<{ streamId: string; createdAt: number }> = [];
+    const toDelete: Array<{ streamId: string; createdAt: number; stale?: SerializableJobData }> =
+      [];
     let staleRunning = 0;
     let retainedRecovered = 0;
 
@@ -1423,7 +1430,8 @@ export class InMemoryJobStore implements IJobStoreV2 {
             // Cancel the exact local owner before readers can observe retirement.
             this.staleGenerationHandler?.(streamId, job.createdAt);
             retainedRecovered++;
-          } else toDelete.push({ streamId, createdAt: job.createdAt });
+            if (job.compact) await this.retireCompaction?.(job);
+          } else toDelete.push({ streamId, createdAt: job.createdAt, stale: job });
           staleRunning++;
         }
       }
@@ -1443,8 +1451,9 @@ export class InMemoryJobStore implements IJobStoreV2 {
       }
     }
 
-    for (const { streamId, createdAt } of toDelete) {
-      await this.deleteJob(streamId, createdAt);
+    for (const { streamId, createdAt, stale } of toDelete) {
+      const deleted = await this.deleteJob(streamId, createdAt);
+      if (deleted && stale?.compact) await this.retireCompaction?.(stale);
     }
 
     if (staleRunning > 0) {

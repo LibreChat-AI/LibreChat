@@ -4782,6 +4782,26 @@ describe('RedisJobStore Integration Tests', () => {
       await store.destroy();
     });
 
+    test('another replica retires a dead compaction owner @scenario:replica-reap', async () => {
+      if (!ioredisClient) throw new Error('Redis connection required');
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const owner = new RedisJobStore(ioredisClient);
+      const reaper = new RedisJobStore(ioredisClient, { runningTtl: 1 });
+      const retire = jest.fn();
+      reaper.setCompactionRetirement(retire);
+      const streamId = `compact-stale-${Date.now()}`;
+      await owner.createJob(streamId, 'user', streamId, 'tenant', { compact: true });
+      const createdAt = Date.now() - 10000;
+      await ioredisClient.hset(`stream:{${streamId}}:job`, 'createdAt', String(createdAt));
+      await reaper.cleanup();
+      expect(retire).toHaveBeenCalledWith(
+        expect.objectContaining({ streamId, createdAt, tenantId: 'tenant' }),
+      );
+      expect(await owner.getJob(streamId)).toBeNull();
+      await owner.destroy();
+      await reaper.destroy();
+    });
+
     test('stale-running reap parks queued steers before deleting the job', async () => {
       if (!ioredisClient) {
         return;

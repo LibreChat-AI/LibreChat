@@ -133,6 +133,12 @@ type ToolCallWithExecutionStatus = Agents.AgentToolCall & {
   executionStatus?: ToolExecutionStatus;
 };
 
+function resumeUserMessage(job: SerializableJobData): SerializableJobData['userMessage'] {
+  const message = job.userMessage;
+  if (!job.compact || !message) return message;
+  return { messageId: message.messageId, conversationId: message.conversationId, text: '' };
+}
+
 /** Current agents SDK releases serialize tool failures into one of these
  * host-authored prefixes but do not yet carry ToolMessage.status on the wire.
  * Stamp the result on the exact call while the completion envelope still has
@@ -1008,6 +1014,8 @@ class GenerationJobManagerClass {
    * Off (the default) preserves the awaited per-event emitChunk contract exactly. */
   private _deltaCoalescingEnabled = false;
 
+  private retireCompaction?: (job: SerializableJobData) => Promise<void>;
+
   /** Whether to cleanup event transport immediately on job completion */
   private _cleanupOnComplete = true;
 
@@ -1082,6 +1090,7 @@ class GenerationJobManagerClass {
     eventTransport: IEventTransport;
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
+    retireCompaction?: (job: SerializableJobData) => Promise<void>;
   }): void {
     assertJobStoreV2(services.jobStore);
     this.cancelFencedRuntimeRetirements();
@@ -1133,7 +1142,10 @@ class GenerationJobManagerClass {
     setGenerationJobsInFlight(previousStore, 0);
 
     this.jobStore.setStaleGenerationHandler?.(undefined);
+    this.jobStore.setCompactionRetirement?.(undefined);
     this.jobStore = services.jobStore;
+    this.retireCompaction = services.retireCompaction;
+    this.jobStore.setCompactionRetirement?.(this.retireCompaction);
     this.bindStaleGenerationHandler();
     this._approvals = this.createApprovalLifecycle(this.jobStore);
     this._steering = new SteeringLifecycle(this.jobStore);
@@ -6941,7 +6953,7 @@ class GenerationJobManagerClass {
       if (!createdEventCovered && liveJob.createdEventEmitted === true && resumeState != null) {
         /* Created can commit between the metadata snapshot and SUBSCRIBE. Reuse this
            fenced read so a missed publication still hydrates skills in the sync. */
-        resumeState.userMessage = liveJob.userMessage;
+        resumeState.userMessage = resumeUserMessage(liveJob);
       }
       const liveOverflow = liveJob.earlyBufferOverflow;
       if (liveOverflow != null) {
@@ -9615,7 +9627,7 @@ class GenerationJobManagerClass {
     return {
       runSteps: effectiveRunSteps,
       aggregatedContent,
-      userMessage: jobData.userMessage,
+      userMessage: resumeUserMessage(jobData),
       responseMessageId: jobData.responseMessageId,
       isRegenerate: jobData.isRegenerate,
       conversationId: jobData.conversationId,
@@ -10357,7 +10369,11 @@ class GenerationJobManagerClass {
         if (claim == null) {
           return;
         }
-        await this.finishTerminalJob(claim);
+        try {
+          if (job.compact) await this.retireCompaction?.(job);
+        } finally {
+          await this.finishTerminalJob(claim);
+        }
       }),
     );
 

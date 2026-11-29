@@ -18,6 +18,19 @@ describe('InMemoryJobStore - stale running-job failsafe', () => {
     jest.resetModules();
   });
 
+  it('retires the stale compaction generation @scenario:live-reap', async () => {
+    const { InMemoryJobStore } = await import('../implementations/InMemoryJobStore');
+    const store = new InMemoryJobStore({ staleJobTimeout: 1000 });
+    const retire = jest.fn();
+    store.setCompactionRetirement(retire);
+    await store.createJob('stream', 'user', 'conversation', undefined, { compact: true });
+    const createdAt = Date.now() - 5000;
+    await store.updateJob('stream', { createdAt });
+    await store.cleanup();
+    expect(retire).toHaveBeenCalledWith(expect.objectContaining({ streamId: 'stream', createdAt }));
+    await store.destroy();
+  });
+
   it('reaps a running job older than staleJobTimeout', async () => {
     const { InMemoryJobStore } = await import('../implementations/InMemoryJobStore');
     const store = new InMemoryJobStore({ ttlAfterComplete: 0, staleJobTimeout: 1000 });

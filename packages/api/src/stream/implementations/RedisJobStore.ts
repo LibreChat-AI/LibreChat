@@ -2064,6 +2064,12 @@ interface PendingChunkAppendBatch {
 }
 
 export class RedisJobStore implements IJobStoreV2 {
+  private retireCompaction?: (job: SerializableJobData) => Promise<void>;
+
+  setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
+    this.retireCompaction = handler;
+  }
+
   readonly providerGuardedStatusTransitions = true as const;
   readonly providerStartOwnership = true as const;
   readonly providerTerminalPersistence = true as const;
@@ -3569,6 +3575,7 @@ export class RedisJobStore implements IJobStoreV2 {
       return false;
     }
 
+    if (observedJob.compact) await this.retireCompaction?.(observedJob);
     const currentJob = await this.reconcileJobMembership(streamId, {
       previousJob: observedJob,
     });
