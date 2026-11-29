@@ -4419,8 +4419,7 @@ export enum SafeSearchTypes {
 /**
  * Normalizes a SearXNG engine list into the comma-separated form the API expects.
  * Accepts the YAML list or comma-separated string an operator may write, and is
- * applied both at the schema boundary and when loading the runtime config, since
- * `loadCustomConfig` returns the raw YAML object rather than the parsed result.
+ * shared by schema validation and callers that load web search directly from raw input.
  */
 export function normalizeSearxngEngines(engines?: string | string[]): string | undefined {
   if (engines == null) {
@@ -5450,8 +5449,7 @@ export type TCustomConfig = DeepPartial<z.infer<typeof configSchema>>;
 /**
  * Shape of the `webSearch` block as written in `librechat.yaml`, where
  * `searxngSearchOptions.engines` may still be the YAML list or untrimmed string an
- * operator wrote. `loadCustomConfig` returns the raw YAML object rather than the
- * parsed result, so the runtime loader receives this shape, not the parsed one.
+ * operator wrote. Direct callers of the web search loader also accept this form.
  */
 export type TWebSearchConfigInput = Omit<
   NonNullable<TCustomConfig['webSearch']>,

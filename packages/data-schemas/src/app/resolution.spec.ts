@@ -67,6 +67,28 @@ const baseConfig = {
 } as unknown as AppConfig;
 
 describe('mergeConfigOverrides', () => {
+  it.each([{ engines: [' google ', ' bing'] }, { engines: ' google, bing ' }])(
+    'normalizes explicit SearXNG engines in stored layers @scenario:stored-layers-serve-normalized-explicit-values (%j)',
+    ({ engines }) => {
+      const layer = fakeConfig({ webSearch: { searxngSearchOptions: { engines } } }, 1);
+      expect(resolveRawConfig({}, [layer]).webSearch).toEqual({
+        searxngSearchOptions: { engines: 'google,bing' },
+      });
+    },
+  );
+
+  it('serves normalized partial overrides and inherits omitted settings @scenario:stored-layers-serve-normalized-explicit-values', () => {
+    const schedules = { use: true, maxPerUser: 4 };
+    const base = {
+      config: { interface: { schedules } },
+      interfaceConfig: { schedules },
+    } as AppConfig;
+    const layer = fakeConfig({ interface: { schedules: { projectId: ' project ' } } }, 1);
+    const merged = mergeConfigOverrides(base, [layer]);
+    expect(merged.interfaceConfig?.schedules).toEqual({ ...schedules, projectId: 'project' });
+    expect(layer.overrides).toEqual({ interface: { schedules: { projectId: ' project ' } } });
+  });
+
   it('returns base config when configs array is empty', () => {
     expect(mergeConfigOverrides(baseConfig, [])).toBe(baseConfig);
   });
