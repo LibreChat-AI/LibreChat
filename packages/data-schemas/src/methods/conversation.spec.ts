@@ -10145,6 +10145,15 @@ describe('Conversation Operations', () => {
 
     it('pages the intersection of live shares and attachments in the same tenant', async () => {
       const rows = await Promise.all(['a', 'b', 'c', 'd'].map((title) => makeConvo({ title })));
+      // The second match lies beyond one candidate batch.
+      await Conversation.insertMany(
+        Array.from({ length: 102 }, (_, index) => ({
+          conversationId: uuidv4(),
+          user,
+          title: `c-${index}`,
+          endpoint: EModelEndpoint.openAI,
+        })),
+      );
       const shares = mongoose.models.SharedLink.collection;
       const messages = mongoose.models.Message.collection;
       const docs = rows.map(({ conversationId }) => ({ conversationId, user }));

@@ -9,7 +9,6 @@ import type {
   DeleteResult,
   FilterQuery,
   Model,
-  PipelineStage,
   Types,
   UpdateQuery,
 } from 'mongoose';
@@ -4057,72 +4056,91 @@ export function createConversationMethods(
 
       const fields =
         'conversationId endpoint title titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
-      const facets: PipelineStage[] = [];
-      // Joined collections do not inherit the conversation model's tenant middleware.
-      const lookup = (
-        collection: { name: string },
-        filter: PipelineStage.Match['$match'],
-      ): PipelineStage => ({
-        $lookup: {
-          from: collection.name,
-          localField: 'conversationId',
-          foreignField: 'conversationId',
-          let: { tenant: { $ifNull: ['$tenantId', null] } },
-          pipeline: [
-            {
-              $match: {
-                ...filter,
-                user,
-                $expr: { $eq: [{ $ifNull: ['$tenantId', null] }, '$$tenant'] },
+      let convos: IConversation[];
+      if (sharedOnly || hasFiles) {
+        // DocumentDB 5.0 cannot correlate a lookup. Stream the sorted candidates and
+        // intersect bounded batches, keeping the tenant in each foreign match.
+        type Candidate = IConversation & { attached: boolean };
+        const candidates = Conversation.aggregate<Candidate>([
+          { $match: query },
+          { $sort: sortObj },
+          {
+            $project: {
+              ...Object.fromEntries(fields.split(' ').map((field) => [field, 1])),
+              tenantId: 1,
+              attached: {
+                $cond: [{ $isArray: '$files' }, { $gt: [{ $size: '$files' }, 0] }, false],
               },
             },
-            { $limit: 1 },
-            { $project: { _id: 1 } },
-          ],
-          as: 'facetMatch',
-        },
-      });
-      if (sharedOnly) {
-        facets.push(lookup(SharedLink.collection, activeExpirationFilter()), {
-          $match: { 'facetMatch.0': { $exists: true } },
-        });
-      }
-      if (hasFiles) {
-        const files = { files: { $exists: true, $not: { $size: 0 } } };
-        const Message = mongoose.models.Message;
-        if (Message) {
-          facets.push(
-            lookup(Message.collection, {
-              $or: [
-                { 'files.0': { $exists: true } },
-                { 'attachments.file_id': { $type: 'string' } },
-                { 'attachments.filepath': { $type: 'string', $gt: '' } },
-                { 'content.files.0': { $exists: true } },
-                { 'content.file.file_id': { $type: 'string' } },
-                { 'content.image_file.file_id': { $type: 'string' } },
-                { 'content.file_id': { $type: 'string' } },
-              ],
-            }),
-            { $match: { $or: [files, { 'facetMatch.0': { $exists: true } }] } },
-          );
-        } else {
-          facets.push({ $match: files });
+          },
+        ]).cursor({ batchSize: MAX_CONVO_PAGE_SIZE });
+        const key = (row: Pick<IConversation, 'conversationId' | 'tenantId'>) =>
+          JSON.stringify([row.conversationId, row.tenantId ?? null]);
+        const matching = async (
+          model: Model<IMessage> | Model<ISharedLink>,
+          identities: { conversationId: string; tenantId: string | null }[],
+          filter: Record<string, unknown>,
+        ) => {
+          const pipeline = [
+            { $match: { user, $and: [{ $or: identities }, filter] } },
+            { $group: { _id: { conversationId: '$conversationId', tenantId: '$tenantId' } } },
+          ];
+          const rows = await model.aggregate<{
+            _id: Pick<IConversation, 'conversationId' | 'tenantId'>;
+          }>(pipeline);
+          return new Set(rows.map((row) => key(row._id)));
+        };
+        const active = activeExpirationFilter();
+        const Message = mongoose.models.Message as Model<IMessage> | undefined;
+        convos = [];
+        try {
+          while (convos.length <= pageSize) {
+            const batch: Candidate[] = [];
+            while (batch.length < MAX_CONVO_PAGE_SIZE) {
+              const row = await candidates.next();
+              if (!row) break;
+              batch.push(row);
+            }
+            if (!batch.length) break;
+            const identities = batch.map(({ conversationId, tenantId }) => ({
+              conversationId,
+              tenantId: tenantId ?? null,
+            }));
+            const [shares, messages] = await Promise.all([
+              sharedOnly ? matching(SharedLink, identities, active) : null,
+              hasFiles && Message
+                ? matching(Message, identities, {
+                    $or: [
+                      { 'files.0': { $exists: true } },
+                      { 'attachments.file_id': { $type: 'string' } },
+                      { 'attachments.filepath': { $type: 'string', $gt: '' } },
+                      { 'content.files.0': { $exists: true } },
+                      { 'content.file.file_id': { $type: 'string' } },
+                      { 'content.image_file.file_id': { $type: 'string' } },
+                      { 'content.file_id': { $type: 'string' } },
+                    ],
+                  })
+                : null,
+            ]);
+            for (const { attached, tenantId, ...row } of batch) {
+              const id = key({ conversationId: row.conversationId, tenantId });
+              if ((!shares || shares.has(id)) && (!hasFiles || attached || messages?.has(id))) {
+                convos.push(row as IConversation);
+                if (convos.length > pageSize) break;
+              }
+            }
+            if (batch.length < MAX_CONVO_PAGE_SIZE) break;
+          }
+        } finally {
+          await candidates.close();
         }
+      } else {
+        convos = await Conversation.find(query)
+          .select(fields)
+          .sort(sortObj)
+          .limit(pageSize + 1)
+          .lean<IConversation[]>();
       }
-
-      const convos = facets.length
-        ? await Conversation.aggregate<IConversation>([
-            { $match: query },
-            { $sort: sortObj },
-            ...facets,
-            { $limit: pageSize + 1 },
-            { $project: Object.fromEntries(fields.split(' ').map((field) => [field, 1])) },
-          ])
-        : await Conversation.find(query)
-            .select(fields)
-            .sort(sortObj)
-            .limit(pageSize + 1)
-            .lean<IConversation[]>();
 
       let nextCursor: string | null = null;
       if (convos.length > pageSize) {
