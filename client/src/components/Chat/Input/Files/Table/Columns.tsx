@@ -26,7 +26,7 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
           <ImagePreview url={image} alt={file.filename} className="size-9 shrink-0" />
         </span>
       ) : (
-        <FileIcon fileType={getFileType(file.type)} />
+        <FileIcon fileType={getFileType(file.type ?? undefined)} />
       )}
       <div className="min-w-0">
         <TooltipAnchor

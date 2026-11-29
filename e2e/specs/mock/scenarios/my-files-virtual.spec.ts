@@ -403,3 +403,18 @@ test('generated image names stay readable in the library and trash @scenario:lib
   await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
   await expect(dialog.getByText('research.png', { exact: true })).toBeVisible();
 });
+
+test('phone file actions return to the visible Details button @scenario:library-mobile-details', async ({
+  page,
+}) => {
+  const { dialog } = await openMyFiles(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const row = dialog.getByRole('row').filter({ hasText: files[1].filename });
+  const trigger = row.getByRole('button', { name: 'Details: ' + files[1].filename });
+  await expect(row.getByRole('button', { name: /^Delete:/ })).toHaveCount(0);
+  await trigger.click();
+  const detail = page.getByRole('dialog', { name: 'Details', exact: true });
+  await detail.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(trigger).toBeFocused();
+});

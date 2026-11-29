@@ -91,7 +91,10 @@ export default function Actions({
       label: localize('com_ui_delete'),
       ref: remove,
       disabled: deleting,
-      onClick: () => setSnapshot(file),
+      onClick: () => {
+        setDialog(undefined);
+        setSnapshot(file);
+      },
     },
   ];
   return (
@@ -167,7 +170,7 @@ export default function Actions({
       {snapshot && (
         <Confirm
           files={[snapshot]}
-          triggerRef={remove}
+          triggerRef={narrow ? details : remove}
           onClose={() => setSnapshot(undefined)}
           onConfirm={() => {
             void onDelete([snapshot]);
