@@ -8,10 +8,11 @@ import {
   createModels,
   createMethods,
   tenantStorage,
+  createWatches,
   createConnections,
   createSubscriptions,
 } from '@librechat/data-schemas';
-import type { Connections, Subscriptions } from '@librechat/data-schemas';
+import type { Connections, Subscriptions, Watches } from '@librechat/data-schemas';
 import type { Connection, Subscription } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
@@ -19,10 +20,17 @@ import type { EventsConfigSource, EventSettings } from './settings';
 import type { ReceiveDeps, Received } from './receive';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { Payload } from './fixtures.helper';
-import { INSTALLATION_ID, reviewSubmitted, checkSuiteCompleted, set } from './fixtures.helper';
+import {
+  INSTALLATION_ID,
+  REPOSITORY_ID,
+  reviewSubmitted,
+  checkSuiteCompleted,
+  set,
+} from './fixtures.helper';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
 import { createIngressHandler, createReceive } from './receive';
 import { MAX_BODY_BYTES } from './settings';
+import { itemKey } from './item';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const OWNER = new mongoose.Types.ObjectId().toString();
@@ -37,6 +45,7 @@ const KEY = rsa.privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
 let server: MongoMemoryServer;
 let subscriptions: Subscriptions;
 let connections: Connections;
+let watches: Watches;
 let methods: ReturnType<typeof createMethods>;
 let fetchCalls: string[];
 
@@ -209,6 +218,7 @@ afterAll(async () => {
 beforeEach(async () => {
   subscriptions = createSubscriptions(mongoose);
   connections = createConnections(mongoose);
+  watches = createWatches(mongoose);
   fetchCalls = [];
   install = 'active';
   held = [];
@@ -217,6 +227,7 @@ beforeEach(async () => {
     mongoose.models.AgentEventSubscription.deleteMany({}),
     mongoose.models.AgentEventConnection.deleteMany({}),
     mongoose.models.AgentTriggerDelivery.deleteMany({}),
+    mongoose.models.AgentEventWatch.deleteMany({}),
   ]);
 });
 
@@ -353,6 +364,98 @@ describe('receive', () => {
     expect(row.tenantId).toBe('tenant-a');
     expect(row.envelope.principal).toEqual({ userId: OWNER, tenantId: 'tenant-a' });
     expect(row.envelope.event.source).toEqual({ type: 'subscription', id: subscription.id });
+  });
+
+  describe('a pull request a conversation follows', () => {
+    const ITEM = itemKey({ provider: 'github', kind: 'pr', repo: REPOSITORY_ID, number: 42 });
+    const following = (overrides: Partial<ReceiveDeps> = {}) =>
+      deps({
+        watches: { following: watches.following, subscription: subscriptions.get },
+        ...overrides,
+      });
+
+    async function follow(subscription: Subscription, tenantId: string) {
+      const added = await tenantStorage.run({ tenantId }, () =>
+        watches.add(
+          OWNER,
+          {
+            conversationId: 'convo_watching',
+            agentId: subscription.agentId,
+            subscription: subscription.id,
+            connection: subscription.connection,
+            item: ITEM,
+            label: 'example-org/widgets#42',
+          },
+          { max: 5, ttlMs: 24 * 60 * 60 * 1000 },
+        ),
+      );
+      if (!added.ok) throw new Error('watch was not added');
+      return added.value;
+    }
+
+    it('continues that conversation instead of starting a run for its subscription', async () => {
+      const connection = await bind('tenant-a');
+      const subscription = await subscribe(connection, { watch: true });
+      const watch = await follow(subscription, 'tenant-a');
+      const result = await createReceive(following())(
+        settings(),
+        'github',
+        signed('pull_request_review', reviewSubmitted()),
+      );
+      expect(result).toEqual({
+        status: 202,
+        body: { code: 'routed', enqueued: 1, duplicates: 0, skipped: { watched: 1 } },
+      });
+      const rows = await queued();
+      expect(rows).toHaveLength(1);
+      const [{ tenantId, envelope }] = rows;
+      if (envelope.mode !== 'continue')
+        throw new Error(`expected a continuation, got ${envelope.mode}`);
+      expect(tenantId).toBe('tenant-a');
+      expect(envelope.target).toMatchObject({ agentId: AGENT, conversationId: 'convo_watching' });
+      expect(envelope.principal).toEqual({ userId: OWNER, tenantId: 'tenant-a' });
+      expect(envelope.event.source).toEqual({ type: 'subscription', id: subscription.id });
+      expect(envelope.event.payload).toMatchObject({ item: { key: ITEM }, watch: watch.id });
+    });
+
+    it('starts the usual run where the watch lookups are not wired', async () => {
+      const connection = await bind('tenant-a');
+      const subscription = await subscribe(connection, { watch: true });
+      await follow(subscription, 'tenant-a');
+      const result = await createReceive(deps())(
+        settings(),
+        'github',
+        signed('pull_request_review', reviewSubmitted()),
+      );
+      expect(result.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: {} });
+      const [{ envelope }] = await queued();
+      expect(envelope.mode).toBe('fire');
+    });
+
+    it('reads the subscription a watch follows under outside the scope the delivery arrives in', async () => {
+      const connection = await bind('tenant-a');
+      const subscription = await subscribe(connection, { watch: true });
+      await follow(subscription, 'tenant-a');
+      const scopes: Array<string | undefined> = [];
+      const receive = createReceive(
+        following({
+          watches: {
+            following: watches.following,
+            subscription: async (id) => {
+              scopes.push(tenantStorage.getStore()?.tenantId);
+              return subscriptions.get(id);
+            },
+          },
+        }),
+      );
+      // Another tenant's scope around the delivery must not narrow the read to nothing.
+      const result = await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+        receive(settings(), 'github', signed('pull_request_review', reviewSubmitted())),
+      );
+      expect(result.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: { watched: 1 } });
+      expect(scopes).toHaveLength(1);
+      expect(scopes[0]).not.toBe('tenant-b');
+    });
   });
 
   it("never queues into another tenant's subscription", async () => {

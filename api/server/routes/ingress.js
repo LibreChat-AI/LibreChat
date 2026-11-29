@@ -1,6 +1,10 @@
 const express = require('express');
 const mongoose = require('mongoose');
-const { createConnections, createSubscriptions } = require('@librechat/data-schemas');
+const {
+  createWatches,
+  createConnections,
+  createSubscriptions,
+} = require('@librechat/data-schemas');
 const { createIngressHandler, createProxyAwareFetch } = require('@librechat/api');
 const { enqueueAgentTrigger } = require('~/server/services/Agents/triggers');
 const { getAppConfig } = require('~/server/services/Config/app');
@@ -17,6 +21,7 @@ router.post(
     env: process.env,
     connections: createConnections(mongoose),
     match: subscriptions.match,
+    watches: { following: createWatches(mongoose).following, subscription: subscriptions.get },
     enqueue: enqueueAgentTrigger,
     fetch: createProxyAwareFetch(),
   }),
