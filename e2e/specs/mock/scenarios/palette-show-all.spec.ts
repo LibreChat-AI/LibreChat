@@ -48,6 +48,13 @@ async function openPalette(page: Page) {
   await expect(palette(page)).toBeVisible();
 }
 
+/** File rows sit at the bottom of the windowed palette. */
+async function scrollToFiles(page: Page) {
+  await palette(page)
+    .getByRole('grid')
+    .evaluate((grid) => grid.scrollTo(0, grid.scrollHeight));
+}
+
 async function openShowAll(page: Page, sectionLabel: string, dialogName: string): Promise<Locator> {
   const showAllButton = palette(page).getByRole('button', {
     name: `Show all ${sectionLabel}`,
@@ -161,6 +168,7 @@ test.describe('composer palette show all', () => {
       await gotoMockChat(page);
       await useMockEndpoint(page);
       await openPalette(page);
+      await scrollToFiles(page);
       await openShowAll(page, 'Your files', 'Your files');
     } finally {
       resume();
@@ -192,7 +200,10 @@ test.describe('composer palette show all', () => {
     await gotoMockChat(page);
     await useMockEndpoint(page);
     await openPalette(page);
-    await expect(palette(page).getByText('Report-recent.txt')).toBeVisible();
+    await expect(async () => {
+      await scrollToFiles(page);
+      await expect(palette(page).getByText('Report-recent.txt')).toBeVisible({ timeout: 500 });
+    }).toPass({ timeout: 10000 });
     const search = page.getByTestId('composer-palette-search');
     await search.fill('Report');
     await expect(palette(page).getByText('Report-first.txt')).toBeVisible();
