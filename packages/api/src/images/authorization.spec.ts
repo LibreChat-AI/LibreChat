@@ -111,6 +111,52 @@ describe('createImageAuthorizationMiddleware', () => {
     next = jest.fn();
   });
 
+  it('shares queued owner reads across 20 images and observes later revocation @scenario:burst', async () => {
+    const middleware = createImageAuthorizationMiddleware({}, deps);
+    const cookie = `refreshToken=${signUser(OWNER_ID)}`;
+    const image = (i: number) =>
+      middleware(createRequest(`/images/${OWNER_ID}/${i}.png`, cookie), response, next);
+    await Promise.all(Array.from({ length: 20 }, (_, i) => image(i)));
+    expect(next).toHaveBeenCalledTimes(20);
+    expect(deps.getUserById).toHaveBeenCalledTimes(1);
+    jest.mocked(deps.getUserById).mockResolvedValue(null);
+    await image(20);
+    expect(deps.getUserById).toHaveBeenCalledTimes(2);
+    expect(response.status).toHaveBeenCalledWith(403);
+  });
+
+  it('reads again when revocation follows dispatch but precedes the reply @scenario:revocation', async () => {
+    let release!: (user: { role: string }) => void;
+    const delayed = new Promise<{ role: string }>((resolve) => {
+      release = resolve;
+    });
+    jest.mocked(deps.getUserById).mockReturnValueOnce(delayed).mockResolvedValue(null);
+    const middleware = createImageAuthorizationMiddleware({}, deps);
+    const req = () => createRequest(USER_AVATAR_PATH, `refreshToken=${signUser(OWNER_ID)}`);
+    const first = middleware(req(), createResponse(), next);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(deps.getUserById).toHaveBeenCalledTimes(1);
+    await middleware(req(), response, next);
+    expect(response.status).toHaveBeenCalledWith(403);
+    release({ role: 'USER' });
+    await first;
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a shared read failure and retries the next request @scenario:retry', async () => {
+    jest.mocked(deps.getUserById).mockRejectedValueOnce(new Error('lookup failed'));
+    const middleware = createImageAuthorizationMiddleware({}, deps);
+    const req = () => createRequest(USER_AVATAR_PATH, `refreshToken=${signUser(OWNER_ID)}`);
+    const other = createResponse();
+    await Promise.all([middleware(req(), response, next), middleware(req(), other, next)]);
+    expect(response.status).toHaveBeenCalledWith(500);
+    expect(other.status).toHaveBeenCalledWith(500);
+    expect(next).not.toHaveBeenCalled();
+    await middleware(req(), createResponse(), next);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(deps.getUserById).toHaveBeenCalledTimes(2);
+  });
+
   it('authenticates an active session and allows the owner path', async () => {
     const token = signUser(VIEWER_ID);
     const middleware = createImageAuthorizationMiddleware({}, deps);
@@ -644,8 +690,7 @@ describe('createImageAuthorizationMiddleware', () => {
       next,
     );
 
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
 
     expect(deps.getImageConfig).toHaveBeenCalledTimes(1);
     expect(deps.findSession).toHaveBeenCalledWith({ userId: VIEWER_ID, refreshToken: token });

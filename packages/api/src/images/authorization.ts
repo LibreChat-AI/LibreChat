@@ -454,6 +454,21 @@ export function createImageAuthorizationMiddleware(
     return (_req: Request, _res: Response, next: NextFunction): void => next();
   }
 
+  const queued = new Map<string, Promise<ImageUser | null>>();
+  function readUser(id: string): Promise<ImageUser | null> {
+    const pending = queued.get(id);
+    if (pending) {
+      return pending;
+    }
+    const read = new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
+      // A request arriving after dispatch must see any intervening credential revocation.
+      queued.delete(id);
+      return runAsSystem(() => deps.getUserById(id, IMAGE_USER_PROJECTION));
+    });
+    queued.set(id, read);
+    return read;
+  }
+
   return async function authorizeImageRequest(
     req: ImageRequest,
     res: Response,
@@ -499,7 +514,7 @@ export function createImageAuthorizationMiddleware(
       const basePath = deps.getBasePath();
       const [owner, trashed] = await runAsSystem(() =>
         Promise.all([
-          deps.getUserById(imagePath.ownerId, IMAGE_USER_PROJECTION),
+          readUser(imagePath.ownerId),
           deps.isTrashedImagePath?.(
             imagePath.ownerId,
             basePath ? [...paths, ...paths.map((path) => basePath + path)] : paths,
@@ -542,10 +557,7 @@ export function createImageAuthorizationMiddleware(
       let viewer: ImageUser | null = null;
       if (auth.status === 'authenticated') {
         const { userId } = auth;
-        viewer =
-          userId === imagePath.ownerId
-            ? owner
-            : await runAsSystem(() => deps.getUserById(userId, IMAGE_USER_PROJECTION));
+        viewer = userId === imagePath.ownerId ? owner : await readUser(userId);
         if (!viewer || isTokenRetired(auth, viewer) || isTwoFactorEnrollmentRequired(viewer)) {
           auth = { status: 'invalid' };
           viewer = null;
