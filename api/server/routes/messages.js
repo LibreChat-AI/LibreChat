@@ -8,6 +8,9 @@ const {
   stripReasoningLabelMetadata,
 } = require('librechat-data-provider');
 const {
+  prepareArtifactEdit,
+  requireArtifactSave,
+  ArtifactConflictError,
   unescapeLaTeX,
   countTokens,
   sendFeedbackScore,
@@ -438,7 +441,7 @@ router.post('/artifact/:messageId', configMiddleware, async (req, res) => {
     const { messageId } = req.params;
     const { index, original, updated } = req.body;
 
-    if (typeof index !== 'number' || index < 0 || original == null || updated == null) {
+    if (!Number.isSafeInteger(index) || index < 0 || original == null || updated == null) {
       return res.status(400).json({ error: 'Invalid request parameters' });
     }
 
@@ -453,6 +456,7 @@ router.post('/artifact/:messageId', configMiddleware, async (req, res) => {
       return;
     }
 
+    const artifactEdit = prepareArtifactEdit(message, index, req.body.revision);
     const artifacts = findAllArtifacts(message);
     if (index >= artifacts.length) {
       return res.status(400).json({ error: 'Artifact index out of bounds' });
@@ -521,8 +525,9 @@ router.post('/artifact/:messageId', configMiddleware, async (req, res) => {
         ),
         user: req.user.id,
       },
-      { context },
+      { context, artifactEdit },
     );
+    requireArtifactSave(savedMessage);
     await applyForcedRetention(retentionStore, {
       ctx: reqCtx,
       conversationId: message.conversationId,
@@ -533,6 +538,7 @@ router.post('/artifact/:messageId', configMiddleware, async (req, res) => {
         req,
         {
           conversationId: savedMessage.conversationId,
+          artifactRevisions: savedMessage.artifactRevisions,
           content: savedMessage.content,
           text: savedMessage.text,
         },
@@ -540,7 +546,7 @@ router.post('/artifact/:messageId', configMiddleware, async (req, res) => {
       ),
     );
   } catch (error) {
-    if (isContentFilterError(error)) {
+    if (isContentFilterError(error) || error instanceof ArtifactConflictError) {
       return res.status(error.statusCode).json(error.body);
     }
     logger.error('Error editing artifact:', error);

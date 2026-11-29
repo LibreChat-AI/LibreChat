@@ -1577,6 +1577,7 @@
   "com_ui_artifact_format_react": "React",
   "com_ui_artifact_format_spreadsheet": "Spreadsheet",
   "com_ui_artifact_format_text": "Text",
+  "com_ui_artifact_save_conflict": "This artifact changed elsewhere. Your draft is kept. Edit it again to save.",
   "com_ui_artifact_open": "Open artifact",
   "com_ui_artifact_open_previous": "Open previous version",
   "com_ui_artifact_preview_pending": "_Preview not available yet — click **Download** to view the file._",

@@ -6,6 +6,7 @@ import {
   highContrastDarkTheme,
   highContrastLightTheme,
   useRemScale,
+  useToastContext,
 } from '@librechat/client';
 import type { Monaco } from '@monaco-editor/react';
 import type { IThemeRGB } from '@librechat/client';
@@ -22,6 +23,7 @@ import { normalizeArtifactType } from '~/utils/artifacts';
 import { getResponseStatus } from '~/utils/errors';
 import { useArtifactsContext } from '~/Providers';
 import { useEditArtifact } from '~/data-provider';
+import useLocalize from '~/hooks/useLocalize';
 
 /** Monaco's font size, in baseline pixels. */
 const EDITOR_FONT_SIZE = 13;
@@ -242,6 +244,8 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
   monacoRef: React.MutableRefObject<editor.IStandaloneCodeEditor | null>;
   readOnly?: boolean;
 }) {
+  const { showToast } = useToastContext();
+  const localize = useLocalize();
   const { resolvedMode, highContrast } = useContext(ThemeContext);
   const { isSubmitting } = useArtifactsContext();
   const readOnly = (externalReadOnly ?? false) || isSubmitting;
@@ -254,6 +258,7 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
     setRejectedCode,
     clearCode,
     codeSession,
+    conflicts,
     savedContent,
   } = useCodeState();
   /* The pane is remounted when it changes hosts (side panel, mobile sheet,
@@ -299,7 +304,7 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
       currentUpdateRef.current = vars.updated;
       setCurrentUpdate(vars.updated);
     },
-    onSuccess: (_data, vars) => {
+    onSuccess: (data, vars) => {
       currentUpdateRef.current = null;
       /* What the server now holds is true whoever is editing, so it is
        * recorded before the session check below. */
@@ -308,6 +313,7 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
         mutationArtifactIdRef.current ?? artifactRef.current.id,
         vars.original,
         vars.updated,
+        data.artifactRevisions?.[vars.index],
       );
       /* A save that outlived its session reports to nobody: the buffer and any
        * queued edit belong to whoever is editing now. */
@@ -339,6 +345,21 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
     onError: (error) => {
       const attempted = currentUpdateRef.current;
       currentUpdateRef.current = null;
+      if (getResponseStatus(error) === 409) {
+        const owner = mutationArtifactIdRef.current ?? artifactRef.current.id;
+        conflicts.current.add(owner);
+        if (artifactRef.current.id === owner) {
+          debouncedMutation.cancel();
+        }
+        if (!isStaleSession()) {
+          if (pendingUpdateRef.current?.artifactId === owner) {
+            pendingUpdateRef.current = null;
+          }
+          setCurrentUpdate(null);
+          showToast({ status: 'error', message: localize('com_ui_artifact_save_conflict') });
+        }
+        return;
+      }
       if (isStaleSession()) {
         return;
       }
@@ -384,7 +405,7 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
     (code: string, originalOverride?: string) => {
       const art = artifactRef.current;
       const target = getArtifactEditTarget(art);
-      if (readOnly || target == null) {
+      if (readOnly || target == null || conflicts.current.has(art.id)) {
         return;
       }
 
@@ -406,7 +427,9 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
        * registry that has not caught up has the endpoint refuse the newest
        * text, and three of those paths have had to learn that separately. */
       const original =
-        originalOverride ?? resolveServerContent(savedContent, art.id, art.content) ?? '';
+        (art.revision == null ? originalOverride : undefined) ??
+        resolveServerContent(savedContent, art.id, art.content, art.revision) ??
+        '';
       /* Anything this instance sends is newer than the buffer it inherited at
        * mount, so that older text stops being a candidate for the drain —
        * whether this goes out now or waits behind a running save. Left in
@@ -442,13 +465,16 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
       mutationArtifactIdRef.current = target.artifactId;
       setCurrentCodeRef.current(code, art.id);
       editArtifactRef.current.mutate({
+        ...(art.revision != null && {
+          revision: Math.max(art.revision, savedContent.current[art.id]?.revision ?? 0),
+        }),
         index: target.index,
         messageId: target.messageId,
         original,
         updated: code,
       });
     },
-    [codeSession, readOnly, savedContent],
+    [codeSession, conflicts, readOnly, savedContent],
   );
 
   runMutationRef.current = runMutation;
@@ -532,6 +558,7 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
             savedContent,
             currentTarget.artifactId,
             artifactRef.current.content,
+            artifactRef.current.revision,
           ) ?? queued.original;
         if (queued.code.trim() !== original.trim()) {
           setCurrentCodeRef.current(queued.code, artifactRef.current.id);
@@ -547,7 +574,12 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
     }
     const inheritedTarget = getArtifactEditTarget(artifactRef.current);
     const inheritedOriginal =
-      resolveServerContent(savedContent, artifactRef.current.id, artifactRef.current.content) ?? '';
+      resolveServerContent(
+        savedContent,
+        artifactRef.current.id,
+        artifactRef.current.content,
+        artifactRef.current.revision,
+      ) ?? '';
     if (inherited === inheritedOriginal) {
       return;
     }
@@ -578,8 +610,8 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
   /* The registry reaching this tab's last save ends the lag, so a later
    * change elsewhere (even back to an earlier value) is read as the truth. */
   useEffect(() => {
-    resolveServerContent(savedContent, artifact.id, artifact.content);
-  }, [artifact.id, artifact.content, savedContent]);
+    resolveServerContent(savedContent, artifact.id, artifact.content, artifact.revision);
+  }, [artifact.id, artifact.content, artifact.revision, savedContent]);
 
   /**
    * Streaming: use model.applyEdits() to append new content.
@@ -643,7 +675,12 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
     }
     prevArtifactId.current = artifact.id;
     pendingUpdateRef.current = null;
-    const server = resolveServerContent(savedContent, artifact.id, artifact.content);
+    const server = resolveServerContent(
+      savedContent,
+      artifact.id,
+      artifact.content,
+      artifact.revision,
+    );
     /* A retained copy of text this tab already saved is not an edit to send:
      * the server's content is the artifact's text again. */
     const stale =
@@ -665,7 +702,15 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
     if (restored != null) {
       runMutationRef.current(restored);
     }
-  }, [artifact.id, artifact.content, savedContent, clearCode, monacoRef, writeModelValue]);
+  }, [
+    artifact.id,
+    artifact.content,
+    artifact.revision,
+    savedContent,
+    clearCode,
+    monacoRef,
+    writeModelValue,
+  ]);
 
   /* Monaco reports a write this component made through `onChange` like any
    * other edit. Treating it as typing would key the shared buffer to the
@@ -685,12 +730,13 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
       if (programmatic != null && value === programmatic) {
         return;
       }
+      conflicts.current.delete(artifactRef.current.id);
       setCurrentCode(value, artifactRef.current.id);
       if (value.length > 0) {
         debouncedMutation(value);
       }
     },
-    [readOnly, debouncedMutation, setCurrentCode],
+    [conflicts, readOnly, debouncedMutation, setCurrentCode],
   );
 
   /**

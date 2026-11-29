@@ -70,6 +70,7 @@ const messageSchema: Schema<IMessage> = new Schema(
     isUserSubmitted: {
       type: Boolean,
     },
+    artifactRevisions: { type: Object, default: undefined },
     userSubmittedPaths: {
       type: [String],
       default: undefined,

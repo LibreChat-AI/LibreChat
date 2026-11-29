@@ -7,6 +7,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../../../../packages/api/src/artifacts/update'),
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -135,7 +136,10 @@ describe('message writes that bypass conversation retention', () => {
       expect(saveMessage).toHaveBeenCalledWith(
         expect.objectContaining({ userId, interfaceConfig }),
         expect.objectContaining({ messageId, conversationId, user: userId }),
-        { context: 'POST /api/messages/artifact/:messageId' },
+        {
+          context: 'POST /api/messages/artifact/:messageId',
+          artifactEdit: { index: 0, revision: 0, version: null },
+        },
       );
       expect(applyForcedRetention).toHaveBeenCalledWith(
         { stampForcedRetention },
@@ -144,6 +148,14 @@ describe('message writes that bypass conversation retention', () => {
           conversationId,
         },
       );
+    });
+
+    it('rejects a stale revision even when the original text matches @scenario:stale', async () => {
+      const response = await request(app)
+        .post(`/api/messages/artifact/${messageId}`)
+        .send({ index: 0, revision: 1, original: 'original artifact', updated: 'my draft' });
+      expect(response.status).toBe(409);
+      expect(saveMessage).not.toHaveBeenCalled();
     });
 
     it('does not touch the conversation when the artifact edit fails to match', async () => {
