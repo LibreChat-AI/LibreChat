@@ -22,6 +22,8 @@ export * from './envelope';
 export * from './authority';
 export * from './events/subject';
 export * from './events/reconcile';
+export { createRedeliverer } from './events/redeliver';
+export type { Redeliverer, RedeliverDeps } from './events/redeliver';
 export * from './events/handlers';
 export * from './events/receive';
 export * from './events/watch';

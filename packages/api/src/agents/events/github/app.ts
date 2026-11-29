@@ -111,6 +111,26 @@ export interface Repository {
   url?: string;
 }
 
+/** One attempt GitHub made at delivering an event to the app's webhook. */
+export interface Attempt {
+  /** The attempt's own id, by which GitHub is asked to make another. */
+  id: number;
+  /** The event's id, which every attempt at delivering it shares. */
+  guid: string;
+  /** When the attempt was made, in Unix milliseconds. */
+  at: number;
+  /** The HTTP status the webhook answered with; 0 when GitHub reports none. */
+  status: number;
+  /** True for an attempt somebody asked for, false for GitHub's own first one. */
+  again: boolean;
+}
+
+/** One page of attempts and the cursor the next page starts at, `null` after the last. */
+export interface Attempts {
+  items: Attempt[];
+  next: string | null;
+}
+
 export interface App {
   /**
    * Whether `login` may push to `repo` (`owner/name`), asked as the installation. An account
@@ -140,6 +160,18 @@ export interface App {
    * both the same way. Rejects with a `GitHubError` when GitHub cannot be asked.
    */
   repository(installation: number, repo: string): Promise<Reply<Repository>>;
+  /**
+   * One page of the attempts GitHub made at the app's webhook, newest first, from `cursor` or
+   * from the newest. Only what a caller needs to tell a failed event from a delivered one is
+   * read; no payload is asked for. Rejects with a `GitHubError` when GitHub cannot be asked.
+   */
+  deliveries(cursor?: string): Promise<Reply<Attempts>>;
+  /**
+   * Asks GitHub to attempt delivery `id` again; the new attempt reaches the webhook signed,
+   * like any other. `false` when GitHub will not, as for a delivery it no longer keeps.
+   * Rejects with a `GitHubError` when GitHub cannot be asked.
+   */
+  redeliver(id: number): Promise<Reply<boolean>>;
 }
 
 const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
@@ -166,9 +198,13 @@ const LIMIT_WAIT_MS = 60_000;
 /** GitHub's limits reset within the hour, so a longer wait is a header that did not read. */
 const MAX_WAIT_MS = 3_600_000;
 const CAPACITY = 10_000;
-/** A user's installations are listed this many to a page, for at most this many pages. */
+/** Lists are read this many to a page; a user's installations for at most this many pages. */
 const PAGE = 100;
 const PAGES = 10;
+/** An event's id as GitHub writes it; only ever compared, never sent. */
+const GUID = /^[A-Za-z0-9-]{1,100}$/;
+/** A page's cursor: opaque, taken from GitHub's `Link` header and sent back URL-encoded. */
+const CURSOR = /^[\x21-\x7e]{1,512}$/;
 /** An authorization code as GitHub issues it. */
 const CODE = /^[A-Za-z0-9_-]{1,512}$/;
 /** The token endpoint's refusals of the code itself, which it answers with HTTP 200. */
@@ -457,7 +493,10 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
    * A question asked with the app's own token. GitHub's refusals are results; a reply that
    * does not read as `parse` expects is an outage.
    */
-  async function asApp<T>(path: string, parse: (body: unknown) => T | null): Promise<Reply<T>> {
+  async function asApp<T>(
+    path: string,
+    parse: (body: unknown, response: Response) => T | null,
+  ): Promise<Reply<T>> {
     const response = await request(path, jwt(), 'GET');
     if (!response.ok) {
       const limit = await gitHubRateLimit(response);
@@ -475,11 +514,98 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
       }
       throw new GitHubError('upstream', response.status);
     }
-    const value = parse(await read(response));
+    const value = parse(await read(response), response);
     if (value == null) {
       throw new GitHubError('upstream', response.status);
     }
     return { ok: true, value };
+  }
+
+  /** One attempt as GitHub lists it, or `null` when it does not read as one. */
+  function attempt(entry: unknown): Attempt | null {
+    if (!isRecord(entry) || !isId(entry.id)) {
+      return null;
+    }
+    const { guid, delivered_at: delivered, status_code: status } = entry;
+    const at = typeof delivered === 'string' ? Date.parse(delivered) : NaN;
+    if (typeof guid !== 'string' || !GUID.test(guid) || !Number.isFinite(at)) {
+      return null;
+    }
+    return {
+      id: entry.id,
+      guid,
+      at,
+      // GitHub reports no HTTP status for an attempt that never got an answer.
+      status: typeof status === 'number' && Number.isInteger(status) ? status : 0,
+      again: entry.redelivery === true,
+    };
+  }
+
+  /**
+   * The cursor of the page after this one, from the reply's `Link` header. Only the cursor is
+   * taken: the next request is built here, so GitHub's link is never followed as an address.
+   */
+  function following(response: Response): string | null {
+    const link = /<([^<>]+)>\s*;\s*rel="next"/.exec(response.headers.get('link') ?? '');
+    if (link == null) {
+      return null;
+    }
+    let cursor: string | null;
+    try {
+      cursor = new URL(link[1]).searchParams.get('cursor');
+    } catch {
+      return null;
+    }
+    return cursor != null && CURSOR.test(cursor) ? cursor : null;
+  }
+
+  function listed(body: unknown, response: Response): Attempts | null {
+    if (!Array.isArray(body)) {
+      return null;
+    }
+    const items: Attempt[] = [];
+    for (const entry of body) {
+      const item = attempt(entry);
+      if (item == null) {
+        return null;
+      }
+      items.push(item);
+    }
+    return { items, next: following(response) };
+  }
+
+  async function deliveries(cursor?: string): Promise<Reply<Attempts>> {
+    if (cursor != null && !CURSOR.test(cursor)) {
+      return fail('missing');
+    }
+    const from = cursor == null ? '' : `&cursor=${encodeURIComponent(cursor)}`;
+    return asApp(`/app/hook/deliveries?per_page=${PAGE}${from}`, listed);
+  }
+
+  async function redeliver(id: number): Promise<Reply<boolean>> {
+    if (!isId(id)) {
+      return { ok: true, value: false };
+    }
+    const response = await request(`/app/hook/deliveries/${id}/attempts`, jwt(), 'POST');
+    if (response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return { ok: true, value: true };
+    }
+    const limit = await gitHubRateLimit(response);
+    if (limit != null) {
+      return fail('limited', Math.min(limit.waitMs ?? LIMIT_WAIT_MS, MAX_WAIT_MS));
+    }
+    if (response.status === 401) {
+      return fail('credential');
+    }
+    if (response.status === 403) {
+      return fail('forbidden');
+    }
+    // GitHub's refusals of this one delivery: not an id, not this app's, or no longer kept.
+    if (response.status === 400 || response.status === 404 || response.status === 422) {
+      return { ok: true, value: false };
+    }
+    throw new GitHubError('upstream', response.status);
   }
 
   /** A page GitHub names (the app's or a repository's), only on the configured host over HTTPS. */
@@ -615,5 +741,5 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
     return { ok: true, value: false };
   }
 
-  return { access, about, installation, owns, repository };
+  return { access, about, installation, owns, repository, deliveries, redeliver };
 }

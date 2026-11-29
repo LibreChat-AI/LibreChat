@@ -1,6 +1,7 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import type { EventConfig } from './settings';
 import {
+  redeliverSettings,
   MAX_BODY_BYTES,
   eventSettings,
   windowSettings,
@@ -200,5 +201,40 @@ describe('windowOf', () => {
   it("holds a longer window to the deployment's longest", () => {
     expect(windowOf({ window: { ms: 3_600_000 } }, settings)).toBe(60_000);
     expect(windowOf({ window: { ms: 30_000 } }, { defaultMs: 0, maxMs: 0 })).toBe(0);
+  });
+});
+
+describe('redeliverSettings', () => {
+  it("is on, every fifteen minutes, over GitHub's three days, unless set otherwise", () => {
+    const defaults = {
+      enabled: true,
+      intervalMs: 900_000,
+      lookbackMs: 259_200_000,
+      perPass: 100,
+      attempts: 3,
+    };
+    expect(redeliverSettings(undefined)).toEqual(defaults);
+    expect(redeliverSettings(null)).toEqual(defaults);
+    expect(redeliverSettings({ enabled: true, redeliver: {} })).toEqual(defaults);
+  });
+
+  it('reads what the operator set, in the units the job uses', () => {
+    expect(
+      redeliverSettings({
+        redeliver: {
+          enabled: false,
+          intervalMinutes: 60,
+          lookbackHours: 168,
+          maxPerPass: 5,
+          maxAttempts: 1,
+        },
+      }),
+    ).toEqual({
+      enabled: false,
+      intervalMs: 3_600_000,
+      lookbackMs: 604_800_000,
+      perPass: 5,
+      attempts: 1,
+    });
   });
 });

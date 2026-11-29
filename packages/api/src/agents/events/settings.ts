@@ -151,6 +151,47 @@ export function watchSettings(config: Partial<EventConfig> | null | undefined): 
   };
 }
 
+/** How deliveries the webhook failed to take are asked for again. */
+export interface RedeliverSettings {
+  enabled: boolean;
+  /** How long passes are apart. */
+  intervalMs: number;
+  /** How old an event may be and still be asked for again. */
+  lookbackMs: number;
+  /** Most deliveries asked for again in one pass. */
+  perPass: number;
+  /** Most times one event is asked for again. */
+  attempts: number;
+}
+
+/**
+ * On by default: GitHub never retries a failed delivery itself, so without the job an event
+ * missed during a restart is lost. The lookback is GitHub's own retention of three days.
+ */
+export const REDELIVER_DEFAULTS: RedeliverSettings = {
+  enabled: true,
+  intervalMs: 15 * 60_000,
+  lookbackMs: 72 * 3_600_000,
+  perPass: 100,
+  attempts: 3,
+};
+
+/** What `endpoints.agents.events.redeliver` sets, each default where it sets none. */
+export function redeliverSettings(
+  config: Partial<EventConfig> | null | undefined,
+): RedeliverSettings {
+  const set = config?.redeliver;
+  return {
+    enabled: set?.enabled ?? REDELIVER_DEFAULTS.enabled,
+    intervalMs:
+      set?.intervalMinutes != null ? set.intervalMinutes * 60_000 : REDELIVER_DEFAULTS.intervalMs,
+    lookbackMs:
+      set?.lookbackHours != null ? set.lookbackHours * 3_600_000 : REDELIVER_DEFAULTS.lookbackMs,
+    perPass: set?.maxPerPass ?? REDELIVER_DEFAULTS.perPass,
+    attempts: set?.maxAttempts ?? REDELIVER_DEFAULTS.attempts,
+  };
+}
+
 /** How a subscription's runs are bounded and kept. */
 export interface RunSettings {
   /** Runs per clock hour for a subscription whose owner set no cap. */

@@ -1012,3 +1012,200 @@ describe('createApp owns', () => {
     expect(text).not.toContain(CLIENT.secret);
   });
 });
+
+describe('createApp webhook deliveries', () => {
+  /** One attempt as GitHub's REST reference describes it. */
+  const listed = {
+    id: 7001,
+    guid: '58474f00-b361-11eb-836d-0e4f3503ccbe',
+    delivered_at: '2026-11-23T11:00:00Z',
+    redelivery: false,
+    duration: 0.03,
+    status: 'failed to connect',
+    status_code: 502,
+    event: 'pull_request_review',
+    action: 'submitted',
+    installation_id: INSTALLATION,
+    repository_id: 31,
+    throttled_at: null,
+  };
+  const at = Date.UTC(2026, 10, 23, 11, 0, 0);
+  const next = (cursor: string) => ({
+    link: `<https://api.github.com/app/hook/deliveries?per_page=100&cursor=${cursor}>; rel="next"`,
+  });
+
+  it('lists one page with the app token and reads only what tells a failure apart', async () => {
+    const { app, calls, exchanges } = harness({
+      permission: () =>
+        json([listed, { ...listed, id: 7002, redelivery: true, status_code: 202 }], 200),
+    });
+    await expect(app.deliveries()).resolves.toEqual({
+      ok: true,
+      value: {
+        items: [
+          { id: 7001, guid: listed.guid, at, status: 502, again: false },
+          { id: 7002, guid: listed.guid, at, status: 202, again: true },
+        ],
+        next: null,
+      },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://api.github.com/app/hook/deliveries?per_page=100');
+    expect(calls[0].method).toBe('GET');
+    expect(bearer(calls[0]).split('.')).toHaveLength(3);
+    expect(exchanges()).toHaveLength(0);
+  });
+
+  it('takes the next cursor from the Link header and sends it back encoded', async () => {
+    const { app, calls } = harness({
+      permission: () =>
+        json([listed], 200, {
+          link: `<https://api.github.com/app/hook/deliveries?per_page=100&cursor=v1_a%2Fb%3D>; rel="next", <https://api.github.com/app/hook/deliveries?cursor=v1_first>; rel="prev"`,
+        }),
+    });
+    const first = await app.deliveries();
+    expect(first).toMatchObject({ ok: true, value: { next: 'v1_a/b=' } });
+    await app.deliveries('v1_a/b=');
+    expect(calls[1].url).toBe(
+      'https://api.github.com/app/hook/deliveries?per_page=100&cursor=v1_a%2Fb%3D',
+    );
+  });
+
+  it('never follows the link itself, wherever it points', async () => {
+    const { app, calls } = harness({
+      permission: () =>
+        json([listed], 200, {
+          link: '<https://example.com/steal?cursor=v1_next>; rel="next"',
+        }),
+    });
+    const first = await app.deliveries();
+    expect(first).toMatchObject({ ok: true, value: { next: 'v1_next' } });
+    await app.deliveries('v1_next');
+    expect(calls.every((call) => call.url.startsWith('https://api.github.com/app/hook/'))).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ['no Link header', {}],
+    ['only a previous page', { link: '<https://api.github.com/x?cursor=v1_p>; rel="prev"' }],
+    ['a next link with no cursor', { link: '<https://api.github.com/x?page=2>; rel="next"' }],
+    ['a next link that is not a URL', { link: '<not a url>; rel="next"' }],
+    ['a cursor with a space', { link: '<https://api.github.com/x?cursor=a%20b>; rel="next"' }],
+  ])('reads %s as the last page', async (_label, headers) => {
+    const { app } = harness({ permission: () => json([listed], 200, headers) });
+    await expect(app.deliveries()).resolves.toMatchObject({ ok: true, value: { next: null } });
+  });
+
+  it('reads an attempt GitHub gives no HTTP status as unanswered', async () => {
+    const { app } = harness({
+      permission: () =>
+        json([
+          { ...listed, status_code: null },
+          { ...listed, status_code: 0 },
+        ]),
+    });
+    const reply = await app.deliveries();
+    expect(reply.ok && reply.value.items.map((item) => item.status)).toEqual([0, 0]);
+  });
+
+  it.each([
+    ['a list that is not one', { deliveries: [listed] }],
+    ['an attempt without an id', [{ ...listed, id: undefined }]],
+    ['an id that is not a positive integer', [{ ...listed, id: '7001' }]],
+    ['a guid that is not text', [{ ...listed, guid: 7 }]],
+    ['a guid that could not be one', [{ ...listed, guid: `${MARKER}/../x` }]],
+    ['a time that does not parse', [{ ...listed, delivered_at: 'yesterday' }]],
+    ['an entry that is not an object', [listed, 'x']],
+  ])('throws an upstream failure for %s', async (_label, body) => {
+    expect.hasAssertions();
+    const { app } = harness({ permission: () => json(body) });
+    await outage(app.deliveries(), 'upstream', 200);
+  });
+
+  it('asks nothing for a cursor that could not be one', async () => {
+    const { app, calls } = harness();
+    for (const cursor of ['', 'a b', 'x'.repeat(513), 'line\nbreak']) {
+      await expect(app.deliveries(cursor)).resolves.toEqual({
+        ok: false,
+        error: { code: 'missing' },
+      });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('asks for one attempt again with the app token', async () => {
+    const { app, calls, exchanges } = harness({ permission: () => json({}, 202) });
+    await expect(app.redeliver(7001)).resolves.toEqual({ ok: true, value: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://api.github.com/app/hook/deliveries/7001/attempts');
+    expect(calls[0].method).toBe('POST');
+    expect(bearer(calls[0]).split('.')).toHaveLength(3);
+    expect(exchanges()).toHaveLength(0);
+  });
+
+  it.each([400, 404, 422])(
+    'answers no when GitHub will not send that one again (%i)',
+    async (status) => {
+      const { app } = harness({ permission: () => json({ message: MARKER }, status) });
+      await expect(app.redeliver(7001)).resolves.toEqual({ ok: true, value: false });
+    },
+  );
+
+  it('answers no, asking nothing, for an id that is not one', async () => {
+    const { app, calls } = harness();
+    for (const id of [0, -1, 1.5, Number.NaN]) {
+      await expect(app.redeliver(id)).resolves.toEqual({ ok: true, value: false });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    [401, 'credential'],
+    [403, 'forbidden'],
+  ] as const)('answers GitHub status %i as %s for both', async (status, code) => {
+    const { app } = harness({ permission: () => json({ message: MARKER }, status) });
+    await expect(app.deliveries()).resolves.toEqual({ ok: false, error: { code } });
+    await expect(app.redeliver(7001)).resolves.toEqual({ ok: false, error: { code } });
+  });
+
+  it('answers a rate limit as limited with the wait GitHub asked for', async () => {
+    const { app } = harness({
+      permission: () => json({ message: MARKER }, 429, { 'retry-after': '30' }),
+    });
+    const limited = { ok: false, error: { code: 'limited', retryAfterMs: 30_000 } };
+    await expect(app.deliveries()).resolves.toEqual(limited);
+    await expect(app.redeliver(7001)).resolves.toEqual(limited);
+  });
+
+  it('throws an outage for a server error or a request that fails', async () => {
+    expect.hasAssertions();
+    const down = harness({ permission: () => json({ message: MARKER }, 503) });
+    await outage(down.app.deliveries(), 'upstream', 503);
+    await outage(down.app.redeliver(7001), 'upstream', 503);
+    const cut = harness({
+      permission: () => {
+        throw new Error(MARKER);
+      },
+    });
+    const thrown = await outage(cut.app.redeliver(7001), 'network');
+    expect(JSON.stringify(thrown)).not.toContain(MARKER);
+  });
+
+  it('pages with the cursor it was given', async () => {
+    const pages: Record<string, Response> = {
+      'https://api.github.com/app/hook/deliveries?per_page=100': json([listed], 200, next('c2')),
+      'https://api.github.com/app/hook/deliveries?per_page=100&cursor=c2': json([
+        { ...listed, id: 7000 },
+      ]),
+    };
+    const { app } = harness({ permission: (call) => pages[call.url] });
+    const first = await app.deliveries();
+    const cursor = first.ok ? first.value.next : null;
+    expect(cursor).toBe('c2');
+    await expect(app.deliveries(cursor ?? undefined)).resolves.toMatchObject({
+      ok: true,
+      value: { items: [{ id: 7000 }], next: null },
+    });
+  });
+});
