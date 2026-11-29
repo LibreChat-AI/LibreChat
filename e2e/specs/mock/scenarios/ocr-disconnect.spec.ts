@@ -1,7 +1,8 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { expect, test } from '@playwright/test';
-import { extractWithOCR, performOCR } from '@librechat/api';
+import { extractDocumentText, performOCR } from '@librechat/api';
+import { OCRStrategy } from 'librechat-data-provider';
 import type { Server } from 'node:http';
 
 async function listen(server: Server) {
@@ -25,22 +26,26 @@ test('disconnecting during OCR closes the provider request and skips fallback @s
   const outcome = Promise.withResolvers<unknown>();
   let fallback = false;
   const upload = createServer((_req, response) => {
-    extractWithOCR({
+    extractDocumentText({
       response,
-      extract: (signal) =>
-        performOCR({
+      configured: true,
+      strategy: OCRStrategy.MISTRAL_OCR,
+      upload: async (strategy, signal) => {
+        if (strategy === OCRStrategy.DOCUMENT_PARSER) {
+          fallback = true;
+          throw new Error('Unexpected fallback');
+        }
+        return performOCR({
           apiKey: 'test',
           baseURL: endpoint.origin,
           allowedAddresses: [endpoint.host],
           url: 'data:image/png;base64,AA==',
           documentType: 'image_url',
           signal,
-        }),
-      fallback: async () => {
-        fallback = true;
-        throw new Error('Unexpected fallback');
+        });
       },
-      onError: () => {},
+      log: console,
+      details: (error) => ({ fileLabel: 'test', errorMetadata: error }),
     }).then(outcome.resolve, outcome.resolve);
   });
   const controller = new AbortController();

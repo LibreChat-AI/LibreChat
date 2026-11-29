@@ -35,7 +35,7 @@ const {
   finalizeFileDeletion,
   parseText,
   processAudioFile,
-  extractWithOCR,
+  extractDocumentText,
   extractInspectableFileText,
   assertExtractedTextInspectable,
   getFileExtractionLogDetails,
@@ -1101,38 +1101,15 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
 
     const shouldUseOCR = shouldUseConfiguredOCR || shouldUseDocumentParser;
 
-    const parseDocument = async (signal) => {
-      try {
-        const { handleFileUpload } = getStrategyFunctions(FileSources.document_parser);
-        return await handleFileUpload({ req, file, loadAuthValues, signal });
-      } catch (err) {
-        const { errorMetadata } = getExtractionLogDetails(err);
-        logger.error(
-          `[processAgentFileUpload] Document parser failed for ${extractionFileLabel}:`,
-          errorMetadata,
-        );
-        throw err;
-      }
-    };
-
     const resolveDocumentText = () =>
-      extractWithOCR({
+      extractDocumentText({
         response: res,
-        extract: (signal) =>
-          getStrategyFunctions(
-            appConfig.ocr.strategy ?? FileSources.document_parser,
-          ).handleFileUpload({
-            req,
-            file,
-            loadAuthValues,
-            signal,
-          }),
-        fallback: parseDocument,
-        onError: (err) =>
-          logger.error(
-            `[processAgentFileUpload] Configured OCR failed for ${extractionFileLabel}, falling back to document_parser:`,
-            getExtractionLogDetails(err).errorMetadata,
-          ),
+        configured: shouldUseConfiguredOCR,
+        strategy: appConfig?.ocr?.strategy,
+        upload: (strategy, signal) =>
+          getStrategyFunctions(strategy).handleFileUpload({ req, file, loadAuthValues, signal }),
+        log: logger,
+        details: getExtractionLogDetails,
       });
 
     if (shouldUseConfiguredOCR && !(await checkCapability(req, AgentCapabilities.ocr))) {
@@ -1142,7 +1119,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     if (shouldUseOCR) {
       const ocrResult = await extractInspectableFileText({
         filters: appConfig?.filters,
-        extract: shouldUseConfiguredOCR ? resolveDocumentText : parseDocument,
+        extract: resolveDocumentText,
       });
       if (ocrResult) {
         const { text } = ocrResult;
@@ -1192,7 +1169,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         );
         const documentText = await extractInspectableFileText({
           filters: appConfig?.filters,
-          extract: parseDocument,
+          extract: resolveDocumentText,
         });
         if (!documentText) {
           throw new Error(
