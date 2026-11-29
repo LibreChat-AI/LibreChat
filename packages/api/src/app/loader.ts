@@ -1,7 +1,7 @@
 import axios from 'axios';
 import yaml from 'js-yaml';
 import { createHash } from 'node:crypto';
-import { logger } from '@librechat/data-schemas';
+import { logger, normalizeLoadedConfig } from '@librechat/data-schemas';
 import {
   configSchema,
   persistenceConfigSchema,
@@ -416,7 +416,7 @@ export function createCustomConfigLoader({
       }
 
       const digest = hashCustomConfig(parsedConfig);
-      const customConfig = loadedConfig as TCustomConfig;
+      const customConfig = normalizeLoadedConfig(loadedConfig as TCustomConfig, result.data);
       /** Expanded copies are discarded: AppService serves them, and the config stays as written. */
       for (const endpoint of (customConfig.endpoints?.custom ?? []) as TEndpoint[]) {
         expandCustomEndpoint(endpoint);
