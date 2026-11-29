@@ -1223,7 +1223,7 @@ router.post(
   AgentQueuedTurnEnqueueController,
 );
 router.post(
-  '/chat/queued-turns/v2',
+  ['/chat/queued-turns/v2', '/chat/queued-turns/v3'],
   chatConfigMiddleware,
   ...steerLimiters,
   createMessageFilterPii({

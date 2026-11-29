@@ -1808,23 +1808,32 @@ export function getSchedules(): Promise<sch.TSchedulesResponse> {
 export async function enqueueAgentQueuedTurn(
   payload: qt.TEnqueueAgentQueuedTurnRequest,
 ): Promise<qt.TEnqueueAgentQueuedTurnResponse> {
-  if (payload.codeApprovalMode == null) {
+  if (payload.codeApprovalMode == null && payload.reasoningOverride == null) {
     return request.post(endpoints.agentQueuedTurns(), payload);
   }
+  const version = payload.reasoningOverride == null ? 2 : 3;
   const unsupported = () =>
-    Object.assign(new Error('Queued approval snapshots require protocol v2'), {
+    Object.assign(new Error(`Queued turn snapshots require protocol v${version}`), {
       response: { status: 409, data: { code: 'QUEUED_TURN_PROTOCOL_REQUIRED' } },
     });
   try {
     // The versioned URL is the capability gate. Do not preflight with a list:
     // retries must reach receipt lookup even when mutable access has changed.
-    return await request.post(endpoints.agentQueuedTurns(2), payload);
+    return await request.post(endpoints.agentQueuedTurns(version), payload);
   } catch (error) {
     const response = (error as { response?: { status?: number; data?: { code?: unknown } } })
       ?.response;
     const status = response?.status;
-    // Structured origin responses (notably priority fallback) are authoritative.
-    if ((status === 404 || status === 501) && typeof response?.data?.code !== 'string') {
+    // The local drain can replay reasoning, but cannot replay a captured approval mode.
+    const code = response?.data?.code;
+    const missingRoute = (status === 404 || status === 501) && typeof code !== 'string';
+    const unsupportedQueue =
+      status === 501 &&
+      (code === 'QUEUED_TURNS_UNSUPPORTED' || code === 'QUEUED_TURN_PRIORITY_UNSUPPORTED');
+    if (
+      payload.codeApprovalMode != null &&
+      (missingRoute || (payload.reasoningOverride != null && unsupportedQueue))
+    ) {
       throw unsupported();
     }
     throw error;
