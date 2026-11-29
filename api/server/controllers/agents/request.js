@@ -505,7 +505,7 @@ async function saveErrorTurn(
         ),
     });
     if (settlement.covered) {
-      return;
+      return settlement.conversation;
     }
     /** The settlement names the error row's id, so an anchor-shaped
      *  collision can never overwrite the anchor. */
@@ -607,7 +607,7 @@ async function saveErrorTurn(
     );
     /* A failed run still persisted an assistant message, and a user on another device has no
        other way to learn the turn ended. */
-    await announceErrorTurn(
+    return await announceErrorTurn(
       { stampConvoLastResponse },
       {
         userId,

@@ -1355,10 +1355,13 @@ describe('settleExistingRowsBeforeErrorTurn', () => {
   });
 
   it('announces the live row it finalized', async () => {
-    const announceSettledTurn = jest.fn(async () => undefined);
+    const conversation = { lastResponseMessageId: 'live-response', lastResponseAt: new Date() };
+    const announceSettledTurn = jest.fn(async () => conversation);
     const { deps: d } = deps({ 'live-response': [partialSummaryRow()] });
 
-    await settleExistingRowsBeforeErrorTurn({ compact: true }, { ...d, announceSettledTurn });
+    await expect(
+      settleExistingRowsBeforeErrorTurn({ compact: true }, { ...d, announceSettledTurn }),
+    ).resolves.toEqual({ covered: true, conversation });
 
     expect(announceSettledTurn).toHaveBeenCalledWith('live-response');
   });

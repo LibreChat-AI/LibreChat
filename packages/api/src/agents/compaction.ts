@@ -826,9 +826,9 @@ export type ReadableMessageRow = {
 
 /** How a failed generation's fresh error row proceeds after its existing rows
  * are settled. */
-export type ErrorTurnSettlement =
+export type ErrorTurnSettlement<T = unknown> =
   /** An existing row covers the turn; the caller skips the error row. */
-  | { covered: true }
+  | { covered: true; conversation?: T }
   /** The error row is written under `errorRowMessageId`: the error id
    * itself, or the live response id when the anchor-shaped collision makes
    * the error id unusable for it. */
@@ -846,7 +846,7 @@ export type ErrorTurnSettlement =
  * existing behavior: a found partial row is preserved as it stands and blocks
  * the error row.
  */
-export async function settleExistingRowsBeforeErrorTurn(
+export async function settleExistingRowsBeforeErrorTurn<T>(
   requestBody: { compact?: boolean } | null | undefined,
   {
     userId,
@@ -868,13 +868,13 @@ export async function settleExistingRowsBeforeErrorTurn(
     saveFinalizedTurn: (message: Record<string, unknown>) => Promise<unknown>;
     /** Announces a row this settlement finalized, as the error row's own
      *  path does, so other devices learn the persisted turn ended. */
-    announceSettledTurn?: (messageId: string) => Promise<unknown>;
+    announceSettledTurn?: (messageId: string) => Promise<T>;
   },
-): Promise<ErrorTurnSettlement> {
+): Promise<ErrorTurnSettlement<T>> {
   const isCompaction = requestBody?.compact === true;
-  const settleLiveRow = async (): Promise<boolean> => {
+  const settleLiveRow = async (): Promise<ErrorTurnSettlement<T> | undefined> => {
     if (liveResponseMessageId == null) {
-      return false;
+      return undefined;
     }
     /** Full documents only where the compaction finalization needs the
      *  content; ordinary failures keep the id-only projection. */
@@ -883,7 +883,7 @@ export async function settleExistingRowsBeforeErrorTurn(
       isCompaction ? undefined : '_id',
     );
     if (partial.length === 0) {
-      return false;
+      return undefined;
     }
     const finalized = await persistFinalizedCompactionTurn(partial[0], requestBody, {
       messageId: liveResponseMessageId,
@@ -891,15 +891,14 @@ export async function settleExistingRowsBeforeErrorTurn(
       saveMessage: saveFinalizedTurn,
     });
     if (finalized) {
-      await announceSettledTurn?.(liveResponseMessageId);
+      const conversation = await announceSettledTurn?.(liveResponseMessageId);
+      if (conversation != null) return { covered: true, conversation };
     }
-    return true;
+    return { covered: true };
   };
   /** The bounded fallback already names this run's response, not the anchor. */
   if (isCompaction && errorMessageId === liveResponseMessageId) {
-    return (await settleLiveRow())
-      ? { covered: true }
-      : { covered: false, errorRowMessageId: errorMessageId };
+    return (await settleLiveRow()) ?? { covered: false, errorRowMessageId: errorMessageId };
   }
   const existing = await getMessages(
     { user: userId, messageId: errorMessageId, conversationId },
@@ -909,9 +908,8 @@ export async function settleExistingRowsBeforeErrorTurn(
     if (!isCompaction) {
       return { covered: true };
     }
-    if (await settleLiveRow()) {
-      return { covered: true };
-    }
+    const settlement = await settleLiveRow();
+    if (settlement) return settlement;
     /** The match is the anchor itself: the error row goes to the failed
      *  run's own response id when one exists, and is withheld entirely when
      *  none does (a failure before the id was allocated), because writing it
@@ -921,8 +919,9 @@ export async function settleExistingRowsBeforeErrorTurn(
     }
     return { covered: true };
   }
-  if (liveResponseMessageId !== errorMessageId && (await settleLiveRow())) {
-    return { covered: true };
+  if (liveResponseMessageId !== errorMessageId) {
+    const settlement = await settleLiveRow();
+    if (settlement) return settlement;
   }
   return { covered: false, errorRowMessageId: errorMessageId };
 }

@@ -311,7 +311,11 @@ export interface ResumableEvents {
     reason?: 'recovery_held',
   ) => void;
   /** Writes the failed turn's error card from the text (or raw error value) the server sent. */
-  showError: (text: string | boolean | { message?: string }, submission: TSubmission) => void;
+  showError: (
+    text: string | boolean | { message?: string },
+    submission: TSubmission,
+    conversation?: Partial<TConversation>,
+  ) => void;
 }
 
 /** The run's token usage: the live estimate while it streams and the totals it settles to. */

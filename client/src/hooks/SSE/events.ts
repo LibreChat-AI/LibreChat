@@ -160,10 +160,10 @@ export default function useResumableEvents({
       clearStepMaps,
       flushPendingDeltas,
       resetLive,
-      showError: (text, errorSubmission) => {
+      showError: (text, errorSubmission, conversation) => {
         refetchRefusedAgents(queryClient, errorSubmission, text);
         errorHandler({
-          data: { text } as unknown as Parameters<typeof errorHandler>[0]['data'],
+          data: { text, conversation } as unknown as Parameters<typeof errorHandler>[0]['data'],
           submission: errorSubmission as EventSubmission,
         });
       },
