@@ -80,7 +80,16 @@ function signatures(report: LintReport) {
     .map(({ ruleId, message, line, column, endLine, endColumn }) => {
       const label = `${ruleId}: ${diagnosis(message ?? '')}`;
       let span = '';
-      if (report.source !== undefined && line && column && endLine && endColumn) {
+      // Class rules already name the offending utility but can highlight a whole class list.
+      // Inline-style diagnostics name the property and highlight its value.
+      if (
+        ruleId === 'shadcn/no-inline-styles' &&
+        report.source !== undefined &&
+        line &&
+        column &&
+        endLine &&
+        endColumn
+      ) {
         file ??= ts.createSourceFile(report.filePath, report.source, ts.ScriptTarget.Latest);
         span = sourceKey(
           file,
