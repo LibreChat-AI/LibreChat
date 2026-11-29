@@ -1853,6 +1853,36 @@ describe('createDisconnectSnapshotQueue', () => {
   const text = { type: ContentTypes.TEXT, text: 'Partial' } as TMessageContentParts;
   const stored = { type: ContentTypes.TEXT, text: 'Stored' } as TMessageContentParts;
 
+  it('settles the owned row when a remote reap wins during its first save', async () => {
+    const settle = jest.fn();
+    const readJob = jest.fn().mockResolvedValue(null);
+    const queue = createDisconnectSnapshotQueue({
+      isCompaction: true,
+      owner: { streamId: 'stream', createdAt: 1, readJob, settle },
+      persist: jest.fn(),
+      readContent: jest.fn(),
+    });
+    const write = jest.fn().mockResolvedValue({ _id: 'row', __v: 0 });
+    await queue.save(
+      write,
+      { userId: 'user' },
+      { conversationId: 'conversation', messageId: 'reply', unfinished: true },
+    );
+    expect(settle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        streamId: 'stream',
+        createdAt: 1,
+        userId: 'user',
+        conversationId: 'conversation',
+        messageId: 'reply',
+      }),
+      expect.any(Function),
+    );
+    expect(settle.mock.calls[0][1]([])).toEqual([
+      expect.objectContaining({ type: ContentTypes.ERROR, initiatedBy: 'user' }),
+    ]);
+  });
+
   it('@scenario:refresh-owned uses the inserted revision for the next disconnect in this run', async () => {
     const queue = createDisconnectSnapshotQueue({
       isCompaction: false,

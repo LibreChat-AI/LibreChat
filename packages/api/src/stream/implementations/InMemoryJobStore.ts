@@ -37,6 +37,7 @@ import {
   STEER_ENQUEUE_QUEUE_FULL,
   STEER_ENQUEUE_RECEIPT_FULL,
   STEER_QUEUE_MAX_DEPTH,
+  REAPED_JOB_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
@@ -153,6 +154,12 @@ interface ContentState {
  * - No chunk persistence needed - same instance handles generation and reconnects
  */
 export class InMemoryJobStore implements IJobStoreV2 {
+  private retireCompaction?: (job: SerializableJobData) => Promise<void>;
+
+  setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
+    this.retireCompaction = handler;
+  }
+
   readonly providerGuardedStatusTransitions = true as const;
   readonly providerStartOwnership = true as const;
   readonly providerTerminalPersistence = true as const;
@@ -1415,16 +1422,29 @@ export class InMemoryJobStore implements IJobStoreV2 {
             continue;
           }
           this.parkQueuedSteers(streamId, job, now);
-          if (job.preserveForScheduleReconcile === true) {
+          staleRunning++;
+          const retirement = job.compact ? this.retireCompaction : undefined;
+          if (job.preserveForScheduleReconcile || retirement) {
             job.status = 'error';
             job.completedAt = now;
-            job.error = 'Scheduled generation owner became unavailable';
+            job.error = job.preserveForScheduleReconcile
+              ? 'Scheduled generation owner became unavailable'
+              : REAPED_JOB_ERROR;
             job.steersClosed = true;
-            // Cancel the exact local owner before readers can observe retirement.
+            if (retirement) job.terminalHostActionPending = true;
             this.staleGenerationHandler?.(streamId, job.createdAt);
-            retainedRecovered++;
-          } else toDelete.push({ streamId, createdAt: job.createdAt });
-          staleRunning++;
+            if (retirement) {
+              // A rejected write leaves the exact generation in the host-action retry set.
+              await retirement(job);
+              if (!job.agentEventDeliveryKey)
+                await this.clearTerminalHostAction(streamId, job.createdAt);
+            }
+            if (job.preserveForScheduleReconcile || job.terminalHostActionPending) {
+              retainedRecovered++;
+              continue;
+            }
+          }
+          toDelete.push({ streamId, createdAt: job.createdAt });
         }
       }
     }

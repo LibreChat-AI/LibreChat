@@ -6,6 +6,7 @@ import {
   MAX_COMPACTION_SEMANTIC_INDEX_SOURCE_CONTENT_INDEX,
   MAX_COMPACTION_SEMANTIC_INDEX_TEXT_LENGTH,
   isCompactionSemanticIndexProjection,
+  tenantStorage,
 } from '@librechat/data-schemas';
 import type {
   MessageMethods,
@@ -21,6 +22,8 @@ import type { SummaryContentPart, TMessageContentParts } from 'librechat-data-pr
 import type { IAgentEventActorSummary } from '@librechat/data-schemas';
 import type { ErrorTurnAnnouncement, ErrorTurnStampStore } from '~/conversations/announce';
 import type { filterPersistableAbortContent } from '../stream/abortContent';
+import type { SerializableJobData } from '../stream/interfaces/IJobStore';
+import { REAPED_JOB_ERROR, SHUTDOWN_JOB_ERROR } from '../stream/interfaces/IJobStore';
 import { getPreliminaryResponseMessageId } from '~/utils/message';
 import { createAgentEventActorSummary } from './compatibility';
 import { announceErrorTurn } from '~/conversations/announce';
@@ -560,11 +563,22 @@ export async function announceDisconnectSnapshot(
  */
 export function createDisconnectSnapshotQueue({
   isCompaction,
+  owner,
   persist,
   readContent,
   onSettleError,
 }: {
   isCompaction: boolean;
+  owner?: {
+    streamId: string;
+    createdAt: number;
+    tenantId?: string;
+    readJob: () => Promise<Pick<
+      SerializableJobData,
+      'createdAt' | 'status' | 'error' | 'preserveForScheduleReconcile'
+    > | null>;
+    settle: MessageMethods['settleCompactionSnapshot'];
+  };
   /** Plans and writes one snapshot of the turn's content. */
   persist: (content: TMessageContentParts[]) => Promise<void>;
   /** The turn's stored content once it settled. */
@@ -591,7 +605,11 @@ export function createDisconnectSnapshotQueue({
   return {
     save: async (write, context, message) => {
       const owned = revision?.messageId === message.messageId ? revision : undefined;
+      const liveOwner = isCompaction && message.unfinished ? owner : undefined;
       const saved = await write(context, message, {
+        ...(liveOwner && {
+          snapshotOwner: { streamId: liveOwner.streamId, createdAt: liveOwner.createdAt },
+        }),
         snapshot: owned ?? (message.unfinished ? 'insert' : 'promote'),
         context: 'ResumableAgentController - disconnect snapshot',
       });
@@ -601,6 +619,29 @@ export function createDisconnectSnapshotQueue({
       if (saved === null) return false;
       if (saved._id != null && saved.__v != null) {
         revision = { messageId: message.messageId, id: String(saved._id), version: saved.__v };
+      }
+      // A reaper on another replica may have read Mongo before this write landed.
+      if (liveOwner && message.conversationId && message.messageId) {
+        const job = await liveOwner.readJob();
+        if (
+          job?.createdAt !== liveOwner.createdAt ||
+          (job.status === 'error' &&
+            (job.error === REAPED_JOB_ERROR ||
+              job.error === SHUTDOWN_JOB_ERROR ||
+              job.preserveForScheduleReconcile === true))
+        ) {
+          await liveOwner.settle(
+            {
+              streamId: liveOwner.streamId,
+              createdAt: liveOwner.createdAt,
+              tenantId: liveOwner.tenantId,
+              userId: context.userId,
+              conversationId: message.conversationId,
+              messageId: message.messageId,
+            },
+            interruptedContent,
+          );
+        }
       }
       return true;
     },
@@ -618,6 +659,29 @@ export function createDisconnectSnapshotQueue({
         onSettleError?.(error);
       }
     },
+  };
+}
+
+function interruptedContent(content: unknown[]): TMessageContentParts[] {
+  return markAbortedCompactionContent(content as TMessageContentParts[], true);
+}
+
+/** Settle only the disconnect writer's own unfinished revision after retirement. */
+export function createCompactionRetirement(
+  store: Pick<MessageMethods, 'settleCompactionSnapshot'>,
+): (job: SerializableJobData) => Promise<void> {
+  return async (job: SerializableJobData): Promise<void> => {
+    if (!job.compact || !job.conversationId) return;
+    const target = {
+      userId: job.userId,
+      tenantId: job.tenantId,
+      streamId: job.streamId,
+      createdAt: job.createdAt,
+      conversationId: job.conversationId,
+    };
+    await tenantStorage.run({ tenantId: job.tenantId, userId: job.userId }, () =>
+      store.settleCompactionSnapshot(target, interruptedContent),
+    );
   };
 }
 

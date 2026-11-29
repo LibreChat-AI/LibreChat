@@ -274,6 +274,9 @@ describe('RedisJobStore', () => {
       '60000',
       '300',
       '300',
+      '0',
+      'Generation timed out',
+      '86400',
     ]);
   });
 

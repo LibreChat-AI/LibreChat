@@ -88,6 +88,7 @@ const { recordScheduleOutcome, isScheduleLive } = require('~/server/services/Sch
 const settleTriggeredRun = require('~/server/services/Events/settle');
 const {
   saveMessage,
+  settleCompactionSnapshot,
   saveConvo,
   getMessages,
   getConvo,
@@ -2046,6 +2047,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       }
     };
     const disconnectSnapshots = createDisconnectSnapshotQueue({
+      owner: {
+        streamId,
+        createdAt: jobCreatedAt,
+        tenantId,
+        readJob: () => GenerationJobManager.getJobStore().getJob(streamId),
+        settle: settleCompactionSnapshot,
+      },
       isCompaction,
       persist: persistDisconnectSnapshot,
       readContent: async () =>

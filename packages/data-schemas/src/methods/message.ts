@@ -768,10 +768,22 @@ interface MessageSaveMetadata {
   /** Inserts only if absent, refreshes an exact owned revision, or promotes an
    * unfinished compaction. A lost write returns null. */
   snapshot?: 'insert' | 'promote' | { id: string; version: number };
+  snapshotOwner?: { streamId: string; createdAt: number };
   requireParent?: boolean;
 }
 
 export interface MessageMethods {
+  settleCompactionSnapshot(
+    job: {
+      streamId: string;
+      createdAt: number;
+      userId: string;
+      tenantId?: string;
+      conversationId: string;
+      messageId?: string;
+    },
+    finalize: (content: unknown[]) => unknown[],
+  ): Promise<boolean>;
   getPersistedPrivateTextId(
     input: Parameters<MessageMethods['hasPersistedPrivateText']>[0],
   ): Promise<string | null>;
@@ -1282,6 +1294,7 @@ export function createMessageMethods(
         user: userId,
         messageId: params.newMessageId || params.messageId,
       };
+      delete update.snapshotOwner;
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
@@ -1385,6 +1398,11 @@ export function createMessageMethods(
       const stampModelOutputOnInsert =
         params.isCreatedByUser === false && params.isUserSubmitted === undefined;
       const snapshot = metadata?.snapshot;
+      const owner = metadata?.snapshotOwner;
+      if (owner && params.unfinished && (snapshot === 'insert' || typeof snapshot === 'object')) {
+        const version = snapshot === 'insert' ? 0 : snapshot.version + 1;
+        update.snapshotOwner = { streamId: owner.streamId, createdAt: owner.createdAt, version };
+      }
       const identity: FilterQuery<IMessage> = { messageId: params.messageId, user: userId };
       if (metadata?.insertOnly || snapshot === 'insert' || snapshot === 'promote') {
         if (metadata?.privateText != null) {
@@ -1545,6 +1563,7 @@ export function createMessageMethods(
       const Message = mongoose.models.Message as Model<IMessage>;
       const bulkOps = messages.map((message) => {
         const normalizedMessage = sanitizeMessageUpdate(message);
+        delete normalizedMessage.snapshotOwner;
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;
@@ -2686,6 +2705,7 @@ export function createMessageMethods(
   ) {
     try {
       const { messageId, ...update } = message;
+      delete update.snapshotOwner;
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
@@ -3102,6 +3122,40 @@ export function createMessageMethods(
     );
     return result.modifiedCount === 1;
   }
+
+  /** The response ID may change after an early disconnect. Match the writing generation
+   * and the exact version it saved, even when cleanup has only the conversation ID. */
+  const settleCompactionSnapshot: MessageMethods['settleCompactionSnapshot'] = async (
+    job,
+    finalize,
+  ) => {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const identity = {
+      user: job.userId,
+      conversationId: job.conversationId,
+      ...(job.messageId && { messageId: job.messageId }),
+      tenantId: job.tenantId ?? null,
+      unfinished: true,
+      isCreatedByUser: false,
+      'snapshotOwner.streamId': job.streamId,
+      'snapshotOwner.createdAt': job.createdAt,
+      $expr: { $eq: ['$__v', '$snapshotOwner.version'] },
+    };
+    const rows = await Message.find(identity).select('_id __v content').lean();
+    let settled = false;
+    for (const row of rows) {
+      const result = await Message.updateOne(
+        { ...identity, _id: row._id, __v: row.__v },
+        {
+          $set: { content: finalize(row.content ?? []), unfinished: false, error: true },
+          $unset: { snapshotOwner: 1 },
+          $inc: { __v: 1 },
+        },
+      );
+      settled ||= result.modifiedCount === 1;
+    }
+    return settled;
+  };
 
   /**
    * Retrieves messages from the database.
@@ -4612,6 +4666,7 @@ export function createMessageMethods(
     getPersistedPrivateTextId,
     getPrivateMessageTexts,
     saveMessage,
+    settleCompactionSnapshot,
     bulkSaveMessages,
     updateToolCallResult,
     claimBackgroundToolResults,

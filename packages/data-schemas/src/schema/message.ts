@@ -92,6 +92,10 @@ const messageSchema: Schema<IMessage> = new Schema(
       type: Boolean,
       default: false,
     },
+    snapshotOwner: {
+      type: new Schema({ streamId: String, createdAt: Number, version: Number }, { _id: false }),
+      select: false,
+    },
     unfinished: {
       type: Boolean,
       default: false,

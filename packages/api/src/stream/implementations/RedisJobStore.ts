@@ -47,6 +47,7 @@ import {
   JobPredecessorMismatchError,
   STEER_ENQUEUE_NOT_RUNNING,
   STEER_QUEUE_MAX_DEPTH,
+  REAPED_JOB_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
@@ -869,7 +870,8 @@ const JOB_DELETE_LUA =
  *
  *   KEYS: [job, chunks, runSteps, steers, claimedSteers, parkedSteers,
  *          generationEpoch, steerReceipts, steerReceiptOrder]
- *   ARGV: [expectCreatedAt, nowMs, staleAfterMs, parkedSteersTtl, generationEpochGraceTtl]
+ *   ARGV: [expectCreatedAt, nowMs, staleAfterMs, parkedSteersTtl, generationEpochGraceTtl,
+ *          retireCompaction, retirementError, retirementTtl]
  */
 const STALE_JOB_DELETE_LUA =
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return 0 end ' +
@@ -936,9 +938,13 @@ const STALE_JOB_DELETE_LUA =
   'for i = 8, 9 do local ttl = redis.call("TTL", KEYS[i]) ' +
   'if ttl >= 0 and ttl < tonumber(ARGV[4]) then redis.call("EXPIRE", KEYS[i], ARGV[4]) end end ' +
   'redis.call("SET", KEYS[7], ARGV[1], "EX", tonumber(ARGV[5])) ' +
-  'if redis.call("HGET", KEYS[1], "preserveForScheduleReconcile") == "1" then ' +
-  'redis.call("HSET", KEYS[1], "status", "error", "completedAt", ARGV[2], "error", "Scheduled generation owner became unavailable", "steersClosed", "1") ' +
-  'redis.call("PERSIST", KEYS[1]) redis.call("DEL", KEYS[4], KEYS[5]) ' +
+  'local scheduled = redis.call("HGET", KEYS[1], "preserveForScheduleReconcile") == "1" ' +
+  'if scheduled or ARGV[6] == "1" then ' +
+  'local reason = scheduled and "Scheduled generation owner became unavailable" or ARGV[7] ' +
+  'redis.call("HSET", KEYS[1], "status", "error", "completedAt", ARGV[2], "error", reason, "steersClosed", "1") ' +
+  'if ARGV[6] == "1" then redis.call("HSET", KEYS[1], "terminalHostActionPending", "1") end ' +
+  'if scheduled then redis.call("PERSIST", KEYS[1]) else redis.call("EXPIRE", KEYS[1], ARGV[8]) end ' +
+  'redis.call("DEL", KEYS[4], KEYS[5]) ' +
   'else redis.call("DEL", KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5]) end ' +
   'return 1';
 
@@ -2064,6 +2070,12 @@ interface PendingChunkAppendBatch {
 }
 
 export class RedisJobStore implements IJobStoreV2 {
+  private retireCompaction?: (job: SerializableJobData) => Promise<void>;
+
+  setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
+    this.retireCompaction = handler;
+  }
+
   readonly providerGuardedStatusTransitions = true as const;
   readonly providerStartOwnership = true as const;
   readonly providerTerminalPersistence = true as const;
@@ -3547,6 +3559,13 @@ export class RedisJobStore implements IJobStoreV2 {
     // Failed index writes leave the running generation available for a later cleanup pass.
     if (observedJob.preserveForScheduleReconcile === true)
       await this.retainScheduleReconcile(streamId, observedJob.createdAt);
+    const retirement = observedJob.compact ? this.retireCompaction : undefined;
+    if (retirement) {
+      const index = isDetachedAgentEventCompletionJob(observedJob)
+        ? KEYS.detachedAgentEventTerminalHostActionJobsV1
+        : KEYS.terminalHostActionJobs;
+      await this.redis.sadd(index, terminalHostActionMember(streamId, observedJob.createdAt));
+    }
     const deleted = await this.redis.eval(
       STALE_JOB_DELETE_LUA,
       9,
@@ -3564,11 +3583,24 @@ export class RedisJobStore implements IJobStoreV2 {
       String(this.ttl.running * 1000),
       String(this.ttl.completed > 0 ? this.ttl.completed : PARKED_RECOVERY_TTL_S),
       String(GENERATION_EPOCH_GRACE_TTL_S),
+      retirement ? '1' : '0',
+      REAPED_JOB_ERROR,
+      String(Math.max(this.ttl.requiresAction, this.ttl.running, PARKED_RECOVERY_TTL_S)),
     );
     if (deleted !== 1) {
       return false;
     }
 
+    if (retirement) {
+      await retirement(observedJob);
+      if (!observedJob.agentEventDeliveryKey) {
+        if (observedJob.preserveForScheduleReconcile) {
+          await this.clearTerminalHostAction(streamId, observedJob.createdAt);
+        } else {
+          await this.deleteJob(streamId, observedJob.createdAt);
+        }
+      }
+    }
     const currentJob = await this.reconcileJobMembership(streamId, {
       previousJob: observedJob,
     });

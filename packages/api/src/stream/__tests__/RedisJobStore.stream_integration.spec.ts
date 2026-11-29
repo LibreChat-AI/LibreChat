@@ -4782,6 +4782,61 @@ describe('RedisJobStore Integration Tests', () => {
       await store.destroy();
     });
 
+    test('another replica retires a dead compaction owner @scenario:replica-reap', async () => {
+      if (!ioredisClient) throw new Error('Redis connection required');
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const owner = new RedisJobStore(ioredisClient);
+      const reaper = new RedisJobStore(ioredisClient, { runningTtl: 1 });
+      const retire = jest.fn();
+      reaper.setCompactionRetirement(retire);
+      const streamId = `compact-stale-${Date.now()}`;
+      await owner.createJob(streamId, 'user', streamId, 'tenant', { compact: true });
+      const createdAt = Date.now() - 10000;
+      await ioredisClient.hset(`stream:{${streamId}}:job`, 'createdAt', String(createdAt));
+      await reaper.cleanup();
+      expect(retire).toHaveBeenCalledWith(
+        expect.objectContaining({ streamId, createdAt, tenantId: 'tenant' }),
+      );
+      expect(await owner.getJob(streamId)).toBeNull();
+      await owner.destroy();
+      await reaper.destroy();
+    });
+
+    test('a second replica retries a failed compaction retirement from the host-action index', async () => {
+      if (!ioredisClient) throw new Error('Redis connection required');
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const { GenerationJobManagerClass } = await import('../GenerationJobManager');
+      const { InMemoryEventTransport } = await import('../implementations/InMemoryEventTransport');
+      const reaper = new RedisJobStore(ioredisClient, { runningTtl: 1 });
+      reaper.setCompactionRetirement(async () => {
+        throw new Error('Mongo unavailable');
+      });
+      const streamId = `compaction-retirement-retry-${Date.now()}`;
+      await reaper.createJob(streamId, 'owner', streamId, 'tenant', { compact: true });
+      const createdAt = Date.now() - 10000;
+      await ioredisClient.hset(`stream:{${streamId}}:job`, 'createdAt', String(createdAt));
+      await reaper.cleanup();
+      await reaper.destroy();
+
+      const store = new RedisJobStore(ioredisClient);
+      const manager = new GenerationJobManagerClass();
+      const retireCompaction = jest.fn();
+      manager.configure({
+        jobStore: store,
+        eventTransport: new InMemoryEventTransport(),
+        retireCompaction,
+      });
+      expect(await store.getTerminalHostActionJobs()).toEqual(
+        expect.arrayContaining([expect.objectContaining({ streamId, createdAt })]),
+      );
+      expect(await manager.retryTerminalHostAction(streamId, createdAt)).toBe(true);
+      expect(retireCompaction).toHaveBeenCalledWith(
+        expect.objectContaining({ streamId, createdAt, tenantId: 'tenant' }),
+      );
+      expect(await store.getJob(streamId)).toBeNull();
+      await manager.destroy();
+    });
+
     test('stale-running reap parks queued steers before deleting the job', async () => {
       if (!ioredisClient) {
         return;
