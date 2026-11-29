@@ -74,7 +74,7 @@ jest.mock('~/Providers/EditorContext', () => {
         },
         [],
       );
-      const conflicts = ReactModule.useRef(new Set<string>());
+      const draftBases = ReactModule.useRef({});
       const codeSession = ReactModule.useRef(0);
       const savedContent = ReactModule.useRef({});
       const endCodeSession = ReactModule.useCallback(() => {
@@ -88,7 +88,7 @@ jest.mock('~/Providers/EditorContext', () => {
         setRejectedCode,
         clearCode: () => {},
         codeSession,
-        conflicts,
+        draftBases,
         endCodeSession,
         savedContent,
       };

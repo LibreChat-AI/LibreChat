@@ -712,6 +712,24 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
     expect(session.buffer.code).toBe('MY REVISED DRAFT');
   });
 
+  it('keeps the original revision if a refetch lands during the debounce', async () => {
+    const view = renderEditor(
+      { ...artifactA, revision: 1 },
+      { current: createModel('CONTENT-A').ed },
+    );
+    type('MY DRAFT');
+    view.select({ ...artifactA, revision: 2, content: 'REMOTE' });
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        revision: 1,
+        original: 'CONTENT-A',
+        updated: 'MY DRAFT',
+      }),
+    );
+  });
+
   it('recognizes a restore before the registry displayed our save @scenario:restore', async () => {
     const view = renderEditor(
       { ...artifactA, revision: 0 },

@@ -331,28 +331,3 @@ export const replaceArtifactContent = (
     replaceRange(originalText, absoluteIndex, absoluteIndex + originalTrimmed.length, updated),
   );
 };
-
-export class ArtifactConflictError extends Error {
-  readonly statusCode = 409;
-  readonly body: { error: string } = { error: 'artifact_revision_conflict' };
-}
-
-export function requireArtifactSave<T>(message: T | null | undefined): T {
-  if (message == null) {
-    throw new ArtifactConflictError();
-  }
-  return message;
-}
-
-/** Run an edit only against the observed artifact and message snapshot. */
-export function prepareArtifactEdit(
-  message: { artifactRevisions?: Record<string, number>; __v?: number },
-  index: number,
-  requested: number | undefined,
-): { index: number; revision: number; version: number | null } {
-  const revision = message.artifactRevisions?.[index] ?? 0;
-  if (requested !== undefined && requested !== revision) {
-    throw new ArtifactConflictError();
-  }
-  return { index, revision, version: message.__v ?? null };
-}

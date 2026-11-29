@@ -50,6 +50,9 @@ interface MutationContextType {
  * It outlives a session: the server's content does not change when the pane
  * closes.
  */
+type DraftBase = { original: string; revision: number; code: string };
+type DraftBases = Record<string, DraftBase | 'conflict' | undefined>;
+
 interface CodeContextType {
   currentCode?: string;
   codeArtifactId?: string;
@@ -59,7 +62,7 @@ interface CodeContextType {
   setRejectedCode: (code: string | undefined, artifactId?: string) => void;
   clearCode: (artifactId: string) => void;
   codeSession: { current: number };
-  conflicts: { current: Set<string> };
+  draftBases: { current: DraftBases };
   endCodeSession: () => void;
   savedContent: SavedContentLedger;
 }
@@ -156,7 +159,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
     retained: Record<string, string>;
   }>({ buffer: {}, retained: {} });
   const [rejectedCode, setRejectedState] = useState<Record<string, string>>({});
-  const conflicts = useRef(new Set<string>());
+  const draftBases = useRef<DraftBases>({});
   const codeSession = useRef(0);
   const savedContent = useRef<Record<string, SavedContent>>({});
 
@@ -214,7 +217,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const endCodeSession = useCallback(() => {
-    conflicts.current.clear();
+    draftBases.current = {};
     codeSession.current += 1;
     setCodeState({ buffer: {}, retained: {} });
     setRejectedState({});
@@ -236,7 +239,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
       setRejectedCode,
       clearCode,
       codeSession,
-      conflicts,
+      draftBases,
       endCodeSession,
       savedContent,
     }),
