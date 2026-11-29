@@ -136,7 +136,7 @@ const stagedWrapper = (skills: string[] = []) => {
 };
 
 const entries = (agentId?: string | null) =>
-  renderHook(() => usePaletteEntries({ conversationId: 'convo-1', agentId }), {
+  renderHook(() => usePaletteEntries({ conversationId: 'convo-1', agentId }).entries, {
     wrapper: stagedWrapper(),
   });
 
@@ -181,7 +181,7 @@ describe('usePaletteEntries', () => {
           conversationId: 'convo-1',
           catalogEnabled: true,
           catalogOpenRevision: revision,
-        }),
+        }).entries,
       { wrapper: stagedWrapper(), initialProps: { revision: 1 } },
     );
 
@@ -412,7 +412,7 @@ describe('usePaletteEntries', () => {
           usePaletteEntries({
             conversationId: 'convo-1',
             favoriteKeys: new Set(['skill:s2']),
-          }),
+          }).entries,
         { wrapper: stagedWrapper() },
       );
       expect(keysOf(result).filter((key) => key.startsWith('skill:'))).toEqual([
@@ -429,7 +429,7 @@ describe('usePaletteEntries', () => {
 
     it('marks a skill on once it is staged', () => {
       const { result } = renderHook(
-        () => usePaletteEntries({ conversationId: 'convo-1', agentId: null }),
+        () => usePaletteEntries({ conversationId: 'convo-1', agentId: null }).entries,
         {
           wrapper: stagedWrapper(['writer']),
         },
@@ -457,7 +457,7 @@ describe('usePaletteEntries', () => {
     it('marks a staged placeholder as non-favoritable before its record loads', () => {
       mockSkills = [];
       const { result } = renderHook(
-        () => usePaletteEntries({ conversationId: 'convo-1', agentId: null }),
+        () => usePaletteEntries({ conversationId: 'convo-1', agentId: null }).entries,
         {
           wrapper: stagedWrapper(['writer']),
         },
@@ -546,7 +546,7 @@ describe('usePaletteEntries', () => {
             agentId: 'agent_1',
             enabled: true,
             toolsEnabled: false,
-          }),
+          }).entries,
         { wrapper: stagedWrapper() },
       );
 

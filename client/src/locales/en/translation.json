@@ -1780,6 +1780,8 @@
   "com_ui_composer_palette_search": "Search tools, skills and servers",
   "com_ui_composer_preview_failed": "Couldn't load a preview of {{0}}",
   "com_ui_composer_preview_file": "Preview {{0}}",
+  "com_ui_composer_retry_files": "Couldn’t load files. Retry",
+  "com_ui_composer_retry_skills": "Couldn’t load all skills. Retry",
   "com_ui_composer_search_files": "Search files",
   "com_ui_composer_search_mcp": "Search MCP servers",
   "com_ui_composer_search_skills": "Search skills",

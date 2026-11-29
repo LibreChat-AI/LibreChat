@@ -1,6 +1,7 @@
 import React, { useId, useRef, useMemo, useState, useEffect } from 'react';
 import {
   Label,
+  Button,
   Radio,
   OGDialog,
   FilterInput,
@@ -95,11 +96,13 @@ function EntryGrid({
   entries,
   query,
   view,
+  retry,
 }: {
   section: 'skill' | 'mcp';
   entries: PaletteEntry[];
   query: string;
   view: View;
+  retry?: () => void;
 }) {
   const localize = useLocalize();
   const { favoriteKeys, toggle } = useToolFavorites();
@@ -127,20 +130,33 @@ function EntryGrid({
   }, [entries, section, query, view, favoriteKeys]);
 
   return (
-    <MarketplaceCatalog
-      items={items}
-      selectedIds={selectedIds}
-      onToggle={(item) => byKey.get(itemKey(item))?.onSelect()}
-      view={view}
-      statusFor={(item) => {
-        const status = byKey.get(itemKey(item))?.status;
-        return status?.label ? status : undefined;
-      }}
-      favoriteKeys={favoriteKeys}
-      onToggleFavorite={toggle}
-      emptyKey={view === 'marketplace' || query !== '' ? 'com_ui_composer_no_results' : undefined}
-      ariaLabel={localize(TITLE[section])}
-    />
+    <>
+      {retry && (
+        <div role="status">
+          <Button variant="outline" size="sm" onClick={retry}>
+            {localize('com_ui_composer_retry_skills')}
+          </Button>
+        </div>
+      )}
+      {(!retry || items.length > 0) && (
+        <MarketplaceCatalog
+          items={items}
+          selectedIds={selectedIds}
+          onToggle={(item) => byKey.get(itemKey(item))?.onSelect()}
+          view={view}
+          statusFor={(item) => {
+            const status = byKey.get(itemKey(item))?.status;
+            return status?.label ? status : undefined;
+          }}
+          favoriteKeys={favoriteKeys}
+          onToggleFavorite={toggle}
+          emptyKey={
+            view === 'marketplace' || query !== '' ? 'com_ui_composer_no_results' : undefined
+          }
+          ariaLabel={localize(TITLE[section])}
+        />
+      )}
+    </>
   );
 }
 
@@ -213,6 +229,7 @@ export function CatalogContent({
 
 interface CatalogProps {
   section: CatalogSection | null;
+  retrySkills?: () => void;
   onClose: () => void;
   entries: PaletteEntry[];
   onAttach: (file: TFile) => void;
@@ -229,6 +246,7 @@ interface CatalogProps {
 export default function Catalog({
   section,
   onClose,
+  retrySkills,
   entries,
   onAttach,
   returnFocusRef,
@@ -305,7 +323,13 @@ export default function Catalog({
           {current === 'files' ? (
             <FileGrid query={query} view={fileView} onAttach={onAttach} />
           ) : (
-            <EntryGrid section={current} entries={entries} query={query} view={view} />
+            <EntryGrid
+              retry={current === 'skill' ? retrySkills : undefined}
+              section={current}
+              entries={entries}
+              query={query}
+              view={view}
+            />
           )}
         </CatalogContent>
       )}

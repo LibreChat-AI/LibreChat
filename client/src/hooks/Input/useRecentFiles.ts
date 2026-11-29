@@ -19,6 +19,8 @@ export default function useRecentFiles(
   search = '',
 ): {
   files: TFile[];
+  loading: boolean;
+  retry?: () => void;
   attach: (file: TFile) => void;
 } {
   const { data: startupConfig } = useGetStartupConfig();
@@ -26,10 +28,13 @@ export default function useRecentFiles(
     startupConfig?.interface?.composerRecentFiles ?? DEFAULT_COMPOSER_RECENT_FILES;
   const query = search.trim().toLowerCase();
   const searching = query.length > 0;
-  const { data: recent } = useGetRecentFiles(recentFileCount, {
+  const recentQuery = useGetRecentFiles(recentFileCount, {
     enabled: enabled && !searching,
   });
-  const { data: all } = useGetFiles<TFile[]>({ enabled: enabled && searching });
+  const allQuery = useGetFiles<TFile[]>({ enabled: enabled && searching });
+  const active = searching ? allQuery : recentQuery;
+  const { data: all } = allQuery;
+  const { data: recent } = recentQuery;
   const attach = useAttachExisting(context);
 
   const files = useMemo(() => {
@@ -39,5 +44,10 @@ export default function useRecentFiles(
     return recent ?? [];
   }, [searching, query, all, recent]);
 
-  return { files, attach };
+  return {
+    files,
+    attach,
+    loading: enabled && active.isInitialLoading,
+    retry: enabled && active.isError ? active.refetch : undefined,
+  };
 }
