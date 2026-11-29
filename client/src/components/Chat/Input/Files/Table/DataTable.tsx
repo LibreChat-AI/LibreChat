@@ -91,9 +91,9 @@ export default function DataTable({
     },
     [deleteFiles],
   );
-  const columns = useColumns();
   const [sorting, setSorting] = useState<SortingState>([{ id: 'updatedAt', desc: true }]);
   const isSmallScreen = useMediaQuery('(max-width: 639px)');
+  const columns = useColumns(isSmallScreen);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -167,13 +167,13 @@ export default function DataTable({
           surface="dialog"
           containerClassName="min-w-0 flex-1"
         />
-        <div className="relative grid min-w-0">
+        <div className="grid min-w-0">
           <div
             aria-hidden={bulk}
             inert={bulk ? '' : undefined}
             className={cn(
-              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center gap-2 transition-opacity ease-out motion-reduce:transition-none',
-              bulk && 'absolute inset-0 opacity-0',
+              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center justify-end gap-2 transition-opacity ease-out motion-reduce:transition-none',
+              bulk && 'opacity-0',
             )}
           >
             <Controls table={table} />
@@ -182,8 +182,8 @@ export default function DataTable({
             aria-hidden={!bulk}
             inert={!bulk ? '' : undefined}
             className={cn(
-              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center gap-2 transition-opacity ease-out motion-reduce:transition-none',
-              !bulk && 'absolute inset-0 opacity-0',
+              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center justify-end gap-2 transition-opacity ease-out motion-reduce:transition-none',
+              !bulk && 'opacity-0',
             )}
           >
             <span className="text-text-secondary text-sm" role="status">
@@ -300,6 +300,7 @@ export default function DataTable({
                           >
                             {cell.column.id === 'actions' ? (
                               <Actions
+                                narrow={isSmallScreen}
                                 file={row.original}
                                 onDelete={remove}
                                 deleting={isDeleting}

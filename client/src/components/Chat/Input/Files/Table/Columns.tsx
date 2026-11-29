@@ -2,8 +2,8 @@ import { useMemo } from 'react';
 import { atom, useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { FileContext } from 'librechat-data-provider';
+import { FileIcon, Checkbox, TooltipAnchor } from '@librechat/client';
 import { ImagePreview, getFileType } from '@librechat/chat/components';
-import { FileIcon, Checkbox, TooltipAnchor, useMediaQuery } from '@librechat/client';
 import type { ColumnDef } from '@tanstack/react-table';
 import type { TFile } from 'librechat-data-provider';
 import { formatFileSize } from '~/utils';
@@ -53,10 +53,9 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
   );
 }
 
-export function useColumns(): ColumnDef<TFile>[] {
+export function useColumns(narrow: boolean): ColumnDef<TFile>[] {
   const localize = useLocalize();
   const { i18n } = useTranslation();
-  const narrow = useMediaQuery('(max-width: 639px)');
   return useMemo(() => {
     const formatter = new Intl.DateTimeFormat(i18n.language, {
       day: 'numeric',

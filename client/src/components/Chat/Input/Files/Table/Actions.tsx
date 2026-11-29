@@ -5,7 +5,6 @@ import { apiBaseUrl, FileSources, checkOpenAIStorage } from 'librechat-data-prov
 import {
   Button,
   TooltipAnchor,
-  useMediaQuery,
   OGDialog,
   OGDialogContent,
   OGDialogHeader,
@@ -24,14 +23,15 @@ import Confirm from './Confirm';
 export default function Actions({
   file,
   onDelete,
+  narrow,
   deleting,
 }: {
   file: TFile;
+  narrow: boolean;
   onDelete: (files: TFile[]) => Promise<void>;
   deleting: boolean;
 }) {
   const localize = useLocalize();
-  const narrow = useMediaQuery('(max-width: 639px)');
   const { showToast } = useToastContext();
   const [dialog, setDialog] = useState<'details' | 'preview'>();
   const details = useRef<HTMLButtonElement>(null);
