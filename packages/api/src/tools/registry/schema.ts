@@ -1,3 +1,10 @@
+/**
+ * Largest `maxLength` a tool parameter schema may declare. Providers reject the whole request
+ * when a tool schema exceeds it (Bedrock: `'maxLength' must not exceed 10000`), so a longer
+ * limit is left out of the schema and enforced by the tool's handler instead.
+ */
+export const MAX_TOOL_SCHEMA_STRING_LENGTH = 10_000;
+
 /** Extended JSON Schema type that includes standard validation keywords */
 export type ExtendedJsonSchema = {
   type?: 'string' | 'number' | 'integer' | 'float' | 'boolean' | 'array' | 'object' | 'null';

@@ -172,6 +172,7 @@ import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
+import { clampToolSurface } from '~/tools/clamp';
 import { isUserProvided } from '~/utils/common';
 
 /** Expected shape of JSON tool search results */
@@ -3007,11 +3008,13 @@ export async function createRun({
     }
 
     const reasoningKey = getReasoningKey(provider, llmConfig, agent.endpoint, agent.reasoningKey);
+    /** Every schema the model sees leaves LibreChat here; see `clampToolSurface`. */
+    const modelToolSurface = clampToolSurface({ toolDefinitions, toolRegistry });
     const agentInput: AgentInputs = {
       provider,
       endpoint: agent.endpoint ?? provider,
       reasoningKey,
-      toolDefinitions,
+      toolDefinitions: modelToolSurface.toolDefinitions,
       agentId: agent.id,
       tools,
       clientOptions: llmConfig,
@@ -3023,7 +3026,7 @@ export async function createRun({
           promptCache: 'promptCache' in llmConfig && llmConfig.promptCache === true,
         }) || undefined,
       name: agent.name ?? undefined,
-      toolRegistry,
+      toolRegistry: modelToolSurface.toolRegistry,
       maxContextTokens,
       useLegacyContent: agent.useLegacyContent ?? false,
       vision: agent.vision,
@@ -3135,14 +3138,21 @@ export async function createRun({
       agentInput.maxSubagentDepth = MAX_SUBAGENT_DEPTH;
     }
     if (activeSubagentTasks != null) {
-      agentInput.toolDefinitions = registerBackgroundTaskTool({
+      const withBackgroundTool = registerBackgroundTaskTool({
         toolRegistry: agentInput.toolRegistry,
         toolDefinitions: agentInput.toolDefinitions,
         subagentCompletionWakeups: agentUsesSubagentCompletionWakeups(
           activeSubagentTasks,
           agent.id,
         ),
-      }).toolDefinitions;
+      });
+      /** The poll tool is injected after `buildAgentInput` clamped the surface. */
+      const modelToolSurface = clampToolSurface({
+        toolDefinitions: withBackgroundTool.toolDefinitions,
+        toolRegistry: agentInput.toolRegistry,
+      });
+      agentInput.toolDefinitions = modelToolSurface.toolDefinitions;
+      agentInput.toolRegistry = modelToolSurface.toolRegistry;
     }
     agentInputs.push(agentInput);
   }

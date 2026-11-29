@@ -1,0 +1,189 @@
+import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import { MAX_TOOL_SCHEMA_STRING_LENGTH } from './registry/schema';
+
+type SchemaValue = string | number | boolean | null | SchemaValue[] | SchemaNode;
+type SchemaNode = { [key: string]: SchemaValue | undefined };
+
+/** Keywords whose value is a subschema, or a list of subschemas (`items` may be either). */
+const SUBSCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
+  'items',
+  'prefixItems',
+  'additionalItems',
+  'additionalProperties',
+  'unevaluatedItems',
+  'unevaluatedProperties',
+  'contains',
+  'propertyNames',
+  'not',
+  'if',
+  'then',
+  'else',
+  'allOf',
+  'anyOf',
+  'oneOf',
+]);
+
+/** Keywords whose value maps names to subschemas. */
+const SUBSCHEMA_MAP_KEYWORDS: ReadonlySet<string> = new Set([
+  'properties',
+  'patternProperties',
+  'dependentSchemas',
+  '$defs',
+  'definitions',
+]);
+
+/** Clamped results by source node: a node shared within a schema maps to one copy. */
+type ClampMemo = Map<SchemaNode, SchemaNode>;
+
+function isSchemaNode(value: SchemaValue | undefined): value is SchemaNode {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function clampSubschema(value: SchemaValue | undefined, memo: ClampMemo): SchemaValue | undefined {
+  if (Array.isArray(value)) {
+    return clampList(value, memo);
+  }
+  return isSchemaNode(value) ? clampNode(value, memo) : value;
+}
+
+function clampList(list: SchemaValue[], memo: ClampMemo): SchemaValue[] {
+  let next: SchemaValue[] | undefined;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const clamped = isSchemaNode(item) ? clampNode(item, memo) : item;
+    if (clamped !== item) {
+      next ??= list.slice();
+      next[i] = clamped;
+    }
+  }
+  return next ?? list;
+}
+
+function clampMap(map: SchemaNode, memo: ClampMemo): SchemaNode {
+  let next: SchemaNode | undefined;
+  for (const key of Object.keys(map)) {
+    const value = map[key];
+    const clamped = isSchemaNode(value) ? clampNode(value, memo) : value;
+    if (clamped !== value) {
+      next ??= { ...map };
+      next[key] = clamped;
+    }
+  }
+  return next ?? map;
+}
+
+function clampKeyword(
+  key: string,
+  value: SchemaValue | undefined,
+  memo: ClampMemo,
+): SchemaValue | undefined {
+  if (key === 'maxLength') {
+    return typeof value === 'number' && value > MAX_TOOL_SCHEMA_STRING_LENGTH
+      ? MAX_TOOL_SCHEMA_STRING_LENGTH
+      : value;
+  }
+  if (SUBSCHEMA_KEYWORDS.has(key)) {
+    return clampSubschema(value, memo);
+  }
+  if (SUBSCHEMA_MAP_KEYWORDS.has(key) && isSchemaNode(value)) {
+    return clampMap(value, memo);
+  }
+  return value;
+}
+
+/**
+ * Copy-on-write: a node is copied only when something under it changes, so an unchanged
+ * schema keeps its identity. The memo entry is set before descending, so a cyclic reference
+ * resolves to its source node instead of recursing forever.
+ */
+function clampNode(node: SchemaNode, memo: ClampMemo): SchemaNode {
+  const known = memo.get(node);
+  if (known != null) {
+    return known;
+  }
+  memo.set(node, node);
+  let next: SchemaNode | undefined;
+  for (const key of Object.keys(node)) {
+    const value = node[key];
+    const clamped = clampKeyword(key, value, memo);
+    if (clamped !== value) {
+      next ??= { ...node };
+      next[key] = clamped;
+    }
+  }
+  const result = next ?? node;
+  memo.set(node, result);
+  return result;
+}
+
+/**
+ * Returns `schema` with every `maxLength` above `MAX_TOOL_SCHEMA_STRING_LENGTH` lowered to it,
+ * walking subschemas only (so a `default` or `enum` value shaped like a schema is left alone).
+ * The input is never written to: changed nodes are copied, and a schema that needs no change
+ * is returned as the same object.
+ */
+export function clampSchemaMaxLength<T extends SchemaNode>(schema: T): T {
+  return clampNode(schema, new Map()) as T;
+}
+
+function clampToolDefinition(definition: LCTool, clamped: Map<LCTool, LCTool>): LCTool {
+  const known = clamped.get(definition);
+  if (known != null) {
+    return known;
+  }
+  const { parameters } = definition;
+  const nextParameters = parameters == null ? parameters : clampSchemaMaxLength(parameters);
+  const result =
+    nextParameters === parameters ? definition : { ...definition, parameters: nextParameters };
+  clamped.set(definition, result);
+  return result;
+}
+
+function clampDefinitions(definitions: LCTool[], clamped: Map<LCTool, LCTool>): LCTool[] {
+  let next: LCTool[] | undefined;
+  for (let i = 0; i < definitions.length; i++) {
+    const definition = definitions[i];
+    const result = clampToolDefinition(definition, clamped);
+    if (result !== definition) {
+      next ??= definitions.slice();
+      next[i] = result;
+    }
+  }
+  return next ?? definitions;
+}
+
+function clampRegistry(
+  registry: LCToolRegistry | undefined,
+  clamped: Map<LCTool, LCTool>,
+): LCToolRegistry | undefined {
+  if (registry == null) {
+    return registry;
+  }
+  let next: LCToolRegistry | undefined;
+  for (const [name, definition] of registry) {
+    const result = clampToolDefinition(definition, clamped);
+    if (result !== definition) {
+      next ??= new Map(registry);
+      next.set(name, result);
+    }
+  }
+  return next ?? registry;
+}
+
+/**
+ * Clamps the tool definitions and registry an agent hands to the model, at the boundary where
+ * they leave LibreChat. Third-party schemas (MCP servers, OpenAPI actions) cannot be fixed at
+ * their source, and providers reject the whole request over one oversized `maxLength`. Tool
+ * execution keeps the original schemas, so each tool's real limit is still enforced by the
+ * tool itself. An unchanged definition, list, or registry is returned as the same object, and
+ * a definition shared by the list and the registry maps to one copy.
+ */
+export function clampToolSurface(surface: {
+  toolDefinitions: LCTool[];
+  toolRegistry: LCToolRegistry | undefined;
+}): { toolDefinitions: LCTool[]; toolRegistry: LCToolRegistry | undefined } {
+  const clamped = new Map<LCTool, LCTool>();
+  const toolDefinitions = clampDefinitions(surface.toolDefinitions, clamped);
+  const toolRegistry = clampRegistry(surface.toolRegistry, clamped);
+  return { toolDefinitions, toolRegistry };
+}
