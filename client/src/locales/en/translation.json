@@ -985,6 +985,8 @@
   "com_files_confirm_delete_named": "Move {{0}} to Trash?",
   "com_files_unnamed": "Unnamed file",
   "com_files_tab_files": "Files",
+  "com_files_stored_in": "Stored in",
+  "com_files_used_for": "Used for",
   "com_files_code_workspace": "Code workspace",
   "com_files_code_snapshot": "Code workspace snapshot",
   "com_files_storage_server": "LibreChat server",
