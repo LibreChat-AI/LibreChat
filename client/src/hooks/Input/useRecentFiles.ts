@@ -4,6 +4,8 @@ import type { AttachExistingContext } from '~/hooks/Files/useAttachExisting';
 import { useFileCatalogPreview, useGetRecentFiles, useGetStartupConfig } from '~/data-provider';
 import useAttachExisting from '~/hooks/Files/useAttachExisting';
 
+const NO_FILES: TFile[] = [];
+
 /** Recent uploads while idle, or the first matching catalog page while searching. */
 export default function useRecentFiles(
   enabled: boolean,
@@ -28,7 +30,7 @@ export default function useRecentFiles(
   const attach = useAttachExisting(context);
 
   return {
-    files: (searching ? preview.data?.files : recentQuery.data) ?? [],
+    files: (searching ? preview.data?.files : recentQuery.data) ?? NO_FILES,
     attach,
     loading: enabled && active.isInitialLoading,
     retry: enabled && active.isError ? active.refetch : undefined,

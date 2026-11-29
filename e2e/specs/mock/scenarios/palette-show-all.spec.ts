@@ -164,13 +164,27 @@ test.describe('composer palette show all', () => {
       await pending;
       await route.fulfill({ json: [] });
     });
+    let releaseServers!: () => void;
+    const scrolling = new Promise<void>((resolve) => {
+      releaseServers = resolve;
+    });
+    await page.route('**/api/mcp/servers', async (route) => {
+      const response = await route.fetch();
+      await scrolling;
+      await route.fulfill({ response });
+    });
     try {
       await gotoMockChat(page);
       await useMockEndpoint(page);
       await openPalette(page);
+      await expect(palette(page).getByRole('columnheader', { name: 'Your files' })).toBeVisible();
       await scrollToFiles(page);
+      releaseServers();
+      await expect(palette(page).getByRole('columnheader', { name: 'MCP Servers' })).toBeVisible();
+      await expect(palette(page).locator('[data-row-key="h:files"]')).toHaveCount(1);
       await openShowAll(page, 'Your files', 'Your files');
     } finally {
+      releaseServers();
       resume();
     }
   });
