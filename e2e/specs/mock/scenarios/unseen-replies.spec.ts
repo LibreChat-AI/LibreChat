@@ -146,6 +146,34 @@ test.describe('unseen replies', () => {
     return match ? Number(match[1]) : 0;
   }
 
+  test('counts a collapsed project reply at startup @scenario:collapsed-project-reply-at-startup', async ({
+    page,
+  }) => {
+    const id = conversationId();
+    const stamp = now().toISOString();
+    const row = {
+      conversationId: id,
+      title: 'Reply inside a collapsed project',
+      chatProjectId: randomUUID(),
+      lastResponseAt: stamp,
+      updatedAt: stamp,
+      endpoint: 'openAI',
+    };
+    await enableUnseenBadge(page);
+    await page.route(
+      (url) => url.pathname === '/api/convos',
+      async (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        const scoped = params.has('projectId') || params.has('pinned');
+        await route.fulfill({ json: { conversations: scoped ? [] : [row], nextCursor: null } });
+      },
+    );
+    await page.goto(NEW_CHAT_PATH);
+    await openSidebar(page);
+    await expect.poll(() => titleCount(page)).toBe(1);
+    await expect(page.getByTestId('convo-item').filter({ hasText: row.title })).toHaveCount(0);
+  });
+
   test('opening a conversation clears its dot and the title count @scenario:open-conversation-clears-dot-and-title-count', async ({
     page,
   }) => {
