@@ -89,7 +89,7 @@ export default function Trash() {
       id="my-files-trash-list"
       tabIndex={-1}
       aria-label={localize('com_files_trash')}
-      className="border-border-light mt-[calc(max(2.25rem,var(--theme-button-height-sm,2.25rem))_+_0.75rem)] min-h-0 flex-1 overflow-y-auto rounded-md border"
+      className="border-border-light min-h-0 flex-1 overflow-y-auto rounded-md border"
     >
       {(restore.isError || purge.isError || Boolean(restore.data?.failed.length)) && (
         <Alert variant="error">{localize('com_files_trash_change_error')}</Alert>
