@@ -12,9 +12,20 @@ import type {
 import type { TriggerRunReservation, TriggerRunClaim, ScheduleRunRef } from '~/types/triggerRun';
 import type { DuplicateKeyError } from './triggerRun';
 import { createTriggerRuns, ACTIVE_RUN_STATUSES, DUPLICATE_KEY } from './triggerRun';
+import { createIndexesWithRetry, buildIndexWithRetry } from '~/utils/retry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { unchangedRunGrant } from './runGrant';
+import logger from '~/config/winston';
+
+/**
+ * The run indexes earlier releases declared, by the names they were deployed under. Each held
+ * a schedule rule on every row, so a row with no `scheduleId` was held to it as a null and a
+ * subscription's row could not be written beside it. `occurrence` and `active` hold the rules now.
+ */
+const RETIRED_RUN_INDEXES = ['scheduleId_1_scheduledFor_1', 'scheduleId_1'] as const;
+
+/** The server's code for a drop that names an index the collection does not have. */
+const INDEX_NOT_FOUND = 27;
 
 /**
  * Tolerance for inter-replica wall-clock skew on the worker-clock lease
@@ -310,15 +321,51 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     delivery: { event: { occurredAt: new Date(scheduledFor).getTime() } },
   });
 
+  /** Drops one run index by name. An index already gone, as when a peer replica starting
+   *  beside this one dropped it first, is the outcome asked for. */
+  async function drop(name: string): Promise<void> {
+    try {
+      // eslint-disable-next-line no-restricted-syntax -- Index DDL; tenant isolation scopes reads and writes, not index drops.
+      await ScheduleRun().collection.dropIndex(name);
+    } catch (error) {
+      if ((error as { code?: number })?.code !== INDEX_NOT_FOUND) throw error;
+    }
+  }
+
+  /**
+   * Drops the run indexes earlier releases declared, where the collection still has them.
+   * Kept for good: a database first upgraded years from now still carries them, and a replica
+   * still on a release that declares them builds them again when it restarts. A drop that
+   * fails is logged and left for the next start: the schedule rules are held by the
+   * schedule-only indexes either way, so the engine need not wait on it.
+   */
+  async function retire(): Promise<void> {
+    const listed = (await ScheduleRun().listIndexes()) as Array<{ name?: string }>;
+    const present = new Set(listed.map((index) => index.name));
+    for (const name of RETIRED_RUN_INDEXES) {
+      if (!present.has(name)) continue;
+      try {
+        await buildIndexWithRetry(() => drop(name), `dropIndex(ScheduleRun.${name})`);
+      } catch (error) {
+        const code = (error as { code?: number })?.code;
+        logger.error(
+          `[schedules] run index ${name} was not dropped (code ${code ?? 'unknown'}): event subscription runs are refused until it is`,
+        );
+      }
+    }
+  }
+
   /**
    * Explicitly builds the Schedule/ScheduleRun indexes. Required because
    * `MONGO_AUTO_INDEX=false` disables Mongoose's automatic index creation —
    * without this the unique idempotency index and the TTL retention index would
-   * never exist. Called once before the engine starts.
+   * never exist. Called once before the engine starts. The retired run indexes go only
+   * after the build, so each schedule rule is held by an index throughout.
    */
   async function ensureScheduleIndexes(): Promise<void> {
     await createIndexesWithRetry(Schedule());
     await createIndexesWithRetry(ScheduleRun());
+    await retire();
   }
 
   async function createSchedule(data: Partial<ISchedule>): Promise<ISchedule> {

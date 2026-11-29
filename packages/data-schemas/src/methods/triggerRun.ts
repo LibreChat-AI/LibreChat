@@ -76,9 +76,11 @@ function matchesRunDuplicate(error: unknown, indexes: readonly Unique[]): boolea
 }
 
 /**
- * The schedule rules, each held by its legacy index and by the schedule-only index that
- * succeeds it. Both exist until the release after this one drops the legacy pair, so a
- * conflict may be raised by either.
+ * The schedule rules, each under the schedule-only index that holds it and under the index
+ * earlier releases held it by. `ensureScheduleIndexes` drops the earlier pair, but a drop the
+ * database refuses leaves it, and a replica still on a release that declares it builds it again
+ * when it restarts. Where both stand the server names the one built first, so a conflict
+ * under either name is the same rule.
  */
 const OCCURRENCE: readonly Unique[] = [
   { fields: ['scheduleId', 'scheduledFor'], name: 'scheduleId_1_scheduledFor_1' },
@@ -114,9 +116,9 @@ type Listed = { key?: Record<string, unknown>; unique?: boolean; partialFilterEx
 
 /**
  * Whether an index would hold a row with no `scheduleId` to a schedule rule: a unique index on
- * `scheduleId` whose filter does not require one, as the two legacy indexes are. A
- * subscription's row has no `scheduleId`, so under such an index it would collide, as a null,
- * with every other row that has none.
+ * `scheduleId` whose filter does not require one, as the two that earlier releases declared
+ * are. A subscription's row has no `scheduleId`, so under such an index it would collide, as a
+ * null, with every other row that has none.
  */
 function holdsUnscheduled(index: Listed): boolean {
   const filter = index.partialFilterExpression as Record<string, unknown> | undefined;
@@ -434,9 +436,10 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
 
   /**
    * Whether a subscription's row may be inserted: the schedule-only indexes are built and no
-   * index left would hold a row with no `scheduleId` to a schedule's rule. Asked before each
-   * such insert until it holds, then remembered. Requiring the new indexes as well as the
-   * legacy ones' absence keeps a collection whose indexes are not built yet from passing.
+   * index would hold a row with no `scheduleId` to a schedule's rule. `ensureScheduleIndexes`
+   * leaves the collection so. Asked before each such insert until it holds, then remembered.
+   * Requiring the schedule-only indexes as well keeps a collection whose indexes are not built
+   * yet from passing.
    */
   async function writable(): Promise<boolean> {
     if (open) return true;

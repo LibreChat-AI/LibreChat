@@ -12,6 +12,7 @@ import {
 import {
   logger,
   createModels,
+  createMethods,
   tenantStorage,
   createTriggerRuns,
   createConnections,
@@ -206,10 +207,9 @@ beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
   createModels(mongoose);
+  // The indexes the schema declares: neither of the two earlier releases held every row by, so
+  // a subscription's runs can be put on record. The tests of a collection that has them build them.
   await mongoose.models.ScheduleRun.init();
-  // As the release that drops the two indexes covering every row leaves the collection, so a
-  // subscription's runs can be put on record. The tests of the time before put them back.
-  await legacy(false);
 }, DB_SETUP_TIMEOUT_MS);
 
 const LEGACY = [
@@ -1266,18 +1266,18 @@ describe("a subscription's runs on record", () => {
     }
   });
 
-  it('refuses every delivery against the indexes this release builds at startup', async () => {
+  it('runs a delivery against the indexes a start leaves on a collection an earlier release built', async () => {
     const ScheduleRun = mongoose.models.ScheduleRun;
     await ScheduleRun.collection.dropIndexes();
-    // What the server builds: every index the schema declares, the two legacy ones included.
-    await ScheduleRun.createIndexes();
-    host = build();
+    await legacy(true);
     try {
+      // What the server does before its scheduler starts.
+      await createMethods(mongoose).ensureScheduleIndexes();
+      host = build();
       const subscription = await made();
-      const req = delivery(subscription.id);
-      expect(await refusal(inputFor(req))).toBe('blocked');
-      expect(await row(subscription, req)).toBeNull();
-      expect(await ScheduleRun.countDocuments({ kind: 'subscription' })).toBe(0);
+      const { req } = await started(subscription);
+      expect(await row(subscription, req)).toMatchObject({ status: 'started' });
+      expect(await ScheduleRun.countDocuments({ kind: 'subscription' })).toBe(1);
     } finally {
       await legacy(false);
     }

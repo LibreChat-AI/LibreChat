@@ -31,10 +31,9 @@ beforeAll(async () => {
   await mongoose.connect(mongoServer.getUri());
   createModels(mongoose);
   ScheduleRun = mongoose.models.ScheduleRun as Model<IScheduleRunDocument>;
+  // The indexes the schema declares: neither of the two earlier releases held every row by.
+  // The tests of a collection that still has them build them.
   await ScheduleRun.init();
-  // As the release after this one leaves the collection: a subscription's row is written only
-  // once the two legacy indexes are gone. The tests that need them build them again.
-  await legacy(false);
 }, DB_SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -51,7 +50,7 @@ beforeEach(async () => {
   runs = createTriggerRuns(mongoose);
 });
 
-/** The two indexes that cover every row, which this release builds and the next one drops. */
+/** The two indexes that cover every row, which earlier releases declared and a start drops. */
 const LEGACY: Array<{
   key: Record<string, 1>;
   name: string;
@@ -125,7 +124,7 @@ const skipped: ScheduleMCPOutcome = {
 describe('the indexes a run row is held by', () => {
   afterEach(() => legacy(false));
 
-  it('builds every unique index this release declares, the legacy pair included', async () => {
+  it('builds every unique index the schema declares, the legacy pair not among them', async () => {
     await ScheduleRun.collection.dropIndexes();
     await ScheduleRun.createIndexes();
 
@@ -154,16 +153,6 @@ describe('the indexes a run row is held by', () => {
         name: 'occurrence',
         key: { scheduledFor: 1, scheduleId: 1 },
         partialFilterExpression: { scheduleId: { $exists: true } },
-      },
-      {
-        name: 'scheduleId_1',
-        key: { scheduleId: 1 },
-        partialFilterExpression: { status: 'started' },
-      },
-      {
-        name: 'scheduleId_1_scheduledFor_1',
-        key: { scheduleId: 1, scheduledFor: 1 },
-        partialFilterExpression: undefined,
       },
     ]);
   });
