@@ -3,7 +3,12 @@ import type { useStore } from 'jotai';
 import type { StreamStatusResponse, GenerationProtocolVersion } from '../../../core';
 import type useSteerConvert from '../../steering/useSteerConvert';
 import type { ChatMessageCache } from '../../chat/host';
-import { parkDetachedRunEnd, isDetachedRunManual, detachedRunByConvoId } from '../../steer/queue';
+import {
+  settleFirstQueue,
+  parkDetachedRunEnd,
+  isDetachedRunManual,
+  detachedRunByConvoId,
+} from '../../steer/queue';
 import { settleFinishedSteers, isQueuedTurnSuccessorOwed } from '../../../core';
 import { revealedQueuedTurnFamily } from '../../steer/atoms';
 
@@ -78,13 +83,23 @@ export function settleFinishedRun({
   // A terminal outcome identifies the generation even if its reply replaced an existing row.
   // Legacy or expired outcomes can only be inferred from rows returned by a fresh server read.
   const detachedFamily = detachedRunByConvoId(conversationId);
+  const terminal = streamStatus.terminalOutcome;
+  if (
+    terminal?.clientRequestId &&
+    settleFirstQueue(jotaiStore, terminal.clientRequestId, conversationId)
+  ) {
+    jotaiStore.set(detachedFamily, {
+      clientRequestId: terminal.clientRequestId,
+      userMessageId: terminal.userMessageId,
+      generationCreatedAt: terminal.createdAt,
+    });
+  }
   const detachedRun = jotaiStore.get(detachedFamily);
   if (detachedRun == null) return;
   if (isDetachedRunManual(jotaiStore.get, conversationId, detachedRun)) {
     jotaiStore.set(detachedFamily, null);
     return;
   }
-  const terminal = streamStatus.terminalOutcome;
   if (terminal && terminal.status !== 'complete') {
     parkDetachedRunEnd(jotaiStore, conversationId, detachedRun, undefined, terminal);
     return;

@@ -59,6 +59,9 @@ export type { RevealedQueuedTurn } from './react/steer/atoms';
 export {
   runEndByIndex,
   resetQueueFamilies,
+  detachFirstQueue,
+  settleFirstQueue,
+  requestDetachedResume,
   isDetachedRunManual,
   parkDetachedRunEnd,
   settleDetachedRun,

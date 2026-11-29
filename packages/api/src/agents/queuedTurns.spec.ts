@@ -344,6 +344,8 @@ describe('Agent queued-turn continuation', () => {
           clientRequestId: 'trigger-1',
           generationId: 'conversation-1',
           generationCreatedAt: NOW + 1,
+          userMessageId: 'admitted-user',
+          responseMessageId: 'admitted-reply',
         },
       ),
     ).resolves.toBe(true);
@@ -355,6 +357,8 @@ describe('Agent queued-turn continuation', () => {
         admissionId: 'trigger-1',
         generationId: 'conversation-1',
         generationCreatedAt: NOW + 1,
+        userMessageId: 'admitted-user',
+        responseMessageId: 'admitted-reply',
         effectivePredecessorCreatedAt: NOW,
       }),
     );

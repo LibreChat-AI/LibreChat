@@ -73,6 +73,19 @@ describe('resolveDetachedRunEnd', () => {
     expect(resolveDetachedRunEnd(CONVO_ID, left, [response()])).toBeNull();
   });
 
+  it('uses the confirmed reply when the first stream frame was missed', () => {
+    const left = run({
+      userMessageId: 'optimistic',
+      confirmedResponseMessageId: 'response-1',
+      clientRequestId: 'request',
+    });
+    expect(resolveDetachedRunEnd(CONVO_ID, left, [response()], terminal)?.outcome).toBe(
+      'completed',
+    );
+    expect(resolveDetachedRunEnd(CONVO_ID, left, [response()])?.outcome).toBe('completed');
+    expect(resolveDetachedRunEnd(CONVO_ID, left, [response({ messageId: 'other' })])).toBeNull();
+  });
+
   it('keeps regenerations and mismatched terminal records manual', () => {
     expect(resolveDetachedRunEnd(CONVO_ID, run({ isRegenerate: true }), [response()])).toBeNull();
     expect(

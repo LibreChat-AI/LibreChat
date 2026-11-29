@@ -35,6 +35,8 @@ export interface AgentQueuedTurnFailure {
 }
 
 export interface AgentQueuedTurnTerminalReceipt {
+  userMessageId?: string;
+  responseMessageId?: string;
   outcome: 'admitted' | 'cancelled' | 'dead';
   settledAt: Date;
   admissionId?: string;

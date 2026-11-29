@@ -2767,6 +2767,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             clientRequestId,
             generationId: streamId,
             generationCreatedAt: jobCreatedAt,
+            userMessageId: preallocatedUserMessageId,
+            responseMessageId: preallocatedResponseMessageId,
           });
           sendGenerationStarted();
         }
