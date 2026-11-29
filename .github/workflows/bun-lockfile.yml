@@ -1,0 +1,26 @@
+name: Bun Lockfile
+
+on:
+  pull_request:
+    paths:
+      - '**/package.json'
+      - 'bun.lock'
+      - '.bun-version'
+      - '.npmrc'
+      - 'bunfig.toml'
+      - '.github/workflows/bun-lockfile.yml'
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  frozen-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
