@@ -6150,6 +6150,15 @@ export enum ErrorTypes {
    */
   OUTPUT_BUDGET_EXHAUSTED = 'output_budget_exhausted',
   /**
+   * Model stopped without writing any answer text because it could not form a valid tool call
+   * (Gemini's `MALFORMED_FUNCTION_CALL` and related finish reasons)
+   */
+  MODEL_TOOL_CALL_FAILED = 'model_tool_call_failed',
+  /**
+   * Model stopped for an unusual reason without writing any answer text
+   */
+  MODEL_NO_ANSWER = 'model_no_answer',
+  /**
    * SSE stream 404 — job completed, expired, or was deleted before the subscriber connected
    */
   STREAM_EXPIRED = 'stream_expired',
