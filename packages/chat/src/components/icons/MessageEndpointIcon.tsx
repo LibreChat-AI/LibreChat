@@ -33,14 +33,12 @@ function MessageEndpointIconBody(props: IconProps): ReactNode {
           }}
           className={cn('overflow-hidden', props.className ?? '')}
         >
-          <div className="h-full w-full overflow-hidden rounded-full">
-            <img
-              className="avatar-stroke h-full w-full object-cover"
-              src={iconURL}
-              alt={assistantName}
-              style={{ height: '80', width: '80' }}
-            />
-          </div>
+          <img
+            className="avatar-stroke h-full w-full rounded-full object-cover"
+            src={iconURL}
+            alt={assistantName}
+            style={{ height: '80', width: '80' }}
+          />
         </TooltipAnchor>
       </div>
     ) : (
@@ -64,14 +62,12 @@ function MessageEndpointIconBody(props: IconProps): ReactNode {
           }}
           className={cn('overflow-hidden', props.className ?? '')}
         >
-          <div className="h-full w-full overflow-hidden rounded-full">
-            <img
-              className="avatar-stroke h-full w-full object-cover"
-              src={iconURL}
-              alt={agentName}
-              style={{ height: '80', width: '80' }}
-            />
-          </div>
+          <img
+            className="avatar-stroke h-full w-full rounded-full object-cover"
+            src={iconURL}
+            alt={agentName}
+            style={{ height: '80', width: '80' }}
+          />
         </TooltipAnchor>
       </div>
     ) : (
