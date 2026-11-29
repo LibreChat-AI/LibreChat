@@ -8,7 +8,7 @@ import { clickHouseTheme } from '../../../../packages/client/src/theme/themes/cl
  * The shared checkbox reads its corner from `checkboxRadius` and, under `checkboxFillStyle:
  * 'fill'`, paints an unchecked box in `checkbox-fill`. Click UI fills the box with
  * `checkbox.color.background.default` and rounds it at `checkbox.radii.all` (0.125rem); LibreChat's
- * own checkbox stays clear on the `rounded-sm` corner without a theme. The My Files table's row
+ * own checkbox stays clear on the `rounded-sm` corner without a theme. The File library table's row
  * selection is a real consumer of the primitive, with a routed file list.
  */
 test.describe.configure({ timeout: 120_000 });

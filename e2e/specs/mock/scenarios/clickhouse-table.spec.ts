@@ -11,7 +11,7 @@ import { getE2EUser } from '../../../setup/user';
  * The shared table reads its header text, its row rule and its cell density from theme roles.
  * Click UI rules its rows with a 1px `stroke.default` and names columns in `text.default`;
  * LibreChat's own table has no rules and secondary column names, and keeps them without a theme.
- * The My Files table is a real consumer of the primitive, with a routed file list.
+ * The File library table is a real consumer of the primitive, with a routed file list.
  */
 test.describe.configure({ timeout: 120_000 });
 test.use({ viewport: { width: 1280, height: 800 } });
