@@ -158,10 +158,16 @@ export function MyFilesModal({
               </div>
             </TabsList>
           </div>
-          <TabsContent value="trash" className="contents">
+          <TabsContent
+            value="trash"
+            className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+          >
             <Trash />
           </TabsContent>
-          <TabsContent value="files" className="contents">
+          <TabsContent
+            value="files"
+            className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+          >
             {files && <DataTable data={files} onTrashed={onTrashed} capture={capture} />}
             {!files && isError && (
               <Alert variant="error">

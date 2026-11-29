@@ -26,7 +26,7 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
           <ImagePreview url={image} alt={file.filename} className="size-9 shrink-0" />
         </span>
       ) : (
-        <FileIcon fileType={getFileType(file.type ?? undefined)} />
+        <FileIcon fileType={getFileType(file.type || 'application/octet-stream')} />
       )}
       <div className="min-w-0">
         <TooltipAnchor
@@ -120,7 +120,6 @@ export function useColumns(): ColumnDef<TFile>[] {
       },
       {
         id: 'actions',
-        size: narrow ? 56 : 182,
         enableSorting: false,
         header: () => (
           <span className={narrow ? 'sr-only' : undefined}>

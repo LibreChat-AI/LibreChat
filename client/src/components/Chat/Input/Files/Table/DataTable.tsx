@@ -40,12 +40,15 @@ import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 
 const ESTIMATED_ROW_HEIGHT = 60;
 
-type Style = {
-  width?: number | string;
-  maxWidth?: number | string;
-  minWidth?: number | string;
-  zIndex?: number;
-};
+function columnWidth(id: string, size: number, narrow: boolean) {
+  if (id === 'actions') {
+    // Include the table cell padding and the gaps between the four desktop buttons.
+    return narrow
+      ? 'calc(var(--theme-icon-button-size-sm, 2rem) + 2rem)'
+      : 'calc(4 * var(--theme-icon-button-size-sm, 2rem) + 3.5rem)';
+  }
+  return size === Number.MAX_SAFE_INTEGER ? 'auto' : size;
+}
 
 export default function DataTable({
   data,
@@ -245,18 +248,15 @@ export default function DataTable({
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id} aria-rowindex={1}>
                 {headerGroup.headers.map((header, _index) => {
-                  const size = header.getSize();
-                  const style: Style = {
-                    width: size === Number.MAX_SAFE_INTEGER ? 'auto' : size,
-                  };
-
                   return (
                     <TableHead
                       key={header.id}
                       aria-sort={sortLabels[header.column.getIsSorted() || 'none']}
                       size="sm"
                       className="whitespace-nowrap"
-                      style={{ ...style }}
+                      style={{
+                        width: columnWidth(header.column.id, header.getSize(), isSmallScreen),
+                      }}
                     >
                       {header.isPlaceholder
                         ? null
@@ -290,11 +290,6 @@ export default function DataTable({
                       data-state={row.getIsSelected() && 'selected'}
                     >
                       {row.getVisibleCells().map((cell) => {
-                        const size = cell.column.getSize();
-                        const style: Style = {
-                          width: size === Number.MAX_SAFE_INTEGER ? 'auto' : size,
-                        };
-
                         return (
                           <TableCell
                             key={cell.id}
@@ -302,7 +297,6 @@ export default function DataTable({
                             className={cn(
                               cell.column.id === 'select' ? 'overflow-visible' : 'overflow-hidden',
                             )}
-                            style={style}
                           >
                             {cell.column.id === 'actions' ? (
                               <Actions
