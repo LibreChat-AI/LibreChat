@@ -162,7 +162,7 @@ export default function DataTable({
           value={(table.getColumn('filename')?.getFilterValue() as string | undefined) ?? ''}
           onChange={(event) => table.getColumn('filename')?.setFilterValue(event.target.value)}
           surface="dialog"
-          containerClassName="min-w-0 flex-1 "
+          containerClassName="min-w-0 flex-1"
         />
         <div className="grid min-w-0">
           <div

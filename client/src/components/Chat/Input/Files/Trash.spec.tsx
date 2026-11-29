@@ -47,7 +47,7 @@ it('restores from Trash without adding the file to the current composer', async 
         </QueryClientProvider>
       </Provider>,
     );
-    await userEvent.click(await screen.findByRole('button', { name: 'com_files_restore' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'com_files_action_for' }));
     await waitFor(() => expect(restore).toHaveBeenCalledWith([file.file_id]));
     await screen.findByText('com_files_trash_empty');
     expect(store.get(filesFamily(0)).size).toBe(0);

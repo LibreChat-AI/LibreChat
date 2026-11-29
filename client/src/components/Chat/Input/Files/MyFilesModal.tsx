@@ -149,7 +149,7 @@ export function MyFilesModal({
               <div className="bg-surface-secondary">
                 <TabsTrigger value="files">
                   <Folder className="me-2 size-4" />
-                  {localize('com_files_v2_files')}
+                  {localize('com_files_tab_files')}
                 </TabsTrigger>
                 <TabsTrigger value="trash">
                   <Trash2 className="me-2 size-4" />

@@ -984,7 +984,7 @@
   "com_files_confirm_delete_selection": "Move {{0}} selected files to Trash?",
   "com_files_confirm_delete_named": "Move {{0}} to Trash?",
   "com_files_unnamed": "Unnamed file",
-  "com_files_v2_files": "Files",
+  "com_files_tab_files": "Files",
   "com_files_trash": "Trash",
   "com_files_move_to_trash": "Move to Trash",
   "com_files_undo": "Undo",

@@ -123,7 +123,10 @@ export default function Trash() {
                   <Button
                     variant="row-action"
                     size="icon-sm"
-                    aria-label={localize('com_files_restore')}
+                    aria-label={localize('com_files_action_for', {
+                      action: localize('com_files_restore'),
+                      name: file.filename,
+                    })}
                     disabled={busy}
                     onClick={() => restore.mutate([file.file_id])}
                   >
@@ -137,7 +140,10 @@ export default function Trash() {
                   <Button
                     variant="row-action"
                     size="icon-sm"
-                    aria-label={localize('com_files_purge')}
+                    aria-label={localize('com_files_action_for', {
+                      action: localize('com_files_purge'),
+                      name: file.filename,
+                    })}
                     disabled={busy}
                     onClick={(event) => {
                       trigger.current = event.currentTarget;
