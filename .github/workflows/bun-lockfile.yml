@@ -2,13 +2,16 @@ name: Bun Lockfile
 
 on:
   pull_request:
-    paths:
+    paths: &install-inputs
       - '**/package.json'
       - 'bun.lock'
       - '.bun-version'
       - '.npmrc'
       - 'bunfig.toml'
       - '.github/workflows/bun-lockfile.yml'
+  push:
+    branches: [dev]
+    paths: *install-inputs
   merge_group:
 
 permissions:
