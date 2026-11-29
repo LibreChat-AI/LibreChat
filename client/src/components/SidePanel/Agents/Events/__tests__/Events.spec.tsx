@@ -4,7 +4,7 @@ import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import type { ConnectionChoice, Subscription, RunGrantView } from 'librechat-data-provider';
-import { changes, filtersFrom, windowFrom } from '../EventDialog';
+import { changes, filtersFrom, seconds, windowFrom } from '../EventDialog';
 import Events from '../Events';
 
 jest.mock('~/hooks', () => ({
@@ -233,36 +233,105 @@ describe('Events', () => {
     );
     await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Read it.');
     const wait = within(dialog).getByLabelText('com_ui_events_window');
-    expect(wait).toHaveValue(null);
+    expect(wait).toHaveValue('');
     expect(wait).toHaveAccessibleDescription('com_ui_events_window_unit com_ui_events_window_note');
     // Longer than a subscription may wait: nothing is sent until it is corrected.
     await userEvent.type(wait, '3601');
     expect(wait).toHaveAttribute('aria-invalid', 'true');
     expect(save).toBeDisabled();
+    // Half a millisecond more than whole milliseconds, and text that is no number at all.
+    for (const text of ['1.0005', 'soon']) {
+      await userEvent.clear(wait);
+      await userEvent.type(wait, text);
+      expect(wait).toHaveAttribute('aria-invalid', 'true');
+      expect(save).toBeDisabled();
+    }
     await userEvent.clear(wait);
-    await userEvent.type(wait, '30');
+    await userEvent.type(wait, '1.5');
     expect(wait).toHaveAttribute('aria-invalid', 'false');
     await userEvent.click(save);
     await waitFor(() =>
       expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
-        expect.objectContaining({ window: { ms: 30_000 } }),
+        expect.objectContaining({ window: { ms: 1500 } }),
       ),
     );
   });
 
-  it('shows the stored wait in seconds and clears it when the field is emptied', async () => {
+  /** Opens the edit dialog of a subscription that stores `window`. */
+  async function editing(window: Subscription['window']) {
     service.getAgentEventSubscriptions.mockResolvedValue({
-      subscriptions: [{ ...subscription, window: { ms: 45_000 } }],
+      subscriptions: [{ ...subscription, window }],
     });
     service.updateAgentEventSubscription.mockResolvedValue(subscription);
     renderEvents();
     await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
     await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
     const dialog = await screen.findByRole('dialog');
-    const wait = within(dialog).getByLabelText('com_ui_events_window');
-    expect(wait).toHaveValue(45);
+    return {
+      dialog,
+      wait: within(dialog).getByLabelText('com_ui_events_window'),
+      prompt: within(dialog).getByLabelText('com_ui_events_prompt'),
+      save: within(dialog).getByRole('button', { name: 'com_ui_save' }),
+    };
+  }
+
+  it('saves another field of a subscription whose window is not whole seconds, and leaves the window alone', async () => {
+    // Written through the API, which stores any whole number of milliseconds.
+    const { wait, prompt, save } = await editing({ ms: 1500 });
+    expect(wait).toHaveValue('1.5');
+    expect(wait).toHaveAttribute('aria-invalid', 'false');
+    await userEvent.type(prompt, ' Then reply.');
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        prompt: 'Review the feedback. Then reply.',
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('sends nothing when only an untouched window stands between the owner and a save', async () => {
+    const { dialog, save } = await editing({ ms: 1500 });
+    await userEvent.click(save);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    // No edit at all, so the tool access the owner allowed is not ended.
+    expect(service.updateAgentEventSubscription).not.toHaveBeenCalled();
+  });
+
+  it('keeps a stored window the field would refuse, as long as the field is left as it was', async () => {
+    // Longer than a subscription may now wait: typed afresh it is refused, untouched it stays.
+    const { wait, prompt, save } = await editing({ ms: 3_600_500 });
+    expect(wait).toHaveValue('3600.5');
+    expect(wait).toHaveAttribute('aria-invalid', 'false');
+    await userEvent.type(prompt, ' Then reply.');
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        prompt: 'Review the feedback. Then reply.',
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('saves a window typed with decimals as whole milliseconds, and only the window', async () => {
+    const { wait, save } = await editing({ ms: 1500 });
     await userEvent.clear(wait);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await userEvent.type(wait, '0.25');
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        window: { ms: 250 },
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('shows the stored wait in seconds and clears it when the field is emptied', async () => {
+    const { wait, save } = await editing({ ms: 45_000 });
+    expect(wait).toHaveValue('45');
+    await userEvent.clear(wait);
+    await userEvent.click(save);
     await waitFor(() =>
       expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
         window: null,
@@ -311,7 +380,7 @@ describe('changes', () => {
 });
 
 describe('windowFrom', () => {
-  it('reads whole seconds as milliseconds, and an empty field as no window of its own', () => {
+  it('reads seconds as milliseconds, and an empty field as no window of its own', () => {
     expect(windowFrom('')).toBeNull();
     expect(windowFrom('  ')).toBeNull();
     expect(windowFrom('0')).toEqual({ ms: 0 });
@@ -319,10 +388,50 @@ describe('windowFrom', () => {
     expect(windowFrom('3600')).toEqual({ ms: 3_600_000 });
   });
 
+  it('reads any seconds that come to whole milliseconds', () => {
+    expect(windowFrom('1.5')).toEqual({ ms: 1500 });
+    expect(windowFrom('0.001')).toEqual({ ms: 1 });
+    expect(windowFrom('.5')).toEqual({ ms: 500 });
+    expect(windowFrom('2.050')).toEqual({ ms: 2050 });
+    expect(windowFrom('1.5000')).toEqual({ ms: 1500 });
+    expect(windowFrom('3599.999')).toEqual({ ms: 3_599_999 });
+    // Exact, where multiplying the number by a thousand would not be.
+    expect(windowFrom('1.005')).toEqual({ ms: 1005 });
+    expect(windowFrom('0.07')).toEqual({ ms: 70 });
+  });
+
   it('reads nothing from a value a subscription cannot store', () => {
-    for (const text of ['3601', '-1', '1.5', '1e3', 'soon', '9999999']) {
+    for (const text of [
+      '3600.001',
+      '3601',
+      '-1',
+      '1.0005',
+      '0.0001',
+      '1.',
+      '.',
+      '1e3',
+      '1,5',
+      'soon',
+      '9999999',
+    ]) {
       expect(windowFrom(text)).toBeUndefined();
     }
+  });
+
+  it('shows every window a subscription can store as seconds it reads back the same', () => {
+    for (const ms of [0, 1, 70, 999, 1000, 1005, 1500, 59_999, 3_599_999, 3_600_000]) {
+      expect(windowFrom(seconds({ ms }))).toEqual({ ms });
+    }
+    expect(seconds(undefined)).toBe('');
+  });
+
+  it('keeps the stored window for a field left as it was, and reads one that was changed', () => {
+    const stored = { ms: 3_600_500 };
+    expect(windowFrom('3600.5', stored)).toBe(stored);
+    expect(windowFrom('3600.50', stored)).toBeUndefined();
+    expect(windowFrom('', stored)).toBeNull();
+    expect(windowFrom('', undefined)).toBeNull();
+    expect(windowFrom('2', stored)).toEqual({ ms: 2000 });
   });
 });
 

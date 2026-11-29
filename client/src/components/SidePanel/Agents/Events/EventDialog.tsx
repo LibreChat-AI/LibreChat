@@ -65,16 +65,32 @@ export function filtersFrom(
   return Object.keys(filters).length ? filters : null;
 }
 
+/** A stored window as its field shows it, in seconds: 1500 ms reads `1.5`. */
+export const seconds = (stored?: SubscriptionWindow) =>
+  stored == null ? '' : String(stored.ms / 1000);
+
 /**
  * The window a seconds field stands for: `null` for an empty field, which leaves the
- * deployment's setting to apply, and `undefined` for anything that is not a whole number of
- * seconds from 0 to the longest a subscription may wait.
+ * deployment's setting to apply, and `undefined` for anything that is not a number of seconds
+ * that comes to whole milliseconds, from 0 to the longest a subscription may wait.
+ *
+ * A field the owner left as it was keeps the stored window whatever it holds, so a save that
+ * never touched it neither rewrites the window nor is held up by it.
  */
-export function windowFrom(text: string): SubscriptionWindow | null | undefined {
+export function windowFrom(
+  text: string,
+  stored?: SubscriptionWindow,
+): SubscriptionWindow | null | undefined {
+  if (text === seconds(stored)) return stored ?? null;
   const trimmed = text.trim();
   if (trimmed === '') return null;
-  if (!/^\d{1,6}$/.test(trimmed)) return undefined;
-  const ms = Number(trimmed) * 1000;
+  const match = /^(\d{0,6})(?:\.(\d+))?$/.exec(trimmed);
+  if (match == null) return undefined;
+  const [, whole, decimals = ''] = match;
+  // Trailing zeros say nothing: `1.5000` is 1500 ms, `1.0005` is half a millisecond too many.
+  const fraction = decimals.replace(/0+$/, '');
+  if (fraction.length > 3) return undefined;
+  const ms = Number(whole || '0') * 1000 + Number(fraction.padEnd(3, '0'));
   return ms <= SUBSCRIPTION_WINDOW_MAX_MS ? { ms } : undefined;
 }
 
@@ -125,9 +141,7 @@ export default function EventDialog({
   const [actors, setActors] = useState<SubscriptionActors>(subscription?.actors ?? 'write');
   const [bots, setBots] = useState(subscription?.bots ?? false);
   const [watch, setWatch] = useState(subscription?.watch ?? false);
-  const [wait, setWait] = useState(
-    subscription?.window == null ? '' : String(subscription.window.ms / 1000),
-  );
+  const [wait, setWait] = useState(() => seconds(subscription?.window));
   const [filters, setFilters] = useState<Record<FilterKey, string>>(() => ({
     repositories: shown(subscription?.filters?.repositories),
     branches: shown(subscription?.filters?.branches),
@@ -143,7 +157,7 @@ export default function EventDialog({
     () => connections.map((choice) => ({ label: choice.account, value: choice.id })),
     [connections],
   );
-  const span = windowFrom(wait);
+  const span = windowFrom(wait, subscription?.window);
   const ready =
     connection !== '' && events.length > 0 && prompt.trim() !== '' && span !== undefined;
 
@@ -326,11 +340,10 @@ export default function EventDialog({
               <div className="flex items-center gap-2">
                 <Input
                   id={`${id}-window`}
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  max={SUBSCRIPTION_WINDOW_MAX_MS / 1000}
-                  step={1}
+                  // Text, not a number field: that one reports text it cannot read as empty,
+                  // which here would clear the window, and refuses a step it was not given.
+                  type="text"
+                  inputMode="decimal"
                   value={wait}
                   className="w-28"
                   onChange={(event) => setWait(event.target.value)}
