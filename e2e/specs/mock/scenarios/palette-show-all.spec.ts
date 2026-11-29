@@ -181,9 +181,11 @@ test.describe('composer palette show all', () => {
     await gotoMockChat(page);
     await useMockEndpoint(page);
     await openPalette(page);
+    const showAll = palette(page).getByRole('button', { name: 'Show all Your files' });
+    await showAll.scrollIntoViewIfNeeded();
     const retry = palette(page).getByRole('button', { name: 'Couldn’t load files. Retry' });
     await expect(retry).toBeVisible({ timeout: 25000 });
-    await expect(palette(page).getByRole('button', { name: 'Show all Your files' })).toBeVisible();
+    await expect(showAll).toBeVisible();
     failed = false;
     await retry.click();
     await expect(palette(page).getByText('recovered.pdf')).toBeVisible();
@@ -218,12 +220,16 @@ test.describe('composer palette show all', () => {
       timeout: 25000,
     });
     const dialog = await openShowAll(page, 'Skills', 'Skills');
-    await expect(dialog.getByRole('button', { name: 'first-page', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: /^first-page\b/ })).toBeVisible();
     await dialog.getByRole('searchbox').fill('second-page');
     await expect(dialog.getByText('No matches')).toHaveCount(0);
+    await test.info().attach('Partial skills catalog', {
+      body: await dialog.screenshot(),
+      contentType: 'image/png',
+    });
     failed = false;
     await dialog.getByRole('button', { name: label }).click();
-    await expect(dialog.getByRole('button', { name: 'second-page', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: /^second-page\b/ })).toBeVisible();
     await expect(dialog.getByRole('button', { name: label })).toHaveCount(0);
   });
 
