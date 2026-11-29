@@ -2,14 +2,26 @@ const express = require('express');
 const request = require('supertest');
 
 jest.mock('@librechat/api', () => ({
-  ...jest.requireActual('../../../../packages/api/src/middleware/resourceLimiters.ts'),
+  ...jest.requireActual('@librechat/api'),
   limiterCache: jest.fn(() => undefined),
-  removePorts: () => '127.0.0.1',
 }));
-jest.mock('~/cache/logViolation', () => jest.fn());
+jest.mock('~/cache/getLogStores', () => {
+  const { Keyv } = require('keyv');
+  const stores = new Map();
+  return (namespace) => {
+    if (!stores.has(namespace)) {
+      stores.set(namespace, new Keyv({ ttl: 0 }));
+    }
+    return stores.get(namespace);
+  };
+});
+jest.mock('~/models', () => ({ deleteAllUserSessions: jest.fn() }));
 
 const { limiterCache } = require('@librechat/api');
-const logViolation = require('~/cache/logViolation');
+const getLogStores = require('~/cache/getLogStores');
+const { deleteAllUserSessions } = require('~/models');
+const original = process.env;
+process.env = { ...original, BAN_VIOLATIONS: 'true', BAN_INTERVAL: '9', USE_REDIS: 'false' };
 
 const families = [
   ['fork', 'FORK', 'file_upload_limit', 'requests', require('./forkLimiters').createForkLimiters],
@@ -38,9 +50,19 @@ const families = [
   ],
 ];
 
-const original = process.env;
-beforeEach(() => {
-  process.env = { ...original };
+beforeEach(async () => {
+  process.env = { ...original, USE_REDIS: 'false' };
+  for (const namespace of [
+    'general',
+    'ban',
+    'file_upload_limit',
+    'stt_limit',
+    'tts_limit',
+    'share_limit',
+    'tool_call_limit',
+  ]) {
+    await getLogStores(namespace).clear();
+  }
 });
 afterEach(() => {
   process.env = original;
@@ -67,23 +89,31 @@ describe.each(families)('%s admission', (name, prefix, type, description, create
     expect(limiterCache).toHaveBeenCalledWith(prefix.toLowerCase() + '_' + scope + '_limiter');
     await request(app).get('/').expect(204);
     await request(app).get('/').expect(204);
-    await request(app)
+    const rejection = await request(app)
       .get('/')
       .expect(429, { message: 'Too many ' + description + '. Try again later' });
-    expect(logViolation).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      type,
-      { type, max: 2, limiter: scope, windowInMinutes: 3 },
-      '9',
+    expect(await getLogStores(type).get('test')).toBe(9);
+    expect(await getLogStores('general').get('test')).toEqual([
+      expect.objectContaining({
+        type,
+        max: 2,
+        limiter: scope,
+        windowInMinutes: 3,
+        prev_count: 0,
+        violation_count: 9,
+      }),
+    ]);
+    expect(rejection.headers['set-cookie']).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^refreshToken=;/)]),
     );
+    expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'test' });
   });
 });
 
 it('logs the upload violation before invoking the route-specific rejection', async () => {
   process.env.FILE_UPLOAD_USER_MAX = '1';
-  const onLimit = (_req, res) => {
-    expect(logViolation).toHaveBeenCalledTimes(1);
+  const onLimit = async (_req, res) => {
+    expect(await getLogStores('file_upload_limit').get('test')).toBe(1);
     res.sendStatus(413);
   };
   const { fileUploadUserLimiter } = require('./uploadLimiters').createFileLimiters({ onLimit });
@@ -101,7 +131,7 @@ it('meters file usage separately and reads the upload violation score on rejecti
     .get('/')
     .expect(429, { message: 'Too many file usage requests. Try again later' });
   expect(limiterCache).toHaveBeenCalledWith('file_usage_user_limiter');
-  expect(logViolation.mock.lastCall.at(-1)).toBe('7');
+  expect(await getLogStores('file_upload_limit').get('test')).toBe(7);
 });
 
 it.each([
