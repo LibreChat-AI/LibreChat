@@ -3860,3 +3860,31 @@ describe('remote SDK runtime configuration', () => {
     );
   });
 });
+
+describe('two-factor credential lifetimes', () => {
+  it('defaults omitted lifetimes independently @scenario:defaults', () => {
+    const defaults = {
+      setupTtlSeconds: 600,
+      acknowledgementTtlSeconds: 300,
+      finalizationTtlSeconds: 300,
+      loginChallengeTtlSeconds: 300,
+    };
+    expect(configSchema.parse({ version: '1' }).twoFactor).toEqual(defaults);
+    expect(
+      configSchema.parse({ version: '1', twoFactor: { setupTtlSeconds: 25 } }).twoFactor,
+    ).toEqual({ ...defaults, setupTtlSeconds: 25 });
+  });
+
+  it.each([
+    'setupTtlSeconds',
+    'acknowledgementTtlSeconds',
+    'finalizationTtlSeconds',
+    'loginChallengeTtlSeconds',
+  ])('rejects invalid values for %s @scenario:invalid', (key) => {
+    for (const value of [0, -1, 1.5, '300']) {
+      expect(configSchema.safeParse({ version: '1', twoFactor: { [key]: value } }).success).toBe(
+        false,
+      );
+    }
+  });
+});

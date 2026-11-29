@@ -5,7 +5,11 @@ import {
 } from 'librechat-data-provider';
 import type { TwoFactorEnrollmentUpdate } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
-import type { TwoFactorEnrollmentDependencies, StoredTwoFactorAccount } from './twoFactor';
+import type {
+  TwoFactorConfigReader,
+  TwoFactorEnrollmentDependencies,
+  StoredTwoFactorAccount,
+} from './twoFactor';
 import type { UserDocumentId } from '~/auth/verification';
 import {
   TOKEN_RETIREMENT_FIELDS,
@@ -24,6 +28,7 @@ import {
   clearSessionCookies,
   withdrawMintedSession,
   verifyTwoFactorLoginChallengeToken,
+  readTwoFactorConfig,
 } from './twoFactor';
 import { getAuthorizingCredential } from './gates';
 import { getRefreshGraceMs } from './localRefresh';
@@ -71,6 +76,7 @@ export type EnrollmentUserWrite = (
 
 export interface EnrollmentControllerDependencies
   extends Omit<TwoFactorEnrollmentDependencies, 'getUserById' | 'getTOTPSecret' | 'verifyTOTP'> {
+  getAppConfig?: TwoFactorConfigReader;
   updateUser: EnrollmentUserWrite;
   /** Resolves once no cached auth document from before the enrollment can be served. */
   awaitAuthUserDocEviction: (userId: string) => Promise<void>;
@@ -238,6 +244,7 @@ export function createEnrollmentControllers(
         return res.status(401).json({ message: 'Invalid or expired two-factor setup token' });
       }
 
+      const config = await readTwoFactorConfig(deps.getAppConfig);
       const result = await confirmTwoFactorSetup(userId, req.body?.token, deps);
       if (!result.ok) {
         return res.status(result.status).json({ message: result.message });
@@ -247,6 +254,7 @@ export function createEnrollmentControllers(
         userId,
         result.acknowledgementNonce,
         process.env.JWT_SECRET!,
+        config,
       );
       return res.status(200).json({ backupCodes: result.plainCodes, acknowledgementToken });
     } catch (err) {
@@ -264,6 +272,7 @@ export function createEnrollmentControllers(
           .json({ message: 'Invalid or expired two-factor acknowledgement token' });
       }
 
+      const config = await readTwoFactorConfig(deps.getAppConfig);
       const result = await acknowledgeTwoFactorSetup(userId, req.twoFactorEnrollmentNonce, deps);
       if (!result.ok) {
         return res.status(result.status).json({ message: result.message });
@@ -273,6 +282,7 @@ export function createEnrollmentControllers(
         userId,
         result.finalizationNonce,
         process.env.JWT_SECRET!,
+        config,
       );
       return res.status(200).json({ finalizationToken });
     } catch (err) {

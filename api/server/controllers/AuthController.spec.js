@@ -1,3 +1,9 @@
+jest.mock('~/server/services/Config', () => ({
+  getAppConfig: jest.fn(async () => ({
+    twoFactor: { setupTtlSeconds: 45, loginChallengeTtlSeconds: 45 },
+  })),
+}));
+
 let mockActiveTenantId;
 const mockRunAsSystem = jest.fn(async (fn) => {
   const previousTenantId = mockActiveTenantId;
@@ -2786,6 +2792,7 @@ describe('refreshController – LibreChat path', () => {
     expect(generateTwoFactorSetupToken).toHaveBeenCalledWith(
       'local-user-id',
       process.env.JWT_SECRET,
+      { setupTtlSeconds: 45, loginChallengeTtlSeconds: 45 },
     );
     expect(res.send).toHaveBeenCalledWith({
       code: 'TWO_FACTOR_ENROLLMENT_REQUIRED',

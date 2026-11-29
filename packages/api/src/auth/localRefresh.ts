@@ -3,7 +3,7 @@ import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from 'librechat-data-provider';
 import { hashToken, REFRESH_TOKEN_ROTATED, DEFAULT_SESSION_EXPIRY } from '@librechat/data-schemas';
 import type { ISession, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
-import type { TokenIssuance, TwoFactorAccount } from './twoFactor';
+import type { TwoFactorConfigReader, TokenIssuance, TwoFactorAccount } from './twoFactor';
 import {
   generateTwoFactorSetupToken,
   isTokenRetired,
@@ -11,6 +11,7 @@ import {
   withdrawMintedSession,
   isTwoFactorEnrollmentRequired,
   TOKEN_RETIREMENT_FIELDS,
+  readTwoFactorConfig,
 } from './twoFactor';
 import { clearSessionHintCookie, setLocalSessionCookies } from '~/oauth/csrf';
 import { math } from '~/utils/math';
@@ -50,6 +51,7 @@ type SessionDeletionResult = { deletedCount?: number };
 type AuthResponseSource = TwoFactorAccount & { __v?: number; federatedTokens?: OIDCTokens };
 
 interface LocalRefreshDependencies {
+  getAppConfig?: TwoFactorConfigReader;
   userProjection: string;
   getUserById: (userId: string, projection: string) => Promise<RefreshUser | null>;
   findSession: (
@@ -218,6 +220,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
       const session = await findSession(userId, refreshToken);
       if (session && session.expiration > new Date()) {
         if (requiresEnrollment(user)) {
+          const config = await readTwoFactorConfig(deps.getAppConfig);
           await deps.deleteSession({ sessionId: session._id.toString() });
           res.clearCookie('refreshToken');
           clearSessionHintCookie(res);
@@ -227,7 +230,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
             storageRegion: user.storageRegion,
           });
           /** The setup token outranks the refresh credential that bought it. */
-          const tempToken = mintSetupToken(userId, process.env.JWT_SECRET ?? '');
+          const tempToken = mintSetupToken(userId, process.env.JWT_SECRET ?? '', config);
           if (await isCredentialRetired(userId, credential)) {
             return withdrawSession(res, user, userId);
           }
