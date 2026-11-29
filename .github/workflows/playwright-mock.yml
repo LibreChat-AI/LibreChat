@@ -428,15 +428,11 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-ffmpeg-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
-      # The runner's Chrome is an apt package, so its real library dependencies are
-      # already satisfied; all `install-deps` adds here are optional CJK/Thai/Cyrillic
-      # font packages (~21MB from azure.archive.ubuntu.com). Nothing in CI asserts on
-      # them — visual baselines are opt-in via E2E_VISUAL_SNAPSHOTS — so a stalled
-      # Ubuntu mirror must never be able to fail the suite.
-      - name: Install optional Playwright font dependencies (best effort)
-        timeout-minutes: 4
-        continue-on-error: true
-        run: .github/scripts/install-playwright-fonts.sh
+      # No `playwright install-deps` here. The runner's Chrome is an apt package, so its real
+      # library dependencies are already satisfied, and all `install-deps` would add are
+      # optional CJK/Thai/Cyrillic font packages (~21MB from azure.archive.ubuntu.com) that no
+      # assertion here depends on (visual baselines are opt-in via E2E_VISUAL_SNAPSHOTS). The
+      # step cost every shard about 11 s on the critical path, and minutes when a mirror stalls.
 
       - name: Run the shard's mock-LLM e2e
         id: suite

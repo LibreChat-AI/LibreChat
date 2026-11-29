@@ -222,11 +222,8 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-ffmpeg-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
-      # Optional fonts only — see the note in playwright-mock.yml.
-      - name: Install optional Playwright font dependencies (best effort)
-        timeout-minutes: 4
-        continue-on-error: true
-        run: .github/scripts/install-playwright-fonts.sh
+      # No optional font packages, as in playwright-mock.yml: votes run the suite as its
+      # shards do.
 
       # The plan is playwright-mock.yml's: list the suite, assign whole spec files longest
       # first to the least-loaded shard by recorded duration. No --skip (votes run every spec,
