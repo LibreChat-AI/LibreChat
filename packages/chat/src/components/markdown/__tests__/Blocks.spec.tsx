@@ -140,6 +140,28 @@ describe('MarkdownBlocks', () => {
     expect(mockSplit).toHaveBeenCalledWith(PROSE);
   });
 
+  it('skips settled paragraphs while preserving active fades in whole-document markdown', () => {
+    const view = (tail: string) => (
+      <MarkdownBlocks
+        content={`[ref]: https://example.com\n\nSettled paragraph.\n\n${tail}`}
+        streaming
+        animate
+        hydrated
+        remarkPlugins={[]}
+        rehypePlugins={[]}
+        components={{}}
+      />
+    );
+    const { container, rerender } = render(view('Initial'));
+    rerender(view('Initial next'));
+    const active = container.querySelector('[data-lc-fade]');
+    expect(active?.textContent).toBe('next');
+    rerender(view('Initial next word'));
+    expect(container.querySelector('p')?.innerHTML).toBe('Settled paragraph.');
+    expect(container.querySelector('[data-lc-fade]')).toBe(active);
+    expect(active?.textContent).toBe('next ');
+  });
+
   it('numbers a streamed message’s code blocks in document order, diagrams aside', () => {
     const lines = MIXED.split('\n');
     const { container, rerender } = render(view(lines[0], true));
