@@ -24,6 +24,11 @@ import {
 import { GENERATION_PROTOCOL_VERSION, getGenerationProtocolVersion } from '../protocol';
 import { restoreRefusedStart, restoreReleasedSource } from './steers';
 import { isDefiniteSteerRejection } from '../steer/errors';
+import { isInitialNewConversation } from './messages';
+
+/** A conflicting start can still identify an admitted generation. */
+const isRefusedFirstStart = (error: unknown): boolean =>
+  toStartGenerationError(error)?.response?.status !== 409 && isDefiniteSteerRejection(error);
 
 /**
  * Starts a generation (the POST that returns the stream to attach to) through the host
@@ -137,8 +142,7 @@ export async function startGeneration(
       break;
     } catch (error) {
       if (signal?.aborted) {
-        const status = toStartGenerationError(error)?.response?.status;
-        if (!transportSignal?.aborted && status !== 409 && isDefiniteSteerRejection(error)) {
+        if (!transportSignal?.aborted && isRefusedFirstStart(error)) {
           host.queue.settleFirstQueue?.(currentSubmission, null);
         }
         return null;
@@ -203,6 +207,14 @@ export async function startGeneration(
 
   host.logger.error('ResumableSSE', 'Error starting generation:', lastError);
 
+  if (
+    isInitialNewConversation(currentSubmission) &&
+    isRefusedFirstStart(lastError) &&
+    host.queue.detachFirstQueue?.(currentSubmission)
+  ) {
+    // Clearing the submission also detaches the pane. Restore these rows before that cleanup.
+    host.queue.settleFirstQueue?.(currentSubmission, null);
+  }
   const startError = toStartGenerationError(lastError);
   const errorData = startError?.response?.data;
   // The server rejected admission before exposing a generation. Restore

@@ -166,6 +166,20 @@ describe('mountSubmission', () => {
       expect(detachFirstQueue).toHaveBeenCalledWith(expect.anything(), 'c-9');
     });
 
+    it('keeps queued rows available for manual send when the first start is refused before cleanup', async () => {
+      const { host, run } = setup();
+      (host.start as jest.Mock).mockRejectedValue({ response: { status: 403 } });
+      const detachFirstQueue = jest.fn(() => true);
+      const settleFirstQueue = jest.fn();
+      Object.assign(host.queue, { detachFirstQueue, settleFirstQueue });
+      const cleanup = mountSubmission(run, host, newChat);
+      await flush();
+      expect(host.pane.setSubmission).toHaveBeenCalledWith(null);
+      expect(settleFirstQueue).toHaveBeenCalledWith(newChat, null);
+      cleanup();
+      expect(settleFirstQueue).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['started', 'refused', 'uncertain'] as const)(
       'settles a detached first POST that is %s',
       async (result) => {
