@@ -649,6 +649,7 @@ export async function resolveAbortedTurnAnchorDecision(
 export interface AbortedTurnPersistencePlan {
   writeUserRow: boolean;
   writeResponseRow: boolean;
+  requireParent: boolean;
   /** An ordinary stopped reply stays `unfinished` so it can be continued; a
    *  stopped compaction is settled, since nothing continues it and a live
    *  envelope would keep restored sessions reading it as still running. */
@@ -669,6 +670,7 @@ export function planAbortedTurnPersistence(
   return {
     writeUserRow: active && anchorDecision === 'persist',
     writeResponseRow: active,
+    requireParent: active && anchorDecision === 'skip-anchor',
     responseUnfinished: anchorDecision === 'persist',
     withholdFinal: withhold,
     ...(withhold && {

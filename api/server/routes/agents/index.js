@@ -926,6 +926,7 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
             try {
               const persistedResponse = await saveMessage(messageContext, responseMessage, {
                 context: 'api/server/routes/agents/index.js - abort endpoint',
+                requireParent: abortPersistencePlan.requireParent,
               });
               if (!persistedResponse) {
                 throw new Error('Abort response was not persisted');

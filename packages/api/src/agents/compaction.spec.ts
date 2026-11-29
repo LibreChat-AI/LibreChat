@@ -1102,6 +1102,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('persist', true)).toEqual({
       writeUserRow: true,
       writeResponseRow: true,
+      requireParent: false,
       responseUnfinished: true,
       withholdFinal: false,
     });
@@ -1111,6 +1112,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('skip-anchor', true)).toEqual({
       writeUserRow: false,
       writeResponseRow: true,
+      requireParent: true,
       responseUnfinished: false,
       withholdFinal: false,
     });
@@ -1120,6 +1122,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('skip-turn', true)).toEqual({
       writeUserRow: false,
       writeResponseRow: false,
+      requireParent: false,
       responseUnfinished: false,
       withholdFinal: true,
       withholdReason: expect.stringContaining('anchor unavailable'),
@@ -1130,6 +1133,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('persist', false)).toEqual({
       writeUserRow: false,
       writeResponseRow: false,
+      requireParent: false,
       responseUnfinished: true,
       withholdFinal: false,
     });
@@ -1142,6 +1146,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('skip-turn', false)).toEqual({
       writeUserRow: false,
       writeResponseRow: false,
+      requireParent: false,
       responseUnfinished: false,
       withholdFinal: false,
     });
@@ -1171,6 +1176,7 @@ describe('resolveAbortedTurnPersistence', () => {
     expect(plan).toMatchObject({
       writeUserRow: false,
       writeResponseRow: true,
+      requireParent: true,
       responseUnfinished: false,
       withholdFinal: false,
       persistenceErrors: [],
@@ -1218,6 +1224,7 @@ describe('resolveAbortedTurnPersistence', () => {
     expect(plan).toMatchObject({
       writeUserRow: false,
       writeResponseRow: false,
+      requireParent: false,
       withholdFinal: false,
       persistenceErrors: [],
     });
@@ -1232,6 +1239,7 @@ describe('resolveAbortedTurnPersistence', () => {
     expect(plan).toMatchObject({
       writeUserRow: true,
       writeResponseRow: true,
+      requireParent: false,
       responseUnfinished: true,
       persistenceErrors: [],
     });
