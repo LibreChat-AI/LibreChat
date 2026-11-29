@@ -324,11 +324,15 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
   await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
   await dialog.getByRole('button', { name: 'Actions: ' + files[1].filename }).click();
   await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  const purge = page.getByRole('dialog', { name: 'Delete permanently', exact: true });
+  await expect(purge).toHaveAccessibleDescription(
+    `Permanently delete ${files[1].filename}? This cannot be undone.`,
+  );
+  await purge.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog.getByText(files[1].filename)).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Delete permanently' })).toBeFocused();
   await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete permanently' }).click();
+  await purge.getByRole('button', { name: 'Delete permanently' }).click();
   await expect(dialog.getByText('Trash is empty.')).toBeVisible();
 });
 

@@ -110,13 +110,13 @@ export default function Actions({
         setIsOpen={setMenu}
         trigger={
           <MenuButton
-            render={<Button variant="row-action" size="icon-sm" />}
+            render={<Button variant="row-action" size="icon-xs" />}
             aria-label={localize('com_files_action_for', {
               action: localize('com_assistants_actions'),
               name: file.filename,
             })}
           >
-            <Ellipsis aria-hidden="true" />
+            <Ellipsis aria-hidden="true" className="size-4" />
           </MenuButton>
         }
       />
