@@ -3,6 +3,8 @@ const request = require('supertest');
 
 const mockGenerationJobManager = {
   getJob: jest.fn(),
+  getTerminalOutcome: jest.fn(),
+  getJobTerminalOutcome: jest.fn(),
   subscribe: jest.fn(),
   subscribeWithResume: jest.fn(),
   getResumeState: jest.fn(),
@@ -588,6 +590,24 @@ describe('SSE stream tenant isolation', () => {
         'conv-123',
         { userId: 'user-123', tenantId: undefined },
         2,
+      );
+    });
+
+    it('returns the terminal outcome for the authenticated owner after job cleanup', async () => {
+      const terminalOutcome = {
+        createdAt: 41,
+        status: 'aborted',
+        userMessageId: 'question',
+        responseMessageId: 'reply',
+      };
+      mockGenerationJobManager.getJob.mockResolvedValue(null);
+      mockGenerationJobManager.getTerminalOutcome.mockResolvedValueOnce(terminalOutcome);
+      const res = await request(app).get('/agents/chat/status/conv-123');
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ active: false, terminalOutcome });
+      expect(mockGenerationJobManager.getTerminalOutcome).toHaveBeenCalledWith(
+        'conv-123',
+        expect.objectContaining({ id: 'user-123' }),
       );
     });
 

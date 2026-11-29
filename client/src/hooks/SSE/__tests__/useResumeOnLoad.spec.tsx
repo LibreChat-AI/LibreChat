@@ -38,6 +38,7 @@ import { SteerHostTestProvider } from 'test/steerHost';
 import { ChatHostTestProvider } from 'test/chatHost';
 import store from '~/store';
 
+const mockFetchHistory = jest.fn();
 const mockUseStreamStatus = jest.fn();
 const mockUseActiveJobs = jest.fn();
 const mockUseAgentQueuedTurns = jest.fn();
@@ -51,6 +52,8 @@ jest.mock('~/Providers', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
+  fetchConversationMessages: (id: string) => mockFetchHistory(id),
+  getStableMessages: jest.requireActual('~/data-provider/Messages/queries').getStableMessages,
   useStreamStatus: (conversationId: string | undefined, enabled: boolean) =>
     mockUseStreamStatus(conversationId, enabled),
   useActiveJobs: (enabled?: boolean, expectsSuccessor?: boolean) =>
@@ -131,7 +134,9 @@ function renderUseResumeOnLoad({
   detachedRun,
   seedJotai,
   seedQueryClient,
+  fetchHistory,
 }: {
+  fetchHistory?: () => Promise<TMessage[]>;
   messages?: TMessage[];
   getMessages?: () => TMessage[] | undefined;
   submission?: TSubmission | null;
@@ -151,6 +156,7 @@ function renderUseResumeOnLoad({
   seedJotai?: (store: ReturnType<typeof createStore>) => void;
   seedQueryClient?: (client: QueryClient) => void;
 }) {
+  mockFetchHistory.mockImplementation(fetchHistory ?? (async () => messages));
   const getMessages = jest.fn(getMessagesOverride ?? (() => messages));
   const jotaiStore = createStore();
   if (submissionStart != null) {
@@ -2780,6 +2786,76 @@ describe('useResumeOnLoad', () => {
       expect(observedSteers[observedSteers.length - 1]).toEqual([failedChip]);
     });
 
+    it('keeps the follow-up queued when the only matching reply is an optimistic tail', async () => {
+      mockUseStreamStatus.mockReturnValue({
+        data: { active: false },
+        isSuccess: true,
+        isFetching: false,
+      });
+      const user = buildUserMessage(CONVERSATION_ID);
+      const { jotaiStore } = renderUseResumeOnLoad({
+        messages: [
+          user,
+          {
+            ...user,
+            isCreatedByUser: false,
+            parentMessageId: USER_MESSAGE_ID,
+            messageId: RESPONSE_MESSAGE_ID,
+            updatedAt: new Date(42).toISOString(),
+          },
+        ],
+        fetchHistory: async () => [user],
+        detachedRun: { userMessageId: USER_MESSAGE_ID, generationCreatedAt: 41 },
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockFetchHistory).toHaveBeenCalledWith(CONVERSATION_ID);
+      expect(jotaiStore.get(pendingRunEndByConvoId(CONVERSATION_ID))).toBeNull();
+    });
+
+    it('waits for the recorded reply to reach history before publishing completion', async () => {
+      const user = buildUserMessage(CONVERSATION_ID);
+      const reply = {
+        ...user,
+        messageId: RESPONSE_MESSAGE_ID,
+        parentMessageId: USER_MESSAGE_ID,
+        isCreatedByUser: false,
+      };
+      const history = [user];
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: false,
+          terminalOutcome: {
+            status: 'complete',
+            createdAt: 41,
+            userMessageId: USER_MESSAGE_ID,
+            responseMessageId: RESPONSE_MESSAGE_ID,
+          },
+        },
+      });
+      let finish!: (rows: TMessage[]) => void;
+      const read = new Promise<TMessage[]>((resolve) => {
+        finish = resolve;
+      });
+      const { jotaiStore } = renderUseResumeOnLoad({
+        getMessages: () => history,
+        fetchHistory: () => read,
+        detachedRun: { userMessageId: USER_MESSAGE_ID, generationCreatedAt: 41 },
+      });
+      await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith(CONVERSATION_ID));
+      expect(jotaiStore.get(pendingRunEndByConvoId(CONVERSATION_ID))).toBeNull();
+      history.push(reply);
+      await act(async () => finish(history));
+      await waitFor(() =>
+        expect(jotaiStore.get(pendingRunEndByConvoId(CONVERSATION_ID))).toEqual(
+          expect.objectContaining({ outcome: 'completed', responseMessageId: RESPONSE_MESSAGE_ID }),
+        ),
+      );
+    });
+
     it('parks the end of a run that finished after the user left, so its queue drains', async () => {
       mockUseStreamStatus.mockReturnValue({
         isSuccess: true,
@@ -2821,6 +2897,10 @@ describe('useResumeOnLoad', () => {
       });
       let history: TMessage[] = [buildUserMessage(CONVERSATION_ID)];
       const { jotaiStore } = renderUseResumeOnLoad({
+        fetchHistory: async () => {
+          await Promise.resolve();
+          return history;
+        },
         getMessages: () => history,
         detachedRun: { userMessageId: USER_MESSAGE_ID, generationCreatedAt: 41 },
       });
@@ -2870,14 +2950,12 @@ describe('useResumeOnLoad', () => {
           responseMessageId: 'response-detached',
           generationCreatedAt: 41,
         },
+        fetchHistory: async () => [
+          buildUserMessage(CONVERSATION_ID),
+          { ...leftResponse, unfinished: true },
+        ],
         seedQueryClient: (queryClient) => {
           client = queryClient;
-          queryClient.setQueryDefaults(historyKey, {
-            queryFn: async () => [
-              buildUserMessage(CONVERSATION_ID),
-              { ...leftResponse, unfinished: true },
-            ],
-          });
           queryClient.setQueryData(historyKey, [buildUserMessage(CONVERSATION_ID), leftResponse]);
         },
       });
@@ -2902,6 +2980,7 @@ describe('useResumeOnLoad', () => {
       });
       let client: QueryClient | undefined;
       const { jotaiStore } = renderUseResumeOnLoad({
+        fetchHistory: queryFn,
         getMessages: () => client?.getQueryData<TMessage[]>(historyKey),
         detachedRun: {
           userMessageId: USER_MESSAGE_ID,
@@ -2910,7 +2989,7 @@ describe('useResumeOnLoad', () => {
         },
         seedQueryClient: (queryClient) => {
           client = queryClient;
-          queryClient.setQueryDefaults(historyKey, { queryFn });
+
           queryClient.setQueryData(historyKey, [
             buildUserMessage(CONVERSATION_ID),
             {

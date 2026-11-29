@@ -72,6 +72,7 @@ import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './S
 import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { terminalOutcome } from './terminalOutcome';
 
 /**
  * Tombstone budget per generation. Twice the queue depth so a full queue's
@@ -3480,6 +3481,21 @@ class GenerationJobManagerClass {
         terminalHostActionPending: job.terminalHostActionPending,
       },
     };
+  }
+
+  async getTerminalOutcome(
+    streamId: string,
+    owner: { id: string; tenantId?: string },
+  ): Promise<Agents.TerminalOutcome | undefined> {
+    return this.jobStore.getTerminalOutcome?.(streamId, owner.id, owner.tenantId);
+  }
+
+  getJobTerminalOutcome(job: t.GenerationJob): Agents.TerminalOutcome | undefined {
+    return terminalOutcome(
+      job.status,
+      { ...job.metadata, createdAt: job.createdAt },
+      job.finalEvent,
+    );
   }
 
   async getJob(streamId: string): Promise<t.GenerationJob | undefined> {

@@ -173,20 +173,19 @@ function rememberDetachedRun(run: ResumableRun, host: ResumableHost): void {
   const closingUserMessageId = closing?.userMessage?.messageId;
   const generationCreatedAt = run.subscribedEpoch;
   if (
-    run.stream != null &&
-    run.identityConfirmed &&
     !run.runEndPublished &&
-    closing?.isRegenerate !== true &&
+    ((run.identityConfirmed && generationCreatedAt != null) || closing?.clientRequestId != null) &&
     closingConvoId != null &&
     closingConvoId !== Constants.NEW_CONVO &&
     closingUserMessageId != null &&
-    generationCreatedAt != null &&
-    !host.queue.isStopped(closingConvoId, generationCreatedAt)
+    (generationCreatedAt == null || !host.queue.isStopped(closingConvoId, generationCreatedAt))
   ) {
     host.queue.rememberDetachedRun(closingConvoId, {
       userMessageId: closingUserMessageId,
       responseMessageId: closing?.initialResponse?.messageId,
-      generationCreatedAt,
+      generationCreatedAt: run.identityConfirmed ? (generationCreatedAt ?? undefined) : undefined,
+      ...(closing?.isRegenerate && { isRegenerate: true }),
+      ...(closing?.clientRequestId && { clientRequestId: closing.clientRequestId }),
     });
   }
 }

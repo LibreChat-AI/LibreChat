@@ -117,15 +117,15 @@ export default function useResumablePane({
       clearDrainAfterAbort,
       refreshBalance,
       updateConversation: isAddedRequest ? undefined : setConversation,
-      resolveDetachedEnd: (conversationId, messages) => {
+      resolveDetachedEnd: (conversationId, messages, terminal) => {
         const detachedRun = jotaiStore.get(detachedRunByConvoId(conversationId));
         const resolvable =
           detachedRun != null && !isDetachedRunManual(jotaiStore.get, conversationId, detachedRun);
         return {
           resolvable,
           end:
-            resolvable && messages != null
-              ? resolveDetachedRunEnd(conversationId, detachedRun, messages)
+            resolvable && (messages != null || terminal != null)
+              ? resolveDetachedRunEnd(conversationId, detachedRun, messages, terminal)
               : null,
         };
       },

@@ -224,6 +224,30 @@ export function isUserInitiatedCompaction(message?: Pick<TMessage, 'content'> | 
   );
 }
 
+/** A manual compaction failed or was stopped when it recorded a marked failure
+ * and no successful marked summary. Ordinary failed rounds do not settle a run. */
+export function endedWithoutSummary(content?: readonly unknown[]): boolean {
+  let failed = false;
+  if (!Array.isArray(content)) return false;
+  for (const part of content) {
+    if (
+      !part ||
+      typeof part !== 'object' ||
+      !('initiatedBy' in part) ||
+      part.initiatedBy !== 'user' ||
+      !('type' in part)
+    )
+      continue;
+    if (part.type === ContentTypes.SUMMARY) {
+      if (!('failed' in part) || part.failed !== true) return false;
+      failed = true;
+    } else if (part.type === ContentTypes.ERROR) {
+      failed = true;
+    }
+  }
+  return failed;
+}
+
 /**
  * True when a message is a finished manual compaction: every content part is a
  * summary and at least one of them carries text. A part that is still streaming

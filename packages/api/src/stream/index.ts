@@ -72,6 +72,7 @@ export type { GenerationStartFailureContext } from './admission';
 export { createStreamServices } from './createStreamServices';
 export type { StreamServicesConfig, StreamServices } from './createStreamServices';
 export { filterPersistableAbortContent, hasPersistableAbortContent } from './abortContent';
+export { getJoblessStatus } from './jobless';
 export { getGenerationElapsedMs } from './elapsed';
 export {
   SSE_KEEPALIVE_FRAME,

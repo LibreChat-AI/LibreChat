@@ -1,4 +1,5 @@
 import { useMemo, useCallback } from 'react';
+import { v4 } from 'uuid';
 import { useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys, dataService } from 'librechat-data-provider';
 import {
@@ -129,9 +130,13 @@ export default function useResumableCache(
         }),
       fetchMessages: (conversationId, fallback) =>
         queryClient.fetchQuery<TMessage[]>({
-          queryKey: [QueryKeys.messages, conversationId],
-          ...(fallback === true && {
-            // The first stream can finish before CREATED mounts the saved-chat query.
+          // Recovery must observe a response to its own read. The display query may have
+          // an earlier request in flight or keep an optimistic tail after a short response.
+          queryKey: fallback
+            ? [QueryKeys.messages, conversationId, v4()]
+            : [QueryKeys.messages, conversationId],
+          ...(fallback && {
+            cacheTime: 0,
             queryFn: () => fetchConversationMessages(conversationId),
           }),
         }),

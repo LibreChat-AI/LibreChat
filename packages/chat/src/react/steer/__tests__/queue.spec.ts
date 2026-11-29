@@ -36,6 +36,53 @@ const userMessage = { messageId: USER_ID, isCreatedByUser: true } as TMessage;
 const writtenAt = (epoch: number) => new Date(epoch).toISOString();
 
 describe('resolveDetachedRunEnd', () => {
+  const terminal = {
+    createdAt: EPOCH,
+    userMessageId: USER_ID,
+    responseMessageId: 'response-1',
+    clientRequestId: 'request',
+    status: 'complete' as const,
+  };
+
+  it.each(['complete', 'error', 'aborted'] as const)(
+    'uses the recorded %s outcome of a regeneration',
+    (status) => {
+      expect(
+        resolveDetachedRunEnd(CONVO_ID, run({ isRegenerate: true }), [response()], {
+          ...terminal,
+          status,
+        }),
+      ).toMatchObject({
+        generationCreatedAt: EPOCH,
+        outcome: status === 'complete' ? 'completed' : status,
+      });
+    },
+  );
+
+  it('matches a run left before admission by its request id', () => {
+    const left = run({ generationCreatedAt: undefined, clientRequestId: 'request' });
+    expect(resolveDetachedRunEnd(CONVO_ID, left, [response()], terminal)?.responseMessageId).toBe(
+      'response-1',
+    );
+    expect(
+      resolveDetachedRunEnd(CONVO_ID, left, [response()], {
+        ...terminal,
+        clientRequestId: 'other',
+      }),
+    ).toBeNull();
+    expect(resolveDetachedRunEnd(CONVO_ID, left, [response()])).toBeNull();
+  });
+
+  it('keeps regenerations and mismatched terminal records manual', () => {
+    expect(resolveDetachedRunEnd(CONVO_ID, run({ isRegenerate: true }), [response()])).toBeNull();
+    expect(
+      resolveDetachedRunEnd(CONVO_ID, run(), [response()], { ...terminal, createdAt: EPOCH + 1 }),
+    ).toBeNull();
+    expect(
+      resolveDetachedRunEnd(CONVO_ID, run(), [response()], { ...terminal, userMessageId: 'other' }),
+    ).toBeNull();
+  });
+
   it('reports a completed run with its persisted response', () => {
     const end = resolveDetachedRunEnd(CONVO_ID, run(), [userMessage, response()]);
     expect(end).toEqual(

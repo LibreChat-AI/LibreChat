@@ -138,7 +138,7 @@ test('recovers a lost terminal CAS acknowledgement without stealing another clai
       !dropped &&
       typeof args[0] === 'string' &&
       args[0].includes('__terminalAttemptSteers') &&
-      args[1] === 10 &&
+      args[0].includes('local currentCreatedAt') &&
       typeof result === 'string'
     ) {
       dropped = true;

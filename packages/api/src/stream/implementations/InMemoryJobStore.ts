@@ -52,6 +52,7 @@ import { retainedScheduleReceipt } from '~/stream/internal/scheduleReceipts';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { retainScheduleMCPFailure } from '../scheduleFailure';
 import { toPendingSteer } from '~/stream/SteeringLifecycle';
+import { terminalOutcome } from '../terminalOutcome';
 
 /** Recovery window for parked steers (mirrors Redis's completed-job TTL). */
 export const PARKED_STEERS_TTL_MS: number = 5 * 60 * 1000;
@@ -219,7 +220,14 @@ export class InMemoryJobStore implements IJobStoreV2 {
   /** Latest per-stream epoch retained briefly after its job disappears. This
    * is also the conditional-create fence: a delayed queue drain must not treat
    * an empty job slot as proof that no intervening generation ran. */
-  private generationEpochs = new Map<string, { createdAt: number; expiresAt: number }>();
+  private generationEpochs = new Map<
+    string,
+    {
+      createdAt: number;
+      expiresAt: number;
+      terminal?: { userId: string; tenantId?: string; outcome: Agents.TerminalOutcome };
+    }
+  >();
 
   /**
    * Failsafe timeout (ms) for jobs stuck in "running" status. Mirrors
@@ -1104,6 +1112,18 @@ export class InMemoryJobStore implements IJobStoreV2 {
     this.idempotencyClaims.delete(key);
   }
 
+  async getTerminalOutcome(
+    streamId: string,
+    userId: string,
+    tenantId?: string,
+  ): Promise<Agents.TerminalOutcome | undefined> {
+    if (this.getRetainedGenerationEpoch(streamId) == null) return undefined;
+    const terminal = this.generationEpochs.get(streamId)?.terminal;
+    return terminal?.userId === userId && terminal.tenantId === tenantId
+      ? terminal.outcome
+      : undefined;
+  }
+
   async deleteJob(streamId: string, expectedCreatedAt?: number): Promise<boolean> {
     const job = this.jobs.get(streamId);
     if (!job || (expectedCreatedAt != null && job.createdAt !== expectedCreatedAt)) {
@@ -1111,6 +1131,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
     }
 
     this.retainGenerationEpoch(streamId, job.createdAt);
+    const retained = this.generationEpochs.get(streamId);
+    const outcome = terminalOutcome(job.status, job, job.finalEvent);
+    if (outcome && retained?.createdAt === job.createdAt) {
+      retained.terminal = { userId: job.userId, tenantId: job.tenantId, outcome };
+    }
     this.jobs.delete(streamId);
     this.contentState.delete(streamId);
     this.lastActivity.delete(streamId);

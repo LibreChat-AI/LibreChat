@@ -1,7 +1,7 @@
 import { atom } from 'jotai';
 import { atomFamily, RESET } from 'jotai/utils';
 import type { Getter, PrimitiveAtom, WritableAtom } from 'jotai';
-import type { TMessage } from 'librechat-data-provider';
+import type { Agents, TMessage } from 'librechat-data-provider';
 import type { useStore } from 'jotai';
 import type {
   RunEnd,
@@ -113,7 +113,10 @@ export function isDetachedRunManual(
   conversationId: string,
   run: DetachedRun,
 ): boolean {
-  return isStoppedRun(get(stopRequestedByConvoId(conversationId)), run.generationCreatedAt);
+  return (
+    run.generationCreatedAt != null &&
+    isStoppedRun(get(stopRequestedByConvoId(conversationId)), run.generationCreatedAt)
+  );
 }
 
 type QueueStore = ReturnType<typeof useStore>;
@@ -135,7 +138,10 @@ export function clearSupersededRunMarkers(
   }
   const detachedFamily = detachedRunByConvoId(conversationId);
   const detached = store.get(detachedFamily);
-  if (detached != null && !isSameGeneration(detached.generationCreatedAt)) {
+  if (
+    detached != null &&
+    (detached.generationCreatedAt == null || !isSameGeneration(detached.generationCreatedAt))
+  ) {
     store.set(detachedFamily, null);
   }
 }
@@ -175,6 +181,7 @@ export function parkDetachedRunEnd(
   conversationId: string,
   detachedRun: DetachedRun,
   messages: TMessage[] | undefined,
+  terminal?: Agents.TerminalOutcome,
 ): void {
   const detachedFamily = detachedRunByConvoId(conversationId);
   if (store.get(detachedFamily) !== detachedRun) {
@@ -184,7 +191,7 @@ export function parkDetachedRunEnd(
     store.set(detachedFamily, null);
     return;
   }
-  const end = resolveDetachedRunEnd(conversationId, detachedRun, messages);
+  const end = resolveDetachedRunEnd(conversationId, detachedRun, messages, terminal);
   if (end == null) {
     return;
   }
