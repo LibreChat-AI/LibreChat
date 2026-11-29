@@ -92,8 +92,6 @@ export function settleFinishedRun({
   if (!terminal && (detachedRun.isRegenerate || detachedRun.generationCreatedAt == null)) return;
   cache.reloadMessages(conversationId).then(
     (rows) => {
-      if (terminal && !getMessages()?.some((row) => row.messageId === terminal.responseMessageId))
-        return;
       parkDetachedRunEnd(jotaiStore, conversationId, detachedRun, rows, terminal);
     },
     () => undefined,
