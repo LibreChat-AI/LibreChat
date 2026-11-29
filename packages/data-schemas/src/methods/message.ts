@@ -762,6 +762,7 @@ export interface PrivateTextRead {
 }
 
 interface MessageSaveMetadata {
+  artifactEdit?: { index: number; revision: number; version: number | null };
   context?: string;
   privateText?: PrivateTextWrite;
   insertOnly?: boolean;
@@ -1294,6 +1295,7 @@ export function createMessageMethods(
         user: userId,
         messageId: params.newMessageId || params.messageId,
       };
+      delete update.artifactRevisions;
       delete update.snapshotOwner;
       delete update.privateText;
       delete update.privacyRevision;
@@ -1404,6 +1406,13 @@ export function createMessageMethods(
         update.snapshotOwner = { streamId: owner.streamId, createdAt: owner.createdAt, version };
       }
       const identity: FilterQuery<IMessage> = { messageId: params.messageId, user: userId };
+      const artifact = metadata?.artifactEdit;
+      if (artifact) {
+        const path = `artifactRevisions.${artifact.index}`;
+        identity.__v = artifact.version;
+        identity[path] = artifact.revision === 0 ? { $in: [null, 0] } : artifact.revision;
+        update[path] = artifact.revision + 1;
+      }
       if (metadata?.insertOnly || snapshot === 'insert' || snapshot === 'promote') {
         if (metadata?.privateText != null) {
           throw new Error('A private message cannot use the ordinary insert-only writer.');
@@ -1448,7 +1457,7 @@ export function createMessageMethods(
         identity,
         { ...update, userSubmittedPaths, userSubmittedMessageFieldPaths },
         {
-          upsert: !snapshot,
+          upsert: !snapshot && !artifact,
           stampModelOutputOnInsert,
           unsetContextMeta,
           retentionOnInsert,
@@ -1519,7 +1528,13 @@ export function createMessageMethods(
       return message.toObject();
     } catch (err: unknown) {
       if (metadata?.snapshot && isDuplicateKeyError(err) && !deps.saveSession) return null;
-      if (deps.saveSession || metadata?.requireParent || metadata?.snapshot) throw err;
+      if (
+        deps.saveSession ||
+        metadata?.requireParent ||
+        metadata?.snapshot ||
+        metadata?.artifactEdit
+      )
+        throw err;
       logger.error('Error saving message:', err);
       logger.info(`---\`saveMessage\` context: ${metadata?.context}`);
 

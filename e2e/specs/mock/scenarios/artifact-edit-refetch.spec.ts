@@ -101,3 +101,53 @@ test('an edit saves after another session changed the artifact @scenario:an-edit
   const next = nextSave.request().postDataJSON() as ArtifactSave;
   expect(next.original).toContain('other-session');
 });
+
+test('a conflicted artifact draft waits for the next edit @scenario:browser-conflict', async ({
+  page,
+}) => {
+  test.setTimeout(150000);
+  await page.goto(NEW_CHAT_PATH);
+  await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+  await sendMessageAndWaitForCompletion(page, 'E2E_HTML_ARTIFACT_REPLY', { timeout: 60000 });
+  const { editor } = await openCode(page);
+  await editor.click();
+  await page.keyboard.press('Control+End');
+  const [local] = await Promise.all([
+    page.waitForResponse(isArtifactSave),
+    page.keyboard.type('<!-- first -->'),
+  ]);
+  expect(local.status()).toBe(200);
+  const saved = local.request().postDataJSON() as ArtifactSave;
+  const path = new URL(local.url()).pathname;
+  await requestJson(page, {
+    path,
+    token: await getAccessToken(page),
+    method: 'POST',
+    body: { index: saved.index, original: saved.updated, updated: saved.original },
+  });
+  const conversationId = new URL(page.url()).pathname.split('/').pop();
+  const [conflict, refresh] = await Promise.all([
+    page.waitForResponse(isArtifactSave),
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        new URL(response.url()).pathname === `/api/messages/${conversationId}`,
+    ),
+    page.keyboard.type('<!-- my draft -->'),
+  ]);
+  expect(conflict.status()).toBe(409);
+  expect(refresh.status()).toBe(200);
+  await refresh.finished();
+  await expect(page.getByText('This artifact changed elsewhere.', { exact: false })).toBeVisible();
+  await expect(editor).toContainText('my draft');
+  const [retry] = await Promise.all([
+    page.waitForResponse(isArtifactSave),
+    page.keyboard.type('<!-- retry -->'),
+  ]);
+  expect(retry.status()).toBe(200);
+  expect(retry.request().postDataJSON()).toMatchObject({
+    revision: 2,
+    original: saved.original,
+    updated: expect.stringContaining('my draft'),
+  });
+});
