@@ -216,13 +216,13 @@ export default function FileGrid({
     [source?.files, library.data],
   );
   const more = useRef<HTMLButtonElement>(null);
-  const { hasNextPage, fetchNextPage, isFetching, isFetchNextPageError } = library;
+  const { hasNextPage, fetchNextPage, isFetching, isError: libraryError } = library;
   useEffect(() => {
     if (
       source ||
       !hasNextPage ||
       isFetching ||
-      isFetchNextPageError ||
+      libraryError ||
       !more.current ||
       typeof IntersectionObserver === 'undefined'
     )
@@ -232,7 +232,7 @@ export default function FileGrid({
     });
     observer.observe(more.current);
     return () => observer.disconnect();
-  }, [source, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+  }, [source, hasNextPage, isFetching, libraryError, fetchNextPage]);
   const isLoading = source?.isLoading ?? library.isLoading;
   const isError = source?.isError ?? library.isError;
   const refetch = source?.refetch ?? library.refetch;
@@ -364,7 +364,7 @@ export default function FileGrid({
               disabled={isFetching}
               onClick={() => void fetchNextPage({ cancelRefetch: false })}
             >
-              {localize(isFetchNextPageError ? 'com_ui_retry' : 'com_ui_load_more')}
+              {localize(libraryError ? 'com_ui_retry' : 'com_ui_load_more')}
             </Button>
           )}
         </>
