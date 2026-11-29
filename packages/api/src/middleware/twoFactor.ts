@@ -4,18 +4,6 @@ import type { Store } from 'express-rate-limit';
 import type { RequestHandler } from 'express';
 import type { ServerRequest } from '~/types/http';
 
-/** Load deployment policy before issuing a credential. */
-export function createTwoFactorConfig(getConfig: () => Promise<AppConfig>): RequestHandler {
-  return async (_req, res, next) => {
-    try {
-      res.locals.twoFactor = (await getConfig()).twoFactor;
-      next();
-    } catch (error) {
-      next(error);
-    }
-  };
-}
-
 /** One admission budget across all authenticated factor checks, including concurrent requests.
  * Count successes too: resetting on success would let setup/verification replenish the budget.
  * The five-minute window matches the existing login verification limiter. */

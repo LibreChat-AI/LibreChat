@@ -5,7 +5,7 @@ import {
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
-import type { StoredTwoFactorAccount } from './twoFactor';
+import type { TwoFactorConfigReader, StoredTwoFactorAccount } from './twoFactor';
 import type { UserDocumentId } from '~/auth/verification';
 import {
   TOKEN_RETIREMENT_FIELDS,
@@ -15,6 +15,7 @@ import {
   hasPasswordResetSince,
   isCredentialLoginBlockedByTwoFactorPolicy,
   isTwoFactorEnrollmentRequired,
+  readTwoFactorConfig,
 } from './twoFactor';
 import { clearCloudFrontCookies } from '~/cdn';
 
@@ -22,6 +23,7 @@ type LoginUser = StoredTwoFactorAccount & { __v?: number };
 type LoginRequest = Request & { user?: LoginUser };
 
 export interface LoginDependencies {
+  getAppConfig?: TwoFactorConfigReader;
   getUserById: (userId: string, projection: string) => Promise<StoredTwoFactorAccount | null>;
   deleteAllUserSessions: (input: { userId: string }) => Promise<object>;
   clearCloudFrontCookies: typeof clearCloudFrontCookies;
@@ -67,7 +69,10 @@ export function createLoginController(deps: LoginDependencies) {
       }
 
       if (req.user.twoFactorEnabled) {
-        const tempToken = deps.generate2FATempToken(req.user._id, res.locals?.twoFactor);
+        const tempToken = deps.generate2FATempToken(
+          req.user._id,
+          await readTwoFactorConfig(deps.getAppConfig),
+        );
         if (await wasPasswordRevokedDuringLogin(req.user)) {
           return refuseRevokedLogin(res, req.user);
         }
@@ -83,7 +88,7 @@ export function createLoginController(deps: LoginDependencies) {
         const tempToken = generateTwoFactorSetupToken(
           req.user._id.toString(),
           process.env.JWT_SECRET!,
-          res.locals?.twoFactor,
+          await readTwoFactorConfig(deps.getAppConfig),
         );
         if (await wasPasswordRevokedDuringLogin(req.user)) {
           return refuseRevokedLogin(res, req.user);

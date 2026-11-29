@@ -14,6 +14,15 @@ import { isEnabled, math } from '~/utils';
 
 type Lifetimes = AppConfig['twoFactor'];
 
+export type TwoFactorConfigReader = (options: {
+  baseOnly: true;
+}) => Promise<Pick<AppConfig, 'twoFactor'>>;
+
+/** Only the deployment configuration can set authentication credential lifetimes. */
+export async function readTwoFactorConfig(read?: TwoFactorConfigReader): Promise<Lifetimes> {
+  return read ? (await read({ baseOnly: true })).twoFactor : undefined;
+}
+
 function tokenLifetime(
   purpose: keyof typeof defaultTwoFactorLifetimes,
   config?: Lifetimes,

@@ -67,7 +67,7 @@ jest.mock('~/models', () => ({
 }));
 
 jest.mock('~/server/services/Config', () => ({
-  getAppConfig: jest.fn(async () => ({})),
+  getAppConfig: jest.fn(),
 }));
 
 jest.mock('~/server/middleware', () => {
