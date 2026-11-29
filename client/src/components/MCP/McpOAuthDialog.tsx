@@ -149,7 +149,7 @@ export default function McpOAuthDialog({
               onClick={() => openInNewTab(oauthUrl)}
             >
               {localize('com_ui_continue_oauth')}
-              <ExternalLink className="size-4 shrink-0" aria-hidden="true" />
+              <ExternalLink className="size-theme-icon shrink-0" aria-hidden="true" />
             </Button>
           </div>
         </div>

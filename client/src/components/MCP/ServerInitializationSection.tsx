@@ -140,7 +140,7 @@ export default function ServerInitializationSection({
           onConfirm={() => revokeOAuthForServer?.(serverName)}
         >
           <Button size="sm" variant="destructive-soft" aria-label={localize('com_ui_revoke')}>
-            <Trash2 className="h-4 w-4" />
+            <Trash2 className="size-theme-icon" />
             {localize('com_ui_revoke')}
           </Button>
         </Revoke>
