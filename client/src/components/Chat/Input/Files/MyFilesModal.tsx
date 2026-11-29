@@ -155,6 +155,8 @@ export function MyFilesModal({
             flush
             className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
           >
+            {/* Reserve the Files toolbar slot across every Trash state. */}
+            <div aria-hidden="true" className="h-theme-button-sm mb-3 min-h-9 shrink-0" />
             <Trash />
           </TabsContent>
           <TabsContent

@@ -83,7 +83,6 @@ export default function Trash() {
       );
     return <Loading />;
   }
-  // Match the taller of FilterInput (h-9) and its themed small buttons, plus gap-3.
   return (
     <section
       ref={scroll}
@@ -111,6 +110,14 @@ export default function Trash() {
               day: 'numeric',
             }),
           });
+          const timestamp = (
+            <time dateTime={file.purgeAfter} title={fullDeadline}>
+              <span aria-hidden="true">{deadline}</span>
+              <span className="sr-only">
+                {localize('com_files_purge_date', { date: fullDeadline })}
+              </span>
+            </time>
+          );
           return (
             <li
               key={file.file_id}
@@ -124,25 +131,12 @@ export default function Trash() {
                   {file.filename}
                 </p>
                 <p className="text-text-secondary text-xs sm:hidden">
-                  <time
-                    dateTime={file.purgeAfter}
-                    title={fullDeadline}
-                    aria-label={localize('com_files_purge_date', { date: fullDeadline })}
-                  >
-                    {deadline}
-                  </time>
+                  {timestamp}
                   {' · '}
                   {formatFileSize(file.bytes)}
                 </p>
               </div>
-              <time
-                dateTime={file.purgeAfter}
-                title={fullDeadline}
-                aria-label={localize('com_files_purge_date', { date: fullDeadline })}
-                className="hidden w-36 text-sm sm:block"
-              >
-                {deadline}
-              </time>
+              <span className="hidden w-36 text-sm sm:block">{timestamp}</span>
               <span className="hidden w-24 text-sm sm:block">{formatFileSize(file.bytes)}</span>
               <DropdownPopup
                 menuId={'trash-actions-' + file.file_id}

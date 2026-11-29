@@ -36,9 +36,10 @@ export default function Confirm({
       <AlertDialogContent
         className="w-11/12 max-w-md"
         onCloseAutoFocus={(event) => {
-          const target = submitted.current
-            ? document.getElementById(permanent ? 'my-files-trash-list' : 'my-files-list')
-            : triggerRef.current;
+          const target =
+            submitted.current || !triggerRef.current?.isConnected
+              ? document.getElementById(permanent ? 'my-files-trash-list' : 'my-files-list')
+              : triggerRef.current;
           if (target?.isConnected) {
             event.preventDefault();
             target.focus({ preventScroll: true });
