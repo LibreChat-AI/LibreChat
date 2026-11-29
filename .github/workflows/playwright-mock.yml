@@ -362,8 +362,18 @@ jobs:
         if: steps.cache-client-package.outputs.cache-hit != 'true'
         run: npm run build:client-package
 
-      # About a second, so it is not cached; the chat-package scenarios load the built entries.
+      # The chat-package scenarios load the built entries. The build is unbundled with every peer
+      # left external and declarations from its own sources, so its output depends only on the
+      # package's files and the toolchain the lockfile pins.
+      - name: Restore chat package build cache
+        id: cache-chat
+        uses: actions/cache@v5
+        with:
+          path: packages/chat/dist
+          key: build-chat-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/chat/src/**', 'packages/chat/tsconfig*.json', 'packages/chat/tsdown.config.mjs', 'packages/chat/package.json') }}
+
       - name: Build chat package
+        if: steps.cache-chat.outputs.cache-hit != 'true'
         run: npm run build:chat
 
       - name: Restore client app build cache
