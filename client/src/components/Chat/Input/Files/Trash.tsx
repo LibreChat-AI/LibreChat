@@ -7,6 +7,7 @@ import type { TrashedFile } from 'librechat-data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { useLocalize } from '~/hooks';
 import Confirm from './Table/Confirm';
+import { displayName } from './name';
 
 export default function Trash() {
   const localize = useLocalize();
@@ -30,8 +31,9 @@ export default function Trash() {
     () =>
       query.data?.pages
         .flatMap((page) => page.files)
-        .filter((file) => Date.parse(file.purgeAfter) > now),
-    [query.data, now],
+        .filter((file) => Date.parse(file.purgeAfter) > now)
+        .map((file) => ({ ...file, filename: displayName(file, localize('com_files_unnamed')) })),
+    [query.data, now, localize],
   );
   const virtualizer = useVirtualizer({
     count: visible?.length ?? 0,

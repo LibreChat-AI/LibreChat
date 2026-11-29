@@ -17,6 +17,7 @@ import { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { useGetFiles } from '~/data-provider';
 import { useLocalize } from '~/hooks';
+import { displayName } from './name';
 import { DataTable } from './Table';
 import Trash from './Trash';
 
@@ -99,6 +100,7 @@ export function MyFilesModal({
     select: (files) =>
       files.map((file) => ({
         ...file,
+        filename: displayName(file, localize('com_files_unnamed')),
         context: file.context ?? FileContext.unknown,
       })),
   });

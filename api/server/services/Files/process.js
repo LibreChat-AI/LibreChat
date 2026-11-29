@@ -1677,7 +1677,7 @@ async function saveBase64Image(
   const appConfig = req.config;
   const effectiveResolution = resolution ?? appConfig.fileConfig?.imageGeneration ?? 'high';
   const file_id = _file_id ?? v4();
-  let filename = `${file_id}-${_filename}`;
+  let filename = _filename;
   const { buffer: inputBuffer, type: declaredType } = base64ToBuffer(url);
 
   const image = await resizeImageBuffer(inputBuffer, effectiveResolution, endpoint);
@@ -1698,7 +1698,7 @@ async function saveBase64Image(
   const { saveBuffer } = getStrategyFunctions(source);
   const filepath = await saveBuffer({
     userId: req.user.id,
-    fileName: filename,
+    fileName: `${file_id}-${filename}`,
     buffer: image.buffer,
     tenantId: req.user.tenantId,
   });
