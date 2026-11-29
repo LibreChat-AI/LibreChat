@@ -156,7 +156,7 @@ export interface Storyboard {
   brandColor?: string;
   logo?: string;
   captions: boolean;
-  music?: { track: MusicTrack; volume: number };
+  music?: { track: MusicTrack; volume: number; duck?: number };
   scenes: Scene[];
 }
 

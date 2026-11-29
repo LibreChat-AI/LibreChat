@@ -61,6 +61,9 @@ const SceneView: React.FC<{ scene: Scene; frames: number }> = ({ scene, frames }
   }
 };
 
+/** How far music drops under a voice when the storyboard does not say (0.72 = to 28%). */
+export const DEFAULT_DUCK_DEPTH = 0.72;
+
 /** Music level under narration: full between lines, ducked while a voice speaks. */
 export function duckedVolume(
   frame: number,
@@ -68,6 +71,7 @@ export function duckedVolume(
   speech: Array<{ from: number; frames: number }>,
   total: number,
   speechEverywhere: boolean,
+  duckDepth: number = DEFAULT_DUCK_DEPTH,
 ): number {
   const ramp = 8;
   let duck = speechEverywhere ? 1 : 0;
@@ -82,7 +86,7 @@ export function duckedVolume(
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  return base * (1 - 0.72 * duck) * fadeIo;
+  return base * (1 - duckDepth * duck) * fadeIo;
 }
 
 const BrandMark: React.FC<{ name: string; logo?: string }> = ({ name, logo }) => {
@@ -183,7 +187,7 @@ export const HiveGPTStudio: React.FC<StudioProps> = (props) => {
           <Html5Audio
             src={staticFile(`music/${music.track}.mp3`)}
             loop
-            volume={(f) => duckedVolume(f, music.volume, narration, durationInFrames, Boolean(uploadAudio))}
+            volume={(f) => duckedVolume(f, music.volume, narration, durationInFrames, Boolean(uploadAudio), music.duck ?? DEFAULT_DUCK_DEPTH)}
           />
         ) : null}
       </AbsoluteFill>

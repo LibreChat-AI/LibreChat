@@ -28,8 +28,12 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
 
 COPY tsconfig.json ./
 COPY public ./public
+COPY music ./music
 COPY src ./src
-COPY scripts/check_tts_api.py scripts/edge-tts-api.json ./scripts/
+COPY scripts/check_tts_api.py scripts/edge-tts-api.json scripts/fetch-music.mjs scripts/musicManifest.mjs ./scripts/
+# Third party CC0/PD tracks (manifest origin "fetched"): sha256-verified, loudnorm -16 LUFS, faded out.
+# Does nothing while every track is the synthesised one.
+RUN node scripts/fetch-music.mjs
 RUN python3 scripts/check_tts_api.py --version "${EDGE_TTS_VERSION}" --require-live
 
 ENV NODE_ENV=production \

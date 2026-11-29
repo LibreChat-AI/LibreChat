@@ -10,6 +10,7 @@ import {
   clipWizardModeAtom,
   clipWizardModelIdAtom,
   clipWizardMusicAtom,
+  clipWizardMusicVolumeAtom,
   clipWizardProjectAtom,
   clipWizardVoiceIdAtom,
   clipWizardToneIdAtom,
@@ -129,6 +130,7 @@ export function useClipProjectAutosave(): void {
   const voiceId = useAtomValue(clipWizardVoiceIdAtom);
   const toneId = useAtomValue(clipWizardToneIdAtom);
   const music = useAtomValue(clipWizardMusicAtom);
+  const musicVolume = useAtomValue(clipWizardMusicVolumeAtom);
   const modelId = useAtomValue(clipWizardModelIdAtom);
   const images = useAtomValue(clipWizardImagesAtom);
   const storyboard = useAtomValue(clipWizardStoryboardAtom);
@@ -137,7 +139,7 @@ export function useClipProjectAutosave(): void {
   const latest = useRef(project);
   latest.current = project;
 
-  const body = projectSettingsOf(settings, voiceId, music, modelId, images, toneId);
+  const body = projectSettingsOf(settings, voiceId, music, modelId, images, toneId, musicVolume);
   const key = JSON.stringify({ body, storyboard, part: project?.part });
   const token = project?.token;
   const status = project?.status;

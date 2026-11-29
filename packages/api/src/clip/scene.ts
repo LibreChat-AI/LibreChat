@@ -76,7 +76,7 @@ export interface ClipStoryboard {
   brandColor?: string;
   logo?: string;
   captions: boolean;
-  music?: { track: ClipMusicTrack; volume: number };
+  music?: { track: ClipMusicTrack; volume: number; duck?: number };
   scenes: ClipScene[];
 }
 
@@ -640,7 +640,8 @@ export function parseClipInput(
     if (!config.music) {
       notes.push('background music is off on this deployment; the clip has no music');
     } else {
-      music = { track, volume };
+      const duck = num(ctx, 'music_duck', input.music_duck, 0, 1);
+      music = { track, volume, ...(duck != null ? { duck } : {}) };
     }
   }
   const captions = input.captions !== false && config.captions;

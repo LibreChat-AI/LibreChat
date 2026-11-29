@@ -1,0 +1,112 @@
+{
+  "allowedLicences": [
+    "CC0-1.0",
+    "PD"
+  ],
+  "tracks": [
+    {
+      "id": "ambient",
+      "category": "calm",
+      "licence": "CC0-1.0",
+      "author": "HiveGPT (synthesised by scripts/music.mjs)",
+      "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "origin": "synthesised",
+      "file": "public/music/ambient.mp3",
+      "sha256": "67502c993f4a31d3bbfff78f3d71c4a4ed372f38519956714ed6e2aceb12df4f",
+      "loopStartSec": 0,
+      "fadeOutSec": 2,
+      "targetLufs": -16
+    },
+    {
+      "id": "pulse",
+      "category": "upbeat",
+      "licence": "CC0-1.0",
+      "author": "HiveGPT (synthesised by scripts/music.mjs)",
+      "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "origin": "synthesised",
+      "file": "public/music/pulse.mp3",
+      "sha256": "e90eb9440082752bc5d08d8d358d2b8a302bc1e1bfc1377dc7a08d1ea8d645dc",
+      "loopStartSec": 0,
+      "fadeOutSec": 2,
+      "targetLufs": -16
+    },
+    {
+      "id": "cinematic",
+      "category": "cinematic",
+      "licence": "CC0-1.0",
+      "author": "HiveGPT (synthesised by scripts/music.mjs)",
+      "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "origin": "synthesised",
+      "file": "public/music/cinematic.mp3",
+      "sha256": "73d5e9289f0df55ec1bcb97da144884761af26f3b0b4ad6aa99383ad1339838a",
+      "loopStartSec": 0,
+      "fadeOutSec": 2,
+      "targetLufs": -16
+    },
+    {
+      "id": "lofi",
+      "category": "relaxed",
+      "licence": "CC0-1.0",
+      "author": "HiveGPT (synthesised by scripts/music.mjs)",
+      "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "origin": "synthesised",
+      "file": "public/music/lofi.mp3",
+      "sha256": "6d7f9a1be2b427b3b566b4f06e627f25e0e18f9863549457fd5820fe1edc1d4b",
+      "loopStartSec": 0,
+      "fadeOutSec": 2,
+      "targetLufs": -16
+    },
+    {
+      "id": "uplift",
+      "category": "upbeat",
+      "licence": "CC0-1.0",
+      "author": "HiveGPT (synthesised by scripts/music.mjs)",
+      "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "origin": "synthesised",
+      "file": "public/music/uplift.mp3",
+      "sha256": "176911e79c17530060df852e7df1649a9dca964ef54fea13f40aafdcd456b96c",
+      "loopStartSec": 0,
+      "fadeOutSec": 2,
+      "targetLufs": -16
+    },
+    {
+      "id": "suspense",
+      "category": "tense",
+      "licence": "CC0-1.0",
+      "author": "HiveGPT (synthesised by scripts/music.mjs)",
+      "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "origin": "synthesised",
+      "file": "public/music/suspense.mp3",
+      "sha256": "e62468316b6a3bdc5329c2231186abfe2a575f7ff8773e9d241224b240b0deb5",
+      "loopStartSec": 0,
+      "fadeOutSec": 2,
+      "targetLufs": -16
+    },
+    {
+      "id": "playful",
+      "category": "light",
+      "licence": "CC0-1.0",
+      "author": "HiveGPT (synthesised by scripts/music.mjs)",
+      "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "origin": "synthesised",
+      "file": "public/music/playful.mp3",
+      "sha256": "7a85c0328e803f586da4e73da11dd9eaac28e24c6d509a84361f820fc8aba595",
+      "loopStartSec": 0,
+      "fadeOutSec": 2,
+      "targetLufs": -16
+    },
+    {
+      "id": "warm",
+      "category": "calm",
+      "licence": "CC0-1.0",
+      "author": "HiveGPT (synthesised by scripts/music.mjs)",
+      "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "origin": "synthesised",
+      "file": "public/music/warm.mp3",
+      "sha256": "1b87b0f8633032ef3bc22a69be1b00090a583c3ec9930def4c39baf0b4d32c88",
+      "loopStartSec": 0,
+      "fadeOutSec": 2,
+      "targetLufs": -16
+    }
+  ]
+}

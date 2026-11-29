@@ -4780,6 +4780,7 @@
   "com_clipwizard_music_suspense": "Suspense (dark, tense)",
   "com_clipwizard_music_playful": "Playful (light, bouncy)",
   "com_clipwizard_music_warm": "Warm (gentle arpeggio)",
+  "com_clipwizard_music_volume": "Music volume",
   "com_clipwizard_music_hint": "Every track is original and free to use. Music lowers itself under the narration.",
   "com_clipwizard_scene_images_off": "Pictures for scenes (drawn by the model, AI, or your own file) are not turned on for this site.",
   "com_clipwizard_render_hint": "Starting the render holds the credit it needs first. If the provider fails, nothing is charged.",

@@ -7,6 +7,19 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.42] - 2026-12-13
+
+### Added
+- **Music pipeline limited to CC0 / public domain**: `deploy/remotion/music/manifest.json` (licence,
+  author, source URL, sha256, category, loop point, fade) and `scripts/fetch-music.mjs`, which runs
+  at Docker build time, verifies sha256, normalises to -16 LUFS and fades the tail out.
+  `test/music.test.mjs` rejects any entry whose licence is not CC0/PD. No third party track is
+  bundled yet: none was fetched or heard; `music/candidates.json` lists where to look. The eight
+  synthesised tracks stay as the fallback.
+- **Music volume** slider in the clip wizard (`settings.musicVolume`, saved with the project) and
+  a configurable ducking depth (`settings.musicDuck` / storyboard `music.duck`, 0 to 1). The
+  default stays 0.72.
+
 ## [0.40.41] - 2026-12-12
 
 ### Added

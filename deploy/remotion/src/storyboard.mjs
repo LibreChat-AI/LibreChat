@@ -516,8 +516,9 @@ export function validateStoryboard(input, { assets = {}, maxDurationSec = 90 } =
   if (isObject(input.music)) {
     const track = oneOf(p, 'music.track', input.music.track, [...MUSIC_TRACKS, 'none'], 'none');
     const volume = number(p, 'music.volume', input.music.volume, { min: 0, max: 1 }) ?? 0.22;
+    const duck = number(p, 'music.duck', input.music.duck, { min: 0, max: 1 });
     if (track !== 'none') {
-      music = { track, volume };
+      music = { track, volume, ...(duck != null ? { duck } : {}) };
     }
   } else if (input.music != null) {
     p.error('music', 'must be { track, volume? }');

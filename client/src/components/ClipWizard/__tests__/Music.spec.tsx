@@ -1,6 +1,6 @@
 import { Provider, createStore } from 'jotai';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { clipWizardMusicAtom } from '~/store/clipWizard';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { clipWizardMusicAtom, clipWizardMusicVolumeAtom } from '~/store/clipWizard';
 import { wizardConfig as config } from 'test/clipwizard';
 import Music from '../Music';
 
@@ -57,5 +57,14 @@ describe('ClipWizard Music', () => {
     expect(pause).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /music_stop.*lofi/i }));
     expect(pause).toHaveBeenCalledTimes(2);
+  });
+
+  it('sets the music volume once a track is picked and hides it for no music', () => {
+    const { store } = setup();
+    expect(screen.queryByTestId('clipwizard-music-volume')).toBeNull();
+    act(() => store.set(clipWizardMusicAtom, 'lofi'));
+    const slider = screen.getByTestId('clipwizard-music-volume');
+    fireEvent.change(slider, { target: { value: '40' } });
+    expect(store.get(clipWizardMusicVolumeAtom)).toBe(0.4);
   });
 });
