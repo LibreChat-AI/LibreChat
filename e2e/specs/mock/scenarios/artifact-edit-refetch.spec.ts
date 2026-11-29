@@ -138,7 +138,11 @@ test('a conflicted artifact draft waits for the next edit @scenario:browser-conf
   expect(conflict.status()).toBe(409);
   expect(refresh.status()).toBe(200);
   await refresh.finished();
-  await expect(page.getByText('This artifact changed elsewhere.', { exact: false })).toBeVisible();
+  await expect(
+    page
+      .getByRole('region', { name: 'Notifications (F8)' })
+      .getByText('This artifact changed elsewhere.'),
+  ).toBeVisible();
   await expect(editor).toContainText('my draft');
   const [retry] = await Promise.all([
     page.waitForResponse(isArtifactSave),
