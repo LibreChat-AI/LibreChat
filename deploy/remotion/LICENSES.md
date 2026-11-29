@@ -10,6 +10,19 @@
 | edge-tts 7.3.1 | pip, in the Docker image | https://github.com/rany2/edge-tts | LGPL-3.0 (called as a separate process; the voice service is Microsoft Edge's online TTS) |
 | React 19 | npm | https://react.dev | MIT |
 
+Music rule: only CC0 1.0 or public domain tracks are ever bundled. Attribution licences (CC BY,
+CC BY-SA, Incompetech, Pixabay licence and similar) are excluded, no credit text is drawn on the
+video, and `test/music.test.mjs` fails on any `music/manifest.json` entry with another licence.
+Licence texts: https://creativecommons.org/publicdomain/zero/1.0/ and
+https://commons.wikimedia.org/wiki/Commons:Licensing.
+
+**Status:** no third party track has been fetched, heard or bundled. The eight tracks above are the
+synthesised fallback. `music/candidates.json` lists places to look (Free Music Archive CC0,
+OpenGameArt CC0, Wikimedia Commons and Internet Archive public domain); a track is added to
+`music/manifest.json` (`origin: "fetched"`, `downloadUrl`, `sha256`) only after a person has
+checked its licence page and listened to it. `scripts/fetch-music.mjs` then downloads it during
+`docker build`, verifies the hash, normalises to -16 LUFS and fades the tail.
+
 The 0.39 worker vendored the deenukhan/animation-styles films (MIT). They were removed in
 0.40.0; none of their code or artwork remains.
 

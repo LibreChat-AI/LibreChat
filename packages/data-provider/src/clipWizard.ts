@@ -233,6 +233,8 @@ export const clipWizardConfigResponseSchema = z.object({
   preview: z.boolean(),
   /** Background tracks the user may pick; empty when `clipTools.music` is off */
   music: z.array(z.enum(clipWizardMusicTracks)).optional(),
+  /** Mood of each listed track (calm, upbeat, ...), for grouping the picker */
+  musicCategories: z.record(z.string()).optional(),
   themes: z.array(z.object({ id: z.string(), label: z.string() })),
   imageSources: z.object({
     builtin: z.boolean(),
@@ -362,6 +364,10 @@ export const clipWizardRenderRequestSchema = z.object({
       images: clipWizardImagesSchema.optional(),
       /** A bundled track, or `none`; absent keeps the storyboard's own choice */
       music: z.enum([...clipWizardMusicTracks, 'none']).optional(),
+      /** Music level, 0 to 1; absent keeps the default (0.22) */
+      musicVolume: z.number().min(0).max(1).optional(),
+      /** How far the music drops under narration, 0 (not at all) to 1 (silent); absent keeps 0.72 */
+      musicDuck: z.number().min(0).max(1).optional(),
     })
     .default({}),
   /** The project part this render is for; its status follows the job */

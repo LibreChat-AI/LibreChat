@@ -114,3 +114,11 @@ test('dimensions per aspect ratio are even and use the short side', () => {
   assert.deepEqual(dimensionsFor('1:1', 720), { width: 720, height: 720 });
   assert.deepEqual(dimensionsFor('4:5', 720), { width: 720, height: 900 });
 });
+
+test('music.duck is optional (absent keeps the 0.72 default) and bounded 0 to 1', () => {
+  const scenes = everySceneEn.scenes.filter((s) => s.type === 'stat');
+  const music = (m) => validateStoryboard({ ...everySceneEn, scenes, music: m }, { assets });
+  assert.deepEqual(music({ track: 'lofi', volume: 0.3 }).storyboard.music, { track: 'lofi', volume: 0.3 });
+  assert.equal(music({ track: 'lofi', duck: 0.4 }).storyboard.music.duck, 0.4);
+  assert.equal(music({ track: 'lofi', duck: 1.5 }).ok, false);
+});

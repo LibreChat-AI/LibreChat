@@ -92,6 +92,12 @@ export const clipWizardOwnVoiceAtom = atom<{
 } | null>(null);
 /** Background music: empty keeps the storyboard's own choice, `none` turns it off, else a bundled track id */
 export const clipWizardMusicAtom = atom('');
+
+/** Music level, 0 to 1; `null` keeps the render default (0.22) */
+export const clipWizardMusicVolumeAtom = atom<number | null>(null);
+
+/** How far music drops under narration, 0 to 1; `null` keeps the render default (0.72) */
+export const clipWizardMusicDuckAtom = atom<number | null>(null);
 /** The model the user picked to write and edit the storyboard; empty uses the server's default */
 export const clipWizardModelIdAtom = atom('');
 
@@ -165,6 +171,8 @@ export function projectSettingsOf(
   modelId: string,
   images: TClipWizardImages,
   toneId = '',
+  musicVolume: number | null = null,
+  musicDuck: number | null = null,
 ): TClipProjectSettings {
   return {
     aspectRatio: settings.aspectRatio,
@@ -173,6 +181,8 @@ export function projectSettingsOf(
     ...(voiceId ? { voiceId } : {}),
     ...(toneId ? { toneId } : {}),
     ...(music ? { music } : {}),
+    ...(music && musicVolume != null ? { musicVolume } : {}),
+    ...(music && musicDuck != null ? { musicDuck } : {}),
     ...(modelId ? { modelId } : {}),
     ...(images.source !== 'builtin' ? { images } : {}),
   };
@@ -201,6 +211,8 @@ export const loadClipWizardProjectAtom = atom(
     set(clipWizardToneIdAtom, saved.toneId ?? '');
     set(clipWizardOwnVoiceAtom, null);
     set(clipWizardMusicAtom, saved.music ?? '');
+    set(clipWizardMusicVolumeAtom, saved.musicVolume ?? null);
+    set(clipWizardMusicDuckAtom, saved.musicDuck ?? null);
     set(clipWizardModelIdAtom, saved.modelId ?? '');
     set(clipWizardImagesAtom, saved.images ?? DEFAULT_CLIP_WIZARD_IMAGES);
     set(clipWizardDraftFailureAtom, null);
@@ -243,6 +255,8 @@ export const resetClipWizardAtom = atom(null, (_get, set) => {
   set(clipWizardToneIdAtom, '');
   set(clipWizardOwnVoiceAtom, null);
   set(clipWizardMusicAtom, '');
+  set(clipWizardMusicVolumeAtom, null);
+  set(clipWizardMusicDuckAtom, null);
   set(clipWizardModelIdAtom, '');
   set(clipWizardImagesAtom, DEFAULT_CLIP_WIZARD_IMAGES);
   set(clipWizardAiEditAtom, null);

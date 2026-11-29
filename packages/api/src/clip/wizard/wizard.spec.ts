@@ -494,6 +494,24 @@ describe('wizard render', () => {
     expect(code(await wizard.render(withMusic('bagpipes')))).toBe('invalid_request');
   });
 
+  it('passes the music volume and ducking depth to the storyboard', async () => {
+    const { wizard, createMediaJob } = setup();
+    const res = await wizard.render(
+      request({
+        storyboard,
+        settings: { aspectRatio: '16:9', music: 'lofi', musicVolume: 0.4, musicDuck: 0.5 },
+      }),
+    );
+    expect(res.status).toBe(200);
+    const sent = createMediaJob.mock.calls[0][0].payload as {
+      request: { storyboard: { music?: { volume: number; duck?: number } } };
+    };
+    expect(sent.request.storyboard.music).toMatchObject({ volume: 0.4, duck: 0.5 });
+    expect(code(await wizard.render(request({ storyboard, settings: { music: 'lofi', musicDuck: 2 } })))).toBe(
+      'invalid_request',
+    );
+  });
+
   it('renders a free voice or no voice without any hold', async () => {
     const { wizard, holds } = setup();
     expect((await wizard.render(request(body('fa-IR-DilaraNeural')))).status).toBe(200);

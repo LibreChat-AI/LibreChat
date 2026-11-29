@@ -51,6 +51,18 @@ export const CLIP_MUSIC_TRACKS = [
   'warm',
 ] as const;
 export type ClipMusicTrack = (typeof CLIP_MUSIC_TRACKS)[number];
+
+/** Mood of each track, as in `deploy/remotion/music/manifest.json` (a drift test keeps them equal) */
+export const CLIP_MUSIC_CATEGORIES: Record<ClipMusicTrack, string> = {
+  ambient: 'calm',
+  pulse: 'upbeat',
+  cinematic: 'cinematic',
+  lofi: 'relaxed',
+  uplift: 'upbeat',
+  suspense: 'tense',
+  playful: 'light',
+  warm: 'calm',
+};
 export type ClipAudioMode = 'none' | 'tts' | 'upload';
 
 /** Where a scene image comes from. */
@@ -76,7 +88,7 @@ export interface ClipStoryboard {
   brandColor?: string;
   logo?: string;
   captions: boolean;
-  music?: { track: ClipMusicTrack; volume: number };
+  music?: { track: ClipMusicTrack; volume: number; duck?: number };
   scenes: ClipScene[];
 }
 
@@ -640,7 +652,8 @@ export function parseClipInput(
     if (!config.music) {
       notes.push('background music is off on this deployment; the clip has no music');
     } else {
-      music = { track, volume };
+      const duck = num(ctx, 'music_duck', input.music_duck, 0, 1);
+      music = { track, volume, ...(duck != null ? { duck } : {}) };
     }
   }
   const captions = input.captions !== false && config.captions;

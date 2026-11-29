@@ -1,6 +1,10 @@
 import { Provider, createStore } from 'jotai';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { clipWizardMusicAtom } from '~/store/clipWizard';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import {
+  clipWizardMusicAtom,
+  clipWizardMusicDuckAtom,
+  clipWizardMusicVolumeAtom,
+} from '~/store/clipWizard';
 import { wizardConfig as config } from 'test/clipwizard';
 import Music from '../Music';
 
@@ -57,5 +61,32 @@ describe('ClipWizard Music', () => {
     expect(pause).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /music_stop.*lofi/i }));
     expect(pause).toHaveBeenCalledTimes(2);
+  });
+
+  it('sets the music volume once a track is picked and hides it for no music', () => {
+    const { store } = setup();
+    expect(screen.queryByTestId('clipwizard-music-volume')).toBeNull();
+    act(() => store.set(clipWizardMusicAtom, 'lofi'));
+    const slider = screen.getByTestId('clipwizard-music-volume');
+    fireEvent.change(slider, { target: { value: '40' } });
+    expect(store.get(clipWizardMusicVolumeAtom)).toBe(0.4);
+  });
+
+  it('sets the ducking depth next to the volume once a track is picked', () => {
+    const { store } = setup();
+    expect(screen.queryByTestId('clipwizard-music-duck')).toBeNull();
+    act(() => store.set(clipWizardMusicAtom, 'lofi'));
+    fireEvent.change(screen.getByTestId('clipwizard-music-duck'), { target: { value: '50' } });
+    expect(store.get(clipWizardMusicDuckAtom)).toBe(0.5);
+  });
+
+  it('shows each track\'s category from the manifest', () => {
+    setup({ ...config, musicCategories: { ambient: 'calm', lofi: 'relaxed' } });
+    expect(screen.getByTestId('clipwizard-music-category-lofi')).toHaveTextContent(
+      'com_clipwizard_music_cat_relaxed',
+    );
+    expect(screen.getByTestId('clipwizard-music-category-ambient')).toHaveTextContent(
+      'com_clipwizard_music_cat_calm',
+    );
   });
 });

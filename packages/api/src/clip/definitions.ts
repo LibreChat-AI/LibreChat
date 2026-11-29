@@ -88,6 +88,7 @@ export const clipToolDefinitions: Record<ClipTools, ClipToolDefinition> = {
         captions: { type: 'boolean', description: 'Word-synced captions with TTS (default true)' },
         music: { type: 'string', enum: [...CLIP_MUSIC_TRACKS, 'none'] },
         music_volume: { type: 'number', description: '0-1, default 0.22; ducked under narration' },
+        music_duck: { type: 'number', description: '0-1, default 0.72; how far music drops under narration (0 none, 1 silent)' },
         audio: {
           type: 'object',
           properties: {

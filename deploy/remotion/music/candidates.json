@@ -1,0 +1,34 @@
+{
+  "note": "Candidates only. Not fetched, not listened to, licence not yet re-verified per track. A track moves to manifest.json (with sha256) only after a person checks the licence page and hears it.",
+  "allowedLicences": [
+    "CC0-1.0",
+    "PD"
+  ],
+  "candidates": [
+    {
+      "licence": "CC0-1.0",
+      "source": "Free Music Archive (search, then keep only tracks whose licence page says CC0)",
+      "url": "https://freemusicarchive.org/search?quicksearch=ambient",
+      "licencePage": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    {
+      "licence": "CC0-1.0",
+      "source": "OpenGameArt music (keep only items licensed CC0)",
+      "url": "https://opengameart.org/art-search-advanced?field_art_type_tid%5B%5D=12&field_art_licenses_tid%5B%5D=4",
+      "licencePage": "https://opengameart.org/content/faq"
+    },
+    {
+      "licence": "PD",
+      "source": "Wikimedia Commons audio files (keep only files tagged public domain, check the file page)",
+      "url": "https://commons.wikimedia.org/wiki/Category:Audio_files",
+      "licencePage": "https://commons.wikimedia.org/wiki/Commons:Licensing"
+    },
+    {
+      "licence": "PD",
+      "source": "Internet Archive audio (keep only items whose licenseurl is public domain or CC0)",
+      "url": "https://archive.org/details/audio_music",
+      "licencePage": "https://archive.org/about/terms.php"
+    }
+  ],
+  "urlsChecked": "HTTP 200 on 2026-12 from the build sandbox; licence facets not verified"
+}
