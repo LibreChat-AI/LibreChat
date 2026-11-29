@@ -1511,6 +1511,12 @@ async function introducedWithinAllowance(
         filePath: resolve(ROOT, inheritedFrom.path),
       }),
     };
+    // ESLint can omit source when every diagnostic was suppressed.
+    file.source ??= readFileSync(file.filePath, 'utf8').replace(/^\uFEFF/, '');
+    if (base && inheritedFrom) {
+      for (const report of base.reports)
+        report.source ??= inheritedFrom.source.replace(/^\uFEFF/, '');
+    }
     problems.push(...introducedViolations({ path, head: file, base }, recorded, recordedBefore));
   }
   return problems;
