@@ -43,6 +43,7 @@ const {
   isStopConfirmed,
   createMCPRuntimeRequestBody,
   getSafeErrorMetadata,
+  logGenerationResumeFailure,
   isAgentEventRetentionActive,
   resumeAgentEventActor,
   settleAgentEventActorHistoryTurn,
@@ -2215,7 +2216,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       });
     } catch (err) {
       await rejectPendingEventActorResume(err);
-      logger.error('[ResumeAgentController] Resume failed', getSafeErrorMetadata(err));
+      logGenerationResumeFailure(err, streamId);
       await releaseScheduleFence();
       if (pausePersistenceFailed) {
         // failPausePersistence already performed the exact requires_action ->

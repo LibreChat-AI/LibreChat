@@ -10,6 +10,7 @@ import {
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
 } from 'librechat-data-provider';
 import {
+  logger,
   createModels,
   tenantStorage,
   createTriggerRuns,
@@ -38,6 +39,7 @@ import {
   getSourceKey,
 } from '~/agents/authority/context';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
+import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
 import { grantExecution, narrowGrantedTools } from '~/agents/authority/execution';
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
 import { resolveRunPause, waitsUnattended } from '~/agents/authority/pause';
@@ -1640,6 +1642,202 @@ describe("a subscription's runs on record", () => {
       } finally {
         await legacy(false);
       }
+    });
+  });
+
+  describe('what a refused turn writes to the log', () => {
+    let warn: jest.SpyInstance;
+    let error: jest.SpyInstance;
+    let debug: jest.SpyInstance;
+
+    beforeEach(() => {
+      warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      debug = jest.spyOn(logger, 'debug').mockImplementation(() => logger);
+    });
+    afterEach(() => {
+      warn.mockRestore();
+      error.mockRestore();
+      debug.mockRestore();
+    });
+
+    /** The turn as the chat route runs it: put under its subscription, its failure logged. */
+    async function turned(input: SubscriptionInput): Promise<RunRefusal> {
+      let thrown: unknown;
+      await place(input).catch((failure: unknown) => (thrown = failure));
+      logGenerationStartFailure(thrown, {
+        streamId: String(input.req.body?.conversationId),
+        conversationId: String(input.req.body?.conversationId),
+        continuation: false,
+      });
+      return thrown as RunRefusal;
+    }
+
+    /** Said once, as a warning, by the host alone, and never as an MCP failure. */
+    function saidOnce(thrown: RunRefusal, line: string, code: string) {
+      expect(thrown).toBeInstanceOf(RunRefusal);
+      expect(thrown.refusal).toBe(code);
+      expect(error).not.toHaveBeenCalled();
+      expect(warn.mock.calls).toEqual([[line]]);
+      const logged = JSON.stringify([warn.mock.calls, debug.mock.calls]);
+      const carried = `${thrown.name}: ${thrown.message} ${thrown.stack}`;
+      for (const text of [logged, carried]) {
+        expect(text).not.toMatch(/mcp_|"server"|RunGrantPolicyError/);
+        expect(text).not.toMatch(/\n\s+at /);
+      }
+    }
+
+    it.each(['binding_mismatch', 'provider_missing', 'rbac_denied'] as const)(
+      'says a delivery refused as %s once, as a warning, with no stack and no MCP label',
+      async (reason) => {
+        const subscription = await made();
+        if (reason === 'binding_mismatch')
+          await subscriptions.update(subscription.id, OWNER, { enabled: false });
+        if (reason === 'provider_missing')
+          await mongoose.models.AgentEventConnection.updateOne(
+            { id: connectionId },
+            { $set: { status: 'suspended' } },
+          );
+        if (reason === 'rbac_denied') access.mockResolvedValue('forbidden' as AgentAccess);
+        const req = delivery(subscription.id);
+        const thrown = await turned(inputFor(req));
+        saidOnce(
+          thrown,
+          `[events] subscription ${subscription.id}: delivery refused (${reason})`,
+          reason,
+        );
+        // The run host still reads it as the grant refusal it is, and the row keeps the reason.
+        expect(thrown.failure.reason).toBe(reason);
+        expect(await row(subscription, req)).toMatchObject({ status: 'refused', error: reason });
+      },
+    );
+
+    it('says a run refused under its grant once, after its row was reserved', async () => {
+      const subscription = await made();
+      await grant(subscription, { everything: true });
+      const edited = await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
+      if (!edited.ok) throw new Error('subscription was not edited');
+      const req = delivery(subscription.id);
+      jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: NOW });
+      const input = inputFor(req);
+      const thrown = await turned(input);
+      saidOnce(
+        thrown,
+        `[events] subscription ${subscription.id}: run refused (binding_mismatch)`,
+        'binding_mismatch',
+      );
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: NOW,
+        status: 'error',
+        error: thrown.message,
+      });
+      expect(await row(subscription, req)).toMatchObject({
+        status: 'error',
+        error: 'binding_mismatch',
+      });
+    });
+
+    it('says a delivery the run record refused once: over its cap, then a second time', async () => {
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        cap: { perHour: 2 },
+      });
+      const { req } = await started(subscription);
+      warn.mockClear();
+      saidOnce(
+        await turned(inputFor({ ...req })),
+        `[events] subscription ${subscription.id}: run refused (duplicate)`,
+        'duplicate',
+      );
+      warn.mockClear();
+      saidOnce(
+        await turned(inputFor(delivery(subscription.id))),
+        `[events] subscription ${subscription.id}: run refused (capped)`,
+        'capped',
+      );
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it('says a delivery refused while the record cannot hold a row once', async () => {
+      await legacy(true);
+      try {
+        host = build();
+        const subscription = await made();
+        saidOnce(
+          await turned(inputFor(delivery(subscription.id))),
+          `[events] subscription ${subscription.id}: run refused (blocked)`,
+          'blocked',
+        );
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        await legacy(false);
+      }
+    });
+
+    it('says a delivery for a subscription that is gone once, though it leaves no row', async () => {
+      saidOnce(
+        await turned(inputFor(delivery('sub_gone'))),
+        '[events] subscription sub_gone: delivery refused (binding_mismatch)',
+        'binding_mismatch',
+      );
+      expect(await mongoose.models.ScheduleRun.countDocuments({})).toBe(0);
+    });
+
+    it('says the resume of a run whose subscription was turned off once, as the resume route logs it', async () => {
+      const subscription = await made();
+      const { req, input } = await started(subscription);
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: createdAt(req),
+        status: 'requires_action',
+      });
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      const conversationId = String(req.body?.conversationId);
+      const resume = { user: { id: OWNER }, body: { agent_id: AGENT, conversationId } };
+      const resumed = inputFor(
+        resume,
+        restoreExecutionContext(resume, {
+          userId: OWNER,
+          agent_id: AGENT,
+          trigger: input.executionContext!.source as SavedRun['trigger'],
+        }),
+      );
+      warn.mockClear();
+      let thrown: unknown;
+      await place(resumed).catch((failure: unknown) => (thrown = failure));
+      logGenerationResumeFailure(thrown, conversationId);
+      saidOnce(
+        thrown as RunRefusal,
+        `[events] subscription ${subscription.id}: resume refused (binding_mismatch)`,
+        'binding_mismatch',
+      );
+      expect(await row(subscription, req)).toMatchObject({
+        status: 'interrupted',
+        error: 'binding_mismatch',
+      });
+    });
+
+    it('lets a failure nobody expected reach the log as the error it is', async () => {
+      const subscription = await made();
+      host = build({
+        getConnection: async () => {
+          throw new Error('connection store is down');
+        },
+      });
+      let thrown: unknown;
+      await place(inputFor(delivery(subscription.id))).catch(
+        (failure: unknown) => (thrown = failure),
+      );
+      logGenerationStartFailure(thrown, {
+        streamId: 'conversation',
+        conversationId: 'conversation',
+        continuation: false,
+      });
+      expect(thrown).not.toBeInstanceOf(RunRefusal);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0][0])).toContain('connection store is down');
     });
   });
 

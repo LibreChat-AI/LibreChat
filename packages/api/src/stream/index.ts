@@ -66,7 +66,7 @@ export {
 } from './SteerRecovery';
 export type { RecoveredSteerPayload } from './SteerRecovery';
 
-export { logGenerationStartFailure } from './admission';
+export { logGenerationStartFailure, logGenerationResumeFailure } from './admission';
 export type { GenerationStartFailureContext } from './admission';
 
 export { createStreamServices } from './createStreamServices';

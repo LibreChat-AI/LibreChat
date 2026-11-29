@@ -405,6 +405,33 @@ describe('the last run on a subscription card', () => {
     expect(`${time?.textContent} ${time?.getAttribute('title')}`).not.toMatch(/:\d{2}:\d{2}/);
   });
 
+  it('keeps the time whole and lets the status give way, whatever their lengths', async () => {
+    // The longest pairing the card can show: the longest status with a long relative time.
+    const firedAt = new Date(Date.now() - 59 * 60_000).toISOString();
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({
+      runs: [ran({ status: 'requires_action', firedAt, reason: 'approval_expired' })],
+    });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    const time = line.querySelector('time') as HTMLElement;
+    const status = within(line).getByText('com_ui_events_run_waiting');
+    expect(time).toHaveTextContent('59 minutes ago');
+    // The time is one unbreakable, unshrinkable box at the end of the row.
+    expect(time).toHaveClass('whitespace-nowrap', 'shrink-0');
+    expect(time.parentElement).toHaveClass('flex');
+    expect(time.parentElement).toBe(status.parentElement);
+    expect(time.previousElementSibling).toBe(status);
+    // The status takes what is left and truncates, with all of it still in its title.
+    expect(status).toHaveClass('min-w-0', 'flex-1', 'truncate');
+    expect(status).toHaveAttribute('title', 'com_ui_events_run_waiting');
+    // Nothing loose sits between them for a line to break on.
+    expect(time.parentElement?.childNodes).toHaveLength(2);
+    // The reason is on a line of its own, outside that row.
+    const reason = within(line).getByText('com_ui_events_reason_approval_expired');
+    expect(reason.parentElement).toBe(line);
+    expect(time.parentElement).not.toContainElement(reason);
+  });
+
   it.each([
     ['success', 'com_ui_events_run_success'],
     ['started', 'com_ui_events_run_started'],

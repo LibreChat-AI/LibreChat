@@ -221,19 +221,24 @@ function LastRun({ id }: { id: string }) {
   // The short form the Schedules panel shows a run's time in, so the line fits the side panel;
   // the full date and time are in the title.
   const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
+  const status = localize(runLabels[run.status]);
+  // Laid out as the Schedules card lays out a title and its trailing state: the time keeps
+  // its own width and never breaks inside its phrase, and the status gives way by truncating,
+  // with all of it in its title. The line holds for any status, time or panel width.
   return (
-    <p data-testid="event-last-run" className={line}>
-      <span className="text-text-primary font-medium">{localize(runLabels[run.status])}</span>
-      {fired != null && (
-        <>
-          {' · '}
-          <time dateTime={fired.iso} title={fired.absolute}>
+    <div data-testid="event-last-run" className={line}>
+      <p className="flex items-baseline gap-1.5">
+        <span className="text-text-primary min-w-0 flex-1 truncate font-medium" title={status}>
+          {status}
+        </span>
+        {fired != null && (
+          <time dateTime={fired.iso} title={fired.absolute} className="shrink-0 whitespace-nowrap">
             {fired.relative}
           </time>
-        </>
-      )}
-      {reason != null && <span className="block">{localize(reason)}</span>}
-    </p>
+        )}
+      </p>
+      {reason != null && <p>{localize(reason)}</p>}
+    </div>
   );
 }
 

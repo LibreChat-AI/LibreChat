@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
+import { logGenerationResumeFailure, logGenerationStartFailure } from '../admission';
 import { InMemoryJobStore } from '../implementations/InMemoryJobStore';
-import { logGenerationStartFailure } from '../admission';
+import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { RunRefusal } from '~/agents/events/subject';
 
 const STARTED = { generationProtocolVersion: 2 as const };
@@ -196,6 +197,65 @@ describe('logGenerationStartFailure', () => {
       expect(String(debug.mock.calls[0][0])).not.toMatch(/\n|mcp_| {4}at /);
     },
   );
+
+  it.each(['binding_mismatch', 'provider_missing', 'rbac_denied'] as const)(
+    "says nothing at warn or above for a turn a subscription's host refused as %s",
+    (reason) => {
+      logGenerationStartFailure(new RunRefusal(reason, 'agent_1'), {
+        streamId: 'refused-delivery',
+        conversationId: 'refused-delivery',
+        continuation: false,
+      });
+
+      expect(error).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug.mock.calls).toEqual([
+        [`[ResumableAgentController] Run refused before it started (${reason}): refused-delivery`],
+      ]);
+    },
+  );
+
+  it.each(['binding_mismatch', 'provider_missing', 'rbac_denied'] as const)(
+    'logs the same grant refusal for a schedule or an MCP server as before: %s',
+    (reason) => {
+      const failure = new RunGrantPolicyError(reason, 'warehouse', 'agent_1');
+      logGenerationStartFailure(failure, {
+        streamId: 'scheduled-fire',
+        conversationId: 'scheduled-fire',
+        continuation: false,
+      });
+
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledTimes(1);
+      const [message, ...metadata] = error.mock.calls[0];
+      expect(metadata).toEqual([]);
+      expect(message).toMatch(
+        new RegExp(
+          `^\\[ResumableAgentController\\] Initialization error: RunGrantPolicyError: ${failure.code}: \\[`,
+        ),
+      );
+      expect(message).toContain(`"reason":"${reason}"`);
+      expect(message).toContain('"server":"warehouse"');
+    },
+  );
+
+  it("logs a refused resume of a subscription's run at debug, and any other at error as before", () => {
+    logGenerationResumeFailure(new RunRefusal('ended', 'agent_1'), 'paused-run');
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug.mock.calls).toEqual([
+      ['[ResumeAgentController] Resume refused (ended): paused-run'],
+    ]);
+
+    const failure = Object.assign(new Error('checkpoint read failed'), { status: 503 });
+    logGenerationResumeFailure(failure, 'paused-run');
+    logGenerationResumeFailure(new RunGrantPolicyError('consent_expired', 'warehouse'), 'paused');
+    expect(error.mock.calls).toEqual([
+      ['[ResumeAgentController] Resume failed', { type: 'Error', status: 503 }],
+      ['[ResumeAgentController] Resume failed', { type: 'Error', status: 403 }],
+    ]);
+  });
 
   it('keeps an error that only borrows the name at error level', () => {
     const borrowed = Object.assign(new Error('not a refusal'), { name: 'RunRefusal' });
