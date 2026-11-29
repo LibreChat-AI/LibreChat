@@ -40,6 +40,8 @@ export interface EventSettings {
   maxBodyBytes: number;
   /** `null` when no app is configured, a reference does not resolve, or the host is not one. */
   github: GitHubSettings | null;
+  /** How long events about one pull request are gathered into a single turn. */
+  window: WindowSettings;
 }
 
 /** A PEM kept on one line in an environment variable writes its line breaks as `\n`. */
@@ -95,7 +97,39 @@ export function eventSettings(
     },
     maxBodyBytes: config.maxBodyBytes ?? MAX_BODY_BYTES,
     github: resolveGitHub(config.github, env),
+    window: windowSettings(config),
   };
+}
+
+/** How long events about one pull request are gathered into a single turn. */
+export interface WindowSettings {
+  /** The window of a subscription whose owner set none; 0 gathers nothing. */
+  defaultMs: number;
+  /** The longest window any subscription may use; 0 turns gathering off. */
+  maxMs: number;
+}
+
+export const WINDOW_DEFAULTS: WindowSettings = { defaultMs: 0, maxMs: 300_000 };
+
+/** The window bounds `endpoints.agents.events.window` sets, each default where it sets none. */
+export function windowSettings(config: Partial<EventConfig> | null | undefined): WindowSettings {
+  const maxMs = config?.window?.maxMs ?? WINDOW_DEFAULTS.maxMs;
+  return {
+    defaultMs: Math.min(config?.window?.defaultMs ?? WINDOW_DEFAULTS.defaultMs, maxMs),
+    maxMs,
+  };
+}
+
+/**
+ * How long one subscription's events are gathered for, in milliseconds: its owner's window, or
+ * the deployment's where the owner set none, held to the deployment's longest. 0 gathers
+ * nothing, and every event then starts its own turn.
+ */
+export function windowOf(
+  subscription: { window?: { ms: number } },
+  settings: WindowSettings,
+): number {
+  return Math.min(subscription.window?.ms ?? settings.defaultMs, settings.maxMs);
 }
 
 /** How a conversation may follow pull requests. */

@@ -1,6 +1,12 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import type { EventConfig } from './settings';
-import { eventSettings, MAX_BODY_BYTES } from './settings';
+import {
+  MAX_BODY_BYTES,
+  eventSettings,
+  windowSettings,
+  WINDOW_DEFAULTS,
+  windowOf,
+} from './settings';
 import { createApp } from './github/app';
 import { LIMITS } from './catalog';
 
@@ -61,6 +67,7 @@ describe('eventSettings', () => {
       limits: LIMITS,
       maxBodyBytes: MAX_BODY_BYTES,
       github: null,
+      window: { defaultMs: 0, maxMs: 300_000 },
     });
   });
 
@@ -155,5 +162,43 @@ describe('eventSettings', () => {
         .update(`${head}.${claims}`)
         .verify(rsa.publicKey, signature, 'base64url'),
     ).toBe(true);
+  });
+});
+
+describe('windowSettings', () => {
+  it('gathers nothing unless a window is set', () => {
+    expect(WINDOW_DEFAULTS).toEqual({ defaultMs: 0, maxMs: 300_000 });
+    expect(windowSettings(undefined)).toEqual(WINDOW_DEFAULTS);
+    expect(windowSettings({ window: {} })).toEqual(WINDOW_DEFAULTS);
+  });
+
+  it('takes what is set, and holds the default to the longest window', () => {
+    expect(windowSettings({ window: { defaultMs: 15_000 } })).toEqual({
+      defaultMs: 15_000,
+      maxMs: 300_000,
+    });
+    expect(windowSettings({ window: { defaultMs: 60_000, maxMs: 20_000 } })).toEqual({
+      defaultMs: 20_000,
+      maxMs: 20_000,
+    });
+    expect(windowSettings({ window: { defaultMs: 60_000, maxMs: 0 } })).toEqual({
+      defaultMs: 0,
+      maxMs: 0,
+    });
+  });
+});
+
+describe('windowOf', () => {
+  const settings = { defaultMs: 10_000, maxMs: 60_000 };
+
+  it("uses the owner's window, and the deployment's where the owner set none", () => {
+    expect(windowOf({}, settings)).toBe(10_000);
+    expect(windowOf({ window: { ms: 30_000 } }, settings)).toBe(30_000);
+    expect(windowOf({ window: { ms: 0 } }, settings)).toBe(0);
+  });
+
+  it("holds a longer window to the deployment's longest", () => {
+    expect(windowOf({ window: { ms: 3_600_000 } }, settings)).toBe(60_000);
+    expect(windowOf({ window: { ms: 30_000 } }, { defaultMs: 0, maxMs: 0 })).toBe(0);
   });
 });

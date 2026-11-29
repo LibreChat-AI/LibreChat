@@ -958,11 +958,7 @@ const tTriggerEventSchema = z.object({
  * event, field by field and bounded. Its text was written by people outside the deployment,
  * so a model is given it only as labelled data, never as part of the prompt.
  */
-export const tTriggerDetailSchema = z.object({
-  /** `owner/name` of the repository, as it read when the event was sent. */
-  repo: z.string(),
-  /** The pull request's number in that repository. */
-  number: z.number(),
+const triggerDetailFields = {
   /** The account that caused the event. */
   actor: z.string(),
   /** True when that account is a bot, such as an app's own. */
@@ -981,6 +977,25 @@ export const tTriggerDetailSchema = z.object({
   branch: z.string().optional(),
   /** The pull request's labels. */
   labels: z.array(z.string()).optional(),
+};
+
+/** Another event about the same pull request that the same turn answers. */
+export const tTriggerDetailEventSchema = tTriggerEventSchema.extend(triggerDetailFields);
+
+export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
+
+export const tTriggerDetailSchema = z.object({
+  /** `owner/name` of the repository, as it read when the event was sent. */
+  repo: z.string(),
+  /** The pull request's number in that repository. */
+  number: z.number(),
+  ...triggerDetailFields,
+  /**
+   * On a turn that answers several events about the pull request at once: the others, oldest
+   * first. The fields beside this one describe the event the turn's delivery carried. A client
+   * that does not know the field shows that one event alone.
+   */
+  more: z.array(tTriggerDetailEventSchema).optional(),
 });
 
 export type TTriggerDetail = z.infer<typeof tTriggerDetailSchema>;

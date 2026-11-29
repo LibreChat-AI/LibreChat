@@ -31,10 +31,7 @@ export type SubagentTriggerProjection = {
 
 type MessageTriggerEvent = { type: string; occurredAt: Date };
 
-/** What an outside event was about. See `tTriggerDetailSchema` for each field. */
-export type MessageTriggerDetail = {
-  repo: string;
-  number: number;
+type MessageTriggerFields = {
   actor: string;
   bot?: boolean;
   url?: string;
@@ -44,6 +41,13 @@ export type MessageTriggerDetail = {
   sha?: string;
   branch?: string;
   labels?: string[];
+};
+
+/** What an outside event was about. See `tTriggerDetailSchema` for each field. */
+export type MessageTriggerDetail = MessageTriggerFields & {
+  repo: string;
+  number: number;
+  more?: Array<MessageTriggerEvent & MessageTriggerFields>;
 };
 
 /** What started a turn no person sent. See `tMessageTriggerSchema` for the form a client reads. */
