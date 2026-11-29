@@ -352,7 +352,7 @@ router.get('/chat/stream/:streamId', async (req, res) => {
     res.end();
   };
 
-  const onError = (error) => {
+  const onError = (error, conversation) => {
     if (!res.writableEnded) {
       streamTelemetry.recordErrorEventEmitted();
       if (error === TERMINAL_PUBLICATION_RECONNECT_ERROR) {
@@ -363,7 +363,7 @@ router.get('/chat/stream/:streamId', async (req, res) => {
         res.destroy();
         return;
       }
-      writeEvent({ error, generationProtocolVersion }, { eventName: 'error' });
+      writeEvent({ error, generationProtocolVersion, conversation }, { eventName: 'error' });
       res.end();
     }
   };
@@ -939,6 +939,7 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
                     content,
                     attachments: responseMessage.attachments,
                   },
+                  finalEvent: pendingAbortResult.finalEvent,
                   appendMessageIds: [persistedRequestId, persistedResponse._id],
                   context: 'api/server/routes/agents/index.js - abort reply stamp',
                 },
