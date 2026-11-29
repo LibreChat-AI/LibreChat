@@ -109,6 +109,7 @@
 | `llm.chatHistoryTurns` | ۱۰ | ۱۰ | |
 | `llm.maxChatChars` | ۲۰۰۰ | ۲۰۰۰ | موضوع بلندتر رد می‌شود (`topic_too_long`) |
 | `llm.maxScriptChars` | ۱۲٬۰۰۰ | ۱۲٬۰۰۰ | بیشترین طول متن در تب «متن من» |
+| `duration.auto` | `true` | `true` | مدت کلیپ خودکار: بدون مدت هدف، مدل از عمق موضوع مدت را برمی‌گزیند؛ `false` یعنی پیش‌فرض ۳۰ ثانیه |
 | `images.enabled` | `false` | `true` | مدل‌های تصویر در جادوگر؛ نیاز به `mediaGeneration` تصویر با کلید OpenRouter |
 | `images.maxCreditsPerClip` | ۰ | ۰ | ۰ = فقط `maxAiImages` |
 | `images.modelSamples` | `false` | `true` | نمونهٔ تصویر هر مدل، به هزینهٔ پلتفرم. برای توقف هزینه `false` کنید |

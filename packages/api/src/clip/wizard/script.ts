@@ -1,7 +1,6 @@
 import type { TClipWizardScriptLimits } from 'librechat-data-provider';
+import { WORDS_PER_SEC } from './duration';
 
-/** Spoken words per second, from the validator's 13 (fa) and 15 (en) characters per second. */
-const WORDS_PER_SEC = { fa: 2.2, en: 2.5 } as const;
 /** A part is cut to this share of the limit; scenes add pauses and the model may add a hook. */
 const PART_SHARE = 0.85;
 /** Share of the script's words that must come back in the narration for it to count as kept. */

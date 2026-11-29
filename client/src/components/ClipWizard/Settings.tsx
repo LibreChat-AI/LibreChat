@@ -221,6 +221,81 @@ function ImageSettings({ config }: { config: TClipWizardConfigResponse }) {
   );
 }
 
+/** Clip length: chosen by the AI from the content (default), or a number the user sets. */
+function DurationSettings({ config }: { config: TClipWizardConfigResponse }) {
+  const localize = useLocalize();
+  const [settings, setSettings] = useAtom(clipWizardSettingsAtom);
+  const storyboard = useAtomValue(clipWizardStoryboardAtom);
+  const autoAllowed = config.duration?.auto !== false;
+  const manual = settings.durationMode === 'manual' || !autoAllowed;
+  const max = config.limits.maxDurationSec;
+  /** Sum of the scenes' own lengths; the render stretches a scene to fit its narration */
+  const estimate = storyboard
+    ? Math.round(
+        storyboard.scenes.reduce((sum, scene) => sum + (Number(scene.duration_sec) || 0), 0),
+      )
+    : null;
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="mb-1 text-sm font-medium">
+        {localize('com_clipwizard_settings_duration_title')}
+      </legend>
+      <div className="flex flex-wrap gap-2">
+        {autoAllowed ? (
+          <Button
+            size="sm"
+            variant={manual ? 'outline' : 'default'}
+            aria-pressed={!manual}
+            data-testid="clipwizard-duration-auto"
+            onClick={() => setSettings({ ...settings, durationMode: 'auto' })}
+          >
+            {localize('com_clipwizard_settings_duration_auto')}
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant={manual ? 'default' : 'outline'}
+          aria-pressed={manual}
+          data-testid="clipwizard-duration-manual"
+          onClick={() => setSettings({ ...settings, durationMode: 'manual' })}
+        >
+          {localize('com_clipwizard_settings_duration_manual')}
+        </Button>
+      </div>
+      {manual ? (
+        <label className="flex flex-col gap-1 text-sm">
+          {localize('com_clipwizard_settings_duration', { 0: max })}
+          <input
+            type="number"
+            min={5}
+            max={max}
+            value={settings.targetDurationSec}
+            onChange={(event) => {
+              const value = Math.round(Number(event.target.value));
+              if (Number.isFinite(value)) {
+                setSettings({
+                  ...settings,
+                  targetDurationSec: Math.min(max, Math.max(5, value)),
+                });
+              }
+            }}
+            className="border-border-light w-28 rounded-lg border bg-transparent px-2 py-1"
+          />
+        </label>
+      ) : (
+        <p className="text-text-secondary text-xs" data-testid="clipwizard-duration-auto-hint">
+          {localize('com_clipwizard_settings_duration_auto_hint', { 0: max })}
+        </p>
+      )}
+      <p className="text-text-secondary text-xs" data-testid="clipwizard-duration-estimate">
+        {estimate != null
+          ? localize('com_clipwizard_settings_duration_estimate', { 0: estimate })
+          : localize('com_clipwizard_settings_duration_estimate_none')}
+      </p>
+    </fieldset>
+  );
+}
+
 /** Aspect ratio, target length and the narration voice, with a sample to hear first. */
 export default function Settings({ config }: { config: TClipWizardConfigResponse }) {
   const localize = useLocalize();
@@ -287,25 +362,7 @@ export default function Settings({ config }: { config: TClipWizardConfigResponse
           ))}
         </div>
       </fieldset>
-      <label className="flex flex-col gap-1 text-sm">
-        {localize('com_clipwizard_settings_duration', { 0: config.limits.maxDurationSec })}
-        <input
-          type="number"
-          min={5}
-          max={config.limits.maxDurationSec}
-          value={settings.targetDurationSec}
-          onChange={(event) => {
-            const value = Math.round(Number(event.target.value));
-            if (Number.isFinite(value)) {
-              setSettings({
-                ...settings,
-                targetDurationSec: Math.min(config.limits.maxDurationSec, Math.max(5, value)),
-              });
-            }
-          }}
-          className="border-border-light w-28 rounded-lg border bg-transparent px-2 py-1"
-        />
-      </label>
+      <DurationSettings config={config} />
       <Model config={config} />
       <ImageSettings config={config} />
       <fieldset className="flex flex-col gap-2">

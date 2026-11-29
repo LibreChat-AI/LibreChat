@@ -65,7 +65,7 @@ describe('ClipWizard draft with AI', () => {
     write();
     expect(mockDraft.mock.calls[0][0]).toEqual({
       topic: 'why solar is cheaper',
-      settings: { aspectRatio: '9:16', targetDurationSec: 30 },
+      settings: { aspectRatio: '9:16' },
       modelId: 'm1',
       images: { source: 'builtin' },
     });

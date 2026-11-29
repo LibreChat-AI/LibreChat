@@ -2,6 +2,7 @@ import { ClipTools } from 'librechat-data-provider';
 import type { TClipToolsConfig } from 'librechat-data-provider';
 import { clipToolDefinitions } from '../definitions';
 import { CLIP_THEMES } from '../themes';
+import { durationInstruction } from './duration';
 
 export interface PromptSettings {
   aspectRatio?: string;
@@ -32,7 +33,6 @@ export function storyboardSystem(
     tool.indexOf('Scene types and fields:'),
     tool.indexOf('Icons are Tabler'),
   );
-  const target = Math.min(settings.targetDurationSec ?? 30, config.maxDurationSec);
   const imageRule =
     images > 0
       ? `Image scenes are allowed: use \`image: {"source":"ai","prompt":"..."}\` (a vivid English prompt, no text in the picture) in at most ${images} scenes. Never use source "file" or "stock".`
@@ -41,7 +41,8 @@ export function storyboardSystem(
     'You write storyboards for short motion-graphics clips. Answer with one JSON object and nothing else.',
     `Storyboard JSON: {"title":string,"lang":"fa"|"en","aspect_ratio":"9:16"|"4:5"|"1:1"|"16:9","theme":one of ${CLIP_THEMES.join('|')},"scenes":[{"type","duration_sec","transition","narration", ...fields of the type}]}.`,
     fields,
-    `Limits: at most ${config.maxScenes} scenes, total duration at most ${config.maxDurationSec} seconds; aim for about ${target} seconds.`,
+    `Limits: at most ${config.maxScenes} scenes.`,
+    durationInstruction(config.maxDurationSec, settings.targetDurationSec, config.wizard.duration.auto),
     settings.aspectRatio ? `Use aspect_ratio "${settings.aspectRatio}".` : '',
     settings.language
       ? `Write all on-screen text and narration in ${settings.language === 'fa' ? 'Persian' : 'English'} and set lang to "${settings.language}".`

@@ -30,7 +30,7 @@ describe('clip wizard store', () => {
     const store = createStore();
     store.set(clipWizardStepAtom, 'render');
     store.set(clipWizardTopicAtom, 'solar');
-    store.set(clipWizardSettingsAtom, { aspectRatio: '16:9', targetDurationSec: 60 });
+    store.set(clipWizardSettingsAtom, { aspectRatio: '16:9', targetDurationSec: 60, durationMode: 'manual' });
     store.set(clipWizardStoryboardAtom, { title: 't', scenes: [{ type: 'hook' }] });
     store.set(clipWizardVoiceIdAtom, 'eleven-sarah');
     store.set(clipWizardMusicAtom, 'lofi');

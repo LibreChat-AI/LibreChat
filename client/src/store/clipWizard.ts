@@ -18,6 +18,8 @@ export interface ClipWizardSettingsState {
   aspectRatio: ClipWizardAspect;
   /** Target length the drafting step (phase 2b) aims for; the storyboard's scenes set the real one */
   targetDurationSec: number;
+  /** `auto`: the AI picks the length from the content; `manual`: `targetDurationSec` is sent */
+  durationMode: 'auto' | 'manual';
 }
 
 /** The storyboard as the clip tool takes it: a title, a theme and scenes with narration. */
@@ -28,7 +30,18 @@ export type ClipWizardStoryboardState = Record<string, unknown> & {
 export const DEFAULT_CLIP_WIZARD_SETTINGS: ClipWizardSettingsState = {
   aspectRatio: '9:16',
   targetDurationSec: 30,
+  durationMode: 'auto',
 };
+
+/** The length the server is told: nothing in auto mode, so the AI picks it from the content. */
+export function draftDurationSettings(
+  settings: ClipWizardSettingsState,
+  autoAllowed = true,
+): { targetDurationSec?: number } {
+  return settings.durationMode === 'auto' && autoAllowed
+    ? {}
+    : { targetDurationSec: settings.targetDurationSec };
+}
 
 export const clipWizardStepAtom = atom<ClipWizardStep>('topic');
 export const clipWizardTopicAtom = atom('');

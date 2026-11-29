@@ -4,6 +4,7 @@ import type { ClipWizardDeps, WizardReply, WizardErrorBody } from './types';
 import type { ServerRequest } from '~/types';
 import { resolveImages, imageRefusalCode } from './effect';
 import { parseClipInput } from '../scene';
+import { storyboardDurationSec } from './duration';
 import { openWizard } from './access';
 import { toIssue } from './validate';
 import { fail } from './types';
@@ -77,10 +78,19 @@ export async function estimateStoryboard(
     imageCredits = images.total;
   }
 
+  const spokenSec = storyboardDurationSec(
+    parsed.storyboard.scenes.map((scene) => ({
+      durationSec: 0,
+      narration: scene.narration,
+    })),
+    { lang: parsed.storyboard.lang },
+  );
+
   return {
     status: 200,
     body: {
       ok: true,
+      narrationSec: spokenSec,
       items: { narrationCredits, imageCredits },
       imageCount,
       totalCredits: narrationCredits + imageCredits,

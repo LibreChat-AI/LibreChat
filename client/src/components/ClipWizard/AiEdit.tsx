@@ -15,6 +15,7 @@ import {
   clipWizardSettingsAtom,
   clipWizardStoryboardAtom,
   clipWizardTopicAtom,
+  draftDurationSettings,
 } from '~/store/clipWizard';
 import type { TranslationKeys } from '~/hooks';
 import { useEditClipWizardMutation } from '~/data-provider';
@@ -169,7 +170,7 @@ function AiPrompt({
         ...(topic.trim() ? { topic } : {}),
         settings: {
           aspectRatio: settings.aspectRatio,
-          targetDurationSec: settings.targetDurationSec,
+          ...draftDurationSettings(settings, config.duration?.auto !== false),
         },
         images,
       },
