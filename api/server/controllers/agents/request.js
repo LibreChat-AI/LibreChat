@@ -1920,9 +1920,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     // The response closes normally after res.json(), which is not an abort condition.
     // Abort handling is done through GenerationJobManager via the SSE stream connection.
 
-    // Track if partial response was already saved to avoid duplicates
-    let partialResponseSaved = false;
-
     /**
      * Listen for all subscribers leaving to save partial response.
      * This ensures the response is saved to DB even if all clients disconnect
@@ -1964,7 +1961,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           conversationId: responseConversationId,
           anchorMessageId: resumeState.userMessage.messageId,
           responseMessageId,
-          liveSaved: partialResponseSaved,
           getMessages,
           onReadError: (error) =>
             logger.error('[ResumableAgentController] Error planning partial response:', error),
@@ -1977,7 +1973,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         return;
       }
 
-      partialResponseSaved = true;
       /** The run publishes its calibration and fading tiers onto the job; a
        * partial response saved on disconnect must carry them like the Stop and
        * pause paths do, or a turn continued from it re-derives its provider
@@ -2012,7 +2007,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           req?.resolvedConversation?.isTemporary ??
           req?.body?.isTemporary;
         const savePartialMessage = () =>
-          saveMessage(
+          disconnectSnapshots.save(
+            saveMessage,
             {
               userId,
               isTemporary,
@@ -2021,16 +2017,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               interfaceConfig: req?.config?.interfaceConfig,
             },
             partialMessage,
-            {
-              context: 'api/server/controllers/agents/request.js - partial response on disconnect',
-            },
           );
 
         const savedPartialMessage = tenantId
           ? await tenantStorage.run({ tenantId, userId }, savePartialMessage)
           : await savePartialMessage();
         if (!savedPartialMessage) {
-          throw new Error('Partial response could not be persisted after disconnect');
+          return;
         }
 
         const announcePromotion = () =>
@@ -2050,8 +2043,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         );
       } catch (error) {
         logger.error('[ResumableAgentController] Error saving partial response:', error);
-        // Reset flag so we can try again if subscribers reconnect and leave again
-        partialResponseSaved = false;
       }
     };
     const disconnectSnapshots = createDisconnectSnapshotQueue({

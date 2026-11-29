@@ -1853,6 +1853,25 @@ describe('createDisconnectSnapshotQueue', () => {
   const text = { type: ContentTypes.TEXT, text: 'Partial' } as TMessageContentParts;
   const stored = { type: ContentTypes.TEXT, text: 'Stored' } as TMessageContentParts;
 
+  it('@scenario:refresh-owned uses the inserted revision for the next disconnect in this run', async () => {
+    const queue = createDisconnectSnapshotQueue({
+      isCompaction: false,
+      persist: jest.fn(),
+      readContent: jest.fn(),
+    });
+    const write = jest.fn().mockResolvedValueOnce({ _id: 'row', __v: 0 }).mockResolvedValue(null);
+    const ctx = { userId: 'owner' };
+    const message = { messageId: 'response', unfinished: true };
+    await expect(queue.save(write, ctx, message)).resolves.toBe(true);
+    await expect(queue.save(write, ctx, message)).resolves.toBe(false);
+    await expect(queue.save(write, ctx, { ...message, unfinished: false })).resolves.toBe(false);
+    expect(write.mock.calls.map(([, , metadata]) => metadata.snapshot)).toEqual([
+      'insert',
+      { id: 'row', version: 0, messageId: 'response' },
+      { id: 'row', version: 0, messageId: 'response' },
+    ]);
+  });
+
   it('plans once more from the stored content when a disconnected compaction settles', async () => {
     const persist = jest.fn(async () => undefined);
     const queue = createDisconnectSnapshotQueue({

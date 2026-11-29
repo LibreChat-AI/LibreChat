@@ -765,6 +765,9 @@ interface MessageSaveMetadata {
   context?: string;
   privateText?: PrivateTextWrite;
   insertOnly?: boolean;
+  /** Inserts only if absent, refreshes an exact owned revision, or promotes an
+   * unfinished compaction. A lost write returns null. */
+  snapshot?: 'insert' | 'promote' | { id: string; version: number };
   requireParent?: boolean;
 }
 
@@ -798,7 +801,7 @@ export interface MessageMethods {
       contextMeta?: IMessage['contextMeta'] | null;
     },
     metadata?: MessageSaveMetadata,
-  ): Promise<IMessage | null | undefined>;
+  ): Promise<(IMessage & { __v?: number }) | null | undefined>;
   /**
    * Reads the references a trace viewer needs for one of the user's
    * conversations: when it began and which responses were sampled into traces.
@@ -1381,16 +1384,19 @@ export function createMessageMethods(
       delete update.__v;
       const stampModelOutputOnInsert =
         params.isCreatedByUser === false && params.isUserSubmitted === undefined;
-      if (metadata?.insertOnly === true) {
-        if (metadata.privateText != null) {
+      const snapshot = metadata?.snapshot;
+      const identity: FilterQuery<IMessage> = { messageId: params.messageId, user: userId };
+      if (metadata?.insertOnly || snapshot === 'insert' || snapshot === 'promote') {
+        if (metadata?.privateText != null) {
           throw new Error('A private message cannot use the ordinary insert-only writer.');
         }
         const now = new Date();
         const existingOrInserted = await Message.findOneAndUpdate(
-          { messageId: params.messageId, user: userId },
+          identity,
           {
             $setOnInsert: {
               ...update,
+              ...(snapshot && stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
               ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
               ...retentionOnInsert,
@@ -1398,15 +1404,33 @@ export function createMessageMethods(
               updatedAt: now,
             },
           },
-          { upsert: true, new: true, timestamps: false, session: deps.saveSession },
+          {
+            upsert: true,
+            new: true,
+            timestamps: false,
+            includeResultMetadata: true,
+            session: deps.saveSession,
+          },
         );
-        return existingOrInserted?.toObject();
+        if (!snapshot || existingOrInserted.lastErrorObject?.updatedExisting === false) {
+          return existingOrInserted.value?.toObject();
+        }
+        if (snapshot !== 'promote' || existingOrInserted.value?.unfinished !== true) {
+          return null;
+        }
+        identity._id = existingOrInserted.value._id;
+        identity.__v = existingOrInserted.value.__v ?? null;
+        identity.unfinished = true;
+      } else if (typeof snapshot === 'object') {
+        identity._id = snapshot.id;
+        identity.__v = snapshot.version;
+        identity.unfinished = true;
       }
       const message = await writeMessage(
-        { messageId: params.messageId, user: userId },
+        identity,
         { ...update, userSubmittedPaths, userSubmittedMessageFieldPaths },
         {
-          upsert: true,
+          upsert: !snapshot,
           stampModelOutputOnInsert,
           unsetContextMeta,
           retentionOnInsert,
@@ -1476,7 +1500,8 @@ export function createMessageMethods(
 
       return message.toObject();
     } catch (err: unknown) {
-      if (deps.saveSession || metadata?.requireParent) throw err;
+      if (metadata?.snapshot && isDuplicateKeyError(err) && !deps.saveSession) return null;
+      if (deps.saveSession || metadata?.requireParent || metadata?.snapshot) throw err;
       logger.error('Error saving message:', err);
       logger.info(`---\`saveMessage\` context: ${metadata?.context}`);
 
