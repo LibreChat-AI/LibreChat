@@ -14,6 +14,7 @@ import {
 import { extractUniqueVariables, getPromptMutationErrorKey } from '~/utils';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { EMPTY_VALUES, groupChanges, toValues } from './values';
+import { rebaseForm } from '~/components/Workspace/Page/rebase';
 import { useLocalize, usePromptContent } from '~/hooks';
 
 export const PROMPT_FORM_ID = 'prompt-form';
@@ -106,7 +107,7 @@ export default function usePromptForm({
         await makeProduction.mutateAsync({ id, groupId, productionPrompt: { prompt } });
         pendingDeploy.current = null;
       }
-      reset({ ...data, name: data.name.trim() });
+      rebaseForm(methods, data, { ...data, name: data.name.trim() });
       showToast({ status: 'success', message: localize('com_ui_prompt_saved') });
       afterSave.current?.();
     } catch (error) {

@@ -1,6 +1,6 @@
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
 import PromptDialog from '../PromptDialog';
 
@@ -351,6 +351,27 @@ describe('PromptDialog', () => {
       expect(screen.getByText('com_ui_prompt_versions_load_error')).toBeInTheDocument();
       await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
       expect(mockPromptsRefetch).toHaveBeenCalled();
+    });
+
+    it('keeps an edit made while a save is pending, still marked unsaved', async () => {
+      let finish: (value: unknown) => void = () => undefined;
+      mockUpdateGroup.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      mount('g1');
+      const description = screen.getByLabelText(/com_ui_description/);
+      await userEvent.type(description, ' first');
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() => expect(mockUpdateGroup).toHaveBeenCalled());
+      await userEvent.type(description, ' second');
+      await act(async () => {
+        finish({});
+      });
+      expect(description).toHaveValue('Daily summary first second');
+      expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
     });
 
     it('closes at once without edits', async () => {

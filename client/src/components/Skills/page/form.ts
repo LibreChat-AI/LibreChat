@@ -9,6 +9,7 @@ import type { SkillValues } from './values';
 import { useCreateSkillMutation, useUpdateSkillMutation } from '~/data-provider';
 import { useHasAccess, useLocalize, useSkillPermissions } from '~/hooks';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
+import { rebaseForm } from '~/components/Workspace/Page/rebase';
 import { EMPTY_VALUES, toPayload, toValues } from './values';
 import { skillError } from './errors';
 
@@ -104,7 +105,7 @@ export default function useSkillForm({
               message: localize('com_ui_skill_updated'),
             });
             setWarnings(updated.warnings ?? null);
-            reset(toValues(updated));
+            rebaseForm(methods, data, toValues(updated));
             afterSave.current?.();
             afterSave.current = null;
           },
@@ -119,7 +120,7 @@ export default function useSkillForm({
           status: created.warnings?.length ? 'warning' : 'success',
           message: localize('com_ui_skill_created'),
         });
-        reset(toValues(created));
+        rebaseForm(methods, data, toValues(created));
         if (afterSave.current) {
           afterSave.current();
           afterSave.current = null;
