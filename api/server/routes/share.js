@@ -624,8 +624,7 @@ router.post(
             ...(contentPreflight == null ? [] : [contentPreflight]),
           );
           if (link) {
-            await fence();
-            await grantCreationPermissions(link._id, req.user.id, grantPublic, expiredAt);
+            await grantCreationPermissions(link._id, req.user.id, grantPublic, expiredAt, fence);
           }
           return link;
         },

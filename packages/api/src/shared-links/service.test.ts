@@ -225,6 +225,18 @@ describe('autoMigrateLegacyLink', () => {
 });
 
 describe('grantCreationPermissions', () => {
+  test('cleans up the unpublished link when the history lease is lost', async () => {
+    const link = await createTestLink();
+    const lost = new Error('history lease lost');
+    await expect(
+      grantCreationPermissions(link._id, userId, true, undefined, async () => {
+        throw lost;
+      }),
+    ).rejects.toBe(lost);
+    expect(await SharedLink.findById(link._id)).toBeNull();
+    expect(await AclEntry.countDocuments({ resourceId: link._id })).toBe(0);
+  });
+
   test('creates OWNER and PUBLIC VIEWER AclEntries', async () => {
     const link = await createTestLink();
     await grantCreationPermissions(link._id, userId, true);

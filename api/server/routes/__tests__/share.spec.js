@@ -805,6 +805,7 @@ describe('share routes', () => {
       'user-123',
       true,
       new Date('2030-01-01T00:00:00.000Z'),
+      expect.any(Function),
     );
     expect(mockSharedLinksAccess).toHaveBeenCalled();
   });

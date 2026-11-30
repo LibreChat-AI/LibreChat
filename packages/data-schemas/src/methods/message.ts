@@ -4612,7 +4612,9 @@ export function createMessageMethods(
           $pull: { fileSnapshots: { file_id: { $nin: retained } } },
         },
       );
-      if (!changed.matchedCount) throw new Error('Shared link changed during deletion');
+      if (!changed.matchedCount && (await Share.exists({ ...scope, _id: link._id }))) {
+        throw new Error('Shared link changed during deletion');
+      }
     }
     const fileIds = stored ? [...sharedFileIds([stored])] : [];
     if (fileIds.length) {
