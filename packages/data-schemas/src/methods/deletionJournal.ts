@@ -1,6 +1,7 @@
 import { Constants } from 'librechat-data-provider';
 import type { ClientSession, Types } from 'mongoose';
 import { tenantStorage } from '~/config/tenantContext';
+import { buildIndexWithRetry } from '~/utils/retry';
 
 type Scope = { user: string; conversationId: string };
 type Entry = {
@@ -34,7 +35,12 @@ export function deletionJournal(mongoose: Store, scope: Scope): Journal {
       source: Types.ObjectId,
       expiredAt?: Date | null,
     ): Promise<void> {
-      if (expiredAt) await records.createIndex({ expiredAt: 1 }, { expireAfterSeconds: 0 });
+      if (expiredAt) {
+        await buildIndexWithRetry(
+          () => records.createIndex({ expiredAt: 1 }, { expireAfterSeconds: 0 }),
+          'messageDeletionJournal.expiredAt',
+        );
+      }
       await records.updateOne(
         { _id: key(id) },
         { $setOnInsert: { parent, source, ...(expiredAt && { expiredAt }) } },
