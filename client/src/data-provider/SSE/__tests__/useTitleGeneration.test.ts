@@ -390,6 +390,49 @@ describe('useTitleGeneration — title stream', () => {
     expect(isEligible(id)).toBe(false);
   });
 
+  it.each([
+    ['nothing pending', finalFrame(false)],
+    ['no title stream route', { type: 'error', status: 404 } as ChatEvent],
+  ])('stops a restored chat without polling when the server reports %s', (_case, event) => {
+    const id = `stream-restored-${event.type}`;
+    const { transport, streams } = createTransport();
+
+    renderHook(() => useTitleGeneration(true, transport));
+    act(() => queueTitleGeneration(id, { restored: true }));
+    streams[0].emit(event);
+
+    expect(isTitleGenerationProcessed(id)).toBe(true);
+    expect(isEligible(id)).toBe(false);
+  });
+
+  it('delivers a title a restored chat was still waiting for', () => {
+    const id = 'stream-restored-title';
+    const { transport, streams } = createTransport();
+
+    renderHook(() => useTitleGeneration(true, transport));
+    act(() => queueTitleGeneration(id, { restored: true }));
+    streams[0].emit(titleFrame(id, 'Resumed Title'));
+    streams[0].emit(finalFrame(true));
+
+    const update = mockSetQueryData.mock.calls.find(([key]) => key[1] === id)?.[1];
+    expect(update({ conversationId: id, title: 'New Chat' })).toEqual({
+      conversationId: id,
+      title: 'Resumed Title',
+    });
+  });
+
+  it('keeps the polling fallback for a chat this page started, even once re-attached', () => {
+    const id = 'stream-started-then-restored';
+    const { transport, streams } = createTransport();
+
+    renderHook(() => useTitleGeneration(true, transport));
+    act(() => queueTitleGeneration(id));
+    act(() => queueTitleGeneration(id, { restored: true }));
+    streams[0].emit(finalFrame(false));
+
+    expect(isEligible(id)).toBe(true);
+  });
+
   it('closes open title streams on sign-out', () => {
     const id = 'stream-signed-out';
     const { transport, streams } = createTransport();

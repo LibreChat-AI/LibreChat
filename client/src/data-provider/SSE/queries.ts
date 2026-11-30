@@ -69,6 +69,10 @@ const deferredTitles = new Set<string>();
  * or a stream that kept failing. They poll `/gen_title` instead. */
 const polledTitles = new Set<string>();
 
+/** Conversations re-attached after a reload. Polling cannot tell their pending title from no title
+ * at all, so when the stream has nothing pending they stop instead of falling back. */
+const restoredTitles = new Set<string>();
+
 /** Stream reconnects before a conversation falls back to `/gen_title`. */
 export const TITLE_STREAM_RETRIES = 3;
 const TITLE_STREAM_RETRY_MS = 1_000;
@@ -76,9 +80,14 @@ const TITLE_STREAM_RETRY_MS = 1_000;
 /** Listeners to notify when queue changes (for non-resumable streams like assistants) */
 const queueListeners = new Set<() => void>();
 
-/** Queue a conversation for title generation (call when starting new conversation) */
-export function queueTitleGeneration(conversationId: string) {
+/** Queue a conversation for title generation (call when starting new conversation, or with
+ * `restored` when re-attaching to an untitled one after a reload) */
+export function queueTitleGeneration(conversationId: string, options?: { restored?: boolean }) {
   if (!isTitleGenerationProcessed(conversationId)) {
+    /** A chat this page started keeps its polling fallback even if it is re-attached later. */
+    if (options?.restored === true && !titleQueue.has(conversationId)) {
+      restoredTitles.add(conversationId);
+    }
     titleQueue.add(conversationId);
     queueListeners.forEach((listener) => listener());
   }
@@ -90,6 +99,7 @@ export function clearTitleGenerationState() {
   processedTitles.clear();
   deferredTitles.clear();
   polledTitles.clear();
+  restoredTitles.clear();
   queueListeners.forEach((listener) => listener());
 }
 
@@ -102,6 +112,7 @@ export function markTitleGenerationProcessed(conversationId: string) {
   titleQueue.delete(conversationId);
   deferredTitles.delete(conversationId);
   polledTitles.delete(conversationId);
+  restoredTitles.delete(conversationId);
   queueListeners.forEach((listener) => listener());
 }
 
@@ -178,6 +189,10 @@ function useTitleStreams(enabled: boolean, transport: ChatTransport | null, vers
       };
       const poll = () => {
         close();
+        if (restoredTitles.has(conversationId)) {
+          markTitleGenerationProcessed(conversationId);
+          return;
+        }
         polledTitles.add(conversationId);
         queueListeners.forEach((listener) => listener());
       };

@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { ConversationMethods } from '@librechat/data-schemas';
-import type { TitleOwner, TitleResult, TitleSettlement } from './stream';
+import type {
+  TitleOwner,
+  TitleResult,
+  TitleSettlement,
+  TitleSubscriber,
+  TitleSubscription,
+} from './stream';
 import type { ConversationWriteContext } from '~/conversations/save';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { titleKey } from './stream';
 
-/** How long an attempt may own a conversation's title. A `final` title starts only after the
- *  reply, so this covers a long turn; a process that dies mid-attempt holds it at most this long. */
-export const TITLE_ADMISSION_TTL_MS: number = 30 * 60_000;
+/** How long an attempt's claim on a conversation's title lasts without renewal. A live attempt
+ *  renews it every third of this, however long its turn or `titleMs`; a process that dies
+ *  mid-attempt holds the claim at most this long. */
+export const TITLE_LEASE_MS: number = 30 * 60_000;
 /** Matches `/gen_title`'s cache entry, which older clients still poll. */
 const LEGACY_CACHE_TTL_MS = 120_000;
 
@@ -36,8 +43,13 @@ export type TitleTaskDependencies = Pick<
 > & {
   markers: TitleMarkers;
   cache: LegacyTitleCache;
-  stream: { settle: (owner: TitleOwner, settlement: TitleSettlement) => Promise<void> };
+  stream: {
+    settle: (owner: TitleOwner, settlement: TitleSettlement) => Promise<void>;
+    subscribe: (owner: TitleOwner, subscriber: TitleSubscriber) => TitleSubscription;
+  };
   logger: Logger;
+  /** Overrides {@link TITLE_LEASE_MS}; tests shorten it. */
+  leaseMs?: number;
 };
 
 export type TitleRun = {
@@ -78,6 +90,7 @@ export const hasTitle = (
 /** Conversation-scoped title attempts that outlive the chat turn that admitted them. */
 export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
   const local = new Map<string, { id: string; discard: () => void }>();
+  const leaseMs = deps.leaseMs ?? TITLE_LEASE_MS;
 
   const owns = async (key: string, id: string): Promise<boolean> =>
     (await deps.markers.get(key))?.attempt === id;
@@ -136,11 +149,8 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
     let fenced = false;
     try {
       fenced =
-        (await deps.markers.set(
-          key,
-          { attempt: id, expiresAt: Date.now() + TITLE_ADMISSION_TTL_MS },
-          TITLE_ADMISSION_TTL_MS,
-        )) !== false;
+        (await deps.markers.set(key, { attempt: id, expiresAt: Date.now() + leaseMs }, leaseMs)) !==
+        false;
     } catch (error) {
       deps.logger.error('[titles] Failed to admit title attempt', getSafeErrorMetadata(error));
     }
@@ -151,9 +161,36 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
     };
     local.set(key, { id, discard });
 
+    /** A deletion on any replica publishes a cancellation without an attempt id. */
+    const watch = fenced
+      ? deps.stream.subscribe(owner, {
+          onSettled: (settlement) => {
+            if (settlement.attempt == null) discard();
+          },
+          onError: () => undefined,
+        })
+      : undefined;
+    const renew = async () => {
+      if (discarded || state === 'settled' || !(await owns(key, id))) return;
+      await deps.markers.set(key, { attempt: id, expiresAt: Date.now() + leaseMs }, leaseMs);
+    };
+    const renewal = fenced
+      ? setInterval(() => {
+          renew().catch((error) =>
+            deps.logger.error('[titles] Failed to renew title lease', getSafeErrorMetadata(error)),
+          );
+        }, leaseMs / 3)
+      : undefined;
+    renewal?.unref?.();
+    const end = () => {
+      state = 'settled';
+      if (renewal != null) clearInterval(renewal);
+      watch?.unsubscribe();
+    };
+
     const release = async () => {
       if (state !== 'admitted') return;
-      state = 'settled';
+      end();
       try {
         await settle(owner, id);
       } catch (error) {
@@ -185,7 +222,7 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
         result = undefined;
         deps.logger.error('[titles] Title attempt failed', getSafeErrorMetadata(error));
       } finally {
-        state = 'settled';
+        end();
         try {
           await settle(owner, id, result);
         } catch (error) {

@@ -54,10 +54,14 @@ const heldTitle = () => {
   return { generate, release: held.resolve, signal: () => signal };
 };
 
-function setup() {
+function setup({ leaseMs }: { leaseMs?: number } = {}) {
   const store = new Map<string, TitleMarker>();
+  /** Expires like the shared cache: a marker past its lease reads as absent. */
   const markers = {
-    get: jest.fn(async (key: string) => store.get(key)),
+    get: jest.fn(async (key: string) => {
+      const marker = store.get(key);
+      return marker != null && marker.expiresAt > Date.now() ? marker : undefined;
+    }),
     set: jest.fn(async (key: string, marker: TitleMarker) => store.set(key, marker)),
     delete: jest.fn(async (key: string) => store.delete(key)),
   };
@@ -73,6 +77,7 @@ function setup() {
     cache,
     stream,
     logger,
+    leaseMs,
   });
   const handler = createTitleStreamHandler({
     getConvoTitleState: methods.getConvoTitleState,
@@ -341,6 +346,47 @@ describe('title task', () => {
     expect(settled).toEqual([
       { attempt: second.id, title: expect.objectContaining({ title: 'Newer Title' }) },
     ]);
+  });
+
+  it('renews its lease, so a title that outlives the lease still saves', async () => {
+    const { tasks } = setup({ leaseMs: 90 });
+    const target = owner();
+    await createRow(target);
+    const slow = heldTitle();
+
+    const attempt = await tasks.admit({ ...target, ctx: ctxFor(target) });
+    const run = attempt.run({ generate: slow.generate, timeoutMs: 60_000 });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    slow.release('Patient Title');
+    await run;
+
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe(
+      'Patient Title',
+    );
+  });
+
+  it('stops a generation on another replica when the conversation is deleted here', async () => {
+    const local = setup();
+    const remote = createTitleTasks({
+      saveConvo: methods.saveConvo,
+      getConvoTitleState: methods.getConvoTitleState,
+      markers: local.markers,
+      cache: { set: jest.fn() },
+      stream: local.stream,
+      logger: { debug: jest.fn(), error: jest.fn() },
+    });
+    const target = owner();
+    await createRow(target);
+    const title = heldTitle();
+
+    const attempt = await remote.admit({ ...target, ctx: ctxFor(target) });
+    const run = attempt.run({ generate: title.generate, timeoutMs: 60_000 });
+    await waitFor(() => title.generate.mock.calls.length === 1);
+    await local.tasks.cancel(target);
+    await run;
+
+    expect(title.signal()?.aborted).toBe(true);
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe('New Chat');
   });
 
   it('still saves the title when the shared marker cannot be written', async () => {

@@ -78,6 +78,7 @@ const {
   getPreliminaryResponseMessageId,
   describeCreatedTurn,
   getOutboundTimeoutMs,
+  getConversationWriteContext,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -1925,12 +1926,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         userId,
         tenantId: tenantId || undefined,
         conversationId,
-        ctx: {
-          userId,
-          isTemporary: req.resolvedConversation?.isTemporary ?? req.body?.isTemporary,
-          expiredAt: req.resolvedConversation?.expiredAt,
-          interfaceConfig: req.config?.interfaceConfig,
-        },
+        ctx: getConversationWriteContext(req),
       });
     }
     if (!hasQueuedTurnAdmissionSource) {

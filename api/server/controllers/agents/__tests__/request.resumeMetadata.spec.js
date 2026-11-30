@@ -269,6 +269,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').describeCreatedTurn(...args),
   getOutboundTimeoutMs: (...args) =>
     jest.requireActual('@librechat/api').getOutboundTimeoutMs(...args),
+  getConversationWriteContext: (...args) =>
+    jest.requireActual('@librechat/api').getConversationWriteContext(...args),
   getPreliminaryResponseMessageId: jest.requireActual(
     '../../../../../packages/api/src/utils/message',
   ).getPreliminaryResponseMessageId,
