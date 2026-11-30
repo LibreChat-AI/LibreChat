@@ -182,7 +182,7 @@ test.describe('real Discord backend runtime', () => {
         (await fixture.runs()).find((run) => run.runId === held.runId)?.cancellationRequested,
       ).toBe(false);
       expect((await fixture.command(first, 'cancel', '', component)).reply.content).toContain(
-        'Cancellation requested',
+        'Stop requested. Waiting for the agent to confirm.',
       );
       await expect
         .poll(
