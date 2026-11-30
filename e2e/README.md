@@ -119,6 +119,11 @@ npx playwright test --config=e2e/playwright.config.mock.ts --project=chromium-se
   `getE2EUser()` and `getSecondaryE2EUser()` return the account of the worker they run in, and
   the config points each worker's `storageState` at its own file. Worker 0 keeps
   `testuser@example.com`, so a one-worker run uses the accounts it always has.
+- The sign-in is saved once, when the run starts, and every test loads it. Its refresh token lasts
+  48 hours (`REFRESH_TOKEN_EXPIRY`, set in `e2e/setup/env.ts`), because a `NODE_ENV=CI` server
+  renews the cookie of the browser that asks and never the saved file: a token shorter than the run
+  would leave every later test on the sign-in page, and one pass over the mock suite on one worker
+  takes hours.
 - A spec file is the unit of parallelism (`fullyParallel: false`): its tests run in order on one
   worker.
 - Spec files that change what every worker sees belong to a second project, `<profile>-serial`
