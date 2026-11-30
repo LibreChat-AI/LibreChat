@@ -34,9 +34,10 @@ set: vectors where a viewer with no tenant reaches `checkPermission` (61 today) 
 that into `false`. Production never gets there: `tenantContextMiddleware` rejects such users first.
 
 `decideFork` and the file routes are checked for middleware ordering only.
-`api/server/routes/__tests__/share.authz.spec.js` mocks the gate and the handlers' reads; it
-shows every share-scoped route sits behind the gate, Continue requires sign-in first, and the
-owner-scoped routes reject anonymous requests before reading anything. `effective` is used only by
+`api/server/routes/__tests__/share.authz.spec.js` runs the real gate (`canAccessSharedLink.js`)
+against in-memory MongoDB and mocks the handlers' reads; it shows every share-scoped route sits
+behind the gate (403 without a grant, 404 for a missing share), Continue requires sign-in first,
+and the owner-scoped routes reject anonymous requests before reading anything. `effective` is used only by
 `single_bit_agrees` and `multi_bit_gap`; no vector tests it against `getEffectivePermissions`.
 
 **Precondition: `DEFAULT_TENANT_ID` is unset.** `getTenantId()` falls back to it, which would turn

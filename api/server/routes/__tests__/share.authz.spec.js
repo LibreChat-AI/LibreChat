@@ -1,10 +1,12 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const request = require('supertest');
+const { MongoMemoryServer } = require('mongodb-memory-server');
 
 const mockNext = (_req, _res, next) => next();
-const mockCanAccessSharedLink = jest.fn((_req, res) => res.status(403).end());
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('@librechat/api'),
   isEnabled: () => true,
   generateCheckAccess: () => mockNext,
   createSharedLinkConfigMiddleware: () => mockNext,
@@ -13,6 +15,7 @@ jest.mock('@librechat/api', () => ({
   buildSharedLinkStartupPayload: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 jest.mock('~/models', () => ({
@@ -41,13 +44,14 @@ jest.mock('~/server/middleware/limiters', () => ({
   createForkLimiters: () => ({ forkIpLimiter: mockNext, forkUserLimiter: mockNext }),
   createShareLimiters: () => ({ shareIpLimiter: mockNext, shareUserLimiter: mockNext }),
 }));
-jest.mock(
-  '~/server/middleware/canAccessSharedLink',
-  () =>
-    (...args) =>
-      mockCanAccessSharedLink(...args),
-);
+/** The real gate (`canAccessSharedLink.js` and the middleware it builds), wrapped in a spy. */
+jest.mock('~/server/middleware/canAccessSharedLink', () => {
+  const gate = jest.requireActual('~/server/middleware/canAccessSharedLink');
+  return jest.fn((...args) => gate(...args));
+});
 
+const { createModels, runAsSystem } = require('@librechat/data-schemas');
+const canAccessSharedLink = require('~/server/middleware/canAccessSharedLink');
 const models = require('~/models');
 const { buildSharedLinkStartupPayload } = require('@librechat/api');
 const { forkSharedConversation } = require('~/server/utils/import/fork');
@@ -91,20 +95,60 @@ const expectNothingRead = () => {
   expect(buildSharedLinkStartupPayload).not.toHaveBeenCalled();
 };
 
-/** Ties `fork_allow_is_authenticated_view` and the file routes to the router: these check
- *  middleware ordering only, with the gate, the handlers' reads and the fork mocked. */
+const viewerId = new mongoose.Types.ObjectId();
+let mongoServer;
+
+/** Ties `fork_allow_is_authenticated_view` and the file routes to the router. The real gate runs
+ *  against a share the viewer holds no grant on; the handlers' reads and the fork are mocked so a
+ *  call proves a request got past it. Sign-in is a `req.user` fixture: JWT verification is not the
+ *  subject here, only that each route runs its auth check and the gate before any read. */
 describe('share routes sit behind the shared-link gate', () => {
+  beforeAll(async () => {
+    delete process.env.DEFAULT_TENANT_ID;
+    mongoServer = await MongoMemoryServer.create();
+    await mongoose.connect(mongoServer.getUri());
+    createModels(mongoose);
+    await runAsSystem(async () =>
+      mongoose.models.SharedLink.create({
+        shareId: 's1',
+        conversationId: 'convo',
+        user: new mongoose.Types.ObjectId().toString(),
+        messages: [],
+      }),
+    );
+  });
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongoServer?.stop();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
   it.each(GATED_ROUTES)(
-    '%s %s returns 403 and reads nothing when the gate denies',
+    '%s %s returns 403 and reads nothing when the viewer holds no grant',
     async (method, _path, url) => {
-      const response = await request(buildApp({ id: 'user-123' }))[method](url);
+      const response = await request(buildApp({ id: viewerId.toString(), _id: viewerId }))[method](
+        url,
+      );
 
       expect(response.status).toBe(403);
-      expect(mockCanAccessSharedLink).toHaveBeenCalledTimes(1);
+      expect(canAccessSharedLink).toHaveBeenCalledTimes(1);
+      expectNothingRead();
+    },
+  );
+
+  it.each(GATED_ROUTES)(
+    '%s %s returns 404 and reads nothing for a share that does not exist',
+    async (method, _path, url) => {
+      const response = await request(buildApp({ id: viewerId.toString(), _id: viewerId }))[method](
+        url.replace('/s1', '/missing'),
+      );
+
+      expect(response.status).toBe(404);
+      expect(canAccessSharedLink).toHaveBeenCalledTimes(1);
       expectNothingRead();
     },
   );
@@ -113,7 +157,7 @@ describe('share routes sit behind the shared-link gate', () => {
     const response = await request(buildApp(null)).post('/api/share/s1/fork');
 
     expect(response.status).toBe(401);
-    expect(mockCanAccessSharedLink).not.toHaveBeenCalled();
+    expect(canAccessSharedLink).not.toHaveBeenCalled();
   });
 
   it.each(OWNER_ROUTES)(
@@ -122,7 +166,7 @@ describe('share routes sit behind the shared-link gate', () => {
       const response = await request(buildApp(null))[method](url);
 
       expect(response.status).toBe(401);
-      expect(mockCanAccessSharedLink).not.toHaveBeenCalled();
+      expect(canAccessSharedLink).not.toHaveBeenCalled();
       expectNothingRead();
     },
   );
