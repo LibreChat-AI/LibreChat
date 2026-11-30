@@ -520,8 +520,9 @@ interface:
 #    language: "auto"    # "auto" or an ISO 639-1 language code (e.g. en)
 #    size: "normal"      # Options: "normal", "compact", "flexible", or "invisible"
 
-# Allow users of any login provider to edit their display name in Account settings.
-# Saved names survive later logins and disabling editing. Other names still sync.
+# Users can edit their display name in Account settings by default, with any login provider.
+# Set enabled to false to disable editing. Saved names survive later logins and disabling
+# editing. Other names continue syncing from their identity provider.
 # nameChange:
 #   enabled: false
 

@@ -5170,7 +5170,7 @@ export const defaultTwoFactorLifetimes = {
 
 const tokenLifetimeSeconds = z.number().int().positive().safe();
 
-export const nameChangeEnabled = (settings?: { enabled?: boolean }) => settings?.enabled ?? false;
+export const nameChangeEnabled = (settings?: { enabled?: boolean }) => settings?.enabled ?? true;
 
 export const displayNameSchema = z
   .string()

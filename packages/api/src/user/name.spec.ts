@@ -42,14 +42,13 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-it.each([undefined, {}, { nameChange: { enabled: false } }])(
-  'denies disabled deployments',
-  async (config) => {
-    await handler({ config, user, body: { name: 'New' } }, response);
-    expect(res.sendStatus).toHaveBeenCalledWith(403);
-    expect(methods.updateUser).not.toHaveBeenCalled();
-  },
-);
+const disabled = { nameChange: { enabled: false } };
+
+it('denies writes when editing is explicitly disabled', async () => {
+  await handler({ config: disabled, user, body: { name: 'New' } }, response);
+  expect(res.sendStatus).toHaveBeenCalledWith(403);
+  expect(methods.updateUser).not.toHaveBeenCalled();
+});
 
 it.each(['   ', 'x'.repeat(81), {}, 42, '<script>', 'a\nb', 'a\u202Eb'])(
   'rejects invalid input',
@@ -69,7 +68,7 @@ it('persists the trimmed name for the authenticated account, retains expiry and 
   await cache.set('cached-self', { name: 'Old' });
   const body = { id: other.id, name: '  Zoë 李  ' };
 
-  await handler({ config: enabled, user, body }, response);
+  await handler({ config: {}, user, body }, response);
 
   expect(res.json).toHaveBeenCalledWith({ name: 'Zoë 李' });
   expect(await User.findById(user.id).lean()).toMatchObject({
@@ -80,6 +79,11 @@ it('persists the trimmed name for the authenticated account, retains expiry and 
   expect(await User.findById(other.id).lean()).toMatchObject({ name: 'Other' });
   expect(await cache.get('cached-self')).toBeUndefined();
   expect(await cache.get(index)).toBeUndefined();
+
+  await handler({ config: disabled, user, body: { name: 'Blocked' } }, response);
+  expect(res.sendStatus).toHaveBeenCalledWith(403);
+  const synced = await methods.updateProviderUser(user.id, { name: 'Directory name' });
+  expect(synced?.name).toBe('Zoë 李');
 });
 
 it('requires authentication', async () => {

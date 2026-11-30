@@ -3,8 +3,6 @@
 # overrides each run, so the placeholder baseURL below is never contacted.
 version: 1.3.11
 cache: true
-nameChange:
-  enabled: true
 
 # The isolated E2E fleet has only upload-intent-aware writers, so it can
 # exercise whole-Skill finalization instead of the mixed-version rollout gate.
