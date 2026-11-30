@@ -51,7 +51,7 @@ test.describe('message hover actions', () => {
 
     const streaming = assistantTurn(page);
     const streamingEdit = streaming.locator('button[id^="edit-"]');
-    const streamingFork = streaming.getByRole('button', { name: 'Open Fork Menu' });
+    const streamingFork = page.getByRole('menuitem', { name: 'Open Fork Menu' });
 
     /** Pin the window: if the stream already settled, every assertion below
      *  would be checking the wrong state and pass for the wrong reason. */
@@ -81,6 +81,7 @@ test.describe('message hover actions', () => {
     await expect(streamingElapsed).toHaveCount(0);
     await expect(streamingCopy).toBeEnabled();
     await expect(streamingEdit).toBeEnabled();
+    await streaming.getByRole('button', { name: 'More options' }).click();
     await expect(streamingFork).toBeEnabled();
   });
 
