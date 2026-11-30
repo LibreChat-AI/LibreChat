@@ -226,6 +226,41 @@ describe('Message Operations', () => {
     },
   );
 
+  it('finishes deletion if a shared link disappears during grant repair', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    const root = await Message.create({
+      ...scope,
+      messageId: 'root',
+      parentMessageId: Constants.NO_PARENT,
+    });
+    const child = await Message.create({ ...scope, messageId: 'child', parentMessageId: 'root' });
+    const Share = mongoose.models.SharedLink;
+    const link = await Share.create({
+      ...scope,
+      shareId: uuidv4(),
+      targetMessageId: 'child',
+      messages: [root._id, child._id],
+    });
+    const fence = jest
+      .fn(async () => {})
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        await Share.deleteOne({ _id: link._id });
+      });
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'root' }, fence);
+    expect(await Message.exists({ _id: root._id })).toBeNull();
+    expect(await Message.findById(child._id)).toMatchObject({
+      parentMessageId: Constants.NO_PARENT,
+    });
+    expect(
+      await mongoose.models.Conversation.exists({
+        ...scope,
+        messageDeletionInProgress: { $exists: true },
+      }),
+    ).toBeNull();
+  });
+
   it.each([
     [EModelEndpoint.agents, 'before'],
     [EModelEndpoint.agents, 'after'],
