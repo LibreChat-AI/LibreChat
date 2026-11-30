@@ -159,6 +159,8 @@ test.describe('persisted context usage', () => {
       });
       await page.keyboard.press('Escape');
       await expect(lastTurn).toBeHidden();
+      await page.keyboard.press('Escape');
+      await expect(menus.last()).toBeFocused();
       await menus.first().click();
       await page.getByTestId('message-usage-button').click();
       await expect(
@@ -166,6 +168,7 @@ test.describe('persisted context usage', () => {
       ).toContainText('100');
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('message-turn-usage')).toBeHidden();
+      await page.keyboard.press('Escape');
       await page.locator('#export-menu-button:visible, #header-menu-button:visible').click();
       await page.getByTestId('conversation-info-menu-item').click();
       const info = page.getByRole('dialog', { name: 'Conversation info' });

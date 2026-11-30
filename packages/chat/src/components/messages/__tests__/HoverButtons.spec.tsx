@@ -189,6 +189,29 @@ describe('HoverButtons', () => {
     expect(screen.getByText('Usage details')).toBeInTheDocument();
   });
 
+  it('omits an empty menu when the host cannot fork and has no usage', () => {
+    renderButtons(
+      { useForkConversation: () => null, renderMessageUsage: () => null },
+      false,
+      false,
+      question,
+    );
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+  });
+
+  it('shows only usage when it is the sole action during streaming', () => {
+    renderButtons(
+      {
+        useForkConversation: () => null,
+        renderMessageUsage: ({ children }) => children ?? <span>Turn details</span>,
+      },
+      true,
+    );
+    openOptions();
+    expect(screen.getByText('Turn details')).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
+  });
+
   it('does not offer provider usage on a user message', () => {
     const renderMessageUsage = jest.fn(() => null);
     renderButtons({ renderMessageUsage }, false, false, question);

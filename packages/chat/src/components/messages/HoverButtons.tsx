@@ -17,7 +17,13 @@ import {
 } from '@librechat/client';
 import type { TConversation, TMessage, TFeedback } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode } from 'react';
-import { MessageAudioSlot, MessageUsageSlot, useMessagesHost } from '../../react/messages/host';
+import type { MessageUsageProps } from '../../react/messages/host';
+import {
+  MessageAudioSlot,
+  MessageUsageSlot,
+  useMessagesHost,
+  isSameUsage,
+} from '../../react/messages/host';
 import useGenerationsByLatest from '../../react/messages/generations';
 import { hasEditablePart } from '../../core/parts/editableParts';
 import { ChatContext } from '../../react/chat/context';
@@ -153,6 +159,20 @@ function getToolbarIcons(): ToolbarIcons {
 /** What the toolbar takes from the pane's chat contract, beside what its row passes it. */
 type ToolbarProps = THoverButtons & { isSubmitting: boolean; readOnly: boolean };
 
+const UsageMenu = memo(function UsageMenu(props: MessageUsageProps) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Options isLast={props.isLast} menuOpen={open} setMenuOpen={setOpen}>
+      <MessageUsageSlot {...props} />
+    </Options>
+  );
+}, isSameUsage);
+
+const AvailableUsageMenu = memo(function AvailableUsageMenu(props: MessageUsageProps) {
+  const { renderMessageUsage } = useMessagesHost();
+  return renderMessageUsage?.({ ...props, children: <UsageMenu {...props} /> }) ?? null;
+}, isSameUsage);
+
 function ForkAvailable({ menu, fallback }: { menu: ReactNode; fallback: ReactNode }) {
   const fork = useMessagesHost().useForkConversation();
   return fork ? menu : fallback;
@@ -172,12 +192,7 @@ function OptionalMenu({
   isLast: boolean;
 }) {
   const usage = !message.isCreatedByUser && (
-    <MessageUsageSlot
-      onlyAction
-      message={message}
-      conversationId={conversationId}
-      isLast={isLast}
-    />
+    <AvailableUsageMenu message={message} conversationId={conversationId} isLast={isLast} />
   );
   return canFork ? <ForkAvailable menu={forkMenu} fallback={usage} /> : usage;
 }

@@ -12,7 +12,7 @@ type Props = {
   setMenuOpen: (open: boolean) => void;
 };
 
-export default function Options({
+function Options({
   children,
   isLast,
   triggerRef,
@@ -21,23 +21,55 @@ export default function Options({
 }: Props): React.JSX.Element {
   const localize = useLocalize();
   const label = localize('com_ui_more_options');
+  const id = React.useId();
+  const fallback = React.useRef<HTMLButtonElement>(null);
+  const ref = triggerRef ?? fallback;
+  const [activated, setActivated] = React.useState(false);
+  const variant = isLast ? 'message-hover' : 'message-hover-reveal';
+  // A mounted Ariakit store subscribes to document events. Activate it on first use
+  // so reading a long transcript does not install a listener for every closed menu.
+  if (!activated) {
+    const open = () => {
+      setActivated(true);
+      setMenuOpen(true);
+    };
+    return (
+      <Button
+        ref={ref}
+        variant={variant}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            open();
+          }
+        }}
+      >
+        <Ellipsis className="size-5" aria-hidden="true" />
+      </Button>
+    );
+  }
   return (
     <DropdownPopup
       items={[]}
-      menuId={React.useId()}
+      menuId={id}
+      autoFocusOnShow
       isOpen={menuOpen}
       setIsOpen={setMenuOpen}
       portal
       focusLoop
       mountByState
-      finalFocus={triggerRef}
+      finalFocus={ref}
       trigger={
         <Ariakit.MenuButton
-          ref={triggerRef}
+          ref={ref}
           render={
             <Button
               data-hover-active={menuOpen || undefined}
-              variant={isLast ? 'message-hover' : 'message-hover-reveal'}
+              variant={variant}
               aria-label={label}
             />
           }
@@ -50,3 +82,15 @@ export default function Options({
     </DropdownPopup>
   );
 }
+
+const MessageOptions: React.NamedExoticComponent<Props> = React.memo(
+  Options,
+  (prev, next) =>
+    prev.menuOpen === next.menuOpen &&
+    prev.isLast === next.isLast &&
+    prev.triggerRef === next.triggerRef &&
+    prev.setMenuOpen === next.setMenuOpen &&
+    (!next.menuOpen || prev.children === next.children),
+);
+
+export default MessageOptions;
