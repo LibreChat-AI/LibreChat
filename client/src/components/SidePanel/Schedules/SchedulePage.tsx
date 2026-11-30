@@ -87,7 +87,9 @@ function ScheduleEditor({
         onLeave();
         return;
       }
-      if (done != null && done.configRevision !== base?.configRevision) {
+      /* Every landed save starts the editor afresh, a consent-only one too: it keeps the
+         revision but spends the authorization choice, which would otherwise stay unsaved. */
+      if (done != null) {
         onSaved(done);
       }
       afterSave.current?.();

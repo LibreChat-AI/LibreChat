@@ -9,6 +9,7 @@ import type { ReactNode } from 'react';
 import SchedulePage from '../SchedulePage';
 
 const mockMutate = jest.fn();
+const mockConfirm = jest.fn();
 const mockStoredSchedule = (): TSchedule => stored;
 let mockCanWrite = true;
 let mockConsent = false;
@@ -95,8 +96,19 @@ jest.mock('~/data-provider', () => ({
   }),
   useDeleteScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useRunScheduleNowMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+}));
+
+jest.mock('~/data-provider/Schedules/consent', () => ({
   useScheduleMCPConsentMutations: () => ({
-    confirm: { mutate: jest.fn(), isLoading: false, isError: false, reset: jest.fn() },
+    confirm: {
+      mutate: (variables: unknown, options?: { onSuccess?: () => void }) => {
+        mockConfirm(variables);
+        options?.onSuccess?.();
+      },
+      isLoading: false,
+      isError: false,
+      reset: jest.fn(),
+    },
   }),
   useScheduleMCPOfferRefresh: () => jest.fn(),
 }));
@@ -180,6 +192,24 @@ describe('SchedulePage', () => {
     await user.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
     await waitFor(() => expect(mockMutate).toHaveBeenCalledTimes(1));
     expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it('is saved and clean again after a save that only changed the authorization', async () => {
+    const user = userEvent.setup();
+    const onLeave = jest.fn();
+    mockConsent = true;
+    renderPage(stored, onLeave);
+    await user.click(screen.getByRole('button', { name: 'authorize' }));
+    const save = screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
+    expect(mockMutate).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: 'com_ui_save' })[0]).toBeDisabled(),
+    );
+    await user.click(screen.getByRole('button', { name: 'com_ui_schedule_back' }));
+    expect(onLeave).toHaveBeenCalled();
   });
 
   it('asks before leaving when only the authorization changed', async () => {
