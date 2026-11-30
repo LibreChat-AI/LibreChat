@@ -16,7 +16,8 @@ const endpoints: Endpoint[] = [
 
 jest.mock('recoil', () => ({
   ...jest.requireActual('recoil'),
-  useRecoilValue: (key: string) => (key === 'endpoint' ? 'openai' : key === 'model' ? 'gpt-4o' : ''),
+  useRecoilValue: (key: string) =>
+    (({ endpoint: 'openai', model: 'gpt-4o' }) as Record<string, string | undefined>)[key] ?? '',
 }));
 jest.mock('~/store', () => ({
   __esModule: true,
@@ -65,10 +66,10 @@ function Probe() {
       <output data-testid="specs">{modelSpecs.map((spec) => spec.name).join(',')}</output>
       <output data-testid="selected">{`${selectedValues.endpoint}/${selectedValues.model}`}</output>
       <button type="button" onClick={() => handleSelectModel(endpoints[1], 'claude-opus')}>
-        pick model
+        {'pick model'}
       </button>
       <button type="button" onClick={() => handleSelectEndpoint(endpoints[4])}>
-        pick endpoint
+        {'pick endpoint'}
       </button>
     </div>
   );

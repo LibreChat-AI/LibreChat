@@ -443,7 +443,11 @@ export default function useScheduleForm({
     dismissFailure,
     canSubmit,
     mcpRecoveryOutcomes,
-    authorization: { enabled: authorizes, onChange: setAuthorization, unsaved: authorization.unsaved },
+    authorization: {
+      enabled: authorizes,
+      onChange: setAuthorization,
+      unsaved: authorization.unsaved,
+    },
     values: { frequency, hour, minute, daysOfWeek, expression, timezone, selectedAgentId },
     prefersMeridiem,
     weekIndexes: weekdayIndexes,

@@ -460,11 +460,6 @@
       "count": 1
     }
   },
-  "client/src/components/Prompts/dialogs/SharePrompt.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Prompts/dialogs/VariableDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 1
@@ -603,11 +598,8 @@
     }
   },
   "client/src/components/SidePanel/Agents/ModelPanel.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 9
+      "count": 4
     }
   },
   "client/src/components/SidePanel/Agents/OptionToggle.tsx": {
@@ -716,24 +708,9 @@
       "count": 1
     }
   },
-  "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/index.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/sections/AuthSection.tsx": {
     "shadcn/no-restyle": {
-      "count": 4
-    }
-  },
-  "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/sections/BasicInfoSection.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/sections/ConnectionSection.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
+      "count": 2
     }
   },
   "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/sections/TrustSection.tsx": {
@@ -751,19 +728,9 @@
       "count": 3
     }
   },
-  "client/src/components/SidePanel/Memories/MemoryPanel.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/SidePanel/Parameters/DynamicDropdown.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/SidePanel/Parameters/DynamicInput.tsx": {
     "shadcn/no-restyle": {
-      "count": 5
+      "count": 4
     }
   },
   "client/src/components/SidePanel/Parameters/DynamicSlider.tsx": {
@@ -781,17 +748,12 @@
   },
   "client/src/components/SidePanel/Parameters/DynamicTextarea.tsx": {
     "shadcn/no-restyle": {
-      "count": 2
+      "count": 1
     }
   },
   "client/src/components/SidePanel/Parameters/Panel.tsx": {
     "shadcn/no-restyle": {
       "count": 1
-    }
-  },
-  "client/src/components/SidePanel/Schedules/ScheduleDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 12
     }
   },
   "client/src/components/Skills/dialogs/CreateSkillDialog.tsx": {

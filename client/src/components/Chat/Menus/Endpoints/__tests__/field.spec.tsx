@@ -62,7 +62,7 @@ describe('model selector trigger', () => {
     render(
       <>
         <label id="model-label" htmlFor="provider">
-          Model
+          {'Model'}
         </label>
         <ModelSelectorContent field={{ id: 'provider', labelledBy: 'model-label' }} />
       </>,

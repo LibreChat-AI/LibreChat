@@ -40,7 +40,11 @@ function Switcher({
         label: localize(link.title),
         ariaChecked: link.id === activeId,
         className: link.id === activeId ? 'bg-surface-nav-selected' : undefined,
-        icon: <SidebarIcon icon={link.icon} className="text-text-primary size-5" />,
+        icon: (
+          <span className="text-text-primary flex" aria-hidden="true">
+            <SidebarIcon icon={link.icon} className="size-5" />
+          </span>
+        ),
         onClick: () => {
           if (link.onClick) {
             link.onClick();
@@ -99,7 +103,9 @@ function Switcher({
           <span className="flex-1 truncate text-start text-sm font-medium">
             {localize(activeLink.title)}
           </span>
-          <SidebarIcon icon={ChevronDown} className="text-text-secondary size-4 shrink-0" />
+          <span className="text-text-secondary flex shrink-0" aria-hidden="true">
+            <SidebarIcon icon={ChevronDown} className="size-4" />
+          </span>
         </Ariakit.MenuButton>
       }
     />

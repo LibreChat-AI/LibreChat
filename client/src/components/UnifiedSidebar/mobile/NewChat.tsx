@@ -67,7 +67,9 @@ function NewChat({
             aria-keyshortcuts={newChatAriaKey}
             onClick={handleNewChatClick}
           >
-            <SidebarIcon icon={SquarePen} className="text-text-primary size-5" />
+            <span className="text-text-primary flex" aria-hidden="true">
+              <SidebarIcon icon={SquarePen} className="size-5" />
+            </span>
           </a>
         </Button>
       }

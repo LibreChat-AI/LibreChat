@@ -58,7 +58,8 @@ function StartersField({
   };
 
   /** Room at the end of the field for the action seated in it, which a phone draws larger. */
-  const inputClass = page ? 'h-9 w-full pe-10 max-md:pe-12' : 'h-9 flex-1';
+  const inputClass = page ? 'h-9 w-full' : 'h-9 flex-1';
+  const inputVariant = page ? 'seated' : 'default';
   const actionSize = page ? 'icon-xs' : 'icon-sm';
 
   return (
@@ -70,6 +71,7 @@ function StartersField({
             id="conversation-starters"
             value={draft}
             disabled={hasReachedMax}
+            variant={inputVariant}
             className={inputClass}
             type="text"
             placeholder={
@@ -120,6 +122,7 @@ function StartersField({
             input={
               <Input
                 value={starter}
+                variant={inputVariant}
                 className={inputClass}
                 type="text"
                 aria-label={`${localize('com_assistants_conversation_starters')} ${index + 1}`}

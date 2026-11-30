@@ -1776,10 +1776,7 @@ describe('AgentPanel - full page', () => {
 
     expect(await screen.findByText('com_agents_editor_save_failed')).toBeInTheDocument();
     expect(mockFooterProps?.save).toBe('failed');
-    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute(
-      'type',
-      'submit',
-    );
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute('type', 'submit');
 
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_dismiss' }));
     await waitFor(() => {

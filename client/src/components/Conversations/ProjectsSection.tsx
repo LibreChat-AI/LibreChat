@@ -450,11 +450,9 @@ const ProjectItem = memo(
                   className={rowActionClasses({ visible: isMenuOpen })}
                   onClick={startChat}
                 >
-                  <SidebarIcon
-                    icon={NewChatIcon}
-                    className="text-text-primary h-4 w-4"
-                    enabled={false}
-                  />
+                  <span className="text-text-primary flex" aria-hidden="true">
+                    <SidebarIcon icon={NewChatIcon} className="h-4 w-4" enabled={false} />
+                  </span>
                 </a>
               }
             />
@@ -598,13 +596,16 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           aria-expanded={isExpanded}
         >
           <span className="truncate select-none">{localize('com_ui_projects')}</span>
-          <SidebarIcon
-            icon={ChevronDown}
+          {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
+          <span
+            aria-hidden="true"
             className={cn(
-              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-has-[:focus-visible]/section:opacity-100 h-3 w-3 shrink-0 transition-transform duration-200 motion-reduce:transition-none',
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-has-[:focus-visible]/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
               isExpanded ? '' : '-rotate-90',
             )}
-          />
+          >
+            <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+          </span>
         </button>
         <TooltipAnchor
           description={localize('com_ui_all_projects')}

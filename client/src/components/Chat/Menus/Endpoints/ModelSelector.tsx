@@ -94,7 +94,6 @@ export function ModelSelectorContent({ field }: { field?: ModelSelectorField } =
       type={field ? 'button' : undefined}
       data-testid={field ? 'model-field-button' : 'model-selector-button'}
       aria-keyshortcuts={field ? undefined : modelSelectorAriaKey}
-      aria-invalid={field?.invalid || undefined}
       aria-describedby={field?.describedBy}
       className={
         field

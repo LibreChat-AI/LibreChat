@@ -192,7 +192,9 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
        *  the chord appearing in the trailing slot. */
       className="group bg-surface-search text-text-primary theme-field-fill:border theme-field-fill:border-border-control flex h-9 min-w-0 flex-1 cursor-text items-center gap-2 rounded-lg ps-2.5 pe-1"
     >
-      <SidebarIcon icon={Search} className="text-text-secondary size-4 shrink-0" />
+      <span className="text-text-secondary flex shrink-0" aria-hidden="true">
+        <SidebarIcon icon={Search} className="size-4" />
+      </span>
       <input
         type="text"
         data-testid="nav-search-input"

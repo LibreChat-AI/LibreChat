@@ -314,7 +314,6 @@ export default function GenericGrantAccessDialog({
       })}
       type="button"
       disabled={disabled}
-      className={buttonClassName}
     >
       <Share2Icon className="size-4" aria-hidden="true" />
       {totalCurrentShares > 0 && <span className="tabular-nums">{totalCurrentShares}</span>}

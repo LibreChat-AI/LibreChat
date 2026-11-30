@@ -4,7 +4,7 @@
 import React from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
-import { Providers, EModelEndpoint, agentParamSettings } from 'librechat-data-provider';
+import { EModelEndpoint, agentParamSettings } from 'librechat-data-provider';
 import type { TStartupConfig } from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';

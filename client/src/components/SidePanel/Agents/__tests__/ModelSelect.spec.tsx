@@ -44,20 +44,20 @@ jest.mock('~/components/Chat/Menus/Endpoints/ModelSelector', () => {
             type="button"
             id={field.id}
             data-testid="model-field-button"
-            aria-invalid={field.invalid || undefined}
+            data-invalid={field.invalid || undefined}
             aria-describedby={field.describedBy}
           >
             {`${host.endpoint ?? ''}/${host.model ?? ''}`}
           </button>
           <output data-testid="listed">{(host.only ?? []).join(',')}</output>
           <button type="button" onClick={() => host.onSelectModel('anthropic', 'claude-opus')}>
-            pick anthropic
+            {'pick anthropic'}
           </button>
           <button type="button" onClick={() => host.onSelectModel('openai', 'gpt-4o-mini')}>
-            pick openai
+            {'pick openai'}
           </button>
           <button type="button" onClick={() => host.newConversation({})}>
-            start conversation
+            {'start conversation'}
           </button>
         </div>
       );
@@ -71,7 +71,13 @@ const providers = [
 ];
 let form: UseFormReturn<AgentForm>;
 
-function Harness({ page, provider = 'openai' }: { page: boolean; provider?: AgentForm['provider'] }) {
+function Harness({
+  page,
+  provider = 'openai',
+}: {
+  page: boolean;
+  provider?: AgentForm['provider'];
+}) {
   form = useForm<AgentForm>({
     defaultValues: { provider, model: 'gpt-4o', model_parameters: {} } as AgentForm,
   });
@@ -136,6 +142,6 @@ it('passes the field state through to the trigger', () => {
   render(<Harness page={true} />);
   const trigger = screen.getByTestId('model-field-button');
   expect(trigger).toHaveAttribute('id', 'provider');
-  expect(trigger).toHaveAttribute('aria-invalid', 'true');
+  expect(trigger).toHaveAttribute('data-invalid', 'true');
   expect(trigger).toHaveAttribute('aria-describedby', 'model-error');
 });
