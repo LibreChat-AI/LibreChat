@@ -49,7 +49,7 @@ const renderPage = (props: Partial<Parameters<typeof MCPServerPage>[0]> = {}) =>
   render(
     <MemoryRouter>
       <MCPServerPage
-        serverName="new"
+        serverName={null}
         servers={[server]}
         isLoading={false}
         onLeave={onLeave}
@@ -98,6 +98,15 @@ describe('MCPServerPage', () => {
     expect(
       screen.getByRole('button', { name: /com_ui_delete_mcp_server_name:Docs/ }),
     ).toBeVisible();
+  });
+
+  it('edits a stored server named new rather than opening an empty form', () => {
+    renderPage({
+      serverName: 'new',
+      servers: [{ ...server, serverName: 'new' } as MCPServerDefinition],
+    });
+    expect(screen.getByLabelText(/com_ui_mcp_url/)).toHaveValue('https://docs.example.com');
+    expect(screen.getByRole('button', { name: /com_ui_delete_mcp_server_name/ })).toBeVisible();
   });
 
   it('says so when the server is not there', () => {

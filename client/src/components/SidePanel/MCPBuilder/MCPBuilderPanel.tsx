@@ -15,11 +15,11 @@ import { PanelFooter, PanelContent, PanelHeader } from '~/components/ui';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import MCPServerCardSkeleton from './MCPServerCardSkeleton';
-import MCPServerPage, { NEW_MCP_SERVER } from './Page/Page';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import MCPAdminSettings from './MCPAdminSettings';
 import MCPServerDialog from './MCPServerDialog';
 import MCPServerList from './MCPServerList';
+import MCPServerPage from './Page/Page';
 import { cn } from '~/utils';
 import store from '~/store';
 
@@ -57,14 +57,24 @@ export default function MCPBuilderPanel() {
      fields stay in a dialog. */
   const [params, setParams] = useSearchParams();
   const openName = workspace ? params.get('server') : null;
+  /** A new server has its own parameter: any string can be a stored server's name. */
+  const creating = workspace && hasCreateAccess && params.get('create') === 'server';
   const setOpen = (name: string | null) =>
     setParams((prev) => {
       const next = new URLSearchParams(prev);
+      next.delete('create');
       if (name == null) {
         next.delete('server');
       } else {
         next.set('server', name);
       }
+      return next;
+    });
+  const startCreate = () =>
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('server');
+      next.set('create', 'server');
       return next;
     });
 
@@ -81,11 +91,11 @@ export default function MCPBuilderPanel() {
     });
   }, [availableMCPServers, searchQuery]);
 
-  if (openName != null && (openName !== NEW_MCP_SERVER || hasCreateAccess)) {
+  if (creating || openName != null) {
     return (
       <>
         <MCPServerPage
-          serverName={openName}
+          serverName={creating ? null : openName}
           servers={availableMCPServers}
           isLoading={isLoading}
           onLeave={() => setOpen(null)}
@@ -117,7 +127,7 @@ export default function MCPBuilderPanel() {
                   variant="ghost"
                   size="icon"
                   className="size-8 shrink-0"
-                  onClick={() => setOpen(NEW_MCP_SERVER)}
+                  onClick={startCreate}
                   aria-label={localize('com_ui_add_mcp')}
                 >
                   <Plus className="size-4" aria-hidden="true" />

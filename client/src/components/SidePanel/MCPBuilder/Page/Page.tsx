@@ -26,12 +26,10 @@ import Loading from './Loading';
 import Menu from './Menu';
 import '~/components/Workspace/Page/page.css';
 
-/** The route value that stands for a server that is not stored yet. */
-export const NEW_MCP_SERVER = 'new';
-
 interface MCPServerPageProps {
-  /** A stored server's name, or `new` for one that is not stored yet. */
-  serverName: string;
+  /** A stored server's name, or `null` for one that is not stored yet. Any string can be a
+   *  server's name, so creating is never told apart by a name. */
+  serverName: string | null;
   /** Every server the viewer can see; the page looks its own up by name. */
   servers: MCPServerDefinition[];
   isLoading: boolean;
@@ -48,12 +46,12 @@ export default function MCPServerPage({
   onLeave,
 }: MCPServerPageProps) {
   const localize = useLocalize();
-  const isNew = serverName === NEW_MCP_SERVER;
+  const isNew = serverName == null;
   const server = isNew
     ? undefined
     : servers.find((candidate) => candidate.serverName === serverName);
 
-  let content = <ServerForm key={serverName} server={server} onLeave={onLeave} />;
+  let content = <ServerForm key={serverName ?? ''} server={server} onLeave={onLeave} />;
   if (!isNew && isLoading) {
     content = (
       <div data-page-panes="">
