@@ -4584,11 +4584,14 @@ export function createMessageMethods(
     const links = await Share.find({ ...scope, messages: { $in: [row._id, ...children] } })
       .select('messages targetMessageId fixedMessageSet')
       .lean();
+    const linkedIds = new Set(links.flatMap((link) => link.messages.map(String)));
+    const rows = linkedIds.size
+      ? await Message.find({ ...scope, _id: { $in: [...linkedIds] } })
+          .select('messageId parentMessageId files attachments content')
+          .lean()
+      : [];
+    const byId = new Map(rows.map((item) => [String(item._id), item]));
     for (const link of links) {
-      const rows = await Message.find({ ...scope, _id: { $in: link.messages } })
-        .select('messageId parentMessageId files attachments content')
-        .lean();
-      const byId = new Map(rows.map((item) => [String(item._id), item]));
       const ordered = (link.messages as { toString(): string }[]).flatMap((id) => {
         const item = byId.get(String(id));
         return item ? [item] : [];
