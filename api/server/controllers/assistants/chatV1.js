@@ -397,6 +397,7 @@ const chatV1 = async (req, res) => {
     openai = _openai;
     await validateAuthor({ req, openai });
     let persistedAssistant;
+    let replay;
     try {
       persistedAssistant = await preflightAssistantRunContent({
         onTraversalFailure: reportLocatorTraversalFailure,
@@ -407,6 +408,22 @@ const chatV1 = async (req, res) => {
         threadId: thread_id,
         getFiles,
       });
+      replay = await assistantThreadMessages(
+        endpoint,
+        1,
+        {
+          reset: history.replay,
+          conversationId,
+          parentMessageId,
+          user: req.user,
+        },
+        {
+          getMessages,
+          getFiles,
+          config: req.config,
+          onTraversalFailure: reportLocatorTraversalFailure,
+        },
+      );
     } catch (error) {
       if (!isContentFilterError(error)) {
         throw error;
@@ -539,23 +556,7 @@ const chatV1 = async (req, res) => {
         [processedFiles] = await Promise.all([addVisionPrompt(), getRequestFileIds()]);
       }
       const initThreadBody = {
-        messages: await assistantThreadMessages(
-          userMessage,
-          endpoint,
-          1,
-          {
-            reset: history.replay,
-            conversationId,
-            parentMessageId,
-            user: req.user,
-          },
-          {
-            getMessages,
-            getFiles,
-            config: req.config,
-            onTraversalFailure: reportLocatorTraversalFailure,
-          },
-        ),
+        messages: [...replay, userMessage],
         metadata: {
           user: req.user.id,
           conversationId,
@@ -655,16 +656,11 @@ const chatV1 = async (req, res) => {
       }
     }
 
-    const initialized = await startAssistantHistory(
+    await startAssistantHistory(
       history.replay,
       () => assistantRun.track(initializeThread()),
       () => balanceReservations.track(checkBalanceBeforeRun()),
-      (status, body) => {
-        contentRejected = true;
-        res.status(status).json(body);
-      },
     );
-    if (!initialized) return;
 
     const sendInitialResponse = () => {
       sendEvent(res, {

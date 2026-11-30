@@ -8,7 +8,6 @@ import {
 import type { ConversationMethods } from '@librechat/data-schemas';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { preflightAssistantUserMessageContent } from './protection';
-import { isContentFilterError } from '../middleware/contentFilter';
 import { ATTACHMENT_ONLY_TEXT } from '../files/context';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { getThreadData } from '../utils/message';
@@ -207,15 +206,14 @@ export function assistantHistoryFiles(
   return conversation?.assistantHistoryRevision ? [] : (conversation?.file_ids ?? []);
 }
 
-export async function assistantThreadMessages<T>(
-  message: T,
+export async function assistantThreadMessages(
   endpoint: string,
   version: 1 | 2,
   input: Omit<Parameters<typeof assistantReplay>[0], 'legacy'>,
   deps: Parameters<typeof assistantReplay>[1],
-): Promise<Array<T | Replay>> {
+): Promise<Replay[]> {
   const legacy = version === 1 && endpoint !== EModelEndpoint.azureAssistants;
-  return [...(await assistantReplay({ ...input, legacy }, deps)), message];
+  return assistantReplay({ ...input, legacy }, deps);
 }
 
 type ThreadInput<Client, Message> = {
@@ -271,19 +269,11 @@ export async function startAssistantHistory(
   replay: string | undefined,
   initialize: () => Promise<unknown>,
   reserve: () => Promise<unknown>,
-  reject: (status: number, body: object) => void,
-): Promise<boolean> {
-  try {
-    if (replay) {
-      await reserve();
-      await initialize();
-    } else {
-      await Promise.all([initialize(), reserve()]);
-    }
-    return true;
-  } catch (error) {
-    if (!isContentFilterError(error)) throw error;
-    reject(error.statusCode, error.body);
-    return false;
+): Promise<void> {
+  if (replay) {
+    await reserve();
+    await initialize();
+  } else {
+    await Promise.all([initialize(), reserve()]);
   }
 }

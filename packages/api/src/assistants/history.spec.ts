@@ -35,14 +35,14 @@ describe('Assistants history after deleting a message', () => {
     };
     const history = await prepareAssistantHistory(request, update);
     expect(history.thread).toBe('original');
-    const messages = await assistantThreadMessages(
-      current,
+    const replay = await assistantThreadMessages(
       'assistants',
       2,
       { ...input, reset: history.replay },
       deps,
     );
-    expect(messages).toEqual([current]);
+    expect(replay).toEqual([]);
+    const messages = [...replay, current];
     expect(assistantHistoryFiles({ file_ids: ['existing'] })).toEqual(['existing']);
     const init = jest.fn().mockResolvedValue({ thread_id: 'original' });
     const params = {
@@ -62,24 +62,18 @@ describe('Assistants history after deleting a message', () => {
   it('reserves before creating a replacement thread and leaves the old thread alone on failure', async () => {
     const initialize = jest.fn();
     const reserve = jest.fn().mockRejectedValue(new Error('balance'));
-    await expect(startAssistantHistory('edited', initialize, reserve, jest.fn())).rejects.toThrow(
-      'balance',
-    );
+    await expect(startAssistantHistory('edited', initialize, reserve)).rejects.toThrow('balance');
     expect(initialize).not.toHaveBeenCalled();
   });
 
-  it('returns the existing policy response when a replay cannot be inspected', async () => {
+  it('propagates a replay rejection to the existing controller preflight boundary', async () => {
     const rejection = new ContentTraversalLimitError();
-    const reject = jest.fn();
-    expect(
-      await startAssistantHistory(
-        'edited',
-        jest.fn().mockRejectedValue(rejection),
-        jest.fn().mockResolvedValue(undefined),
-        reject,
-      ),
-    ).toBe(false);
-    expect(reject).toHaveBeenCalledWith(rejection.statusCode, rejection.body);
+    await expect(
+      assistantThreadMessages('assistants', 2, input, {
+        getMessages: jest.fn().mockRejectedValue(rejection),
+        getFiles: jest.fn(),
+      }),
+    ).rejects.toBe(rejection);
   });
 
   it('preserves the missing-thread failure on an ordinary existing conversation', async () => {
