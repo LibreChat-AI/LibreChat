@@ -442,7 +442,7 @@ interface:
   # and delete their subscriptions, withdraw tool access and stop a conversation's watches;
   # `create` lets them add and edit subscriptions and allow tools. The feature itself is
   # turned on under endpoints.agents.events.
-  # Setup guide: docs/agent-events.md
+  # Setup: see the Event Subscriptions page in the LibreChat documentation.
   # agentEvents:
   #   use: true
   #   create: true
@@ -1124,7 +1124,7 @@ endpoints:
   #     ordinaryToolCancellation: false
   #   # (optional) Agent events: signed deliveries from a GitHub App start agent runs, and an
   #   # agent can follow a pull request from its conversation. Off unless `enabled` is true, and
-  #   # read from this file only. Setup guide: docs/agent-events.md
+  #   # read from this file only. Setup: see the Event Subscriptions page in the LibreChat documentation.
   #   # Turn it on only once every replica runs a version that knows event subscriptions. Users
   #   # also need the interface.agentEvents permission above.
   #   events:
