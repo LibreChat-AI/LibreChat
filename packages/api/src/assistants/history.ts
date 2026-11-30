@@ -6,13 +6,18 @@ import {
   retrievalMimeTypes,
 } from 'librechat-data-provider';
 import type { ConversationMethods } from '@librechat/data-schemas';
+import type { preflightAssistantUserMessageContent } from './protection';
+import { hasActiveFilePolicy, resolveCanonicalFileReferenceUnits } from '../protection/files';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
-import { preflightAssistantUserMessageContent } from './protection';
 import { ATTACHMENT_ONLY_TEXT } from '../files/context';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { getThreadData } from '../utils/message';
 
-type Row = {
+type Stored = NonNullable<Parameters<typeof assertModelBoundContent>[0]['storedMessages']>[number];
+type Row = Pick<
+  NonNullable<Stored>,
+  'isUserSubmitted' | 'userSubmittedPaths' | 'userSubmittedMessageFieldPaths'
+> & {
   messageId: string;
   parentMessageId?: string | null;
   isCreatedByUser?: boolean;
@@ -122,7 +127,7 @@ export async function assistantReplay(
   if (!input.reset || input.parentMessageId === Constants.NO_PARENT) return [];
   const rows = await deps.getMessages(
     { user: input.user.id, conversationId: input.conversationId },
-    'messageId parentMessageId isCreatedByUser text error unfinished files attachments',
+    'messageId parentMessageId isCreatedByUser isUserSubmitted userSubmittedPaths userSubmittedMessageFieldPaths text error unfinished files attachments',
   );
   const { messageIds, fileIds } = getThreadData(rows, input.parentMessageId);
   if (!messageIds.length) throw new Error('The selected branch is unavailable');
@@ -148,6 +153,7 @@ export async function assistantReplay(
       .map((file) => [file.file_id, file.type] as const),
   );
   const history: Replay[] = [];
+  const stored: Array<NonNullable<Stored>> = [];
   for (const id of messageIds.reverse()) {
     const row = byId.get(id);
     if (!row || row.error || row.unfinished) continue;
@@ -183,18 +189,32 @@ export async function assistantReplay(
             : [{ type: 'code_interpreter' }],
         }));
     }
-    await preflightAssistantUserMessageContent({
-      ...deps,
-      user: input.user,
-      message,
-      fileIds: ids,
+    stored.push({
+      messageId: id,
+      role: message.role,
+      text: row.text,
+      isCreatedByUser: row.isCreatedByUser,
+      isUserSubmitted: row.isUserSubmitted,
+      userSubmittedPaths: row.userSubmittedPaths,
+      userSubmittedMessageFieldPaths: row.userSubmittedMessageFieldPaths,
+      files: ids.map((file_id) => ({ file_id })),
     });
     history.push(message);
   }
+  const inspection = hasActiveFilePolicy(deps.config?.filters)
+    ? await resolveCanonicalFileReferenceUnits({
+        input: stored,
+        filters: deps.config?.filters,
+        user: input.user,
+        getFiles: deps.getFiles,
+        onTraversalFailure: deps.onTraversalFailure,
+      })
+    : undefined;
   assertModelBoundContent({
     filters: deps.config?.filters,
     legacyPii: deps.config?.messageFilter?.pii,
-    submittedMessages: history.map(({ role, content }) => ({ role, content })),
+    storedMessages: inspection?.sanitizedInput ?? stored,
+    resolvedFiles: inspection?.hydratedFiles,
     onTraversalFailure: deps.onTraversalFailure,
   });
   return history;

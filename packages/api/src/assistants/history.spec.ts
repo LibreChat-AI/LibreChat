@@ -185,6 +185,37 @@ describe('Assistants history after deleting a message', () => {
     },
   );
 
+  it('keeps assistant-authored prose distinct from an edited or user-authored turn', async () => {
+    const getMessages = jest.fn();
+    const deps = {
+      getMessages,
+      getFiles: jest.fn(),
+      config: {
+        filters: {
+          messages: {
+            pii: {
+              fields: ['text'] as ['text'],
+              starterPatterns: [],
+              customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' }],
+            },
+          },
+        },
+      },
+    };
+    const row = {
+      messageId: 'answer',
+      parentMessageId: Constants.NO_PARENT,
+      text: 'PRIVATE-VALUE',
+      isCreatedByUser: false,
+    };
+    getMessages.mockResolvedValue([row]);
+    await expect(assistantReplay(input, deps)).resolves.toHaveLength(1);
+    getMessages.mockResolvedValue([{ ...row, isUserSubmitted: true }]);
+    await expect(assistantReplay(input, deps)).rejects.toThrow('private value');
+    getMessages.mockResolvedValue([{ ...row, isCreatedByUser: true }]);
+    await expect(assistantReplay(input, deps)).rejects.toThrow('private value');
+  });
+
   it('replays an owned image as a vision input and skips interrupted replies', async () => {
     const getMessages = jest.fn().mockResolvedValue([
       {
