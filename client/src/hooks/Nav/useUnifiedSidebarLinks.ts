@@ -10,6 +10,7 @@ import type { NavLink } from '~/common';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
 import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { getRoutePanelLinks } from './routePanels';
@@ -30,6 +31,7 @@ export default function useUnifiedSidebarLinks() {
   const navigate = useNavigate();
   const presentationPreference = useAtomValue(sidebarPresentationAtom);
   const location = useLocation();
+  const guard = useAtomValue(leaveGuardAtom);
   const { user } = useAuthContext();
   /** Selector instead of the full conversation atom: the links only depend on
    * the endpoint, so parameter edits and other conversation writes stay out. */
@@ -144,12 +146,19 @@ export default function useUnifiedSidebarLinks() {
             Component: link.id === 'agents' ? WorkspaceAgents : link.Component,
             onClick: () => {
               const target = `/workspace/${encodeURIComponent(link.id)}`;
-              if (location.pathname !== target || location.search) {
-                navigate(target);
+              if (location.pathname === target && !location.search) {
+                return;
+              }
+              const go = () => navigate(target);
+              /* An editor with unsaved edits asks first; leaving it here would drop them. */
+              if (guard) {
+                guard(go);
+              } else {
+                go();
               }
             },
           }
         : link,
     );
-  }, [links, presentation, location.pathname, location.search, navigate]);
+  }, [guard, links, presentation, location.pathname, location.search, navigate]);
 }

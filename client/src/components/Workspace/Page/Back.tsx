@@ -1,8 +1,9 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
+import { useSetAtom } from 'jotai';
 import { Button } from '@librechat/client';
 import { ChevronLeft } from 'lucide-react';
 import { WorkspaceSearch } from '~/components/Workspace/presentation';
-import { useUnloadGuard } from './guard';
+import { leaveGuardAtom, useUnloadGuard } from './guard';
 import Leave from './Leave';
 
 /** The way back to the list, naming the item being edited. It asks before dropping
@@ -31,6 +32,22 @@ export default function Back({
 }) {
   useUnloadGuard(unsaved);
   const [asking, setAsking] = useState(false);
+  /** Where leaving goes: back to the list, or a move asked for from outside the editor. */
+  const [target, setTarget] = useState<{ go: () => void } | null>(null);
+  const setGuard = useSetAtom(leaveGuardAtom);
+  /* Registered while unsaved, so a route change from the sidebar asks the same question. */
+  useEffect(() => {
+    if (!unsaved) {
+      return;
+    }
+    const guard = (go: () => void) => {
+      setTarget({ go });
+      setAsking(true);
+    };
+    setGuard(() => guard);
+    return () => setGuard((current) => (current === guard ? null : current));
+  }, [setGuard, unsaved]);
+  const leave = target?.go ?? onLeave;
   const backRef = useRef<HTMLButtonElement>(null);
   return (
     <>
@@ -43,7 +60,14 @@ export default function Back({
             size="sm"
             className="shrink-0"
             aria-label={backLabel}
-            onClick={() => (unsaved ? setAsking(true) : onLeave())}
+            onClick={() => {
+              setTarget(null);
+              if (unsaved) {
+                setAsking(true);
+              } else {
+                onLeave();
+              }
+            }}
           >
             <ChevronLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
             <span className="max-md:sr-only">{parent}</span>
@@ -66,11 +90,11 @@ export default function Back({
         description={description}
         onDiscard={() => {
           setAsking(false);
-          onLeave();
+          leave();
         }}
         onSave={() => {
           setAsking(false);
-          onSaveAndLeave(onLeave);
+          onSaveAndLeave(leave);
         }}
       />
     </>

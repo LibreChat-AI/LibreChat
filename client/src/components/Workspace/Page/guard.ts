@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { atom } from 'jotai';
 import type { RefObject } from 'react';
 
 /** Saves the form on Ctrl+S or Cmd+S, the key every editor answers to. */
@@ -39,3 +40,10 @@ export function useUnloadGuard(active: boolean) {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [active]);
 }
+
+/**
+ * Asks before an editor with unsaved edits is left by a route change made outside it, such as
+ * the sidebar opening another section. The open editor registers how to ask; the navigation
+ * hands it the move to make once the person has chosen. `null` while nothing is unsaved.
+ */
+export const leaveGuardAtom = atom<((go: () => void) => void) | null>(null);
