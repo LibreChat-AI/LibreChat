@@ -1,4 +1,11 @@
-import { AGENT_EVENT_TYPES, isAgentEventType, agentEventTypeSchema } from './eventTypes';
+import {
+  AGENT_EVENT_TYPES,
+  isAgentEventType,
+  WEBHOOK_EVENT_TYPE,
+  agentEventTypeSchema,
+  AGENT_EVENT_PROVIDERS,
+} from './eventTypes';
+import { SUBSCRIPTION_EVENT_MAX_LENGTH, subscriptionEventsSchema } from './subscriptions';
 
 describe('agent event types', () => {
   it('keeps the stored ids it shipped with', () => {
@@ -29,5 +36,22 @@ describe('agent event types', () => {
       'github.check_suite.completed',
     );
     expect(agentEventTypeSchema.safeParse('github.check_suite.requested').success).toBe(false);
+  });
+});
+
+describe('the webhook source', () => {
+  it('is a provider beside GitHub, under its stored name', () => {
+    expect(AGENT_EVENT_PROVIDERS).toEqual(['github', 'webhook']);
+  });
+
+  it('has one type, named so a subscription on a webhook connection can list it', () => {
+    expect(WEBHOOK_EVENT_TYPE).toBe('webhook.received');
+    expect(WEBHOOK_EVENT_TYPE.startsWith('webhook.')).toBe(true);
+    expect(WEBHOOK_EVENT_TYPE.length).toBeLessThanOrEqual(SUBSCRIPTION_EVENT_MAX_LENGTH);
+    expect(subscriptionEventsSchema.parse([WEBHOOK_EVENT_TYPE])).toEqual(['webhook.received']);
+  });
+
+  it('is not a catalog id until the catalog reads it', () => {
+    expect(isAgentEventType(WEBHOOK_EVENT_TYPE)).toBe(false);
   });
 });

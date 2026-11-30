@@ -4,6 +4,7 @@ import { Ellipsis, Pause, Play, Trash } from 'lucide-react';
 import { Alert, Button, Chip, DropdownPopup, Spinner } from '@librechat/client';
 import type { AdminConnection, EventSetupAccess } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import type { SetupProvider } from './pending';
 import { useEventSetupConnections, useEventSetupMutations } from '~/data-provider/Events';
 import { callbackUrl, providers, leave } from './pending';
 import { setupErrorLabel } from './errors';
@@ -11,11 +12,11 @@ import { rowActionClasses } from '~/utils';
 import { useLocalize } from '~/hooks';
 import Remove from './Remove';
 
-const providerLabels: Record<AdminConnection['provider'], TranslationKeys> = {
+const providerLabels: Record<SetupProvider, TranslationKeys> = {
   github: 'com_ui_events_provider_github',
 };
 
-const connectLabels: Record<AdminConnection['provider'], TranslationKeys> = {
+const connectLabels: Record<SetupProvider, TranslationKeys> = {
   github: 'com_ui_events_connect_github',
 };
 

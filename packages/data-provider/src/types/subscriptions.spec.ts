@@ -9,6 +9,11 @@ import {
   SUBSCRIPTION_EVENT_MAX_LENGTH,
   SUBSCRIPTION_FILTER_MAX_LENGTH,
   SUBSCRIPTION_PROMPT_MAX_LENGTH,
+  typeHolds,
+  isSubscriptionType,
+  subscriptionTypesSchema,
+  SUBSCRIPTION_TYPE_MAX_LENGTH,
+  subscriptionFiltersSchema,
 } from './subscriptions';
 
 const base = {
@@ -182,5 +187,79 @@ describe('subscriptionUpdateSchema', () => {
     expect(edits({ bots: true, expectedRevision: 0 })).toBe(true);
     expect(edits({ bots: true, expectedRevision: -1 })).toBe(false);
     expect(edits({ bots: true, expectedRevision: 1.5 })).toBe(false);
+  });
+});
+
+describe('the types dimension of a webhook subscription', () => {
+  it.each(['invoice.paid', 'a', 'deploy/prod:failed', 'ALERT_FIRING-2', 'a'.repeat(128)])(
+    'takes the name %s',
+    (name) => {
+      expect(isSubscriptionType(name)).toBe(true);
+      expect(subscriptionTypesSchema.parse([name])).toEqual([name]);
+    },
+  );
+
+  it.each([
+    ['empty', ''],
+    ['two words', 'invoice paid'],
+    ['led by a full stop', '.paid'],
+    ['markup', '<b>paid</b>'],
+    ['over the length', 'a'.repeat(SUBSCRIPTION_TYPE_MAX_LENGTH + 1)],
+  ])('refuses a name that is %s', (_, name) => {
+    expect(isSubscriptionType(name)).toBe(false);
+    expect(subscriptionTypesSchema.safeParse([name]).success).toBe(false);
+  });
+
+  it('is a name only when it is text', () => {
+    for (const value of [7, null, undefined, {}, ['a.b']]) {
+      expect(isSubscriptionType(value)).toBe(false);
+    }
+  });
+
+  it("takes a name's beginning followed by an asterisk, and an asterisk nowhere else", () => {
+    expect(subscriptionTypesSchema.parse(['invoice.*', 'a*'])).toEqual(['invoice.*', 'a*']);
+    expect(subscriptionTypesSchema.parse([`${'a'.repeat(128)}*`])).toHaveLength(1);
+    for (const entry of ['*', '*.paid', 'in*voice', 'invoice.**', `${'a'.repeat(129)}*`]) {
+      expect(subscriptionTypesSchema.safeParse([entry]).success).toBe(false);
+    }
+  });
+
+  it('trims entries, drops repeats, and is bounded like the other dimensions', () => {
+    expect(subscriptionTypesSchema.parse([' a.b ', 'a.b', 'c.*'])).toEqual(['a.b', 'c.*']);
+    expect(subscriptionTypesSchema.safeParse([]).success).toBe(false);
+    const many = Array.from({ length: 51 }, (_, index) => `type.${index}`);
+    expect(subscriptionTypesSchema.safeParse(many).success).toBe(false);
+    expect(subscriptionTypesSchema.safeParse(many.slice(0, 50)).success).toBe(true);
+  });
+
+  it('is not yet a key of the filters object', () => {
+    expect(subscriptionFiltersSchema.safeParse({ types: ['a.b'] }).success).toBe(false);
+  });
+});
+
+describe('typeHolds', () => {
+  it('does not narrow when the dimension is left out', () => {
+    expect(typeHolds(undefined, 'invoice.paid')).toBe(true);
+    expect(typeHolds(undefined, undefined)).toBe(true);
+  });
+
+  it('needs a type to match once the dimension is given', () => {
+    expect(typeHolds(['invoice.paid'], undefined)).toBe(false);
+    expect(typeHolds(['invoice.*'], undefined)).toBe(false);
+  });
+
+  it('matches an exact name exactly, case included', () => {
+    expect(typeHolds(['invoice.paid', 'user.created'], 'user.created')).toBe(true);
+    expect(typeHolds(['invoice.paid'], 'invoice.paid.late')).toBe(false);
+    expect(typeHolds(['invoice.paid'], 'invoice')).toBe(false);
+    expect(typeHolds(['invoice.paid'], 'Invoice.Paid')).toBe(false);
+  });
+
+  it('matches every name that starts as a prefix entry does', () => {
+    expect(typeHolds(['invoice.*'], 'invoice.paid')).toBe(true);
+    expect(typeHolds(['invoice.*'], 'invoice.')).toBe(true);
+    expect(typeHolds(['invoice.*'], 'invoice')).toBe(false);
+    expect(typeHolds(['invoice.*'], 'my.invoice.paid')).toBe(false);
+    expect(typeHolds(['user.created', 'invoice.*'], 'invoice.refunded')).toBe(true);
   });
 });
