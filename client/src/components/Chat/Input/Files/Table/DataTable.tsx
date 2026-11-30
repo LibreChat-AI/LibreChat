@@ -153,7 +153,7 @@ export default function DataTable({
   const bulk = selected > 0 || snapshot.length > 0 || isDeleting;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-2">
         <FilterInput
           inputId="files-filter"
           label={localize('com_files_filter')}
@@ -162,13 +162,13 @@ export default function DataTable({
           surface="dialog"
           containerClassName="min-w-0 flex-1"
         />
-        <div className="grid min-w-0">
+        <div className="relative grid min-w-0">
           <div
             aria-hidden={bulk}
             inert={bulk ? '' : undefined}
             className={cn(
               'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center justify-end gap-2 transition-opacity ease-out motion-reduce:transition-none',
-              bulk && 'opacity-0',
+              bulk && 'absolute inset-e-0 opacity-0',
             )}
           >
             <Controls table={table} />
@@ -178,7 +178,7 @@ export default function DataTable({
             inert={!bulk ? '' : undefined}
             className={cn(
               'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center justify-end gap-2 transition-opacity ease-out motion-reduce:transition-none',
-              !bulk && 'opacity-0',
+              !bulk && 'absolute inset-e-0 opacity-0',
             )}
           >
             <span className="text-text-secondary text-sm" role="status">

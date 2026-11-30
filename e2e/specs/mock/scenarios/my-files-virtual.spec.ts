@@ -154,12 +154,21 @@ test('confirming deletes only the selected file after cancel @scenario:my-files-
 test('filters and sorts files without scrolling the surrounding dialog @scenario:my-files-layout', async ({
   page,
 }) => {
-  const { dialog, table } = await openMyFiles(page);
+  const { dialog, table } = await openMyFiles(
+    page,
+    files.map((file, index) => (index === 3 ? { ...file, source: undefined } : file)),
+  );
   const search = dialog.locator('#files-filter');
   await expect(search).toBeFocused();
   await expect(dialog.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Filters', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: 'Storage', exact: true })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Stored in' })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Used for' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Stored in' })).toHaveCount(0);
+  await page.getByRole('menuitemcheckbox', { name: 'Unknown', exact: true }).click();
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await expect(table.getByRole('row').last()).toContainText(files[3].filename);
+  await dialog.getByRole('button', { name: 'Filters active: 1' }).click();
   await page.getByRole('menuitemcheckbox', { name: 'Azure', exact: true }).click();
   await expect(table.getByRole('row')).toHaveCount(2);
   await expect(table.getByRole('row').last()).toContainText(files[0].filename);
@@ -179,6 +188,20 @@ test('filters and sorts files without scrolling the surrounding dialog @scenario
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(table.getByRole('columnheader', { name: 'Size' })).toHaveCount(0);
   await expect(table.locator('tbody tr[aria-rowindex="2"]')).toContainText('100 B');
+  const filters = dialog.getByRole('button', { name: 'Filters', exact: true });
+  const sort = dialog.getByRole('button', { name: 'Sort', exact: true });
+  await expect(filters.getByText('Filters')).toBeHidden();
+  await expect(sort.getByText('Sort')).toBeHidden();
+  const field = await search.boundingBox();
+  const filter = await filters.boundingBox();
+  const order = await sort.boundingBox();
+  expect(filter!.x - (field!.x + field!.width)).toBeCloseTo(8, 0);
+  expect(filter!.y + filter!.height / 2).toBeCloseTo(field!.y + field!.height / 2, 0);
+  expect(order!.y).toBeCloseTo(filter!.y, 0);
+  await table.locator('tbody tr[aria-rowindex="2"]').getByRole('checkbox').click();
+  await expect(dialog.getByRole('button', { name: 'Delete', exact: true })).toBeInViewport();
+  await expect(search).toBeInViewport();
+  await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
   const scrollers = await dialog.evaluate(
     (node) =>
       [node, ...node.querySelectorAll('*')].filter(
