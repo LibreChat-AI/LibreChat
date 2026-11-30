@@ -105,6 +105,59 @@ describe('MCPServerPage', () => {
     expect(screen.getByText('com_ui_mcp_server_not_found_description')).toBeInTheDocument();
   });
 
+  it('locks the fields while a new server is being created', async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    mockCreate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const onLeave = renderPage();
+    const url = screen.getByLabelText(/com_ui_mcp_url/);
+    await userEvent.type(url, 'https://docs.example.com');
+    await userEvent.click(screen.getByRole('checkbox', { name: /com_ui_trust_app/ }));
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_create' })[0]);
+    await waitFor(() => expect(mockCreate).toHaveBeenCalled());
+    expect(url).toBeDisabled();
+    expect(screen.getByLabelText(/com_ui_description/)).toBeDisabled();
+    await act(async () => {
+      finish({ serverName: 'docs' });
+    });
+    await waitFor(() => expect(onLeave).toHaveBeenCalled());
+  });
+
+  it('does not leave on a later plain save after a save-and-leave failed', async () => {
+    mockUpdate.mockRejectedValueOnce(new Error('boom'));
+    mockUpdate.mockResolvedValueOnce({ serverName: 'docs' });
+    const onLeave = renderPage({ serverName: 'docs' });
+    const description = screen.getByLabelText(/com_ui_description/);
+    await userEvent.type(description, 'first');
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_mcp_back' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    await userEvent.type(description, 'second');
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(description).toHaveValue('firstsecond'));
+    expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it('does not leave on a later plain save after a save-and-leave was rejected', async () => {
+    mockUpdate.mockResolvedValue({ serverName: 'docs' });
+    const onLeave = renderPage({ serverName: 'docs' });
+    const url = screen.getByLabelText(/com_ui_mcp_url/);
+    await userEvent.clear(url);
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_mcp_back' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+    await screen.findAllByRole('alert');
+    expect(mockUpdate).not.toHaveBeenCalled();
+    await userEvent.type(url, 'https://docs.example.com/v2');
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(onLeave).not.toHaveBeenCalled();
+  });
+
   describe('an edit made while a save is pending', () => {
     const pendingSave = () => {
       let finish: (value: unknown) => void = () => undefined;

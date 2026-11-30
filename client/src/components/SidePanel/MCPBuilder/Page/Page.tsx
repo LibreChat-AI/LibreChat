@@ -156,6 +156,7 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
     state = 'new';
   }
   const saveDisabled = isEditMode && !isDirty;
+  const creating = isSubmitting && !isEditMode;
 
   return (
     <FormProvider {...methods}>
@@ -200,38 +201,47 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
           /* Fields validate through the form and say so beside their label; the browser's
              own bubble would cover that message. */
           noValidate={true}
-          onSubmit={(event) => {
+          onSubmit={async (event) => {
             submitted.current = methods.getValues();
-            void onSubmit(event);
+            await onSubmit(event);
+            /* A queued close belongs to this attempt: once it failed or was rejected, a later
+               plain Save must not leave the page. */
+            afterSave.current = null;
           }}
           aria-label={heading}
           data-page-form=""
         >
-          <div data-page-columns="">
-            <div data-page-main="">
-              <Section title={localize('com_ui_details')}>
-                <BasicInfoSection />
-              </Section>
-              <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
-                <Section title={localize('com_ui_mcp_connection')}>
-                  <div className="flex flex-col gap-2">
-                    <ConnectionSection />
-                    <TransportSection />
-                  </div>
+          {/* A new server leaves the page once created, so an edit typed meanwhile would be lost. */}
+          <fieldset disabled={creating} className="m-0 min-w-0 border-0 p-0">
+            <div data-page-columns="">
+              <div data-page-main="">
+                <Section title={localize('com_ui_details')}>
+                  <BasicInfoSection />
                 </Section>
-              </fieldset>
+                <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
+                  <Section title={localize('com_ui_mcp_connection')}>
+                    <div className="flex flex-col gap-2">
+                      <ConnectionSection />
+                      <TransportSection />
+                    </div>
+                  </Section>
+                </fieldset>
+              </div>
+              <div data-page-side="">
+                <fieldset
+                  disabled={locked}
+                  className="m-0 flex min-w-0 flex-col gap-8 border-0 p-0"
+                >
+                  <Section title={localize('com_ui_authentication')}>
+                    <AuthSection isEditMode={isEditMode} serverName={server?.serverName} />
+                  </Section>
+                  <Section title={localize('com_ui_mcp_trust')}>
+                    <TrustSection />
+                  </Section>
+                </fieldset>
+              </div>
             </div>
-            <div data-page-side="">
-              <fieldset disabled={locked} className="m-0 flex min-w-0 flex-col gap-8 border-0 p-0">
-                <Section title={localize('com_ui_authentication')}>
-                  <AuthSection isEditMode={isEditMode} serverName={server?.serverName} />
-                </Section>
-                <Section title={localize('com_ui_mcp_trust')}>
-                  <TrustSection />
-                </Section>
-              </fieldset>
-            </div>
-          </div>
+          </fieldset>
         </form>
       </div>
       <SaveBar>
