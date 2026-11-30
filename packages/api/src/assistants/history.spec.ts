@@ -3,10 +3,13 @@ import {
   assistantHistoryFiles,
   assistantThreadMessages,
   initializeAssistantHistory,
+  startAssistantHistory,
   assistantReplay,
   prepareAssistantHistory,
   resolveAssistantThread,
 } from './history';
+
+import { ContentTraversalLimitError } from '../protection/adapters/nested';
 
 const lifecycle = { closed: () => false, discard: jest.fn() };
 const user = { id: 'owner', tenantId: 'tenant' };
@@ -54,6 +57,29 @@ describe('Assistants history after deleting a message', () => {
     expect(update).not.toHaveBeenCalled();
     expect(deps.getFiles).not.toHaveBeenCalled();
     expect(deps.getMessages).not.toHaveBeenCalled();
+  });
+
+  it('reserves before creating a replacement thread and leaves the old thread alone on failure', async () => {
+    const initialize = jest.fn();
+    const reserve = jest.fn().mockRejectedValue(new Error('balance'));
+    await expect(startAssistantHistory('edited', initialize, reserve, jest.fn())).rejects.toThrow(
+      'balance',
+    );
+    expect(initialize).not.toHaveBeenCalled();
+  });
+
+  it('returns the existing policy response when a replay cannot be inspected', async () => {
+    const rejection = new ContentTraversalLimitError();
+    const reject = jest.fn();
+    expect(
+      await startAssistantHistory(
+        'edited',
+        jest.fn().mockRejectedValue(rejection),
+        jest.fn().mockResolvedValue(undefined),
+        reject,
+      ),
+    ).toBe(false);
+    expect(reject).toHaveBeenCalledWith(rejection.statusCode, rejection.body);
   });
 
   it('preserves the missing-thread failure on an ordinary existing conversation', async () => {

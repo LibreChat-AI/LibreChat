@@ -27,6 +27,7 @@ const {
   assistantThreadMessages,
   prepareAssistantHistory,
   initializeAssistantHistory,
+  startAssistantHistory,
 } = require('@librechat/api');
 const {
   Time,
@@ -654,11 +655,16 @@ const chatV1 = async (req, res) => {
       }
     }
 
-    const promises = [
-      assistantRun.track(initializeThread()),
-      balanceReservations.track(checkBalanceBeforeRun()),
-    ];
-    await Promise.all(promises);
+    const initialized = await startAssistantHistory(
+      history.replay,
+      () => assistantRun.track(initializeThread()),
+      () => balanceReservations.track(checkBalanceBeforeRun()),
+      (status, body) => {
+        contentRejected = true;
+        res.status(status).json(body);
+      },
+    );
+    if (!initialized) return;
 
     const sendInitialResponse = () => {
       sendEvent(res, {

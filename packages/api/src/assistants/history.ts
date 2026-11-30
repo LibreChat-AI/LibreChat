@@ -8,6 +8,7 @@ import {
 import type { ConversationMethods } from '@librechat/data-schemas';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { preflightAssistantUserMessageContent } from './protection';
+import { isContentFilterError } from '../middleware/contentFilter';
 import { ATTACHMENT_ONLY_TEXT } from '../files/context';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { getThreadData } from '../utils/message';
@@ -262,5 +263,27 @@ export async function initializeAssistantHistory<
         logger.warn('Could not remove incomplete Assistants thread', getSafeErrorMetadata(failure)),
       );
     throw error;
+  }
+}
+
+/** Check the balance before creating a replacement thread. Existing threads keep parallel startup. */
+export async function startAssistantHistory(
+  replay: string | undefined,
+  initialize: () => Promise<unknown>,
+  reserve: () => Promise<unknown>,
+  reject: (status: number, body: object) => void,
+): Promise<boolean> {
+  try {
+    if (replay) {
+      await reserve();
+      await initialize();
+    } else {
+      await Promise.all([initialize(), reserve()]);
+    }
+    return true;
+  } catch (error) {
+    if (!isContentFilterError(error)) throw error;
+    reject(error.statusCode, error.body);
+    return false;
   }
 }
