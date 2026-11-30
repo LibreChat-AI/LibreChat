@@ -1,8 +1,9 @@
 /**
  * @jest-environment jsdom
  */
+import { useState } from 'react';
 import { EModelEndpoint } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { MessageAudioProps, MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
@@ -71,7 +72,10 @@ describe('HoverButtons', () => {
     const checkpoint = { ...answer, summary: 'Saved context' };
     const later = { ...question, parentMessageId: answer.messageId, messageId: 'later' };
     const rows = [question, checkpoint, later];
-    const options = { renderDeleteDialog: jest.fn(() => null), useGetMessages: () => () => rows };
+    const options = {
+      renderDeleteDialog: jest.fn(() => null),
+      useConversationMessages: () => rows,
+    };
     const { unmount } = renderButtons(options, false, false, question);
     const locked = screen.getByRole('button', { name: 'Delete message' });
     expect(locked).toHaveAttribute('aria-disabled', 'true');
@@ -81,6 +85,29 @@ describe('HoverButtons', () => {
     renderButtons(options, false, false, later);
     fireEvent.click(screen.getByRole('button', { name: 'Delete message' }));
     expect(options.renderDeleteDialog).toHaveBeenCalled();
+  });
+
+  it('disables a mounted toolbar when a saved summary arrives', () => {
+    let update: (rows: TMessage[]) => void;
+    renderButtons(
+      {
+        renderDeleteDialog: () => <div role="dialog" />,
+        useConversationMessages: () => {
+          const [rows, setRows] = useState([question, answer]);
+          update = setRows;
+          return rows;
+        },
+      },
+      false,
+      false,
+      question,
+    );
+    const action = screen.getByRole('button', { name: 'Delete message' });
+    fireEvent.click(action);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    act(() => update([question, { ...answer, summary: 'Saved context' }]));
+    expect(action).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('opens the host confirmation only after an explicit click', () => {

@@ -177,7 +177,8 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
 }: ToolbarProps): ReactNode {
   const localize = useLocalize();
   const [isCopied, setIsCopied] = useState(false);
-  const { useGetMessages, useHasPendingTurn, renderDeleteDialog } = useMessagesHost();
+  const { useGetMessages, useConversationMessages, useHasPendingTurn, renderDeleteDialog } =
+    useMessagesHost();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const openDelete = useCallback((event?: React.MouseEvent<HTMLButtonElement>) => {
@@ -187,12 +188,13 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   const getMessages = useGetMessages();
   const hasPendingTurn = useHasPendingTurn(conversation?.conversationId ?? '');
 
+  const history = useConversationMessages(conversation?.conversationId, false);
   const covered =
     !!renderDeleteDialog &&
     !readOnly &&
     !isSubmitting &&
     !hasPendingTurn &&
-    isCovered(getMessages(), message.messageId);
+    isCovered(history, message.messageId);
 
   React.useEffect(() => {
     if (confirmDelete && (isSubmitting || hasPendingTurn || readOnly || covered)) {

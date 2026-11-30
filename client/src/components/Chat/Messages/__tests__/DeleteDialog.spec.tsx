@@ -1,4 +1,5 @@
 import React from 'react';
+import { mainTextareaId } from '@librechat/chat';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -31,14 +32,25 @@ it('promotes children optimistically and restores only its own changes after fai
       }),
   );
   try {
+    function Conversation() {
+      const [open, setOpen] = React.useState(true);
+      return (
+        <>
+          <textarea id={mainTextareaId} aria-label="Message" />
+          {open && (
+            <DeleteDialog
+              conversation={{ conversationId: 'chat' } as TConversation}
+              messageId="target"
+              triggerRef={{ current: null }}
+              onClose={() => setOpen(false)}
+            />
+          )}
+        </>
+      );
+    }
     render(
       <QueryClientProvider client={cache}>
-        <DeleteDialog
-          conversation={{ conversationId: 'chat' } as TConversation}
-          messageId="target"
-          triggerRef={{ current: null }}
-          onClose={() => {}}
-        />
+        <Conversation />
       </QueryClientProvider>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
@@ -51,6 +63,7 @@ it('promotes children optimistically and restores only its own changes after fai
     await waitFor(() => expect(mockToast).toHaveBeenCalled());
     expect(cache.getQueryData(key)).toEqual([selected, child, incoming]);
     expect(cache.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(screen.getByRole('textbox')).toHaveFocus();
   } finally {
     request.mockReset();
     cache.clear();

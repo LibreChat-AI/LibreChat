@@ -83,13 +83,13 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
       showToast({ message: localize(reason), status: 'error' });
     },
     onSuccess: () => {
-      if (document.activeElement === document.body)
-        document.getElementById(mainTextareaId)?.focus();
       for (const namespace of [QueryKeys.toolCallPart, QueryKeys.subagentAttachmentCalls]) {
         queryClient.removeQueries({ queryKey: [namespace, conversationId, messageId] });
       }
     },
     onSettled: async () => {
+      if (document.activeElement === document.body)
+        document.getElementById(mainTextareaId)?.focus();
       await Promise.all(
         [
           key,
