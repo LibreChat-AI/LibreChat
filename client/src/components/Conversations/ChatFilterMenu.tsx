@@ -935,7 +935,7 @@ const ChatFilterMenu = () => {
             /** Matches the Projects heading's actions — it sits beside a section heading too. */
             className={cn(
               buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
-              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-has-[:focus-visible]/section:opacity-100 no-touch:aria-expanded:opacity-100 relative shrink-0',
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 no-touch:aria-expanded:opacity-100 relative shrink-0',
               (isOpen || totalCount > 0) && 'bg-surface-active-alt text-text-primary',
             )}
           >

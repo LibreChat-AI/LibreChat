@@ -128,7 +128,8 @@
    and leaves their appearance alone. */
 @media (max-width: 47.99rem) {
   [data-page] :is(button, [role='radio'], [role='combobox'], input:not([type='file'])),
-  [data-workspace]:has([data-page]) [data-workspace-bar] :is(button, a) {
+  [data-workspace]:has([data-page]) [data-workspace-bar] button,
+  [data-workspace]:has([data-page]) [data-workspace-bar] a {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }

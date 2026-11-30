@@ -36,7 +36,10 @@ jest.mock('~/hooks', () => ({
   useAgentDefaultPermissionLevel: () => 1,
   useSelectorEffects: jest.fn(),
   useKeyDialog: () => ({ keyDialogOpen: false, onOpenChange: jest.fn() }),
-  useEndpoints: () => ({ mappedEndpoints: endpoints, endpointRequiresUserKey: () => false }),
+  useEndpoints: ({ only }: { only?: readonly string[] }) => ({
+    mappedEndpoints: only ? endpoints.filter((item) => only.includes(item.value)) : endpoints,
+    endpointRequiresUserKey: () => false,
+  }),
 }));
 jest.mock('~/Providers', () => ({
   useAgentsMapContext: () => ({}),
@@ -95,7 +98,7 @@ describe('model selector driven by a host', () => {
 
   it('lists only the endpoints the host can store, and no model specs', () => {
     mount();
-    expect(screen.getByTestId('endpoints')).toHaveTextContent('openai,anthropic');
+    expect(screen.getByTestId('endpoints')).toHaveTextContent(/^openai,anthropic$/);
     expect(screen.getByTestId('specs')).toBeEmptyDOMElement();
     expect(screen.getByTestId('selected')).toHaveTextContent('openai/gpt-4o');
   });

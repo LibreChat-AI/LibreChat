@@ -55,7 +55,7 @@ const INLINE_CHAT_LIMIT = 8;
 /** `cn` is what resolves the base utilities this variant overrides. */
 const iconButtonClassName = cn(
   buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
-  'shrink-0 no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-has-[:focus-visible]/section:opacity-100',
+  'shrink-0 no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100',
 );
 
 const noop = () => {};
@@ -600,7 +600,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           <span
             aria-hidden="true"
             className={cn(
-              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-has-[:focus-visible]/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
               isExpanded ? '' : '-rotate-90',
             )}
           >

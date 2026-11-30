@@ -104,17 +104,14 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
     { select: selectAgents, enabled: agentsReady },
   );
 
-  const { mappedEndpoints: allEndpoints, endpointRequiresUserKey } = useEndpoints({
+  const { mappedEndpoints, endpointRequiresUserKey } = useEndpoints({
     agents: agentsQuery.data ?? null,
     agentsQuery,
     assistantsMap,
     startupConfig,
     endpointsConfig,
+    only,
   });
-  const mappedEndpoints = useMemo(
-    () => (only ? allEndpoints.filter((item) => only.includes(item.value)) : allEndpoints),
-    [allEndpoints, only],
-  );
 
   const getModelDisplayName = useCallback(
     (endpoint: Endpoint, model: string): string => {
