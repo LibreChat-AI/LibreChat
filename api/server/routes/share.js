@@ -3,6 +3,8 @@ const {
   assertModelBoundContent,
   createShareContentPreflight,
   withConversationHistory,
+  createShareUnderLease,
+  updateShareUnderLease,
   createSharedFileResolver,
   reportLocatorTraversalFailure,
   isEnabled,
@@ -614,20 +616,19 @@ router.post(
         db,
         req.user,
         req.params.conversationId,
-        async (fence) => {
-          const link = await createSharedLink(
-            req.user.id,
-            req.params.conversationId,
-            targetMessageId,
-            expiredAt,
-            snapshotFiles,
-            ...(contentPreflight == null ? [] : [contentPreflight]),
-          );
-          if (link) {
-            await grantCreationPermissions(link._id, req.user.id, grantPublic, expiredAt, fence);
-          }
-          return link;
-        },
+        createShareUnderLease(
+          () =>
+            createSharedLink(
+              req.user.id,
+              req.params.conversationId,
+              targetMessageId,
+              expiredAt,
+              snapshotFiles,
+              ...(contentPreflight == null ? [] : [contentPreflight]),
+            ),
+          (link, fence) =>
+            grantCreationPermissions(link._id, req.user.id, grantPublic, expiredAt, fence),
+        ),
       );
       if (created) {
         res.status(200).json(created);
@@ -694,16 +695,19 @@ router.patch(
         db,
         req.user,
         existing?.conversationId,
-        () =>
-          updateSharedLink(
-            req.user.id,
-            req.params.shareId,
-            targetMessageId,
-            expiredAt,
-            snapshotFiles,
-            contentPreflight,
-            beforePublish,
-          ),
+        updateShareUnderLease(
+          (publish) =>
+            updateSharedLink(
+              req.user.id,
+              req.params.shareId,
+              targetMessageId,
+              expiredAt,
+              snapshotFiles,
+              contentPreflight,
+              publish,
+            ),
+          beforePublish,
+        ),
       );
       if (!updatedShare) {
         return res.status(404).end();
