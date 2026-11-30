@@ -334,7 +334,7 @@ export function createDiscordInboxStorage(
           // A blocked actor scope is excluded whole and, up to scanLimit scopes, not charged to the
           // scan budget, so one queue cannot hide independent work while each claim stays bounded.
           const blocked: Array<{
-            guildId: string;
+            guildId?: string;
             externalChannelId: string;
             externalUserId: string;
           }> = [];
