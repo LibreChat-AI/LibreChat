@@ -73,17 +73,24 @@ const dmOverrides = {
   },
 } as const;
 
-/** Whether the management reads beside this section failed because the server is unreachable. */
+/** Whether the management notice beside this section is showing that the server is unreachable.
+ *  A 403 on either management read hides management entirely, so nothing covers this section then. */
 function useManagementUnreachable(principalKey: string, enabled: boolean): boolean {
   const client = useQueryClient();
   return useSyncExternalStore(
     (notify) => client.getQueryCache().subscribe(notify),
-    () =>
-      enabled &&
-      [QueryKeys.discordApps, QueryKeys.discordGuilds].some((queryKey) => {
+    () => {
+      if (!enabled) return false;
+      const errors = [QueryKeys.discordApps, QueryKeys.discordGuilds].map((queryKey): unknown => {
         const state = client.getQueryState([queryKey, principalKey]);
-        return state?.status === 'error' && isUnreachable(state.error);
-      }),
+        return state?.status === 'error' ? state.error : undefined;
+      });
+      const forbidden = errors.some(
+        (error) =>
+          typeof error === 'object' && error !== null && 'status' in error && error.status === 403,
+      );
+      return !forbidden && errors.some((error) => error !== undefined && isUnreachable(error));
+    },
   );
 }
 

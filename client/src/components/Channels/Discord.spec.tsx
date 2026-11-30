@@ -481,6 +481,16 @@ describe('the Manage Discord dialog when LibreChat is unreachable', () => {
     await waitFor(() => expect(dataService.getDiscordApps).toHaveBeenCalled());
     expect(within(dialog).queryByRole('alert')).toBeNull();
   });
+  test('keeps the Direct messages error when a 403 hides management and the server is unreachable', async () => {
+    const forbidden = Object.assign(new Error('x'), { code: 'forbidden', status: 403 });
+    jest.mocked(dataService.getDiscordApps).mockRejectedValue(forbidden);
+    jest.mocked(dataService.getDiscordGuilds).mockRejectedValue(down());
+    jest.mocked(dataService.listDiscordDmSelections).mockRejectedValue(down());
+    const { dialog } = await openDialog();
+    expect(await within(dialog).findByText('com_ui_discord_unreachable')).toBeVisible();
+    expect(within(dialog).getByRole('button', { name: 'com_ui_retry' })).toBeVisible();
+    expect(within(dialog).getAllByText('com_ui_discord_unreachable')).toHaveLength(1);
+  });
 });
 
 test('refreshes an uncertain credential update before reopening a current revision', async () => {
