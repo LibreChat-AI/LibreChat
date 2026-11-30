@@ -11,6 +11,7 @@ import type { TitleOwner } from './stream';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { TitleStream, titleKey, titleStreamId } from './stream';
 import { createTitleStreamHandler } from './route';
+import { createTitleService } from './service';
 import { createTitleTasks } from './task';
 
 type Methods = Pick<
@@ -450,5 +451,41 @@ describe('title stream route', () => {
     setTimeout(() => store.delete(titleKey(target)), 25);
 
     expect(await readStream(app, target)).toEqual([{ final: true, titleSettled: false }]);
+  });
+});
+
+describe('title service', () => {
+  const create = () => {
+    const { markers } = setup();
+    return createTitleService({
+      saveConvo: methods.saveConvo,
+      getConvoTitleState: methods.getConvoTitleState,
+      markers,
+      cache: { set: jest.fn() },
+      logger: { debug: jest.fn(), error: jest.fn() },
+    });
+  };
+
+  it('keeps the in-process transport while Redis is off, and delivers through it', async () => {
+    const service = create();
+    service.configure({ enabled: false, client: null });
+    const target = owner();
+    await createRow(target);
+
+    const attempt = await service.tasks.admit({ ...target, ctx: ctxFor(target) });
+    await attempt.run({ generate: async () => 'Service Title', timeoutMs: 60_000 });
+
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe(
+      'Service Title',
+    );
+    service.destroy();
+  });
+
+  it('refuses to enable Redis delivery without a client it can duplicate', () => {
+    const service = create();
+    expect(() => service.configure({ enabled: true, client: null })).toThrow(
+      'Redis title streams require a dedicated subscriber connection.',
+    );
+    service.destroy();
   });
 });

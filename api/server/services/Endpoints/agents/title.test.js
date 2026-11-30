@@ -224,6 +224,27 @@ describe('agents addTitle', () => {
       expect(onTitleGenerated).not.toHaveBeenCalled();
     });
 
+    it('bounds a stalled title provider by the configured title deadline', async () => {
+      let modelSignal;
+      const client = {
+        options: { titleConvo: true },
+        titleConvo: jest.fn(
+          ({ abortController }) =>
+            new Promise((resolve) => {
+              modelSignal = abortController.signal;
+              modelSignal.addEventListener('abort', () => resolve(undefined), { once: true });
+            }),
+        ),
+      };
+      const req = makeReq();
+      req.config = { timeouts: { titleMs: 20 } };
+
+      await addTitle(req, { text: 'hi', client, conversationId: 'cid-stalled' });
+
+      expect(modelSignal.aborted).toBe(true);
+      expect(mockSaveConvo).not.toHaveBeenCalled();
+    });
+
     it('skips generation without a conversationId', async () => {
       const client = makeClient();
 

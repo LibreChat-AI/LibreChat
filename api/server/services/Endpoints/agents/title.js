@@ -1,5 +1,6 @@
 const {
   isEnabled,
+  getOutboundTimeoutMs,
   publishConversationTitle,
   allowsAssistantSideEffects,
 } = require('@librechat/api');
@@ -60,7 +61,7 @@ const generateTitle = async (req, { text, client, immediate = false, signal }) =
 
 /**
  * Generates and publishes a title in one step, for a resumed approval turn that reports the
- * title on its own stream.
+ * title on its own stream. The turn waits for it, so it runs under the same `titleMs` deadline.
  *
  * @param {ServerRequest} req
  * @param {Object} params
@@ -76,7 +77,11 @@ const addTitle = async (req, { text, client, conversationId, onTitleGenerated })
     return;
   }
   try {
-    const title = await generateTitle(req, { text, client });
+    const title = await generateTitle(req, {
+      text,
+      client,
+      signal: AbortSignal.timeout(getOutboundTimeoutMs(req?.config, 'titleMs')),
+    });
     if (title == null) {
       return;
     }
