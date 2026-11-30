@@ -143,6 +143,9 @@ describe('Assistants run enrollment', () => {
       assistantConversationId: 'conversation',
     });
     await expect(
+      manager.getCleanupBlockingJobIdsForConversations('owner', ['conversation'], 'tenant-a', true),
+    ).resolves.toEqual(['tenant-run']);
+    await expect(
       manager.getCleanupBlockingJobIdsForConversations('owner', ['conversation'], 'tenant-b', true),
     ).resolves.toEqual([]);
   });
