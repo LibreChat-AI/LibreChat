@@ -1,14 +1,19 @@
+import { math } from '@librechat/api';
 import { expect, test } from '@playwright/test';
 import { getBaseE2EEnv } from '../../../setup/env';
 
 const HOUR = 60 * 60 * 1000;
+
+/** The lifetime in milliseconds the harness configures, read the way the server reads it: the
+ *  variable accepts arithmetic such as `(1000 * 60 * 60 * 24) * 7`. */
+const lifetime = () => math(getBaseE2EEnv().REFRESH_TOKEN_EXPIRY);
 
 /** The lifetime a run that sets no `REFRESH_TOKEN_EXPIRY` of its own gets. */
 function defaultLifetime(): number {
   const saved = process.env.REFRESH_TOKEN_EXPIRY;
   delete process.env.REFRESH_TOKEN_EXPIRY;
   try {
-    return Number(getBaseE2EEnv().REFRESH_TOKEN_EXPIRY);
+    return lifetime();
   } finally {
     if (saved == null) {
       delete process.env.REFRESH_TOKEN_EXPIRY;
@@ -40,8 +45,6 @@ test.describe('harness sign-in lifetime', () => {
     expect(expires).toBeDefined();
 
     const remaining = Date.parse(expires ?? '') - Date.now();
-    expect(Math.abs(remaining - Number(getBaseE2EEnv().REFRESH_TOKEN_EXPIRY))).toBeLessThan(
-      2 * 60 * 1000,
-    );
+    expect(Math.abs(remaining - lifetime())).toBeLessThan(2 * 60 * 1000);
   });
 });
