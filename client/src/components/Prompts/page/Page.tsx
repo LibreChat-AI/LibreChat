@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { useRecoilValue } from 'recoil';
 import { useAtom, useAtomValue } from 'jotai';
 import { FormProvider } from 'react-hook-form';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
@@ -19,6 +18,7 @@ import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
 import { Section } from '~/components/Workspace/Page/Section';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { usePromptsHost } from '~/components/Prompts/host';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import Back from '~/components/Workspace/Page/Back';
@@ -32,7 +32,6 @@ import Settings from './Settings';
 import Loading from './Loading';
 import History from './History';
 import Fields from './Fields';
-import store from '~/store';
 import Menu from './Menu';
 import Body from './Body';
 import '~/components/Workspace/Page/page.css';
@@ -174,7 +173,7 @@ function PromptForm({
   onLeave: () => void;
 }) {
   const localize = useLocalize();
-  const alwaysMakeProd = useRecoilValue(store.alwaysMakeProd);
+  const { alwaysMakeProd } = usePromptsHost();
   const f = usePromptForm({ group, permissions, alwaysMakeProd });
   const { formId, content, promptsQuery, prompts, selected, saving, failed, loadingText } = f;
   const { versionsFailed } = f;

@@ -1,3 +1,4 @@
+import { RecoilRoot } from 'recoil';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 import EditorHost from '../Host';
@@ -61,7 +62,11 @@ function mount(path: string) {
     ],
     { initialEntries: [path] },
   );
-  return render(<RouterProvider router={router} />);
+  return render(
+    <RecoilRoot>
+      <RouterProvider router={router} />
+    </RecoilRoot>,
+  );
 }
 
 describe('EditorHost', () => {

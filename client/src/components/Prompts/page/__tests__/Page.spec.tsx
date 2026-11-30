@@ -2,6 +2,7 @@ import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
+import { PromptsHostContext } from '../../host';
 import PromptPage from '../Page';
 
 const mockUpdateGroup = jest.fn();
@@ -28,14 +29,6 @@ const group = {
 const version = (id: string, prompt: string, createdAt: string) =>
   ({ _id: id, groupId: 'g1', prompt, type: 'text', createdAt }) as TPrompt;
 
-jest.mock('recoil', () => ({
-  ...jest.requireActual('recoil'),
-  useRecoilValue: () => mockAlwaysMakeProd,
-}));
-jest.mock('~/store', () => ({
-  __esModule: true,
-  default: { alwaysMakeProd: 'prod' },
-}));
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
   useMediaQuery: () => true,
@@ -103,7 +96,9 @@ jest.mock('~/components/Prompts/display/PromptVariables', () => ({
 function mount(onLeave = jest.fn()) {
   render(
     <MemoryRouter>
-      <PromptPage promptId="g1" onLeave={onLeave} />
+      <PromptsHostContext.Provider value={{ alwaysMakeProd: mockAlwaysMakeProd }}>
+        <PromptPage promptId="g1" onLeave={onLeave} />
+      </PromptsHostContext.Provider>
     </MemoryRouter>,
   );
   return onLeave;

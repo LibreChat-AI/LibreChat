@@ -1,9 +1,12 @@
 import { lazy, Suspense } from 'react';
+import { useRecoilValue } from 'recoil';
 import { useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { PromptsHostContext } from '~/components/Prompts/host';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
 import { EDITOR_PARAMS } from './params';
 import { useHasAccess } from '~/hooks';
+import store from '~/store';
 
 const SkillDialog = lazy(() => import('~/components/Skills/dialogs/SkillDialog'));
 const PromptDialog = lazy(() => import('~/components/Prompts/dialogs/PromptDialog'));
@@ -28,6 +31,8 @@ export default function EditorHost() {
     permissionType: PermissionTypes.PROMPTS,
     permission: Permissions.USE,
   });
+  /* An app-wide preference the prompt editor reads; the host passes it in. */
+  const alwaysMakeProd = useRecoilValue(store.alwaysMakeProd);
 
   const close = () =>
     setParams(
@@ -71,7 +76,9 @@ export default function EditorHost() {
   if (promptId != null && promptId !== '' && canUsePrompts) {
     return (
       <Suspense fallback={null}>
-        <PromptDialog promptId={promptId} onClose={close} />
+        <PromptsHostContext.Provider value={{ alwaysMakeProd }}>
+          <PromptDialog promptId={promptId} onClose={close} />
+        </PromptsHostContext.Provider>
       </Suspense>
     );
   }

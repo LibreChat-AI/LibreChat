@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react';
-import { useRecoilValue } from 'recoil';
 import { FormProvider } from 'react-hook-form';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { Alert, Button, Radio, Skeleton, Spinner, TrashIcon } from '@librechat/client';
@@ -11,6 +10,7 @@ import LangfusePromptMeta from '~/components/Prompts/display/LangfusePromptMeta'
 import useCreatePromptForm from '~/components/Prompts/forms/useCreatePromptForm';
 import usePromptForm, { PROMPT_FORM_ID } from '~/components/Prompts/page/form';
 import Variables from '~/components/Prompts/page/Variables';
+import { usePromptsHost } from '~/components/Prompts/host';
 import Settings from '~/components/Prompts/page/Settings';
 import History from '~/components/Prompts/page/History';
 import Fields from '~/components/Prompts/page/Fields';
@@ -20,7 +20,6 @@ import Body from '~/components/Prompts/page/Body';
 import { ErrorCard } from '~/components/ui';
 import DeleteGroup from './DeleteGroup';
 import SharePrompt from './SharePrompt';
-import store from '~/store';
 
 const SIZE = 'w-11/12 md:max-w-2xl';
 const FOCUS_ID = 'prompt-name';
@@ -184,7 +183,7 @@ function PromptEditForm({
   const [view, setView] = useState<'prompt' | 'versions'>('prompt');
   const viewLabelId = 'prompt-dialog-view';
   const deleteRef = useRef<HTMLButtonElement>(null);
-  const alwaysMakeProd = useRecoilValue(store.alwaysMakeProd);
+  const { alwaysMakeProd } = usePromptsHost();
   const f = usePromptForm({ group, permissions, alwaysMakeProd });
   const { readOnly, prompts, content, saving, failed } = f;
   const showHistory = !readOnly;
