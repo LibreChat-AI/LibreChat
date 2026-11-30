@@ -179,6 +179,8 @@ describe('Conversation Operations', () => {
 
     it('rejects actor checkpoint ownership evidence through ordinary saves and imports', async () => {
       const forged = {
+        assistantHistoryRevision: 'forged',
+        assistantHistoryTip: { messageId: 'forged', thread: 'forged' },
         agentEventActor: {
           generation: 1,
           checkpoint: {
@@ -227,6 +229,27 @@ describe('Conversation Operations', () => {
       for (const field of Object.keys(forged)) {
         expect(saved).not.toHaveProperty(field);
       }
+    });
+
+    it('claims the matching Assistants branch tip once and preserves the modification date', async () => {
+      await saveConvo(mockCtx, mockConversationData);
+      const scope = { user: mockCtx.userId, conversationId: mockConversationData.conversationId };
+      const before = await Conversation.findOneAndUpdate(
+        scope,
+        { $set: { assistantHistoryRevision: 'epoch' } },
+        { new: true },
+      ).lean();
+      const tip = { ...scope, epoch: 'epoch', messageId: 'reply', thread: 'rebuilt' };
+      expect(
+        await methods.updateAssistantHistoryTip({ ...tip, epoch: 'stale', action: 'publish' }),
+      ).toBe(false);
+      expect(await methods.updateAssistantHistoryTip({ ...tip, action: 'publish' })).toBe(true);
+      expect(
+        await methods.updateAssistantHistoryTip({ ...tip, messageId: 'sibling', action: 'claim' }),
+      ).toBe(false);
+      expect(await methods.updateAssistantHistoryTip({ ...tip, action: 'claim' })).toBe(true);
+      expect(await methods.updateAssistantHistoryTip({ ...tip, action: 'claim' })).toBe(false);
+      expect((await Conversation.findOne(scope).lean())?.updatedAt).toEqual(before?.updatedAt);
     });
 
     it('sets immutable agent attribution from server metadata only on insert', async () => {

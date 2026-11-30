@@ -39,9 +39,13 @@ export function resolveAssistantThread(
   conversationId: string | undefined,
   reset: string | undefined,
   thread: string | undefined,
+  missing?: () => void,
 ): string | undefined {
   if (reset != null) return undefined;
-  if (conversationId && !thread) throw new Error('Missing thread_id for existing conversation');
+  if (conversationId && !thread) {
+    missing?.();
+    throw new Error('Missing thread_id for existing conversation');
+  }
   return thread;
 }
 
@@ -57,6 +61,7 @@ export async function prepareAssistantHistory(
     tip?: { messageId: string; thread: string };
   },
   update: ConversationMethods['updateAssistantHistoryTip'],
+  missing?: () => void,
 ): Promise<{
   thread?: string;
   replay?: string;
@@ -80,7 +85,7 @@ export async function prepareAssistantHistory(
     }))
   );
   return {
-    thread: reuse ? thread : resolveAssistantThread(requestedConversation, epoch, thread),
+    thread: reuse ? thread : resolveAssistantThread(requestedConversation, epoch, thread, missing),
     replay: reuse ? undefined : epoch,
     async finish(messageId: string, currentThread: string) {
       if (epoch)
@@ -226,16 +231,32 @@ export async function initializeAssistantHistory<
 >(
   init: (params: ThreadInput<Client, Message>) => Promise<Thread>,
   input: ThreadInput<Client, Message>,
+  lifecycle: { closed: () => boolean; discard: (thread: string) => Promise<unknown> },
 ): Promise<Thread> {
   const [first, ...rest] = input.body.messages;
   if (!rest.length || input.thread_id) return init(input);
+  const ensureConnected = () => {
+    if (lifecycle.closed()) throw new Error('Request closed');
+  };
+  ensureConnected();
   const thread = await init({ ...input, body: { ...input.body, messages: [first] } });
-  for (const message of rest) {
-    await init({
-      ...input,
-      thread_id: thread.thread_id,
-      body: { ...input.body, messages: [message] },
-    });
+  try {
+    for (const message of rest) {
+      ensureConnected();
+      await init({
+        ...input,
+        thread_id: thread.thread_id,
+        body: { ...input.body, messages: [message] },
+      });
+    }
+    ensureConnected();
+    return thread;
+  } catch (error) {
+    await lifecycle
+      .discard(thread.thread_id)
+      .catch((failure) =>
+        logger.warn('Could not remove incomplete Assistants thread', getSafeErrorMetadata(failure)),
+      );
+    throw error;
   }
-  return thread;
 }

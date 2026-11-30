@@ -8,6 +8,7 @@ import {
   resolveAssistantThread,
 } from './history';
 
+const lifecycle = { closed: () => false, discard: jest.fn() };
 const user = { id: 'owner', tenantId: 'tenant' };
 const input = {
   user,
@@ -46,7 +47,7 @@ describe('Assistants history after deleting a message', () => {
       thread_id: history.thread,
       body: { messages, metadata: { user: 'owner', conversationId: 'chat' } },
     };
-    await initializeAssistantHistory(init, params);
+    await initializeAssistantHistory(init, params, lifecycle);
     expect(init).toHaveBeenCalledTimes(1);
     expect(init.mock.calls[0][0]).toBe(params);
     await history.finish('next', 'original');
@@ -58,10 +59,14 @@ describe('Assistants history after deleting a message', () => {
   it('appends long rebuilt paths to the same thread in order', async () => {
     const messages = Array.from({ length: 40 }, (_, index) => String(index));
     const init = jest.fn().mockResolvedValue({ thread_id: 'rebuilt' });
-    await initializeAssistantHistory(init, {
-      openai: {},
-      body: { messages, metadata: { user: 'owner', conversationId: 'chat' } },
-    });
+    await initializeAssistantHistory(
+      init,
+      {
+        openai: {},
+        body: { messages, metadata: { user: 'owner', conversationId: 'chat' } },
+      },
+      lifecycle,
+    );
     expect(init.mock.calls.map(([params]) => params.body.messages)).toEqual(
       messages.map((message) => [message]),
     );
@@ -69,6 +74,27 @@ describe('Assistants history after deleting a message', () => {
       undefined,
       ...messages.slice(1).map(() => 'rebuilt'),
     ]);
+  });
+
+  it('discards only the new thread if replay stops after creation', async () => {
+    const init = jest.fn().mockResolvedValue({ thread_id: 'partial' });
+    const closed = jest.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    const discard = jest.fn().mockResolvedValue(undefined);
+    await expect(
+      initializeAssistantHistory(
+        init,
+        {
+          openai: {},
+          body: {
+            messages: ['first', 'second'],
+            metadata: { user: 'owner', conversationId: 'chat' },
+          },
+        },
+        { closed, discard },
+      ),
+    ).rejects.toThrow('Request closed');
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(discard).toHaveBeenCalledWith('partial');
   });
 
   it.each([true, false])(

@@ -183,11 +183,6 @@ const chatV2 = async (req, res) => {
     req.resolvedConversation = existingConversation;
     req.chatProjectContext = projectTurn.context;
 
-    if (convoId && !_thread_id && !existingConversation?.assistantHistoryRevision) {
-      completedRun = true;
-      throw new Error('Missing thread_id for existing conversation');
-    }
-
     const history = await prepareAssistantHistory(
       {
         user: req.user.id,
@@ -199,6 +194,9 @@ const chatV2 = async (req, res) => {
         tip: existingConversation?.assistantHistoryTip,
       },
       updateAssistantHistoryTip,
+      () => {
+        completedRun = true;
+      },
     );
     thread_id = history.thread;
 
@@ -394,11 +392,15 @@ const chatV2 = async (req, res) => {
         },
       };
 
-      const result = await initializeAssistantHistory(initThread, {
-        openai,
-        body: initThreadBody,
-        thread_id,
-      });
+      const result = await initializeAssistantHistory(
+        initThread,
+        {
+          openai,
+          body: initThreadBody,
+          thread_id,
+        },
+        { closed: () => res.destroyed, discard: (id) => openai.beta.threads.delete(id) },
+      );
       thread_id = result.thread_id;
 
       createOnTextProgress({
