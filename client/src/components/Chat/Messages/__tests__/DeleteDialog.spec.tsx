@@ -128,6 +128,10 @@ it('keeps a second deletion from capturing an optimistic parent while the first 
     );
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
     expect(dataService.deleteMessage).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith({
+      message: 'com_ui_delete_message_pending',
+      status: 'error',
+    });
     expect(onClose).toHaveBeenCalledTimes(1);
   } finally {
     finish();

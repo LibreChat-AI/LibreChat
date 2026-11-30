@@ -146,11 +146,14 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
             onClick={() => {
               if (!conversationId || mutation.isLoading) return;
               const jobs = queryClient.getQueryData<ActiveJobsResponse>([QueryKeys.activeJobs]);
-              if (
-                jobs?.activeJobIds.includes(conversationId) ||
-                queryClient.isMutating({ mutationKey })
-              ) {
-                showToast({ message: localize('com_ui_delete_message_busy'), status: 'error' });
+              const deleting = queryClient.isMutating({ mutationKey }) > 0;
+              if (deleting || jobs?.activeJobIds.includes(conversationId)) {
+                showToast({
+                  message: localize(
+                    deleting ? 'com_ui_delete_message_pending' : 'com_ui_delete_message_busy',
+                  ),
+                  status: 'error',
+                });
                 onClose();
                 return;
               }

@@ -60,6 +60,8 @@ type HoverButtonProps = {
   concealed?: boolean;
 };
 
+const noCompaction = () => false;
+
 /**
  * Invisible rather than removed where the toolbar starts at the row's edge, so concealing the
  * trailing control moves nothing: a run starting or ending conceals one on every row of the
@@ -76,7 +78,6 @@ type HoverButtonProps = {
  * `data-concealed` is for the app's narrow-screen stylesheet, which forces every toolbar button
  * visible from outside any cascade layer and would otherwise outrank both utilities.
  */
-const noCompaction = () => false;
 const CONCEALED = 'max-lg:hidden lg:invisible';
 
 const HoverButton = memo(
