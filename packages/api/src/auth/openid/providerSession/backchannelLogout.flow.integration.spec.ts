@@ -182,7 +182,7 @@ function buildApp(mode: Mode) {
     /** Same order as `createOAuthHandler` in `api/server/controllers/auth/oauth.js`. */
     async (req, res, next) => {
       try {
-        const providerSessionRef = await service.establishOAuthCallback({
+        const providerSessionRef = await service.establishOAuthProviderSession({
           req: req as never,
           res,
           clientDomain: CLIENT_DOMAIN,
