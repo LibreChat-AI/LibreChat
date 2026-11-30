@@ -1,13 +1,14 @@
 import { useId, useMemo } from 'react';
 import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
+import { useTranslation } from 'react-i18next';
 import { ArrowUpDown, ListFilter } from 'lucide-react';
 import { Button, DropdownPopup } from '@librechat/client';
 import type { TFile } from 'librechat-data-provider';
 import type { Table } from '@tanstack/react-table';
 import type { MenuItemProps } from '~/common';
 import { useLocalize } from '~/hooks';
-import { labels } from './labels';
+import { fileLabel } from './labels';
 
 function Menu({
   title,
@@ -39,25 +40,24 @@ function Menu({
 
 export function Controls({ table }: { table: Table<TFile> }) {
   const localize = useLocalize();
+  const { i18n } = useTranslation();
   const filters = table.getState().columnFilters.filter((filter) => filter.id !== 'filename');
   const data = table.options.data;
-  const choices = useMemo(
-    () => ({
-      source: [...new Set(data.map((file) => file.source).filter((value) => value != null))].sort(),
-      context: [
-        ...new Set(data.map((file) => file.context).filter((value) => value != null)),
-      ].sort(),
-    }),
-    [data],
-  );
+  const choices = useMemo(() => {
+    const collator = new Intl.Collator(i18n.language);
+    function choicesFor(group: 'source' | 'context') {
+      return [...new Set(data.map((file) => fileLabel(group, file[group])))]
+        .map((key) => ({ key, label: localize(key) }))
+        .sort((a, b) => collator.compare(a.label, b.label));
+    }
+    return { source: choicesFor('source'), context: choicesFor('context') };
+  }, [data, i18n.language, localize]);
   const options = (id: 'source' | 'context', title: string): MenuItemProps[] => {
     const column = table.getColumn(id);
     const values = choices[id];
     return [
       { label: title, disabled: true },
-      ...values.map((value) => {
-        const key = labels[value];
-        const label = key ? localize(key) : value;
+      ...values.map(({ key: value, label }) => {
         return {
           label,
           ariaLabel: label,

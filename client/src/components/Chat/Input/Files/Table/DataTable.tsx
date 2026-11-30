@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
+import { Folder } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   flexRender,
@@ -18,6 +19,7 @@ import {
   TableHead,
   TrashIcon,
   FilterInput,
+  EmptyState,
   TableHeader,
   useMediaQuery,
 } from '@librechat/client';
@@ -38,12 +40,10 @@ import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 
 const ESTIMATED_ROW_HEIGHT = 60;
 
-type Style = {
-  width?: number | string;
-  maxWidth?: number | string;
-  minWidth?: number | string;
-  zIndex?: number;
-};
+function columnWidth(id: string, size: number) {
+  if (id === 'actions') return 'calc(var(--theme-icon-button-size-sm, 2rem) + 2rem)';
+  return size === Number.MAX_SAFE_INTEGER ? 'auto' : size;
+}
 
 export default function DataTable({
   data,
@@ -86,9 +86,9 @@ export default function DataTable({
     },
     [deleteFiles],
   );
-  const columns = useColumns();
   const [sorting, setSorting] = useState<SortingState>([{ id: 'updatedAt', desc: true }]);
   const isSmallScreen = useMediaQuery('(max-width: 639px)');
+  const columns = useColumns(isSmallScreen);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -160,14 +160,14 @@ export default function DataTable({
           value={(table.getColumn('filename')?.getFilterValue() as string | undefined) ?? ''}
           onChange={(event) => table.getColumn('filename')?.setFilterValue(event.target.value)}
           surface="dialog"
-          containerClassName="min-w-0 flex-1 basis-full sm:basis-0"
+          containerClassName="min-w-0 flex-1"
         />
         <div className="grid min-w-0">
           <div
             aria-hidden={bulk}
             inert={bulk ? '' : undefined}
             className={cn(
-              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center gap-2 transition-opacity ease-out motion-reduce:transition-none',
+              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center justify-end gap-2 transition-opacity ease-out motion-reduce:transition-none',
               bulk && 'opacity-0',
             )}
           >
@@ -177,7 +177,7 @@ export default function DataTable({
             aria-hidden={!bulk}
             inert={!bulk ? '' : undefined}
             className={cn(
-              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center gap-2 transition-opacity ease-out motion-reduce:transition-none',
+              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center justify-end gap-2 transition-opacity ease-out motion-reduce:transition-none',
               !bulk && 'opacity-0',
             )}
           >
@@ -208,7 +208,7 @@ export default function DataTable({
               {isDeleting ? (
                 <Spinner className="size-3.5 sm:size-4" />
               ) : (
-                <TrashIcon className="text-text-destructive size-3.5 sm:size-4" />
+                <TrashIcon className="size-3.5 sm:size-4" />
               )}
               {!isSmallScreen && <span className="ms-2">{localize('com_ui_delete')}</span>}
             </Button>
@@ -230,31 +230,28 @@ export default function DataTable({
         tabIndex={-1}
         role="region"
         aria-label={localize('com_nav_my_files')}
-        className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md"
+        className="border-border-light relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md border"
       >
         {/* Unwrapped: this div is the scroller the virtualizer observes, so the table
             must not add its own scrolling wrapper inside it. */}
         <Table
           unwrapped
           aria-rowcount={rows.length > 0 ? rows.length + 1 : undefined}
-          className="w-full table-fixed border-separate border-spacing-0"
+          className="w-full table-fixed"
         >
           <TableHeader sticky>
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id} aria-rowindex={1}>
                 {headerGroup.headers.map((header, _index) => {
-                  const size = header.getSize();
-                  const style: Style = {
-                    width: size === Number.MAX_SAFE_INTEGER ? 'auto' : size,
-                  };
-
                   return (
                     <TableHead
                       key={header.id}
                       aria-sort={sortLabels[header.column.getIsSorted() || 'none']}
                       size="sm"
-                      className="px-2 whitespace-nowrap sm:px-4"
-                      style={{ ...style }}
+                      className="whitespace-nowrap"
+                      style={{
+                        width: columnWidth(header.column.id, header.getSize()),
+                      }}
                     >
                       {header.isPlaceholder
                         ? null
@@ -288,20 +285,13 @@ export default function DataTable({
                       data-state={row.getIsSelected() && 'selected'}
                     >
                       {row.getVisibleCells().map((cell) => {
-                        const size = cell.column.getSize();
-                        const style: Style = {
-                          width: size === Number.MAX_SAFE_INTEGER ? 'auto' : size,
-                        };
-
                         return (
                           <TableCell
                             key={cell.id}
                             size="compact"
                             className={cn(
-                              'px-2 text-xs sm:px-4 sm:text-sm [tr[data-disabled=true]_&]:opacity-50',
                               cell.column.id === 'select' ? 'overflow-visible' : 'overflow-hidden',
                             )}
-                            style={style}
                           >
                             {cell.column.id === 'actions' ? (
                               <Actions
@@ -327,9 +317,14 @@ export default function DataTable({
             ) : (
               <TableRow>
                 <TableCell colSpan={visibleColumnCount} className="h-24 text-center">
-                  {data.length
-                    ? localize('com_files_no_results')
-                    : localize('com_files_empty_library')}
+                  <EmptyState
+                    icon={Folder}
+                    title={
+                      data.length
+                        ? localize('com_files_no_results')
+                        : localize('com_files_empty_library')
+                    }
+                  />
                   {data.length > 0 && (
                     <Button variant="link" onClick={() => table.resetColumnFilters()}>
                       {localize('com_ui_clear_filters')}
