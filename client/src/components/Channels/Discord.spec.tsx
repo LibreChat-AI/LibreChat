@@ -2181,6 +2181,23 @@ describe('first-run wizard', () => {
     expect(screen.getByText('com_ui_discord_wizard_create_title')).toBeVisible();
   });
 
+  test('shows the callback URL to register while creating the app', async () => {
+    jest.mocked(dataService.getDiscordApps).mockResolvedValue({
+      applications: [],
+      setup: { oauthCallbackUrl: 'https://chat.example/api/channels/discord/callback' },
+    });
+    jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({ guilds: [] });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Discord userId="admin" tenantId="org" />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('com_ui_discord_wizard_create_redirect')).toBeVisible();
+    expect(screen.getByLabelText('com_ui_discord_callback')).toHaveValue(
+      'https://chat.example/api/channels/discord/callback',
+    );
+  });
+
   test('keeps typed credentials when going back, and validates before saving', async () => {
     const { user } = await wizardPage();
     await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
@@ -2231,6 +2248,22 @@ describe('first-run wizard', () => {
     expect(await screen.findByText('com_ui_discord_code_grant')).toBeVisible();
     expect(screen.getByLabelText('com_ui_discord_application_id')).toBeVisible();
     expect(current()).toBe('com_ui_discord_wizard_credentials');
+  });
+
+  test('refresh after an uncertain first save shows the saved application instead of the wizard', async () => {
+    jest.mocked(dataService.configureDiscordApplication).mockRejectedValueOnce(new Error('lost'));
+    const { user } = await wizardPage();
+    await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
+    await fillCredentials(user);
+    await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    const refreshButton = await screen.findByRole('button', { name: 'com_ui_refresh' });
+    expect(current()).toBe('com_ui_discord_wizard_credentials');
+    /** The server did save the application; only the response was lost. */
+    jest.mocked(dataService.getDiscordApps).mockResolvedValue({ applications: [app] });
+    await user.click(refreshButton);
+    expect(await screen.findByText('Engineering')).toBeVisible();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.getByRole('button', { name: 'com_ui_discord_app_create' })).toBeVisible();
   });
 
   test('stays mounted when the applications list goes from zero to one', async () => {

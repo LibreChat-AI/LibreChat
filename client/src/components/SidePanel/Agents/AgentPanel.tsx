@@ -1,10 +1,12 @@
 import React, { useMemo, useCallback, useEffect, useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { Plus } from 'lucide-react';
 import isEqual from 'lodash/isEqual';
 import { Button, useToastContext } from '@librechat/client';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
 import {
   MemoryScope,
+  SettingsTabValues,
   SystemRoles,
   ResourceType,
   EModelEndpoint,
@@ -42,6 +44,7 @@ import {
 } from '~/utils';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
+import { settingsOpenAtom, settingsTargetAtom } from '~/components/Nav/Settings';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
@@ -1036,6 +1039,13 @@ export default function AgentPanel() {
       user?.role === SystemRoles.ADMIN ||
       (!permissionsLoading && hasPermission(PermissionBits.SHARE)));
 
+  const setSettingsOpen = useSetAtom(settingsOpenAtom);
+  const setSettingsTarget = useSetAtom(settingsTargetAtom);
+  const openDiscordServers = useCallback(() => {
+    setSettingsTarget({ tab: SettingsTabValues.ACCOUNT, entry: 'discordApps' });
+    setSettingsOpen(true);
+  }, [setSettingsOpen, setSettingsTarget]);
+
   const channelsSection =
     showChannels && user?.id ? (
       <Channels
@@ -1043,6 +1053,7 @@ export default function AgentPanel() {
         userId={user.id}
         tenantId={user.tenantId}
         isAdmin={user.role === SystemRoles.ADMIN}
+        onOpenDiscordServers={openDiscordServers}
       />
     ) : null;
 

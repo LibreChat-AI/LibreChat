@@ -35,7 +35,7 @@ export default function SettingsDialog({ open, onOpenChange }: TDialogProps) {
   );
   useEffect(() => () => setTarget(null), [setTarget]);
   const [query, setQuery] = useState('');
-  const [mobileDetail, setMobileDetail] = useState(!isSmallScreen);
+  const [mobileDetail, setMobileDetail] = useState(!isSmallScreen || target !== null);
 
   const searching = query.trim().length > 0;
   const inDetail = isSmallScreen && mobileDetail && !searching;

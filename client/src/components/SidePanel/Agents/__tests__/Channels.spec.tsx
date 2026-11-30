@@ -94,6 +94,14 @@ function renderChannels({
   userId = 'admin-1',
   tenantId = 'tenant-a',
   isAdmin = false,
+  onOpenDiscordServers,
+}: {
+  agentId?: string;
+  wrapInForm?: boolean;
+  userId?: string;
+  tenantId?: string;
+  isAdmin?: boolean;
+  onOpenDiscordServers?: () => void;
 } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -106,6 +114,7 @@ function renderChannels({
       userId={userId}
       tenantId={tenantId}
       isAdmin={isAdmin}
+      onOpenDiscordServers={onOpenDiscordServers}
     />
   );
   const view = render(
@@ -2147,6 +2156,19 @@ test('opens real Discord binding setup while Slack readiness is unavailable', as
   expect(screen.getByLabelText('com_ui_discord_binding_channel')).toBeVisible();
   expect(dataService.createAgentChannel).not.toHaveBeenCalled();
   expect(submit).not.toHaveBeenCalled();
+});
+
+test('hands the Discord server shortcut to the host and closes the dialog', async () => {
+  jest.mocked(dataService.getSlackWorkspaces).mockReturnValue(new Promise(() => {}));
+  jest.spyOn(dataService, 'getDiscordGuilds').mockResolvedValue({ guilds: [] });
+  const onOpenDiscordServers = jest.fn();
+  renderChannels({ onOpenDiscordServers });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_add' }));
+  await user.click(await screen.findByRole('button', { name: /com_ui_discord_title/ }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_take_me_there' }));
+  expect(onOpenDiscordServers).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.queryByText('com_ui_discord_binding_empty')).toBeNull());
 });
 
 test('allows authorized Discord management across binding creators without generic active deletion', async () => {

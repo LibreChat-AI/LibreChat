@@ -464,6 +464,11 @@ function Setup({
   const ready = listed && !apps.isFetching && !guilds.isFetching;
   const disabled = busy || !ready || flow !== null;
   const showWizard = listed && (wizard !== null || !applications.length);
+  const wizardUnsaved = wizard !== null && !wizard.applicationId;
+  /** An application that exists while the wizard still awaits its first save was saved by an uncertain response. */
+  useEffect(() => {
+    if (listed && applications.length > 0 && wizardUnsaved) setWizard(null);
+  }, [listed, applications.length, wizardUnsaved]);
   const setup = apps.data?.pages[0].setup;
   const settingsApp = settings
     ? applications.find((app) => app.applicationId === settings)
@@ -639,6 +644,7 @@ function Setup({
         <Wizard
           step={wizard?.step ?? 1}
           form={form}
+          callbackUrl={setup?.oauthCallbackUrl}
           disabled={disabled}
           busy={busy}
           saving={save.isLoading}

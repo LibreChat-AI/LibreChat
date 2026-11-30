@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { Alert, Button, Spinner } from '@librechat/client';
+import { Alert, Button, Label, Spinner } from '@librechat/client';
 import type { UseFormReturn } from 'react-hook-form';
 import type { FormEvent } from 'react';
 import type { Fields } from './Credentials';
@@ -9,6 +9,7 @@ import { AutoHeight } from '~/components/ui';
 import { discordErrorLabel } from './errors';
 import Credentials from './Credentials';
 import { useLocalize } from '~/hooks';
+import Callback from '../Callback';
 import Notice from '../Notice';
 
 export type WizardStep = 1 | 2 | 3;
@@ -17,6 +18,7 @@ export type WizardStep = 1 | 2 | 3;
 export default function Wizard({
   step,
   form,
+  callbackUrl,
   disabled,
   busy,
   saving,
@@ -30,6 +32,8 @@ export default function Wizard({
 }: {
   step: WizardStep;
   form: UseFormReturn<Fields>;
+  /** The redirect URI the administrator registers with Discord before connecting. */
+  callbackUrl?: string;
   disabled: boolean;
   busy: boolean;
   saving: boolean;
@@ -91,8 +95,21 @@ export default function Wizard({
               <ol className="text-text-secondary list-decimal space-y-1 ps-5 text-sm marker:font-medium">
                 <li>{localize('com_ui_discord_wizard_create_new')}</li>
                 <li>{localize('com_ui_discord_wizard_create_grant')}</li>
+                {callbackUrl && <li>{localize('com_ui_discord_wizard_create_redirect')}</li>}
                 <li>{localize('com_ui_discord_wizard_create_token')}</li>
               </ol>
+              {callbackUrl && (
+                <div className="space-y-1">
+                  <Label htmlFor={`${id}-callback`}>{localize('com_ui_discord_callback')}</Label>
+                  <Callback
+                    id={`${id}-callback`}
+                    value={callbackUrl}
+                    copyLabel={localize('com_ui_discord_copy_setting', {
+                      0: localize('com_ui_discord_callback'),
+                    })}
+                  />
+                </div>
+              )}
             </>
           )}
 

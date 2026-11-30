@@ -88,6 +88,7 @@
   "com_ui_discord_wizard_portal": "Open Discord Developer Portal",
   "com_ui_discord_wizard_create_new": "Create a new application.",
   "com_ui_discord_wizard_create_grant": "Under OAuth2, turn on Require OAuth2 Code Grant.",
+  "com_ui_discord_wizard_create_redirect": "Under OAuth2 Redirects, add the callback URL below.",
   "com_ui_discord_wizard_create_token": "Under Bot, reset and copy the token.",
   "com_ui_discord_wizard_credentials_title": "Add its credentials",
   "com_ui_discord_wizard_connect_title": "Connect a server",

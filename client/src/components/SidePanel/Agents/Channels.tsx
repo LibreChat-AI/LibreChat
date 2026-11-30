@@ -1,8 +1,7 @@
-import { useId, useRef, useState, useEffect, useCallback } from 'react';
-import { useSetAtom } from 'jotai';
+import { useId, useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { X, Info, Plus, Power, User, Users, Pencil, Link2Off, Settings } from 'lucide-react';
-import { dataService, MutationKeys, QueryKeys, SettingsTabValues } from 'librechat-data-provider';
 import {
   Alert,
   Button,
@@ -20,7 +19,6 @@ import {
 import type { AgentChannel, ListedAgentChannel } from 'librechat-data-provider';
 import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
-import { settingsOpenAtom, settingsTargetAtom } from '~/components/Nav/Settings';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
 import ChannelStatus, { statusColors } from './ChannelStatus';
@@ -481,13 +479,21 @@ interface ChannelsProps {
   tenantId?: string;
   /** Admins also see what the deployment must run for Slack to reach LibreChat. */
   isAdmin?: boolean;
+  /** Leaves for the host's Discord server management, where an administrator connects a server. */
+  onOpenDiscordServers?: () => void;
 }
 export default function Channels(props: ChannelsProps) {
   return (
     <OwnedChannels key={JSON.stringify([props.userId, props.tenantId, props.agentId])} {...props} />
   );
 }
-function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsProps) {
+function OwnedChannels({
+  agentId,
+  userId,
+  tenantId,
+  isAdmin = false,
+  onOpenDiscordServers,
+}: ChannelsProps) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
   const id = useId();
@@ -499,13 +505,16 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
     setContentElement(element);
   }, []);
   const [dialog, setDialog] = useState<string | null>(null);
-  const setSettingsOpen = useSetAtom(settingsOpenAtom);
-  const setSettingsTarget = useSetAtom(settingsTargetAtom);
-  const openDiscordServers = useCallback(() => {
-    setDialog(null);
-    setSettingsTarget({ tab: SettingsTabValues.ACCOUNT, entry: 'discordApps' });
-    setSettingsOpen(true);
-  }, [setSettingsOpen, setSettingsTarget]);
+  const openDiscordServers = useMemo(
+    () =>
+      onOpenDiscordServers
+        ? () => {
+            setDialog(null);
+            onOpenDiscordServers();
+          }
+        : undefined,
+    [onOpenDiscordServers],
+  );
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
   const [libraryOpen, setLibraryOpen] = useState(false);
