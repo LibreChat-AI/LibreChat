@@ -60,7 +60,7 @@ async function runPass(pass) {
         'test',
         '--config=e2e/playwright.config.mock.ts',
         pass.spec,
-        '--project=chromium',
+        `--project=${process.env.E2E_CHROMIUM_CHANNEL || 'chromium'}`,
         '--workers=1',
         '--retries=0',
         '--forbid-only',
