@@ -480,6 +480,8 @@ test.describe('sidebar editor dialogs', () => {
       const versions = dialog.getByRole('list', { name: 'Versions', exact: true });
       await expect(versions.getByRole('button', { name: 'Version 2', exact: true })).toBeVisible();
       await expect(versions.getByRole('button', { name: 'Version 1', exact: true })).toBeVisible();
+      /** The versions replace the prompt fields rather than stacking under them. */
+      await expect(dialog.locator('#prompt-name')).toBeHidden();
 
       await versions.getByRole('button', { name: 'Version 1', exact: true }).click();
       await expect(dialog.locator('#prompt-text')).toBeVisible();
