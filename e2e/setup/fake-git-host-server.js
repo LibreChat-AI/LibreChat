@@ -9,10 +9,14 @@
  *
  * `GET /__requests` lists the recorded requests (method, path, whether a bearer token came with
  * it); `POST /__reset` clears them. Neither is under `/api/v3`, so a lookup never reaches them.
+ *
+ * The same host is the GitHub App of the agent events scenarios: `fake-github-app.js` answers
+ * the App client's requests, which are tried first and recorded like any other.
  */
 const fs = require('fs');
 const https = require('https');
 const { keepIdleConnections } = require('./keepalive');
+const { appRoute } = require('./fake-github-app');
 
 const PORT = Number(process.env.E2E_GIT_HOST_PORT) || 8793;
 const HOST = `localhost:${PORT}`;
@@ -112,12 +116,20 @@ const server = https.createServer(
       path: `${url.pathname}${url.search}`,
       authorized: (req.headers.authorization ?? '').startsWith('Bearer '),
     });
-    const answer = req.method === 'GET' ? route(url) : null;
-    if (answer == null) {
-      send(res, 404, { message: 'Not Found' });
+    const answer = (form) =>
+      appRoute({ host: HOST, method: req.method, url, form }) ??
+      (req.method === 'GET' ? route(url) : null) ?? [404, { message: 'Not Found' }];
+    if (req.method !== 'POST') {
+      send(res, ...answer());
       return;
     }
-    send(res, answer[0], answer[1]);
+    /** Only the OAuth code exchange posts a body, a short form; anything longer is cut off. */
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      body = `${body}${chunk}`.slice(0, 4096);
+    });
+    req.on('end', () => send(res, ...answer(new URLSearchParams(body))));
   },
 );
 
