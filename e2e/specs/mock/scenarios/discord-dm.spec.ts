@@ -35,6 +35,12 @@ for (const [theme, scenario] of scenarios) {
     const revoked: unknown[] = [];
     await page.addInitScript((mode) => localStorage.setItem('color-theme', mode), theme);
     await page.route('**/api/channels/links', (route) => route.fulfill({ json: [link] }));
+    await page.route('**/api/channels/discord/apps**', (route) =>
+      route.fulfill({ json: { applications: [] } }),
+    );
+    await page.route('**/api/channels/discord/guilds**', (route) =>
+      route.fulfill({ json: { guilds: [] } }),
+    );
     await page.route('**/api/channels/discord/dm/**', (route) => {
       const request = route.request();
       if (request.method() === 'GET')
@@ -63,7 +69,12 @@ for (const [theme, scenario] of scenarios) {
       .getByRole('dialog')
       .filter({ has: page.getByRole('tab', { name: 'Account', exact: true }) });
     await settings.getByRole('tab', { name: 'Account', exact: true }).click();
-    const dm = settings.getByRole('region', { name: 'Discord Direct Messages' });
+    await settings
+      .getByRole('region', { name: 'Discord', exact: true })
+      .getByRole('button', { name: 'Manage', exact: true })
+      .click();
+    const manage = page.getByRole('dialog', { name: 'Manage Discord', exact: true });
+    const dm = manage.getByRole('region', { name: 'Direct messages', exact: true });
     const select = dm.getByRole('button', {
       name: 'Use for DMs: agent Browser agent, Discord user 323456789012345678, server 223456789012345678 (application 123456789012345678)',
     });
@@ -124,7 +135,7 @@ for (const [theme, scenario] of scenarios) {
     await expect(revoke).toBeFocused();
     await revoke.click();
     await confirmation.getByRole('button', { name: 'Revoke DM Selection', exact: true }).click();
-    await expect(dm.getByRole('status').filter({ hasText: 'Revoked' })).toBeVisible();
+    await expect(dm.getByText('Revoked', { exact: true })).toBeVisible();
     expect(revoked).toEqual([{ revision: 'selection-r1' }]);
     await expect(revoke).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath(`discord-dm-revoked-${theme}.png`) });

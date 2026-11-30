@@ -286,7 +286,15 @@ jest.mock('react-hook-form', () => {
 });
 
 // Import after mocks
-import { Providers, dataService, PermissionTypes, PermissionBits } from 'librechat-data-provider';
+import { getDefaultStore } from 'jotai';
+import {
+  Providers,
+  dataService,
+  PermissionTypes,
+  PermissionBits,
+  SettingsTabValues,
+} from 'librechat-data-provider';
+import { settingsOpenAtom, settingsTargetAtom } from '~/components/Nav/Settings';
 import { useGetAgentByIdQuery, useGetExpandedAgentByIdQuery } from '~/data-provider';
 import AgentPanel from './AgentPanel';
 
@@ -474,9 +482,36 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
             userId: 'user-123',
             tenantId: undefined,
             isAdmin: mockUserRole === 'ADMIN',
+            onOpenDiscordServers: expect.any(Function),
           });
       },
     );
+
+    it('lets the host open Settings on Account > Discord for Channels', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockUserRole = 'ADMIN';
+      mockPermissionBits = 0;
+      mockRolePermissions = {
+        [PermissionTypes.REMOTE_AGENTS]: true,
+        [PermissionTypes.AGENTS]: true,
+      };
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        agentsConfig: { allowedProviders: [], channels: { enabled: true } },
+      };
+      const Wrapper = createWrapper();
+      const mounted = render(<AgentPanel />, { wrapper: Wrapper });
+      await waitFor(() => expect(mounted.queryByTestId('channel-controls')).toBeTruthy());
+      const store = getDefaultStore();
+      expect(store.get(settingsOpenAtom)).toBe(false);
+      act(() => (mockChannelsProps as { onOpenDiscordServers: () => void }).onOpenDiscordServers());
+      expect(store.get(settingsOpenAtom)).toBe(true);
+      expect(store.get(settingsTargetAtom)).toEqual({
+        tab: SettingsTabValues.ACCOUNT,
+        entry: 'discordApps',
+      });
+    });
 
     it('places Channels inside the builder, with the other sections, for an editor', async () => {
       const { mockUseGetAgentByIdQuery } = setupMocks();

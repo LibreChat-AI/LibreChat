@@ -47,6 +47,13 @@ const landing = [
   ['discord_transactions_unavailable', translations.com_ui_channels_transaction_required],
 ] as const;
 
+async function openManage(page: Page) {
+  await page
+    .getByRole('region', { name: translations.com_ui_discord_title, exact: true })
+    .getByRole('button', { name: translations.com_ui_manage, exact: true })
+    .click();
+}
+
 async function openDiscord(page: Page) {
   await page.goto('/c/new');
   await openSidebar(page);
@@ -54,8 +61,8 @@ async function openDiscord(page: Page) {
   await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
   const settings = page.getByRole('dialog');
   await settings.getByRole('tab', { name: 'Account', exact: true }).click();
-  await settings.getByRole('button', { name: 'Discord', exact: true }).click();
-  return page.getByRole('dialog', { name: 'Discord', exact: true });
+  await openManage(page);
+  return page.getByRole('dialog', { name: translations.com_ui_discord_manage_title, exact: true });
 }
 
 for (const theme of themes) {
@@ -92,6 +99,9 @@ for (const theme of themes) {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       const method = request.method();
+      if (method === 'GET' && path.includes('/dm/')) {
+        return route.fulfill({ json: { ok: true, value: { enabled: true, selections: [] } } });
+      }
       if (method === 'GET' && path.endsWith('/apps')) {
         const cursor = new URL(request.url()).searchParams.get('cursor') ?? '';
         if (readsDown) return route.fulfill({ status: 503, json: { message: 'Unavailable' } });
@@ -163,23 +173,23 @@ for (const theme of themes) {
     const update = discord.getByRole('button', {
       name: 'Update credentials for Browser application',
     });
-    const botToken = discord.getByLabel('Bot token', { exact: true });
-    const save = discord.getByRole('button', { name: 'Save', exact: true });
+    const editor = page.getByRole('dialog', {
+      name: translations.com_ui_discord_app_rotate,
+      exact: true,
+    });
+    const botToken = editor.getByLabel('Bot token', { exact: true });
+    const save = editor.getByRole('button', { name: 'Save', exact: true });
     await update.click();
     await botToken.fill(token);
-    /** Scroll the dialog body so that the notice area above the form is out of view. */
-    await discord.hover();
-    await page.mouse.wheel(0, 1200);
-    await expect(discord.getByLabel('OAuth callback URL')).not.toBeInViewport();
 
     await save.focus();
     await page.keyboard.press('Enter');
-    const failure = discord
+    const failure = editor
       .getByRole('alert')
       .filter({ hasText: translations.com_ui_discord_code_grant });
     await expect(failure).toBeInViewport({ ratio: 1 });
     await expect(failure).toBeFocused();
-    expect(await discord.innerText()).not.toContain(token);
+    expect(await page.locator('body').innerText()).not.toContain(token);
     await expect(botToken).toHaveValue('');
 
     /** The write may have landed elsewhere: only a refresh may reveal the current revision. */
@@ -197,20 +207,29 @@ for (const theme of themes) {
     await botToken.fill(token);
     await save.focus();
     await page.keyboard.press('Enter');
-    await expect(discord.getByText(translations.com_ui_discord_saved)).toBeVisible();
+    await expect(page.getByText(translations.com_ui_discord_saved, { exact: true })).toBeVisible();
     expect(writes).toHaveLength(2);
     expect(writes[0]).toMatchObject({ expectedRevision: 'app-r1' });
     expect(writes[1]).toMatchObject({ expectedRevision: 'app-r2', botToken: token });
     /** A saved credential still returns focus to its trigger once the reads settle. */
     await expect(update).toBeFocused();
 
-    /** A rejected command registration: its notice takes focus and Refresh hands it back to Register. */
-    const register = discord.getByRole('button', {
-      name: 'Register or update /librechat commands for Browser application',
+    /** A rejected command registration: its notice takes focus and Refresh hands it back to Update commands. */
+    const connection = discord.getByRole('button', {
+      name: 'Connection settings for Browser application',
+    });
+    const connectionDialog = page.getByRole('dialog', {
+      name: translations.com_ui_discord_settings,
+      exact: true,
+    });
+    await connection.focus();
+    await page.keyboard.press('Enter');
+    const register = connectionDialog.getByRole('button', {
+      name: 'Update commands for Browser application',
     });
     await register.focus();
     await page.keyboard.press('Enter');
-    const limited = discord
+    const limited = connectionDialog
       .getByRole('alert')
       .filter({ hasText: translations.com_ui_discord_rate_limited });
     await expect(limited).toBeInViewport({ ratio: 1 });
@@ -219,22 +238,35 @@ for (const theme of themes) {
     await expect(limited.getByRole('button', { name: 'Refresh', exact: true })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(limited).toHaveCount(0);
-    await expect.soft(register, 'Refresh returns focus to Register').toBeFocused();
+    await expect.soft(register, 'Refresh returns focus to Update commands').toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(connectionDialog).toHaveCount(0);
+    await expect
+      .soft(connection, 'Closing the settings returns focus to its trigger')
+      .toBeFocused();
 
-    /** A pending authorization: Cancel removes its own control and focus goes back to Connect. */
+    /** A pending authorization: Cancel removes its own dialog and focus goes back to Connect. */
     const connect = discord.getByRole('button', {
       name: 'Connect a server for Browser application',
+    });
+    const connecting = page.getByRole('dialog', {
+      name: translations.com_ui_discord_connecting,
+      exact: true,
+    });
+    const failedConnection = page.getByRole('dialog', {
+      name: translations.com_ui_discord_connection_failed,
+      exact: true,
     });
     await expect(connect).toBeEnabled();
     await connect.focus();
     await page.keyboard.press('Enter');
-    const pending = discord
-      .getByRole('alert')
+    const pending = connecting
+      .getByRole('status')
       .filter({ hasText: translations.com_ui_discord_pending });
     await expect(pending).toBeVisible();
-    await pending.getByRole('button', { name: 'Cancel', exact: true }).focus();
+    await connecting.getByRole('button', { name: 'Cancel', exact: true }).focus();
     await page.keyboard.press('Enter');
-    await expect(pending).toHaveCount(0);
+    await expect(connecting).toHaveCount(0);
     await expect.soft(connect, 'Cancel returns focus to Connect').toBeFocused();
 
     /** The callback landing page names its failure to the dialog that started the authorization. */
@@ -243,16 +275,16 @@ for (const theme of themes) {
     await expect(pending).toBeVisible();
     const landing = await page.context().newPage();
     await landing.goto('/oauth/error?error=discord_provider_refused&flow=browser-flow');
-    const refusedByDiscord = discord
+    const refusedByDiscord = failedConnection
       .getByRole('alert')
       .filter({ hasText: translations.com_ui_discord_oauth_refused });
     await expect(refusedByDiscord).toBeVisible();
     await expect(refusedByDiscord).toContainText(translations.com_ui_discord_unconfirmed);
     await expect(refusedByDiscord).toBeFocused();
     await landing.close();
-    await refusedByDiscord.getByRole('button', { name: 'Cancel', exact: true }).focus();
+    await failedConnection.getByRole('button', { name: 'Cancel', exact: true }).focus();
     await page.keyboard.press('Enter');
-    await expect(refusedByDiscord).toHaveCount(0);
+    await expect(failedConnection).toHaveCount(0);
     await expect
       .soft(connect, 'Cancel returns focus to Connect after a callback failure')
       .toBeFocused();
@@ -262,10 +294,10 @@ for (const theme of themes) {
     await expect(connect).toBeEnabled();
     await connect.focus();
     await page.keyboard.press('Enter');
-    const changed = discord
+    const changed = failedConnection
       .getByRole('alert')
       .filter({ hasText: translations.com_ui_discord_changed });
-    const unconfirmed = discord
+    const unconfirmed = failedConnection
       .getByRole('alert')
       .filter({ hasText: translations.com_ui_discord_unconfirmed });
     await expect(changed).toBeVisible();
@@ -274,12 +306,12 @@ for (const theme of themes) {
     await page.keyboard.press('Enter');
     await expect(changed).toHaveCount(0);
     await expect.soft(unconfirmed, 'the remaining notice takes focus').toBeFocused();
-    const dismiss = unconfirmed.getByRole('button', { name: 'Cancel', exact: true });
+    const dismiss = failedConnection.getByRole('button', { name: 'Cancel', exact: true });
     await page.keyboard.press('Tab');
     await expect.soft(dismiss, 'Tab from the notice reaches Cancel').toBeFocused();
     await dismiss.focus();
     await page.keyboard.press('Enter');
-    await expect(unconfirmed).toHaveCount(0);
+    await expect(failedConnection).toHaveCount(0);
     await expect
       .soft(connect, 'Cancel returns focus to Connect after a failed connection')
       .toBeFocused();
@@ -337,7 +369,7 @@ for (const theme of themes) {
     const reopenDiscord = async () => {
       await page.keyboard.press('Escape');
       await expect(discord).toHaveCount(0);
-      await page.getByRole('dialog').getByRole('button', { name: 'Discord', exact: true }).click();
+      await openManage(page);
       await expect(discord).toBeVisible();
     };
     server = guild;
@@ -377,7 +409,7 @@ for (const theme of themes) {
     await reopenDiscord();
     const unreadable = discord
       .getByRole('alert')
-      .filter({ hasText: translations.com_ui_discord_error });
+      .filter({ hasText: translations.com_ui_discord_unreachable });
     const applicationsHeading = discord.getByRole('heading', {
       name: translations.com_ui_discord_apps,
     });
@@ -397,7 +429,7 @@ for (const theme of themes) {
     await page.keyboard.press('Enter');
     const pageFailed = discord
       .getByRole('alert')
-      .filter({ hasText: translations.com_ui_discord_error });
+      .filter({ hasText: translations.com_ui_discord_unreachable });
     await expect(pageFailed).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(pageFailed.getByRole('button', { name: 'Retry', exact: true })).toBeFocused();

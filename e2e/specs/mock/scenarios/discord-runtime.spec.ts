@@ -176,13 +176,13 @@ test.describe('real Discord backend runtime', () => {
       await expect.poll(() => controls().length, { timeout: 10000 }).toBeGreaterThan(0);
       const component = { reference, messageId: controls().at(-1)!.id };
       expect((await fixture.command(second, 'cancel', '', component)).reply.content).toContain(
-        'no active run',
+        'There is no active request to stop here.',
       );
       expect(
         (await fixture.runs()).find((run) => run.runId === held.runId)?.cancellationRequested,
       ).toBe(false);
       expect((await fixture.command(first, 'cancel', '', component)).reply.content).toContain(
-        'Cancellation requested',
+        'Stop requested. Waiting for the agent to confirm.',
       );
       await expect
         .poll(
