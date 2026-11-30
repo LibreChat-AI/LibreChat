@@ -82,12 +82,16 @@ function PromptCreate({
             aria-label={title}
             className="flex flex-col gap-6"
           >
-            <div className="flex flex-col gap-4">
-              <Fields readOnly={false} />
-              <Body readOnly={false} portal={false} minRows={10} />
-            </div>
-            <Settings readOnly={false} portal={false} divided={false} />
-            <Variables />
+            {/* Off while the prompt is created: the dialog moves on once it lands, so an edit
+               typed meanwhile would be lost. */}
+            <fieldset disabled={f.isCreating} className="contents">
+              <div className="flex flex-col gap-4">
+                <Fields readOnly={false} />
+                <Body readOnly={false} portal={false} minRows={10} />
+              </div>
+              <Settings readOnly={false} portal={false} divided={false} />
+              <Variables />
+            </fieldset>
           </form>
         </FormProvider>
       }

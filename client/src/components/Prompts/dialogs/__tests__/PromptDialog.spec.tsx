@@ -5,6 +5,7 @@ import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
 import PromptDialog from '../PromptDialog';
 
 const mockCreate = jest.fn();
+let mockCreating = false;
 let mockCreateOutcome: 'success' | 'error' = 'success';
 const mockUpdateGroup = jest.fn();
 const mockAddPrompt = jest.fn();
@@ -76,7 +77,7 @@ jest.mock('~/data-provider', () => ({
         options?.onError?.(new Error('failed'));
       }
     },
-    isLoading: false,
+    isLoading: mockCreating,
   }),
   useGetPromptGroup: () => ({
     data: mockGroup,
@@ -140,6 +141,7 @@ describe('PromptDialog', () => {
   beforeEach(() => {
     mockCreate.mockClear();
     mockCreateOutcome = 'success';
+    mockCreating = false;
     mockUpdateGroup.mockReset().mockResolvedValue({});
     mockAddPrompt
       .mockReset()
@@ -154,6 +156,13 @@ describe('PromptDialog', () => {
   });
 
   describe('new', () => {
+    it('locks the fields while the prompt is being created', () => {
+      mockCreating = true;
+      mount();
+      expect(screen.getByLabelText(/com_ui_name/)).toBeDisabled();
+      expect(screen.getByLabelText(/^com_ui_prompt_text\*?$/)).toBeDisabled();
+    });
+
     it('is a titled dialog that keeps Create off until it has a name and text, naming a cleared field on its label line', async () => {
       mount();
       expect(screen.getByRole('dialog', { name: 'com_ui_prompt_new' })).toBeInTheDocument();
