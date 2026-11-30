@@ -385,7 +385,7 @@ const buttonVariantRecipe = cva(
         row: 'h-auto gap-3 px-3.5 py-3',
         /** A compact labeled navigation row, with room for translated names to wrap. */
         'nav-row':
-          'h-auto min-h-10 justify-start gap-3 whitespace-normal px-2 py-2 text-start font-normal',
+          'h-auto min-h-theme-button justify-start gap-3 whitespace-normal px-2 py-2 text-start font-normal',
         /** The padding of a tile that reserves a corner for an overflow menu. */
         tile: 'h-auto gap-0 p-4 pe-12',
       },
