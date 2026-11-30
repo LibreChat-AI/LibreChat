@@ -23,7 +23,10 @@ jest.mock('@librechat/api', () => ({
   getBalanceConfig: jest.fn(() => ({
     enabled: false,
   })),
+  sendWelcomeEmail: jest.fn().mockResolvedValue(false),
 }));
+
+jest.mock('~/server/utils/sendEmail', () => jest.fn());
 
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
@@ -303,5 +306,33 @@ describe('createSocialUser', () => {
     expect(resizeAvatar).not.toHaveBeenCalled();
     expect(updateUser).not.toHaveBeenCalled();
     expect(getUserById).toHaveBeenCalledWith('newUser123');
+  });
+
+  it('hands the new user and the registration config to the welcome email', async () => {
+    const { sendWelcomeEmail } = require('@librechat/api');
+    const sendEmail = require('~/server/utils/sendEmail');
+    const newUser = { _id: 'newUser123', email: 'new@example.com', name: 'New' };
+    getUserById.mockResolvedValue(newUser);
+
+    const result = await createSocialUser({
+      email: 'new@example.com',
+      avatarUrl: null,
+      provider: 'google',
+      providerKey: 'googleId',
+      providerId: 'google-sub-1',
+      username: 'new',
+      name: 'New',
+      emailVerified: true,
+      appConfig: { registration: { welcomeEmail: true } },
+    });
+
+    expect(result).toBe(newUser);
+    expect(sendWelcomeEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: newUser,
+        registration: { welcomeEmail: true },
+        sendEmail,
+      }),
+    );
   });
 });

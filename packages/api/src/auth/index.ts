@@ -14,3 +14,4 @@ export * from './userDocCache';
 export * from './reuse';
 export * from './openid/index';
 export * from './tspiMcpToken';
+export * from './welcome';

@@ -25,6 +25,7 @@ jest.mock(
     return {
       isEnabled: jest.fn((val) => val === 'true' || val === true),
       checkEmailConfig: jest.fn(),
+      sendWelcomeEmail: jest.fn(),
       isEmailDomainAllowed: jest.fn(),
       math: jest.fn((val, fallback) => (val ? Number(val) : fallback)),
       storeOpenIdSession: jest.fn(),
@@ -131,6 +132,7 @@ jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/utils', () => ({ sendEmail: jest.fn() }));
 
 let checkEmailConfig;
+let sendWelcomeEmail;
 let isEmailDomainAllowed;
 let resolveAppConfigForUser;
 let setRefreshTokenCookie;
@@ -171,6 +173,7 @@ let verifyEmail;
 jest.isolateModules(() => {
   ({
     checkEmailConfig,
+    sendWelcomeEmail,
     isEmailDomainAllowed,
     resolveAppConfigForUser,
     setRefreshTokenCookie,
@@ -1710,5 +1713,48 @@ describe('registerUser - allowedDomains admin-panel override', () => {
     expect(result.message).toMatch(/cannot be used/i);
     // Domain check must happen before any DB user lookup.
     expect(findUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('verifyEmail welcome email', () => {
+  const verificationHash = bcrypt.hashSync('welcome-token', 10);
+  const user = { _id: 'user-welcome', email: 'new@example.com', name: 'New User' };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    findToken.mockResolvedValue({
+      userId: user._id,
+      email: user.email,
+      token: verificationHash,
+      type: 'email_verification',
+    });
+    getAppConfig.mockResolvedValue({ registration: { welcomeEmail: true } });
+  });
+
+  it('sends the welcome email once the account is activated', async () => {
+    findUser.mockResolvedValue({ ...user, emailVerified: false });
+    updateUser.mockResolvedValue({ ...user, emailVerified: true });
+
+    const result = await verifyEmail({
+      body: { email: encodeURIComponent(user.email), token: 'welcome-token' },
+    });
+
+    expect(result).toEqual({ message: 'Email verification was successful', status: 'success' });
+    expect(sendWelcomeEmail).toHaveBeenCalledTimes(1);
+    expect(sendWelcomeEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: expect.objectContaining({ email: user.email }),
+        registration: { welcomeEmail: true },
+        sendEmail,
+      }),
+    );
+  });
+
+  it('does not resend the welcome email when the link is reused on a verified account', async () => {
+    findUser.mockResolvedValue({ ...user, emailVerified: true });
+
+    await verifyEmail({ body: { email: encodeURIComponent(user.email), token: 'welcome-token' } });
+
+    expect(sendWelcomeEmail).not.toHaveBeenCalled();
   });
 });

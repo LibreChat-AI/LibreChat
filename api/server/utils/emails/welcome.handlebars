@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang='en' xmlns='http://www.w3.org/1999/xhtml'>
+  <head>
+    <meta http-equiv='Content-Type' content='text/html; charset=UTF-8' />
+    <meta name='viewport' content='width=device-width, initial-scale=1.0' />
+    <meta name='x-apple-disable-message-reformatting' />
+    <meta name='color-scheme' content='light' />
+    <meta name='supported-color-schemes' content='light' />
+    <title>Welcome to {{appName}}</title>
+    <style type='text/css'>
+      body { margin: 0; padding: 0; -webkit-text-size-adjust: 100%; }
+      table, td { border-collapse: collapse; }
+      a { color: #001FB8; }
+      @media only screen and (max-width: 600px) {
+        .card { width: 100% !important; border-radius: 0 !important; }
+        .pad { padding-left: 24px !important; padding-right: 24px !important; }
+      }
+    </style>
+  </head>
+  <body style='margin: 0; padding: 0; background-color: #F4F6FB;'>
+    <div style='display: none; max-height: 0; overflow: hidden; opacity: 0; color: transparent;'>Your account is active and ready to use.</div>
+    <table role='presentation' width='100%' cellpadding='0' cellspacing='0' border='0' style='background-color: #F4F6FB;'>
+      <tr>
+        <td align='center' style='padding: 32px 12px;'>
+          <table role='presentation' class='card' width='560' cellpadding='0' cellspacing='0' border='0' style='width: 560px; max-width: 560px; background-color: #FFFFFF; border-radius: 12px; overflow: hidden; font-family: Arial, Helvetica, sans-serif;'>
+            <tr>
+              <td class='pad' style='background-color: #001FB8; padding: 24px 40px;'>
+                <div style='font-size: 20px; font-weight: 700; color: #FFFFFF; letter-spacing: 0.2px;'>{{appName}}</div>
+              </td>
+            </tr>
+            <tr>
+              <td style='background-color: #FFB06B; height: 4px; line-height: 4px; font-size: 0;'>&nbsp;</td>
+            </tr>
+            <tr>
+              <td class='pad' style='padding: 36px 40px 8px 40px; color: #1F2937;'>
+                <h1 style='margin: 0 0 20px 0; font-size: 22px; line-height: 1.3; font-weight: 700; color: #1F2937;'>Welcome to {{appName}}</h1>
+                <p style='margin: 0 0 16px 0; font-size: 15px; line-height: 1.6;'>Hello {{name}},</p>
+                <p style='margin: 0 0 16px 0; font-size: 15px; line-height: 1.6;'>Your account is now active. You can sign in at any time to get started.</p>
+                <table role='presentation' cellpadding='0' cellspacing='0' border='0' style='margin: 8px 0 24px 0;'>
+                  <tr>
+                    <td align='center' bgcolor='#001FB8' style='border-radius: 8px; background-color: #001FB8;'>
+                      <a href='{{loginLink}}' target='_blank' style='display: inline-block; padding: 13px 28px; font-size: 15px; font-weight: 700; color: #FFFFFF; text-decoration: none; border-radius: 8px;'>Sign in</a>
+                    </td>
+                  </tr>
+                </table>
+                <p style='margin: 0 0 16px 0; font-size: 13px; line-height: 1.6; color: #6B7280;'>If the button does not work, copy this link into your browser:</p>
+                <p style='margin: 0 0 20px 0; font-size: 13px; line-height: 1.5; word-break: break-all;'><a href='{{loginLink}}' target='_blank' style='color: #001FB8;'>{{loginLink}}</a></p>
+                <p style='margin: 0 0 16px 0; font-size: 13px; line-height: 1.6; color: #6B7280;'>{{appName}} supports, and does not replace, the advice of your clinician. In a medical emergency, contact your local emergency services.</p>
+              </td>
+            </tr>
+            <tr>
+              <td class='pad' style='padding: 8px 40px 32px 40px; color: #1F2937;'>
+                <p style='margin: 0; font-size: 15px; line-height: 1.6;'>Regards,<br />The {{appName}} team</p>
+              </td>
+            </tr>
+            <tr>
+              <td class='pad' style='padding: 20px 40px; background-color: #F9FAFB; border-top: 1px solid #E5E7EB;'>
+                <p style='margin: 0 0 6px 0; font-size: 12px; line-height: 1.5; color: #6B7280;'>This is an automated message from {{appName}}. Please do not reply to this email.</p>
+                <p style='margin: 0; font-size: 12px; line-height: 1.5; color: #6B7280;'>&copy; {{year}} {{appName}}. All rights reserved.</p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
