@@ -10395,6 +10395,7 @@ class GenerationJobManagerClass {
     userId: string,
     conversationIds: readonly string[],
     tenantId?: string,
+    includeAssistantEdits = false,
   ): Promise<string[]> {
     if (conversationIds.length === 0) {
       return [];
@@ -10404,7 +10405,12 @@ class GenerationJobManagerClass {
     const jobs = await Promise.all(streamIds.map((streamId) => this.jobStore.getJob(streamId)));
     return streamIds.filter((_, index) => {
       const job = jobs[index];
-      return job != null && job.userId === userId && targets.has(job.conversationId ?? '');
+      return (
+        job != null &&
+        job.userId === userId &&
+        (targets.has(job.conversationId ?? '') ||
+          (includeAssistantEdits && targets.has(job.assistantConversationId ?? '')))
+      );
     });
   }
 

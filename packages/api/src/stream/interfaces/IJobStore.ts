@@ -128,6 +128,7 @@ export type GenerationSettlementState = Pick<
 
 /** Serializable job data without object references, suitable for external storage. */
 export interface SerializableJobData {
+  assistantConversationId?: string;
   streamId: string;
   userId: string;
   tenantId?: string;
@@ -525,6 +526,7 @@ export type JobMetadataPatch = Partial<
   Pick<
     SerializableJobData,
     | 'responseMessageId'
+    | 'assistantConversationId'
     | 'isRegenerate'
     | 'compact'
     | 'mcpRequestBody'

@@ -5,6 +5,7 @@ import { logger, createModels, createMethods } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream';
 import {
   AssistantRun,
+  assistantConversationId,
   getAssistantRun,
   withAssistantRun,
   enrollAssistantRun,
@@ -102,11 +103,48 @@ describe('Assistants run enrollment', () => {
     expect(run.stopped).toBe(false);
   });
 
+  it('finds an Assistants run by conversation only for history edits', async () => {
+    const scoped = await enrollAssistantRun(
+      { userId: 'user-1', conversationId: 'chat' },
+      {
+        manager,
+        isPrincipalActive,
+      },
+    );
+    const active = (user: string, chat: string, edits = false) =>
+      manager.getCleanupBlockingJobIdsForConversations(user, [chat], undefined, edits);
+    expect(await active('user-1', 'chat', true)).toHaveLength(1);
+    expect(await active('user-1', 'other', true)).toEqual([]);
+    expect(await active('other', 'chat', true)).toEqual([]);
+    expect(await active('user-1', 'chat')).toEqual([]);
+    await scoped.settle(closedResponse());
+    expect(await active('user-1', 'chat', true)).toEqual([]);
+  });
+
   it('gives each turn its own job', async () => {
     await enroll();
     await enroll();
 
     await expect(manager.getCleanupBlockingJobIdsForUser('user-1')).resolves.toHaveLength(2);
+  });
+
+  it('assigns the first turn the conversation id used by its controller', async () => {
+    const run = await enroll();
+    const conversation = assistantConversationId({ assistantRun: run });
+    await expect(
+      manager.getCleanupBlockingJobIdsForConversations('user-1', [conversation], undefined, true),
+    ).resolves.toHaveLength(1);
+    expect(assistantConversationId({}, 'existing')).toBe('existing');
+    await run.settle(closedResponse());
+  });
+
+  it('keeps a tenant-scoped activity association private', async () => {
+    await manager.getJobStore().createJob('tenant-run', 'owner', undefined, 'tenant-a', {
+      assistantConversationId: 'conversation',
+    });
+    await expect(
+      manager.getCleanupBlockingJobIdsForConversations('owner', ['conversation'], 'tenant-b', true),
+    ).resolves.toEqual([]);
   });
 
   it('is reached by owner-wide drains but not by a single conversation delete', async () => {

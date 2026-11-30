@@ -20,6 +20,8 @@ import type { MCPRuntimeRequestBody } from '../mcp/types';
 import type { ServerSentEvent } from './events';
 
 export interface GenerationJobMetadata {
+  /** Conversation being edited by an Assistants run enrolled only in account-wide cleanup. */
+  assistantConversationId?: string;
   userId: string;
   tenantId?: string;
   conversationId?: string;

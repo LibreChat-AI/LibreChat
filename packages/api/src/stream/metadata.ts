@@ -52,6 +52,8 @@ export function buildGenerationStartedResponse(input: {
 
 export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): JobMetadataPatch {
   const patch: JobMetadataPatch = {};
+  if (metadata.assistantConversationId)
+    patch.assistantConversationId = metadata.assistantConversationId;
   if (metadata.terminalPersistenceOwner !== undefined)
     patch.terminalPersistenceOwner = parseTerminalPersistenceOwner(
       metadata.terminalPersistenceOwner,

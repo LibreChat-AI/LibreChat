@@ -19,6 +19,7 @@ const ASSISTANT_RUN_FAILURE = 'Assistant run failed';
 const RUN_CANCELLED = 'Run cancelled';
 
 export interface AssistantRunParams {
+  conversationId?: string;
   userId: string;
   endpoint?: string;
   assistantId?: string;
@@ -63,6 +64,7 @@ export interface AssistantRunIds {
  * and the means to keep detached work inside the account-deletion drain.
  */
 export interface AssistantRunHandle {
+  readonly conversationId?: string;
   /**
    * Fires when account deletion, delete-all or shutdown stops the run, and also once the run
    * settles: completing its job aborts the same signal.
@@ -102,6 +104,11 @@ export interface AssistantRunRequest {
   assistantRun?: AssistantRunHandle;
 }
 
+/** First-turn persistence uses the same conversation id as activity discovery. */
+export function assistantConversationId(req: AssistantRunRequest, requested?: string): string {
+  return req.assistantRun?.conversationId ?? requested ?? randomUUID();
+}
+
 /** The run a route enrolled for this request, or an unmanaged one when it was not enrolled. */
 export function getAssistantRun(req: AssistantRunRequest): AssistantRunHandle {
   return req.assistantRun ?? unmanagedAssistantRun();
@@ -129,6 +136,7 @@ export class AssistantRun implements AssistantRunHandle {
   constructor(
     private readonly execution: AgentExecutionEnrollment,
     private readonly responseCloseGraceMs: number = RESPONSE_CLOSE_GRACE_MS,
+    readonly conversationId?: string,
   ) {
     this.signal = execution.signal;
   }
@@ -253,20 +261,23 @@ function untilClosed(res: AssistantRunResponse, graceMs: number): Promise<void> 
  * it, and refuses the turn once the owner's deletion began. Every turn gets its own job id: a
  * second turn in the same conversation must not replace the first.
  *
- * The job names no conversation on purpose. Deleting one conversation removes the provider thread
- * before it drains generations, and cancelling a run needs that thread, so only the owner-wide
- * drains (account deletion, delete-all) reach these runs.
+ * A separate activity association keeps conversation deletion from draining a run after removing
+ * its provider thread. History edits can check for active work before changing a message.
  */
 export async function enrollAssistantRun(
   params: AssistantRunParams,
   deps: AssistantRunDeps,
 ): Promise<AssistantRun> {
-  const { userId, endpoint, assistantId } = params;
+  const { userId, endpoint, assistantId, conversationId = randomUUID() } = params;
   const { manager, isPrincipalActive, responseCloseGraceMs } = deps;
   const job = await manager
     .createJob(randomUUID(), userId, undefined, {
       admissionCheck: isPrincipalActive,
-      initialMetadata: { endpoint: endpoint ?? 'assistants', model: assistantId },
+      initialMetadata: {
+        endpoint: endpoint ?? 'assistants',
+        model: assistantId,
+        assistantConversationId: conversationId,
+      },
     })
     .catch((error: unknown) => {
       if (error instanceof GenerationAdmissionDeniedError) {
@@ -289,13 +300,17 @@ export async function enrollAssistantRun(
     });
     throw error;
   }
-  return new AssistantRun(execution, responseCloseGraceMs);
+  return new AssistantRun(execution, responseCloseGraceMs, conversationId);
 }
 
 function describeChatRequest(req: AssistantRunRequest): Omit<AssistantRunParams, 'userId'> {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
-  return { endpoint: text(body.endpoint), assistantId: text(body.assistant_id) };
+  return {
+    endpoint: text(body.endpoint),
+    assistantId: text(body.assistant_id),
+    conversationId: text(body.conversationId),
+  };
 }
 
 /** Answers an admission failure the way the account guard does, or reports it was not one. */

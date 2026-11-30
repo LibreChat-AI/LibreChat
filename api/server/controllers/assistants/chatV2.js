@@ -20,6 +20,7 @@ const {
   joinChatProjectInstructions,
   applyForcedTemporaryRequest,
   getAssistantRun,
+  assistantConversationId,
 } = require('@librechat/api');
 const {
   Time,
@@ -120,7 +121,7 @@ const chatV2 = async (req, res) => {
   const responseMessageId = v4();
 
   /** @type {string} - The conversation UUID - created if undefined */
-  const conversationId = convoId ?? v4();
+  const conversationId = assistantConversationId(req, convoId);
 
   const cache = getLogStores(CacheKeys.ABORT_KEYS);
   const cacheKey = `${req.user.id}:${conversationId}`;

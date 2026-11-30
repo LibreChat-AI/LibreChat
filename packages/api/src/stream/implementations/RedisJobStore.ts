@@ -5967,6 +5967,7 @@ export class RedisJobStore implements IJobStoreV2 {
       checkpointNamespace: data.checkpointNamespace || undefined,
       completedAt: data.completedAt ? parseInt(data.completedAt, 10) : undefined,
       conversationId: data.conversationId || undefined,
+      assistantConversationId: data.assistantConversationId || undefined,
       error: data.error || undefined,
       earlyBufferOverflow: data.earlyBufferOverflow
         ? (JSON.parse(data.earlyBufferOverflow) as EarlyBufferOverflowState)

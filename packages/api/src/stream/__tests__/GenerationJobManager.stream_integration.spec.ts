@@ -268,6 +268,31 @@ describe('GenerationJobManager Integration Tests', () => {
   });
 
   describeRedis('Redis Mode', () => {
+    test('reads scoped Assistants activity from another replica', async () => {
+      const manager = createRedisManager();
+      const peer = createRedisManager();
+      const owner = `assistant-owner-${Date.now()}`;
+      const stream = `assistant-run-${Date.now()}`;
+      try {
+        await manager.createJob(stream, owner, undefined, {
+          initialMetadata: { endpoint: 'assistants', assistantConversationId: 'edited-chat' },
+        });
+        expect(
+          await peer.getCleanupBlockingJobIdsForConversations(
+            owner,
+            ['edited-chat'],
+            undefined,
+            true,
+          ),
+        ).toEqual([stream]);
+        expect(await peer.getCleanupBlockingJobIdsForConversations(owner, ['edited-chat'])).toEqual(
+          [],
+        );
+      } finally {
+        await peer.destroy();
+        await manager.destroy();
+      }
+    });
     test('reconstructs acknowledged OAuth prompts and their retirement on another Redis replica', async () => {
       const manager = createRedisManager();
       const peer = createRedisManager();
