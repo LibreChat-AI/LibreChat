@@ -110,6 +110,30 @@ afterAll(async () => {
 });
 
 describe('Message Operations', () => {
+  it('admits only one concurrent artifact edit and returns its revision @scenario:atomic', async () => {
+    const ctx = { userId: 'writer' };
+    const params = { messageId: uuidv4(), conversationId: uuidv4(), text: 'A' };
+    const row = await saveMessage(ctx, params);
+    const edit = { index: 0, revision: 0, version: row?.__v ?? null };
+    const saves = await Promise.all(
+      ['B', 'C'].map((text) =>
+        saveMessage(
+          ctx,
+          { ...params, text, userSubmittedPaths: ['/text'] },
+          { artifactEdit: edit },
+        ),
+      ),
+    );
+    expect(saves.filter(Boolean)).toHaveLength(1);
+    expect(saves).toContain(null);
+    const [stored] = await getMessages(
+      { user: ctx.userId, messageId: params.messageId },
+      CLIENT_MESSAGE_SELECT,
+    );
+    expect(stored.artifactRevisions).toEqual({ 0: 1 });
+    expect(stored.text).toBe(saves.find(Boolean)?.text);
+  });
+
   it('constructs message methods before the host registers models', () => {
     const unregistered = new mongoose.Mongoose();
     expect(unregistered.models.Message).toBeUndefined();
@@ -149,6 +173,39 @@ describe('Message Operations', () => {
       text: 'Hello, world!',
       user: 'user123',
     };
+  });
+
+  describe('stopped compaction response', () => {
+    it.each(['before write', 'after write', 'never'])(
+      'saves a response only with its anchor when deletion occurs %s @scenario:abort-anchor',
+      async (timing) => {
+        const parentMessageId = 'anchor';
+        await saveMessage(mockCtx, { ...mockMessageData, messageId: parentMessageId });
+        const removeAnchor = () => Message.deleteOne({ messageId: parentMessageId }).exec();
+        if (timing === 'before write') await removeAnchor();
+        const write = Message.collection.findOneAndUpdate.bind(Message.collection);
+        const spy = jest
+          .spyOn(Message.collection, 'findOneAndUpdate')
+          .mockImplementationOnce(async (...args) => {
+            const result = await write(...args);
+            if (timing === 'after write') await removeAnchor();
+            return result;
+          });
+        try {
+          const response = await saveMessage(
+            mockCtx,
+            { ...mockMessageData, parentMessageId },
+            { requireParent: true },
+          );
+          expect(Boolean(response)).toBe(timing === 'never');
+          expect(await Message.countDocuments({ messageId: mockMessageData.messageId })).toBe(
+            timing === 'never' ? 1 : 0,
+          );
+        } finally {
+          spy.mockRestore();
+        }
+      },
+    );
   });
 
   const appAttachment = (i: number, bytes: number, toolCallId = 'call_bg') => ({
@@ -6280,5 +6337,84 @@ describe('receipt batch projection epochs', () => {
       status: 'claimed',
       claim: { batchId: 'new' },
     });
+  });
+});
+
+describe('disconnect snapshot writes', () => {
+  const ctx = { userId: 'owner' };
+  const snapshot = () => ({
+    messageId: uuidv4(),
+    conversationId: uuidv4(),
+    text: 'partial',
+    unfinished: true,
+    isCreatedByUser: false,
+  });
+
+  it.each([false, true, undefined])(
+    '@scenario:preserve-existing keeps an existing response with unfinished=%s',
+    async (unfinished) => {
+      const partial = snapshot();
+      await saveMessage(ctx, { ...partial, text: 'terminal', unfinished });
+      expect(await saveMessage(ctx, partial, { snapshot: 'insert' })).toBeNull();
+      expect(await Message.findOne({ messageId: partial.messageId })).toMatchObject({
+        text: 'terminal',
+      });
+    },
+  );
+
+  it.each(['owned', 'legacy', 'different generation', 'newer revision'])(
+    '@scenario:snapshot-owner settles only its recorded Mongo revision (%s)',
+    async (variant) => {
+      const partial = snapshot();
+      const owner = { streamId: 'stream', createdAt: 123 };
+      await saveMessage(ctx, partial, {
+        snapshot: 'insert',
+        ...(variant !== 'legacy' && { snapshotOwner: owner }),
+      });
+      if (variant === 'newer revision') await saveMessage(ctx, { ...partial, text: 'changed' });
+      const finalized = await createMessageMethods(mongoose).settleCompactionSnapshot(
+        { ...ctx, ...partial, ...owner, createdAt: variant === 'different generation' ? 124 : 123 },
+        () => [{ type: 'error', error: 'interrupted' }],
+      );
+      expect(finalized).toBe(variant === 'owned');
+      expect(await Message.findOne({ messageId: partial.messageId })).toMatchObject({
+        unfinished: variant !== 'owned',
+        error: variant === 'owned',
+      });
+    },
+  );
+
+  it('@scenario:refresh-owned refreshes its own revision until a stopped response replaces it', async () => {
+    const partial = snapshot();
+    const first = await saveMessage(ctx, partial, { snapshot: 'insert' });
+    expect(first).toMatchObject({ text: 'partial', __v: 0 });
+    const second = await saveMessage(
+      ctx,
+      { ...partial, text: 'more' },
+      {
+        snapshot: { id: String(first?._id), version: first?.__v ?? 0 },
+      },
+    );
+    expect(second).toMatchObject({ text: 'more', __v: 1 });
+    await saveMessage(ctx, { ...partial, text: 'stopped' });
+    expect(
+      await saveMessage(ctx, partial, {
+        snapshot: { id: String(second?._id), version: second?.__v ?? 0 },
+      }),
+    ).toBeNull();
+    expect(await Message.findOne({ messageId: partial.messageId })).toMatchObject({
+      text: 'stopped',
+    });
+  });
+
+  it('@scenario:promote promotes a partial compaction once and preserves a terminal winner', async () => {
+    const partial = snapshot();
+    await saveMessage(ctx, partial);
+    const terminal = { ...partial, unfinished: false, text: 'promoted' };
+    expect(await saveMessage(ctx, terminal, { snapshot: 'promote' })).toMatchObject(terminal);
+    expect(
+      await saveMessage(ctx, { ...terminal, text: 'stale' }, { snapshot: 'promote' }),
+    ).toBeNull();
+    expect(await Message.findOne({ messageId: partial.messageId })).toMatchObject(terminal);
   });
 });

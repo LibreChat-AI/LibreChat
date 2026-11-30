@@ -34,6 +34,7 @@ import WelcomeBackdrop from './Backdrop';
 import ChatForm from './Input/ChatForm';
 import { TraceSurface } from './Trace';
 import Lia from '~/components/Lia';
+import Watching from './Watching';
 import AskHost from './AskHost';
 import Landing from './Landing';
 import Header from './Header';
@@ -135,6 +136,7 @@ function ChatViewScreen({
       renderComposer={({ isLanding, footerBelow, project: composerProject, placeholder }) => (
         /* Typing a first message is the cue that the list is next. */
         <div className="contents" onFocusCapture={warmMessages}>
+          {!isLanding && <Watching conversationId={conversationId} isSubmitting={isSubmitting} />}
           <ChatForm
             index={index}
             routePending={routePending}
@@ -208,10 +210,14 @@ function ChatViewPane({
   const target = useTarget(chat.conversation, chat.setConversation);
   const agentsMap = useAgentsMapContext();
   const assistantsMap = useAssistantsMapContext();
-  const selectedAgents = useMemo(
-    () => (target.agent ? { ...agentsMap, [target.agent.id]: target.agent } : agentsMap),
-    [agentsMap, target.agent],
-  );
+  const selectedAgents = useMemo(() => {
+    const agent = target.agent;
+    if (!agent) {
+      return agentsMap;
+    }
+    // Keep chat metadata already authorized by the catalog, such as the agent's skill scope.
+    return { ...agentsMap, [agent.id]: { ...agentsMap?.[agent.id], ...agent } };
+  }, [agentsMap, target.agent]);
   const selectedAssistants = useMemo(
     () =>
       target.assistant && chat.conversation?.endpoint
@@ -232,6 +238,8 @@ function ChatViewPane({
       ready: target.ready && (addedChatHelpers.conversation == null || addedTarget.ready),
       pending: target.pending || (addedChatHelpers.conversation != null && addedTarget.pending),
       failed: target.failed || (addedChatHelpers.conversation != null && addedTarget.failed),
+      denied: target.denied || (addedChatHelpers.conversation != null && addedTarget.denied),
+      missing: target.missing || (addedChatHelpers.conversation != null && addedTarget.missing),
       retry: () => {
         target.retry();
         if (addedChatHelpers.conversation) addedTarget.retry();

@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import { logger } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
@@ -36,6 +37,7 @@ import {
   STEER_ENQUEUE_QUEUE_FULL,
   STEER_ENQUEUE_RECEIPT_FULL,
   STEER_QUEUE_MAX_DEPTH,
+  REAPED_JOB_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
@@ -51,6 +53,7 @@ import { retainedScheduleReceipt } from '~/stream/internal/scheduleReceipts';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { retainScheduleMCPFailure } from '../scheduleFailure';
 import { toPendingSteer } from '~/stream/SteeringLifecycle';
+import { terminalOutcome } from '../terminalOutcome';
 
 /** Recovery window for parked steers (mirrors Redis's completed-job TTL). */
 export const PARKED_STEERS_TTL_MS: number = 5 * 60 * 1000;
@@ -151,6 +154,12 @@ interface ContentState {
  * - No chunk persistence needed - same instance handles generation and reconnects
  */
 export class InMemoryJobStore implements IJobStoreV2 {
+  private retireCompaction?: (job: SerializableJobData) => Promise<void>;
+
+  setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
+    this.retireCompaction = handler;
+  }
+
   readonly providerGuardedStatusTransitions = true as const;
   readonly providerStartOwnership = true as const;
   readonly providerTerminalPersistence = true as const;
@@ -218,7 +227,14 @@ export class InMemoryJobStore implements IJobStoreV2 {
   /** Latest per-stream epoch retained briefly after its job disappears. This
    * is also the conditional-create fence: a delayed queue drain must not treat
    * an empty job slot as proof that no intervening generation ran. */
-  private generationEpochs = new Map<string, { createdAt: number; expiresAt: number }>();
+  private generationEpochs = new Map<
+    string,
+    {
+      createdAt: number;
+      expiresAt: number;
+      terminal?: { userId: string; tenantId?: string; outcome: Agents.TerminalOutcome };
+    }
+  >();
 
   /**
    * Failsafe timeout (ms) for jobs stuck in "running" status. Mirrors
@@ -513,6 +529,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
       now,
       previousCreatedAt == null ? 0 : previousCreatedAt + 1,
       this.lastGenerationEpoch + 1,
+      // The Responses restart fence compares journaled epochs to process start.
+      safeInitialMetadata.endpoint === 'responses' &&
+        safeInitialMetadata.terminalPersistenceOwner === 'external'
+        ? Math.ceil(performance.timeOrigin)
+        : 0,
     );
     const replacedJobs: ReplacedGeneration[] = [];
     const replacedEpochs = new Set<number>();
@@ -554,6 +575,12 @@ export class InMemoryJobStore implements IJobStoreV2 {
       if (previousJob.providerDrained != null) {
         Object.defineProperty(replaced, 'providerDrained', {
           value: previousJob.providerDrained,
+          enumerable: false,
+        });
+      }
+      if (previousJob.completedAt != null) {
+        Object.defineProperty(replaced, 'completedAt', {
+          value: previousJob.completedAt,
           enumerable: false,
         });
       }
@@ -1092,6 +1119,18 @@ export class InMemoryJobStore implements IJobStoreV2 {
     this.idempotencyClaims.delete(key);
   }
 
+  async getTerminalOutcome(
+    streamId: string,
+    userId: string,
+    tenantId?: string,
+  ): Promise<Agents.TerminalOutcome | undefined> {
+    if (this.getRetainedGenerationEpoch(streamId) == null) return undefined;
+    const terminal = this.generationEpochs.get(streamId)?.terminal;
+    return terminal?.userId === userId && terminal.tenantId === tenantId
+      ? terminal.outcome
+      : undefined;
+  }
+
   async deleteJob(streamId: string, expectedCreatedAt?: number): Promise<boolean> {
     const job = this.jobs.get(streamId);
     if (!job || (expectedCreatedAt != null && job.createdAt !== expectedCreatedAt)) {
@@ -1099,6 +1138,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
     }
 
     this.retainGenerationEpoch(streamId, job.createdAt);
+    const retained = this.generationEpochs.get(streamId);
+    const outcome = terminalOutcome(job.status, job, job.finalEvent);
+    if (outcome && retained?.createdAt === job.createdAt) {
+      retained.terminal = { userId: job.userId, tenantId: job.tenantId, outcome };
+    }
     this.jobs.delete(streamId);
     this.contentState.delete(streamId);
     this.lastActivity.delete(streamId);
@@ -1378,16 +1422,29 @@ export class InMemoryJobStore implements IJobStoreV2 {
             continue;
           }
           this.parkQueuedSteers(streamId, job, now);
-          if (job.preserveForScheduleReconcile === true) {
+          staleRunning++;
+          const retirement = job.compact ? this.retireCompaction : undefined;
+          if (job.preserveForScheduleReconcile || retirement) {
             job.status = 'error';
             job.completedAt = now;
-            job.error = 'Scheduled generation owner became unavailable';
+            job.error = job.preserveForScheduleReconcile
+              ? 'Scheduled generation owner became unavailable'
+              : REAPED_JOB_ERROR;
             job.steersClosed = true;
-            // Cancel the exact local owner before readers can observe retirement.
+            if (retirement) job.terminalHostActionPending = true;
             this.staleGenerationHandler?.(streamId, job.createdAt);
-            retainedRecovered++;
-          } else toDelete.push({ streamId, createdAt: job.createdAt });
-          staleRunning++;
+            if (retirement) {
+              // A rejected write leaves the exact generation in the host-action retry set.
+              await retirement(job);
+              if (!job.agentEventDeliveryKey)
+                await this.clearTerminalHostAction(streamId, job.createdAt);
+            }
+            if (job.preserveForScheduleReconcile || job.terminalHostActionPending) {
+              retainedRecovered++;
+              continue;
+            }
+          }
+          toDelete.push({ streamId, createdAt: job.createdAt });
         }
       }
     }

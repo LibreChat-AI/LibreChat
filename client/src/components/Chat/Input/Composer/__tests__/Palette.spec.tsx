@@ -3,7 +3,7 @@ import { RecoilRoot } from 'recoil';
 import { getDefaultStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { composerLiftFamily } from '@librechat/chat/react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
 import type { PaletteEntry } from '~/hooks/Input/usePaletteEntries';
 import type { AttachEntry } from '~/hooks/Input/useAttachItems';
@@ -26,6 +26,12 @@ jest.mock('react-virtualized', () => {
   };
 });
 
+jest.mock('../Files', () => ({
+  __esModule: true,
+  default: () => null,
+  FILE_VIEWS: [{ value: 'all', labelKey: 'com_ui_all_proper' }],
+}));
+
 jest.mock('~/components/SharePoint', () => ({ SharePointPickerDialog: () => null }));
 
 const mockToggleFavorite = jest.fn();
@@ -40,7 +46,12 @@ jest.mock('~/hooks/Input/useToolFavorites', () => ({
 
 jest.mock('~/hooks/Input/useRecentFiles', () => ({
   __esModule: true,
-  default: () => ({ files: mockRecentFiles, attach: jest.fn() }),
+  default: () => ({
+    files: mockRecentFiles,
+    loading: mockFilesLoading,
+    retry: mockRetryFiles,
+    attach: jest.fn(),
+  }),
 }));
 
 jest.mock('~/hooks/Input/useAttachItems', () => ({
@@ -71,6 +82,8 @@ jest.mock('~/Providers', () => ({
     mcpServerManager: {
       availableMCPServers: [{ serverName: 'github' }],
       getConfigDialogProps: () => ({ isOpen: false }),
+      isPinned: mockMcpPinned,
+      setIsPinned: mockSetMcpPinned,
     },
   }),
 }));
@@ -83,7 +96,12 @@ jest.mock('~/hooks', () => ({
 }));
 
 let mockFavoriteKeys: string[] = [];
+/** The MCP Servers chip's stored pin; without a setter the host offers no pin. */
+let mockMcpPinned = false;
+let mockSetMcpPinned: jest.Mock | undefined;
 let mockRecentFiles: Array<Record<string, unknown>> = [];
+let mockFilesLoading = false;
+let mockRetryFiles: jest.Mock | undefined;
 let mockAttachEntries: AttachEntry[] = [];
 let mockPopupHeight = 0;
 const defaultInnerHeight = window.innerHeight;
@@ -127,6 +145,7 @@ function renderPalette(
   over: {
     canAttach?: boolean;
     entries?: PaletteEntry[];
+    retrySkills?: () => void;
     onContainerClick?: () => void;
     dictating?: boolean;
     onCancel?: () => void;
@@ -160,6 +179,7 @@ function renderPalette(
           setFilesLoading={jest.fn()}
           canAttach={over.canAttach ?? true}
           entries={over.entries ?? ENTRIES}
+          retrySkills={over.retrySkills}
           dictating={over.dictating}
           onCancel={over.onCancel}
           anchorRef={anchorRef as React.RefObject<HTMLElement>}
@@ -202,7 +222,11 @@ describe('Palette', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockFavoriteKeys = [];
+    mockMcpPinned = false;
+    mockSetMcpPinned = undefined;
     mockRecentFiles = [];
+    mockFilesLoading = false;
+    mockRetryFiles = undefined;
     mockAttachEntries = ATTACH;
 
     mockPopupHeight = 0;
@@ -327,6 +351,42 @@ describe('Palette', () => {
         entry({ key: `${section}:item${i}`, itemId: `item${i}`, label: `item${i}`, section }),
       );
 
+    it('@scenario:files-loading keeps Show all available during the first fetch', () => {
+      mockFilesLoading = true;
+      renderPalette({ entries: [] });
+      expect(keys()).toContain('h:files');
+      expect(screen.getByRole('button', { name: 'Show all Your files' })).toBeInTheDocument();
+    });
+
+    it('@scenario:files-error offers a retry beside Show all after a file request fails', () => {
+      mockRetryFiles = jest.fn();
+      renderPalette({ entries: [] });
+      expect(screen.getByRole('button', { name: 'Show all Your files' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /load files.*retry/i }));
+      expect(mockRetryFiles).toHaveBeenCalledTimes(1);
+    });
+
+    it('@scenario:skills-error keeps retry available for an unmatched search in both views', async () => {
+      const retrySkills = jest.fn();
+      renderPalette({ canAttach: false, entries: many('skill', 1), retrySkills });
+      search('absent');
+      fireEvent.click(screen.getByRole('button', { name: /load all skills.*retry/i }));
+      expect(retrySkills).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Show all Skills' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_composer_retry_skills' }));
+      expect(retrySkills).toHaveBeenCalledTimes(2);
+    });
+
+    it('@scenario:handoff opens the file catalog with the typed search', async () => {
+      mockRecentFiles = [{ file_id: 'f1', filename: 'Report.pdf', type: 'application/pdf' }];
+      renderPalette({ entries: [] });
+      search('Report');
+      fireEvent.click(screen.getByRole('button', { name: 'Show all Your files' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByRole('searchbox')).toHaveValue('Report');
+    });
+
     it('caps skills, servers and files at five rows each', () => {
       mockRecentFiles = Array.from({ length: 7 }, (_, i) => ({
         file_id: `f${i}`,
@@ -435,6 +495,49 @@ describe('Palette', () => {
       mockFavoriteKeys = ['mcp:github'];
       renderPalette();
       expect(rows()).not.toContain('MCP Servers');
+    });
+
+    it('pins the MCP Servers chip from the MCP header, the way back after its X', async () => {
+      const user = userEvent.setup();
+      mockSetMcpPinned = jest.fn();
+      const { rerender } = renderPalette({ canAttach: false });
+
+      const pin = screen.getByRole('button', { name: 'Pin MCP Servers' });
+      expect(pin.closest('[data-row-key]')).toHaveAttribute('data-row-key', 'h:mcp');
+      expect(pin).toHaveAttribute('aria-pressed', 'false');
+      await user.click(pin);
+      expect(mockSetMcpPinned).toHaveBeenCalledWith(true);
+
+      mockMcpPinned = true;
+      rerender(
+        <RecoilRoot>
+          <div>
+            <Palette
+              index={0}
+              conversationId="convo-1"
+              conversation={{ conversationId: 'convo-1' } as TConversation}
+              files={new Map()}
+              setFiles={jest.fn()}
+              setFilesLoading={jest.fn()}
+              canAttach={false}
+              entries={ENTRIES}
+              anchorRef={{ current: document.createElement('div') }}
+            />
+          </div>
+        </RecoilRoot>,
+      );
+      const pressed = screen.getByRole('button', { name: 'Pin MCP Servers' });
+      expect(pressed).toHaveAttribute('aria-pressed', 'true');
+      await user.click(pressed);
+      expect(mockSetMcpPinned).toHaveBeenLastCalledWith(false);
+    });
+
+    it('keeps the MCP header and its pin while every server is starred', () => {
+      mockSetMcpPinned = jest.fn();
+      mockFavoriteKeys = ['mcp:github'];
+      renderPalette();
+      expect(headers()).toEqual(['Favorites', 'Attach', 'Tools', 'Skills', 'MCP Servers']);
+      expect(screen.getByRole('button', { name: 'Pin MCP Servers' })).toBeInTheDocument();
     });
 
     it('offers no upload destinations when the endpoint cannot take them', () => {
@@ -889,6 +992,30 @@ describe('Palette', () => {
       await user.keyboard(' ');
       expect(onConfigure).toHaveBeenCalledTimes(1);
       expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it('exposes a named pin toggle a keyboard reaches before the star', async () => {
+      const user = userEvent.setup();
+      const onSelect = jest.fn();
+      const onPinChange = jest.fn();
+      renderPalette({
+        canAttach: false,
+        entries: [entry({ key: 'only', label: 'Only Tool', onSelect, onPinChange })],
+      });
+
+      const pin = screen.getByRole('button', { name: 'Pin Only Tool' });
+      expect(pin).toHaveAttribute('aria-pressed', 'false');
+      expect(pin.parentElement).toHaveClass('transition-none', 'opacity-100', 'no-touch:opacity-0');
+      expect(pin.closest('[role="gridcell"]')).not.toHaveAttribute('id');
+
+      await waitFor(() => expect(screen.getByTestId('composer-palette-search')).toHaveFocus());
+      await user.tab();
+      expect(pin).toHaveFocus();
+      await user.keyboard(' ');
+      expect(onPinChange).toHaveBeenCalledWith(true);
+      expect(onSelect).not.toHaveBeenCalled();
+      await user.tab();
+      expect(screen.getByRole('button', { name: 'Add to favorites' })).toHaveFocus();
     });
 
     it('exposes a touch-visible named favorite action outside the active gridcell', async () => {

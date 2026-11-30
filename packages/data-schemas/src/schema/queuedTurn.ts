@@ -53,6 +53,8 @@ const terminalReceiptSchema = new Schema(
     admissionMode: { type: String, enum: ['warm', 'ordinary'] },
     generationId: { type: String, maxlength: 256 },
     generationCreatedAt: { type: Number, min: 0 },
+    userMessageId: String,
+    responseMessageId: String,
     effectivePredecessorCreatedAt: { type: Number, min: 0 },
     lineagePredecessorId: { type: String, maxlength: 128 },
     rootPredecessor: { type: Boolean, enum: [true] },

@@ -4,14 +4,20 @@
 const path = require('path');
 const mongoose = require('mongoose');
 const { randomUUID } = require('node:crypto');
-const { createModels, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+const {
+  createModels,
+  runAsSystem,
+  tenantStorage,
+  createSubscriptions,
+} = require('@librechat/data-schemas');
 const { User } = createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const {
-  eraseUserData,
+  eraseAccountData,
   createUserDeletionAttempt,
   GenerationJobManager,
   createStreamServices,
+  createCompactionRetirement,
   initializeFileStorage,
   openCheckpointDeletion,
   waitForKeyvRedisClient,
@@ -110,7 +116,11 @@ async function gracefulExit(code = 0) {
     }
     allProcessesStopped = true;
   } else {
-    GenerationJobManager.configure({ ...streamServices, cleanupOnComplete: false });
+    GenerationJobManager.configure({
+      ...streamServices,
+      cleanupOnComplete: false,
+      retireCompaction: createCompactionRetirement(methods),
+    });
     GenerationJobManager.initialize();
   }
 
@@ -215,7 +225,7 @@ async function gracefulExit(code = 0) {
         ? tenantStorage.run({ tenantId: user.tenantId, userId: uid }, operation)
         : operation();
     await runAsSystem(() =>
-      eraseUserData(
+      eraseAccountData(
         {
           userId: uid,
           deletionAttemptId: deletionAttempt.id,
@@ -227,6 +237,7 @@ async function gracefulExit(code = 0) {
           ...methods,
           openCheckpointDeletion,
           deleteSharedLinks: (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true }),
+          deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
           deleteStoredFiles: (files) =>
             runInUserTenant(async () => processDeleteRequest({ req: fileRequest, files })),
           /** Server names are unique per tenant, so these lookups stay in the deleted user's tenant. */

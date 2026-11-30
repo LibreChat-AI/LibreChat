@@ -924,6 +924,16 @@ describe('agentsEndpointSchema', () => {
     ).toBe(false);
   });
 
+  it('leaves subagentSelfNesting on unless it is turned off', () => {
+    const omitted = agentsEndpointSchema.safeParse({});
+    expect(omitted.success && omitted.data.subagentSelfNesting).toBe(true);
+
+    const off = agentsEndpointSchema.safeParse({ subagentSelfNesting: false });
+    expect(off.success && off.data.subagentSelfNesting).toBe(false);
+
+    expect(agentsEndpointSchema.safeParse({ subagentSelfNesting: 'no' }).success).toBe(false);
+  });
+
   it('rejects empty or unknown stateful code environment allowlists', () => {
     expect(
       agentsEndpointSchema.safeParse({
@@ -1213,6 +1223,48 @@ describe('configSchema fileStrategy', () => {
     expect(result.success).toBe(true);
     expect(result.data?.fileStrategy).toBe(FileSources.local);
   });
+});
+
+describe('file trash cleanup and write limits', () => {
+  it('defaults to a 24-hour abandoned-claim lease and four concurrent writes', () => {
+    expect(configSchema.parse({ version: '1.3.7' })).toMatchObject({
+      fileTrashPurgeLeaseHours: 24,
+      fileTrashWriteConcurrency: 4,
+    });
+  });
+  it('loads independent cleanup and write limits', () => {
+    const options = { fileTrashPurgeLeaseHours: 12, fileTrashWriteConcurrency: 2 };
+    expect(configSchema.parse({ version: '1.3.7', ...options })).toMatchObject(options);
+  });
+  it.each([
+    { fileTrashPurgeLeaseHours: 25 },
+    { fileTrashPurgeLeaseHours: 0 },
+    { fileTrashWriteConcurrency: 0 },
+    { fileTrashWriteConcurrency: 1.5 },
+  ])('rejects invalid limits %p', (options) => {
+    expect(configSchema.safeParse({ version: '1.3.7', ...options }).success).toBe(false);
+  });
+});
+
+describe('configSchema fileTrashPurgeIntervalHours', () => {
+  it.each([
+    [undefined, 24],
+    [1, 1],
+    [12, 12],
+    [24, 24],
+  ])('loads %p as %p hours', (fileTrashPurgeIntervalHours, expected) => {
+    expect(
+      configSchema.parse({ version: '1.3.7', fileTrashPurgeIntervalHours })
+        .fileTrashPurgeIntervalHours,
+    ).toBe(expected);
+  });
+  it.each([0, 1.5, 25])(
+    'rejects %p hours with the invalid field name',
+    (fileTrashPurgeIntervalHours) => {
+      const result = configSchema.safeParse({ version: '1.3.7', fileTrashPurgeIntervalHours });
+      expect(result.error?.issues[0].path).toEqual(['fileTrashPurgeIntervalHours']);
+    },
+  );
 });
 
 describe('configSchema fileListLimit', () => {

@@ -346,12 +346,26 @@ describe('PermissionsController', () => {
       const res = createMockRes();
 
       req.config = {
-        config: { permissions: { maxWriteAttempts: 7, leaseTtlMs: 45000, leaseWaitMs: 1500 } },
+        config: {
+          permissions: {
+            maxWriteAttempts: 7,
+            leaseTtlMs: 45000,
+            leaseWaitMs: 1500,
+            leasePollMs: 75,
+            leaseIndexBuildWaitMs: 4500,
+          },
+        },
       };
       await updateResourcePermissions(req, res);
 
       expect(mockBulkUpdateResourcePermissions).toHaveBeenCalledWith(
-        expect.objectContaining({ maxWriteAttempts: 7, leaseTtlMs: 45000, leaseWaitMs: 1500 }),
+        expect.objectContaining({
+          maxWriteAttempts: 7,
+          leaseTtlMs: 45000,
+          leaseWaitMs: 1500,
+          leasePollMs: 75,
+          leaseIndexBuildWaitMs: 4500,
+        }),
       );
       expect(mockRecordAuditEntry).toHaveBeenCalledWith(
         expect.objectContaining({

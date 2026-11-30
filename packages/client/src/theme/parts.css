@@ -33,6 +33,25 @@
   width: 2rem;
 }
 
+/* A hairline ring inside a round avatar, in the theme's stroke ink, so an image with a light edge
+   still reads as a circle. Drawn on a pseudo-element so the image itself is not resized. */
+.avatar-stroke {
+  position: relative;
+}
+.avatar-stroke::after {
+  border-radius: 9999px;
+  bottom: 0;
+  box-shadow:
+    var(--tw-ring-offset-shadow, 0 0 transparent),
+    var(--tw-ring-shadow, 0 0 transparent),
+    inset 0 0 0 1px rgb(var(--stroke-ink) / var(--stroke-ink-alpha));
+  content: '';
+  left: 0;
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
 .tool-status-text {
   font-size: calc(0.9 * var(--markdown-font-size, var(--font-size-base, 1rem)));
   line-height: calc(1.25 * 0.9 * var(--markdown-font-size, var(--font-size-base, 1rem)));
@@ -150,6 +169,36 @@
 @media (prefers-reduced-motion: reduce) {
   .shimmer-clip {
     display: none;
+  }
+}
+
+/* Firefox does not keep the two transforms in step once the band carries a
+   mask: the copy's glyphs lurch away from the glyphs under them and snap back,
+   several pixels on a short label and tens on a long one. Chromium holds the
+   pair to a fraction of a pixel, and so does Firefox when the band has no mask.
+   Firefox therefore leaves the band still and unmasked, and slides the mask
+   over the copy itself with the same stops, speed and phase: one animation, and
+   no second transform to drift from. The mask is two labels wide and repeats,
+   so 200% to 0% moves it one image width, the period of the sweep. */
+@supports (-moz-appearance: none) {
+  @keyframes shimmer-mask {
+    from {
+      mask-position: 200% 0;
+    }
+    to {
+      mask-position: 0% 0;
+    }
+  }
+
+  .shimmer-band {
+    -webkit-mask: none;
+    mask: none;
+    animation: none;
+  }
+
+  .shimmer-copy {
+    mask: var(--shimmer-mask) 0 0 / 200% 100% repeat-x;
+    animation: shimmer-mask 2s linear infinite;
   }
 }
 

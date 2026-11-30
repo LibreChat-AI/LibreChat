@@ -15,12 +15,14 @@ const {
   buildMessageFiles,
   getReferencedQuotes,
   resolveTitleTiming,
+  completedOutcome,
   GenerationJobManager,
   getTrustedNewConversationId,
   buildGenerationStartedResponse,
   createConvoPersistenceSignal,
   recoverTurnMessageReference,
   filterPersistableAbortContent,
+  createChatFinalization,
   decrementPendingRequest,
   sanitizeMessageForTransmit,
   checkAndIncrementPendingRequest,
@@ -83,8 +85,10 @@ const {
 } = require('~/server/services/MCPRequestContext');
 const { logViolation } = require('~/cache');
 const { recordScheduleOutcome, isScheduleLive } = require('~/server/services/Schedules');
+const settleTriggeredRun = require('~/server/services/Events/settle');
 const {
   saveMessage,
+  settleCompactionSnapshot,
   saveConvo,
   getMessages,
   getConvo,
@@ -390,6 +394,7 @@ async function saveErrorTurn(
     errorText,
     liveUserMessage,
     liveResponseMessageId,
+    receivedContent,
     runCreated = false,
     sender,
     initialAgentId,
@@ -500,7 +505,7 @@ async function saveErrorTurn(
         ),
     });
     if (settlement.covered) {
-      return;
+      return settlement.conversation;
     }
     /** The settlement names the error row's id, so an anchor-shaped
      *  collision can never overwrite the anchor. */
@@ -552,7 +557,7 @@ async function saveErrorTurn(
         error: true,
         unfinished: false,
         isCreatedByUser: false,
-        ...resolveFailedTurnContent(req.body, errorText),
+        ...resolveFailedTurnContent(req.body, errorText, receivedContent),
       },
       { context },
     );
@@ -602,7 +607,7 @@ async function saveErrorTurn(
     );
     /* A failed run still persisted an assistant message, and a user on another device has no
        other way to learn the turn ended. */
-    await announceErrorTurn(
+    return await announceErrorTurn(
       { stampConvoLastResponse },
       {
         userId,
@@ -1603,7 +1608,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
   let scheduleTerminalOutcomeRecorded = false;
   const settleScheduledRun = async ({ status, error, clearConversationId = false }) => {
     if (!scheduleId) {
-      return true;
+      return settleTriggeredRun(req, {
+        status,
+        error,
+        conversationId,
+        jobCreatedAt,
+        clearConversationId,
+        checkpointNamespace: client?.checkpointNamespace,
+      });
     }
     if (status !== 'requires_action' && scheduleTerminalOutcomeRecorded) {
       return true;
@@ -1676,7 +1688,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     const endpointIconURL = getEndpointIconURL(req, endpointOption);
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
-    req._messageTrigger = toMessageTrigger(executionContext);
+    req._messageTrigger = toMessageTrigger(executionContext, req);
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
       : stampMessageTrigger(
@@ -1840,19 +1852,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         status: 409,
       });
     }
-    if (
-      providerExecutionId &&
-      !(await GenerationJobManager.beginProviderExecution(
-        streamId,
-        jobCreatedAt,
-        providerExecutionId,
-      ))
-    ) {
-      throw Object.assign(new Error('Generation stopped before provider startup'), {
-        code: 'RUN_REPLACED',
-        status: 409,
-      });
-    }
+    const finalization = createChatFinalization({
+      jobs: GenerationJobManager,
+      config: req.config?.endpoints?.agents,
+      streamId,
+      createdAt: jobCreatedAt,
+      provider: providerExecutionId,
+      signal: job.abortController.signal,
+    });
+    await finalization.begin();
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
     req._resumableStreamId = streamId;
@@ -1914,9 +1922,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     // The response closes normally after res.json(), which is not an abort condition.
     // Abort handling is done through GenerationJobManager via the SSE stream connection.
 
-    // Track if partial response was already saved to avoid duplicates
-    let partialResponseSaved = false;
-
     /**
      * Listen for all subscribers leaving to save partial response.
      * This ensures the response is saved to DB even if all clients disconnect
@@ -1958,7 +1963,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           conversationId: responseConversationId,
           anchorMessageId: resumeState.userMessage.messageId,
           responseMessageId,
-          liveSaved: partialResponseSaved,
           getMessages,
           onReadError: (error) =>
             logger.error('[ResumableAgentController] Error planning partial response:', error),
@@ -1971,7 +1975,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         return;
       }
 
-      partialResponseSaved = true;
       /** The run publishes its calibration and fading tiers onto the job; a
        * partial response saved on disconnect must carry them like the Stop and
        * pause paths do, or a turn continued from it re-derives its provider
@@ -2006,7 +2009,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           req?.resolvedConversation?.isTemporary ??
           req?.body?.isTemporary;
         const savePartialMessage = () =>
-          saveMessage(
+          disconnectSnapshots.save(
+            saveMessage,
             {
               userId,
               isTemporary,
@@ -2015,16 +2019,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               interfaceConfig: req?.config?.interfaceConfig,
             },
             partialMessage,
-            {
-              context: 'api/server/controllers/agents/request.js - partial response on disconnect',
-            },
           );
 
         const savedPartialMessage = tenantId
           ? await tenantStorage.run({ tenantId, userId }, savePartialMessage)
           : await savePartialMessage();
         if (!savedPartialMessage) {
-          throw new Error('Partial response could not be persisted after disconnect');
+          return;
         }
 
         const announcePromotion = () =>
@@ -2044,11 +2045,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         );
       } catch (error) {
         logger.error('[ResumableAgentController] Error saving partial response:', error);
-        // Reset flag so we can try again if subscribers reconnect and leave again
-        partialResponseSaved = false;
       }
     };
     const disconnectSnapshots = createDisconnectSnapshotQueue({
+      owner: {
+        streamId,
+        createdAt: jobCreatedAt,
+        tenantId,
+        readJob: () => GenerationJobManager.getJobStore().getJob(streamId),
+        settle: settleCompactionSnapshot,
+      },
       isCompaction,
       persist: persistDisconnectSnapshot,
       readContent: async () =>
@@ -2275,7 +2281,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
      * response write. A lost claim returns false, and BaseClient skips that
      * stale `unfinished:false` write entirely. The fallback invocation below
      * supports test/custom clients that do not derive from BaseClient. */
-    const claimBeforeResponsePersistence = async () => {
+    const claimBeforeResponsePersistence = async (response) => {
       if (terminalPersistenceChecked) {
         return terminalClaim != null;
       }
@@ -2293,13 +2299,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         (preemptStats?.emptyBoundaries ?? 0) > 0 ||
         client?.run?.getHaltReason?.() === 'preempt_incomplete';
       stepLimitReached = client?.stepLimitReached === true;
-      terminalClaim = await GenerationJobManager.claimTerminalJob(
-        streamId,
-        terminalWasAborted ? 'aborted' : 'complete',
-        undefined,
-        jobCreatedAt,
-        { persistencePending: true },
-      );
+      terminalClaim = await finalization.claim(response);
       return terminalClaim != null;
     };
     const disposeBackgroundClient = () => {
@@ -2776,6 +2776,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             clientRequestId,
             generationId: streamId,
             generationCreatedAt: jobCreatedAt,
+            userMessageId: preallocatedUserMessageId,
+            responseMessageId: preallocatedResponseMessageId,
           });
           sendGenerationStarted();
         }
@@ -3015,7 +3017,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         // BaseClient invokes this before starting its response write. Custom
         // clients/tests may return a database promise directly, so keep the
         // controller-side fallback before awaiting that promise.
-        await claimBeforeResponsePersistence();
+        await claimBeforeResponsePersistence(response);
 
         const endpoint = endpointOption.endpoint;
         response.endpoint = endpoint;
@@ -3249,18 +3251,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           await titleEventPromise;
         }
 
-        let scheduleCompletionError;
-        if (terminalWasAborted) {
-          scheduleCompletionError = 'Scheduled run was stopped';
-        } else if (preemptIncomplete) {
-          scheduleCompletionError = 'Scheduled run was interrupted before completion';
-        } else if (stepLimitReached) {
-          scheduleCompletionError = 'Scheduled run reached its tool call limit before completion';
-        }
-        await settleScheduledRun({
-          status: responseIsUnfinished ? 'interrupted' : 'success',
-          ...(scheduleCompletionError != null && { error: scheduleCompletionError }),
-        });
+        await settleScheduledRun(
+          completedOutcome({
+            stopped: terminalWasAborted,
+            preempted: preemptIncomplete,
+            stepLimit: stepLimitReached,
+            content: response.content,
+          }),
+        );
 
         let terminalPublicationStarted = false;
         try {
@@ -3438,7 +3436,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             error,
           );
           startupTelemetry?.end('error', error);
-        } else if (job.abortController.signal.aborted || error.message?.includes('abort')) {
+        } else if (finalization.stopped(error)) {
           ownsScheduledFailure = true;
           logger.debug(`[ResumableAgentController] Generation aborted for ${streamId}`);
           startupTelemetry?.end('aborted');
@@ -3454,8 +3452,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             // completeJob first wins running -> error and atomically parks
             // steers, then publishes. A competing abort/pause emits nothing.
             ownsScheduledFailure =
-              (await GenerationJobManager.completeJob(streamId, generationError, jobCreatedAt, {
-                beforeErrorPublication: () =>
+              (await finalization.fail(
+                generationError,
+                () => client?.contentParts,
+                (receivedContent) =>
                   savePrivateTextErrorTurn(req, error, () =>
                     saveErrorTurn(req, {
                       conversationId,
@@ -3464,13 +3464,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
                       errorText: generationError,
                       liveUserMessage: userMessage,
                       liveResponseMessageId,
+                      receivedContent,
                       runCreated: client?.run != null,
                       sender: client?.sender,
                       initialAgentId: verifiedInitialAgentId,
                     }),
                   ),
-                beforeTerminalCleanup: disconnectSnapshots.settle,
-              })) === true;
+                disconnectSnapshots.settle,
+              )) === true;
             /** A true completion means this owner won the terminal CAS and
              * the beforeErrorPublication barrier above finished. Only that
              * combination proves the failed-turn rows are durable enough to
@@ -3556,14 +3557,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       })
       .finally(async () => {
         await Promise.allSettled([immediateTitlePromise, trailingWritePromise].filter(Boolean));
-        if (providerExecutionId) {
-          await GenerationJobManager.markProviderExecutionDrained?.(
-            streamId,
-            jobCreatedAt,
-            providerExecutionId,
-          );
-        }
-        await releaseEventChildLease?.();
+        await finalization.drain(releaseEventChildLease);
       })
       .catch((drainError) => {
         logger.warn(

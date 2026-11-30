@@ -53,7 +53,13 @@ import {
   setFileConfigRegexCompiler,
 } from 'librechat-data-provider';
 import type { AppConfig, IMongoFile } from '@librechat/data-schemas';
-import type { Agent, TFile, FiltersConfig, AgentInstructionsPrompt } from 'librechat-data-provider';
+import type {
+  Agent,
+  TFile,
+  TModelSpec,
+  FiltersConfig,
+  AgentInstructionsPrompt,
+} from 'librechat-data-provider';
 import type { ServerRequest, InitializeResultBase, EndpointTokenConfig } from '~/types';
 import type { ResolveLinkedInstructions } from '../instructions/linked';
 import type { InitializeAgentDbMethods } from '../initialize';
@@ -694,19 +700,25 @@ describe('initializeAgent: ChatProject context', () => {
     agent._id = 'mongo-graph-agent';
     agent.instructions = 'Graph Agent instructions.';
     agent.tools = [Tools.file_search];
-    req.config = projectRuntime().appConfig;
+    const runtime = projectRuntime();
+    runtime.appConfig.endpoints = {
+      ...runtime.appConfig.endpoints,
+      agents: { capabilities: [AgentCapabilities.file_search, AgentCapabilities.subagent_graphs] },
+    };
+    req.config = runtime.appConfig;
     req.chatProjectContext = projectContext;
     const getProjectFiles = jest.fn().mockResolvedValue([canonicalFile]);
     const projectDb = { ...db, getProjectFiles };
     const primaryConfig: GraphSubagentHostConfig = await initializeAgent(
       {
-        runtime: projectRuntime(),
+        runtime,
         agent: {
           ...agent,
           id: 'primary-agent',
           tools: [],
           subagents: {
-            enabled: true,
+            enabled: false,
+            graphsEnabled: true,
             graphs: [
               {
                 type: 'team',
@@ -2933,13 +2945,18 @@ describe('initializeAgent — maxContextTokens', () => {
     expect(result.maxContextTokens).toBe(userValue);
   });
 
-  it('sets baseContextTokens to agentMaxContextNum minus maxOutputTokensNum', async () => {
-    const modelDefault = 200000;
-    const maxOutputTokens = 4096;
+  it.each`
+    scenario                          | maxContextTokens | expected
+    ${'no explicit limit'}            | ${undefined}     | ${163_488}
+    ${'zero is not a limit'}          | ${0}             | ${163_488}
+    ${'limit equals model window'}    | ${200_000}       | ${163_488}
+    ${'limit exceeds model window'}   | ${250_000}       | ${163_488}
+    ${'limit below the input budget'} | ${50_000}        | ${50_000}
+  `('sets the raw input budget with $scenario', async ({ maxContextTokens, expected }) => {
     const { agent, req, res, loadTools, db } = createMocks({
-      maxContextTokens: undefined,
-      modelDefault,
-      maxOutputTokens,
+      maxContextTokens,
+      modelDefault: 200_000,
+      maxOutputTokens: 36_512,
     });
 
     const result = await initializeAgent(
@@ -2955,7 +2972,55 @@ describe('initializeAgent — maxContextTokens', () => {
       db,
     );
 
-    expect(result.baseContextTokens).toBe(modelDefault - maxOutputTokens);
+    expect(result.baseContextTokens).toBe(expected);
+  });
+
+  it('uses the explicit window when model context is unknown', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      maxContextTokens: 200_000,
+      maxOutputTokens: 36_512,
+    });
+    mockGetModelMaxTokens.mockReturnValueOnce(undefined);
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.baseContextTokens).toBe(163_488);
+  });
+
+  it('caps the raw input budget at the provider input limit', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: Providers.GOOGLE,
+      model: 'gemini-4-hydrogen',
+      modelDefault: 1_048_576,
+      maxContextTokens: 1_000_000,
+      maxOutputTokens: 0,
+    });
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.GOOGLE]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.baseContextTokens).toBe(983_040);
   });
 
   it('clamps maxContextTokens to at least 1024 for tiny models', async () => {
@@ -8102,5 +8167,86 @@ describe('initializeAgent — files the conversation leaves out', () => {
 
     expect(getToolFilesByIds.mock.calls[0][0]).toEqual([kept.file_id, left.file_id]);
     expect(result).not.toHaveProperty('excludedFiles');
+  });
+});
+
+describe('initializeAgent: image input declarations', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const initializeOn = async (
+    customEndpointConfig: Record<string, unknown>,
+    modelSpec?: TModelSpec,
+    textOnly?: boolean,
+  ) => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: 'LiteLLM',
+      overrideProvider: Providers.OPENAI,
+      model: 'qwen3',
+    });
+    agent.text_only = textOnly;
+    mockGetProviderConfig.mockReturnValue({
+      getOptions: jest.fn().mockResolvedValue({ llmConfig: { model: 'qwen3' } }),
+      overrideProvider: Providers.OPENAI,
+      customEndpointConfig,
+    });
+    return initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        modelSpec,
+        allowedProviders: new Set([Providers.OPENAI, 'LiteLLM']),
+        isInitialAgent: true,
+      },
+      db,
+    );
+  };
+
+  it("declares the agent's model text-only from its entry in the custom endpoint", async () => {
+    const result = await initializeOn({
+      name: 'LiteLLM',
+      models: { default: ['gpt-4o', { name: 'qwen3', vision: false }] },
+    });
+
+    expect(result.vision).toBe(false);
+  });
+
+  it('lets the model spec the agent runs under outrank its endpoint', async () => {
+    const result = await initializeOn(
+      { name: 'LiteLLM', vision: false, models: { default: ['qwen3'] } },
+      {
+        name: 'qwen',
+        label: 'Qwen',
+        vision: true,
+        preset: { endpoint: 'LiteLLM', model: 'qwen3' },
+      } as TModelSpec,
+    );
+
+    expect(result.vision).toBe(true);
+  });
+
+  it("lets the agent's own text-only switch outrank its spec and endpoint", async () => {
+    const result = await initializeOn(
+      { name: 'LiteLLM', vision: true, models: { default: ['qwen3'] } },
+      {
+        name: 'qwen',
+        label: 'Qwen',
+        vision: true,
+        preset: { endpoint: 'LiteLLM', model: 'qwen3' },
+      } as TModelSpec,
+      true,
+    );
+
+    expect(result.vision).toBe(false);
+  });
+
+  it('declares nothing when the configuration says nothing', async () => {
+    const result = await initializeOn({ name: 'LiteLLM', models: { default: ['qwen3'] } });
+
+    expect(result).not.toHaveProperty('vision');
   });
 });

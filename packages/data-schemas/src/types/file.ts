@@ -161,6 +161,11 @@ export type RunArtifactClaim = {
 };
 
 export interface IMongoFile extends Omit<Document, 'model'> {
+  trashedAt?: Date;
+  trashUploadExpiry?: Date;
+  purgeAfter?: Date;
+  purgeStartedAt?: Date;
+  purgeRetryable?: boolean;
   user: Types.ObjectId;
   conversationId?: string;
   messageId?: string;
@@ -209,6 +214,7 @@ export interface IMongoFile extends Omit<Document, 'model'> {
    */
   previewRevision?: string;
   filename: string;
+  originalName?: string;
   filepath: string;
   storageKey?: string;
   storageRegion?: string;

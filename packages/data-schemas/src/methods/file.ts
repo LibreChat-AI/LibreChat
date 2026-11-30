@@ -3,6 +3,9 @@ import { createHash } from 'crypto';
 import { EToolResources, FileContext, FileSources, getCodeEnvRefs } from 'librechat-data-provider';
 import type {
   TFile,
+  FilePage,
+  FilePageOptions,
+  FileCatalogFilter,
   CodeEnvRef,
   TFileWorkspaceImport,
   TFileWorkspaceImports,
@@ -24,9 +27,11 @@ import type {
   DeleteFilesResult,
 } from '~/types/file';
 import type { IChatProjectDocument } from '~/types';
+import { fileContentUpdate, writesFileContent } from './fileContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { readResponseArtifactCatalog } from './artifacts';
-import { fileContentUpdate } from './fileContent';
+import { detachPurgedMessageFile } from './messageFiles';
+import { createFileTrashMethods } from './fileTrash';
 import { escapeRegExp } from '~/utils/string';
 import logger from '../config/winston';
 
@@ -76,6 +81,8 @@ export type AvailableProjectFileRecord = {
   context?: string;
   user: string;
   tenantId?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
 };
 
 type AvailableProjectFileRecordSource = Pick<
@@ -93,6 +100,8 @@ type AvailableProjectFileRecordSource = Pick<
   | 'context'
   | 'user'
   | 'tenantId'
+  | 'createdAt'
+  | 'updatedAt'
 >;
 
 function normalizeAvailableProjectFileRecord(
@@ -124,6 +133,8 @@ function normalizeAvailableProjectFileRecord(
     ...(file.context !== undefined ? { context: file.context } : {}),
     user: file.user.toString(),
     ...(file.tenantId !== undefined ? { tenantId: file.tenantId } : {}),
+    ...(file.createdAt !== undefined ? { createdAt: file.createdAt } : {}),
+    ...(file.updatedAt !== undefined ? { updatedAt: file.updatedAt } : {}),
   };
 }
 
@@ -404,8 +415,22 @@ function serializeRunArtifact(
   return { ...fields, user: user.toString(), ...(_id == null ? {} : { _id: String(_id) }) };
 }
 
+type CatalogOptions = FileCatalogFilter &
+  FilePageOptions & {
+    userId: string;
+    tenantId?: string;
+    limit: number;
+  };
+type CatalogRecord = Omit<TFile, '_id' | 'user' | 'updatedAt'> & {
+  _id: Types.ObjectId;
+  user: Types.ObjectId;
+  updatedAt?: Date;
+};
+
 /** Factory function that takes mongoose instance and returns the file methods */
-export function createFileMethods(mongoose: typeof import('mongoose')): {
+export function createFileMethods(mongoose: typeof import('mongoose')): ReturnType<
+  typeof createFileTrashMethods
+> & {
   getRunFileCandidates: (
     fileIds: readonly string[],
     tenantId?: string | null,
@@ -420,11 +445,13 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     query: ResponseArtifactQuery,
   ) => Promise<ResponseArtifactFile[] | null>;
   findFileById: (file_id: string, options?: Record<string, unknown>) => Promise<IMongoFile | null>;
+  listCatalogFiles: (options: CatalogOptions) => Promise<FilePage<TFile>>;
   getFiles: (
     filter: FilterQuery<IMongoFile>,
     _sortOptions?: Record<string, SortOrder> | null,
     selectFields?: Record<string, 0 | 1> | string | null,
     limit?: number | null,
+    options?: { includeTrashed?: boolean },
   ) => Promise<IMongoFile[] | null>;
   getProjectFiles: (options: ProjectFilesOptions) => Promise<ProjectFileRecord[]>;
   getAvailableProjectFiles: (
@@ -532,6 +559,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     }
     const File = mongoose.models.File as Model<IMongoFile>;
     const query = File.find({
+      trashedAt: null,
       file_id: { $in: fileIds },
       tenantId: tenantId ?? null,
     });
@@ -552,13 +580,16 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
 
   async function findRunArtifactFile(scope: RunArtifactScope): Promise<RunArtifactFile | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
-    const file = await File.findOne(runArtifactIdentityFilter(scope)).lean<RunArtifactDocument>();
+    const file = await File.findOne({
+      ...runArtifactIdentityFilter(scope),
+      trashedAt: null,
+    }).lean<RunArtifactDocument>();
     return file == null ? null : serializeRunArtifact(file, scope);
   }
 
   async function listRunArtifacts(scope: RunArtifactRunScope): Promise<RunArtifactFile[]> {
     const File = mongoose.models.File as Model<IMongoFile>;
-    const files = await File.find(runArtifactFilter(scope))
+    const files = await File.find({ ...runArtifactFilter(scope), trashedAt: null })
       .sort({ createdAt: 1, file_id: 1 })
       .lean<RunArtifactDocument[]>();
     return files.map((file) => serializeRunArtifact(file));
@@ -689,10 +720,11 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     _sortOptions?: Record<string, SortOrder> | null,
     selectFields?: string | Record<string, 0 | 1> | null | undefined,
     limit?: number | null,
+    options?: { includeTrashed?: boolean },
   ): Promise<IMongoFile[] | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const sortOptions = { updatedAt: -1 as SortOrder, ..._sortOptions };
-    const query = File.find(filter);
+    const query = File.find(options?.includeTrashed ? filter : { ...filter, trashedAt: null });
     if (selectFields != null) {
       query.select(selectFields);
     } else {
@@ -703,6 +735,44 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     }
     return await query.sort(sortOptions).lean<IMongoFile[]>();
   }
+  async function listCatalogFiles({
+    userId,
+    tenantId,
+    limit,
+    before,
+    view,
+    search,
+  }: CatalogOptions) {
+    const date = before && before.time >= 0 ? new Date(before.time) : null;
+    const filter = {
+      user: userId,
+      tenantId: tenantId || null,
+      trashedAt: null,
+      ...(search && { filename: { $regex: escapeRegExp(search), $options: 'i' } }),
+      ...(view === 'images' && { type: /^image\// }),
+      ...(view === 'documents' && { type: { $not: /^(image|audio|video)\// } }),
+      ...(before && {
+        $or: [
+          ...(date ? [{ updatedAt: { $lt: date } }, { updatedAt: null }] : []),
+          { updatedAt: date, _id: { $lt: new Types.ObjectId(before.id) } },
+        ],
+      }),
+    };
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const files = await File.find(filter)
+      .select({ text: 0 })
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .lean<CatalogRecord[]>();
+    const more = files.length > limit;
+    if (more) files.pop();
+    const last = files[files.length - 1];
+    return {
+      files: files.map((file) => ({ ...file, _id: String(file._id), user: String(file.user) })),
+      nextCursor: more ? `${last.updatedAt?.getTime() ?? -1}.${last._id}` : null,
+    };
+  }
+
   async function getProjectFiles({
     fileIds,
     userId,
@@ -711,6 +781,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
   }: ProjectFilesOptions): Promise<ProjectFileRecord[]> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const query = File.find({
+      trashedAt: null,
       file_id: { $in: fileIds },
       user: userId,
       $or: [{ embedded: true }, { 'metadata.searchDestination': true }],
@@ -766,6 +837,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     const decodedCursor = parseAvailableProjectFilesCursor(cursor);
     const filters: FilterQuery<IMongoFile>[] = [
       {
+        trashedAt: null,
         user: userId,
         tenantId: tenantId != null && tenantId !== '' ? tenantId : null,
         $or: [{ embedded: true }, { 'metadata.searchDestination': true }],
@@ -804,6 +876,8 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
         context: 1,
         user: 1,
         tenantId: 1,
+        createdAt: 1,
+        updatedAt: 1,
       })
       .sort({ _id: -1 })
       .limit(limit + 1)
@@ -846,6 +920,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
   ): Promise<IMongoFile[]> {
     const File = mongoose.models.File as Model<IMongoFile>;
     return await File.find({
+      trashedAt: null,
       expiredAt: { $ne: null, $lte: now },
       $or: [{ deletionRetryAt: null }, { deletionRetryAt: { $lte: now } }],
     })
@@ -1312,8 +1387,9 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
    * same `file_id` overwriting a newer turn's record on cross-turn
    * filename reuse.
    *
-   * Content timestamps advance only when the caller actually writes a
-   * field. Clearing the upload TTL alone is bookkeeping: image reuse
+   * Content timestamps advance only when the caller writes a content
+   * field (see `writesFileContent`). Clearing the upload TTL, or writing
+   * only bookkeeping such as `usage`, is not a content write: image reuse
    * calls this with nothing but the id on every turn, and consumers that
    * fingerprint content by `updatedAt` (Project resume compatibility)
    * would otherwise read a new version and reject an approved turn.
@@ -1329,16 +1405,14 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     extraFilter?: FilterQuery<IMongoFile>,
   ): Promise<IMongoFile | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
-    const { file_id, ...update } = data;
-    const updateOperation = {
-      ...fileContentUpdate(update),
-      $unset: { expiresAt: '' },
-    };
+    const { file_id, ...fields } = data;
+    const update = fileContentUpdate(fields);
     const query: FilterQuery<IMongoFile> = extraFilter ? { file_id, ...extraFilter } : { file_id };
-    return File.findOneAndUpdate(query, updateOperation, {
-      new: true,
-      timestamps: Object.keys(update).length > 0,
-    }).lean<IMongoFile>();
+    return File.findOneAndUpdate(
+      query,
+      { ...update, $unset: { expiresAt: '' } },
+      { new: true, timestamps: writesFileContent(update) },
+    ).lean<IMongoFile>();
   }
 
   /** Background outputs commit only while their dispatch still owns the claimed filename. */
@@ -1660,7 +1734,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
       ? withOwnerScope({ file_id }, { userId: user, tenantId })
       : { file_id };
     /** Usage and temporary-upload cleanup are bookkeeping, not content writes. */
-    return File.findOneAndUpdate(query, updateOperation, {
+    return File.findOneAndUpdate({ ...query, trashedAt: null }, updateOperation, {
       new: true,
       timestamps: false,
     }).lean<IMongoFile>();
@@ -1781,8 +1855,11 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
       });
       const deleteQuery = { $or: scopes.map(fileStorageCleanupFilter) };
       const candidates = await File.find(deleteQuery)
-        .select({ _id: 1, file_id: 1, user: 1, tenantId: 1 })
-        .lean<Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId'>[]>();
+        .select({ _id: 1, file_id: 1, user: 1, tenantId: 1, trashedAt: 1 })
+        .lean<Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId' | 'trashedAt'>[]>();
+      for (const file of candidates) {
+        if (file.trashedAt) await detachPurgedMessageFile(mongoose, file);
+      }
       const result = await File.deleteMany({
         ...deleteQuery,
         _id: { $in: candidates.map((file) => file._id) },
@@ -2023,6 +2100,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
   }
 
   return {
+    ...createFileTrashMethods(mongoose),
     getRunFileCandidates,
     claimRunArtifactFile,
     publishRunArtifactFile,
@@ -2031,6 +2109,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     readResponseArtifacts: (scope, query) => readResponseArtifactCatalog(mongoose, scope, query),
     findFileById,
     getFiles,
+    listCatalogFiles,
     getProjectFiles,
     getAvailableProjectFiles,
     getExpiredFiles,

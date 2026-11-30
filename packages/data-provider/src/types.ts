@@ -1350,7 +1350,12 @@ export type TPromptResolveErrorCode =
   | 'upstream'
   | 'invalid_response';
 
-export type TCustomConfigSpeechResponse = { [key: string]: string };
+export type TCustomConfigSpeechResponse = {
+  [key: string]: string | number | boolean | undefined;
+  cacheMaxEntries?: number;
+  engineTTS?: string;
+  engineSTT?: string;
+};
 
 export type TUserTermsResponse = {
   termsAccepted: boolean;
@@ -1362,7 +1367,7 @@ export type TAcceptTermsResponse = {
   termsAcceptedAt: Date | string;
 };
 
-export type TBannerResponse = TBanner | null;
+export type TBannerResponse = Pick<TBanner, 'bannerId' | 'message' | 'persistable'> | null;
 
 export type TUpdateFeedbackRequest = {
   feedback?: TMinimalFeedback;

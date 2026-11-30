@@ -87,6 +87,35 @@ async function openPicker(page: Page): Promise<Locator> {
 }
 
 test.describe('project dialogs', () => {
+  test('sidebar Edit project returns to the open workspace draft @scenario:focus-draft', async ({
+    page,
+  }) => {
+    const project = await createProject(page, 'E2E Workspace Draft');
+    await page.goto(`/projects/${project.id}?edit=1`);
+    const name = page.getByRole('textbox', { name: 'Project name', exact: true });
+    const draft = `${project.name} draft`;
+    await name.fill(draft);
+    const openSidebar = page
+      .getByRole('main')
+      .getByRole('button', { name: 'Open sidebar', exact: true });
+    if (await openSidebar.isVisible()) {
+      await openSidebar.click();
+      await expect(page.getByTestId('close-sidebar-button')).toBeFocused();
+    }
+    const projects = page.getByRole('button', { name: 'Projects', exact: true });
+    if ((await projects.getAttribute('aria-expanded')) === 'false') {
+      await projects.click();
+    }
+    const row = page.locator('li').filter({
+      has: page.getByRole('button', { name: project.name, exact: true }),
+    });
+    await row.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue(draft);
+  });
+
   test('Edit project opens a dialog, saves, and restores focus on Escape @scenario:project-edit-opens-dialog', async ({
     page,
   }) => {

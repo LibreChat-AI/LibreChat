@@ -23,6 +23,7 @@ interface LocalDeleteRequest {
 }
 
 interface LocalFileDeleteDependencies {
+  hasOtherImageReference?: (userId: string, path: string, fileId: string) => Promise<boolean>;
   deleteRagFile: (args: {
     userId: string;
     file: LocalFile;
@@ -33,7 +34,11 @@ interface LocalFileDeleteDependencies {
 }
 
 /** Deletes only within the request owner's namespace, and reports storage failures to callers. */
-export function createLocalFileDeleter({ deleteRagFile, logger }: LocalFileDeleteDependencies) {
+export function createLocalFileDeleter({
+  deleteRagFile,
+  hasOtherImageReference,
+  logger,
+}: LocalFileDeleteDependencies) {
   const unlinkStoredFile = async (filepath: string) => {
     try {
       await unlink(filepath);
@@ -76,9 +81,11 @@ export function createLocalFileDeleter({ deleteRagFile, logger }: LocalFileDelet
       return;
     }
 
-    const parts = cleanFilepath.split(path.sep);
-    const subfolder = parts[1];
-    if (!subfolder && parts[0] === EModelEndpoint.agents) {
+    // Image URLs use forward slashes. Keep native parsing for legacy records.
+    const separator =
+      cleanFilepath.startsWith('/images/') && !cleanFilepath.includes('\\') ? '/' : path.sep;
+    const [base, subfolder] = cleanFilepath.split(separator, 2);
+    if (!subfolder && base === EModelEndpoint.agents) {
       if ((await deleteRagFile(ragParams)) === false) {
         throw new Error('Vector deletion was not confirmed');
       }
@@ -91,6 +98,12 @@ export function createLocalFileDeleter({ deleteRagFile, logger }: LocalFileDelet
     }
     if ((await deleteRagFile(ragParams)) === false) {
       throw new Error('Vector deletion was not confirmed');
+    }
+    if (
+      cleanFilepath.startsWith(`/images/${ownerId}/`) &&
+      (await hasOtherImageReference?.(ownerId, cleanFilepath, file.file_id))
+    ) {
+      return;
     }
     await unlinkStoredFile(filePath);
   };

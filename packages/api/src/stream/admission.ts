@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import type { GenerationPredecessorState, JobStatus } from './interfaces/IJobStore';
+import { getSafeErrorMetadata, getSafeErrorText } from '../utils/errors';
 import { JobPredecessorMismatchError } from './interfaces/IJobStore';
-import { getSafeErrorText } from '../utils/errors';
 
 const PREDECESSOR_MISMATCH_CODE: JobPredecessorMismatchError['code'] =
   'GENERATION_PREDECESSOR_MISMATCH';
@@ -55,6 +55,24 @@ function getPredecessorMismatchState(error: unknown): PredecessorMismatchState |
   };
 }
 
+/** The shape of the codes a subscription's host refuses a turn with. */
+const REFUSAL = /^[a-z_]{1,32}$/;
+
+/**
+ * The code of a turn a subscription's host refused, matched by its type's name and its code
+ * as the mismatch above is matched by code, never by what its message says: the run record
+ * refused it (it cannot hold the row yet, the delivery already has a run, the subscription
+ * is over its hourly cap), or the subscription or its grant did (it is off or was edited,
+ * its connection is not active, its owner lost the agent). Undefined for anything else,
+ * including the same grant failure raised for a schedule or an MCP server.
+ */
+function getRunRefusal(error: unknown): string | undefined {
+  if (error == null || typeof error !== 'object') return undefined;
+  if (!('name' in error) || error.name !== 'RunRefusal' || !('refusal' in error)) return undefined;
+  const { refusal } = error;
+  return typeof refusal === 'string' && REFUSAL.test(refusal) ? refusal : undefined;
+}
+
 /**
  * Logs why a resumable generation failed to start.
  *
@@ -62,13 +80,27 @@ function getPredecessorMismatchState(error: unknown): PredecessorMismatchState |
  * the store refused before replacing anything, an automatic continuation defers
  * without consuming an attempt, and a client restores its queued turn. Sibling
  * background-tool wake-ups for one conversation race this fence by design, so it
- * logs a concise warning. Every other initialization failure stays an error.
+ * logs a concise warning.
+ *
+ * A turn a subscription's host refused is expected too, and the host already logged it once,
+ * as a warning that names the subscription and what happened. A subscription that is off, or
+ * a deployment that cannot record runs yet, refuses every delivery that way, so it is not
+ * said again here above debug, and never with a stack or under the MCP label of the grant
+ * failure it extends. Every other initialization failure stays an error, a grant refusal
+ * for a schedule or an MCP server included.
  */
 export function logGenerationStartFailure(
   error: unknown,
   context: GenerationStartFailureContext,
 ): void {
   const currentJob = getPredecessorMismatchState(error);
+  const refusal = currentJob === undefined ? getRunRefusal(error) : undefined;
+  if (refusal !== undefined) {
+    logger.debug(
+      `[ResumableAgentController] Run refused before it started (${refusal}): ${context.streamId}`,
+    );
+    return;
+  }
   if (currentJob === undefined) {
     logger.error(`[ResumableAgentController] Initialization error: ${getSafeErrorText(error)}`);
     return;
@@ -89,4 +121,18 @@ export function logGenerationStartFailure(
     ...(currentJob.status != null && { currentStatus: currentJob.status }),
     ...(currentJob.verified === false && { verified: false }),
   });
+}
+
+/**
+ * Logs why a paused generation failed to resume. A turn a subscription's host refused, such
+ * as the resume of a run whose subscription was turned off while it waited, was logged once
+ * by that host and is not said again above debug. Every other failure is the error it was.
+ */
+export function logGenerationResumeFailure(error: unknown, streamId: string): void {
+  const refusal = getRunRefusal(error);
+  if (refusal !== undefined) {
+    logger.debug(`[ResumeAgentController] Resume refused (${refusal}): ${streamId}`);
+    return;
+  }
+  logger.error('[ResumeAgentController] Resume failed', getSafeErrorMetadata(error));
 }

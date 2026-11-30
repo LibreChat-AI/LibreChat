@@ -282,7 +282,7 @@ export default function ProjectWorkspace() {
           aria-label={localize('com_ui_project_edit_instructions')}
           onClick={() => setIsInstructionsOpen(true)}
         >
-          <Pencil className="size-4" aria-hidden="true" />
+          <Pencil className="size-theme-icon" aria-hidden="true" />
           {localize('com_ui_edit')}
         </Button>
       </div>
@@ -448,7 +448,7 @@ export default function ProjectWorkspace() {
             onClick={() => navigate('/projects')}
             className="-ms-1.5"
           >
-            <ArrowLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
+            <ArrowLeft className="size-theme-icon rtl:-scale-x-100" aria-hidden="true" />
             {localize('com_ui_all_projects')}
           </Button>
           <Button

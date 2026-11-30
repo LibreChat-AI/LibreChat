@@ -1,7 +1,7 @@
 import axios from 'axios';
 import yaml from 'js-yaml';
 import { createHash } from 'node:crypto';
-import { logger } from '@librechat/data-schemas';
+import { logger, normalizeLoadedConfig } from '@librechat/data-schemas';
 import {
   configSchema,
   persistenceConfigSchema,
@@ -365,6 +365,14 @@ export function createCustomConfigLoader({
             'https://www.librechat.ai/docs/configuration/librechat_yaml',
         );
       }
+      if (
+        !result.success &&
+        loadedConfig != null &&
+        typeof loadedConfig === 'object' &&
+        'outputProtection' in loadedConfig
+      ) {
+        throw new ConfigReloadError('Invalid configuration containing output protection');
+      }
       if (!result.success) {
         const message = `Invalid custom config file at ${configPath}:\n${JSON.stringify(result.error, null, 2)}`;
         logger.error(message);
@@ -408,11 +416,12 @@ export function createCustomConfigLoader({
       }
 
       const digest = hashCustomConfig(parsedConfig);
-      const customConfig = loadedConfig as TCustomConfig;
+      const input = loadedConfig as TCustomConfig;
       /** Expanded copies are discarded: AppService serves them, and the config stays as written. */
-      for (const endpoint of (customConfig.endpoints?.custom ?? []) as TEndpoint[]) {
+      for (const endpoint of (input.endpoints?.custom ?? []) as TEndpoint[]) {
         expandCustomEndpoint(endpoint);
       }
+      const customConfig = normalizeLoadedConfig(input, result.data);
       if (result.data.modelSpecs) {
         customConfig.modelSpecs = result.data.modelSpecs;
       }

@@ -1,0 +1,651 @@
+import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Permissions, PermissionTypes } from 'librechat-data-provider';
+import {
+  runAsSystem,
+  createModels,
+  createMethods,
+  createWatches,
+  createTriggerRuns,
+  createConnections,
+  createSubscriptions,
+  createSubscriptionGrantStorage,
+} from '@librechat/data-schemas';
+import type {
+  Subscriptions,
+  Connections,
+  AppConfig,
+  Watches,
+  IRole,
+  IUser,
+} from '@librechat/data-schemas';
+import type { Connection, Subscription, Watch } from 'librechat-data-provider';
+import type {
+  AgentTriggerDeliveryPersistence,
+  AgentTriggerServiceDeps,
+  AgentTriggerService,
+} from '~/agents/triggers/service';
+import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import type { AgentTriggerFetch } from '~/agents/triggers/host';
+import type { Delivery, RouteDeps } from './route';
+import type { SubscriptionHost } from './subject';
+import type { WindowSettings } from './settings';
+import type { Payload } from './fixtures.helper';
+import type { Occurrence } from './catalog';
+import {
+  set,
+  REPOSITORY_ID,
+  INSTALLATION_ID,
+  reviewSubmitted,
+  issueCommentCreated,
+  reviewCommentCreated,
+} from './fixtures.helper';
+import { createSubscriptionHost, subscriptionSubject, RunRefusal } from './subject';
+import { createAgentContinuationResolver } from '~/agents/triggers/continuation';
+import { createTriggerExecutionContext } from '~/agents/authority/context';
+import { createAgentTriggerService } from '~/agents/triggers/service';
+import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { __resetShutdownStateForTests } from '~/app/shutdown';
+import { createDeadLetters } from '~/agents/triggers/dead';
+import { createWatchContinueResolver } from './watch';
+import { getMCPRequestContext } from '~/mcp/request';
+import { placeRun } from '~/agents/authority/host';
+import { createRoute } from './route';
+import { normalize } from './catalog';
+import { itemKey } from './item';
+
+/**
+ * What becomes of a batch a subscription's window gathered once the engine dispatches it: the
+ * run it is counted as, the watching conversation it continues, and the dead letter it leaves.
+ * The trigger store, the engine, the trigger host, the watch resolver and the subscription
+ * host are the real ones. Only the chat route is played here, by a function that does what
+ * the route does with a trigger's request: answer that the generation started, then put the
+ * run under its subscription.
+ */
+
+const DB_SETUP_TIMEOUT_MS = 60_000;
+const OWNER = new mongoose.Types.ObjectId().toString();
+const AGENT = 'agent_root';
+const REVIEW = 'github.pull_request_review.submitted';
+const REVIEW_COMMENT = 'github.pull_request_review_comment.created';
+const COMMENT = 'github.issue_comment.created';
+const MINUTE = 60_000;
+/** Long enough for a burst to be stored, short enough to wait out. */
+const SHORT: WindowSettings = { defaultMs: 300, maxMs: MINUTE };
+const WATCHING = 'convo_watching';
+
+interface Row {
+  _id: mongoose.Types.ObjectId;
+  deliveryKey: string;
+  status: string;
+  attempts: number;
+  batchRootId?: mongoose.Types.ObjectId;
+  batchMemberIds?: mongoose.Types.ObjectId[];
+  lastError?: { code?: string };
+  envelope: AgentTriggerEnvelope;
+}
+
+/** A request the trigger host made to the chat route, as far as these tests read it. */
+interface Sent {
+  url: string;
+  user: { id: string; tenantId?: string };
+  body: {
+    text: string;
+    agent_id: string;
+    clientRequestId: string;
+    conversationId?: string;
+    parentMessageId?: string;
+    agentTrigger?: { detail?: Told };
+    agentEvent?: { detail?: Told };
+  };
+}
+
+interface Told {
+  text?: string;
+  watch?: string;
+  more?: Array<{ text?: string }>;
+}
+
+let server: MongoMemoryServer;
+let subscriptions: Subscriptions;
+let connections: Connections;
+let watches: Watches;
+let methods: ReturnType<typeof createMethods>;
+let host: SubscriptionHost;
+let service: AgentTriggerService | undefined;
+/** Every request the trigger host made, in order. */
+let sent: Sent[];
+/** How the chat route answers a request; a test replaces it to refuse one. */
+let answer: (request: Sent) => Response | undefined;
+/** What became of each run the chat route tried to put under its subscription. */
+let placed: Array<Promise<string>>;
+let digests = 0;
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+
+/** Puts a request's run under its subscription, as the chat route does once it has answered. */
+async function place(request: Sent): Promise<string> {
+  const req = { user: request.user, _isAgentTrigger: true as const, body: request.body };
+  try {
+    await placeRun([subscriptionSubject(() => host)], {
+      req,
+      context: getMCPRequestContext(req),
+      executionContext: createTriggerExecutionContext(req),
+    });
+    return 'placed';
+  } catch (error) {
+    if (error instanceof RunRefusal) return error.refusal;
+    throw error;
+  }
+}
+
+const chat: AgentTriggerFetch = async (url, init) => {
+  const token = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '') ?? '{}';
+  const request: Sent = {
+    url: String(url),
+    user: JSON.parse(token) as Sent['user'],
+    body: JSON.parse(String(init?.body)) as Sent['body'],
+  };
+  sent.push(request);
+  const refused = answer(request);
+  if (refused) return refused;
+  placed.push(place(request));
+  return json(200, {
+    status: 'started',
+    streamId: randomUUID(),
+    conversationId: request.body.conversationId ?? randomUUID(),
+    generationCreatedAt: Date.now(),
+  });
+};
+
+/** Starts the trigger service over the real store, with the chat route played by `chat`. */
+async function run(overrides: Partial<AgentTriggerServiceDeps> = {}): Promise<AgentTriggerService> {
+  const started = createAgentTriggerService({
+    methods: methods as ReturnType<typeof createMethods> & AgentTriggerDeliveryPersistence,
+    fetch: chat,
+    // The route reads who a trigger acts for from the token the host minted for it.
+    mintToken: (principal) =>
+      JSON.stringify({
+        id: principal.userId,
+        ...(principal.tenantId != null && { tenantId: principal.tenantId }),
+      }),
+    deliveryOptions: { concurrency: 4, tickMs: 5, retryBaseMs: 5 },
+    ...overrides,
+  });
+  await started.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+  service = started;
+  return started;
+}
+
+const route = (running: AgentTriggerService) =>
+  createRoute({
+    match: subscriptions.match,
+    enqueue: (envelope, options) => running.enqueue(envelope, options),
+    access: async () => 'write',
+    watches: {
+      following: watches.following,
+      subscription: (id) => runAsSystem(() => subscriptions.get(id)),
+    },
+  } satisfies RouteDeps);
+
+async function rows(): Promise<Row[]> {
+  return mongoose.models.AgentTriggerDelivery.find({}).sort({ _id: 1 }).lean<Row[]>();
+}
+
+const SETTLED = new Set(['succeeded', 'dead']);
+
+/**
+ * Waits until every delivery in the store has ended, and returns them. A root is settled in
+ * one write and the events gathered under it in the next, so the root alone is not waited on.
+ */
+async function ended(): Promise<Row[]> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const all = await rows();
+    if (all.length > 0 && all.every((row) => SETTLED.has(row.status))) {
+      await Promise.all(placed);
+      return all;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('the queued deliveries did not end');
+}
+
+/** Gives the engine time to run anything it still would, which should be nothing. */
+const idle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+async function bind(): Promise<Connection> {
+  const bound = await connections.bind({
+    provider: 'github',
+    installation: String(INSTALLATION_ID),
+    account: { id: '99', name: 'example-org' },
+    createdBy: OWNER,
+  });
+  if (!bound.ok) throw new Error('connection was not bound');
+  return bound.value;
+}
+
+const subscribe = (connection: Connection, overrides: Partial<Subscription> = {}) =>
+  subscriptions.create(OWNER, {
+    connection: connection.id,
+    agentId: AGENT,
+    events: [REVIEW, REVIEW_COMMENT, COMMENT],
+    target: 'new',
+    prompt: 'Read the event and act on it.',
+    actors: 'any',
+    bots: false,
+    enabled: true,
+    ...overrides,
+  });
+
+function read(event: string, body: Payload): Occurrence[] {
+  const outcome = normalize('github', event, body);
+  if (!outcome.ok) throw new Error(`fixture did not read: ${JSON.stringify(outcome.error)}`);
+  return outcome.value;
+}
+
+const at = (second: number) => `2025-11-18T10:00:${String(second).padStart(2, '0')}Z`;
+
+function review(second: number): Occurrence[] {
+  const body = reviewSubmitted();
+  set(body, 'review.submitted_at', at(second));
+  set(body, 'review.body', `review at ${second}`);
+  return read('pull_request_review', body);
+}
+
+function comment(second: number): Occurrence[] {
+  const body = issueCommentCreated();
+  set(body, 'comment.created_at', at(second));
+  set(body, 'comment.body', `comment at ${second}`);
+  return read('issue_comment', body);
+}
+
+function note(second: number): Occurrence[] {
+  const body = reviewCommentCreated();
+  set(body, 'comment.created_at', at(second));
+  set(body, 'comment.body', `note at ${second}`);
+  return read('pull_request_review_comment', body);
+}
+
+/** Routes a review and two comments, each its own signed delivery, inside one window. */
+async function burst(
+  running: AgentTriggerService,
+  connection: Delivery['connection'],
+  second: number,
+): Promise<string[]> {
+  const send = (occurrences: Occurrence[]) =>
+    route(running)({
+      verified: { digest: (++digests).toString(16).padStart(64, '0') },
+      occurrences,
+      connection,
+      window: SHORT,
+    });
+  // The review first, so it is the batch's root; the comments then join it in either order.
+  await send(review(second));
+  await Promise.all([send(comment(second + 1)), send(note(second + 2))]);
+  return [`review at ${second}`, `comment at ${second + 1}`, `note at ${second + 2}`];
+}
+
+/** The text of every event a request carried, sorted. */
+function carried(request: Sent): string[] {
+  const detail = request.body.agentTrigger?.detail ?? request.body.agentEvent?.detail;
+  return [detail?.text, ...(detail?.more ?? []).map((event) => event.text)].map(String).sort();
+}
+
+/** The subscription runs on record, oldest first. */
+async function recorded(): Promise<Array<{ deliveryKey: string; status: string }>> {
+  return mongoose.models.ScheduleRun.find({ kind: 'subscription' })
+    .sort({ _id: 1 })
+    .select('deliveryKey status -_id')
+    .lean<Array<{ deliveryKey: string; status: string }>>();
+}
+
+async function hourly(id: string): Promise<number | undefined> {
+  const stored = await mongoose.models.AgentEventSubscription.findOne({ id })
+    .select('usage')
+    .lean<{ usage?: { runs: number } }>();
+  return stored?.usage?.runs;
+}
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri(), { autoIndex: false });
+  createModels(mongoose);
+  methods = createMethods(mongoose);
+  await methods.ensureAgentTriggerDeliveryIndexes();
+  // The run record as the release that lets a subscription's runs be recorded leaves it: its
+  // own indexes, without the two that cover every row.
+  const runs = mongoose.models.ScheduleRun;
+  await runs.createIndexes();
+  for (const name of ['scheduleId_1_scheduledFor_1', 'scheduleId_1']) {
+    if (await runs.collection.indexExists(name)) await runs.collection.dropIndex(name);
+  }
+}, DB_SETUP_TIMEOUT_MS);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server?.stop();
+}, DB_SETUP_TIMEOUT_MS);
+
+beforeEach(async () => {
+  subscriptions = createSubscriptions(mongoose);
+  connections = createConnections(mongoose);
+  watches = createWatches(mongoose);
+  await Promise.all(
+    [
+      'AgentEventWatch',
+      'AgentEventSubscription',
+      'AgentEventConnection',
+      'AgentTriggerDelivery',
+      'AgentTriggerLaneSequence',
+      'ScheduleRun',
+      'Message',
+    ].map((name) => mongoose.models[name]?.deleteMany({})),
+  );
+  sent = [];
+  placed = [];
+  answer = () => undefined;
+  const unused = async (): Promise<never> => {
+    throw new Error('not read by a run that calls no tool');
+  };
+  host = createSubscriptionHost({
+    storage: createSubscriptionGrantStorage(mongoose),
+    getSubscription: subscriptions.get,
+    getConnection: connections.get,
+    findUser: async (id) => ({ id, role: 'USER' }) as IUser,
+    getRoleByName: async () =>
+      ({
+        permissions: { [PermissionTypes.AGENT_EVENTS]: { [Permissions.USE]: true } },
+      }) as IRole,
+    access: async () => 'ok',
+    runs: createTriggerRuns(mongoose),
+    usage: subscriptions,
+    jobs: { getJobStore: () => ({ getJob: async () => null }) },
+    enrollment: {
+      // Only the deployment's own settings are read for a run's bounds.
+      getAppConfig: async (options?: { baseOnly?: boolean }) =>
+        options?.baseOnly ? ({} as AppConfig) : unused(),
+      resolveGraphAccess: unused,
+      getNodes: unused,
+      getModelsConfig: unused,
+      ensureConfigServers: unused,
+      getServers: unused,
+    },
+  });
+});
+
+afterEach(async () => {
+  await service?.stop();
+  service = undefined;
+  __resetShutdownStateForTests();
+});
+
+describe('the hourly cap', () => {
+  it('counts a gathered burst as one run, and refuses the burst over the cap as one', async () => {
+    const running = await run();
+    const connection = await bind();
+    const subscription = await subscribe(connection, { cap: { perHour: 2 } });
+
+    // Six events in two bursts are two runs: both fit a cap of two.
+    const first = await burst(running, connection, 1);
+    await ended();
+    expect(sent).toHaveLength(1);
+    expect(carried(sent[0])).toEqual([...first].sort());
+    expect(await hourly(subscription.id)).toBe(1);
+
+    await burst(running, connection, 11);
+    await ended();
+    expect(sent).toHaveLength(2);
+    expect(await Promise.all(placed)).toEqual(['placed', 'placed']);
+    expect(await hourly(subscription.id)).toBe(2);
+
+    // The third burst is one run too many: it is refused once, as one run.
+    const third = await burst(running, connection, 21);
+    const all = await ended();
+    expect(sent).toHaveLength(3);
+    expect(carried(sent[2])).toEqual([...third].sort());
+    expect(await Promise.all(placed)).toEqual(['placed', 'placed', 'capped']);
+    expect(await hourly(subscription.id)).toBe(2);
+
+    // One record for each batch, under its root's delivery key: two runs and one skip.
+    const roots = all.filter((row) => row.batchRootId == null);
+    expect(roots).toHaveLength(3);
+    expect(await recorded()).toEqual([
+      { deliveryKey: roots[0].deliveryKey, status: 'started' },
+      { deliveryKey: roots[1].deliveryKey, status: 'started' },
+      { deliveryKey: roots[2].deliveryKey, status: 'skipped_cap' },
+    ]);
+    expect(sent.map((request) => request.body.clientRequestId)).toEqual(
+      roots.map((row) => row.deliveryKey),
+    );
+
+    // Every event of the refused burst is settled with its root: none is left to run alone
+    // later, when it would start a run of its own and be counted again.
+    expect(all).toHaveLength(9);
+    expect(all.map((row) => row.status)).toEqual(Array(9).fill('succeeded'));
+    const refused = all.filter((row) => String(row.batchRootId) === String(roots[2]._id));
+    expect(refused).toHaveLength(2);
+    await idle();
+    expect(sent).toHaveLength(3);
+    expect(await recorded()).toHaveLength(3);
+  });
+});
+
+describe('a batch that continues a watching conversation', () => {
+  const ITEM = itemKey({ provider: 'github', kind: 'pr', repo: REPOSITORY_ID, number: 42 });
+  let reads: {
+    watch: jest.Mock<ReturnType<Watches['get']>, Parameters<Watches['get']>>;
+    subscription: jest.Mock<ReturnType<Subscriptions['get']>, Parameters<Subscriptions['get']>>;
+    messages: jest.Mock;
+  };
+
+  /** The service with the watch resolver wired as production wires it. */
+  function watching(): Promise<AgentTriggerService> {
+    // Real reads; the mocks only count them.
+    reads = {
+      watch: jest.fn(watches.get),
+      subscription: jest.fn(subscriptions.get),
+      messages: jest.fn(methods.getMessages),
+    };
+    return run({
+      prepareContinue: createAgentContinuationResolver({
+        eventActor: async () => {
+          throw new Error('a watched event is not a bound one');
+        },
+        internalSources: new Map(),
+        sources: new Map([
+          [
+            SUBSCRIPTION_SOURCE,
+            createWatchContinueResolver({
+              watches: { get: reads.watch },
+              subscriptions: { get: reads.subscription },
+              getMessages: reads.messages,
+              getGenerationJob: async () => null,
+            }),
+          ],
+        ]),
+      }),
+    });
+  }
+
+  async function follow(subscription: Subscription): Promise<Watch> {
+    const added = await watches.add(
+      OWNER,
+      {
+        conversationId: WATCHING,
+        agentId: subscription.agentId,
+        subscription: subscription.id,
+        connection: subscription.connection,
+        item: ITEM,
+        label: 'example-org/widgets#42',
+      },
+      { max: 5, ttlMs: 24 * 60 * MINUTE },
+    );
+    if (!added.ok) throw new Error('watch was not added');
+    return added.value;
+  }
+
+  const reply = (messageId: string, minute: number) =>
+    mongoose.models.Message.create({
+      messageId,
+      conversationId: WATCHING,
+      user: OWNER,
+      isCreatedByUser: false,
+      text: 'Done.',
+      createdAt: new Date(Date.UTC(2025, 10, 18, 9, minute)),
+    });
+
+  it('runs as one turn below the latest reply, with one read of the watch and its subscription', async () => {
+    const running = await watching();
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    const watch = await follow(subscription);
+    await reply('reply-1', 1);
+
+    const events = await burst(running, connection, 1);
+    // A reply written while the window is open: the parent is chosen when the turn runs.
+    await reply('reply-2', 2);
+    const all = await ended();
+
+    expect(sent).toHaveLength(1);
+    const [request] = sent;
+    expect(request.url).toContain('/api/agents/');
+    expect(request.body).toMatchObject({
+      text: subscription.prompt,
+      agent_id: AGENT,
+      conversationId: WATCHING,
+      parentMessageId: 'reply-2',
+    });
+    expect(request.body.agentEvent?.detail?.watch).toBe(watch.id);
+    expect(carried(request)).toEqual([...events].sort());
+    const [root] = all.filter((row) => row.batchRootId == null);
+    expect(request.body.clientRequestId).toBe(root.deliveryKey);
+
+    // Once for the batch, not once for each event in it.
+    expect(reads.watch).toHaveBeenCalledTimes(1);
+    expect(reads.watch).toHaveBeenCalledWith(watch.id, OWNER);
+    expect(reads.subscription).toHaveBeenCalledTimes(1);
+    expect(reads.subscription).toHaveBeenCalledWith(subscription.id, OWNER);
+    expect(reads.messages).toHaveBeenCalledTimes(1);
+
+    expect(all.map((row) => row.status)).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    await idle();
+    expect(sent).toHaveLength(1);
+  });
+
+  /** How a gathered batch ends when its turn is refused for good while the window is open. */
+  async function refusedBy(change: (subscription: Subscription, watch: Watch) => Promise<unknown>) {
+    const running = await watching();
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    const watch = await follow(subscription);
+    await reply('reply-1', 1);
+    await burst(running, connection, 1);
+    await change(subscription, watch);
+    const all = await ended();
+    await idle();
+    const [root, ...members] = await rows();
+    expect(all).toHaveLength(3);
+    return { root, members };
+  }
+
+  it.each([
+    [
+      'WATCH_GONE',
+      'the watch was stopped',
+      (_subscription: Subscription, watch: Watch) => watches.remove(watch.id, OWNER),
+    ],
+    [
+      'WATCH_NOT_ALLOWED',
+      'the subscription stopped allowing watches',
+      (subscription: Subscription) =>
+        subscriptions.update(subscription.id, OWNER, { watch: false }),
+    ],
+  ])(
+    'ends as %s, root and gathered events together, when %s before it ran',
+    async (code, _when, change) => {
+      const { root, members } = await refusedBy(change);
+      // Nothing reached the conversation, and nothing is tried again.
+      expect(sent).toEqual([]);
+      expect(root).toMatchObject({ status: 'dead', attempts: 1, lastError: { code } });
+      expect(root.batchMemberIds).toHaveLength(2);
+      // The gathered events end with their root: none stays behind to run as a turn of its own.
+      expect(members.map((row) => row.status)).toEqual(['dead', 'dead']);
+      expect(members.every((row) => String(row.batchRootId) === String(root._id))).toBe(true);
+      // One dead letter stands for the batch.
+      const letters = createDeadLetters({
+        methods,
+        requeue: (...args) => service!.requeue(...args),
+      });
+      const page = await letters.list(undefined, { limit: 10, offset: 0 });
+      expect(page.letters.map((letter) => letter.id)).toEqual([String(root._id)]);
+      expect(page.letters[0].code).toBe(code);
+    },
+  );
+});
+
+describe('a gathered batch that became a dead letter', () => {
+  it('keeps its events with the root, and a requeue runs each of them once', async () => {
+    const running = await run();
+    const connection = await bind();
+    const subscription = await subscribe(connection);
+    const letters = createDeadLetters({
+      methods,
+      requeue: (...args) => running.requeue(...args),
+    });
+
+    // The chat route refuses the turn outright, before any run exists.
+    answer = () => json(400, { error: { code: 'BAD_REQUEST', message: 'refused' } });
+    const events = await burst(running, connection, 1);
+    await ended();
+    const [root, ...members] = await rows();
+    expect(sent).toHaveLength(1);
+    expect(carried(sent[0])).toEqual([...events].sort());
+    expect(root).toMatchObject({ status: 'dead', attempts: 1 });
+    expect(members.map((row) => [row.status, String(row.batchRootId)])).toEqual([
+      ['dead', String(root._id)],
+      ['dead', String(root._id)],
+    ]);
+    expect(await recorded()).toEqual([]);
+
+    // One letter for the batch; its gathered events are not letters of their own.
+    const page = await letters.list(undefined, { limit: 10, offset: 0 });
+    expect(page.total).toBe(1);
+    expect(page.letters[0]).toMatchObject({
+      id: String(root._id),
+      deliveryKey: root.deliveryKey,
+      source: SUBSCRIPTION_SOURCE,
+      requeueable: true,
+    });
+    // A gathered event cannot be revived apart from its root.
+    await expect(letters.requeue(undefined, String(members[0]._id))).resolves.toEqual({
+      ok: false,
+      error: { code: 'conflict' },
+    });
+
+    answer = () => undefined;
+    await expect(letters.requeue(undefined, String(root._id))).resolves.toEqual({ ok: true });
+    const all = await ended();
+    await idle();
+
+    // One more request, for the whole batch again, under the same delivery key.
+    expect(sent).toHaveLength(2);
+    expect(carried(sent[1])).toEqual([...events].sort());
+    expect(sent[1].body.clientRequestId).toBe(root.deliveryKey);
+    expect(await Promise.all(placed)).toEqual(['placed']);
+    expect(await recorded()).toEqual([{ deliveryKey: root.deliveryKey, status: 'started' }]);
+    expect(await hourly(subscription.id)).toBe(1);
+    expect(all.map((row) => row.status)).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    expect((await letters.list(undefined, { limit: 10, offset: 0 })).total).toBe(0);
+    // Nothing is left to revive, so nothing can run a second time.
+    await expect(letters.requeue(undefined, String(root._id))).resolves.toEqual({
+      ok: false,
+      error: { code: 'conflict' },
+    });
+  });
+});

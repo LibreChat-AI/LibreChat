@@ -31,11 +31,30 @@ export type {
 } from './models/slackWorkspace';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
 export {
+  createSubscriptionGrantStorage,
   createAgentKeyMCPConsentStorage,
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
 export { createTriggerRuns } from './methods/triggerRun';
 export type { TriggerRuns } from './methods/triggerRun';
+export { createConnections } from './methods/connection';
+export type {
+  Recorded,
+  Connections,
+  InstallState,
+  ConnectionRef,
+  ConnectionBound,
+  ConnectionBinding,
+} from './methods/connection';
+export { createSubscriptions } from './methods/subscription';
+export type {
+  Subscriptions,
+  SubscriptionDraft,
+  SubscriptionPatch,
+  SubscriptionWrite,
+} from './methods/subscription';
+export { createWatches } from './methods/watch';
+export type { Watches, WatchDraft, WatchAdd, WatchBounds } from './methods/watch';
 export type {
   ResponseOwner,
   ResponseStorage,
@@ -73,6 +92,7 @@ export {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
   RoleConflictError,
   RoleDeletionError,
+  REFRESH_TOKEN_ROTATED,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
   DEFAULT_SESSION_EXPIRY,
   tokenValues,

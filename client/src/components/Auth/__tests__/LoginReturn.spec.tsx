@@ -3,6 +3,7 @@
  */
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
+import { interfaceSchema } from 'librechat-data-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { SESSION_KEY } from '~/utils/redirect';
@@ -27,6 +28,9 @@ jest.mock('~/hooks/AuthContext', () => ({
 jest.mock('../LoginForm', () => () => null);
 
 const destination = '/code/setup/setup-attempt';
+const policy = interfaceSchema.parse({
+  termsOfService: { externalUrl: 'https://example.com/terms' },
+});
 const entry = `/login?redirect_to=${encodeURIComponent(destination)}`;
 
 beforeEach(() => {
@@ -78,4 +82,72 @@ it('persists the same setup destination before automatic OIDC navigation', async
     expect(window.location.href).toBe('http://localhost:3080/librechat/oauth/openid'),
   );
   expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
+});
+
+it('keeps an explicit redirect opt-out on the login page with policies configured', () => {
+  mockConfig = {
+    ...mockConfig,
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    registrationEnabled: true,
+    interface: policy,
+  };
+  render(
+    <MemoryRouter initialEntries={[`${entry}&redirect=false`]}>
+      <Login />
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole('link', { name: 'com_auth_sign_up' })).toBeInTheDocument();
+  expect(window.location.pathname).toBe('/librechat/login');
+  expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
+});
+
+it.each(['continue', 'decline'] as const)(
+  'waits for %s before OpenID navigation @scenario:openid-consent',
+  (action) => {
+    mockConfig = {
+      ...mockConfig,
+      openidLoginEnabled: true,
+      openidAutoRedirect: true,
+      interface: policy,
+    };
+    render(
+      <MemoryRouter initialEntries={[entry]}>
+        <Login />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link', { name: 'com_ui_terms_of_service' })).toHaveAttribute(
+      'href',
+      'https://example.com/terms',
+    );
+    expect(window.location.pathname).toBe('/librechat/login');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_' + action }));
+    expect(window.location.pathname).toBe(
+      action === 'continue' ? '/librechat/oauth/openid' : '/librechat/login',
+    );
+    expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
+  },
+);
+
+it('shows inline terms before redirecting on modal-acceptance deployments @scenario:openid-inline-terms', () => {
+  mockConfig = {
+    ...mockConfig,
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    interface: interfaceSchema.parse({
+      termsOfService: {
+        modalAcceptance: true,
+        modalContent: ['First paragraph.', 'Second paragraph.'],
+      },
+    }),
+  };
+  render(
+    <MemoryRouter initialEntries={[entry]}>
+      <Login />
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole('region')).toHaveTextContent('First paragraph.');
+  expect(window.location.pathname).toBe('/librechat/login');
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_continue' }));
+  expect(window.location.pathname).toBe('/librechat/oauth/openid');
 });
