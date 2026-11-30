@@ -113,9 +113,10 @@ file on exit or interrupt, and fails if a mutated file differs from `HEAD` after
 
 ## Not covered
 
-- System grants and capability evaluation. `hasCapability` is an input to `decideResource`: the
-  specs check that a capability bypasses the ACL and that a throwing capability check does not, but
-  not how capabilities are granted.
+- How capabilities are granted beyond one direct grant. `hasCapability` is an input to
+  `decideResource`; the specs seed a real user-level system grant of the resource type's capability
+  and run the real check, and show a throwing check does not bypass the ACL. Role, group and
+  tenant-scoped grant resolution is not modeled.
 - The error paths in `AccessControlService` (`checkPermission` and `hasPublicAccess` return `false`
   when a query throws) are never triggered; `PermissionService.checkPermission`'s is reached only
   by the strict-mode untenanted vectors.

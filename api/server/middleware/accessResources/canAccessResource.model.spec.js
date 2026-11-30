@@ -2,22 +2,30 @@ const path = require('path');
 const { readFileSync } = require('fs');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
-const { getTenantId, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+const {
+  getTenantId,
+  runAsSystem,
+  tenantStorage,
+  ResourceCapabilityMap,
+} = require('@librechat/data-schemas');
 const { PermissionBits, PrincipalType, PrincipalModel } = require('librechat-data-provider');
 
-const mockHasCapability = jest.fn();
-jest.mock('~/server/middleware/roles/capabilities', () => ({
-  ...jest.requireActual('~/server/middleware/roles/capabilities'),
-  hasCapability: (...args) => mockHasCapability(...args),
-}));
+/** The real capability check, wrapped so a test can observe it or inject a store failure. */
+jest.mock('~/server/middleware/roles/capabilities', () => {
+  const actual = jest.requireActual('~/server/middleware/roles/capabilities');
+  return { ...actual, hasCapability: jest.fn(actual.hasCapability) };
+});
 
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { canAccessResource } = require('./canAccessResource');
 const { AclEntry, Group } = require('~/db/models');
+const { grantCapability } = require('~/models');
 
 /**
  * Runs every scenario in formal/authz/vectors/resource.ndjson through the real `canAccessResource`
  * and `PermissionService` on a real (in-memory) MongoDB, and expects the Lean model's outcome.
- * Only `hasCapability` is replaced: the model takes its result as an input.
+ * The capability bypass is an input to the model; a vector that holds it gets a real system grant
+ * of the resource type's capability, read by the real `hasCapability`.
  *
  * Run once more as a separate process with `TENANT_ISOLATION_STRICT=true` (the flag is
  * memoised). A viewer without a tenant then has no query context: `getUserPrincipals` throws,
@@ -117,9 +125,16 @@ const decide = async (vector) => {
   }
 
   if (vector.capability === 'error') {
-    mockHasCapability.mockRejectedValue(new Error('capability store unavailable'));
-  } else {
-    mockHasCapability.mockResolvedValue(vector.capability);
+    hasCapability.mockRejectedValueOnce(new Error('capability store unavailable'));
+  } else if (vector.capability && vector.viewer) {
+    await seed(vector.viewer.tenant, async () =>
+      grantCapability({
+        principalType: PrincipalType.USER,
+        principalId: viewerId,
+        capability: ResourceCapabilityMap[vector.resourceType],
+        ...(vector.viewer.tenant && { tenantId: vector.viewer.tenant }),
+      }),
+    );
   }
   const req = {
     params: { resourceId: 'raw-id' },
@@ -175,7 +190,11 @@ describe(`canAccessResource matches the Lean model in formal/authz (${STRICT ? '
 
   beforeEach(async () => {
     await runAsSystem(async () => {
-      await Promise.all([AclEntry.deleteMany({}), Group.deleteMany({})]);
+      await Promise.all([
+        AclEntry.deleteMany({}),
+        Group.deleteMany({}),
+        mongoose.models.SystemGrant.deleteMany({}),
+      ]);
     });
   });
 
@@ -236,7 +255,7 @@ describe(`canAccessResource matches the Lean model in formal/authz (${STRICT ? '
       ['a VIEW grant', 'allow', [viewGrant]],
     ])('with %s the gate answers %s', async (_label, expected, entries) => {
       expect(viewGrant).toBeGreaterThanOrEqual(0);
-      mockHasCapability.mockClear();
+      hasCapability.mockClear();
       const actual = await decide({
         id: `capability-error-${expected}`,
         viewer: { tenant: 'tenant-a', role: 'USER' },
@@ -246,7 +265,7 @@ describe(`canAccessResource matches the Lean model in formal/authz (${STRICT ? '
         required: PermissionBits.VIEW,
         entries,
       });
-      expect(mockHasCapability).toHaveBeenCalled();
+      expect(hasCapability).toHaveBeenCalled();
       expect(actual).toBe(expected);
     });
   });
