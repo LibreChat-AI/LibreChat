@@ -107,9 +107,12 @@ export default function usePromptForm({
         await makeProduction.mutateAsync({ id, groupId, productionPrompt: { prompt } });
         pendingDeploy.current = null;
       }
-      rebaseForm(methods, data, { ...data, name: data.name.trim() });
+      const kept = rebaseForm(methods, data, { ...data, name: data.name.trim() });
       showToast({ status: 'success', message: localize('com_ui_prompt_saved') });
-      afterSave.current?.();
+      /* Edits made while the save ran are still unsaved; a queued close would lose them. */
+      if (!kept) {
+        afterSave.current?.();
+      }
     } catch (error) {
       setFailed(true);
       showToast({

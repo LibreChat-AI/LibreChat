@@ -374,6 +374,28 @@ describe('PromptDialog', () => {
       expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
     });
 
+    it('stays open after save-and-leave when an edit was made while saving', async () => {
+      let finish: (value: unknown) => void = () => undefined;
+      mockUpdateGroup.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const { onClose } = mount('g1');
+      const description = screen.getByLabelText(/com_ui_description/);
+      await userEvent.type(description, ' first');
+      await userEvent.keyboard('{Escape}');
+      await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+      await waitFor(() => expect(mockUpdateGroup).toHaveBeenCalled());
+      await userEvent.type(description, ' second');
+      await act(async () => {
+        finish({});
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(description).toHaveValue('Daily summary first second');
+    });
+
     it('closes at once without edits', async () => {
       const { onClose } = mount('g1');
       await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));

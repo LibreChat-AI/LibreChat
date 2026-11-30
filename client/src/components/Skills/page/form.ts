@@ -105,8 +105,11 @@ export default function useSkillForm({
               message: localize('com_ui_skill_updated'),
             });
             setWarnings(updated.warnings ?? null);
-            rebaseForm(methods, data, toValues(updated));
-            afterSave.current?.();
+            const kept = rebaseForm(methods, data, toValues(updated));
+            /* Edits made while the save ran are still unsaved; a queued close would lose them. */
+            if (!kept) {
+              afterSave.current?.();
+            }
             afterSave.current = null;
           },
           onError: (error) => fail(error, false),
@@ -120,12 +123,13 @@ export default function useSkillForm({
           status: created.warnings?.length ? 'warning' : 'success',
           message: localize('com_ui_skill_created'),
         });
-        rebaseForm(methods, data, toValues(created));
-        if (afterSave.current) {
+        const kept = rebaseForm(methods, data, toValues(created));
+        if (afterSave.current && !kept) {
           afterSave.current();
           afterSave.current = null;
           return;
         }
+        afterSave.current = null;
         onOpen(created._id);
       },
       onError: (error) => fail(error, true),
