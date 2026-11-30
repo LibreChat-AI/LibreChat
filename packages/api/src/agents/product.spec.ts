@@ -1,4 +1,4 @@
-import { serverProductFactSchema } from 'librechat-data-provider';
+import { serverProductFactSchema, getProductTrackingConfig } from 'librechat-data-provider';
 import type { ProductTrackingRequest } from './product';
 import { observeProductRun, observeProductRunSetup } from './product';
 
@@ -16,7 +16,7 @@ function request() {
   trackers.push(productTracker);
   const req: ProductTrackingRequest = {
     productTracker,
-    productTracking: { enabled: true },
+    productTracking: getProductTrackingConfig({ productTracking: { enabled: true } }),
     productTrackingContext: { submissionId: 'aef33490-7e1a-4786-9ac6-d45dd28ca281' },
   };
   return { req, track: productTracker };
