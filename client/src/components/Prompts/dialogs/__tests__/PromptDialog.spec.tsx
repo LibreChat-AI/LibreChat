@@ -255,6 +255,21 @@ describe('PromptDialog', () => {
   });
 
   describe('edit', () => {
+    it('shows the prompt again when edit access is lost while the versions are open', async () => {
+      const dialog = () => (
+        <MemoryRouter>
+          <PromptDialog promptId="g1" onClose={jest.fn()} onCreated={jest.fn()} />
+        </MemoryRouter>
+      );
+      const view = render(dialog());
+      await userEvent.click(screen.getByRole('radio', { name: /^com_ui_versions$/ }));
+      expect(screen.getByLabelText(/com_ui_name/)).not.toBeVisible();
+      mockCanEdit = false;
+      view.rerender(dialog());
+      expect(screen.queryByRole('radio', { name: /^com_ui_versions$/ })).not.toBeInTheDocument();
+      expect(screen.getByLabelText(/com_ui_name/)).toBeVisible();
+    });
+
     it('keeps the editor and its edits when a refresh fails over a loaded prompt', async () => {
       const dialog = () => (
         <MemoryRouter>

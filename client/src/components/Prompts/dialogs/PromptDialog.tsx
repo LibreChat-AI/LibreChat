@@ -187,6 +187,8 @@ function PromptEditForm({
   const f = usePromptForm({ group, permissions, alwaysMakeProd });
   const { readOnly, prompts, content, saving, failed } = f;
   const showHistory = !readOnly;
+  /* Without the history, as when edit access is lost, the prompt is the only view to show. */
+  const shown = showHistory ? view : 'prompt';
   const canDelete = permissions.canDelete && !permissions.isExternal;
   const title = localize('com_ui_prompt_edit_title');
   const resolving = readOnly && (content.isLoading || content.error != null);
@@ -236,7 +238,7 @@ function PromptEditForm({
                 <Radio
                   aria-labelledby={viewLabelId}
                   fullWidth={true}
-                  value={view}
+                  value={shown}
                   onChange={(value) => setView(value === 'versions' ? 'versions' : 'prompt')}
                   options={[
                     { value: 'prompt', label: localize('com_ui_prompt') },
@@ -245,7 +247,7 @@ function PromptEditForm({
                 />
               </div>
             )}
-            <div hidden={view !== 'prompt'} className="flex flex-col gap-6">
+            <div hidden={shown !== 'prompt'} className="flex flex-col gap-6">
               <div className="flex flex-col gap-4">
                 <Fields readOnly={readOnly} />
                 {resolving && (
@@ -278,7 +280,7 @@ function PromptEditForm({
               <Settings readOnly={readOnly} portal={false} divided={false} />
               <Variables />
             </div>
-            {showHistory && view === 'versions' && (
+            {shown === 'versions' && (
               <History
                 group={group}
                 prompts={prompts}
