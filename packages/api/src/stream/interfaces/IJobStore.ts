@@ -372,6 +372,7 @@ export interface SerializableJobData {
   isNewConversation?: boolean;
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
+  messageHistoryRevision?: string;
   agentEventDeliveryKey?: string;
   /** Original actor invocation when an internal completion delivery owns this generation. */
   agentEventInvocationKey?: string;
@@ -541,6 +542,7 @@ export type JobMetadataPatch = Partial<
     | 'isTemporary'
     | 'isNewConversation'
     | 'retentionExpiresAt'
+    | 'messageHistoryRevision'
     | 'responseCheckpointConfigJSON'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'

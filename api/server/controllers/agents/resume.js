@@ -364,6 +364,7 @@ async function persistRePauseProgress({
   const savedResponseMessage = await saveMessage(
     {
       userId,
+      messageHistoryRevision: meta.messageHistoryRevision,
       isTemporary: meta.isTemporary ?? req.body?.isTemporary,
       expiredAt:
         req._agentEventBindingRetention?.expiredAt ??
@@ -585,6 +586,7 @@ async function finalizeResumedTurn({
       {
         userId,
         isTemporary,
+        messageHistoryRevision: meta.messageHistoryRevision,
         expiredAt:
           req._agentEventBindingRetention?.expiredAt ??
           (meta.retentionExpiresAt ? new Date(meta.retentionExpiresAt) : undefined),

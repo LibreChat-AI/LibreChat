@@ -472,6 +472,7 @@ async function saveErrorTurn(
 
     const userId = req.user.id;
     const reqCtx = {
+      messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
       userId,
       isTemporary:
         req?._agentEventBindingRetention?.isTemporary ??
@@ -2383,6 +2384,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             streamId,
             {
               responseMessageId: respMsgId,
+              messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
               userMessage: {
                 messageId: userMsg.messageId,
                 parentMessageId: userMsg.parentMessageId,
@@ -3023,6 +3025,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         // Save user message BEFORE sending final event to avoid race condition
         // where client refetch happens before database is updated
         const reqCtx = {
+          messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
           userId: req?.user?.id,
           isTemporary:
             req?._agentEventBindingRetention?.isTemporary ??

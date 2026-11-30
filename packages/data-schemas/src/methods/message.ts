@@ -806,6 +806,7 @@ export interface MessageMethods {
   saveMessage(
     ctx: {
       userId: string;
+      messageHistoryRevision?: string;
       isTemporary?: boolean;
       expiredAt?: Date;
       interfaceConfig?: AppConfig['interfaceConfig'];

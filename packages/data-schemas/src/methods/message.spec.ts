@@ -17,6 +17,7 @@ import {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
 } from './message';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { createCheckpointWriter } from './checkpointPublication';
 import { MAX_MCP_APP_MESSAGE_BSON_BYTES } from './appSnapshots';
 import { createModels } from '../models';
 import logger from '~/config/winston';
@@ -132,6 +133,30 @@ describe('Message Operations', () => {
     );
     expect(stored.artifactRevisions).toEqual({ 0: 1 });
     expect(stored.text).toBe(saves.find(Boolean)?.text);
+  });
+
+  it('leaves ordinary writes and the default publication path unchanged until activated', async () => {
+    const conversationId = uuidv4();
+    const ctx = { userId: 'owner' };
+    const input = { conversationId, messageId: uuidv4(), text: 'reply' };
+    const save = jest.fn().mockResolvedValue(input);
+    const unregistered = new mongoose.Mongoose();
+    await createCheckpointWriter(unregistered as unknown as typeof mongoose, save)(ctx, input);
+    expect(save).toHaveBeenCalledWith(ctx, input, undefined);
+    await mongoose.models.Conversation.create({
+      user: ctx.userId,
+      conversationId,
+      endpoint: 'agents',
+      messageHistoryRevision: 'new',
+    });
+    const summary = { ...input, messageId: uuidv4(), summary: 'checkpoint' };
+    const standard = createMessageMethods(mongoose).saveMessage;
+    expect(await standard(ctx, summary)).toBeTruthy();
+    const guarded = createCheckpointWriter(mongoose, standard);
+    await expect(guarded(ctx, { ...summary, messageId: uuidv4() })).resolves.toBeNull();
+    expect(
+      await guarded({ ...ctx, messageHistoryRevision: 'new' }, { ...summary, messageId: uuidv4() }),
+    ).toBeTruthy();
   });
 
   it('constructs message methods before the host registers models', () => {

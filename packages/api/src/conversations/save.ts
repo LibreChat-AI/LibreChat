@@ -11,7 +11,9 @@ type SavedMessageId = NonNullable<SaveConvoOptions['appendMessageIds']>[number];
 type ConversationStore = Pick<ConversationMethods, 'getConvo' | 'saveConvo'>;
 
 /** Retention context a message or conversation write runs under. */
-export type ConversationWriteContext = Parameters<SaveConvo>[0];
+export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
+  messageHistoryRevision?: string;
+};
 
 /** The request state a turn's conversation writes read and update. */
 export interface TurnConversationRequest {
@@ -84,6 +86,9 @@ export function getConversationWriteContext(
   const resolved = hasResolvedConversation(req) ? req?.resolvedConversation : null;
   return {
     userId: req?.user?.id ?? '',
+    ...(resolved?.messageHistoryRevision && {
+      messageHistoryRevision: resolved.messageHistoryRevision,
+    }),
     isTemporary:
       req?._agentEventBindingRetention?.isTemporary ??
       resolved?.isTemporary ??
