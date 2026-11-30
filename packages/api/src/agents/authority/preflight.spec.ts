@@ -261,7 +261,8 @@ it("connects each probe with the subject's credentials, and with none for a subj
     identity,
     'invoke',
     expect.any(AbortSignal),
-    { manual: true },
+    // The owner the check loaded, tenant included: the probe's bearer is minted for them.
+    { manual: true, principal: { userId: 'owner', tenantId: 'tenant' } },
   );
   attach.mockClear();
   await preflight('agent_a', principal, { concurrency: 2 });
