@@ -54,6 +54,7 @@ export default function MinimalHoverButtons({
               variant="message-hover-reveal"
               aria-disabled="true"
               aria-label={localize('com_ui_delete_message')}
+              aria-description={localize('com_ui_delete_message_agent_thread')}
             >
               <MorphIcon icon={Trash2} size="1.125rem" />
             </Button>

@@ -34,6 +34,7 @@ test.describe('message actions', () => {
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
     expect((await deleted).status()).toBe(204);
     await expect(thread.getByText(prompt, { exact: true })).toHaveCount(0);
+    await expect(page.locator('#prompt-textarea')).toBeFocused();
     await page.reload();
     await expect(thread.getByText(replyText(label), { exact: true })).toBeVisible();
     await expect(thread.getByText(prompt, { exact: true })).toHaveCount(0);

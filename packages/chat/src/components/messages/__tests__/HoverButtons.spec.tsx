@@ -42,6 +42,7 @@ function renderButtons(
   isSubmitting = false,
   readOnly = false,
   message = answer,
+  displayed: typeof conversation & { messageDeletionLocked?: boolean } = conversation,
 ) {
   const chat = { index: 0, isSubmitting, readOnly } as ChatContract;
   return render(
@@ -52,7 +53,7 @@ function renderButtons(
           isLast={true}
           isEditing={false}
           message={message}
-          conversation={conversation}
+          conversation={displayed}
           enterEdit={jest.fn()}
           regenerate={jest.fn()}
           handleContinue={jest.fn()}
@@ -91,6 +92,19 @@ describe('HoverButtons', () => {
     expect(renderDeleteDialog).toHaveBeenCalledWith(
       expect.objectContaining({ messageId: answer.messageId, conversation }),
     );
+  });
+
+  it('exposes the server-provided durable-history lock without exposing private state', () => {
+    const renderDeleteDialog = jest.fn(() => null);
+    renderButtons({ renderDeleteDialog }, false, false, answer, {
+      ...conversation,
+      messageDeletionLocked: true,
+    });
+    const action = screen.getByRole('button', { name: 'Delete message' });
+    expect(action).toHaveAttribute('aria-disabled', 'true');
+    expect(action).toHaveAttribute('aria-description');
+    fireEvent.click(action);
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
   });
 
   it.each([

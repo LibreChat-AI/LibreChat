@@ -1,3 +1,4 @@
+import { mainTextareaId } from '@librechat/chat';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   OGDialog,
@@ -7,6 +8,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import {
+  Constants,
   dataService,
   isAssistantsEndpoint,
   MutationKeys,
@@ -17,7 +19,12 @@ import type { TMessage } from 'librechat-data-provider';
 import type { ActiveJobsResponse } from '~/data-provider';
 import { getResponseErrorCode } from '~/utils/errors';
 
-type Undo = { removed: TMessage; index: number; promoted: Set<string> };
+type Undo = {
+  parent: TMessage['parentMessageId'];
+  removed: TMessage;
+  index: number;
+  promoted: Set<string>;
+};
 type Variables = Parameters<typeof dataService.deleteMessage>[0];
 type Props = Parameters<NonNullable<MessagesHost['renderDeleteDialog']>>[0];
 
@@ -36,6 +43,10 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
       const index = before?.findIndex((row) => row.messageId === messageId) ?? -1;
       const removed = before?.[index];
       if (!before || !removed) return;
+      const parent =
+        removed.parentMessageId === messageId
+          ? Constants.NO_PARENT
+          : (removed.parentMessageId ?? Constants.NO_PARENT);
       const promoted = new Set<string>();
       queryClient.setQueryData<TMessage[]>(
         key,
@@ -43,18 +54,18 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
           if (row.messageId === messageId) return [];
           if (row.parentMessageId !== messageId) return [row];
           promoted.add(row.messageId);
-          return [{ ...row, parentMessageId: removed.parentMessageId }];
+          return [{ ...row, parentMessageId: parent }];
         }),
       );
-      return { removed, index, promoted };
+      return { removed, index, promoted, parent };
     },
     onError: (_error, _variables, context) => {
       if (context) {
-        const { removed, index, promoted } = context;
+        const { removed, index, promoted, parent } = context;
         queryClient.setQueryData<TMessage[]>(key, (rows) => {
           if (!rows) return rows;
           const restored = rows.map((row) =>
-            promoted.has(row.messageId) && row.parentMessageId === removed.parentMessageId
+            promoted.has(row.messageId) && row.parentMessageId === parent
               ? { ...row, parentMessageId: messageId }
               : row,
           );
@@ -74,6 +85,8 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
       showToast({ message: localize(reason), status: 'error' });
     },
     onSuccess: () => {
+      if (document.activeElement === document.body)
+        document.getElementById(mainTextareaId)?.focus();
       for (const namespace of [QueryKeys.toolCallPart, QueryKeys.subagentAttachmentCalls]) {
         queryClient.removeQueries({ queryKey: [namespace, conversationId, messageId] });
       }

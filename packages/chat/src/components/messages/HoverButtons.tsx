@@ -114,6 +114,7 @@ const HoverButton = memo(
             data-testid={dataTestId}
             data-hover-active={isActive || undefined}
             aria-label={title}
+            aria-description={disabledReason}
             aria-hidden={concealed || undefined}
             data-concealed={concealed || undefined}
             aria-disabled={disabledReason ? true : undefined}
@@ -282,7 +283,8 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   const { isCreatedByUser, error } = message;
   const isSubagentThreadReadOnly = conversation.subagentThread != null;
   let deleteReason: string | undefined;
-  if (isSubagentThreadReadOnly) deleteReason = localize('com_ui_delete_message_agent_thread');
+  if (isSubagentThreadReadOnly || conversation.messageDeletionLocked)
+    deleteReason = localize('com_ui_delete_message_agent_thread');
   else if (covered) deleteReason = localize('com_ui_delete_message_compacted');
   const icons = getToolbarIcons();
   const speechText = getSpeechText(message);
