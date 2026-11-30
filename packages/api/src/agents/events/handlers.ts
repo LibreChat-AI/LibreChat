@@ -23,6 +23,7 @@ import type { ServerRequest } from '~/types';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { RUN_DEFAULTS } from './settings';
+import { ACTOR_RULES } from './controls';
 
 /** The fallback when the deployment sets no rule for who may start a run. */
 export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
@@ -192,7 +193,8 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         throw new Refusal('subscription_invalid');
       const tenantId = req.user.tenantId ?? null;
       // Whether a run can be put on record is the deployment's, not a subscription's: it is
-      // read beside the list, and once it holds it is remembered and costs nothing.
+      // read beside the list, and once it holds it is remembered and costs nothing. So are
+      // the actor rules an event can be held to, which the list says for the same reason.
       const [listed, recorded] = await Promise.all([
         deps.subscriptions.list(req.user.id, agentId),
         deps.runs?.recorded(),
@@ -200,7 +202,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const subscriptions = listed.filter(
         (subscription) => (subscription.tenantId ?? null) === tenantId,
       );
-      res.json({ subscriptions, ...(recorded != null && { recorded }) });
+      res.json({ subscriptions, ...(recorded != null && { recorded }), actors: [...ACTOR_RULES] });
     }),
 
     runs: handler(async (req, res) => {

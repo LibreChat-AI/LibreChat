@@ -3,6 +3,7 @@ import { Info, Plus } from 'lucide-react';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
 import {
   useEventsRecorded,
+  useEventActors,
   useEventConnections,
   useEventSubscriptions,
 } from '~/data-provider/Events';
@@ -28,6 +29,7 @@ export default function Events({
   const [adding, setAdding] = useState(false);
   const subscriptions = useEventSubscriptions(agentId);
   const recorded = useEventsRecorded(agentId);
+  const decided = useEventActors(agentId);
   const connections = useEventConnections(Boolean(agentId));
   const choices = connections.data ?? [];
   const failed = subscriptions.isError || connections.isError;
@@ -98,6 +100,7 @@ export default function Events({
               subscription={subscription}
               connections={choices}
               canWrite={canCreate}
+              decided={decided}
             />
           ))}
         </ul>
@@ -115,6 +118,7 @@ export default function Events({
         <EventDialog
           agentId={agentId}
           connections={choices}
+          decided={decided}
           onOpenChange={setAdding}
           triggerRef={addRef}
         />
