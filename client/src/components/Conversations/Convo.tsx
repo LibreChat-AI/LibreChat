@@ -20,6 +20,7 @@ import { cn, logger, setDocumentTitle, isConversationUnseen, hasRealTitle } from
 import { isCodeConversation } from '~/components/Chat/PullRequest/code';
 import PullRequestRowMark from '~/components/Chat/PullRequest/RowMark';
 import { useNavigateToConvo, useLocalize, useShiftKey } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import ConversationEndpointIcon from './ConversationEndpointIcon';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { focusableInRow, resolveRowBeside } from './focus';
@@ -62,6 +63,7 @@ function Conversation({
   showProjectBadge = false,
 }: ConversationProps) {
   const params = useParams();
+  const workspace = useWorkspace();
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { navigateToConvo } = useNavigateToConvo();
@@ -341,9 +343,50 @@ function Conversation({
     }
   }
 
+  /* A page tile holds its actions' width at rest and fades them in, so revealing them
+   * never moves the text beside them. */
+  if (workspace) {
+    const shiftWide = !isPopoverActive && isActiveConvo && isShiftHeld && !isGenerating;
+    if (shiftWide) {
+      actionWidthClassName = 'w-[3.75rem]';
+    } else {
+      actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
+    }
+    if (!isGenerating && !isPopoverActive && !isActiveConvo && !isSmallScreen) {
+      actionVisibilityClassName =
+        'pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100';
+    } else {
+      actionVisibilityClassName = 'pointer-events-auto opacity-100';
+    }
+  }
+
   const actionContent = !renaming ? (
     <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />
   ) : null;
+
+  const leading = (
+    <span
+      className={cn(
+        'flex shrink-0 items-center',
+        !workspace &&
+          (projectBadgeProjectId || (showPullRequest && pullRequestDescribed)) &&
+          'ps-2',
+      )}
+    >
+      {projectBadgeProjectId && (
+        <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
+      )}
+      {showPullRequest && (
+        <PullRequestRowMark
+          conversationId={conversationId ?? ''}
+          labelId={pullRequestLabelId}
+          onDescribed={setPullRequestDescribed}
+          rowRef={containerRef}
+          selected={isActiveConvo || isPopoverActive}
+        />
+      )}
+    </span>
+  );
 
   return (
     <div
@@ -351,9 +394,13 @@ function Conversation({
       data-conversation-id={conversationId}
       className={cn(
         'group focus-visible:ring-text-primary relative flex h-12 w-full items-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset md:h-9',
-        isActiveConvo || isPopoverActive
-          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:w-0.5 before:rounded-full'
-          : 'hover:bg-surface-nav-hover',
+        workspace && 'border-border-light h-auto rounded-2xl border md:h-auto',
+        workspace &&
+          (isActiveConvo || isPopoverActive ? 'bg-surface-hover' : 'hover:bg-surface-hover'),
+        !workspace &&
+          (isActiveConvo || isPopoverActive
+            ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:w-0.5 before:rounded-full'
+            : 'hover:bg-surface-nav-hover'),
       )}
       onPointerEnter={(event) => {
         if (event.pointerType === 'mouse') {
@@ -389,25 +436,7 @@ function Conversation({
       style={{ cursor: renaming ? 'default' : 'pointer' }}
       data-testid="convo-item"
     >
-      <span
-        className={cn(
-          'flex shrink-0 items-center',
-          (projectBadgeProjectId || (showPullRequest && pullRequestDescribed)) && 'ps-2',
-        )}
-      >
-        {projectBadgeProjectId && (
-          <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
-        )}
-        {showPullRequest && (
-          <PullRequestRowMark
-            conversationId={conversationId ?? ''}
-            labelId={pullRequestLabelId}
-            onDescribed={setPullRequestDescribed}
-            rowRef={containerRef}
-            selected={isActiveConvo || isPopoverActive}
-          />
-        )}
-      </span>
+      {!workspace && leading}
       {renaming ? (
         <RenameForm
           titleInput={titleInput}
@@ -425,6 +454,17 @@ function Conversation({
           isUnseen={isUnseen}
           isGenerating={isGenerating}
           title={title}
+          meta={
+            workspace ? (
+              <time dateTime={conversation.updatedAt}>
+                {new Date(conversation.updatedAt).toLocaleDateString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                })}
+              </time>
+            ) : undefined
+          }
+          tile={workspace}
           onRename={handleRename}
           isSmallScreen={isSmallScreen}
           localize={localize}
@@ -441,14 +481,22 @@ function Conversation({
           {/* Status sits on the avatar so the row's trailing edge stays free for its badges
               and menu. The ring is 2.125rem around the 1.25rem icon: offset by half the
               difference. Both are rem so the ring follows the icon box at any UI scale. */}
-          <span className="relative flex size-5 shrink-0 items-center justify-center">
+          <span
+            className={cn(
+              'relative flex shrink-0 items-center justify-center',
+              workspace ? 'bg-surface-tertiary text-text-secondary size-10 rounded-xl' : 'size-5',
+            )}
+          >
             <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
             {isGenerating && (
               <Spinner
                 size={34}
                 strokeWidth={1.9}
                 bgOpacity={0.14}
-                className="pointer-events-none absolute -inset-s-[0.4375rem] -top-[0.4375rem] size-[2.125rem]"
+                className={cn(
+                  'pointer-events-none absolute size-[2.125rem]',
+                  workspace ? 'inset-0 m-auto' : '-inset-s-[0.4375rem] -top-[0.4375rem]',
+                )}
               />
             )}
             {isUnseen && !isGenerating && (
@@ -457,15 +505,18 @@ function Conversation({
                 aria-hidden="true"
                 className={cn(
                   'bg-status-info pointer-events-none absolute -inset-e-0.5 -bottom-0.5 size-2 rounded-full ring-2',
-                  isActiveConvo || isPopoverActive
-                    ? 'ring-surface-nav-selected'
-                    : 'ring-surface-sidebar group-hover:ring-surface-nav-hover',
+                  workspace && 'ring-surface-primary',
+                  !workspace &&
+                    (isActiveConvo || isPopoverActive
+                      ? 'ring-surface-nav-selected'
+                      : 'ring-surface-sidebar group-hover:ring-surface-nav-hover'),
                 )}
               />
             )}
           </span>
         </ConvoLink>
       )}
+      {workspace && leading}
       {isSharedBadgeVisible && (
         <Link2 className="icon-sm text-text-secondary me-1 shrink-0" aria-hidden="true" />
       )}

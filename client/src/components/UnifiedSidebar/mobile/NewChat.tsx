@@ -2,6 +2,7 @@ import { memo, useCallback } from 'react';
 import { SquarePen } from 'lucide-react';
 import { Button, TooltipAnchor } from '@librechat/client';
 import { useShortcutAriaKey } from '~/hooks/useKeyboardShortcuts';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useActivePanel, DEFAULT_PANEL } from '~/Providers';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useLocalize } from '~/hooks';
@@ -66,7 +67,7 @@ function NewChat({
             aria-keyshortcuts={newChatAriaKey}
             onClick={handleNewChatClick}
           >
-            <SquarePen className="text-text-primary size-5" aria-hidden="true" />
+            <SidebarIcon icon={SquarePen} className="text-text-primary size-5" />
           </a>
         </Button>
       }

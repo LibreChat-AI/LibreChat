@@ -76,6 +76,13 @@ jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({
   CLOSE_SIDEBAR_ID: 'close-sidebar',
 }));
 
+jest.mock('~/components/Workspace/Toggle', () => ({
+  __esModule: true,
+  default: function WorkspaceToggle() {
+    return <button type="button" data-testid="workspace-navigation-toggle" />;
+  },
+}));
+
 jest.mock('~/components/Nav/AccountSettings', () => ({
   __esModule: true,
   default: () => <div data-testid="account-settings" />,
@@ -106,6 +113,8 @@ function renderPanel({
   onNavigate,
   initialPanel = DEFAULT_PANEL,
   switchToHistory = true,
+  showLabels = false,
+  workspace = false,
 }: {
   expanded?: boolean;
   links?: NavLink[];
@@ -114,6 +123,8 @@ function renderPanel({
   onNavigate?: jest.Mock;
   initialPanel?: string;
   switchToHistory?: boolean;
+  showLabels?: boolean;
+  workspace?: boolean;
 } = {}) {
   getDefaultStore().set(activePanelAtom, initialPanel);
 
@@ -129,6 +140,8 @@ function renderPanel({
               onExpand={onExpand}
               onNavigate={onNavigate}
               switchToHistory={switchToHistory}
+              showLabels={showLabels}
+              workspace={workspace}
             />
           </ActivePanelProvider>
         </RecoilRoot>
@@ -145,6 +158,20 @@ describe('ExpandedPanel', () => {
     localStorage.clear();
   });
 
+  describe('workspace navigation toggle', () => {
+    it('places the workspace toggle directly above new chat', () => {
+      renderPanel({ workspace: true });
+      const panel = screen.getByTestId('new-chat-button').closest('[data-sidebar-labels]');
+      const buttons = panel?.querySelectorAll('button, a') ?? [];
+      const order = Array.from(buttons).map((node) => node.getAttribute('data-testid'));
+      expect(order.indexOf('new-chat-button')).toBe(
+        order.indexOf('workspace-navigation-toggle') + 1,
+      );
+      expect(screen.queryByTestId('close-sidebar-button')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('open-sidebar-button')).not.toBeInTheDocument();
+    });
+  });
+
   describe('sidebar toggle button', () => {
     it('collapses without forwarding the click event as an afterSlide callback', () => {
       const { onCollapse } = renderPanel({ expanded: true });
@@ -158,6 +185,35 @@ describe('ExpandedPanel', () => {
       fireEvent.click(screen.getByTestId('open-sidebar-button'));
       expect(onExpand).toHaveBeenCalledTimes(1);
       expect(onExpand).toHaveBeenCalledWith();
+    });
+  });
+
+  describe.each([false, true])('navigation with showLabels=%s', (showLabels) => {
+    it('keeps the same accessible actions and panel switching', () => {
+      const { onCollapse } = renderPanel({ showLabels });
+      const history = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const prompts = screen.getByRole('button', { name: 'com_ui_prompts' });
+      for (const button of [history, prompts, screen.getByTestId('new-chat-button')]) {
+        expect(button.querySelector('[data-sidebar-navigation-label]')).toHaveAttribute(
+          'aria-hidden',
+          String(!showLabels),
+        );
+      }
+      fireEvent.click(prompts);
+      expect(prompts).toHaveAttribute('aria-pressed', 'true');
+      expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+      fireEvent.click(prompts);
+      expect(onCollapse).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps unavailable options disabled', () => {
+      const links = createLinks();
+      links[1].disabled = true;
+      renderPanel({ showLabels, links });
+      const prompts = screen.getByRole('button', { name: 'com_ui_prompts' });
+      expect(prompts).toBeDisabled();
+      fireEvent.click(prompts);
+      expect(getDefaultStore().get(activePanelAtom)).toBe(DEFAULT_PANEL);
     });
   });
 

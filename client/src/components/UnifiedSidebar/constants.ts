@@ -1,4 +1,5 @@
 export const COLLAPSED_WIDTH = 52;
+export const LABELED_WIDTH = 224;
 export const EXPANDED_MIN = 362;
 
 /**

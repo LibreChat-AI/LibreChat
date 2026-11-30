@@ -7,6 +7,7 @@ import type { TChatProjectFile, TFile, TFileUpload } from 'librechat-data-provid
 import type * as ClientModule from '@librechat/client';
 import type * as ReactModule from 'react';
 import type { ReactNode } from 'react';
+import { installSentinelObserver, reachListEnd } from 'test/sentinel';
 import ProjectResources from './ProjectResources';
 
 const mockUploadMutateAsync = jest.fn();
@@ -148,6 +149,7 @@ function renderResources() {
 
 describe('ProjectResources', () => {
   beforeEach(() => {
+    installSentinelObserver();
     jest.clearAllMocks();
     projectFilesState = [];
     mockProjectQueryState = {
@@ -370,7 +372,8 @@ describe('ProjectResources', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add files' }));
     await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
-    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+    await reachListEnd();
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load project files');
     expect(screen.getByRole('button', { name: /first.txt/ })).toBeInTheDocument();
@@ -401,13 +404,14 @@ describe('ProjectResources', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add files' }));
     await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
-    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+    await reachListEnd();
     expect(await screen.findByRole('alert')).toBeInTheDocument();
 
     /* The query recovers, then a refresh of the listed files fails. */
     mockAvailableFilesState = { ...mockAvailableFilesState, isError: false };
     view.rerender(<ProjectResources project={project} />);
-    await screen.findByRole('button', { name: 'Load more' });
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     mockAvailableFilesState = { ...mockAvailableFilesState, isError: true };
     view.rerender(<ProjectResources project={project} />);
 
@@ -441,9 +445,10 @@ describe('ProjectResources', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add files' }));
     await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
-    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+    await reachListEnd();
     await user.type(screen.getByRole('searchbox', { name: 'Search files' }), 'first');
-    await user.click(screen.getByRole('button', { name: 'Load more' }));
+    await reachListEnd();
     expect(fetchNextPage).toHaveBeenCalledTimes(2);
 
     /* The current search's page fails, then the earlier search's request succeeds. */
@@ -481,7 +486,8 @@ describe('ProjectResources', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add files' }));
     await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
-    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+    await reachListEnd();
     expect(await screen.findByRole('alert')).toBeInTheDocument();
 
     /* Another search loads fine; coming back finds the first search's page still missing. */

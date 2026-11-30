@@ -201,6 +201,11 @@ projects:
 
 # Custom interface configuration
 interface:
+  # Enforce desktop sidebar labels (true) or icons only (false).
+  # Omit this setting to let users choose in Settings > General > Layout.
+  # sidebarLabels: true
+  # Open sections as full pages instead of side panels (default: panel).
+  # sidebarPresentation: workspace
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # What heads the welcome screen when an agent, assistant or model spec is selected (default: entity).
   # 'entity' shows its name; 'greeting' shows the time-of-day greeting (or customWelcome) with the

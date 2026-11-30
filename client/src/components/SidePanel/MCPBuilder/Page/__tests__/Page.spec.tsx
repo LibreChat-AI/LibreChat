@@ -1,0 +1,107 @@
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { render, screen, waitFor } from '@testing-library/react';
+import type { MCPServerDefinition } from '~/hooks';
+import MCPServerPage from '../Page';
+
+const mockCreate = jest.fn();
+const mockUpdate = jest.fn();
+
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: jest.fn() }),
+}));
+
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, values?: Record<string, string>) =>
+    values ? `${key}:${Object.values(values).join(',')}` : key,
+  useHasAccess: () => true,
+  useLocalizedConfig: () => (_value: unknown, fallback: string) => fallback,
+  useCopyToClipboard: () => () => true,
+}));
+
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: undefined }),
+}));
+
+jest.mock('~/data-provider/MCP', () => ({
+  useCreateMCPServerMutation: () => ({ mutateAsync: mockCreate }),
+  useUpdateMCPServerMutation: () => ({ mutateAsync: mockUpdate }),
+  useDeleteMCPServerMutation: () => ({ mutateAsync: jest.fn() }),
+}));
+
+jest.mock('../../MCPServerDialog/hooks/useMCPShare', () => ({ useMCPShare: () => false }));
+jest.mock('~/components/Sharing', () => ({ GenericGrantAccessDialog: () => null }));
+jest.mock('~/components/SidePanel/Agents/MCPIcon', () => ({
+  __esModule: true,
+  default: () => <div data-testid="icon" />,
+}));
+
+const server = {
+  serverName: 'docs',
+  dbId: 'db1',
+  effectivePermissions: 15,
+  config: { title: 'Docs', type: 'streamable-http', url: 'https://docs.example.com' },
+} as unknown as MCPServerDefinition;
+
+const renderPage = (props: Partial<Parameters<typeof MCPServerPage>[0]> = {}) => {
+  const onLeave = jest.fn();
+  render(
+    <MemoryRouter>
+      <MCPServerPage
+        serverName="new"
+        servers={[server]}
+        isLoading={false}
+        onLeave={onLeave}
+        {...props}
+      />
+    </MemoryRouter>,
+  );
+  return onLeave;
+};
+
+describe('MCPServerPage', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('shows the sections of a new server and no delete', () => {
+    renderPage();
+    expect(screen.getByRole('heading', { name: 'com_ui_details' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'com_ui_mcp_connection' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'com_ui_authentication' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'com_ui_mcp_trust' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /com_ui_delete_mcp_server_name/ })).toBeNull();
+  });
+
+  it('puts validation errors on the label line and does not save', async () => {
+    renderPage();
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_create' })[0]);
+    const alerts = await screen.findAllByRole('alert');
+    expect(alerts.length).toBeGreaterThan(0);
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it('creates the server and returns to the list', async () => {
+    mockCreate.mockResolvedValue({ serverName: 'docs' });
+    const onLeave = renderPage();
+    await userEvent.type(screen.getByLabelText(/com_ui_mcp_url/), 'https://docs.example.com');
+    await userEvent.click(screen.getByRole('checkbox', { name: /com_ui_trust_app/ }));
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_create' })[0]);
+    await waitFor(() => expect(mockCreate).toHaveBeenCalled());
+    await waitFor(() => expect(onLeave).toHaveBeenCalled());
+  });
+
+  it('loads a stored server into the form and offers delete', () => {
+    renderPage({ serverName: 'docs' });
+    expect(screen.getByLabelText(/com_ui_mcp_url/)).toHaveValue('https://docs.example.com');
+    expect(
+      screen.getByRole('button', { name: /com_ui_delete_mcp_server_name:Docs/ }),
+    ).toBeVisible();
+  });
+
+  it('says so when the server is not there', () => {
+    renderPage({ serverName: 'gone' });
+    expect(screen.getByText('com_ui_mcp_server_not_found_description')).toBeInTheDocument();
+  });
+});

@@ -251,12 +251,13 @@ describe('ScheduleDialog', () => {
     const prompt = screen.getByPlaceholderText('com_ui_schedule_prompt_placeholder');
     expect(prompt).toHaveAccessibleName('com_ui_prompt');
     expect(prompt).toHaveAttribute('aria-required', 'true');
-    expect(prompt).toHaveAttribute('aria-describedby', 'schedule-prompt-message');
+    expect(prompt).not.toHaveAttribute('aria-describedby');
     expect(prompt).toHaveAttribute('aria-invalid', 'false');
 
     await user.click(screen.getByRole('button', { name: 'com_ui_create' }));
 
     await waitFor(() => expect(prompt).toHaveAttribute('aria-invalid', 'true'));
+    expect(prompt).toHaveAttribute('aria-describedby', 'schedule-prompt-message');
     expect(document.getElementById('schedule-prompt-message')).toHaveTextContent(
       'com_ui_field_required',
     );

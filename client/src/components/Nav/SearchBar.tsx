@@ -7,6 +7,7 @@ import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useShortcutAriaKey, useShortcutDisplay } from '~/hooks/useKeyboardShortcuts';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useLocalize, useNewConvo } from '~/hooks';
 import { cn } from '~/utils';
 import store from '~/store';
@@ -159,6 +160,7 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
 
   return (
     <div
+      data-icon-motion="off"
       ref={ref}
       /** A field, resting on a fill of its own: the sidebar and the content beside
        *  it share one surface now, so a transparent box with nothing in it read as
@@ -168,7 +170,7 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
        *  the chord appearing in the trailing slot. */
       className="group bg-surface-search text-text-primary theme-field-fill:border theme-field-fill:border-border-control flex h-9 min-w-0 flex-1 cursor-text items-center gap-2 rounded-lg ps-2.5 pe-1"
     >
-      <Search aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
+      <SidebarIcon icon={Search} className="text-text-secondary size-4 shrink-0" />
       <input
         type="text"
         data-testid="nav-search-input"
@@ -199,7 +201,7 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
           )}
           onClick={() => clearText(location.pathname)}
         >
-          <X className="size-4" aria-hidden="true" />
+          <SidebarIcon icon={X} className="size-4" />
         </button>
       ) : (
         /** The chord that reaches this field, shown once the field has focus and not

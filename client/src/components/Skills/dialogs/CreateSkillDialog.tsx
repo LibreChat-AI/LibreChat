@@ -18,6 +18,8 @@ import {
 import type { TSkill } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
 import { useCreateSkillMutation } from '~/data-provider';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { skillHref } from '~/components/Skills/utils/links';
 import { useLocalize } from '~/hooks';
 
 interface CreateSkillDialogProps {
@@ -59,6 +61,7 @@ export default function CreateSkillDialog({
 }: CreateSkillDialogProps) {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const workspace = useWorkspace();
   const { showToast } = useToastContext();
 
   const {
@@ -80,7 +83,7 @@ export default function CreateSkillDialog({
         onCreated(skill);
         return;
       }
-      navigate(`/skills/${skill._id}`);
+      navigate(skillHref(workspace, skill._id));
     },
     onError: (error: unknown) => {
       const response = (
@@ -165,7 +168,7 @@ export default function CreateSkillDialog({
           className="flex max-h-[80vh] min-w-0 flex-col gap-3 overflow-hidden p-1 sm:gap-4 sm:p-2"
         >
           <h2 className="text-text-primary text-lg font-bold">
-            {localize('com_ui_skill_write_instructions')}
+            {localize('com_ui_skill_create_title')}
           </h2>
 
           {/* Skill name */}

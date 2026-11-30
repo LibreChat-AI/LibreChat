@@ -22,7 +22,7 @@ jest.mock('@librechat/client', () => ({
 
 import AgentMarketplaceButton from '../AgentMarketplaceButton';
 
-const renderButton = (layout?: 'icon' | 'row') =>
+const renderButton = (layout?: 'icon' | 'row' | 'labels') =>
   render(<AgentMarketplaceButton layout={layout} />, { wrapper: MemoryRouter });
 
 describe('AgentMarketplaceButton', () => {
@@ -47,7 +47,7 @@ describe('AgentMarketplaceButton', () => {
     cleanup();
 
     renderButton('icon');
-    expect(screen.queryByText('com_agents_marketplace')).not.toBeInTheDocument();
+    expect(screen.getByText('com_agents_marketplace')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getByTestId('nav-agents-marketplace-button')).toHaveAttribute(
       'aria-label',
       'com_agents_marketplace',
@@ -58,10 +58,19 @@ describe('AgentMarketplaceButton', () => {
   it('omits itself without marketplace access', () => {
     mockShowMarketplace = false;
 
-    for (const layout of ['icon', 'row'] as const) {
+    for (const layout of ['icon', 'row', 'labels'] as const) {
       const { container } = renderButton(layout);
       expect(container).toBeEmptyDOMElement();
       cleanup();
     }
+  });
+
+  it('allows full marketplace names to wrap in desktop labeled mode', () => {
+    renderButton('labels');
+    expect(screen.getByText('com_agents_marketplace')).toHaveAttribute(
+      'data-sidebar-navigation-label',
+    );
+    expect(screen.getByText('com_agents_marketplace')).toHaveAttribute('aria-hidden', 'false');
+    expect(screen.getByText('com_agents_marketplace')).not.toHaveClass('truncate');
   });
 });

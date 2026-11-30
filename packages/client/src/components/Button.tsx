@@ -63,6 +63,7 @@ type ButtonVariantOptions =
         | 'compact'
         | 'icon'
         | 'icon-sm'
+        | 'icon-button-sm'
         | 'icon-xs'
         | 'icon-theme'
         | 'xs'
@@ -76,6 +77,7 @@ type ButtonVariantOptions =
         | 'bare-xs'
         | 'theme'
         | 'row'
+        | 'nav-row'
         | 'tile'
         | null
         | undefined;
@@ -208,7 +210,7 @@ const buttonVariantRecipe = cva(
          * below, since a section heading is sized by its text.
          */
         'section-header':
-          'justify-start gap-1 rounded-lg px-1 py-2 text-xs font-medium text-text-secondary focus-visible:ring-inset focus-visible:ring-offset-0',
+          'justify-start gap-1 rounded-lg px-1 py-2 text-sm font-medium text-text-secondary focus-visible:ring-inset focus-visible:ring-offset-0',
         /**
          * A quiet icon action sitting beside a section heading in the sidebar.
          * Unlike `row-action`, it recedes until hovered so the heading stays
@@ -353,6 +355,9 @@ const buttonVariantRecipe = cva(
         'bare-xs': 'h-auto gap-1 p-0 text-xs',
         icon: 'size-theme-button',
         'icon-sm': 'size-theme-icon-button-sm p-0',
+        /** A square icon button exactly as tall as the `sm` labeled Button, for the icon actions
+         *  that sit in a row with one. */
+        'icon-button-sm': 'size-theme-button-sm rounded-lg p-0',
         'icon-xs': 'size-theme-button-xs',
         /**
          * A square icon control on the theme's control height — the size of
@@ -363,6 +368,9 @@ const buttonVariantRecipe = cva(
         theme: 'h-theme-control gap-theme-control-gap px-theme-control-x',
         /** The padding of a list row that is itself the click target. */
         row: 'h-auto gap-3 px-3.5 py-3',
+        /** A compact labeled navigation row, with room for translated names to wrap. */
+        'nav-row':
+          'h-auto min-h-10 justify-start gap-3 whitespace-normal px-2 py-2 text-start font-normal',
         /** The padding of a tile that reserves a corner for an overflow menu. */
         tile: 'h-auto gap-0 p-4 pe-12',
       },
@@ -381,7 +389,7 @@ const buttonVariantRecipe = cva(
       /* An outlined icon button is chrome: a theme that draws no chrome outline leaves it ghost-shaped. */
       {
         variant: ['outline', 'subtle'],
-        size: ['icon', 'icon-sm', 'icon-xs', 'icon-theme'],
+        size: ['icon', 'icon-sm', 'icon-button-sm', 'icon-xs', 'icon-theme'],
         class: 'border-border-chrome',
       },
       {

@@ -2,10 +2,13 @@ import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useRecoilState } from 'recoil';
 import { ListFilter, User, Share2 } from 'lucide-react';
 import { Dropdown, FilterInput } from '@librechat/client';
-import { SystemCategories } from 'librechat-data-provider';
+import { SystemRoles, SystemCategories } from 'librechat-data-provider';
 import type { Option } from '~/common';
-import { useLocalize, useCategories, useDebounce } from '~/hooks';
+import { useLocalize, useCategories, useDebounce, useAuthContext } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import CreatePromptButton from '../buttons/CreatePromptButton';
+import AutoSendPrompt from '../buttons/AutoSendPrompt';
+import AdminSettings from '../buttons/AdminSettings';
 import { usePromptGroupsContext } from '~/Providers';
 import { PanelHeader } from '~/components/ui';
 import { cn } from '~/utils';
@@ -22,6 +25,8 @@ export default function FilterPrompts({
   children?: React.ReactNode;
 }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
+  const workspace = useWorkspace();
   const { name, setName, hasAccess, promptGroups } = usePromptGroupsContext() ?? {};
   const { categories } = useCategories({ className: 'h-4 w-4', hasAccess });
   const [searchTerm, setSearchTerm] = useState(name || '');
@@ -105,7 +110,28 @@ export default function FilterPrompts({
     <PanelHeader
       className={className}
       title={localize('com_ui_prompts')}
-      action={<CreatePromptButton />}
+      /* A page lines the header up as toggle, admin, create; the sidebar has no admin
+         there, so the toggle sits beside create. */
+      action={
+        workspace ? (
+          <CreatePromptButton />
+        ) : (
+          <div className="flex shrink-0 items-center gap-2">
+            <AutoSendPrompt />
+            <CreatePromptButton />
+          </div>
+        )
+      }
+      admin={
+        workspace ? (
+          <>
+            <AutoSendPrompt />
+            {user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />}
+          </>
+        ) : (
+          user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />
+        )
+      }
       search={
         <div role="search" className="flex items-center gap-2">
           <div aria-live="polite" aria-atomic="true" className="sr-only">

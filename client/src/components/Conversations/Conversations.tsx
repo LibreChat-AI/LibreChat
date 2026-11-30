@@ -41,6 +41,7 @@ import {
 } from './running';
 import { useLocalize, TranslationKeys, useElementSize, useOuterScrollWindow } from '~/hooks';
 import { useActiveJobs, useRunningConversationsQuery } from '~/data-provider';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { facetFilterCountAtom, resetFacetsAtom } from './facets';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { groupConversations, cn } from '~/utils';
@@ -147,12 +148,12 @@ const ChatsHeader: FC<ChatsHeaderProps> = memo(({ isExpanded, onToggle, trailing
         aria-expanded={isExpanded}
       >
         <span className="truncate select-none">{localize('com_ui_chats')}</span>
-        <ChevronDown
+        <SidebarIcon
+          icon={ChevronDown}
           className={cn(
-            'h-3 w-3 shrink-0 transition-transform duration-200',
+            'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-has-[:focus-visible]/section:opacity-100 h-3 w-3 shrink-0 transition-transform duration-200 motion-reduce:transition-none',
             isExpanded ? '' : '-rotate-90',
           )}
-          aria-hidden="true"
         />
       </button>
       {trailing}
@@ -173,6 +174,7 @@ type DateLabelProps = {
 const statusSectionLabels: Record<string, TranslationKeys> = {
   [RUNNING_CHATS_GROUP]: 'com_a11y_chats_running_section',
   [FINISHED_CHATS_GROUP]: 'com_a11y_chats_finished_section',
+  com_ui_pinned: 'com_a11y_chats_pinned_section',
 };
 
 const DateLabel: FC<DateLabelProps> = memo(
@@ -704,7 +706,7 @@ const Conversations: FC<ConversationsProps> = ({
   return (
     <div
       ref={chatsRegionRef}
-      className="text-text-primary relative flex flex-1 flex-col pt-3 pb-2 text-sm"
+      className="group/section text-text-primary relative flex flex-1 flex-col pt-3 pb-2 text-sm"
     >
       <div className="px-3">
         <ChatsHeader

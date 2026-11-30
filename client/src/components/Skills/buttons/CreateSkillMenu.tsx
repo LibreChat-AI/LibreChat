@@ -1,15 +1,19 @@
 import { useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
+import { useNavigate } from 'react-router-dom';
 import { Plus, PenLine, Upload } from 'lucide-react';
 import { DropdownPopup, TooltipAnchor } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
-import { CreateSkillDialog, UploadSkillDialog } from '../dialogs';
+import { NEW_SKILL, skillHref } from '~/components/Skills/utils/links';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { UploadSkillDialog } from '../dialogs';
 import { useLocalize } from '~/hooks';
 
 export default function CreateSkillMenu() {
   const localize = useLocalize();
+  const navigate = useNavigate();
+  const workspace = useWorkspace();
   const [isOpen, setIsOpen] = useState(false);
-  const [writeOpen, setWriteOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
 
   const createLabel = localize('com_ui_create_skill');
@@ -17,8 +21,8 @@ export default function CreateSkillMenu() {
   const items: MenuItemProps[] = useMemo(
     () => [
       {
-        label: localize('com_ui_skill_write_instructions'),
-        onClick: () => setWriteOpen(true),
+        label: localize('com_ui_skill_new'),
+        onClick: () => navigate(skillHref(workspace, NEW_SKILL), { replace: !workspace }),
         icon: <PenLine className="icon-md" aria-hidden="true" />,
       },
       {
@@ -27,7 +31,7 @@ export default function CreateSkillMenu() {
         icon: <Upload className="icon-md" aria-hidden="true" />,
       },
     ],
-    [localize],
+    [localize, navigate, workspace],
   );
 
   return (
@@ -54,7 +58,6 @@ export default function CreateSkillMenu() {
         }
         items={items}
       />
-      <CreateSkillDialog isOpen={writeOpen} setIsOpen={setWriteOpen} />
       <UploadSkillDialog isOpen={uploadOpen} setIsOpen={setUploadOpen} />
     </>
   );

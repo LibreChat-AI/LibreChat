@@ -1,8 +1,18 @@
-import React, { useMemo, useCallback, useEffect, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
+import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
-import { Button, useToastContext } from '@librechat/client';
+import { useQueryClient } from '@tanstack/react-query';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
+import { LockKeyhole, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
+import {
+  Button,
+  OGDialog,
+  EmptyState,
+  OGDialogTitle,
+  OGDialogContent,
+  TooltipAnchor,
+  useToastContext,
+} from '@librechat/client';
 import {
   MemoryScope,
   SystemRoles,
@@ -23,6 +33,7 @@ import type { InstructionsPromptStatus } from './Instructions';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
+import type { SaveState } from './Page/Status';
 import {
   useCreateAgentMutation,
   useUpdateAgentMutation,
@@ -41,13 +52,24 @@ import {
   getDefaultAgentFormValues,
 } from '~/utils';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
+import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
+import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
+import { Section } from '~/components/Workspace/Page/Section';
+import { agentHistoryOpenAtom } from '~/store/agentEditor';
+import Failed from '~/components/Workspace/Page/Failed';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
+import VersionPanel from './Version/VersionPanel';
+import { hasUnsavedEdits } from './Page/unsaved';
+import PageLoading from './Page/Loading';
+import Back from './Page/Back';
+import '~/components/Workspace/Page/page.css';
+import './Page/page.css';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
 import AgentConfig from './AgentConfig';
@@ -466,6 +488,8 @@ export const mayHavePersistedChange = (
 };
 
 export default function AgentPanel() {
+  const workspace = useWorkspace();
+  const formId = useId();
   const localize = useLocalize();
   const { user } = useAuthContext();
   const canUseAgents = useHasAccess({
@@ -582,7 +606,7 @@ export default function AgentPanel() {
     getValues,
     setValue,
     resetField,
-    formState: { dirtyFields },
+    formState: { dirtyFields, errors, isSubmitted },
   } = methods;
   const providerOption = useWatch({ control, name: 'provider' });
   const selectedProvider = String(
@@ -686,6 +710,16 @@ export default function AgentPanel() {
     [getValues, uploadAvatarMutation],
   );
   const agent_id = useWatch({ control, name: 'id' });
+  /** What to do once the next save has landed, such as opening a chat with what was
+   *  just stored. Cleared when that save fails or never starts. */
+  const afterSaveRef = useRef<((agentId: string) => void) | null>(null);
+  const runAfterSave = useCallback((agentId: string | null | undefined) => {
+    const run = afterSaveRef.current;
+    afterSaveRef.current = null;
+    if (run && agentId) {
+      run(agentId);
+    }
+  }, []);
   const previousVersionRef = useRef<number | undefined>();
   const submittedDirtyRef = useRef(false);
   const submittedRef = useRef<{ payload?: AgentUpdateParams; previous?: Agent }>({});
@@ -838,8 +872,10 @@ export default function AgentPanel() {
       previousVersionRef.current = undefined;
       submittedDirtyRef.current = false;
       submittedRef.current = {};
+      runAfterSave(data.id ?? agent_id);
     },
     onError: (err) => {
+      afterSaveRef.current = null;
       const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
       if (instructionsPromptErrorCode) {
         showToast({
@@ -878,8 +914,10 @@ export default function AgentPanel() {
           status: 'error',
         });
       }
+      runAfterSave(data.id);
     },
     onError: (err) => {
+      afterSaveRef.current = null;
       const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
       if (instructionsPromptErrorCode) {
         showToast({
@@ -1026,7 +1064,7 @@ export default function AgentPanel() {
   }, [agentQuery.data?.id, hasEditorAccess]);
 
   const showChannels =
-    activePanel === Panel.builder &&
+    (activePanel === Panel.builder || workspace) &&
     !agentQuery.isInitialLoading &&
     Boolean(user?.id) &&
     agentsConfig?.channels?.enabled === true &&
@@ -1046,31 +1084,299 @@ export default function AgentPanel() {
       />
     ) : null;
 
+  const formRef = useRef<HTMLFormElement>(null);
+  const queryClient = useQueryClient();
+  const agentName = useWatch({ control, name: 'name' });
+  const loading = agentQuery.isInitialLoading;
+  const isSaving =
+    create.isLoading ||
+    update.isLoading ||
+    isAvatarUploadInFlight ||
+    uploadAvatarMutation.isLoading;
+  const saveFailed = create.isError || update.isError;
+  const canChat = isPersistedAgent && !loading;
+  /** Only a saved agent has a history to show beside the form. */
+  const hasHistory = canEditAgent && isPersistedAgent && !loading;
+  const [historyOpen, setHistoryOpen] = useAtom(agentHistoryOpenAtom);
+  const historyId = useId();
+  const historyLabel = localize(
+    historyOpen ? 'com_ui_agent_version_history_hide' : 'com_ui_agent_version_history_show',
+  );
+  /* Only where the history has a pane of its own; a narrow page keeps it in the form. */
+  const historyToggle = hasHistory ? (
+    <span data-agent-preview-toggle="">
+      <TooltipAnchor
+        description={historyLabel}
+        side="bottom"
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={historyLabel}
+            aria-expanded={historyOpen}
+            aria-controls={historyId}
+            onClick={() => setHistoryOpen(!historyOpen)}
+          >
+            {historyOpen ? (
+              <PanelRightClose className="size-4" aria-hidden="true" />
+            ) : (
+              <PanelRightOpen className="size-4" aria-hidden="true" />
+            )}
+          </Button>
+        }
+      />
+    </span>
+  ) : undefined;
+
+  /** Whether edits are pending is left to the parts that show it, which follow the form
+   *  as it is typed; this panel would otherwise re-render on every keystroke. */
+  let saveState: SaveState = 'saved';
+  if (!canEditAgent) {
+    saveState = 'view';
+  } else if (isSaving) {
+    saveState = 'saving';
+  } else if (saveFailed) {
+    saveState = 'failed';
+  } else if (isSubmitted && Object.keys(errors).length > 0) {
+    saveState = 'invalid';
+  } else if (!agent_id) {
+    saveState = 'new';
+  }
+
+  useSaveShortcut(formRef, workspace && canEditAgent);
+
+  const openChat = useCallback(
+    (id: string) => revealChat(() => onSelectAgent(id)),
+    [onSelectAgent, revealChat],
+  );
+  /** Saves, then runs `action` with the stored agent's id once the save has landed. A chat
+   *  only ever runs what is stored, so this is how unsaved edits reach one. */
+  const saveThen = useCallback(
+    (action: (agentId: string) => void) => {
+      afterSaveRef.current = action;
+      void handleSubmit(
+        async (data) => {
+          await onSubmit(data);
+          /* An avatar-only save uploads on its own and starts no agent write to wait for. */
+          if (queryClient.isMutating() === 0) {
+            runAfterSave(agent_id);
+          }
+        },
+        () => {
+          afterSaveRef.current = null;
+        },
+      )();
+    },
+    [agent_id, handleSubmit, onSubmit, queryClient, runAfterSave],
+  );
+  const startChat = useCallback(() => {
+    const { dirtyFields: dirty, defaultValues } = methods.formState;
+    if (canEditAgent && hasUnsavedEdits(dirty, getValues(), defaultValues)) {
+      saveThen(openChat);
+      return;
+    }
+    if (agent_id) {
+      openChat(agent_id);
+    }
+  }, [agent_id, canEditAgent, getValues, methods, openChat, saveThen]);
+
+  const agentSelect = (
+    <AgentSelect
+      createMutation={create}
+      agentQuery={agentQuery}
+      setCurrentAgentId={setCurrentAgentId}
+      selectedAgentId={agentQuery.isInitialLoading ? null : (current_agent_id ?? null)}
+      defaultStatefulCodeEnvironment={defaultStatefulCodeEnvironment}
+      instructionsPromptReady={instructionsPromptStatus === 'ready'}
+    />
+  );
+  const modelPanel = (
+    <>
+      <ModelPanel
+        providers={providers}
+        modelsError={modelsError}
+        modelsReady={modelsReady}
+        setActivePanel={setActivePanel}
+      />
+      {providerEndpoints.map((endpoint) => {
+        const query = modelsQuery.endpointQueries[endpoint];
+        if (!query?.isError) {
+          return null;
+        }
+        return (
+          <Button
+            key={endpoint}
+            type="button"
+            variant="outline"
+            disabled={query.isFetching}
+            onClick={() => {
+              void query.refetch();
+            }}
+          >
+            {localize('com_ui_retry')} ({endpoint})
+          </Button>
+        );
+      })}
+    </>
+  );
+  const footer = canEditAgent && !agentQuery.isInitialLoading && (
+    <AgentFooter
+      formId={formId}
+      save={saveState}
+      version={agentQuery.data?.version}
+      onStartChat={workspace && canChat ? startChat : undefined}
+      createMutation={create}
+      updateMutation={update}
+      isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
+      activePanel={activePanel}
+      setActivePanel={setActivePanel}
+      setCurrentAgentId={setCurrentAgentId}
+    />
+  );
+
+  if (workspace) {
+    const editable = canEditAgent && !loading;
+    /* One page, two panes. The form is the build pane; the preview beside it mirrors what
+       is typed and hands off to a real chat. The banners sit above both, so neither pane's
+       first line moves when one appears. */
+    return (
+      <FormProvider {...methods}>
+        <Back name={agentName ?? ''} onSaveAndLeave={saveThen} />
+        <div
+          data-workspace-wide=""
+          data-page=""
+          data-agent-page=""
+          data-preview={hasHistory ? 'open' : 'closed'}
+          data-history={historyOpen ? 'open' : 'closed'}
+        >
+          {editable && saveFailed && (
+            <Failed
+              formId={formId}
+              onDismiss={() => {
+                create.reset();
+                update.reset();
+              }}
+            />
+          )}
+          <div data-page-panes="">
+            <form
+              ref={formRef}
+              id={formId}
+              /* Fields validate through the form and say so beside their label; the
+                 browser's own bubble would cover that message. */
+              noValidate={true}
+              onSubmit={handleSubmit(onSubmit)}
+              aria-label="Agent configuration form"
+              data-page-form=""
+            >
+              {/* A page reaches other agents through its list, so the switcher stays only for
+                the form state it loads. */}
+              <div className="hidden">{agentSelect}</div>
+              {loading && <PageLoading />}
+              {!canEditAgent && !loading && (
+                <div data-agent-columns="">
+                  <div className="col-span-full flex flex-col items-center gap-4 py-8">
+                    <EmptyState
+                      icon={LockKeyhole}
+                      title={localize('com_agents_editor_view_only')}
+                      description={localize('com_agents_editor_view_only_desc')}
+                    />
+                    {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
+                    {channelsSection != null && (
+                      <div className="w-full max-w-md">{channelsSection}</div>
+                    )}
+                  </div>
+                </div>
+              )}
+              {editable && (
+                <AgentConfig
+                  instructionsPromptStatus={instructionsPromptStatus}
+                  onRetryInstructionsPrompt={retryInstructionsPrompt}
+                  channels={channelsSection}
+                  providers={providers}
+                  capabilitiesAction={historyToggle}
+                />
+              )}
+              {!canEditAgent && !loading && (
+                <WorkspaceActions>
+                  <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
+                    <LockKeyhole className="size-4" aria-hidden="true" />
+                    {localize('com_agents_editor_view_only')}
+                  </span>
+                  {canChat && (
+                    <span data-agent-start="">
+                      <Button type="button" variant="outline" size="sm" onClick={startChat}>
+                        {localize('com_agents_start_chat')}
+                      </Button>
+                    </span>
+                  )}
+                </WorkspaceActions>
+              )}
+              {footer}
+            </form>
+            {/* A saved agent's history sits beside the form on a wide screen; on a narrow one it
+              stays a row inside the form instead. */}
+            {hasHistory && (
+              <aside
+                id={historyId}
+                data-agent-preview=""
+                aria-label={localize('com_ui_agent_version_history')}
+                /* Put away, it slides out of reach of the keyboard and screen readers too. */
+                inert={!historyOpen ? '' : undefined}
+              >
+                {/* The same section heading as the form's, so the three columns line up. */}
+                <Section title={localize('com_ui_agent_version_history')}>
+                  <VersionPanel />
+                </Section>
+              </aside>
+            )}
+          </div>
+        </div>
+        {/* The model and its parameters are one step inside the editor, so on a page they
+          open over it instead of replacing it. */}
+        <OGDialog
+          open={editable && activePanel === Panel.model}
+          onOpenChange={(open) => {
+            if (!open) {
+              setActivePanel(Panel.builder);
+            }
+          }}
+        >
+          {/* The view's own title line carries the way out, level with its title. */}
+          <OGDialogContent
+            showCloseButton={false}
+            className="max-h-[85dvh] w-11/12 max-w-5xl overflow-y-auto"
+          >
+            <OGDialogTitle className="sr-only">{localize('com_ui_model_parameters')}</OGDialogTitle>
+            {modelPanel}
+          </OGDialogContent>
+        </OGDialog>
+      </FormProvider>
+    );
+  }
+
   return (
     <FormProvider {...methods}>
       <form
+        id={formId}
         onSubmit={handleSubmit(onSubmit)}
         className="flex flex-1 scrollbar-gutter-stable flex-col ps-3 pe-1 pt-2 pb-3"
         aria-label="Agent configuration form"
+        data-workspace-editor=""
       >
         <div className="flex-1">
           <div className="flex w-full flex-wrap gap-2">
-            <div className="w-full">
-              <AgentSelect
-                createMutation={create}
-                agentQuery={agentQuery}
-                setCurrentAgentId={setCurrentAgentId}
-                selectedAgentId={agentQuery.isInitialLoading ? null : (current_agent_id ?? null)}
-                defaultStatefulCodeEnvironment={defaultStatefulCodeEnvironment}
-                instructionsPromptReady={instructionsPromptStatus === 'ready'}
-              />
-            </div>
+            <div className="w-full">{agentSelect}</div>
             {agent_id && (
               <div className="flex w-full gap-2">
+                {/* The sidebar plays a short gesture on the icons of its controls. This button
+                  appears in place as an agent is picked, so its plus stays still. */}
                 <Button
                   type="button"
                   variant="outline"
                   className="w-full justify-center"
+                  data-icon-motion="off"
                   onClick={() => {
                     reset(getDefaultAgentFormValues(defaultStatefulCodeEnvironment));
                     setCurrentAgentId(undefined);
@@ -1117,41 +1423,16 @@ export default function AgentPanel() {
               </div>
             </div>
           )}
-          {canEditAgent && !agentQuery.isInitialLoading && activePanel === Panel.model && (
-            <>
-              <ModelPanel
-                models={models}
-                providers={providers}
-                modelsError={modelsError}
-                modelsReady={modelsReady}
-                setActivePanel={setActivePanel}
-              />
-              {providerEndpoints.map((endpoint) => {
-                const query = modelsQuery.endpointQueries[endpoint];
-                if (!query?.isError) {
-                  return null;
-                }
-                return (
-                  <Button
-                    key={endpoint}
-                    type="button"
-                    variant="outline"
-                    disabled={query.isFetching}
-                    onClick={() => {
-                      void query.refetch();
-                    }}
-                  >
-                    {localize('com_ui_retry')} ({endpoint})
-                  </Button>
-                );
-              })}
-            </>
-          )}
+          {canEditAgent &&
+            !agentQuery.isInitialLoading &&
+            activePanel === Panel.model &&
+            modelPanel}
           {canEditAgent && !agentQuery.isInitialLoading && activePanel === Panel.builder && (
             <AgentConfig
               instructionsPromptStatus={instructionsPromptStatus}
               onRetryInstructionsPrompt={retryInstructionsPrompt}
               channels={channelsSection}
+              providers={providers}
             />
           )}
           {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
@@ -1160,16 +1441,7 @@ export default function AgentPanel() {
             <AdvancedPanel />
           )}
         </div>
-        {canEditAgent && !agentQuery.isInitialLoading && (
-          <AgentFooter
-            createMutation={create}
-            updateMutation={update}
-            isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
-            activePanel={activePanel}
-            setActivePanel={setActivePanel}
-            setCurrentAgentId={setCurrentAgentId}
-          />
-        )}
+        {footer}
       </form>
     </FormProvider>
   );

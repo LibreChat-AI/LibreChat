@@ -13,7 +13,7 @@ const PROJECT_LIST_PARAMS = {
 } as const;
 
 function useLoadedProjects(enabled: boolean) {
-  const { data, fetchNextPage, isFetchingNextPage, isLoading } = useProjectsInfiniteQuery(
+  const { data, fetchNextPage, isFetchingNextPage, isLoading, isError } = useProjectsInfiniteQuery(
     PROJECT_LIST_PARAMS,
     { enabled },
   );
@@ -22,7 +22,7 @@ function useLoadedProjects(enabled: boolean) {
     [data?.pages],
   );
   const hasNextPage = data?.pages[data.pages.length - 1]?.nextCursor != null;
-  return { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading };
+  return { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError };
 }
 
 /**
@@ -53,11 +53,12 @@ export interface ChatProjectPicker {
   fetchNextPage: () => void;
   isFetchingNextPage: boolean;
   isLoading: boolean;
+  isError: boolean;
 }
 
 /** Picker-shaped projects for the schedule dialog's single combobox. */
 export function useChatProjectPicker(enabled = true): ChatProjectPicker {
-  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading } =
+  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError } =
     useLoadedProjects(enabled);
 
   /** One pass builds both the option list and the name lookup the display value reads. */
@@ -75,5 +76,5 @@ export function useChatProjectPicker(enabled = true): ChatProjectPicker {
     return { items: options, namesById: names };
   }, [projects]);
 
-  return { items, namesById, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading };
+  return { items, namesById, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError };
 }

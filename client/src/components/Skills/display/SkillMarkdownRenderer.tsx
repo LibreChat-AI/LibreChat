@@ -13,6 +13,8 @@ import {
   useRehypeModules,
 } from '~/components/Chat/Messages/Content/rehype';
 import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { skillHref } from '~/components/Skills/utils/links';
 
 const REMARK_PLUGINS: PluggableList = [
   supersub,
@@ -67,8 +69,13 @@ function normalizeSkillPath(currentFilePath: string, targetPath: string): string
     .join('/');
 }
 
-function getSkillFileRoute(skillId: string, currentFilePath: string, href: string): string | null {
-  if (!isRelativeFileLink(href)) {
+function getSkillFileRoute(
+  workspace: boolean,
+  skillId: string,
+  currentFilePath: string,
+  href: string,
+): string | null {
+  if (!skillId || !isRelativeFileLink(href)) {
     return null;
   }
 
@@ -81,7 +88,7 @@ function getSkillFileRoute(skillId: string, currentFilePath: string, href: strin
     return null;
   }
 
-  const route = `/skills/${encodeURIComponent(skillId)}?file=${encodeURIComponent(relativePath)}`;
+  const route = skillHref(workspace, skillId, relativePath);
   return suffix.startsWith('?') ? `${route}&${suffix.slice(1)}` : `${route}${suffix}`;
 }
 
@@ -93,7 +100,8 @@ function SkillMarkdownLink({
   children,
   ...props
 }: SkillMarkdownLinkProps) {
-  const fileRoute = href ? getSkillFileRoute(skillId, currentFilePath, href) : null;
+  const workspace = useWorkspace();
+  const fileRoute = href ? getSkillFileRoute(workspace, skillId, currentFilePath, href) : null;
 
   if (!fileRoute) {
     return (

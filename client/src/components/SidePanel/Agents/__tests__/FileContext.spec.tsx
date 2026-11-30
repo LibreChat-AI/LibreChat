@@ -65,6 +65,7 @@ jest.mock('@librechat/client', () => ({
     <button {...props}>{children}</button>
   ),
   SharePointIcon: () => <span />,
+  InfoHoverCard: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
   DropdownPopup: () => null,
   TooltipAnchor: ({ render }: { render: React.ReactElement }) => render,
   CircleHelpIcon: () => <span />,

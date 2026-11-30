@@ -1,0 +1,176 @@
+import { useMemo, useRef, useState } from 'react';
+import { useRecoilValue } from 'recoil';
+import { useToastContext } from '@librechat/client';
+import { useForm, useWatch } from 'react-hook-form';
+import type { TCreatePrompt, TPromptGroup } from 'librechat-data-provider';
+import type usePromptGroupPermissions from '~/hooks/Prompts/usePromptGroupPermissions';
+import type { SaveState } from '~/components/Workspace/Page/Status';
+import type { PromptValues } from './values';
+import {
+  useGetPrompts,
+  useAddPromptToGroup,
+  useUpdatePromptGroup,
+  useMakePromptProduction,
+} from '~/data-provider';
+import { extractUniqueVariables, getPromptMutationErrorKey } from '~/utils';
+import { useSaveShortcut } from '~/components/Workspace/Page/guard';
+import { EMPTY_VALUES, groupChanges, toValues } from './values';
+import { useLocalize, usePromptContent } from '~/hooks';
+import store from '~/store';
+
+export const PROMPT_FORM_ID = 'prompt-form';
+
+/** The state and the save of a stored prompt's form, shared by its page and by the dialog it
+ *  opens in beside the sidebar. */
+export default function usePromptForm({
+  group,
+  permissions,
+}: {
+  group: TPromptGroup;
+  permissions: ReturnType<typeof usePromptGroupPermissions>;
+}) {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const alwaysMakeProd = useRecoilValue(store.alwaysMakeProd);
+  const formRef = useRef<HTMLFormElement>(null);
+  const afterSave = useRef<(() => void) | null>(null);
+  const [selectionIndex, setSelectionIndex] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const groupId = group._id ?? '';
+  const readOnly = !permissions.canEdit || permissions.isExternal;
+
+  const content = usePromptContent(group, { enabled: readOnly });
+  const promptsQuery = useGetPrompts({ groupId }, { enabled: !readOnly && groupId !== '' });
+  const prompts = useMemo(() => promptsQuery.data ?? [], [promptsQuery.data]);
+  const selected = prompts[selectionIndex];
+  const loadingText = readOnly ? content.isLoading : promptsQuery.isLoading;
+
+  const values = useMemo(
+    () => toValues(group, readOnly ? { prompt: content.text } : selected),
+    [group, readOnly, content.text, selected],
+  );
+  const methods = useForm<PromptValues>({
+    defaultValues: values ?? EMPTY_VALUES,
+    values,
+    resetOptions: { keepDirtyValues: true },
+    mode: 'onChange',
+  });
+  const {
+    control,
+    handleSubmit,
+    reset,
+    resetField,
+    formState: { isDirty, isSubmitted, errors },
+  } = methods;
+  const invalid = isSubmitted && Object.keys(errors).length > 0;
+
+  const updateGroup = useUpdatePromptGroup();
+  const addPrompt = useAddPromptToGroup();
+  const makeProduction = useMakePromptProduction();
+
+  const onSubmit = async (data: PromptValues) => {
+    if (saving || readOnly) {
+      return;
+    }
+    const changes = groupChanges(data, group);
+    const textChanged = selected != null && data.prompt !== selected.prompt;
+    if (!textChanged && Object.keys(changes).length === 0) {
+      return;
+    }
+    setSaving(true);
+    setFailed(false);
+    try {
+      if (Object.keys(changes).length > 0) {
+        await updateGroup.mutateAsync({ id: groupId, payload: changes });
+      }
+      if (textChanged) {
+        const payload: TCreatePrompt = {
+          prompt: { type: selected.type ?? 'text', groupId, prompt: data.prompt },
+        };
+        const created = await addPrompt.mutateAsync({ ...payload, groupId });
+        if (alwaysMakeProd && created.prompt._id != null) {
+          await makeProduction.mutateAsync({
+            id: created.prompt._id,
+            groupId,
+            productionPrompt: { prompt: created.prompt.prompt },
+          });
+        }
+        setSelectionIndex(0);
+      }
+      reset({ ...data, name: data.name.trim() });
+      showToast({ status: 'success', message: localize('com_ui_prompt_saved') });
+      afterSave.current?.();
+    } catch (error) {
+      setFailed(true);
+      showToast({
+        status: 'error',
+        message: localize(getPromptMutationErrorKey(error, 'com_ui_prompt_update_error')),
+      });
+    } finally {
+      afterSave.current = null;
+      setSaving(false);
+    }
+  };
+
+  const saveThen = (leave: () => void) => {
+    afterSave.current = leave;
+    formRef.current?.requestSubmit();
+  };
+
+  useSaveShortcut(formRef, !readOnly);
+
+  const onSelect = (index: number) => {
+    setSelectionIndex(index);
+    const version = prompts[index];
+    if (version != null) {
+      resetField('prompt', { defaultValue: version.prompt });
+    }
+  };
+
+  let state: SaveState = 'saved';
+  if (readOnly) {
+    state = 'view';
+  } else if (saving) {
+    state = 'saving';
+  } else if (failed) {
+    state = 'failed';
+  } else if (invalid) {
+    state = 'invalid';
+  } else if (isDirty) {
+    state = 'unsaved';
+  }
+  const [name, promptText] = useWatch({ control, name: ['name', 'prompt'] });
+  const valid = (name ?? '').trim() !== '' && (promptText ?? '').trim() !== '';
+  const hasVariables = useMemo(
+    () => extractUniqueVariables(promptText ?? '').length > 0,
+    [promptText],
+  );
+
+  return {
+    methods,
+    formRef,
+    formId: PROMPT_FORM_ID,
+    groupId,
+    readOnly,
+    content,
+    promptsQuery,
+    prompts,
+    selected,
+    selectionIndex,
+    loadingText,
+    values,
+    isDirty,
+    saving,
+    failed,
+    state,
+    hasVariables,
+    valid,
+    submit: handleSubmit(onSubmit),
+    saveThen,
+    onSelect,
+    setSelectionIndex,
+    reset: () => reset(values),
+    dismissFailed: () => setFailed(false),
+  };
+}

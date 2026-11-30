@@ -1,0 +1,415 @@
+import { useMemo, useRef, useState } from 'react';
+import { v4 } from 'uuid';
+import { Folder } from 'lucide-react';
+import { useForm } from 'react-hook-form';
+import { useTranslation } from 'react-i18next';
+import { useToastContext } from '@librechat/client';
+import {
+  PermissionBits,
+  nextRunInstants,
+  scheduleFrequencies,
+  isValidCronExpression,
+  cadenceIntervalMinutes,
+} from 'librechat-data-provider';
+import type { TSchedule, TCreateSchedule } from 'librechat-data-provider';
+import type { ScheduleFormValues } from './values';
+import {
+  useProjectQuery,
+  useListAgentsQuery,
+  useSchedulesQuery,
+  useCreateScheduleMutation,
+  useUpdateScheduleMutation,
+} from '~/data-provider';
+import {
+  describeCadence,
+  resolveLocalTimezone,
+  buildTimezoneOptions,
+  formatTimezoneOffset,
+} from './cadence';
+import { FREQUENCY_LABELS, PREVIEW_RUN_COUNT, getDefaultValues, buildCadence } from './values';
+import { scheduleMCPErrorMessage, scheduleMCPErrorOutcomes } from './errors';
+import { useLocalize, useClockFormat, useWeekStart } from '~/hooks';
+import { useChatProjectPicker } from './useScheduleProjects';
+import useDrainPages from '~/hooks/Nav/useDrainPages';
+import { rotateWeekFrom } from '~/utils/clock';
+
+/**
+ * Everything one schedule editor needs: the form, what it is validated against, what it
+ * says about the cadence it holds, and how it saves. The page and the sidebar's dialog
+ * both render this, so they cannot disagree about what may be saved.
+ *
+ * `onDone` runs after a save has landed, with what the server stored, or at once when
+ * nothing was changed.
+ */
+export default function useScheduleForm({
+  schedule,
+  onDone,
+}: {
+  schedule?: TSchedule;
+  onDone: (saved?: TSchedule) => void;
+}) {
+  const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const { showToast } = useToastContext();
+  const locale = i18n.language;
+  const [mcpRecoveryOutcomes, setMCPRecoveryOutcomes] = useState<
+    ReturnType<typeof scheduleMCPErrorOutcomes>
+  >([]);
+
+  const form = useForm<ScheduleFormValues>({
+    defaultValues: getDefaultValues(schedule),
+    mode: 'onChange',
+  });
+  const { control, watch, handleSubmit, formState } = form;
+  const { dirtyFields } = formState;
+  /** The revision the form defaults were built from, captured at the same instant.
+   *  The `schedule` prop keeps refreshing while the editor is open (the schedules
+   *  query polls), so fencing with the LIVE revision would stamp a freshly refreshed
+   *  revision onto a cadence rebuilt from this stale snapshot, exactly the overwrite
+   *  the fence exists to refuse. */
+  const openedConfigRevision = useRef(schedule?.configRevision);
+  const frequency = watch('frequency');
+  const hour = watch('hour');
+  const minute = watch('minute');
+  const daysOfWeek = watch('daysOfWeek');
+  const expression = watch('expression');
+  const timezone = watch('timezone');
+  const selectedAgentId = watch('agent_id');
+  const selectedProjectId = watch('chatProjectId');
+  /** Not named `hour12`: that is already the form's own 12-hour clock VALUE (1-12).
+   *  This is the preference deciding whether a time is written with a meridiem. */
+  const prefersMeridiem = useClockFormat();
+  const weekStartsOn = useWeekStart();
+  /** The day pills read in the user's own week order. Their VALUES are still the
+   *  Sunday-first indices the cadence stores; only the presentation rotates. */
+  const weekdayIndexes = useMemo(() => rotateWeekFrom(weekStartsOn), [weekStartsOn]);
+
+  const { data: agents } = useListAgentsQuery(
+    { requiredPermission: PermissionBits.VIEW },
+    { select: (res) => res.data },
+  );
+  const agentItems = useMemo(
+    () => (agents ?? []).map((agent) => ({ label: agent.name || agent.id, value: agent.id })),
+    [agents],
+  );
+  const agentNames = useMemo(
+    () => Object.fromEntries((agents ?? []).map((agent) => [agent.id, agent.name || agent.id])),
+    [agents],
+  );
+
+  /** Reads the SAME cached list query the panel already holds, so the editor needs no
+   *  request of its own, and the form mirrors exactly the policy the write handler
+   *  enforces rather than a second, client-side interpretation of the config. */
+  const { data: schedulesData } = useSchedulesQuery();
+  const pinnedProjectId = schedulesData?.limits.projectId;
+  const minIntervalMinutes = schedulesData?.limits.minIntervalMinutes;
+  const requireProject = schedulesData?.limits.requireProject === true;
+  const {
+    items: loadedProjectItems,
+    namesById: projectNames,
+    hasNextPage: hasMoreProjects,
+    fetchNextPage: fetchMoreProjects,
+    isFetchingNextPage: isFetchingMoreProjects,
+    isError: isProjectsError,
+  } = useChatProjectPicker(true);
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  useDrainPages({
+    active: projectPickerOpen,
+    hasNextPage: hasMoreProjects,
+    isFetchingNextPage: isFetchingMoreProjects,
+    isError: isProjectsError,
+    fetchNextPage: fetchMoreProjects,
+  });
+
+  /** Clearing the scope needs a real OPTION, not just the placeholder: with only live
+   *  projects in the list, a schedule that has one could never be set back to none, and
+   *  the server's `chatProjectId: null` clearing path would be unreachable from the UI.
+   *  Omitted when a project is mandatory, since there is nothing valid to select. */
+  const projectItems = useMemo(
+    () =>
+      requireProject
+        ? loadedProjectItems
+        : [
+            {
+              label: localize('com_ui_schedule_project_none'),
+              value: '',
+              icon: <Folder className="text-text-secondary h-4 w-4" aria-hidden="true" />,
+            },
+            ...loadedProjectItems,
+          ],
+    [requireProject, loadedProjectItems, localize],
+  );
+
+  /** The stored (or pinned) project can sit outside the pages loaded so far, and the
+   *  combobox renders its PLACEHOLDER for an unknown name, telling the owner a scoped
+   *  schedule has no project. Read that one project directly instead. */
+  const displayedProjectId = pinnedProjectId ?? (selectedProjectId || undefined);
+  const isProjectPaged = displayedProjectId != null && projectNames.has(displayedProjectId);
+  const { data: fetchedProject } = useProjectQuery(isProjectPaged ? undefined : displayedProjectId);
+  const projectDisplayName = (projectId: string): string =>
+    projectNames.get(projectId) ??
+    (fetchedProject?._id === projectId ? fetchedProject.name : undefined) ??
+    projectId;
+
+  const frequencyOptions = useMemo(
+    () =>
+      scheduleFrequencies.map((value) => ({
+        value,
+        label: localize(FREQUENCY_LABELS[value]),
+      })),
+    [localize],
+  );
+
+  const timezoneItems = useMemo(() => {
+    const zones = buildTimezoneOptions(resolveLocalTimezone(), schedule?.timezone);
+    return zones.map((zone) => {
+      const offset = formatTimezoneOffset(zone, locale);
+      return { value: zone, label: offset ? `${zone} (${offset})` : zone };
+    });
+  }, [schedule?.timezone, locale]);
+
+  /** Idempotency key for the create being attempted. Held in a ref so every retry of
+   *  the same intent reuses it, and rotated when the attempt SUCCEEDS or when the
+   *  form content changes after a failed one (the server pins each key to the exact
+   *  payload it first saw, so retrying edited content under the old key answers 409).
+   *  `uuid` rather than `crypto.randomUUID`, which secure contexts gate: an HTTP/IP
+   *  deployment would throw here and never open the editor. */
+  const createRequestId = useRef(v4());
+  /** Fingerprint of the payload the current key was last attempted with. */
+  const lastAttemptedPayload = useRef<string | null>(null);
+
+  const createSchedule = useCreateScheduleMutation({
+    onSuccess: (created) => {
+      setMCPRecoveryOutcomes([]);
+      createRequestId.current = v4();
+      lastAttemptedPayload.current = null;
+      showToast({ message: localize('com_ui_schedule_created'), status: 'success' });
+      onDone(created);
+    },
+    onError: (error) => {
+      setMCPRecoveryOutcomes(scheduleMCPErrorOutcomes(error));
+      showToast({
+        message: scheduleMCPErrorMessage(error, localize) ?? localize('com_ui_error'),
+        status: 'error',
+      });
+    },
+  });
+
+  const updateSchedule = useUpdateScheduleMutation({
+    onSuccess: (updated) => {
+      setMCPRecoveryOutcomes([]);
+      showToast({ message: localize('com_ui_schedule_updated'), status: 'success' });
+      onDone(updated);
+    },
+    onError: (error) => {
+      setMCPRecoveryOutcomes(scheduleMCPErrorOutcomes(error));
+      const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
+      showToast({
+        message:
+          scheduleMCPErrorMessage(error, localize) ??
+          localize(status === 409 ? 'com_ui_schedule_conflict' : 'com_ui_error'),
+        status: 'error',
+      });
+    },
+  });
+
+  const isLoading = createSchedule.isLoading || updateSchedule.isLoading;
+  const failed = createSchedule.isError || updateSchedule.isError;
+  const dismissFailure = () => {
+    createSchedule.reset();
+    updateSchedule.reset();
+  };
+
+  /** Whether this submit carries a cadence at all: a pure rename does not, and the
+   *  API only validates a cadence it actually receives. Only touched cadence
+   *  CONTROLS count: a zone-only edit must not ship a cadence rebuilt from this
+   *  form, which would overwrite stored fields it cannot represent (an
+   *  API-created hourly cadence's nonzero hour, for one). */
+  const cadenceTouched =
+    dirtyFields.frequency === true ||
+    dirtyFields.hour === true ||
+    dirtyFields.minute === true ||
+    dirtyFields.daysOfWeek != null ||
+    dirtyFields.expression === true;
+  /** Whether this submit changes the schedule's TIMING. The zone alone re-times
+   *  every occurrence (the server recomputes the next run and re-measures the
+   *  interval floor against the effective cadence/zone pair), so the floor below
+   *  validates it even though no cadence travels with it. */
+  const timingTouched = cadenceTouched || dirtyFields.timezone === true;
+
+  const onSubmit = (values: ScheduleFormValues) => {
+    if (schedule) {
+      const cadence = buildCadence(values);
+      // PATCH only the fields the user actually touched: submitting the whole form
+      // snapshot silently overwrites fields another tab or session edited while this
+      // editor sat open (the server's revision fence reads the CURRENT revision, so it
+      // cannot catch a stale full-form write).
+      const payload = {
+        ...(dirtyFields.name ? { name: values.name.trim() } : {}),
+        ...(dirtyFields.prompt ? { prompt: values.prompt.trim() } : {}),
+        ...(dirtyFields.agent_id ? { agent_id: values.agent_id } : {}),
+        // Explicit `null` is the only way to CLEAR the scope; omitting the field
+        // leaves the stored project alone. Never sent while pinned: the server owns
+        // the destination there, and echoing it back would only be a chance to
+        // disagree with a pin that changed since the editor opened.
+        ...(dirtyFields.chatProjectId && pinnedProjectId == null
+          ? { chatProjectId: values.chatProjectId || null }
+          : {}),
+        ...(cadenceTouched ? { cadence } : {}),
+        ...(dirtyFields.timezone === true ? { timezone: values.timezone } : {}),
+      };
+      // Nothing touched: a field-less PATCH is refused server-side (it would rotate
+      // the schedule's fencing for a request that changes nothing), so just finish.
+      if (Object.keys(payload).length === 0) {
+        onDone(schedule);
+        return;
+      }
+      updateSchedule.mutate({
+        id: schedule.id,
+        // Fence on the revision this editor OPENED with (not the live prop, which
+        // polling refreshes under the stale form): cadence is rebuilt whole from the
+        // opening snapshot, so an edit from another tab would otherwise be silently
+        // overwritten, and the server answers 409 instead.
+        payload: {
+          ...payload,
+          ...(openedConfigRevision.current != null
+            ? { expectedConfigRevision: openedConfigRevision.current }
+            : {}),
+        },
+      });
+      return;
+    }
+    const content = {
+      name: values.name.trim(),
+      prompt: values.prompt.trim(),
+      agent_id: values.agent_id,
+      ...(pinnedProjectId == null && values.chatProjectId
+        ? { chatProjectId: values.chatProjectId }
+        : {}),
+      cadence: buildCadence(values),
+      timezone: values.timezone,
+      target: 'new' as const,
+      enabled: true,
+    };
+    // STABLE across retries of the SAME intent, which is the whole point: the server
+    // commits the row and arms it in two writes, so a failure between them leaves the
+    // client unable to tell what persisted, and a fresh key per attempt would make each
+    // retry a new schedule. But the server pins each key to the exact payload it first
+    // saw, so once the user EDITS the form after a failed attempt, this is a new intent
+    // and needs a new key, or the retry answers 409 until the editor is reopened.
+    const fingerprint = JSON.stringify(content);
+    if (lastAttemptedPayload.current != null && lastAttemptedPayload.current !== fingerprint) {
+      createRequestId.current = v4();
+    }
+    lastAttemptedPayload.current = fingerprint;
+    const payload: TCreateSchedule = {
+      ...content,
+      clientRequestId: createRequestId.current,
+    };
+    createSchedule.mutate(payload);
+  };
+
+  /** Flattened so the memo below depends on its VALUE: the array identity changes on
+   *  every render, which would re-walk croner each time. */
+  const daysKey = daysOfWeek.join(',');
+
+  /** Read by the summary, the preview and the interval floor, each of which walks
+   *  croner. Memoized so a name or prompt keystroke does not re-derive all three. */
+  const previewCadence = useMemo(
+    () => buildCadence({ frequency, hour, minute, daysOfWeek, expression }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `daysKey` IS `daysOfWeek`
+    [frequency, hour, minute, daysKey, expression],
+  );
+
+  /** Weekly with nothing selected is expressible in the form but not on the wire (the
+   *  payload schema requires at least one day), so it blocks submit rather than
+   *  silently saving as Monday. */
+  const daysAreValid = frequency !== 'weekly' || daysOfWeek.length > 0;
+
+  /** Validated in the schedule's own timezone, the same argument the server passes, so
+   *  a zone-sensitive expression cannot pass here and be refused there. */
+  const cronIsValid = useMemo(
+    () => frequency !== 'cron' || isValidCronExpression(expression.trim(), timezone),
+    [frequency, expression, timezone],
+  );
+
+  const previewRuns = useMemo(
+    () =>
+      frequency === 'cron' && cronIsValid && daysAreValid
+        ? nextRunInstants(previewCadence, timezone, PREVIEW_RUN_COUNT)
+        : [],
+    [frequency, cronIsValid, daysAreValid, previewCadence, timezone],
+  );
+
+  /** The floor binds exactly where the API binds it: to a cadence that will actually
+   *  be submitted, and to any edit leaving the schedule enabled. Renaming a DISABLED
+   *  schedule whose stored cadence predates a raised floor is a valid maintenance edit
+   *  the API accepts, so the editor must not hold it hostage to a timing change. */
+  const floorApplies = schedule == null || timingTouched || schedule.enabled;
+
+  /** Checked against the SAME function the server enforces with, so the editor never
+   *  offers a submit the API would answer 400 to. Only meaningful once the expression
+   *  parses: an unfireable one reports a zero-minute gap, which would otherwise
+   *  surface as "too frequent" instead of "never runs". The zone is load-bearing: without
+   *  it this measures the nominal gap while the API measures the DST-compressed one. */
+  const belowFloor = useMemo(
+    () =>
+      floorApplies &&
+      cronIsValid &&
+      daysAreValid &&
+      minIntervalMinutes != null &&
+      cadenceIntervalMinutes(previewCadence, timezone) < minIntervalMinutes,
+    [floorApplies, cronIsValid, daysAreValid, minIntervalMinutes, previewCadence, timezone],
+  );
+
+  let cadenceError: string | null = null;
+  if (!daysAreValid) {
+    cadenceError = localize('com_ui_schedule_days_required');
+  } else if (belowFloor && minIntervalMinutes != null) {
+    cadenceError = localize('com_ui_schedule_min_interval', { minutes: minIntervalMinutes });
+  }
+  const canSubmit = cronIsValid && daysAreValid && !belowFloor && !isLoading;
+
+  /** The offset disambiguates two similar names, which matters now that the zone is
+   *  something the user picks rather than the browser's own. */
+  const timezoneOffset = useMemo(() => formatTimezoneOffset(timezone, locale), [timezone, locale]);
+  const summary = `${describeCadence(previewCadence, localize, locale, prefersMeridiem, weekStartsOn)} · ${
+    timezoneOffset ? `${timezone} (${timezoneOffset})` : timezone
+  }`;
+
+  return {
+    form,
+    schedule,
+    submit: handleSubmit(onSubmit),
+    control,
+    locale,
+    isLoading,
+    failed,
+    dismissFailure,
+    canSubmit,
+    mcpRecoveryOutcomes,
+    values: { frequency, hour, minute, daysOfWeek, expression, timezone, selectedAgentId },
+    prefersMeridiem,
+    weekIndexes: weekdayIndexes,
+    agents: { items: agentItems, names: agentNames },
+    projects: {
+      items: projectItems,
+      pinnedId: pinnedProjectId,
+      required: requireProject,
+      displayName: projectDisplayName,
+      onOpenChange: setProjectPickerOpen,
+    },
+    frequencyOptions,
+    timezoneItems,
+    cadence: {
+      cronIsValid,
+      belowFloor,
+      daysAreValid,
+      error: cadenceError,
+      summary,
+      previewRuns,
+    },
+  };
+}
+
+export type ScheduleForm = ReturnType<typeof useScheduleForm>;

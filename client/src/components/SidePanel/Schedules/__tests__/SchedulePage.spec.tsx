@@ -1,0 +1,124 @@
+import { createElement } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { ToastProvider } from '@librechat/client';
+import userEvent from '@testing-library/user-event';
+import { render, screen, waitFor } from '@testing-library/react';
+import type { TSchedule } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import SchedulePage from '../SchedulePage';
+
+const mockMutate = jest.fn();
+let mockCanWrite = true;
+
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  useClockFormat: () => true,
+  useWeekStart: () => 0,
+  useHasAccess: () => mockCanWrite,
+}));
+
+jest.mock('react-i18next', () => ({
+  Trans: ({ children }: { children?: ReactNode }) => children ?? null,
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
+}));
+
+jest.mock('~/Providers', () => ({ useAgentsMapContext: () => ({}) }));
+
+jest.mock('~/data-provider', () => ({
+  useProjectQuery: () => ({ data: undefined }),
+  useGetAgentByIdQuery: () => ({ data: undefined }),
+  useListAgentsQuery: () => ({ data: [{ id: 'agent-1', name: 'Research Agent' }] }),
+  useSchedulesQuery: () => ({
+    data: {
+      schedules: [],
+      limits: { maxPerUser: 10, minIntervalMinutes: 0, requireProject: false },
+    },
+  }),
+  useProjectsInfiniteQuery: () => ({
+    data: { pages: [{ projects: [], nextCursor: null }] },
+    fetchNextPage: jest.fn(),
+    isFetchingNextPage: false,
+    isLoading: false,
+  }),
+  useCreateScheduleMutation: () => ({ mutate: mockMutate, isLoading: false, reset: jest.fn() }),
+  useUpdateScheduleMutation: () => ({ mutate: mockMutate, isLoading: false, reset: jest.fn() }),
+  useDeleteScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useRunScheduleNowMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+}));
+
+const stored = {
+  id: 'sched-1',
+  name: 'Digest',
+  prompt: 'Summarize',
+  agent_id: 'agent-1',
+  cadence: { frequency: 'daily', hour: 8, minute: 0 },
+  timezone: 'America/New_York',
+  target: 'new',
+  enabled: true,
+  configRevision: 3,
+  runCount: 0,
+  failureCount: 0,
+} as TSchedule;
+
+const renderPage = (schedule?: TSchedule) =>
+  render(<SchedulePage schedule={schedule} consentEnabled={false} onLeave={jest.fn()} />, {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(MemoryRouter, null, createElement(ToastProvider, null, children)),
+  });
+
+describe('SchedulePage', () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+    mockCanWrite = true;
+  });
+
+  it('is a wide page with one form for the fields and the cadence', () => {
+    const { container } = renderPage();
+    expect(container.querySelector('[data-workspace-wide][data-page]')).not.toBeNull();
+    expect(screen.getAllByRole('form', { name: 'com_ui_schedule_new' })).toHaveLength(1);
+    expect(screen.getByRole('heading', { name: 'com_ui_schedule' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'com_ui_schedule_frequency' })).toBeInTheDocument();
+  });
+
+  it('shows validation on the label line and keeps Save for a new schedule', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getAllByRole('button', { name: 'com_ui_create' })[0]);
+    expect(await screen.findAllByText('com_ui_field_required')).not.toHaveLength(0);
+    expect(mockMutate).not.toHaveBeenCalled();
+  });
+
+  it('keeps Save off until a stored schedule changes, then sends only what changed', async () => {
+    const user = userEvent.setup();
+    renderPage(stored);
+    const save = screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+    expect(save).toBeDisabled();
+    await user.type(screen.getByPlaceholderText('com_ui_schedule_name_placeholder'), ' 2');
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() => expect(mockMutate).toHaveBeenCalled());
+    expect(mockMutate.mock.calls[0][0]).toEqual({
+      id: 'sched-1',
+      payload: { name: 'Digest 2', expectedConfigRevision: 3 },
+    });
+  });
+
+  it('offers Delete beside Save and the switch for a stored schedule only', () => {
+    const { unmount } = renderPage(stored);
+    expect(screen.getByRole('button', { name: 'com_ui_delete' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeChecked();
+    unmount();
+    renderPage();
+    expect(screen.queryByRole('button', { name: 'com_ui_delete' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+  });
+
+  it('is read only without create access', () => {
+    mockCanWrite = false;
+    renderPage(stored);
+    expect(screen.queryAllByRole('button', { name: 'com_ui_save' })).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'com_ui_create' })).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText('com_ui_schedule_name_placeholder')).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeDisabled();
+  });
+});

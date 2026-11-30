@@ -1,0 +1,238 @@
+import { useRef, useState } from 'react';
+import { FormProvider } from 'react-hook-form';
+import type { SaveState } from '~/components/Workspace/Page/Status';
+import type { MCPServerDefinition } from '~/hooks';
+import ConnectionSection from '../MCPServerDialog/sections/ConnectionSection';
+import { useMCPServerForm } from '../MCPServerDialog/hooks/useMCPServerForm';
+import BasicInfoSection from '../MCPServerDialog/sections/BasicInfoSection';
+import TransportSection from '../MCPServerDialog/sections/TransportSection';
+import { WorkspaceActions } from '~/components/Workspace/presentation';
+import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
+import { useSaveShortcut } from '~/components/Workspace/Page/guard';
+import TrustSection from '../MCPServerDialog/sections/TrustSection';
+import { useMCPShare } from '../MCPServerDialog/hooks/useMCPShare';
+import AuthSection from '../MCPServerDialog/sections/AuthSection';
+import { useOboLocked } from '../MCPServerDialog/MCPServerForm';
+import RedirectDialog from '../MCPServerDialog/RedirectDialog';
+import { Section } from '~/components/Workspace/Page/Section';
+import Failed from '~/components/Workspace/Page/Failed';
+import Status from '~/components/Workspace/Page/Status';
+import Back from '~/components/Workspace/Page/Back';
+import { ErrorCard } from '~/components/ui';
+import { useLocalize } from '~/hooks';
+import Loading from './Loading';
+import Menu from './Menu';
+import '~/components/Workspace/Page/page.css';
+
+/** The route value that stands for a server that is not stored yet. */
+export const NEW_MCP_SERVER = 'new';
+
+interface MCPServerPageProps {
+  /** A stored server's name, or `new` for one that is not stored yet. */
+  serverName: string;
+  /** Every server the viewer can see; the page looks its own up by name. */
+  servers: MCPServerDefinition[];
+  isLoading: boolean;
+  /** Returns to the servers list. */
+  onLeave: () => void;
+}
+
+/** One page for an MCP server: to create it and to edit it. Only the full-page workspace
+ *  shows it; beside the sidebar the same fields stay in a dialog. */
+export default function MCPServerPage({
+  serverName,
+  servers,
+  isLoading,
+  onLeave,
+}: MCPServerPageProps) {
+  const localize = useLocalize();
+  const isNew = serverName === NEW_MCP_SERVER;
+  const server = isNew
+    ? undefined
+    : servers.find((candidate) => candidate.serverName === serverName);
+
+  let content = <ServerForm key={serverName} server={server} onLeave={onLeave} />;
+  if (!isNew && isLoading) {
+    content = (
+      <div data-page-panes="">
+        <div data-page-form="">
+          <Loading />
+        </div>
+      </div>
+    );
+  } else if (!isNew && server == null) {
+    content = (
+      <>
+        <Back
+          parent={localize('com_ui_mcp_servers')}
+          backLabel={localize('com_ui_mcp_back')}
+          name={localize('com_ui_mcp_server_not_found')}
+          unsaved={false}
+          onLeave={onLeave}
+          onSaveAndLeave={(leave) => leave()}
+        />
+        <div data-page-banner="">
+          <ErrorCard
+            message={localize('com_ui_mcp_server_not_found_description')}
+            action={{ label: localize('com_ui_mcp_back'), onClick: onLeave }}
+          />
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <div data-workspace-wide="" data-page="">
+      {content}
+    </div>
+  );
+}
+
+function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave: () => void }) {
+  const localize = useLocalize();
+  const formRef = useRef<HTMLFormElement>(null);
+  const afterSave = useRef<(() => void) | null>(null);
+  const saved = useRef<() => void>(() => undefined);
+  const [createdServer, setCreatedServer] = useState<string | null>(null);
+  const canShare = useMCPShare(server);
+
+  const formHook = useMCPServerForm({
+    server,
+    onSuccess: (name, isOAuth) => {
+      if (isOAuth) {
+        setCreatedServer(name);
+        return;
+      }
+      if (server == null) {
+        onLeave();
+        return;
+      }
+      saved.current();
+    },
+    onClose: onLeave,
+  });
+  const { methods, isEditMode, isSubmitting, isDeleting, failed, dismissFailed, onSubmit } =
+    formHook;
+  const {
+    reset,
+    watch,
+    formState: { isDirty, isSubmitted, errors },
+  } = methods;
+  /* Stays on the page after a save: the secrets typed in are spent, so they are not kept. */
+  saved.current = () => {
+    const values = methods.getValues();
+    reset({ ...values, auth: { ...values.auth, api_key: '', oauth_client_secret: '' } });
+    afterSave.current?.();
+    afterSave.current = null;
+  };
+  const locked = useOboLocked(methods.control, isEditMode);
+  const name = watch('title');
+  const invalid = isSubmitted && Object.keys(errors).length > 0;
+  const formId = 'mcp-server-form';
+  const heading = localize(isEditMode ? 'com_ui_edit_mcp_server' : 'com_ui_add_mcp_server');
+
+  useSaveShortcut(formRef, true);
+
+  let state: SaveState = 'saved';
+  if (isSubmitting) {
+    state = 'saving';
+  } else if (failed) {
+    state = 'failed';
+  } else if (invalid) {
+    state = 'invalid';
+  } else if (isDirty) {
+    state = 'unsaved';
+  } else if (!isEditMode) {
+    state = 'new';
+  }
+  const saveDisabled = isEditMode && !isDirty;
+
+  return (
+    <FormProvider {...methods}>
+      <Back
+        parent={localize('com_ui_mcp_servers')}
+        backLabel={localize('com_ui_mcp_back')}
+        name={server?.config?.title || name || localize('com_ui_mcp_new')}
+        unsaved={isDirty}
+        description={localize('com_ui_mcp_leave_desc')}
+        onLeave={onLeave}
+        onSaveAndLeave={(leave) => {
+          afterSave.current = leave;
+          formRef.current?.requestSubmit();
+        }}
+      />
+      <WorkspaceActions>
+        {/* Not shown: Save and the messages carry it. It stays as the live region that tells
+          a screen reader the server is saving, saved or not saved. */}
+        <Status state={state} className="sr-only" />
+        {server != null && (
+          <Menu
+            server={server}
+            canShare={canShare}
+            dirty={isDirty}
+            deleting={isDeleting}
+            onDiscard={() => reset()}
+            onDelete={formHook.handleDelete}
+          />
+        )}
+        <SaveButton
+          label={localize(isEditMode ? 'com_ui_save' : 'com_ui_create')}
+          formId={formId}
+          saving={isSubmitting}
+          disabled={saveDisabled}
+        />
+      </WorkspaceActions>
+      {failed && <Failed formId={formId} onDismiss={dismissFailed} />}
+      <div data-page-panes="">
+        <form
+          ref={formRef}
+          id={formId}
+          /* Fields validate through the form and say so beside their label; the browser's
+             own bubble would cover that message. */
+          noValidate={true}
+          onSubmit={(event) => {
+            void onSubmit(event);
+          }}
+          aria-label={heading}
+          data-page-form=""
+        >
+          <div data-page-columns="">
+            <div data-page-main="">
+              <Section title={localize('com_ui_details')}>
+                <BasicInfoSection />
+              </Section>
+              <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
+                <Section title={localize('com_ui_mcp_connection')}>
+                  <div className="flex flex-col gap-2">
+                    <ConnectionSection />
+                    <TransportSection />
+                  </div>
+                </Section>
+              </fieldset>
+            </div>
+            <div data-page-side="">
+              <fieldset disabled={locked} className="m-0 flex min-w-0 flex-col gap-8 border-0 p-0">
+                <Section title={localize('com_ui_authentication')}>
+                  <AuthSection isEditMode={isEditMode} serverName={server?.serverName} />
+                </Section>
+                <Section title={localize('com_ui_mcp_trust')}>
+                  <TrustSection />
+                </Section>
+              </fieldset>
+            </div>
+          </div>
+        </form>
+      </div>
+      <SaveBar>
+        <SaveButton
+          label={localize(isEditMode ? 'com_ui_save' : 'com_ui_create')}
+          formId={formId}
+          saving={isSubmitting}
+          disabled={saveDisabled}
+          thumb={true}
+        />
+      </SaveBar>
+      <RedirectDialog serverName={createdServer} onClose={onLeave} />
+    </FormProvider>
+  );
+}

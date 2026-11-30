@@ -55,6 +55,7 @@ export default function useSideNavLinks({
   interfaceConfig,
   endpointsConfig,
   includeHidePanel = true,
+  workspace = false,
 }: {
   hidePanel?: () => void;
   keyProvided: boolean;
@@ -63,6 +64,7 @@ export default function useSideNavLinks({
   interfaceConfig: Partial<TInterfaceConfig>;
   endpointsConfig: TEndpointsConfig;
   includeHidePanel?: boolean;
+  workspace?: boolean;
 }) {
   const hasAccessToPrompts = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
@@ -115,7 +117,7 @@ export default function useSideNavLinks({
     if (
       endpointsConfig?.[EModelEndpoint.agents] &&
       hasAccessToAgents &&
-      hasAccessToCreateAgents &&
+      (hasAccessToCreateAgents || workspace) &&
       endpointsConfig[EModelEndpoint.agents].disableBuilder !== true
     ) {
       links.push({
@@ -251,6 +253,7 @@ export default function useSideNavLinks({
     keyProvided,
     hasAccessToAgents,
     hasAccessToCreateAgents,
+    workspace,
     hasAccessToPrompts,
     hasAccessToSkills,
     skillsEnabled,

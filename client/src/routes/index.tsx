@@ -40,6 +40,11 @@ const loadSkillsView = () =>
     Component: m.default,
   }));
 
+const loadWorkspace = () =>
+  importWithRecovery(() => import('~/components/Workspace/Workspace')).then((m) => ({
+    Component: m.default,
+  }));
+
 const loadInsightsView = () =>
   importWithRecovery(() => import('~/components/Insights')).then((m) => ({
     Component: m.default,
@@ -169,6 +174,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'search',
                   lazy: loadSearch,
+                },
+                {
+                  path: 'workspace/:section',
+                  lazy: loadWorkspace,
                 },
                 {
                   path: 'prompts',

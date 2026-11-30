@@ -37,11 +37,6 @@ export type CodeBarProps = {
   codeRef: RefObject<HTMLElement>;
 };
 
-export enum PromptsEditorMode {
-  SIMPLE = 'simple',
-  ADVANCED = 'advanced',
-}
-
 export enum STTEndpoints {
   browser = 'browser',
   external = 'external',

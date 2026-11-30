@@ -37,8 +37,9 @@ import { EngineSTTSetting, EngineTTSSetting } from './SpeechControls';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
-import AdvancedPrompts from '../SettingsTabs/Chat/AdvancedPrompts';
+import SidebarContent from '../SettingsTabs/General/SidebarContent';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
+import SidebarLabels from '../SettingsTabs/General/SidebarLabels';
 import DeleteAccount from '../SettingsTabs/Account/DeleteAccount';
 import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
@@ -138,6 +139,22 @@ export const registry: SettingEntry[] = [
     Component: WeekStartSelector,
   },
   // General · Layout
+  {
+    id: 'sidebarContent',
+    tab: GENERAL,
+    section: 'layout',
+    labelKey: 'com_nav_sidebar_content',
+    keywords: ['sidebar', 'workspace', 'pages', 'navigation', 'panels'],
+    Component: SidebarContent,
+  },
+  {
+    id: 'sidebarLabels',
+    tab: GENERAL,
+    section: 'layout',
+    labelKey: 'com_nav_sidebar_labels',
+    keywords: ['sidebar', 'navigation', 'icons', 'labels', 'compact'],
+    Component: SidebarLabels,
+  },
   {
     id: 'maximizeChatSpace',
     tab: GENERAL,
@@ -535,14 +552,6 @@ export const registry: SettingEntry[] = [
     Component: ForkSettings,
   },
   // Chat · Prompts
-  {
-    id: 'advancedPrompts',
-    tab: CHAT,
-    section: 'prompts',
-    labelKey: 'com_nav_advanced_prompts',
-    keywords: ['prompt'],
-    Component: AdvancedPrompts,
-  },
   {
     id: 'alwaysMakeProd',
     tab: CHAT,

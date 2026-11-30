@@ -7,10 +7,10 @@ import { Constants, QueryKeys } from 'librechat-data-provider';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   ChevronDown,
-  ChevronRight,
   Ellipsis,
   Folder,
   FolderPlus,
+  FolderOpen,
   Folders,
   Pencil,
   Trash2,
@@ -44,6 +44,7 @@ import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
 import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { Collapse } from '~/components/ui';
 import Convo from './Convo';
 import store from '~/store';
@@ -53,7 +54,7 @@ const INLINE_CHAT_LIMIT = 8;
 /** `cn` is what resolves the base utilities this variant overrides. */
 const iconButtonClassName = cn(
   buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
-  'shrink-0',
+  'shrink-0 no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-has-[:focus-visible]/section:opacity-100',
 );
 
 const noop = () => {};
@@ -274,13 +275,13 @@ const ProjectItem = memo(
       () => [
         {
           id: `${menuId}-open`,
-          label: localize('com_ui_open_project'),
+          label: localize('com_ui_open'),
           icon: <Folder className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: openProject,
         },
         {
           id: `${menuId}-rename`,
-          label: localize('com_ui_edit_project'),
+          label: localize('com_ui_edit'),
           icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: () => setIsEditOpen(true),
           hideOnClick: false,
@@ -319,14 +320,9 @@ const ProjectItem = memo(
             aria-label={project.name}
             className="focus-visible:ring-text-primary flex w-full max-w-full min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 ps-1.5 pe-16 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           >
-            <ChevronRight
-              className={cn(
-                'text-text-tertiary h-3.5 w-3.5 shrink-0 transition-transform duration-200 rtl:-scale-x-100',
-                expanded && 'rotate-90 rtl:-rotate-90',
-              )}
-              aria-hidden="true"
-            />
-            <Folder className="text-text-secondary h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="text-text-secondary size-4 shrink-0" aria-hidden="true">
+              <SidebarIcon icon={expanded ? FolderOpen : Folder} className="size-4" />
+            </span>
             <span className="max-w-full min-w-0 truncate wrap-anywhere">{project.name}</span>
           </button>
           <div
@@ -335,20 +331,8 @@ const ProjectItem = memo(
                menu. Each control reveals itself. */
             className="absolute inset-e-1 top-1/2 flex -translate-y-1/2 items-center gap-1"
           >
-            <TooltipAnchor
-              description={localize('com_ui_new_chat_in_project', { name: project.name })}
-              render={
-                <a
-                  href={projectChatPath}
-                  aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
-                  className={rowActionClasses({ visible: isMenuOpen })}
-                  onClick={startChat}
-                >
-                  <NewChatIcon className="h-4 w-4" />
-                </a>
-              }
-            />
             <DropdownPopup
+              data-icon-motion="off"
               portal={true}
               focusLoop={true}
               unmountOnHide={true}
@@ -367,6 +351,23 @@ const ProjectItem = memo(
                 </Ariakit.MenuButton>
               }
               items={menuItems}
+            />
+            <TooltipAnchor
+              description={localize('com_ui_new_chat_in_project', { name: project.name })}
+              render={
+                <a
+                  href={projectChatPath}
+                  aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
+                  className={rowActionClasses({ visible: isMenuOpen })}
+                  onClick={startChat}
+                >
+                  <SidebarIcon
+                    icon={NewChatIcon}
+                    className="text-text-primary h-4 w-4"
+                    enabled={false}
+                  />
+                </a>
+              }
             />
           </div>
         </div>
@@ -460,7 +461,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           onClick={() => setIsCreateOpen(true)}
           className="flex w-full justify-start"
         >
-          <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <SidebarIcon icon={FolderPlus} className="h-4 w-4 shrink-0" />
           <span className="truncate">{localize('com_ui_new_project')}</span>
         </Button>
       );
@@ -499,7 +500,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   }
 
   return (
-    <div className="flex flex-col px-3 pt-3 text-sm">
+    <div className="group/section flex flex-col px-3 pt-3 text-sm">
       <div className="flex h-8 w-full items-center pe-1">
         <button
           type="button"
@@ -508,12 +509,12 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           aria-expanded={isExpanded}
         >
           <span className="truncate select-none">{localize('com_ui_projects')}</span>
-          <ChevronDown
+          <SidebarIcon
+            icon={ChevronDown}
             className={cn(
-              'h-3 w-3 shrink-0 transition-transform duration-200',
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-has-[:focus-visible]/section:opacity-100 h-3 w-3 shrink-0 transition-transform duration-200 motion-reduce:transition-none',
               isExpanded ? '' : '-rotate-90',
             )}
-            aria-hidden="true"
           />
         </button>
         <TooltipAnchor
@@ -525,7 +526,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
               className={iconButtonClassName}
               onClick={openProjects}
             >
-              <Folders className="h-4 w-4" aria-hidden="true" />
+              <SidebarIcon icon={Folders} className="size-4" />
             </button>
           }
         />

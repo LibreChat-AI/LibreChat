@@ -1,6 +1,5 @@
 import { atom } from 'recoil';
 import { atomWithLocalStorage } from '~/store/utils';
-import { PromptsEditorMode } from '~/common';
 
 // Static atoms without localStorage
 const staticAtoms = {
@@ -18,11 +17,6 @@ const staticAtoms = {
 const localStorageAtoms = {
   autoSendPrompts: atomWithLocalStorage('autoSendPrompts', true),
   alwaysMakeProd: atomWithLocalStorage('alwaysMakeProd', true),
-  // Editor mode
-  promptsEditorMode: atomWithLocalStorage<PromptsEditorMode>(
-    'promptsEditorMode',
-    PromptsEditorMode.SIMPLE,
-  ),
 };
 
 export default { ...staticAtoms, ...localStorageAtoms };

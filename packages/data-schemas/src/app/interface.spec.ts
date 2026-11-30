@@ -510,6 +510,28 @@ describe('running chat rename deployment fence', () => {
 });
 
 describe('welcome screen heading and footer', () => {
+  it.each([undefined, 'panel', 'workspace'] as const)(
+    'passes through section presentation %s',
+    async (sidebarPresentation) => {
+      const config = await loadDefaultInterface({
+        config: { interface: { sidebarPresentation } },
+        configDefaults: getConfigDefaults(),
+      });
+      expect(config?.sidebarPresentation).toBe(sidebarPresentation);
+    },
+  );
+
+  it.each([undefined, false, true])(
+    'preserves an omitted or enforced sidebar labels setting: %s',
+    async (sidebarLabels) => {
+      const interfaceConfig = await loadDefaultInterface({
+        config: { interface: { sidebarLabels } },
+        configDefaults: getConfigDefaults(),
+      });
+      expect(interfaceConfig?.sidebarLabels).toBe(sidebarLabels);
+    },
+  );
+
   it('keeps the entity heading and the full footer by default', async () => {
     const interfaceConfig = await loadDefaultInterface({
       config: {},

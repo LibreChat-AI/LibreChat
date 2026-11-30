@@ -4,7 +4,6 @@ import { matchSorter } from 'match-sorter';
 import { SystemRoles, PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   Button,
-  CheckboxGlyph,
   Dropdown,
   FilterInput,
   TooltipAnchor,
@@ -17,11 +16,13 @@ import {
   useMemoriesQuery,
   useGetUserQuery,
 } from '~/data-provider';
-import { PanelFooter, PanelContent, PanelHeader } from '~/components/ui';
+import { PanelFooter, PanelContent, PanelHeader, ExpandingToggle } from '~/components/ui';
 import { useLocalize, useAuthContext, useHasAccess } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import MemoryCardSkeleton from './MemoryCardSkeleton';
 import MemoryCreateDialog from './MemoryCreateDialog';
-import MemoryUsageBadge from './MemoryUsageBadge';
+import MemoryEmptyState from './MemoryEmptyState';
+import MemoryUsage from './MemoryUsage';
 import AdminSettings from './AdminSettings';
 import MemoryList from './MemoryList';
 import { cn } from '~/utils';
@@ -32,10 +33,11 @@ const PARTITION_PERSONAL = 'personal';
 
 export default function MemoryPanel() {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const headingId = useId();
   const { user } = useAuthContext();
   const { data: userData } = useGetUserQuery();
-  const { data: memData, isLoading } = useMemoriesQuery();
+  const { data: memData, isLoading, isError, refetch } = useMemoriesQuery();
   const { showToast } = useToastContext();
   const [searchQuery, setSearchQuery] = useState('');
   const [partitionFilter, setPartitionFilter] = useState(PARTITION_ALL);
@@ -145,39 +147,81 @@ export default function MemoryPanel() {
   }
 
   const tokenLimit = memData?.tokenLimit ?? null;
-  const showUsageBadge = tokenLimit != null;
+  const showUsage = tokenLimit != null && !isLoading && !isError;
+
+  const usage = showUsage ? (
+    <MemoryUsage
+      percentage={memData?.usagePercentage ?? 0}
+      tokenLimit={tokenLimit}
+      totalTokens={memData?.totalTokens ?? 0}
+    />
+  ) : null;
+
+  const toggle = hasOptOutAccess ? (
+    <ExpandingToggle
+      label={localize('com_ui_use_memory')}
+      pressed={referenceSavedMemories}
+      onPressedChange={handleMemoryToggle}
+      disabled={updateMemoryPreferencesMutation.isLoading}
+    />
+  ) : null;
+
+  const create = hasCreateAccess ? (
+    <MemoryCreateDialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
+      <OGDialogTrigger asChild>
+        <TooltipAnchor
+          description={localize('com_ui_create_memory')}
+          side="bottom"
+          render={
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8 shrink-0"
+              aria-label={localize('com_ui_create_memory')}
+              onClick={() => setCreateDialogOpen(true)}
+            >
+              <Plus className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      </OGDialogTrigger>
+    </MemoryCreateDialog>
+  ) : null;
 
   return (
     <div
       role="region"
       aria-labelledby={headingId}
-      className="flex h-full w-full flex-col overflow-hidden pt-2"
+      className={cn('flex h-full w-full flex-col overflow-hidden', !workspace && 'pt-2')}
     >
       {/* Sticky header: title, create, filter, partition, usage + toggle */}
       <PanelHeader
         title={localize('com_ui_memories')}
         titleId={headingId}
+        /* A page lines the header up as toggle, admin, usage, create; the sidebar has no
+           admin there, so the toggle sits with the usage beside create. */
+        admin={
+          workspace ? (
+            <>
+              {toggle}
+              {user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />}
+            </>
+          ) : (
+            user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />
+          )
+        }
         action={
-          hasCreateAccess && (
-            <MemoryCreateDialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
-              <OGDialogTrigger asChild>
-                <TooltipAnchor
-                  description={localize('com_ui_create_memory')}
-                  side="bottom"
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 shrink-0"
-                      aria-label={localize('com_ui_create_memory')}
-                      onClick={() => setCreateDialogOpen(true)}
-                    >
-                      <Plus className="size-4" aria-hidden="true" />
-                    </Button>
-                  }
-                />
-              </OGDialogTrigger>
-            </MemoryCreateDialog>
+          workspace ? (
+            <>
+              {usage}
+              {create}
+            </>
+          ) : (
+            <div className="flex shrink-0 items-center gap-2">
+              {toggle}
+              {usage}
+              {create}
+            </div>
           )
         }
         search={
@@ -201,53 +245,27 @@ export default function MemoryPanel() {
             testId="memory-partition-filter"
           />
         )}
-
-        {/* Controls: Usage Badge + Memory Toggle */}
-        {(showUsageBadge || hasOptOutAccess) && (
-          <div className="flex items-center justify-between">
-            {/* Usage Badge */}
-            {showUsageBadge && (
-              <MemoryUsageBadge
-                percentage={memData?.usagePercentage ?? 0}
-                tokenLimit={tokenLimit}
-                totalTokens={memData?.totalTokens ?? 0}
-              />
-            )}
-
-            {/* Memory Toggle */}
-            {hasOptOutAccess && (
-              <Button
-                size="sm"
-                variant="outline"
-                className={cn(
-                  showUsageBadge ? 'ms-auto' : 'w-full',
-                  referenceSavedMemories && 'bg-surface-hover hover:bg-surface-hover',
-                )}
-                onClick={() => handleMemoryToggle(!referenceSavedMemories)}
-                aria-label={localize('com_ui_use_memory')}
-                aria-pressed={referenceSavedMemories}
-                disabled={updateMemoryPreferencesMutation.isLoading}
-              >
-                {/* The button owns the state through `aria-pressed`; this is the
-                    mark, not a second control inside it. */}
-                <CheckboxGlyph checked={referenceSavedMemories} />
-                {localize('com_ui_use_memory')}
-              </Button>
-            )}
-          </div>
-        )}
       </PanelHeader>
 
       {/* Only the list scrolls */}
-      <PanelContent isLoading={isLoading} skeleton={<MemoryCardSkeleton />} className="px-3 pb-3">
-        <MemoryList
-          memories={filteredMemories}
-          hasUpdateAccess={hasUpdateAccess}
-          isFiltered={searchQuery.length > 0}
-        />
+      <PanelContent
+        isLoading={isLoading}
+        skeleton={<MemoryCardSkeleton />}
+        className={workspace ? 'pb-3' : 'px-3 pb-3'}
+      >
+        {isError ? (
+          <MemoryEmptyState isError onRetry={() => refetch()} />
+        ) : (
+          <MemoryList
+            memories={filteredMemories}
+            hasUpdateAccess={hasUpdateAccess}
+            isFiltered={searchQuery.length > 0}
+            onClearFilter={() => setSearchQuery('')}
+          />
+        )}
       </PanelContent>
 
-      {user?.role === SystemRoles.ADMIN && (
+      {user?.role === SystemRoles.ADMIN && !workspace && (
         <PanelFooter>
           <AdminSettings />
         </PanelFooter>

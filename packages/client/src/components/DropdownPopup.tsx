@@ -7,6 +7,7 @@ import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
 
 interface DropdownProps {
+  'data-icon-motion'?: 'off';
   keyPrefix?: string;
   trigger: React.ReactNode;
   items: t.MenuItemProps[];
@@ -75,6 +76,7 @@ const DropdownPopup: React.FC<DropdownProps> = ({
 };
 
 const Menu: React.FC<MenuProps> = ({
+  'data-icon-motion': iconMotion,
   items,
   menuId,
   keyPrefix,
@@ -107,6 +109,7 @@ const Menu: React.FC<MenuProps> = ({
   };
   return (
     <Ariakit.Menu
+      data-icon-motion={iconMotion}
       id={menuId}
       modal={modal}
       gutter={gutter}
@@ -141,6 +144,7 @@ const Menu: React.FC<MenuProps> = ({
             return (
               <SubMenuItem
                 key={itemKey(item, index)}
+                iconMotion={iconMotion}
                 item={item}
                 subItems={subItems}
                 menuId={`${menuId}-${index}`}
@@ -210,13 +214,14 @@ const Menu: React.FC<MenuProps> = ({
 
 /** Owns its store: sharing one across siblings would open every submenu of a menu together. */
 const SubMenuItem: React.FC<{
+  iconMotion?: 'off';
   item: t.MenuItemProps;
   subItems: t.MenuItemProps[];
   menuId: string;
   hideAll: () => void;
   iconClassName?: string;
   itemClassName?: string;
-}> = ({ item, subItems, menuId, hideAll, iconClassName, itemClassName }) => {
+}> = ({ item, subItems, menuId, hideAll, iconClassName, itemClassName, iconMotion }) => {
   const store = Ariakit.useMenuStore();
   /** Ariakit takes the gutter in pixels while the parent menu's padding is in rem: scaling it keeps
    *  the submenu clear of the parent menu at every UI scale. */
@@ -256,6 +261,7 @@ const SubMenuItem: React.FC<{
         <Ariakit.MenuButtonArrow className="stroke-1 text-base opacity-75" />
       </Ariakit.MenuItem>
       <Menu
+        data-icon-motion={iconMotion}
         items={subItems}
         menuId={menuId}
         gutter={14 * remScale}

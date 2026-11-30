@@ -245,7 +245,7 @@ const renderSection = (searchQuery = '') =>
   );
 
 describe('ConversationsSection section order', () => {
-  it('renders Pinned between Projects and Chats', async () => {
+  it('renders Pinned above Projects and Chats', async () => {
     const { getByTestId } = renderSection();
     await settleRenders();
 
@@ -254,9 +254,9 @@ describe('ConversationsSection section order', () => {
     const chats = getByTestId('conversations-stub');
 
     expect(
-      projects.compareDocumentPosition(pinned) & Node.DOCUMENT_POSITION_FOLLOWING,
+      pinned.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(pinned.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(projects.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 

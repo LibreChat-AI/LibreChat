@@ -74,6 +74,7 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
   // State
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   // Check if editing existing server
   const isEditMode = !!server;
@@ -184,6 +185,7 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
   // Handle form submission
   const onSubmit = methods.handleSubmit(async (formData: MCPServerFormData) => {
     setIsSubmitting(true);
+    setFailed(false);
     try {
       const config: Record<string, unknown> = {
         type: formData.type,
@@ -235,6 +237,7 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
       const isOAuth = formData.auth.auth_type === AuthTypeEnum.OAuth;
       onSuccess?.(result.serverName, isOAuth && !server);
     } catch (error: unknown) {
+      setFailed(true);
       let errorMessage = localize('com_ui_error');
 
       if (error && typeof error === 'object' && 'response' in error) {
@@ -298,6 +301,8 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
     isEditMode,
     isSubmitting,
     isDeleting,
+    failed,
+    dismissFailed: () => setFailed(false),
     onSubmit,
     handleDelete,
     resetForm,
