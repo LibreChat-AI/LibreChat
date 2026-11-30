@@ -405,6 +405,8 @@ it.each([
   '/api/admin/events/connections/conn_123',
   '/api/admin/events/dead',
   '/api/agents/events/setup/access',
+  '/api/agents/events/setup/dead',
+  '/api/agents/events/setup/dead/507f1f77bcf86cd799439011/requeue',
   '/api/agents/events/setup/connections/conn_123',
   '/api/agents/events/setup/connections/conn_123/usage',
   '/api/agents/events/connections',

@@ -608,6 +608,11 @@ export const agentEventSetupInstall = () => `${agentEventSetupConnections()}/ins
 export const agentEventSetupConnection = (id: string) =>
   `${agentEventSetupConnections()}/${encodeURIComponent(id)}`;
 export const agentEventSetupUsage = (id: string) => `${agentEventSetupConnection(id)}/usage`;
+export const agentEventDeadLetters = (params: DeadLetterParams = {}) =>
+  `${agentEventSetup()}/dead${buildQuery({ ...params })}`;
+export const agentEventDeadLetter = (id: string) =>
+  `${agentEventSetup()}/dead/${encodeURIComponent(id)}`;
+export const agentEventDeadLetterRequeue = (id: string) => `${agentEventDeadLetter(id)}/requeue`;
 
 /* Skills */
 export const skills = () => `${BASE_URL}/api/skills`;

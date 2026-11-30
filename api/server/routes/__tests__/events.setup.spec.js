@@ -57,6 +57,7 @@ function mockUsers() {
 }
 
 const SETUP = '/api/agents/events/setup';
+const LETTER = '507f1f77bcf86cd799439011';
 const ADMIN = '/api/admin/events';
 
 let server;
@@ -107,6 +108,9 @@ const mounts = () => [
   ['post', `${SETUP}/connections`, 'manage'],
   ['patch', `${SETUP}/connections/${connection.id}`, 'manage'],
   ['delete', `${SETUP}/connections/conn_00000000-0000-4000-8000-000000000000`, 'manage'],
+  ['get', `${SETUP}/dead`, 'read'],
+  ['post', `${SETUP}/dead/${LETTER}/requeue`, 'manage'],
+  ['delete', `${SETUP}/dead/${LETTER}`, 'manage'],
 ];
 
 describe('agent event setup routes', () => {
@@ -163,6 +167,27 @@ describe('agent event setup routes', () => {
       `${SETUP}/connections/conn_00000000-0000-4000-8000-000000000000`,
     );
     expect([missing.status, missing.body.code]).toEqual([404, 'CONNECTION_NOT_FOUND']);
+  });
+
+  it("reads and acts on the dead letters of the caller's own tenant only", async () => {
+    const { agentTriggerDeadLetters: letters } = require('~/server/services/Agents/triggers');
+    letters.list.mockClear();
+    letters.get.mockClear();
+
+    const list = await as('manager', 'get', `${SETUP}/dead?limit=5`);
+    expect(list.status).toBe(200);
+    expect(list.body).toEqual({ letters: [], total: 0, limit: 5, offset: 0 });
+    expect(letters.list).toHaveBeenCalledWith(TENANT, { limit: 5, offset: 0 });
+
+    // No such letter in this tenant: the handler is reached and says so.
+    const requeue = await as('manager', 'post', `${SETUP}/dead/${LETTER}/requeue`);
+    expect([requeue.status, requeue.body.code]).toEqual([404, 'DEAD_LETTER_NOT_FOUND']);
+    expect(letters.get).toHaveBeenCalledWith(TENANT, LETTER);
+    expect(letters.requeue).not.toHaveBeenCalled();
+
+    await as('stranger', 'delete', `${SETUP}/dead/${LETTER}`);
+    expect(letters.get).toHaveBeenLastCalledWith(STRANGER, LETTER);
+    expect(letters.dismiss).not.toHaveBeenCalled();
   });
 
   it('needs neither admin access nor the agent events role permission', async () => {

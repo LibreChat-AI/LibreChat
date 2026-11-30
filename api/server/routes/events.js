@@ -9,16 +9,19 @@ const {
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const {
+  isAuditFailClosed,
   generateCheckAccess,
   createSetupHandlers,
   createWatchHandlers,
   createSubscriptionHandlers,
+  createAdminDeadLetterHandlers,
 } = require('@librechat/api');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
 const { requireCapability, hasCapability } = require('~/server/middleware/roles/capabilities');
+const { agentTriggerDeadLetters } = require('~/server/services/Agents/triggers');
 const connections = require('~/server/services/Events/connections');
 const { requireJwtAuth } = require('~/server/middleware');
-const { getRoleByName } = require('~/models');
+const { getRoleByName, recordAuditEntry } = require('~/models');
 
 const router = express.Router();
 router.use(requireJwtAuth);
@@ -63,7 +66,18 @@ const setup = createSetupHandlers({
   watches: createWatches(mongoose),
 });
 
+// The dead letters of the agent trigger queue, for the caller's tenant. Requeueing one runs an
+// agent as the delivery's owner, so it is held by the manage grant and written to the audit log.
+const dead = createAdminDeadLetterHandlers({
+  letters: agentTriggerDeadLetters,
+  recordAuditEntry,
+  auditFailClosed: isAuditFailClosed(),
+});
+
 router.get('/setup/access', setup.access);
+router.get('/setup/dead', requireReadEvents, dead.list);
+router.post('/setup/dead/:id/requeue', requireManageEvents, dead.requeue);
+router.delete('/setup/dead/:id', requireManageEvents, dead.dismiss);
 router.get('/setup/connections', requireReadEvents, connections.list);
 router.post('/setup/connections/install', requireManageEvents, connections.install);
 router.post('/setup/connections', requireManageEvents, connections.bind);

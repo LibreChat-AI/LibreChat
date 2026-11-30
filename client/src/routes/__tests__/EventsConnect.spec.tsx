@@ -21,6 +21,7 @@ jest.mock('librechat-data-provider', () => ({
     ...jest.requireActual('librechat-data-provider').dataService,
     getAgentEventSetupAccess: jest.fn(),
     getAgentEventSetupConnections: jest.fn(),
+    getAgentEventDeadLetters: jest.fn(),
     bindAgentEventConnection: jest.fn(),
   },
 }));
@@ -60,6 +61,12 @@ beforeEach(() => {
   mockAuth.isAuthenticated = true;
   mockAuth.isAuthReady = true;
   service.getAgentEventSetupAccess.mockResolvedValue({ read: true, manage: true });
+  service.getAgentEventDeadLetters.mockResolvedValue({
+    letters: [],
+    total: 0,
+    limit: 10,
+    offset: 0,
+  });
   service.getAgentEventSetupConnections.mockResolvedValue({
     connections: [],
     ingress: 'https://chat.example.com/api/agents/events/in/github',

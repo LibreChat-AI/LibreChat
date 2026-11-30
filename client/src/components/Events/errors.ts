@@ -14,6 +14,12 @@ const labels: Record<string, TranslationKeys> = {
   CONNECTION_APP_REFUSED: 'com_ui_events_connect_error_refused',
   CONNECTION_GITHUB_UNAVAILABLE: 'com_ui_events_connect_error_unavailable',
   CONNECTION_AUDIT_UNAVAILABLE: 'com_ui_events_connect_error_audit',
+  DEAD_LETTER_INVALID: 'com_ui_events_dead_error_missing',
+  DEAD_LETTER_NOT_FOUND: 'com_ui_events_dead_error_missing',
+  DEAD_LETTER_NOT_REQUEUEABLE: 'com_ui_events_dead_error_requeue',
+  DEAD_LETTER_NOT_DISMISSABLE: 'com_ui_events_dead_error_dismiss',
+  DEAD_LETTER_UNAVAILABLE: 'com_ui_events_dead_error_unavailable',
+  DEAD_LETTER_AUDIT_UNAVAILABLE: 'com_ui_events_dead_error_audit',
   FORBIDDEN: 'com_ui_events_connect_error_forbidden',
 };
 
