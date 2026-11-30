@@ -226,6 +226,18 @@ function favoriteCountKey(tenantId: string | null | undefined, agentId: string):
 }
 
 /**
+ * How far before a cursor's read the popular walk looks for agents whose count rose. It covers
+ * the gap between the clock that stamped a rise and the one that stamped the read, and the time
+ * a write takes to land; an agent inside it is at worst served twice, which the client drops.
+ */
+const FAVORITE_RISE_MARGIN_MS = 5_000;
+/**
+ * Most agents one page serves again because they climbed past its cursor. Beyond that the
+ * ranking moved too far to patch, and the walk restarts the way any unreadable cursor does.
+ */
+const FAVORITE_CATCH_UP_LIMIT = 200;
+
+/**
  * Marks a list row whose owner contact the list query already resolved, so `attachOwnerContacts`
  * skips the ACL aggregation and the user lookup for it and strips this field from the response.
  */
@@ -242,6 +254,11 @@ interface AgentSortCursor {
   primary: string;
   /** The last row's `_id`, used as the tie-break. */
   secondary: string;
+  /**
+   * `popular` only: when the page that issued the cursor started reading, in epoch milliseconds.
+   * Absent from a cursor a server without the catch-up issued, which then gets no catch-up.
+   */
+  readAt?: number;
 }
 
 export type AgentSortCursorFailure = 'ordering-mismatch' | 'unreadable';
@@ -295,6 +312,17 @@ function castCursorPrimary(
     return Number(raw);
   }
   return raw;
+}
+
+/** Everything a popular cursor has already walked past: the complement of what follows it. */
+function buildPopularAtOrBeforeCondition(
+  decoded: AgentSortCursor,
+  secondaryId: Types.ObjectId,
+): Record<string, unknown> {
+  const count = Number(decoded.primary);
+  return {
+    $or: [{ favoriteCount: { $gt: count } }, { favoriteCount: count, _id: { $lte: secondaryId } }],
+  };
 }
 
 /**
@@ -402,7 +430,20 @@ function decodeAgentSortCursor(
         return { kind: 'unreadable' };
       }
     }
-    return { kind: 'usable', cursor: { primary, secondary: decoded.secondary } };
+    const readAt =
+      sort === 'popular' &&
+      typeof decoded.readAt === 'number' &&
+      Number.isSafeInteger(decoded.readAt)
+        ? decoded.readAt
+        : undefined;
+    return {
+      kind: 'usable',
+      cursor: {
+        primary,
+        secondary: decoded.secondary,
+        ...(readAt === undefined ? {} : { readAt }),
+      },
+    };
   } catch {
     return { kind: 'unreadable' };
   }
@@ -477,6 +518,8 @@ function buildAgentSortCursorCondition(
 function encodeAgentSortCursor(
   sort: AgentListSortOption,
   lastAgent: Record<string, unknown>,
+  /** `popular`: when the issuing page started reading; see {@link AgentSortCursor.readAt}. */
+  readAt?: number,
 ): string {
   const { field, valueType, version } = AGENT_SORT_CONFIG[sort];
   const rawValue = lastAgent[field];
@@ -525,6 +568,7 @@ function encodeAgentSortCursor(
       primary,
       secondary,
       ...(legacyUpdatedAt == null ? {} : { updatedAt: legacyUpdatedAt, _id: secondary }),
+      ...(readAt === undefined ? {} : { readAt }),
     }),
   ).toString('base64');
 }
@@ -2741,6 +2785,9 @@ export function createAgentMethods(
        unselected by default, and the cursor needs the last row's value of it. */
     const { field: dateField, direction: dir, tieBreakDirection } = AGENT_SORT_CONFIG[sort];
     const listProjection = sort === 'popular' ? { ...projection, favoriteCount: 1 } : projection;
+    /* Taken before any read, so a rise that lands while this page is read is never older than
+       the cursor this page hands out. */
+    const readAt = Date.now();
 
     let finalQuery: Record<string, unknown> = baseQuery;
     const decodedCursor = readCursor();
@@ -2765,16 +2812,54 @@ export function createAgentMethods(
       query = query.limit(normalizedLimit + 1);
     }
 
-    const agents = (await query.lean()) as Array<Record<string, unknown>>;
+    /* A walk by popularity reads a ranking that moves under it. A row that has not been served
+       yet and gains favourites can climb past the cursor, and every later page starts below it,
+       so it would never be sent. Rows whose count rose since the cursor's read and now sit at
+       or before it are therefore served again here, ahead of the next rows: the ones already
+       served are dropped by the client, and the others are no longer missed. */
+    const rose =
+      sort === 'popular' && decodedCursor?.readAt !== undefined
+        ? Agent.find(
+            {
+              $and: [
+                baseQuery,
+                {
+                  favoriteRaisedAt: {
+                    $gte: new Date(decodedCursor.readAt - FAVORITE_RISE_MARGIN_MS),
+                  },
+                },
+                buildPopularAtOrBeforeCondition(
+                  decodedCursor,
+                  new mongoose.Types.ObjectId(decodedCursor.secondary),
+                ),
+              ],
+            },
+            listProjection,
+          )
+            .sort({ [dateField]: dir, _id: tieBreakDirection })
+            .limit(FAVORITE_CATCH_UP_LIMIT + 1)
+            .lean()
+        : null;
+
+    const [agents, climbed] = (await Promise.all([query.lean(), rose])) as [
+      Array<Record<string, unknown>>,
+      Array<Record<string, unknown>> | null,
+    ];
+    if (climbed != null && climbed.length > FAVORITE_CATCH_UP_LIMIT) {
+      throw new AgentSortCursorError('ordering-mismatch');
+    }
 
     const hasMore = isPaginated && normalizedLimit ? agents.length > normalizedLimit : false;
-    const data = (isPaginated && normalizedLimit ? agents.slice(0, normalizedLimit) : agents).map(
-      finalizeAgent,
-    );
+    const page = isPaginated && normalizedLimit ? agents.slice(0, normalizedLimit) : agents;
+    const data = [...(climbed ?? []), ...page].map(finalizeAgent);
 
     let nextCursor: string | null = null;
     if (isPaginated && hasMore && data.length > 0 && normalizedLimit) {
-      nextCursor = encodeAgentSortCursor(sort, agents[normalizedLimit - 1]);
+      nextCursor = encodeAgentSortCursor(
+        sort,
+        agents[normalizedLimit - 1],
+        sort === 'popular' ? readAt : undefined,
+      );
     }
 
     return buildEnvelope(data, hasMore, nextCursor);

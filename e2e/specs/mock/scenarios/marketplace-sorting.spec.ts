@@ -155,9 +155,12 @@ test.describe('marketplace sorting', () => {
     } while (cursor);
 
     const createdIds = new Set(agents.map((agent) => agent.id));
-    const pagedIds = pagedRows.filter((agent) => createdIds.has(agent.id)).map((agent) => agent.id);
+    /* An agent favourited moments before the walk can come back once on a later page, ahead of
+       the rows that follow, and the client drops the repeat; read the walk the way it does. */
+    const pagedIds = [
+      ...new Set(pagedRows.filter((agent) => createdIds.has(agent.id)).map((agent) => agent.id)),
+    ];
     expect(pagedIds).toHaveLength(agents.length);
-    expect(new Set(pagedIds).size).toBe(agents.length);
     expect(pagedIds.slice(0, 2).every((id) => favouriteIds.has(id))).toBe(true);
     expect(pagedIds.slice(2).every((id) => !favouriteIds.has(id))).toBe(true);
 
@@ -226,7 +229,8 @@ test.describe('marketplace sorting', () => {
         ids.push(...result.body.data.map((agent) => agent.id));
         cursor = result.body.has_more ? (result.body.after ?? undefined) : undefined;
       } while (cursor);
-      return ids;
+      // An agent favourited moments earlier can come back once; the client drops the repeat.
+      return [...new Set(ids)];
     };
 
     // Nobody favourites anything yet: creation order.
@@ -243,6 +247,64 @@ test.describe('marketplace sorting', () => {
 
     await favourite();
     expect(await popular()).toEqual([first, second, third]);
+  });
+
+  test('@scenario:popular-walk-returns-an-agent-that-gains-favourites-mid-walk an agent favourited between two pages of the popular list is not skipped', async ({
+    page,
+  }) => {
+    const token = await getAccessToken(page);
+    const prefix = uniqueAgentName('E2E marketplace popular walk');
+    const agents = [];
+    for (let index = 0; index < 4; index++) {
+      agents.push(await createAgent(page, `${prefix}-${index}`, token));
+    }
+    const [first, second, third, fourth] = agents.map((agent) => agent.id);
+
+    originalFavorites = await fetchJson<Favorite[]>(page, '/api/user/settings/favorites', token);
+    const others = originalFavorites.filter(
+      (favorite) => !agents.some((agent) => agent.id === favorite.agentId),
+    );
+    const favourite = async (...agentIds: string[]) => {
+      await requestJson<Favorite[]>(page, {
+        path: '/api/user/settings/favorites',
+        token,
+        method: 'POST',
+        body: {
+          favorites: [
+            ...others.slice(0, 50 - agentIds.length),
+            ...agentIds.map((agentId) => ({ agentId })),
+          ],
+        },
+      });
+    };
+    const popular = async (cursor?: string) => {
+      const params = new URLSearchParams({ search: prefix, sort: 'popular', limit: '1' });
+      if (cursor) {
+        params.set('cursor', cursor);
+      }
+      const result = await getMarketplace(page, `/api/agents?${params.toString()}`, token);
+      expect(result.status).toBe(200);
+      return result.body;
+    };
+
+    // Two agents tie on one favourite each, so the earlier-created of them comes first.
+    await favourite(third, fourth);
+    const firstPage = await popular();
+    expect(firstPage.data.map((agent) => agent.id)).toEqual([third]);
+    expect(firstPage.has_more).toBe(true);
+
+    // The first agent was not served yet, and now ties the cursor's count with a lower id.
+    await favourite(first, third, fourth);
+    const seen = firstPage.data.map((agent) => agent.id);
+    let cursor = firstPage.after ?? undefined;
+    for (let guard = 0; cursor && guard < 10; guard++) {
+      const next = await popular(cursor);
+      seen.push(...next.data.map((agent) => agent.id));
+      cursor = next.has_more ? (next.after ?? undefined) : undefined;
+    }
+
+    expect(new Set(seen)).toEqual(new Set([first, second, third, fourth]));
+    expect(seen.indexOf(first)).toBeLessThan(seen.indexOf(fourth));
   });
 
   test('@scenario:popular-sort-reranks-after-another-tab-pins a pin made in another tab re-ranks the cached popular list when it is next shown', async ({

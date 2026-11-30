@@ -212,6 +212,11 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: Number,
       select: false,
     },
+    /** When `favoriteCount` last rose. The popular walk re-serves what rose since its previous page. */
+    favoriteRaisedAt: {
+      type: Date,
+      select: false,
+    },
     tenantId: {
       type: String,
       index: true,
@@ -232,6 +237,15 @@ agentSchema.index({ tenantId: 1, createdAt: -1, _id: 1 });
 // Serves the popular sort: favourite count descending, `_id` ascending within a count.
 agentSchema.index({ favoriteCount: -1, _id: 1 });
 agentSchema.index({ tenantId: 1, favoriteCount: -1, _id: 1 });
+// Only agents that were ever favourited carry the field, so the index stays small.
+agentSchema.index(
+  { favoriteRaisedAt: 1 },
+  { partialFilterExpression: { favoriteRaisedAt: { $exists: true } } },
+);
+agentSchema.index(
+  { tenantId: 1, favoriteRaisedAt: 1 },
+  { partialFilterExpression: { favoriteRaisedAt: { $exists: true } } },
+);
 agentSchema.index({ 'edges.to': 1 });
 /** Reference checks before code environment removal match either field; each `$or` branch needs its own index. */
 agentSchema.index(
