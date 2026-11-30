@@ -1567,6 +1567,16 @@ describe('agent events config', () => {
     ['a history request of over 100 runs', { runs: { listed: 101 } }],
     ['a fractional history request', { runs: { listed: 2.5 } }],
     ['a history request that is not a number', { runs: { listed: '20' } }],
+    ['a redelivery switch that is not a boolean', { redeliver: { enabled: 'no' } }],
+    ['a redelivery interval under five minutes', { redeliver: { intervalMinutes: 4 } }],
+    ['a redelivery interval over a day', { redeliver: { intervalMinutes: 1441 } }],
+    ['a redelivery lookback of zero', { redeliver: { lookbackHours: 0 } }],
+    ['a redelivery lookback over seven days', { redeliver: { lookbackHours: 169 } }],
+    ['no redeliveries a pass', { redeliver: { maxPerPass: 0 } }],
+    ['over 1000 redeliveries a pass', { redeliver: { maxPerPass: 1001 } }],
+    ['no redelivery attempts', { redeliver: { maxAttempts: 0 } }],
+    ['over ten redelivery attempts', { redeliver: { maxAttempts: 11 } }],
+    ['a fractional redelivery interval', { redeliver: { intervalMinutes: 7.5 } }],
   ])('rejects %s', (_name, events) => {
     expect(parse(events).success).toBe(false);
   });
@@ -1581,6 +1591,17 @@ describe('agent events config', () => {
     ['the largest body limit', { maxBodyBytes: 26_214_400 }],
     ['the smallest history request', { runs: { listed: 1 } }],
     ['the largest history request', { runs: { listed: 100 } }],
+    ['redelivery turned off', { redeliver: { enabled: false } }],
+    [
+      'the smallest redelivery bounds',
+      { redeliver: { intervalMinutes: 5, lookbackHours: 1, maxPerPass: 1, maxAttempts: 1 } },
+    ],
+    [
+      'the largest redelivery bounds',
+      {
+        redeliver: { intervalMinutes: 1440, lookbackHours: 168, maxPerPass: 1000, maxAttempts: 10 },
+      },
+    ],
   ])('accepts %s', (_name, events) => {
     expect(parse(events).success).toBe(true);
   });
@@ -1590,6 +1611,15 @@ describe('agent events config', () => {
     expect(set.success && set.data.endpoints?.agents?.events?.runs).toEqual({ listed: 50 });
     const unset = parse({ enabled: true, runs: { perHour: 5 } });
     expect(unset.success && unset.data.endpoints?.agents?.events?.runs).toEqual({ perHour: 5 });
+  });
+
+  it('leaves redelivery unset, for the reader to default, unless the operator sets it', () => {
+    const unset = parse({ enabled: true, github });
+    expect(unset.success && unset.data.endpoints?.agents?.events?.redeliver).toBeUndefined();
+    const set = parse({ enabled: true, github, redeliver: { lookbackHours: 24 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.redeliver).toEqual({
+      lookbackHours: 24,
+    });
   });
 
   it('is set in librechat.yaml only', () => {
