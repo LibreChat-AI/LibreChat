@@ -8,6 +8,16 @@ import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { CONNECTION } from '~/admin/connections';
 
+/**
+ * What the startup config tells a signed-in client about agent events: only whether the
+ * deployment turned them on, so a client asks who may set them up only where it can matter.
+ */
+export function eventsCapabilities(config: { enabled?: boolean } | null | undefined): {
+  agentEventsEnabled: boolean;
+} {
+  return { agentEventsEnabled: config?.enabled === true };
+}
+
 export interface SetupDeps {
   /** Whether a user holds a system grant, in their own tenant. */
   has: HasCapabilityFn;
