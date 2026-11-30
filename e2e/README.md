@@ -196,6 +196,25 @@ every fixture server the mock profiles start as a `webServer` passes its server 
 `e2e/setup/keepalive.js`. A new fixture server that specs reach from Node does the same.
 `fixtures.spec.ts` checks that each harness server answers without an idle deadline.
 
+## Agent events
+
+The lane runs with agent events off, as a deployment does until an operator turns them on, so no
+other scenario builds a run with a subscription lookup in it or sees an Events section in the agent
+builder. The events scenarios (`e2e/specs/mock/scenarios/agent-events*.spec.ts`) turn them on for
+themselves: `setRuntimeEvents` in `e2e/specs/mock/events.helpers.ts` writes the
+`endpoints.agents.events` block into the server's base config, reloads it, and gives the lane's
+role the permission to subscribe an agent; the file's `undoAfterEach` puts both back after every
+test, passed, failed or timed out. That changes what every worker sees, so these specs run in the
+serial project.
+
+GitHub is `e2e/setup/fake-github-app.js`, mounted on the fake git host: one app, one install on
+`example-org`, one repository, and three accounts with write access. `bindConnection` binds the
+install through the admin routes the Admin Panel uses, and `deliver` posts a webhook signed with
+the app's secret, as GitHub would. The events config may only name environment variables, so
+`playwright.config.mock.ts` makes the app's throwaway key and secrets once a run and puts them in
+the server's environment. The fake model calls the `watch` and `unwatch` tools for
+`E2E_WATCH:<owner/repo#number>` and `E2E_UNWATCH:<owner/repo#number>`.
+
 ## Count budgets for a long thread
 
 `e2e/specs/mock/scenarios/thread-budgets.spec.ts` opens a generated 250-row agent conversation and
