@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { getE2EUser } from '../../../setup/user';
 import { expect, test } from '../fixtures';
 
 async function openAccount(page: Page) {
@@ -17,7 +18,8 @@ test('a display name can be saved and reopened @scenario:account-display-name', 
   const field = page.getByRole('textbox', { name: 'Display name' });
   const save = field.locator('..').getByRole('button', { name: 'Save' });
   await expect(field).toBeEnabled();
-  const original = await field.inputValue();
+  const original = getE2EUser().name;
+  await expect(field).toHaveValue(original);
   try {
     await field.fill('  Renée 王  ');
     await save.click();

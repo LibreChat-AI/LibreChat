@@ -5456,9 +5456,9 @@ export const configSchema = z.object({
       openidDiscovery: partialWithoutDefaults(openIdDiscoverySchema).optional(),
     })
     .default({ socialLogins: defaultSocialLogins }),
+  nameChange: z.object({ enabled: z.boolean().optional() }).optional(),
   /** Changing the registered email address. An unset field falls back to its env var, then the
    *  documented default, so an existing deployment keeps the behavior it has today. */
-  nameChange: z.object({ enabled: z.boolean().optional() }).optional(),
   emailChange: z
     .object({
       /** `ALLOW_EMAIL_CHANGE` when unset; enabled when neither is given. */

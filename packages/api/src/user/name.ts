@@ -1,6 +1,9 @@
+import { logger } from '@librechat/data-schemas';
 import { displayNameSchema, nameChangeEnabled } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
+
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 type NameRequest = {
   user?: { id?: string };
@@ -31,7 +34,8 @@ export function createDisplayNameHandler(
       );
       if (!user) return res.sendStatus(404);
       return res.json({ name: result.data });
-    } catch {
+    } catch (error) {
+      logger.error('[DisplayName] Failed to update name', getSafeErrorMetadata(error));
       return res.sendStatus(500);
     }
   };

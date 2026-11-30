@@ -46,3 +46,16 @@ it('requires authentication', async () => {
   expect(res.sendStatus).toHaveBeenCalledWith(401);
   expect(saved).not.toHaveBeenCalled();
 });
+
+it('reports an account removed before the write', async () => {
+  saved.mockResolvedValueOnce(null);
+  await handler({ config: enabled, user, body: { name: 'New' } }, response);
+  expect(res.sendStatus).toHaveBeenCalledWith(404);
+});
+
+it('reports a failed write without returning its diagnostics', async () => {
+  saved.mockRejectedValueOnce(new Error('private database diagnostic'));
+  await handler({ config: enabled, user, body: { name: 'New' } }, response);
+  expect(res.sendStatus).toHaveBeenCalledWith(500);
+  expect(res.json).not.toHaveBeenCalled();
+});

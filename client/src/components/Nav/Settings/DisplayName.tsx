@@ -55,7 +55,7 @@ export default function DisplayName() {
         </Button>
       </div>
       {invalid && (
-        <p id="account-display-name-error" role="alert">
+        <p id="account-display-name-error" className="text-text-destructive text-sm" role="alert">
           {localize('com_ui_display_name_invalid')}
         </p>
       )}
