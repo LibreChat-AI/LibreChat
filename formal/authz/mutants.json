@@ -173,8 +173,8 @@
       "id": "principal-match",
       "property": "private_allow_has_grant",
       "file": "packages/data-schemas/src/methods/aclEntry.ts",
-      "find": "      ...(p.principalType !== PrincipalType.PUBLIC && { principalId: p.principalId }),\n    }));\n\n    const entry = await AclEntry.findOne({",
-      "replace": "      ...(p.principalType === PrincipalType.GROUP && { principalId: p.principalId }),\n    }));\n\n    const entry = await AclEntry.findOne({",
+      "find": "    const principalsQuery = principalClauses(principalsList);\n\n    const entry = await AclEntry.findOne({",
+      "replace": "    const principalsQuery = principalClauses(principalsList).map(({ principalType, principalId }) =>\n      principalType === PrincipalType.GROUP ? { principalType, principalId } : { principalType },\n    );\n\n    const entry = await AclEntry.findOne({",
       "test": "sharedLink",
       "build": "npm run build:data-schemas"
     },
