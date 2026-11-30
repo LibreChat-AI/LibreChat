@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { IAgent, IUser } from '~/types';
+import { adjustAgentFavoriteCounts } from '~/utils/favorites';
 import { tenantStorage } from '~/config/tenantContext';
 import { createAgentMethods } from './agent';
 import { createUserMethods } from './user';
@@ -177,13 +178,19 @@ describe('agent favourite counts follow the favourites write paths', () => {
       expect(await stored(agent)).toBeUndefined();
     });
 
-    it('never takes a count below zero', async () => {
+    it('sums an add and a remove that finish out of order to the right total', async () => {
       const agent = await agentWith();
-      const user = await userIn();
-      await users.updateUser(user, { favorites: favorite(agent.id) });
-      await Agent.collection.updateOne({ _id: agent._id }, { $set: { favoriteCount: 0 } });
 
-      await users.updateUser(user, { favorites: [] });
+      // The removal's counter update lands before the add's, as two concurrent writes can.
+      await adjustAgentFavoriteCounts(Agent, undefined, {
+        before: new Set([agent.id]),
+        after: new Set(),
+      });
+      expect(await stored(agent)).toBe(-1);
+      await adjustAgentFavoriteCounts(Agent, undefined, {
+        before: new Set(),
+        after: new Set([agent.id]),
+      });
 
       expect(await stored(agent)).toBe(0);
     });
@@ -312,7 +319,7 @@ describe('agent favourite counts follow the favourites write paths', () => {
       expect(await holders(agent)).toBe(1);
     });
 
-    it('leaves a counter that is already behind at zero', async () => {
+    it('lets a counter that was already short go negative, which the popular sort will not rank by', async () => {
       const agent = await agentWith();
       const fan = await userIn();
       await users.updateUser(fan, { favorites: favorite(agent.id) });
@@ -320,7 +327,14 @@ describe('agent favourite counts follow the favourites write paths', () => {
 
       await agents.removeAgentFromUserFavorites(String(agent._id), [fan]);
 
-      expect(await stored(agent)).toBe(0);
+      expect(await stored(agent)).toBe(-1);
+      const aggregate = jest.spyOn(User, 'aggregate');
+      await agents.getListAgentsByAccess({
+        accessibleIds: [agent._id as mongoose.Types.ObjectId],
+        sort: 'popular',
+      });
+      expect(aggregate).toHaveBeenCalled();
+      aggregate.mockRestore();
     });
   });
 

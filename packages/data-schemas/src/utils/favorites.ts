@@ -30,7 +30,13 @@ function without(from: Set<string>, other: Set<string>): string[] {
  * Only agents that already carry a counter move. One without it has not been through
  * `backfillAgentFavoriteCounts` yet, and counting from nothing would store a total that is
  * wrong, not merely stale; the popular sort keeps counting such agents itself until they
- * have been backfilled. A decrement never goes below zero.
+ * have been backfilled.
+ *
+ * Every change is an unconditional `$inc`, so the changes commute: a user's add and remove
+ * that finish out of order still sum to the right total. A counter can therefore dip below
+ * zero for the moment between the two, and one left there by a failed update is not ranked
+ * by: the sort counts from the users while any counter in scope is negative, until the
+ * backfill repairs it.
  *
  * `updatedAt` stays put: it orders the "recent" list and is not a favourites concern.
  *
@@ -63,7 +69,7 @@ export async function adjustAgentFavoriteCounts(
         : undefined,
       removed.length > 0
         ? Agent.updateMany(
-            { ...scope, id: { $in: removed }, favoriteCount: { $gt: 0 } },
+            { ...scope, id: { $in: removed }, favoriteCount: { $exists: true } },
             { $inc: { favoriteCount: -1 } },
             { timestamps: false },
           )
@@ -80,7 +86,8 @@ export async function adjustAgentFavoriteCounts(
 /**
  * Takes `holders` off an agent's counter after a cleanup unpinned it from that many users
  * without touching the agent itself. Same rules as `adjustAgentFavoriteCounts`: an agent
- * without a counter stays that way, the total never goes negative, and a failure is logged.
+ * without a counter stays that way, the change is an unconditional `$inc`, and a failure is
+ * logged.
  */
 export async function releaseAgentFavorites(
   Agent: Model<IAgent> | undefined,
@@ -92,7 +99,7 @@ export async function releaseAgentFavorites(
   }
   try {
     await Agent.updateOne(
-      { _id: agentId, favoriteCount: { $gte: holders } },
+      { _id: agentId, favoriteCount: { $exists: true } },
       { $inc: { favoriteCount: -holders } },
       { timestamps: false },
     );

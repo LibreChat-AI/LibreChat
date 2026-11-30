@@ -1265,7 +1265,9 @@ export function createAgentMethods(
   ): Promise<void> {
     if (agentAfterWrite == null) return;
     const { updatedAt } = agentAfterWrite as IAgent & { updatedAt: Date };
-    /** A replacement document carries only what the caller read, and the counter is unselected. */
+    /** A replacement document carries only what the caller read, and the counter is unselected.
+     *  Counter writes keep `updatedAt`, so the counter read here is fenced separately: one that
+     *  moved before the replacement lands leaves the guarded write unmatched. */
     const counter = await Agent.findOne({ _id: agentAfterWrite._id }, { favoriteCount: 1 }).lean();
     const restored = await Agent.replaceOne(
       {
@@ -1275,6 +1277,7 @@ export function createAgentMethods(
           { code_environment_ids: lostEnvironmentId },
         ],
         updatedAt,
+        favoriteCount: counter?.favoriteCount ?? { $exists: false },
       },
       counter?.favoriteCount == null
         ? originalAgent
@@ -2329,14 +2332,21 @@ export function createAgentMethods(
       throw new AgentSortCursorError(decoded.kind);
     };
 
-    /* A stored count is only a ranking once every agent in scope has one. An agent that has
-       not been through `backfillAgentFavoriteCounts` has none, and sorting by the field would
-       place it among the unfavourited whatever its favourites are. Until the backfill has
-       run, the ranking below is counted from the users, as it was before the field existed;
-       from then on `popular` is an ordinary stored-field walk served by the path after it. */
+    /* A stored count is only a ranking once every agent in scope has a sound one. An agent
+       that has not been through `backfillAgentFavoriteCounts` has none, and sorting by the
+       field would place it among the unfavourited whatever its favourites are; a negative
+       count is a change the counter lost track of, and ranks below agents nobody favourited.
+       Until the backfill has run, the ranking below is counted from the users, as it was
+       before the field existed; from then on `popular` is an ordinary stored-field walk
+       served by the path after it. */
     const storedRanking =
       sort === 'popular' &&
-      (await Agent.exists({ $and: [baseQuery, { favoriteCount: { $exists: false } }] })) == null;
+      (await Agent.exists({
+        $and: [
+          baseQuery,
+          { $or: [{ favoriteCount: { $exists: false } }, { favoriteCount: { $lt: 0 } }] },
+        ],
+      })) == null;
 
     if (sort === 'popular' && !storedRanking) {
       const User = mongoose.models.User as Model<IUser>;

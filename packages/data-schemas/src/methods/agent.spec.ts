@@ -7266,6 +7266,23 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         aggregate.mockRestore();
       });
 
+      test('counts from the users while a stored count is negative', async () => {
+        const agents = await createFavoriteAgents(3);
+        await createUserWithFavorites([agents[2].id]);
+        await createUserWithFavorites([agents[2].id, agents[1].id]);
+        await Agent.collection.updateOne({ _id: agents[0]._id }, { $set: { favoriteCount: -1 } });
+        const aggregate = jest.spyOn(User, 'aggregate');
+
+        const seen = await walk(
+          agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+          5,
+        );
+
+        expect(seen).toEqual([agents[2].id, agents[1].id, agents[0].id]);
+        expect(aggregate).toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
+
       test('an agent outside the caller scope does not hold the stored ranking back', async () => {
         const agents = await createFavoriteAgents(3);
         await createUserWithFavorites([agents[1].id]);

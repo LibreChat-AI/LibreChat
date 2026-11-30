@@ -211,7 +211,7 @@ describe('backfillAgentFavoriteCounts', () => {
     ).toEqual([2, 2, 1]);
   });
 
-  it('skips an agent whose count moved after it was read', async () => {
+  it('skips an agent whose count moved after it was read and settles it on the next pass', async () => {
     await agents().insertMany([agent('moved'), agent('still')]);
     await users().insertMany([fan(['moved', 'still'])]);
     const write = Collection.prototype.bulkWrite;
@@ -223,14 +223,59 @@ describe('backfillAgentFavoriteCounts', () => {
         return write.apply(this, args);
       });
 
-    await backfillAgentFavoriteCounts(mongoose.connection);
+    const result = await backfillAgentFavoriteCounts(mongoose.connection);
     spy.mockRestore();
 
+    expect(result).toEqual({ pending: 2, updated: 2 });
     expect(await countOf('still')).toBe(1);
-    expect(await countOf('moved')).toBe(7);
-    /** The next run reconciles what the guard skipped. */
-    await backfillAgentFavoriteCounts(mongoose.connection);
     expect(await countOf('moved')).toBe(1);
+  });
+
+  it('reconciles again when a favourite is saved between the totals and the write', async () => {
+    await agents().insertOne(agent('busy'));
+    await users().insertOne(fan(['busy']));
+    const write = Collection.prototype.bulkWrite;
+    const spy = jest
+      .spyOn(Collection.prototype, 'bulkWrite')
+      .mockImplementationOnce(async function (this: Collection, ...args: Parameters<typeof write>) {
+        /** Saved after the totals were counted; the agent has no counter, so nothing moves it. */
+        await users().insertOne(fan(['busy']));
+        return write.apply(this, args);
+      });
+
+    const result = await backfillAgentFavoriteCounts(mongoose.connection);
+    spy.mockRestore();
+
+    expect(await countOf('busy')).toBe(2);
+    expect(result.updated).toBe(2);
+  });
+
+  it('stops after a bounded number of passes when favourites keep changing', async () => {
+    await agents().insertOne(agent('churn'));
+    await users().insertOne(fan(['churn']));
+    const write = Collection.prototype.bulkWrite;
+    const spy = jest.spyOn(Collection.prototype, 'bulkWrite').mockImplementation(async function (
+      this: Collection,
+      ...args: Parameters<typeof write>
+    ) {
+      await users().insertOne(fan(['churn']));
+      return write.apply(this, args);
+    });
+
+    await backfillAgentFavoriteCounts(mongoose.connection);
+    const writes = spy.mock.calls.length;
+    spy.mockRestore();
+
+    expect(writes).toBe(5);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('run it again'));
+  });
+
+  it('repairs a negative count left by a lost update', async () => {
+    await agents().insertOne(agent('short', { favoriteCount: -2 }));
+
+    await backfillAgentFavoriteCounts(mongoose.connection);
+
+    expect(await countOf('short')).toBe(0);
   });
 
   it('builds the indexes the popular sort pages through, and nothing else', async () => {
@@ -294,6 +339,16 @@ describe('warnOnUnbackfilledAgentFavoriteCounts', () => {
 
   it('warns while the count indexes are missing, even if every agent has a count', async () => {
     await agents().insertOne(agent('a', { favoriteCount: 0 }));
+
+    await warnOnUnbackfilledAgentFavoriteCounts(mongoose.connection);
+
+    expect(logger.warn).toHaveBeenCalledWith(WARNING);
+  });
+
+  it('warns while an agent holds a negative count', async () => {
+    await agents().insertOne(agent('short', { favoriteCount: -1 }));
+    await agents().createIndex({ favoriteCount: -1, _id: 1 });
+    await agents().createIndex({ tenantId: 1, favoriteCount: -1, _id: 1 });
 
     await warnOnUnbackfilledAgentFavoriteCounts(mongoose.connection);
 

@@ -4,6 +4,8 @@ import { buildIndexWithRetry } from '~/utils/retry';
 import logger from '~/config/winston';
 
 const DEFAULT_BATCH_SIZE = 500;
+/** Passes after which a backfill that keeps finding changes made while it ran gives up. */
+const MAX_PASSES = 5;
 /** Upper bound on the startup probe, in case it runs before the count index exists. */
 const STARTUP_PROBE_MAX_TIME_MS = 5_000;
 /** Separates the tenant from the agent id in a key; neither can contain it. */
@@ -33,17 +35,23 @@ function countKey(tenantId: unknown, agentId: string): string {
  * favourites write whose counter update failed). Idempotent and resumable: every agent is read
  * and only the ones whose count differs are written, and each write is guarded by the count it
  * was computed against, so a favourite that lands in between (whose own update moved the count)
- * is skipped and the next run picks it up. Run it again once a rollout completes.
+ * is skipped.
  *
- * A count is the number of users in the agent's tenant whose favourites name it; a user who
- * lists an agent twice counts once. Runs across all tenants on the raw collections; the `_id`
- * filter keeps every write on its own agent, and `tenantId` is never written.
+ * The totals come from one pass over the users and the agents from another, so a favourite
+ * saved between the two can leave an agent's count one off even though every write was
+ * guarded. The backfill therefore reconciles again, from fresh totals, until a pass finds
+ * nothing to write; live writes keep moving counts rather than racing the repair, so it
+ * settles as soon as the favourites do. A count is the number of users in the agent's tenant
+ * whose favourites name it; a user who lists an agent twice counts once.
+ *
+ * Runs across all tenants on the raw collections; the `_id` filter keeps every write on its
+ * own agent, and `tenantId` is never written. `pending` is what the first pass found and
+ * `updated` what every pass wrote, so a run that found nothing reports zero of both.
  */
 export async function backfillAgentFavoriteCounts(
   connection: Connection,
   options: { batchSize?: number; dryRun?: boolean } = {},
 ): Promise<AgentFavoriteBackfillResult> {
-  const batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE);
   const result: AgentFavoriteBackfillResult = { pending: 0, updated: 0 };
   const agents = connection.db!.collection('agents');
 
@@ -58,6 +66,38 @@ export async function backfillAgentFavoriteCounts(
       );
     }
   }
+
+  for (let pass = 1; pass <= (options.dryRun ? 1 : MAX_PASSES); pass++) {
+    const found = await reconcile(connection, options);
+    result.updated += found.updated;
+    if (pass === 1) {
+      result.pending = found.pending;
+    }
+    if (found.pending === 0) {
+      break;
+    }
+    if (pass === MAX_PASSES) {
+      logger.warn(
+        '[AgentFavoriteCountMigration] Favourites kept changing while the backfill ran; run it again',
+      );
+    }
+  }
+  if (!options.dryRun) {
+    logger.info(
+      `[AgentFavoriteCountMigration] ${result.updated} of ${result.pending} agents updated`,
+    );
+  }
+  return result;
+}
+
+/** One reconciliation: totals from the users, then every agent whose count differs. */
+async function reconcile(
+  connection: Connection,
+  options: { batchSize?: number; dryRun?: boolean },
+): Promise<AgentFavoriteBackfillResult> {
+  const batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE);
+  const found: AgentFavoriteBackfillResult = { pending: 0, updated: 0 };
+  const agents = connection.db!.collection('agents');
 
   /** Favourited agents only: every agent not in this map has no favourite at all. */
   const totals = new Map<string, number>();
@@ -88,7 +128,7 @@ export async function backfillAgentFavoriteCounts(
     }
     // eslint-disable-next-line no-restricted-syntax -- offline all-tenant migration; `_id` filters keep each write on its own agent
     const written = await agents.bulkWrite(batch, { ordered: false });
-    result.updated += written.modifiedCount;
+    found.updated += written.modifiedCount;
     batch = [];
   };
 
@@ -100,7 +140,7 @@ export async function backfillAgentFavoriteCounts(
     if (agent.favoriteCount === expected) {
       continue;
     }
-    result.pending += 1;
+    found.pending += 1;
     if (options.dryRun) {
       continue;
     }
@@ -119,16 +159,12 @@ export async function backfillAgentFavoriteCounts(
     }
   }
   await flush();
-  if (!options.dryRun) {
-    logger.info(
-      `[AgentFavoriteCountMigration] ${result.updated} of ${result.pending} agents updated`,
-    );
-  }
-  return result;
+  return found;
 }
 
 /**
- * Logs a startup warning when an agent still lacks a stored favourite count. Until
+ * Logs a startup warning when an agent still lacks a stored favourite count, or holds a
+ * negative one that a lost update left behind. Until
  * `npm run migrate:agent-favorite-counts` runs, the popular sort counts favourites from the
  * users on every page instead of paging through the stored count. A best-effort diagnostic: a
  * failed check is logged and never blocks startup.
@@ -154,12 +190,12 @@ export async function warnOnUnbackfilledAgentFavoriteCounts(connection: Connecti
     const unmigrated =
       unindexed ||
       (await agents.findOne(
-        { favoriteCount: { $exists: false } },
+        { $or: [{ favoriteCount: { $exists: false } }, { favoriteCount: { $lt: 0 } }] },
         { projection: { _id: 1 }, maxTimeMS: STARTUP_PROBE_MAX_TIME_MS },
       )) != null;
     if (unmigrated) {
       logger.warn(
-        '[AgentFavoriteCountMigration] Some agents lack a stored favourite count or its index; the popular marketplace sort counts favourites on every page until you run: npm run migrate:agent-favorite-counts',
+        '[AgentFavoriteCountMigration] Some agents lack a sound stored favourite count or its index; the popular marketplace sort counts favourites on every page until you run: npm run migrate:agent-favorite-counts',
       );
     }
   } catch (error) {
