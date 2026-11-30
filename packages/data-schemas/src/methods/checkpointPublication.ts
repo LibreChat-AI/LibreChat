@@ -1,19 +1,22 @@
 import { findCheckpointSummaryPart } from 'librechat-data-provider';
 import type { ClientSession, Model } from 'mongoose';
-import type { MessageMethods } from './message';
-import type { IConversation } from '~/types';
+import type { IConversation, IMessage } from '~/types';
 import { historyLeaseKey, withStoredLease } from '~/utils/lease';
 import { createResourceLockMethods } from './resourceLock';
-import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
-export function createCheckpointWriter(
+export function createCheckpointWriter<
+  Context extends { userId: string; messageHistoryRevision?: string },
+  Params extends Pick<Partial<IMessage>, 'conversationId' | 'content' | 'summary'>,
+  Metadata,
+  Result,
+>(
   mongoose: typeof import('mongoose'),
-  saveMessage: MessageMethods['saveMessage'],
+  saveMessage: (ctx: Context, params: Params, metadata?: Metadata) => Promise<Result>,
   session?: ClientSession,
-): MessageMethods['saveMessage'] {
+): (ctx: Context, params: Params, metadata?: Metadata) => Promise<Result | null> {
   /** Only publication of a usable summary is serialized; ordinary replies still reconcile their edge after insert. */
-  return async (ctx, params, metadata) => {
+  return async (ctx: Context, params: Params, metadata?: Metadata) => {
     if (!params.conversationId || (!params.summary && !findCheckpointSummaryPart(params.content))) {
       return saveMessage(ctx, params, metadata);
     }
@@ -30,13 +33,11 @@ export function createCheckpointWriter(
       )
         return null;
       await fence();
-      return saveMessage(ctx, params, metadata);
+      const saved = await saveMessage(ctx, params, metadata);
+      await fence();
+      return saved;
     };
-    const key = historyLeaseKey(
-      ctx.userId,
-      params.conversationId,
-      tenantStorage.getStore()?.tenantId,
-    );
+    const key = historyLeaseKey(ctx.userId, params.conversationId);
     const retry = () => new Error('Cannot publish the conversation summary. Retry this turn.');
     return withStoredLease(createResourceLockMethods(mongoose), key, publish, {
       busy: retry,

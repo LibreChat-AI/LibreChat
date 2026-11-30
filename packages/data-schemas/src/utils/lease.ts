@@ -23,8 +23,8 @@ const LEASE_TTL_MS = 30_000;
 const LEASE_WAIT_MS = 3_000;
 const LEASE_POLL_MS = 50;
 
-export function historyLeaseKey(user: string, conversationId: string, tenantId?: string): string {
-  return 'message-delete:' + JSON.stringify([tenantId ?? null, user, conversationId]);
+export function historyLeaseKey(user: string, conversationId: string): string {
+  return 'message-delete:' + JSON.stringify([user, conversationId]);
 }
 
 export async function withStoredLease<T>(
