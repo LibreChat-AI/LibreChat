@@ -130,6 +130,8 @@ describe('File Methods', () => {
     await File.create({
       file_id: target.fileId,
       user,
+      context: FileContext.image_generation,
+      originalName: 'report.txt',
       filename: 'report.txt',
       filepath: '/report.txt',
       bytes: 10,
@@ -149,6 +151,8 @@ describe('File Methods', () => {
       files: [trashed],
     } = await fileMethods.listTrashedFiles(target);
     expect(trashed).toMatchObject({
+      context: FileContext.image_generation,
+      originalName: 'report.txt',
       file_id: target.fileId,
       trashedAt: now.toISOString(),
       purgeAfter: purgeAfter.toISOString(),

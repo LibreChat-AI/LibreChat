@@ -35,8 +35,8 @@ const files: TFile[] = Array.from({ length: FILE_COUNT }, (_, index) => ({
   updatedAt: '2026-09-01T00:00:00.000Z',
 }));
 
-async function openMyFiles(page: Page) {
-  await page.route('**/api/files', (route) => route.fulfill({ json: files }));
+async function openMyFiles(page: Page, records = files) {
+  await page.route('**/api/files', (route) => route.fulfill({ json: records }));
   await page.goto('/c/new', { timeout: 15000 });
   await page.getByTestId('nav-user').click();
   await page.getByRole('menu').getByRole('menuitem', { name: 'My Files', exact: true }).click();
@@ -378,4 +378,35 @@ test('loads the next Trash page near the end and retries by keyboard @scenario:m
   await page.keyboard.press('Enter');
   await expect(list.getByRole('status')).toHaveText('101 files loaded in Trash');
   await expect(list.getByText(rows[100].filename, { exact: true })).toBeVisible();
+});
+
+test('generated image names stay readable in the library and trash @scenario:library-generated-names', async ({
+  page,
+}) => {
+  const generated = {
+    ...files[0],
+    context: FileContext.image_generation,
+    type: 'image/png',
+    filename: files[0].file_id + '-research.png',
+  };
+  const original = { ...files[1], filename: files[1].file_id + '-upload.png' };
+  await page.route('**/api/files/trash', (route) =>
+    route.fulfill({
+      json: {
+        files: [
+          {
+            ...generated,
+            trashedAt: new Date().toISOString(),
+            purgeAfter: new Date(Date.now() + 86400000).toISOString(),
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+  const { dialog } = await openMyFiles(page, [generated, original]);
+  await expect(dialog.getByLabel('research.png', { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel(original.filename, { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Trash', exact: true }).click();
+  await expect(dialog.getByText('research.png', { exact: true })).toBeVisible();
 });
