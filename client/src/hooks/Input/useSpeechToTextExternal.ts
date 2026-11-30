@@ -131,12 +131,22 @@ const useSpeechToTextExternal = (
     }
   };
 
-  const handleStop = () => {
+  const handleStop = (recorder: MediaRecorder) => {
     if (abortedRef.current) {
       abortedRef.current = false;
       audioChunksRef.current = [];
       cleanup();
       return;
+    }
+
+    /* The browser ends a recorder by itself when every track of its stream ends (a headset
+       disconnects, the permission is revoked) and fires `stop` though nothing asked for it.
+       Nothing else tells the hook the take is over then; after a Stop this only repeats a
+       release that already happened. A recorder that was replaced meanwhile is not the current
+       one, and its late event must not end the take that replaced it. */
+    if (recorder === mediaRecorderRef.current) {
+      releaseCapture();
+      setIsListening(false);
     }
 
     if (audioChunksRef.current.length > 0) {
@@ -275,14 +285,13 @@ const useSpeechToTextExternal = (
         const bestMimeType = getBestSupportedMimeType();
         audioMimeTypeRef.current = bestMimeType;
 
-        mediaRecorderRef.current = new MediaRecorder(audioStream.current, {
-          mimeType: bestMimeType,
-        });
-        mediaRecorderRef.current.addEventListener('dataavailable', (event: BlobEvent) => {
+        const recorder = new MediaRecorder(audioStream.current, { mimeType: bestMimeType });
+        mediaRecorderRef.current = recorder;
+        recorder.addEventListener('dataavailable', (event: BlobEvent) => {
           audioChunksRef.current.push(event.data);
         });
-        mediaRecorderRef.current.addEventListener('stop', handleStop);
-        mediaRecorderRef.current.start(100);
+        recorder.addEventListener('stop', () => handleStop(recorder));
+        recorder.start(100);
         if (!audioContextRef.current && autoTranscribeAudio && speechToText) {
           monitorSilence(audioStream.current, stopRecording);
         }
