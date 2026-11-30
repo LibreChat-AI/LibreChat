@@ -43,6 +43,9 @@ test('Discord setup recovers, replaces credentials and confirms disconnection in
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const method = request.method();
+    if (method === 'GET' && path.includes('/dm/')) {
+      return route.fulfill({ json: { ok: true, value: { enabled: true, selections: [] } } });
+    }
     if (method === 'GET' && path.endsWith('/apps')) {
       return route.fulfill(
         failed
@@ -98,38 +101,53 @@ test('Discord setup recovers, replaces credentials and confirms disconnection in
   await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
   const settings = page.getByRole('dialog');
   await settings.getByRole('tab', { name: 'Account', exact: true }).click();
-  await settings.getByRole('button', { name: 'Discord', exact: true }).click();
-  const discord = page.getByRole('dialog', { name: 'Discord', exact: true });
+  await settings
+    .getByRole('region', { name: 'Discord', exact: true })
+    .getByRole('button', { name: 'Manage', exact: true })
+    .click();
+  const discord = page.getByRole('dialog', { name: 'Manage Discord', exact: true });
+  await expect(discord.getByText(translations.com_ui_discord_unreachable)).toBeVisible();
   await expect(
-    discord.getByText(
-      'The operation could not be confirmed. Refresh the configuration before trying again.',
-    ),
-  ).toBeVisible();
-  await expect(discord.getByRole('button', { name: 'Add application' })).toBeDisabled();
+    discord.getByRole('button', { name: translations.com_ui_discord_app_create }),
+  ).toHaveCount(0);
   failed = false;
-  await discord.getByRole('button', { name: 'Retry', exact: true }).click();
-  await discord.getByText('Setup details', { exact: true }).click();
-  await expect(discord.getByLabel('Interactions endpoint URL')).toHaveValue(
-    `https://gateway.example/discord/${app.applicationId}/interactions`,
+  await discord
+    .getByRole('paragraph')
+    .filter({ hasText: translations.com_ui_discord_unreachable })
+    .getByRole('button', { name: 'Retry', exact: true })
+    .click();
+  await expect(discord.getByText(translations.com_ui_discord_token_invalid)).toBeVisible();
+  const connection = discord.getByRole('button', {
+    name: 'Connection settings for Browser application',
+  });
+  await connection.click();
+  const connectionDialog = page.getByRole('dialog', {
+    name: translations.com_ui_discord_settings,
+    exact: true,
+  });
+  await expect(
+    connectionDialog.getByRole('textbox', { name: 'Interactions endpoint URL' }),
+  ).toHaveValue(`https://gateway.example/discord/${app.applicationId}/interactions`);
+  await expect(connectionDialog.getByRole('textbox', { name: 'OAuth callback URL' })).toHaveValue(
+    'https://chat.example/api/channels/discord/callback',
   );
-  await expect(discord.getByText(translations.com_ui_discord_health_invalid)).toBeVisible();
-  const recorded = discord.locator(`time[datetime="${new Date(observedBefore).toISOString()}"]`);
-  await expect(recorded).toBeVisible();
-  /** The time is when the status was last recorded, not a promise of a live or most recent check. */
-  await expect(recorded.locator('..')).toContainText('Checked:');
+  await page.keyboard.press('Escape');
+  await expect(connectionDialog).toHaveCount(0);
   const update = discord.getByRole('button', {
     name: 'Update credentials for Browser application',
   });
   await update.click();
-  await expect(discord.getByLabel('Application ID')).toHaveAttribute('readonly');
-  await discord.getByLabel('Bot token', { exact: true }).fill('browser-test-placeholder-token');
-  await discord.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(discord.getByText('Application saved.')).toBeVisible();
-  await expect(discord.getByText(translations.com_ui_discord_health_valid)).toBeVisible();
-  await expect(discord.getByText(translations.com_ui_discord_health_invalid)).toHaveCount(0);
-  await expect(
-    discord.locator(`time[datetime="${new Date(observedAfter).toISOString()}"]`),
-  ).toBeVisible();
+  const editor = page.getByRole('dialog', {
+    name: translations.com_ui_discord_app_rotate,
+    exact: true,
+  });
+  await expect(editor.getByLabel('Application ID')).toBeDisabled();
+  await editor.getByLabel('Bot token', { exact: true }).fill('browser-test-placeholder-token');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Application saved.', { exact: true })).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await expect(discord.getByText(translations.com_ui_discord_token_valid)).toBeVisible();
+  await expect(discord.getByText(translations.com_ui_discord_token_invalid)).toHaveCount(0);
   expect(writes[0]).toMatchObject({
     method: 'PUT',
     body: {
@@ -140,22 +158,27 @@ test('Discord setup recovers, replaces credentials and confirms disconnection in
   });
   await expect(update).toBeFocused();
   await update.click();
-  await expect(discord.getByLabel('Bot token', { exact: true })).toHaveValue('');
-  await discord.getByRole('button', { name: 'Cancel', exact: true }).click();
-  const commands = discord.getByRole('button', {
+  await expect(editor.getByLabel('Bot token', { exact: true })).toHaveValue('');
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await connection.click();
+  const commands = connectionDialog.getByRole('button', {
     name: 'Update commands for Browser application',
   });
   await commands.click();
-  const commandFailure = discord.getByRole('alert');
+  const commandFailure = connectionDialog.getByRole('alert');
   await expect(commandFailure).toBeFocused();
   await commandFailure.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(commands.locator('xpath=ancestor::details')).toHaveAttribute('open', '');
+  await expect(connectionDialog).toBeVisible();
   await expect(commands).toBeVisible();
   await expect(commands).toBeFocused();
   await commands.click();
   await expect(
-    discord.getByText('Registered /librechat commands. Discord may take time to show the update.'),
-  ).toBeVisible();
+    connectionDialog
+      .getByRole('status')
+      .filter({ hasText: translations.com_ui_discord_commands_success }),
+  ).toBeAttached();
+  await page.keyboard.press('Escape');
+  await expect(connectionDialog).toHaveCount(0);
   expect(writes[2]).toMatchObject({
     method: 'POST',
     body: {
