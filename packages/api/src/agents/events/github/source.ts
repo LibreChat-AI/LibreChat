@@ -1,6 +1,7 @@
 import type { Admission, Source, SourceDeps } from '../provider';
 import type { GitHubSettings } from './settings';
-import { createAccessCheck } from '../access';
+import { gitHubWatching } from './watch';
+import { gitHubAccess } from './access';
 import { createApp } from './app';
 
 /**
@@ -10,7 +11,7 @@ import { createApp } from './app';
  */
 export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
   const app = createApp(settings.app, { fetch: deps.fetch, ...(deps.now && { now: deps.now }) });
-  const check = createAccessCheck(app, {
+  const check = gitHubAccess(app, {
     ttlMs: settings.accessTtlMs,
     ...(deps.now && { now: deps.now }),
   });
@@ -27,6 +28,7 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
       }
       return 'removed';
     },
-    actors: (installation, scope, actor) => check(Number(installation), scope, actor),
+    actors: check,
+    watch: gitHubWatching(app),
   };
 }

@@ -3,7 +3,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { App } from './github/app';
 import { GitHubError, createApp } from './github/app';
-import { createAccessCheck } from './access';
+import { gitHubAccess } from './github/access';
 
 const INSTALLATION = 4400;
 const REPO = 'example-org/widgets';
@@ -41,7 +41,7 @@ function harness(answer: () => Response | Promise<Response>, ttlMs = 300_000, ca
     { id: 'Iv1.example', key: KEY, host: 'github.com', timeoutMs: 10_000 },
     { fetch, now: () => time },
   );
-  const check = createAccessCheck(app, {
+  const check = gitHubAccess(app, {
     ttlMs,
     now: () => time,
     ...(capacity != null && { capacity }),
@@ -188,16 +188,14 @@ describe('createAccessCheck', () => {
         throw new RangeError('bad input');
       },
     };
-    const check = createAccessCheck(app, { ttlMs: 1000 });
+    const check = gitHubAccess(app, { ttlMs: 1000 });
     await expect(check(INSTALLATION, REPO, LOGIN)).rejects.toThrow(RangeError);
     const outage: Pick<App, 'access'> = {
       access: async () => {
         throw new GitHubError('timeout');
       },
     };
-    await expect(createAccessCheck(outage, { ttlMs: 1000 })(1, REPO, LOGIN)).resolves.toBe(
-      'unknown',
-    );
+    await expect(gitHubAccess(outage, { ttlMs: 1000 })(1, REPO, LOGIN)).resolves.toBe('unknown');
   });
 
   it('drops the oldest answer once it holds as many as it may', async () => {

@@ -1,9 +1,10 @@
 import { createPrivateKey, createSign } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
-import type { Attempt, Attempts, Refusal, Reply } from '../provider';
+import type { Attempt, Attempts, Outage, Refusal, Reply } from '../provider';
 import type { PullRequestFetch } from '~/pulls/shared';
 import { gitHubApiBase, gitHubRateLimit } from '~/pulls/github';
 import { isPathSegment, isRecord } from '~/pulls/shared';
+import { ProviderError } from '../provider';
 import { isId } from '../item';
 
 /** What the operator registered: the GitHub App events are delivered for. Holds a credential. */
@@ -63,19 +64,19 @@ export type { Attempt, Attempts, Reply } from '../provider';
  * - `upstream`: GitHub answered with a server error, a status nothing here expects, or a reply
  *   that does not read; `status` is its HTTP status.
  */
-export type GitHubErrorCode = 'key' | 'network' | 'timeout' | 'upstream';
+export type GitHubErrorCode = Outage;
 
 /**
  * An outage, thrown so the request or job that asked sees it. Its message is the code and
  * nothing else: no token, key, address or reply, and no cause is attached.
  */
-export class GitHubError extends Error {
+export class GitHubError extends ProviderError {
   constructor(
-    readonly code: GitHubErrorCode,
+    code: GitHubErrorCode,
     /** GitHub's HTTP status, for `upstream`. */
-    readonly status?: number,
+    status?: number,
   ) {
-    super(`GitHub app request failed: ${code}`);
+    super(`GitHub app request failed: ${code}`, code, status);
     this.name = 'GitHubError';
   }
 }
