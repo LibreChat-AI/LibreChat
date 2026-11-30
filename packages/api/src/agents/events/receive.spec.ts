@@ -690,7 +690,17 @@ describe('receive', () => {
     ] as const)('ends with the answer to the lookup sent last when %s', async (_name, order) => {
       const connection = await bind();
       let clock = 1_000;
-      const receive = createReceive(deps({ now: () => clock }));
+      let written = 0;
+      const record: Connections['record'] = async (...args) => {
+        try {
+          return await connections.record(...args);
+        } finally {
+          written++;
+        }
+      };
+      const receive = createReceive(
+        deps({ now: () => clock, connections: { ...connections, record } }),
+      );
       gated = true;
       // B's lookup is sent first and finds the install suspended; A's is sent later, after
       // GitHub released it, and finds it active. A read the connection before B wrote.
@@ -700,9 +710,11 @@ describe('receive', () => {
       const a = post(receive, 'unsuspend');
       await until(2);
       const answers = ['suspended', 'active'] as const;
-      for (const index of order) {
+      // Each answer is written before the next one lands, so the writes reach the store in the
+      // order named rather than in whichever order a loaded runner finishes them.
+      for (const [step, index] of order.entries()) {
         held[index](answers[index]);
-        await new Promise((resolve) => setImmediate(resolve));
+        while (written <= step) await new Promise((resolve) => setImmediate(resolve));
       }
       // An older answer that lands last conflicts with the newer one recorded, so it asks
       // again and is told the install's state now.
@@ -711,6 +723,7 @@ describe('receive', () => {
         held[2]('active');
       }
       await Promise.all([a, b]);
+      expect(held).toHaveLength(order[1] === 0 ? 3 : 2);
       expect(await status(connection.id)).toBe('active');
     });
 
