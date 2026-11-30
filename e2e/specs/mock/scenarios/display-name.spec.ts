@@ -15,21 +15,44 @@ test('a display name can be saved and reopened @scenario:account-display-name', 
   page,
 }) => {
   await openAccount(page);
-  const field = page.getByRole('textbox', { name: 'Display name' });
-  const save = field.locator('..').getByRole('button', { name: 'Save' });
-  await expect(field).toBeEnabled();
+  const edit = page.getByRole('button', { name: 'Edit display name' });
+  await edit.click();
+  const dialog = page.getByRole('dialog', { name: 'Edit display name' });
+  const field = dialog.getByRole('textbox', { name: 'Display name' });
+  const save = dialog.getByRole('button', { name: 'Save' });
   const original = getE2EUser().name;
+  await expect(field).toBeFocused();
   await expect(field).toHaveValue(original);
+  await expect(save).toBeDisabled();
+  await field.fill('<invalid>');
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(save).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(edit).toBeFocused();
+  await edit.click();
+  await expect(field).toHaveValue(original);
+  await field.press('Escape');
+  await expect(edit).toBeFocused();
+  await edit.click();
   try {
     await field.fill('  Renée 王  ');
-    await save.click();
-    await expect(field).toHaveValue('Renée 王');
+    await field.press('Enter');
+    await expect(edit).toBeFocused();
+    await edit.press('Escape');
+    await expect(page.getByTestId('nav-user').getByRole('img', { name: /Renée 王/ })).toBeVisible();
     await openAccount(page);
+    await edit.click();
     await expect(field).toHaveValue('Renée 王');
   } finally {
+    if (!(await dialog.isVisible())) {
+      await openAccount(page);
+      await edit.click();
+    }
     await field.fill(original);
-    await save.click();
-    await expect(save).toBeDisabled();
+    if (await save.isEnabled()) {
+      await save.click();
+      await expect(dialog).toBeHidden();
+    }
   }
 });
 
@@ -42,5 +65,6 @@ test('account settings hide disabled name editing @scenario:account-display-name
   });
   await openAccount(page);
   await expect(page.getByRole('button', { name: 'Delete account' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit display name' })).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: 'Display name' })).toHaveCount(0);
 });

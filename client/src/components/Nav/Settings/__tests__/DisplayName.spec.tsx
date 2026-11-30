@@ -35,6 +35,15 @@ it('keeps an invalid or failed draft editable and updates the cached name on ret
       </RecoilRoot>
     </QueryClientProvider>,
   );
+  const edit = screen.getByRole('button', { name: 'com_ui_edit_display_name' });
+  await userEvent.click(edit);
+  const initial = screen.getByRole('textbox');
+  expect(initial).toHaveFocus();
+  expect(initial).toHaveValue('Old');
+  await userEvent.type(initial, ' discarded');
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(edit).toHaveFocus());
+  await userEvent.click(edit);
   const field = screen.getByRole('textbox', { name: 'com_ui_display_name' });
   const save = screen.getByRole('button', { name: 'com_ui_save' });
 
@@ -57,8 +66,9 @@ it('keeps an invalid or failed draft editable and updates the cached name on ret
     }),
   );
   await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
-  expect(field).toHaveValue('New');
-  expect(save).toBeDisabled();
+  await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+  expect(edit).toHaveFocus();
+  expect(screen.getByText('New')).toBeInTheDocument();
   expect(saveName).toHaveBeenCalledTimes(2);
   client.clear();
 });
