@@ -1,6 +1,6 @@
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import type { MCPServerDefinition } from '~/hooks';
 import MCPServerPage from '../Page';
 
@@ -103,5 +103,62 @@ describe('MCPServerPage', () => {
   it('says so when the server is not there', () => {
     renderPage({ serverName: 'gone' });
     expect(screen.getByText('com_ui_mcp_server_not_found_description')).toBeInTheDocument();
+  });
+
+  describe('an edit made while a save is pending', () => {
+    const pendingSave = () => {
+      let finish: (value: unknown) => void = () => undefined;
+      mockUpdate.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      return () => finish({ serverName: 'docs' });
+    };
+
+    it('stays in the form, still marked unsaved', async () => {
+      const finish = pendingSave();
+      renderPage({ serverName: 'docs' });
+      const description = screen.getByLabelText(/com_ui_description/);
+      await userEvent.type(description, 'first');
+      await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+      await userEvent.type(description, 'second');
+      await act(async () => {
+        finish();
+      });
+      expect(description).toHaveValue('firstsecond');
+      expect(screen.getAllByRole('button', { name: 'com_ui_save' })[0]).toBeEnabled();
+    });
+
+    it('keeps the page open after save-and-leave', async () => {
+      const finish = pendingSave();
+      const onLeave = renderPage({ serverName: 'docs' });
+      const description = screen.getByLabelText(/com_ui_description/);
+      await userEvent.type(description, 'first');
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_mcp_back' }));
+      await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+      await userEvent.type(description, 'second');
+      await act(async () => {
+        finish();
+      });
+      expect(onLeave).not.toHaveBeenCalled();
+      expect(description).toHaveValue('firstsecond');
+    });
+
+    it('leaves after save-and-leave when nothing changed during the save', async () => {
+      const finish = pendingSave();
+      const onLeave = renderPage({ serverName: 'docs' });
+      await userEvent.type(screen.getByLabelText(/com_ui_description/), 'first');
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_mcp_back' }));
+      await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() => expect(onLeave).toHaveBeenCalled());
+    });
   });
 });
