@@ -31,6 +31,12 @@ describe('invocation mode', () => {
     expect(payload).toMatchObject({ body: 'b2', alwaysApply: true });
   });
 
+  it('clears a stored category that was emptied', () => {
+    const stored = { ...skill, category: 'writing' } as TSkill;
+    const payload = toPayload({ ...toValues(stored), category: '' }, stored);
+    expect(payload).toHaveProperty('category', '');
+  });
+
   it('creates with the body and the switch as set', () => {
     const payload = toPayload({ ...toValues(skill), alwaysApply: true });
     expect(payload).toMatchObject({ body: 'b', alwaysApply: true });

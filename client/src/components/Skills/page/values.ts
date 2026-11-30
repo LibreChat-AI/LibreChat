@@ -75,7 +75,9 @@ export function toPayload(values: SkillValues, skill?: TSkill): TCreateSkill | T
     name: values.name.trim(),
     description: values.description.trim(),
     ...(sendsBody ? { body: values.body } : {}),
-    category: values.category || undefined,
+    /* An emptied category is sent as '' so the stored one is cleared, not left in place. */
+    category:
+      skill && values.category !== base.category ? values.category : values.category || undefined,
   };
   /* The server reads a submitted body for its own always-apply line and takes a missing one
      as off, so the switch's value rides along with any body to keep it as shown. */
