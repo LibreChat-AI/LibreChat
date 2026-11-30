@@ -7,3 +7,4 @@ export * from './threads';
 export * from './cutoff';
 export * from './recovery';
 export * from './stop';
+export * from './history';

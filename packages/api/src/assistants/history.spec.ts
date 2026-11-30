@@ -1,0 +1,204 @@
+import { Constants, FileSources } from 'librechat-data-provider';
+import {
+  assistantHistoryFiles,
+  assistantThreadMessages,
+  initializeAssistantHistory,
+  assistantReplay,
+  prepareAssistantHistory,
+  resolveAssistantThread,
+} from './history';
+
+const user = { id: 'owner', tenantId: 'tenant' };
+const input = {
+  user,
+  parentMessageId: 'answer',
+  conversationId: 'chat',
+  reset: 'edited',
+  legacy: false,
+};
+
+describe('Assistants history after deleting a message', () => {
+  it('passes ordinary turns through without reading history or writing a tip', async () => {
+    const update = jest.fn();
+    const deps = { getMessages: jest.fn(), getFiles: jest.fn() };
+    const current = { role: 'user', content: 'current' };
+    const request = {
+      conversationId: 'chat',
+      requestedConversation: 'chat',
+      parentMessageId: 'answer',
+      user: 'owner',
+      thread: 'original',
+    };
+    const history = await prepareAssistantHistory(request, update);
+    expect(history.thread).toBe('original');
+    const messages = await assistantThreadMessages(
+      current,
+      'assistants',
+      2,
+      { ...input, reset: history.replay },
+      deps,
+    );
+    expect(messages).toEqual([current]);
+    expect(assistantHistoryFiles({ file_ids: ['existing'] })).toEqual(['existing']);
+    const init = jest.fn().mockResolvedValue({ thread_id: 'original' });
+    const params = {
+      openai: {},
+      thread_id: history.thread,
+      body: { messages, metadata: { user: 'owner', conversationId: 'chat' } },
+    };
+    await initializeAssistantHistory(init, params);
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(init.mock.calls[0][0]).toBe(params);
+    await history.finish('next', 'original');
+    expect(update).not.toHaveBeenCalled();
+    expect(deps.getFiles).not.toHaveBeenCalled();
+    expect(deps.getMessages).not.toHaveBeenCalled();
+  });
+
+  it('appends long rebuilt paths to the same thread in order', async () => {
+    const messages = Array.from({ length: 40 }, (_, index) => String(index));
+    const init = jest.fn().mockResolvedValue({ thread_id: 'rebuilt' });
+    await initializeAssistantHistory(init, {
+      openai: {},
+      body: { messages, metadata: { user: 'owner', conversationId: 'chat' } },
+    });
+    expect(init.mock.calls.map(([params]) => params.body.messages)).toEqual(
+      messages.map((message) => [message]),
+    );
+    expect(init.mock.calls.map(([params]) => params.thread_id)).toEqual([
+      undefined,
+      ...messages.slice(1).map(() => 'rebuilt'),
+    ]);
+  });
+
+  it.each([true, false])(
+    'rebuilds the surviving branch with scoped files (legacy %s)',
+    async (legacy) => {
+      const getMessages = jest.fn().mockResolvedValue([
+        {
+          messageId: 'root',
+          parentMessageId: Constants.NO_PARENT,
+          isCreatedByUser: true,
+          text: 'survived',
+          files: [{ file_id: 'file1' }, { file_id: 'foreign' }],
+        },
+        { messageId: 'alternate', parentMessageId: 'root', text: 'other regeneration' },
+        { messageId: 'answer', parentMessageId: 'root', text: 'selected reply' },
+      ]);
+      const getFiles = jest
+        .fn()
+        .mockResolvedValue([{ file_id: 'file1', source: FileSources.openai }]);
+      const history = await assistantReplay({ ...input, legacy }, { getMessages, getFiles });
+      expect(getMessages.mock.calls[0][0]).toEqual({ user: 'owner', conversationId: 'chat' });
+      expect(getFiles.mock.calls[0][0]).toMatchObject({ user: 'owner', tenantId: 'tenant' });
+      expect(history).toEqual([
+        {
+          role: 'user',
+          content: 'survived',
+          metadata: { messageId: 'root' },
+          ...(legacy
+            ? { file_ids: ['file1'] }
+            : { attachments: [{ file_id: 'file1', tools: [{ type: 'code_interpreter' }] }] }),
+        },
+        { role: 'assistant', content: 'selected reply', metadata: { messageId: 'answer' } },
+      ]);
+    },
+  );
+
+  it('replays an owned image as a vision input and skips interrupted replies', async () => {
+    const getMessages = jest.fn().mockResolvedValue([
+      {
+        messageId: 'root',
+        parentMessageId: Constants.NO_PARENT,
+        text: 'photo',
+        isCreatedByUser: true,
+        files: [{ file_id: 'image' }],
+      },
+      { messageId: 'answer', parentMessageId: 'root', text: 'partial', unfinished: true },
+    ]);
+    const getFiles = jest
+      .fn()
+      .mockResolvedValue([{ file_id: 'image', type: 'image/png', source: FileSources.openai }]);
+    const history = await assistantReplay(input, { getMessages, getFiles });
+    expect(history).toHaveLength(1);
+    expect(history[0].content).toEqual([
+      { type: 'text', text: 'photo' },
+      { type: 'image_file', image_file: { file_id: 'image' } },
+    ]);
+  });
+
+  it('reuses the rebuilt thread for its next turn and starts a fresh thread on a sibling', async () => {
+    const request = {
+      user: 'owner',
+      conversationId: 'chat',
+      requestedConversation: 'chat',
+      parentMessageId: 'old-parent',
+      thread: 'old-thread',
+      epoch: 'edited',
+    };
+    const update = jest.fn().mockResolvedValue(true);
+    const first = await prepareAssistantHistory(request, update);
+    expect(first.thread).toBeUndefined();
+    expect(first.replay).toBe('edited');
+    await first.finish('new-answer', 'new-thread');
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'publish',
+        epoch: 'edited',
+        messageId: 'new-answer',
+        thread: 'new-thread',
+      }),
+    );
+    const branch = {
+      ...request,
+      parentMessageId: 'new-answer',
+      thread: 'new-thread',
+      tip: { messageId: 'new-answer', thread: 'new-thread' },
+    };
+    const next = await prepareAssistantHistory(branch, update);
+    expect(next.thread).toBe('new-thread');
+    expect(next.replay).toBeUndefined();
+    expect(update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: 'claim',
+        epoch: 'edited',
+        messageId: 'new-answer',
+        thread: 'new-thread',
+      }),
+    );
+    expect(
+      (await prepareAssistantHistory({ ...branch, parentMessageId: 'sibling' }, update)).thread,
+    ).toBeUndefined();
+    update.mockResolvedValue(false);
+    expect((await prepareAssistantHistory(branch, update)).thread).toBeUndefined();
+  });
+
+  it('starts an empty surviving path without consulting the old provider thread', async () => {
+    const deps = { getMessages: jest.fn(), getFiles: jest.fn() };
+    expect(resolveAssistantThread('chat', input.reset, 'old-thread')).toBeUndefined();
+    expect(resolveAssistantThread('chat', undefined, 'live-thread')).toBe('live-thread');
+    await expect(
+      assistantReplay({ ...input, parentMessageId: String(Constants.NO_PARENT) }, deps),
+    ).resolves.toEqual([]);
+    await expect(assistantReplay({ ...input, reset: undefined }, deps)).resolves.toEqual([]);
+    expect(deps.getMessages).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'answer'])(
+    'rejects an incomplete or cyclic path ending at %s',
+    async (parentMessageId) => {
+      const getMessages = jest
+        .fn()
+        .mockResolvedValue([{ messageId: 'answer', parentMessageId, text: 'partial' }]);
+      await expect(assistantReplay(input, { getMessages, getFiles: jest.fn() })).rejects.toThrow(
+        'incomplete',
+      );
+    },
+  );
+
+  it('fails when a selected non-root parent has disappeared', async () => {
+    await expect(
+      assistantReplay(input, { getMessages: jest.fn().mockResolvedValue([]), getFiles: jest.fn() }),
+    ).rejects.toThrow('selected branch');
+  });
+});

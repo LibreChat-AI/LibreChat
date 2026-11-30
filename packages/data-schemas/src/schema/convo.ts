@@ -32,6 +32,10 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },
+    assistantHistoryRevision: { type: String },
+    assistantHistoryTip: {
+      type: new Schema({ messageId: String, thread: String }, { _id: false }),
+    },
     user: {
       type: String,
       index: true,

@@ -21,6 +21,10 @@ const {
   applyForcedTemporaryRequest,
   getAssistantRun,
   assistantConversationId,
+  assistantHistoryFiles,
+  assistantThreadMessages,
+  prepareAssistantHistory,
+  initializeAssistantHistory,
 } = require('@librechat/api');
 const {
   Time,
@@ -50,6 +54,8 @@ const { createRunBody } = require('~/server/services/createRunBody');
 const setHeaders = require('~/server/middleware/setHeaders');
 const {
   getConvo,
+  updateAssistantHistoryTip,
+  getMessages,
   getMultiplier,
   getTransactions,
   reserveBalance,
@@ -177,10 +183,24 @@ const chatV2 = async (req, res) => {
     req.resolvedConversation = existingConversation;
     req.chatProjectContext = projectTurn.context;
 
-    if (convoId && !_thread_id) {
+    if (convoId && !_thread_id && !existingConversation?.assistantHistoryRevision) {
       completedRun = true;
       throw new Error('Missing thread_id for existing conversation');
     }
+
+    const history = await prepareAssistantHistory(
+      {
+        user: req.user.id,
+        conversationId,
+        requestedConversation: convoId,
+        parentMessageId,
+        thread: _thread_id,
+        epoch: existingConversation?.assistantHistoryRevision,
+        tip: existingConversation?.assistantHistoryTip,
+      },
+      updateAssistantHistoryTip,
+    );
+    thread_id = history.thread;
 
     if (!assistant_id) {
       completedRun = true;
@@ -251,7 +271,7 @@ const chatV2 = async (req, res) => {
         openai,
         user: req.user,
         assistantId: assistant_id,
-        threadId: _thread_id,
+        threadId: thread_id,
         getFiles,
       });
     } catch (error) {
@@ -300,13 +320,7 @@ const chatV2 = async (req, res) => {
     }
 
     const getRequestFileIds = async () => {
-      let thread_file_ids = [];
-      if (convoId) {
-        const convo = existingConversation;
-        if (convo && convo.file_ids) {
-          thread_file_ids = convo.file_ids;
-        }
-      }
+      const thread_file_ids = assistantHistoryFiles(existingConversation);
 
       if (files.length || thread_file_ids.length) {
         attachedFileIds = new Set([...file_ids, ...thread_file_ids]);
@@ -356,16 +370,35 @@ const chatV2 = async (req, res) => {
         await getRequestFileIds();
       }
 
-      // TODO: may allow multiple messages to be created beforehand in a future update
       const initThreadBody = {
-        messages: [userMessage],
+        messages: await assistantThreadMessages(
+          userMessage,
+          endpoint,
+          2,
+          {
+            reset: history.replay,
+            conversationId,
+            parentMessageId,
+            user: req.user,
+          },
+          {
+            getMessages,
+            getFiles,
+            config: req.config,
+            onTraversalFailure: reportLocatorTraversalFailure,
+          },
+        ),
         metadata: {
           user: req.user.id,
           conversationId,
         },
       };
 
-      const result = await initThread({ openai, body: initThreadBody, thread_id });
+      const result = await initializeAssistantHistory(initThread, {
+        openai,
+        body: initThreadBody,
+        thread_id,
+      });
       thread_id = result.thread_id;
 
       createOnTextProgress({
@@ -605,6 +638,7 @@ const chatV2 = async (req, res) => {
       saveAssistantMessage(req, { ...responseMessage, model }),
     );
 
+    await history.finish(responseMessageId, thread_id);
     sendEvent(res, {
       final: true,
       conversation: { ...conversation, ...settledConversation },

@@ -268,6 +268,8 @@ export interface ISubagentThreadReservation {
 
 // @ts-ignore
 export interface IConversation extends Document {
+  assistantHistoryRevision?: string;
+  assistantHistoryTip?: { messageId: string; thread: string };
   conversationId: string;
   title?: string;
   titleSetByUser?: boolean;

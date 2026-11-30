@@ -87,8 +87,18 @@ function stripFields(record: Record<string, unknown>, fields: readonly string[])
   }
 }
 
-function stripActorCheckpointFields(record: Record<string, unknown>): void {
+type AssistantHistoryTipUpdate = {
+  user: string;
+  conversationId: string;
+  epoch: string;
+  messageId: string;
+  thread: string;
+  action: 'claim' | 'publish';
+};
+
+function stripHistoryFields(record: Record<string, unknown>): void {
   stripFields(record, ACTOR_CHECKPOINT_FIELDS);
+  stripFields(record, ['assistantHistoryRevision', 'assistantHistoryTip']);
 }
 
 /** Written only by the lane methods, so no save, unset or import may reach them. */
@@ -521,6 +531,7 @@ export interface ConversationMethods {
     convoMap: Record<string, unknown>;
   }>;
   getConvo(user: string, conversationId: string): Promise<IConversation | null>;
+  updateAssistantHistoryTip(input: AssistantHistoryTipUpdate): Promise<boolean>;
   getConvoTitleState(user: string, conversationId: string): Promise<ConversationTitleState | null>;
   getSubagentThreadForParent(input: {
     user: string;
@@ -871,6 +882,31 @@ export function createConversationMethods(
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
     }
+  }
+
+  /** Only the matching branch leaf may append to an edited conversation's rebuilt provider thread. */
+  async function updateAssistantHistoryTip(input: AssistantHistoryTipUpdate): Promise<boolean> {
+    const { user, conversationId, epoch, messageId, thread, action } = input;
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const scope = { user, conversationId, assistantHistoryRevision: epoch };
+    const tip = { messageId, thread };
+    const result =
+      action === 'publish'
+        ? await Conversation.updateOne(
+            scope,
+            { $set: { assistantHistoryTip: tip } },
+            { timestamps: false },
+          )
+        : await Conversation.updateOne(
+            {
+              ...scope,
+              'assistantHistoryTip.messageId': messageId,
+              'assistantHistoryTip.thread': thread,
+            },
+            { $unset: { assistantHistoryTip: 1 } },
+            { timestamps: false },
+          );
+    return result.matchedCount > 0;
   }
 
   async function getConvoTitleState(
@@ -2510,7 +2546,7 @@ export function createConversationMethods(
       delete update.codeEnvironmentRevision;
       delete update.codeEnvironmentMode;
       delete update.codeWorkspaces;
-      stripActorCheckpointFields(update);
+      stripHistoryFields(update);
       stripFields(update, ['retentionAligned', 'retentionTags', 'retentionDeadline']);
       if (appendMessageIds == null) {
         update.messages = await getMessages({ conversationId, user: userId }, '_id');
@@ -2531,7 +2567,7 @@ export function createConversationMethods(
       delete unsetFields.codeEnvironmentRevision;
       delete unsetFields.codeEnvironmentMode;
       delete unsetFields.codeWorkspaces;
-      stripActorCheckpointFields(unsetFields);
+      stripHistoryFields(unsetFields);
       stripFields(unsetFields, ['retentionAligned', 'retentionTags', 'retentionDeadline']);
       let chatProjectIdOnInsert: string | undefined;
       // Turn saves may seed a new conversation, never move or detach an existing one.
@@ -3653,7 +3689,7 @@ export function createConversationMethods(
         delete sanitized.toolApprovalAllows;
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
         delete sanitized.codeEnvironmentRevision;
-        stripActorCheckpointFields(sanitized);
+        stripHistoryFields(sanitized);
         stripFields(sanitized, ['retentionAligned', 'retentionTags', 'retentionDeadline']);
         if (typeof sanitized.user === 'string' && typeof sanitized.chatProjectId === 'string') {
           if (ownedProjects.has(`${sanitized.user}:${sanitized.chatProjectId}`)) {
@@ -4880,6 +4916,7 @@ export function createConversationMethods(
     getConvosQueried,
     getConvo,
     getConvoTitleState,
+    updateAssistantHistoryTip,
     getSubagentThreadForParent,
     listSubagentThreadsForParent,
     getAgentEventBinding,
