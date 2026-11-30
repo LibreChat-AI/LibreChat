@@ -855,11 +855,6 @@
       "count": 1
     }
   },
-  "client/src/components/ui/ExpandingToggle.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/ui/LocalizedDateRangePicker.tsx": {
     "shadcn/no-restyle": {
       "count": 1
