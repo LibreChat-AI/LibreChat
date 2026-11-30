@@ -10,7 +10,6 @@ import {
   RegenerateIcon,
 } from '@librechat/client';
 import {
-  coveredByCompaction,
   getSpeechText,
   findMessageById,
   isUserInitiatedCompaction,
@@ -77,18 +76,7 @@ type HoverButtonProps = {
  * `data-concealed` is for the app's narrow-screen stylesheet, which forces every toolbar button
  * visible from outside any cascade layer and would otherwise outrank both utilities.
  */
-const checkpoints = new WeakMap<readonly TMessage[], Set<string>>();
-
-function isCovered(rows: TMessage[] | undefined, id: string): boolean {
-  if (!rows) return false;
-  let covered = checkpoints.get(rows);
-  if (!covered) {
-    covered = coveredByCompaction(rows);
-    checkpoints.set(rows, covered);
-  }
-  return covered.has(id);
-}
-
+const noCompaction = () => false;
 const CONCEALED = 'max-lg:hidden lg:invisible';
 
 const HoverButton = memo(
@@ -177,8 +165,12 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
 }: ToolbarProps): ReactNode {
   const localize = useLocalize();
   const [isCopied, setIsCopied] = useState(false);
-  const { useGetMessages, useConversationMessages, useHasPendingTurn, renderDeleteDialog } =
-    useMessagesHost();
+  const {
+    useGetMessages,
+    useIsCompactionCovered = noCompaction,
+    useHasPendingTurn,
+    renderDeleteDialog,
+  } = useMessagesHost();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const openDelete = useCallback((event?: React.MouseEvent<HTMLButtonElement>) => {
@@ -188,13 +180,11 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   const getMessages = useGetMessages();
   const hasPendingTurn = useHasPendingTurn(conversation?.conversationId ?? '');
 
-  const history = useConversationMessages(conversation?.conversationId, false);
-  const covered =
-    !!renderDeleteDialog &&
-    !readOnly &&
-    !isSubmitting &&
-    !hasPendingTurn &&
-    isCovered(history, message.messageId);
+  const eligible = renderDeleteDialog && !readOnly && !isSubmitting && !hasPendingTurn;
+  const covered = useIsCompactionCovered(
+    eligible ? conversation?.conversationId : undefined,
+    message.messageId,
+  );
 
   React.useEffect(() => {
     if (confirmDelete && (isSubmitting || hasPendingTurn || readOnly || covered)) {

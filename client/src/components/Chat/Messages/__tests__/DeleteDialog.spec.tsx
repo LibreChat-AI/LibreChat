@@ -1,9 +1,11 @@
 import React from 'react';
 import { mainTextareaId } from '@librechat/chat';
-import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
+import { RecoilRoot, useRecoilValue } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
+import { artifactsState, currentArtifactId } from '~/store/artifacts';
 import DeleteDialog from '../DeleteDialog';
 
 jest.mock('librechat-data-provider', () => {
@@ -49,9 +51,11 @@ it('promotes children optimistically and restores only its own changes after fai
       );
     }
     render(
-      <QueryClientProvider client={cache}>
-        <Conversation />
-      </QueryClientProvider>,
+      <RecoilRoot>
+        <QueryClientProvider client={cache}>
+          <Conversation />
+        </QueryClientProvider>
+      </RecoilRoot>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
     await waitFor(() =>
@@ -74,14 +78,16 @@ it('refuses confirmation if the conversation became active after the dialog open
   const cache = new QueryClient();
   const onClose = jest.fn();
   render(
-    <QueryClientProvider client={cache}>
-      <DeleteDialog
-        conversation={{ conversationId: 'chat' } as TConversation}
-        messageId="target"
-        triggerRef={{ current: null }}
-        onClose={onClose}
-      />
-    </QueryClientProvider>,
+    <RecoilRoot>
+      <QueryClientProvider client={cache}>
+        <DeleteDialog
+          conversation={{ conversationId: 'chat' } as TConversation}
+          messageId="target"
+          triggerRef={{ current: null }}
+          onClose={onClose}
+        />
+      </QueryClientProvider>
+    </RecoilRoot>,
   );
   cache.setQueryData([QueryKeys.activeJobs], { activeJobIds: ['chat'] });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
@@ -109,14 +115,16 @@ it('keeps a second deletion from capturing an optimistic parent while the first 
   try {
     await waitFor(() => expect(finish).toBeDefined());
     render(
-      <QueryClientProvider client={cache}>
-        <DeleteDialog
-          conversation={{ conversationId: 'chat' } as TConversation}
-          messageId="child"
-          triggerRef={{ current: null }}
-          onClose={onClose}
-        />
-      </QueryClientProvider>,
+      <RecoilRoot>
+        <QueryClientProvider client={cache}>
+          <DeleteDialog
+            conversation={{ conversationId: 'chat' } as TConversation}
+            messageId="child"
+            triggerRef={{ current: null }}
+            onClose={onClose}
+          />
+        </QueryClientProvider>
+      </RecoilRoot>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
     expect(dataService.deleteMessage).not.toHaveBeenCalled();
@@ -126,4 +134,40 @@ it('keeps a second deletion from capturing an optimistic parent while the first 
     await pending;
     cache.clear();
   }
+});
+
+it('removes only the deleted message artifacts and clears their selection on success', async () => {
+  const cache = new QueryClient();
+  jest.mocked(dataService.deleteMessage).mockResolvedValueOnce(undefined);
+  function Registry() {
+    const entries = useRecoilValue(artifactsState);
+    const selected = useRecoilValue(currentArtifactId);
+    return <output>{JSON.stringify([Object.keys(entries ?? {}), selected])}</output>;
+  }
+  render(
+    <RecoilRoot
+      initializeState={({ set }) => {
+        set(artifactsState, {
+          old: { id: 'old', messageId: 'target', lastUpdateTime: 0 },
+          keep: { id: 'keep', messageId: 'child', lastUpdateTime: 0 },
+        });
+        set(currentArtifactId, 'old');
+      }}
+    >
+      <QueryClientProvider client={cache}>
+        <Registry />
+        <DeleteDialog
+          conversation={{ conversationId: 'chat' } as TConversation}
+          messageId="target"
+          triggerRef={{ current: null }}
+          onClose={() => {}}
+        />
+      </QueryClientProvider>
+    </RecoilRoot>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
+  await waitFor(() =>
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent('[["keep"],null]'),
+  );
+  cache.clear();
 });

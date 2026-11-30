@@ -237,6 +237,10 @@ export interface MessagesHost {
   /** The read-state storage the list marks a conversation seen through. */
   useSeenSource: () => ConversationSeenSource;
   /** The conversation's cached messages, refreshed as they stream when isStreaming is set; undefined until loaded or without a conversation. */
+  useIsCompactionCovered?: (
+    conversationId: string | null | undefined,
+    messageId: string,
+  ) => boolean;
   useConversationMessages: (
     conversationId: string | null | undefined,
     isStreaming: boolean,
@@ -344,6 +348,7 @@ const fallbackHost: MessagesHost = {
   useScreenshotTarget: () => useRef<HTMLDivElement>(null),
   useAutoScroll: () => false,
   useSeenSource: () => inertSeenSource,
+  useIsCompactionCovered: () => false,
   useConversationMessages: () => undefined,
   useAssistant: () => undefined,
   useGetAddedConvo: () => noAddedConvo,

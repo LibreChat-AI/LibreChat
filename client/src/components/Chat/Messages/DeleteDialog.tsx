@@ -1,4 +1,5 @@
 import { mainTextareaId } from '@librechat/chat';
+import { useRecoilTransaction_UNSTABLE } from 'recoil';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Constants, dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
@@ -11,6 +12,7 @@ import {
 import type { MessagesHost } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ActiveJobsResponse } from '~/data-provider';
+import { artifactsState, currentArtifactId, artifactsVisibility } from '~/store/artifacts';
 import { getResponseErrorCode } from '~/utils/errors';
 
 type Undo = {
@@ -28,6 +30,28 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
   const { showToast } = useToastContext();
   const conversationId = conversation.conversationId;
   const key = [QueryKeys.messages, conversationId];
+  const removeArtifacts = useRecoilTransaction_UNSTABLE(
+    ({ get, set, reset }) =>
+      () => {
+        const artifacts = get(artifactsState);
+        if (!artifacts) return;
+        const owned = Object.entries(artifacts).filter(
+          ([, artifact]) => artifact?.messageId === messageId,
+        );
+        if (!owned.length) return;
+        const remaining = { ...artifacts };
+        const selected = get(currentArtifactId);
+        for (const [id] of owned) {
+          delete remaining[id];
+          if (id === selected) {
+            reset(currentArtifactId);
+            set(artifactsVisibility, false);
+          }
+        }
+        set(artifactsState, remaining);
+      },
+    [messageId],
+  );
   const mutationKey = [MutationKeys.deleteMessage, conversationId];
   const mutation = useMutation<void, unknown, Variables, Undo | undefined>({
     mutationKey,
@@ -84,6 +108,7 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
       showToast({ message: localize(reason), status: 'error' });
     },
     onSuccess: () => {
+      removeArtifacts();
       for (const namespace of [QueryKeys.toolCallPart, QueryKeys.subagentAttachmentCalls]) {
         queryClient.removeQueries({ queryKey: [namespace, conversationId, messageId] });
       }

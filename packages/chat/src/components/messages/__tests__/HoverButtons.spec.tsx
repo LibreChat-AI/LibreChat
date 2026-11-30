@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 import { useState } from 'react';
-import { EModelEndpoint } from 'librechat-data-provider';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { coveredByCompaction, EModelEndpoint } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { MessageAudioProps, MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
@@ -74,7 +74,8 @@ describe('HoverButtons', () => {
     const rows = [question, checkpoint, later];
     const options = {
       renderDeleteDialog: jest.fn(() => null),
-      useConversationMessages: () => rows,
+      useIsCompactionCovered: (_conversation: string | null | undefined, id: string) =>
+        coveredByCompaction(rows).has(id),
     };
     const { unmount } = renderButtons(options, false, false, question);
     const locked = screen.getByRole('button', { name: 'Delete message' });
@@ -92,10 +93,10 @@ describe('HoverButtons', () => {
     renderButtons(
       {
         renderDeleteDialog: () => <div role="dialog" />,
-        useConversationMessages: () => {
+        useIsCompactionCovered: (_conversation, id) => {
           const [rows, setRows] = useState([question, answer]);
           update = setRows;
-          return rows;
+          return coveredByCompaction(rows).has(id);
         },
       },
       false,
