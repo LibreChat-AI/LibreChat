@@ -1,4 +1,10 @@
-import { logger, getTenantId, tenantStorage, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import {
+  logger,
+  getTenantId,
+  runAsSystem,
+  tenantStorage,
+  SYSTEM_TENANT_ID,
+} from '@librechat/data-schemas';
 import {
   SystemRoles,
   Permissions,
@@ -176,23 +182,32 @@ type RoleSyncAudit =
       getPartitionRole: (roleName: string) => Promise<IRole | null>;
     };
 
+/** The role methods `interface` permission seeding reads and writes through. */
+export type InterfacePermissionDeps = {
+  getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
+  updateAccessPermissions: (
+    roleName: string,
+    permissionsUpdate: RolePermissions,
+    roleData?: IRole | null,
+  ) => Promise<void>;
+} & RoleSyncAudit;
+
+/**
+ * Applies librechat.yaml's `interface` permissions to the base roles. A permission type is
+ * written when the role lacks it or when `interface` sets it explicitly; any other stored value,
+ * such as one an admin changed through the roles routes, is kept (`hasExplicitConfig`). Startup
+ * and the admin config reload both run it, so a file edit lands the same way either way.
+ */
 export async function updateInterfacePermissions(
   params: {
     appConfig: AppConfig;
-    getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
-    updateAccessPermissions: (
-      roleName: string,
-      permissionsUpdate: Partial<Record<PermissionTypes, Record<string, boolean | undefined>>>,
-
-      roleData?: IRole | null,
-    ) => Promise<void>;
     /**
      * Optional tenant ID for scoping role updates to a specific tenant.
      * When provided (and not SYSTEM_TENANT_ID), runs inside `tenantStorage.run({ tenantId })`.
      * When omitted or SYSTEM_TENANT_ID, uses the caller's existing ALS context.
      */
     tenantId?: string;
-  } & RoleSyncAudit,
+  } & InterfacePermissionDeps,
 ): Promise<void> {
   const { tenantId } = params;
   if (tenantId && tenantId !== SYSTEM_TENANT_ID) {
@@ -957,4 +972,21 @@ export async function updateInterfacePermissions(
     webSearchDeniedRoles,
     hasExplicitConfig(interfaceConfig, PermissionTypes.WEB_SEARCH),
   );
+}
+
+/**
+ * `updateInterfacePermissions` over the deployment's base config as currently loaded, in the
+ * system context startup seeds in, for a caller that reloads librechat.yaml after startup.
+ */
+export function createInterfacePermissionSync(
+  deps: InterfacePermissionDeps & {
+    getAppConfig: (options: { baseOnly: true }) => Promise<AppConfig>;
+  },
+): () => Promise<void> {
+  const { getAppConfig, ...roles } = deps;
+  return () =>
+    runAsSystem(async () => {
+      const appConfig = await getAppConfig({ baseOnly: true });
+      await updateInterfacePermissions({ ...roles, appConfig });
+    });
 }

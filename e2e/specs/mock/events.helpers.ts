@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import type { Payload } from '../../../packages/api/src/agents/events/fixtures.helper';
+import type { RuntimeConfig } from './content-filters.helpers';
 import {
   set,
   user,
@@ -56,29 +57,19 @@ async function json<T>(
   return { status, body: body as T };
 }
 
-type EventsPermission = { USE: boolean; CREATE: boolean };
-
-/** The role every lane account holds: global setup gives each worker's user the first user's. */
-const ROLE = 'ADMIN';
-
 async function configured(request: APIRequestContext, token: string): Promise<boolean | undefined> {
   return (await json<{ configured?: boolean }>(request, token, 'GET', CONNECTIONS)).body.configured;
 }
 
-async function permit(
-  request: APIRequestContext,
-  token: string,
-  permission: EventsPermission,
-): Promise<void> {
-  const response = await request.put(`/api/roles/${ROLE}/agent-events`, {
-    headers: bearer(token),
-    data: permission,
-    failOnStatusCode: false,
-  });
-  const status = response.status();
-  const text = await response.text();
-  await response.dispose();
-  expect(status, text).toBe(200);
+/** The base config with `interface.agentEvents` set, which the reload applies to the roles. */
+function withAgentEvents(config: RuntimeConfig, allowed: boolean): RuntimeConfig {
+  return {
+    ...config,
+    interface: {
+      ...(config.interface as Json),
+      agentEvents: { use: allowed, create: allowed },
+    },
+  };
 }
 
 /**
@@ -87,13 +78,13 @@ async function permit(
  * runs in the serial project (`e2e/setup/serial.ts`) and calls `restoreRuntimeEvents` when it is
  * done.
  *
- * Two things are changed, because a config reload does not apply `interface.agentEvents` to
- * roles the way a start does: the events block in the base config, and the role's permission
- * through the roles route. The config may only name environment variables;
+ * One reload carries both: the events block, and `interface.agentEvents`, which the reload grants
+ * to the roles as a start would. The config may only name environment variables;
  * `playwright.config.mock.ts` puts the app's throwaway credentials in the server's environment.
  */
 export async function setRuntimeEvents(request: APIRequestContext, token: string): Promise<void> {
-  await rewriteRuntimeConfig(request, token, (config) => {
+  await rewriteRuntimeConfig(request, token, (base) => {
+    const config = withAgentEvents(base, true);
     const endpoints = (config.endpoints ?? {}) as Json;
     return {
       ...config,
@@ -123,15 +114,18 @@ export async function setRuntimeEvents(request: APIRequestContext, token: string
   await expect
     .poll(() => configured(request, token), { timeout: 30_000, intervals: [100, 250, 500, 1000] })
     .toBe(true);
-  await permit(request, token, { USE: true, CREATE: true });
 }
 
-/** Puts the lane's own config and the role's permission back, with events off. */
+/**
+ * Puts the lane's own config and the roles' permission back, with events off. A reload keeps a
+ * stored permission the file no longer names, as a start does, so the permission is withdrawn by
+ * a reload that sets it false before the lane's own file is restored.
+ */
 export async function restoreRuntimeEvents(
   request: APIRequestContext,
   token: string,
 ): Promise<void> {
-  await permit(request, token, { USE: false, CREATE: false });
+  await rewriteRuntimeConfig(request, token, (base) => withAgentEvents(base, false));
   await restoreRuntimeFilters(request, token);
   await expect
     .poll(() => configured(request, token), { timeout: 30_000, intervals: [100, 250, 500, 1000] })
