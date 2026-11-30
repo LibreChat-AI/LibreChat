@@ -41,7 +41,6 @@ import DeleteAccount from '../SettingsTabs/Account/DeleteAccount';
 import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
 import LinksSettings from '~/components/Channels/LinksSettings';
-import { DiscordSettings } from '~/components/Channels/Discord';
 import ChatDirection from '../SettingsTabs/Chat/ChatDirection';
 import { DeleteCache } from '../SettingsTabs/Data/DeleteCache';
 import { ManageFiles } from '../SettingsTabs/Data/ManageFiles';
@@ -66,6 +65,7 @@ import CodeEnvironments from './CodeEnvironments';
 import About from '../SettingsTabs/About/About';
 import ApiKeys from '../SettingsTabs/ApiKeys';
 import MemoryToggle from './MemoryToggle';
+import DiscordEntry from './Discord';
 import store from '~/store';
 
 const { GENERAL, CHAT, SPEECH, DATA, ACCOUNT, ABOUT } = SettingsTabValues;
@@ -851,7 +851,7 @@ export const registry: SettingEntry[] = [
       'dm',
       'direct message',
     ],
-    Component: DiscordSettings,
+    Component: DiscordEntry,
   },
   {
     id: 'pullRequestAccount',

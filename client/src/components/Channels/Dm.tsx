@@ -48,6 +48,8 @@ const editorAtom = atom<ChannelLinkView | null>(null);
 const confirmAtom = atom<DiscordDmSelectionView | null>(null);
 const codeAtom = atom<DiscordDmIssuedCode | null>(null);
 const expiredAtom = atom(false);
+/** Whether the person opened the code's how-to details. */
+const detailsOpenAtom = atom(false);
 const states: Record<DiscordDmSelectionView['state'], TranslationKeys> = {
   active: 'com_ui_channel_link_active',
   revoked: 'com_ui_channel_link_revoked',
@@ -147,7 +149,7 @@ function Code({ link, principalKey }: { link: ChannelLinkView; principalKey: str
   const [expired, setExpired] = useAtom(expiredAtom);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useAtom(detailsOpenAtom);
   const copyCode = useCopyToClipboard({ text: code?.code });
   useEffect(() => {
     mounted.current = true;

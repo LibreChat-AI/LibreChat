@@ -43,7 +43,6 @@ import type { InfiniteData } from '@tanstack/react-query';
 import type { Fields } from './discord/Credentials';
 import type { WizardStep } from './discord/Wizard';
 import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
-import { settingsTargetAtom } from '~/components/Nav/Settings';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { discordErrorLabel } from './discord/errors';
 import { empty } from './discord/Credentials';
@@ -106,17 +105,22 @@ export default function Discord({
   );
 }
 
-export function DiscordSettings() {
+/** `autoOpen` opens server management on mount, for a host that navigated here to manage servers. */
+export function DiscordSettings({
+  autoOpen = false,
+  onAutoOpened,
+}: {
+  autoOpen?: boolean;
+  onAutoOpened?: () => void;
+}) {
   const { user } = useAuthContext();
-  const [target, setTarget] = useAtom(settingsTargetAtom);
-  const autoOpen = target?.entry === 'discordApps';
   return user ? (
     <Provider key={JSON.stringify([user.tenantId, user.id])}>
       <SettingsControl
         userId={user.id}
         tenantId={user.tenantId}
         autoOpen={autoOpen}
-        onAutoOpened={() => setTarget(null)}
+        onAutoOpened={onAutoOpened}
       />
     </Provider>
   ) : null;
@@ -129,7 +133,7 @@ function SettingsControl({
   userId: string;
   tenantId?: string;
   autoOpen: boolean;
-  onAutoOpened: () => void;
+  onAutoOpened?: () => void;
 }) {
   const localize = useLocalize();
   const rowId = useId();
@@ -137,7 +141,7 @@ function SettingsControl({
   useEffect(() => {
     if (!autoOpen) return;
     setOpen(true);
-    onAutoOpened();
+    onAutoOpened?.();
   }, [autoOpen, onAutoOpened, setOpen]);
   return (
     <OGDialog open={open} onOpenChange={setOpen}>

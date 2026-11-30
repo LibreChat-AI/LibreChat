@@ -374,6 +374,18 @@ test('retries a failed next cursor without refetching the loaded prefix', async 
   ]);
 });
 
+test('opens server management when the host asks it to, then reports it opened', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const onAutoOpened = jest.fn();
+  render(
+    <QueryClientProvider client={client}>
+      <DiscordSettings autoOpen onAutoOpened={onAutoOpened} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByRole('dialog', { name: 'com_ui_discord_manage_title' })).toBeVisible();
+  expect(onAutoOpened).toHaveBeenCalledTimes(1);
+});
+
 test('returns keyboard focus to the settings entry after Escape', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const user = userEvent.setup();
