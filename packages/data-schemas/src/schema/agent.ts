@@ -203,10 +203,13 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
      * marketplace sort reads it, so it is never selected by default and never reaches a response.
      * The write paths increment it without a floor, so it can sit below zero between two changes
      * that finish out of order; the sort counts from the users while it does.
+     *
+     * No schema default: an agent that lacks the counter has not been counted, and a whole-document
+     * write (such as the rollback after a lost code environment reference) must not invent a zero
+     * for it. `createAgent` starts a new agent at 0 explicitly.
      */
     favoriteCount: {
       type: Number,
-      default: 0,
       select: false,
     },
     tenantId: {

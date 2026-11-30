@@ -441,6 +441,25 @@ describe('agent favourite counts follow the favourites write paths', () => {
       expect(await stored(created)).toBe(0);
     });
 
+    it('is not given to an agent that lacks it by writing a whole replacement document', async () => {
+      const agent = await agentWith();
+      await Agent.collection.updateOne({ _id: agent._id }, { $unset: { favoriteCount: '' } });
+
+      await Agent.replaceOne(
+        { _id: agent._id },
+        {
+          id: agent.id,
+          name: 'Replaced',
+          provider: 'openai',
+          model: 'gpt-4',
+          author: agent.author,
+        },
+        { timestamps: false },
+      );
+
+      expect(await stored(agent)).toBeUndefined();
+    });
+
     it('is left out of version snapshots, so reverting an agent never rewinds it', async () => {
       const agent = await agentWith();
       const fan = await userIn();

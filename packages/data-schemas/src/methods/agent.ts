@@ -1322,6 +1322,8 @@ export function createAgentMethods(
     const timestamp = new Date();
     const initialAgentData = {
       ...agentData,
+      /** A new agent has no favourites; the schema has no default, so a counter is only ever written on purpose. */
+      favoriteCount: 0,
       versions: [
         {
           ...versionData,
