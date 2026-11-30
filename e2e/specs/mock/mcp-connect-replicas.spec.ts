@@ -37,7 +37,10 @@ test('Connect survives cold-replica status; tools survive the connecting replica
   try {
     await page.request.post(control, { data: { mode: 'success' } });
     await page.getByRole('button', { name: 'MCP Settings', exact: true }).click();
-    const card = page.getByRole('listitem').filter({ hasText: 'E2E Connection State' });
+    /* The composer's active-server pill is also a listitem with this title once connected. */
+    const card = page
+      .locator('[role="listitem"]:not([data-testid="composer-active-mcp"])')
+      .filter({ hasText: 'E2E Connection State' });
     await expect(card).toBeVisible();
     const response = page.waitForResponse((r) =>
       r.url().endsWith('/api/mcp/e2e-status/reinitialize'),
