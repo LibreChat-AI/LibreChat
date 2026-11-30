@@ -48,6 +48,8 @@ export function resolveProviders(config: Partial<EventConfig>, env: Env): Resolv
 
 /** The providers a deployment can ask, each opened with the settings that resolved for it. */
 export interface Providers<M = ProviderSettings> {
+  /** Every listed provider, configured or not, in the order they are listed. */
+  all: readonly Described[];
   /** A provider by name, whether or not this deployment configured it; `undefined` if none. */
   describe(name: string): Described | undefined;
   /**
@@ -109,7 +111,13 @@ export function openProviders<M>(listed: Listed<M>, deps: SourceDeps): Providers
     return { reference, ...(watch && { watch }) };
   }
 
+  const all: Described[] = [];
+  for (const name of Object.keys(listed)) {
+    if (has(listed, name)) all.push(listed[name]);
+  }
+
   return {
+    all,
     describe: (name) => (has(listed, name) ? listed[name] : undefined),
     get: (name, resolved) => (has(listed, name) ? open(name, resolved) : undefined),
     list(resolved) {

@@ -5,6 +5,7 @@ import type { PullRequestFetch } from '~/pulls/shared';
 import type { RedeliverDeps, Rule } from './redeliver';
 import type { Attempt } from './github/app';
 import { createRedeliverer, pick } from './redeliver';
+import { createProviders } from './providers';
 
 const START = Date.UTC(2026, 10, 23, 12, 0, 0);
 const MINUTE = 60_000;
@@ -141,7 +142,7 @@ function setup(rows: Row[], options: Options = {}) {
   const job = createRedeliverer({
     getAppConfig,
     env,
-    fetch,
+    providers: createProviders({ fetch, now: () => time }),
     leads,
     canArm: options.canArm ?? (() => true),
     now: () => time,
@@ -559,7 +560,7 @@ describe('createRedeliverer on replicas', () => {
     const deps: RedeliverDeps = {
       getAppConfig: async () => config,
       env,
-      fetch: async () => json([]),
+      providers: createProviders({ fetch: async () => json([]) }),
       leads,
     };
     try {
