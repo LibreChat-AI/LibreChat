@@ -1249,6 +1249,7 @@ export default function AgentPanel() {
       selectedAgentId={agentQuery.isInitialLoading ? null : (current_agent_id ?? null)}
       defaultStatefulCodeEnvironment={defaultStatefulCodeEnvironment}
       formReady={!permissionsLoading && instructionsPromptStatus === 'ready'}
+      routed={workspace}
     />
   );
   const modelPanel = (

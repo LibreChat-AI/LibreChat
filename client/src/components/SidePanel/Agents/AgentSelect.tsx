@@ -31,6 +31,7 @@ function AgentSelect({
   createMutation,
   defaultStatefulCodeEnvironment,
   formReady = true,
+  routed = false,
 }: {
   selectedAgentId: string | null;
   agentQuery: QueryObserverResult<Agent>;
@@ -39,6 +40,10 @@ function AgentSelect({
   defaultStatefulCodeEnvironment: StatefulCodeEnvironment;
   /** Editors hydrate only once the expanded configuration is available. */
   formReady?: boolean;
+  /** The route picked the agent, by id, from a list that may hold agents the viewer can only
+   *  see. This switcher lists the ones it may edit, so it must not drop the routed agent for
+   *  being absent from that narrower list. */
+  routed?: boolean;
 }) {
   const localize = useLocalize();
   const mineAtom = useMemo(() => atom(false), []);
@@ -282,7 +287,7 @@ function AgentSelect({
   useEffect(() => {
     let timerId: NodeJS.Timeout | null = null;
 
-    if (selectedAgentId === lastSelectedAgent.current) {
+    if (routed || selectedAgentId === lastSelectedAgent.current) {
       return;
     }
 
@@ -298,7 +303,7 @@ function AgentSelect({
         clearTimeout(timerId);
       }
     };
-  }, [selectedAgentId, agents, onSelect]);
+  }, [routed, selectedAgentId, agents, onSelect]);
 
   const createAgent = localize('com_ui_create_new_agent');
 
