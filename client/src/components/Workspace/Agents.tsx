@@ -1,8 +1,15 @@
 import { useEffect, useId, useState } from 'react';
 import { Bot, Plus } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button, EmptyState, FilterInput, Spinner, TooltipAnchor } from '@librechat/client';
-import { PermissionBits, PermissionTypes, Permissions, SystemRoles } from 'librechat-data-provider';
+import {
+  QueryKeys,
+  PermissionBits,
+  PermissionTypes,
+  Permissions,
+  SystemRoles,
+} from 'librechat-data-provider';
 import type { ApiError } from '~/components/Agents/ErrorDisplay';
 import { useDebounce, useLocalize, useHasAccess, useAuthContext, useOnline } from '~/hooks';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
@@ -41,10 +48,13 @@ export default function Agents() {
     permissionType: PermissionTypes.AGENTS,
     permission: Permissions.CREATE,
   });
-  const agents = useListAgentsInfiniteQuery(
-    { requiredPermission: PermissionBits.VIEW, ...(query ? { search: query } : {}), limit: 25 },
-    { enabled: !agentId },
-  );
+  const queryClient = useQueryClient();
+  const listParams = {
+    requiredPermission: PermissionBits.VIEW,
+    ...(query ? { search: query } : {}),
+    limit: 25,
+  };
+  const agents = useListAgentsInfiniteQuery(listParams, { enabled: !agentId });
   if (agentId === 'new' && !canCreate) {
     return <EmptyState icon={Bot} description={localize('com_ui_no_read_access')} />;
   }
@@ -62,7 +72,11 @@ export default function Agents() {
             : ((agents.error as ApiError | null) ?? localize('com_ui_error'))
         }
         onRetry={() => {
-          void (rows.length > 0
+          /* Rows on screen do not mean a page failed: a refresh on focus or reconnect fails
+             the same way, and only a failed page asks for the next cursor again. */
+          const meta: { fetchMore?: { direction?: string } } | undefined =
+            queryClient.getQueryState([QueryKeys.agents, listParams])?.fetchMeta;
+          void (meta?.fetchMore?.direction === 'forward'
             ? agents.fetchNextPage({ cancelRefetch: false })
             : agents.refetch({ cancelRefetch: false }));
         }}

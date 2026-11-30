@@ -9,6 +9,11 @@ const mockRefetch = jest.fn();
 let mockAgentId: string | undefined;
 let mockRole = 'USER';
 let mockOnline = true;
+let mockFetchMeta: { fetchMore?: { direction?: string } } | undefined;
+jest.mock('@tanstack/react-query', () => ({
+  ...jest.requireActual('@tanstack/react-query'),
+  useQueryClient: () => ({ getQueryState: () => ({ fetchMeta: mockFetchMeta }) }),
+}));
 const mockResult = {
   data: { pages: [{ data: [{ id: 'agent-1', name: 'Research', description: 'Find sources' }] }] },
   isLoading: false,
@@ -117,6 +122,7 @@ it('names the connection as the cause while the browser is offline and retrying'
   expect(screen.getByText('com_agents_error_network_title')).toBeInTheDocument();
 });
 it('keeps loaded agents when a later page fails, and retries that page', () => {
+  mockFetchMeta = { fetchMore: { direction: 'forward' } };
   const fetchNextPage = jest.fn();
   mockQuery.mockReturnValue({
     ...mockResult,
@@ -130,6 +136,22 @@ it('keeps loaded agents when a later page fails, and retries that page', () => {
   fireEvent.click(screen.getByRole('button', { name: 'com_agents_error_retry' }));
   expect(fetchNextPage).toHaveBeenCalledWith({ cancelRefetch: false });
   expect(mockRefetch).not.toHaveBeenCalled();
+});
+it('refreshes the loaded agents when a refresh of them failed, instead of paging on', () => {
+  mockFetchMeta = undefined;
+  const fetchNextPage = jest.fn();
+  mockQuery.mockReturnValue({
+    ...mockResult,
+    isError: true,
+    isFetching: false,
+    error: new Error('Network Error'),
+    fetchNextPage,
+  });
+  mount();
+  expect(screen.getByText('Research')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_agents_error_retry' }));
+  expect(mockRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
+  expect(fetchNextPage).not.toHaveBeenCalled();
 });
 it('explains an empty search and offers to clear it', () => {
   mockQuery.mockReturnValue({ ...mockResult, data: { pages: [{ data: [] }] } });
