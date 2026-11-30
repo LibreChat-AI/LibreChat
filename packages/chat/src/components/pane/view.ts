@@ -28,14 +28,14 @@ export function getChatPaneView({
   empty?: boolean;
 }): ChatPaneView {
   const isNew = !conversationId || conversationId === Constants.NEW_CONVO;
-  const isLanding = !hasMessages && (isNew || (empty && !isLoading));
+  const isLanding = !hasMessages && isNew;
   if (isLoading && conversationId !== Constants.NEW_CONVO) {
     return { isLanding, column: 'loading' };
   }
   if (isLanding) {
     return { isLanding, column: 'landing' };
   }
-  if (isLoading || (!hasMessages && conversationId != null)) {
+  if (isLoading || (!hasMessages && !empty && conversationId != null)) {
     return { isLanding, column: 'loading' };
   }
   return { isLanding, column: 'messages' };

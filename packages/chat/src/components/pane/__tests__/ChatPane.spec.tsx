@@ -50,8 +50,8 @@ describe('getChatPaneView', () => {
     [{ conversationId: 'convo-1', hasMessages: false, isLoading: false }, false, 'loading'],
     [
       { conversationId: 'convo-1', hasMessages: false, isLoading: false, empty: true },
-      true,
-      'landing',
+      false,
+      'messages',
     ],
     [{ conversationId: Constants.NEW_CONVO, hasMessages: true, isLoading: true }, false, 'loading'],
     [{ conversationId: 'convo-1', hasMessages: true, isLoading: false }, false, 'messages'],
