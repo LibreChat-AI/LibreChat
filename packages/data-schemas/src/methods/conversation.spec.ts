@@ -160,6 +160,23 @@ describe('Conversation Operations', () => {
   });
 
   describe('saveConvo', () => {
+    it('calls onCreated once, for the save that inserts the conversation', async () => {
+      const onCreated = jest.fn();
+      await saveConvo({ ...mockCtx, onCreated }, mockConversationData);
+      await saveConvo({ ...mockCtx, onCreated }, { ...mockConversationData, title: 'Renamed' });
+
+      expect(onCreated.mock.calls).toEqual([[mockConversationData.conversationId]]);
+    });
+
+    it('saves the conversation when onCreated fails', async () => {
+      const onCreated = jest.fn().mockRejectedValue(new Error('observer failed'));
+      const result = await saveConvo({ ...mockCtx, onCreated }, mockConversationData);
+
+      expect(onCreated).toHaveBeenCalledTimes(1);
+      expect(result?.conversationId).toBe(mockConversationData.conversationId);
+      expect(await Conversation.countDocuments({})).toBe(1);
+    });
+
     it('should save a conversation for an authenticated user', async () => {
       const result = await saveConvo(mockCtx, mockConversationData);
 

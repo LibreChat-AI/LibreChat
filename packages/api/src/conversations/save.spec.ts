@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { getProductTrackingConfig } from 'librechat-data-provider';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import type { ConversationMethods, MessageMethods } from '@librechat/data-schemas';
 import type { AttachedCodeEnvironmentPolicySettings } from '~/agents/hitl/byom';
@@ -509,5 +510,23 @@ describe('runAfterSeed', () => {
     void start();
 
     expect(write).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('records one conversation start after the insert, never on later saves', async () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+  const req: TurnConversationRequest = {
+    ...createRequest(userId),
+    productTracking: getProductTrackingConfig({ productTracking: { enabled: true } }),
+    productTracker: jest.fn(),
+  };
+  const fields = seedFields(req, randomUUID());
+  await seedTurnConversation(store, fields);
+  await seedTurnConversation(store, fields);
+  expect(req.productTracker).toHaveBeenCalledTimes(1);
+  expect(req.productTracker).toHaveBeenCalledWith({
+    name: 'librechat.chat.conversation.started',
+    feature: 'chat',
+    conversationId: fields.conversationId,
   });
 });

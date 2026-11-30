@@ -45,6 +45,7 @@ import { transferFileSearchPreference, withFileSearchPreference } from '~/hooks/
 import useFocusRegeneratedResponse from '~/hooks/Chat/useFocusRegeneratedResponse';
 import { getFailedCodeDecisionRequest } from '~/hooks/Agents/codeDecision';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
+import { useProductSubmissionFailure } from '~/hooks/Chat/tracking';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { updateAttachmentCaches } from './useAttachmentHandler';
@@ -188,6 +189,7 @@ export default function useEventServices({
 /** The app's transport, balance and terms services behind the Assistants stream. The balance
  *  observer lives here, on the one path that refreshes it after a turn. */
 export function useLegacyServices(runIndex = 0): LegacyStreamServices {
+  const onSubmissionFailure = useProductSubmissionFailure();
   const queryClient = useQueryClient();
   const releaseNewConversation = useReleaseNewConversation(runIndex);
   const localize = useLocalize();
@@ -201,6 +203,7 @@ export function useLegacyServices(runIndex = 0): LegacyStreamServices {
 
   return useMemo(
     () => ({
+      onSubmissionFailure,
       transport: chatTransport.stream({ token }),
       refreshBalance: () => {
         if (balanceEnabled) void refetchBalance();
@@ -218,6 +221,7 @@ export function useLegacyServices(runIndex = 0): LegacyStreamServices {
       queryClient,
       localize,
       releaseNewConversation,
+      onSubmissionFailure,
     ],
   );
 }

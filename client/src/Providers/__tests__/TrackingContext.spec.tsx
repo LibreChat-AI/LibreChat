@@ -56,29 +56,36 @@ function Observer({ fact }: { fact: BrowserProductFact }) {
   return <button>{'Chat remains usable'}</button>;
 }
 
-const opened: BrowserProductFact = {
-  name: 'librechat.session.activity',
-  feature: 'session',
-  sessionId: 'aef33490-7e1a-4786-9ac6-d45dd28ca281',
-  startedAt: '2026-01-01T00:00:00.000Z',
-  lastActivityAt: '2026-01-01T00:05:00.000Z',
+const submission: BrowserProductFact = {
+  name: 'librechat.chat.message.submitted',
+  feature: 'chat',
+  submissionId: 'aef33490-7e1a-4786-9ac6-d45dd28ca281',
+  kind: 'send',
+  model: 'private-model',
+  provider: 'private-endpoint',
+  agentId: 'private__model___Sender',
 };
 
-it('passes valid facts to the browser host callback once', async () => {
+it('normalizes chat labels before invoking the browser host callback', async () => {
   const track = jest.fn();
   render(
     <TrackingProvider sink={sinkFor(track)}>
-      <Observer fact={opened} />
+      <Observer fact={submission} />
     </TrackingProvider>,
   );
   await act(async () => {});
   expect(track).toHaveBeenCalledTimes(1);
-  expect(track.mock.calls[0][0]).toEqual(opened);
+  expect(track.mock.calls[0][0]).toMatchObject({
+    model: 'custom',
+    provider: 'custom',
+    agentId: undefined,
+  });
+  expect(JSON.stringify(track.mock.calls)).not.toContain('private');
 });
 
 it('drops malformed facts without interrupting the browser action', async () => {
   const track = jest.fn();
-  const malformed = { ...opened, arguments: 'private' };
+  const malformed = { ...submission, arguments: 'private' };
   const view = render(
     <TrackingProvider sink={sinkFor(track)}>
       <Observer fact={malformed} />
@@ -177,9 +184,12 @@ it('builds the event envelope with the signed-in identity and the device', async
     occurredAt: expect.any(String),
     producer: 'browser',
     identity: { userId: 'user-1', tenantId: 'tenant-1' },
-    context: { sessionId: event.fact.sessionId },
+    context: { sessionId: expect.stringMatching(/^[0-9a-f-]{36}$/) },
     device: { type: expect.any(String), browser: expect.any(String), os: expect.any(String) },
-    fact: expect.objectContaining({ name: 'librechat.session.activity' }),
+    fact: expect.objectContaining({
+      name: 'librechat.session.activity',
+      sessionId: event.context?.sessionId,
+    }),
   });
 });
 
@@ -361,7 +371,7 @@ it('contains a sink that throws', async () => {
   };
   const view = render(
     <TrackingProvider sink={sink}>
-      <Observer fact={opened} />
+      <Observer fact={submission} />
     </TrackingProvider>,
   );
   await act(async () => {});
@@ -371,9 +381,10 @@ it('contains a sink that throws', async () => {
 
 it('reports on pagehide in the same task when locks are granted in a later task', async () => {
   /** Browsers grant a Web Lock in a queued task, which an unloading page may never run. */
+  const grants: Array<() => void> = [];
   const request = jest.fn(
     (_name: string, work: () => unknown) =>
-      new Promise((resolve) => setTimeout(() => resolve(work()), 0)),
+      new Promise((resolve) => void grants.push(() => resolve(work()))),
   );
   Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
   try {
@@ -383,13 +394,16 @@ it('reports on pagehide in the same task when locks are granted in a later task'
         <span />
       </TrackingProvider>,
     );
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(request).toHaveBeenCalled();
+    /** Granted by hand: two zero-delay timers do not fire in a fixed order under load. */
+    await act(async () => {});
+    await act(async () => grants.shift()?.());
+    expect(request).toHaveBeenCalledTimes(1);
     expect(activityFacts(track)).toEqual([]);
     act(() => {
       window.dispatchEvent(new Event('pagehide'));
     });
     expect(activityFacts(track)).toHaveLength(1);
+    expect(request).toHaveBeenCalledTimes(1);
   } finally {
     delete (navigator as { locks?: unknown }).locks;
   }
