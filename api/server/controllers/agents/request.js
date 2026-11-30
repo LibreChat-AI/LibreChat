@@ -36,6 +36,7 @@ const {
   assertChatProjectInstructions,
   getChatProjectTurnFailure,
   resolveConversationAnchor,
+  attachConversationCreatedAt,
   getAgentStartupTelemetry,
   acceptAgentStartupTelemetry,
   isSteerPreemptSupported,
@@ -175,15 +176,6 @@ function resolveConversationCreatedAt({ userId, conversationId, isNewConvo, conv
       });
     },
   });
-}
-
-async function attachConversationCreatedAt(req, conversationId, conversationAnchorPromise) {
-  req.body.conversationId = conversationId;
-  const resolved = await conversationAnchorPromise;
-  req.conversationCreatedAt = resolved.createdAt;
-  if (resolved.conversation !== undefined) {
-    req.resolvedConversation = resolved.conversation ?? null;
-  }
 }
 
 /**
@@ -1708,10 +1700,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             ),
           ),
         );
-    await attachConversationCreatedAt(req, conversationId, conversationAnchorPromise).then(() =>
-      startupTelemetry?.mark('conversation_resolved'),
-    );
-    req.observedHistory = { revision: req.resolvedConversation?.messageHistoryRevision };
     const job = await GenerationJobManager.createJob(streamId, userId, conversationId, {
       startupTelemetry,
       ...(recoveredSteerId && { recoveredSteerId }),
@@ -1723,7 +1711,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         idempotencyClaimToken: ownedIdempotencyClaim.claimToken,
       }),
       initialMetadata: {
-        messageHistoryRevision: req.observedHistory?.revision,
+        messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
         conversationId,
         isNewConversation: isNewConvo,
         generationProtocolVersion,
@@ -1929,6 +1917,19 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     if (!hasQueuedTurnAdmissionSource) {
       sendGenerationStarted();
     }
+
+    await attachConversationCreatedAt(
+      req,
+      conversationId,
+      conversationAnchorPromise,
+      job.metadata?.messageHistoryRevision,
+      (revision) =>
+        GenerationJobManager.updateMetadata(
+          streamId,
+          { messageHistoryRevision: revision },
+          jobCreatedAt,
+        ),
+    ).then(() => startupTelemetry?.mark('conversation_resolved'));
 
     // Note: We no longer use res.on('close') to abort since we send JSON immediately.
     // The response closes normally after res.json(), which is not an abort condition.

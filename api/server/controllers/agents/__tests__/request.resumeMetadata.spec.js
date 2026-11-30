@@ -330,6 +330,7 @@ jest.mock('@librechat/api', () => ({
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
+  attachConversationCreatedAt: jest.requireActual('@librechat/api').attachConversationCreatedAt,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
   AttachmentStorageError: jest.requireActual('@librechat/api').AttachmentStorageError,
   encodeAndFormatImages: jest.requireActual('@librechat/api').encodeAndFormatImages,
@@ -5635,6 +5636,10 @@ describe('ResumableAgentController resume metadata', () => {
   );
 
   it('promotes a live compaction snapshot once its terminal write settles for reconciliation', async () => {
+    mockGetConvo.mockResolvedValue({
+      conversationId: 'conversation-123',
+      messageHistoryRevision: 'observed',
+    });
     const userMessage = {
       messageId: 'user-msg',
       parentMessageId: 'parent-msg',
@@ -5739,6 +5744,11 @@ describe('ResumableAgentController resume metadata', () => {
       jest.fn(),
       jest.fn().mockResolvedValue({ client }),
       null,
+    );
+    expect(mockGenerationJobManager.updateMetadata).toHaveBeenCalledWith(
+      'conversation-123',
+      { messageHistoryRevision: 'observed' },
+      1000,
     );
     const [promotedRow] = await Promise.all([promoted, finished]);
 
