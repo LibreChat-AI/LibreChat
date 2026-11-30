@@ -91,18 +91,21 @@ export default function SchedulePanel() {
         </div>
       );
     }
-    if (isError || missing || denied) {
+    /* Only a failed first load replaces the editor: a background refresh that fails while the
+       list is cached must not unmount a draft being typed. */
+    const loadFailed = isError && data == null;
+    if (loadFailed || missing || denied) {
       return (
         <section data-workspace-wide="" className="flex h-full min-h-0 flex-col">
           <Back
             parent={localize('com_ui_schedules')}
             backLabel={localize('com_ui_schedule_back')}
-            name={localize(isError ? 'com_ui_schedules_error' : 'com_ui_schedule_not_found')}
+            name={localize(loadFailed ? 'com_ui_schedules_error' : 'com_ui_schedule_not_found')}
             unsaved={false}
             onLeave={() => open(null)}
             onSaveAndLeave={(leave) => leave()}
           />
-          {isError ? (
+          {loadFailed ? (
             <div className="p-4">
               <ScheduleEmptyState isError onRetry={() => refetch()} />
             </div>

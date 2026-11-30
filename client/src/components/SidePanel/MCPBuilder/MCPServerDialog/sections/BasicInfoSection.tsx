@@ -34,7 +34,8 @@ export default function BasicInfoSection() {
       return;
     }
     setIconRejected(false);
-    setValue('icon', dataUri);
+    /* An icon alone is a change to save: mark it so the Save gate and the leave prompt see it. */
+    setValue('icon', dataUri, { shouldDirty: true });
   };
 
   const handleIconChange = (e: React.ChangeEvent<HTMLInputElement>) => {

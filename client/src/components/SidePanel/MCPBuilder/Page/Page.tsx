@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { FormProvider } from 'react-hook-form';
+import type { MCPServerFormData } from '../MCPServerDialog/hooks/useMCPServerForm';
 import type { SaveState } from '~/components/Workspace/Page/Status';
 import type { MCPServerDefinition } from '~/hooks';
 import ConnectionSection from '../MCPServerDialog/sections/ConnectionSection';
@@ -12,6 +13,7 @@ import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import TrustSection from '../MCPServerDialog/sections/TrustSection';
 import { useMCPShare } from '../MCPServerDialog/hooks/useMCPShare';
 import AuthSection from '../MCPServerDialog/sections/AuthSection';
+import { rebaseForm } from '~/components/Workspace/Page/rebase';
 import { useOboLocked } from '../MCPServerDialog/MCPServerForm';
 import RedirectDialog from '../MCPServerDialog/RedirectDialog';
 import { Section } from '~/components/Workspace/Page/Section';
@@ -93,6 +95,8 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
   const formRef = useRef<HTMLFormElement>(null);
   const afterSave = useRef<(() => void) | null>(null);
   const saved = useRef<() => void>(() => undefined);
+  /** What the last save sent, so edits typed while it ran stay unsaved after it lands. */
+  const submitted = useRef<MCPServerFormData | null>(null);
   const [createdServer, setCreatedServer] = useState<string | null>(null);
   const canShare = useMCPShare(server);
 
@@ -120,9 +124,15 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
   } = methods;
   /* Stays on the page after a save: the secrets typed in are spent, so they are not kept. */
   saved.current = () => {
-    const values = methods.getValues();
-    reset({ ...values, auth: { ...values.auth, api_key: '', oauth_client_secret: '' } });
-    afterSave.current?.();
+    const sent = submitted.current ?? methods.getValues();
+    const kept = rebaseForm(methods, sent, {
+      ...sent,
+      auth: { ...sent.auth, api_key: '', oauth_client_secret: '' },
+    });
+    /* Edits made while the save ran are still unsaved; a queued close would lose them. */
+    if (!kept) {
+      afterSave.current?.();
+    }
     afterSave.current = null;
   };
   const locked = useOboLocked(methods.control, isEditMode);
@@ -191,6 +201,7 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
              own bubble would cover that message. */
           noValidate={true}
           onSubmit={(event) => {
+            submitted.current = methods.getValues();
             void onSubmit(event);
           }}
           aria-label={heading}
