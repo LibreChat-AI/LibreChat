@@ -1,6 +1,6 @@
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { MCPServerDefinition } from '~/hooks';
 import MCPServerPage from '../Page';
 
@@ -125,6 +125,31 @@ describe('MCPServerPage', () => {
       finish({ serverName: 'docs' });
     });
     await waitFor(() => expect(onLeave).toHaveBeenCalled());
+  });
+
+  it('keeps an edit unsaved when a second submit is refused during a pending save', async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    mockUpdate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const onLeave = renderPage({ serverName: 'docs' });
+    const description = screen.getByLabelText(/com_ui_description/);
+    await userEvent.type(description, 'first');
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    await userEvent.type(description, 'second');
+    await userEvent.keyboard('{Control>}s{/Control}');
+    fireEvent.submit(screen.getByRole('form', { name: 'com_ui_edit_mcp_server' }));
+    await act(async () => {
+      finish({ serverName: 'docs' });
+    });
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(description).toHaveValue('firstsecond');
+    expect(screen.getAllByRole('button', { name: 'com_ui_save' })[0]).toBeEnabled();
+    expect(onLeave).not.toHaveBeenCalled();
   });
 
   it('sends one create when the save shortcut is pressed again while it is pending', async () => {

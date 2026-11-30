@@ -202,6 +202,12 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
              own bubble would cover that message. */
           noValidate={true}
           onSubmit={async (event) => {
+            /* A save is already running: this submit sends nothing, so it must not replace
+               the snapshot of what that save sent. */
+            if (isSubmitting) {
+              event.preventDefault();
+              return;
+            }
             submitted.current = methods.getValues();
             await onSubmit(event);
             /* A queued close belongs to this attempt: once it failed or was rejected, a later
