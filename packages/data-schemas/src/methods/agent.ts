@@ -229,11 +229,18 @@ function favoriteCountKey(tenantId: string | null | undefined, agentId: string):
  * How far before a cursor's read the popular walk looks for agents whose count rose. It covers
  * the gap between the clock that stamped a rise and the one that stamped the read, and the time
  * a write takes to land; an agent inside it is at worst served twice, which the client drops.
+ *
+ * Not configurable on purpose: it is a bound on how far server clocks and write latency can
+ * disagree, which the operator has no basis to tune. Raising it only adds repeats, and
+ * lowering it below the real disagreement brings the skipped agents back.
  */
 const FAVORITE_RISE_MARGIN_MS = 5_000;
 /**
  * Most agents one page serves again because they climbed past its cursor. Beyond that the
  * ranking moved too far to patch, and the walk restarts the way any unreadable cursor does.
+ *
+ * Not configurable on purpose: it bounds the size of one response and is only reached by a mass
+ * change such as a recount, where restarting is the right answer whatever the value.
  */
 const FAVORITE_CATCH_UP_LIMIT = 200;
 
