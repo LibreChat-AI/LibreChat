@@ -1,0 +1,131 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  OGDialog,
+  OGDialogTemplate,
+  Button,
+  useLocalize,
+  useToastContext,
+} from '@librechat/client';
+import {
+  dataService,
+  isAssistantsEndpoint,
+  MutationKeys,
+  QueryKeys,
+} from 'librechat-data-provider';
+import type { MessagesHost } from '@librechat/chat/react';
+import type { TMessage } from 'librechat-data-provider';
+import type { ActiveJobsResponse } from '~/data-provider';
+import { getResponseErrorCode } from '~/utils/errors';
+
+type Undo = { removed: TMessage; index: number; promoted: Set<string> };
+type Variables = Parameters<typeof dataService.deleteMessage>[0];
+type Props = Parameters<NonNullable<MessagesHost['renderDeleteDialog']>>[0];
+
+export default function DeleteDialog({ conversation, messageId, onClose, triggerRef }: Props) {
+  const queryClient = useQueryClient();
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const conversationId = conversation.conversationId;
+  const key = [QueryKeys.messages, conversationId];
+  const mutation = useMutation<void, unknown, Variables, Undo | undefined>({
+    mutationKey: [MutationKeys.deleteMessage, conversationId],
+    mutationFn: dataService.deleteMessage,
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: key });
+      const before = queryClient.getQueryData<TMessage[]>(key);
+      const index = before?.findIndex((row) => row.messageId === messageId) ?? -1;
+      const removed = before?.[index];
+      if (!before || !removed) return;
+      const promoted = new Set<string>();
+      queryClient.setQueryData<TMessage[]>(
+        key,
+        before.flatMap<TMessage>((row) => {
+          if (row.messageId === messageId) return [];
+          if (row.parentMessageId !== messageId) return [row];
+          promoted.add(row.messageId);
+          return [{ ...row, parentMessageId: removed.parentMessageId }];
+        }),
+      );
+      return { removed, index, promoted };
+    },
+    onError: (_error, _variables, context) => {
+      if (context) {
+        const { removed, index, promoted } = context;
+        queryClient.setQueryData<TMessage[]>(key, (rows) => {
+          if (!rows) return rows;
+          const restored = rows.map((row) =>
+            promoted.has(row.messageId) && row.parentMessageId === removed.parentMessageId
+              ? { ...row, parentMessageId: messageId }
+              : row,
+          );
+          if (!rows.some((row) => row.messageId === messageId)) restored.splice(index, 0, removed);
+          return restored;
+        });
+      }
+      const reasons = new Map([
+        ['agent_history_locked', 'com_ui_delete_message_agent_thread'],
+        ['compaction_history_locked', 'com_ui_delete_message_compacted'],
+        ['conversation_busy', 'com_ui_delete_message_busy'],
+      ] as const);
+      const code = getResponseErrorCode<
+        'agent_history_locked' | 'compaction_history_locked' | 'conversation_busy'
+      >(_error);
+      const reason = (code && reasons.get(code)) ?? 'com_ui_delete_message_failed';
+      showToast({ message: localize(reason), status: 'error' });
+    },
+    onSuccess: () => {
+      for (const namespace of [QueryKeys.toolCallPart, QueryKeys.subagentAttachmentCalls]) {
+        queryClient.removeQueries({ queryKey: [namespace, conversationId, messageId] });
+      }
+    },
+    onSettled: async () => {
+      await Promise.all(
+        [
+          key,
+          [QueryKeys.searchResults],
+          [QueryKeys.searchConversations],
+          [QueryKeys.sharedLinks],
+          [QueryKeys.sharedMessages],
+        ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+      );
+    },
+  });
+  return (
+    <OGDialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      triggerRef={triggerRef}
+    >
+      <OGDialogTemplate
+        className="max-w-md"
+        title={localize('com_ui_delete_message')}
+        description={localize(
+          isAssistantsEndpoint(conversation.endpointType ?? conversation.endpoint)
+            ? 'com_ui_delete_message_assistant'
+            : 'com_ui_delete_message_confirm',
+        )}
+        selection={
+          <Button
+            variant="destructive"
+            disabled={!conversationId || mutation.isLoading}
+            onClick={() => {
+              if (!conversationId || mutation.isLoading) return;
+              const jobs = queryClient.getQueryData<ActiveJobsResponse>([QueryKeys.activeJobs]);
+              if (jobs?.activeJobIds.includes(conversationId)) {
+                showToast({ message: localize('com_ui_delete_message_busy'), status: 'error' });
+                onClose();
+                return;
+              }
+              mutation.mutate({ conversationId, messageId });
+              onClose();
+            }}
+          >
+            {localize('com_ui_delete')}
+          </Button>
+        }
+      />
+    </OGDialog>
+  );
+}

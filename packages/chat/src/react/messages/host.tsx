@@ -207,6 +207,12 @@ export type MessageUsageProps = {
  * yet, by augmenting `@librechat/chat/react`.
  */
 export interface MessagesHost {
+  renderDeleteDialog?: (props: {
+    conversation: TConversation;
+    messageId: string;
+    onClose: () => void;
+    triggerRef: RefObject<HTMLButtonElement | null>;
+  }) => ReactNode;
   /** The viewer's clock preference as `hour12`; `undefined` follows the locale's convention. */
   useHour12: () => boolean | undefined;
   /** Renders the files attached to a user message, above its text. */

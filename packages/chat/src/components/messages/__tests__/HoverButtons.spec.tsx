@@ -1,8 +1,8 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from '@testing-library/react';
 import { EModelEndpoint } from 'librechat-data-provider';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { MessageAudioProps, MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
@@ -66,6 +66,48 @@ function renderButtons(
 }
 
 describe('HoverButtons', () => {
+  it('disables a summarized ancestor but allows a later turn on the path', () => {
+    const checkpoint = { ...answer, summary: 'Saved context' };
+    const later = { ...question, parentMessageId: answer.messageId, messageId: 'later' };
+    const rows = [question, checkpoint, later];
+    const options = { renderDeleteDialog: jest.fn(() => null), useGetMessages: () => () => rows };
+    const { unmount } = renderButtons(options, false, false, question);
+    const locked = screen.getByRole('button', { name: 'Delete message' });
+    expect(locked).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(locked);
+    expect(options.renderDeleteDialog).not.toHaveBeenCalled();
+    unmount();
+    renderButtons(options, false, false, later);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete message' }));
+    expect(options.renderDeleteDialog).toHaveBeenCalled();
+  });
+
+  it('opens the host confirmation only after an explicit click', () => {
+    const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
+    renderButtons({ renderDeleteDialog });
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete message' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(renderDeleteDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: answer.messageId, conversation }),
+    );
+  });
+
+  it.each([
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+  ])(
+    'withholds deletion while submitting=%s, readOnly=%s, queued=%s',
+    (sending, readOnly, queued) => {
+      renderButtons(
+        { renderDeleteDialog: () => null, useHasPendingTurn: () => queued },
+        sending,
+        readOnly,
+      );
+      expect(screen.queryByRole('button', { name: 'Delete message' })).toBeNull();
+    },
+  );
   it.each([false, true])('offers usage for a response, streaming=%s', (streaming) => {
     const renderMessageUsage = jest.fn(() => <span>Usage details</span>);
     renderButtons({ renderMessageUsage }, streaming);

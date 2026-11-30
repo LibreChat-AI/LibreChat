@@ -11,6 +11,34 @@ import {
 const ENDPOINT = { label: 'Mock Provider A', model: 'mock-model-a' };
 
 test.describe('message actions', () => {
+  test('deleting an instruction keeps its reply after reload @scenario:delete-one-message', async ({
+    page,
+  }) => {
+    const label = `delete-one-${Date.now()}`;
+    await page.goto(NEW_CHAT_PATH);
+    await selectMockEndpoint(page, ENDPOINT);
+    const prompt = replyPrompt(label);
+    expect((await sendMessageAndWaitForCompletion(page, prompt)).ok()).toBeTruthy();
+    const thread = messagesView(page);
+    const action = thread.getByRole('button', { name: 'Delete message' }).first();
+    await action.focus();
+    await action.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Delete message' });
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(action).toBeFocused();
+    await action.press('Enter');
+    const deleted = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'DELETE' && response.url().includes('/api/messages/'),
+    );
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    expect((await deleted).status()).toBe(204);
+    await expect(thread.getByText(prompt, { exact: true })).toHaveCount(0);
+    await page.reload();
+    await expect(thread.getByText(replyText(label), { exact: true })).toBeVisible();
+    await expect(thread.getByText(prompt, { exact: true })).toHaveCount(0);
+  });
+
   test('a finished reply offers a copy action that shows a focus ring on keyboard focus @scenario:message-actions-render', async ({
     page,
   }) => {

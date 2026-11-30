@@ -1,6 +1,11 @@
 import React, { useState, useMemo, useCallback, useContext, memo } from 'react';
-import { Copy, Check } from 'lucide';
-import { getSpeechText, findMessageById, isUserInitiatedCompaction } from 'librechat-data-provider';
+import { Copy, Check, Trash2 } from 'lucide';
+import {
+  coveredByCompaction,
+  getSpeechText,
+  findMessageById,
+  isUserInitiatedCompaction,
+} from 'librechat-data-provider';
 import {
   Button,
   EditIcon,
@@ -49,6 +54,7 @@ type HoverButtonProps = {
   reveal?: boolean;
   dataTestId?: string;
   disabled?: boolean;
+  disabledReason?: string;
   /** Kept in the row but out of sight and out of reach: no ink, no focus, no click. Where the
    *  toolbar is centered the control also gives up its box, so the rest stay centered. */
   concealed?: boolean;
@@ -70,6 +76,18 @@ type HoverButtonProps = {
  * `data-concealed` is for the app's narrow-screen stylesheet, which forces every toolbar button
  * visible from outside any cascade layer and would otherwise outrank both utilities.
  */
+const checkpoints = new WeakMap<readonly TMessage[], Set<string>>();
+
+function isCovered(rows: TMessage[] | undefined, id: string): boolean {
+  if (!rows) return false;
+  let covered = checkpoints.get(rows);
+  if (!covered) {
+    covered = coveredByCompaction(rows);
+    checkpoints.set(rows, covered);
+  }
+  return covered.has(id);
+}
+
 const CONCEALED = 'max-lg:hidden lg:invisible';
 
 const HoverButton = memo(
@@ -83,11 +101,12 @@ const HoverButton = memo(
     reveal = !isLast,
     dataTestId,
     disabled = false,
+    disabledReason,
     concealed = false,
   }: HoverButtonProps) => {
     return (
       <TooltipAnchor
-        description={title}
+        description={disabledReason ?? title}
         render={
           <Button
             variant={reveal ? 'message-hover-reveal' : 'message-hover'}
@@ -97,7 +116,8 @@ const HoverButton = memo(
             aria-label={title}
             aria-hidden={concealed || undefined}
             data-concealed={concealed || undefined}
-            onClick={concealed ? undefined : onClick}
+            aria-disabled={disabledReason ? true : undefined}
+            onClick={concealed || disabledReason ? undefined : onClick}
             disabled={disabled}
             className={concealed ? CONCEALED : undefined}
           >
@@ -155,9 +175,28 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
 }: ToolbarProps): ReactNode {
   const localize = useLocalize();
   const [isCopied, setIsCopied] = useState(false);
-  const { useGetMessages, useHasPendingTurn } = useMessagesHost();
+  const { useGetMessages, useHasPendingTurn, renderDeleteDialog } = useMessagesHost();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const openDelete = useCallback((event?: React.MouseEvent<HTMLButtonElement>) => {
+    triggerRef.current = event?.currentTarget ?? null;
+    setConfirmDelete(true);
+  }, []);
   const getMessages = useGetMessages();
   const hasPendingTurn = useHasPendingTurn(conversation?.conversationId ?? '');
+
+  const covered =
+    !!renderDeleteDialog &&
+    !readOnly &&
+    !isSubmitting &&
+    !hasPendingTurn &&
+    isCovered(getMessages(), message.messageId);
+
+  React.useEffect(() => {
+    if (confirmDelete && (isSubmitting || hasPendingTurn || readOnly || covered)) {
+      setConfirmDelete(false);
+    }
+  }, [confirmDelete, isSubmitting, hasPendingTurn, readOnly, covered]);
 
   const endpoint = useMemo(() => {
     if (!conversation) {
@@ -242,6 +281,9 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
 
   const { isCreatedByUser, error } = message;
   const isSubagentThreadReadOnly = conversation.subagentThread != null;
+  let deleteReason: string | undefined;
+  if (isSubagentThreadReadOnly) deleteReason = localize('com_ui_delete_message_agent_thread');
+  else if (covered) deleteReason = localize('com_ui_delete_message_compacted');
   const icons = getToolbarIcons();
   const speechText = getSpeechText(message);
 
@@ -307,6 +349,30 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
       )}
 
       {/* Feedback Buttons */}
+      {renderDeleteDialog &&
+        conversation.conversationId &&
+        !message.searchResult &&
+        (!readOnly || isSubagentThreadReadOnly) &&
+        !isSubmitting &&
+        !hasPendingTurn && (
+          <>
+            <HoverButton
+              onClick={openDelete}
+              disabledReason={deleteReason}
+              title={localize('com_ui_delete_message')}
+              icon={<MorphIcon icon={Trash2} size="1.125rem" />}
+              isLast={isLast}
+            />
+            {confirmDelete &&
+              !deleteReason &&
+              renderDeleteDialog({
+                conversation,
+                messageId: message.messageId,
+                triggerRef,
+                onClose: () => setConfirmDelete(false),
+              })}
+          </>
+        )}
       {!error && !isActiveStreamingMessage && !isCreatedByUser && handleFeedback != null && (
         <Feedback handleFeedback={handleFeedback} feedback={message.feedback} isLast={isLast} />
       )}
