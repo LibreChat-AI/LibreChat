@@ -27,6 +27,7 @@ import {
   eraseChannelPersistenceForUser,
   resolveChannelErasureConfig,
 } from '~/methods/channelErasure';
+import { adjustAgentFavoriteCounts, favoritedAgentIds } from '~/utils/favorites';
 import { closeResponseScopes, eraseResponseRecords } from './responseScope';
 import { evictAuthUserDocsForUsers } from '~/utils/eviction';
 import { signPayload } from '~/crypto';
@@ -464,6 +465,9 @@ export function createUserMethods(
       $set: updateData,
       ...(options.preserveExpiresAt ? {} : { $unset: { expiresAt: '' } }),
     };
+    if (Array.isArray(updateData.favorites)) {
+      return updateFavorites(userId, updateData.favorites, updateOperation, expectedState);
+    }
     const updated = await User.findOneAndUpdate(
       { ...expectedState, _id: userId },
       updateOperation,
@@ -474,6 +478,36 @@ export function createUserMethods(
     ).lean<IUser>();
     await invalidateAuthUserDocCache(userId);
     return updated;
+  }
+
+  /**
+   * Replaces a user's favourites and moves the agents' stored counts by what changed. The write
+   * hands back the document it replaced, so the change is measured against exactly what this
+   * write overwrote even when the same user writes twice at once; what the document holds
+   * afterwards is cast the way the write cast it.
+   */
+  async function updateFavorites(
+    userId: string,
+    favorites: NonNullable<IUser['favorites']>,
+    updateOperation: Record<string, unknown>,
+    expectedState: FilterQuery<IUser>,
+  ): Promise<IUser | null> {
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const after = favoritedAgentIds(User.castObject({ favorites }).favorites);
+    const before = await User.findOneAndUpdate({ ...expectedState, _id: userId }, updateOperation, {
+      new: false,
+      runValidators: true,
+      projection: { favorites: 1, tenantId: 1 },
+    }).lean<Pick<IUser, 'favorites' | 'tenantId'>>();
+    if (before == null) {
+      return null;
+    }
+    await adjustAgentFavoriteCounts(mongoose.models.Agent, before.tenantId, {
+      before: favoritedAgentIds(before.favorites),
+      after,
+    });
+    await invalidateAuthUserDocCache(userId);
+    return User.findById(userId).lean<IUser>();
   }
 
   /**
@@ -679,7 +713,9 @@ export function createUserMethods(
     }
     try {
       const User = mongoose.models.User;
-      const owner = await User.findById(userId).select('tenantId').lean<Pick<IUser, 'tenantId'>>();
+      const owner = await User.findById(userId)
+        .select('tenantId favorites')
+        .lean<Pick<IUser, 'tenantId' | 'favorites'>>();
       if (owner) {
         const channelConfig = resolveChannelErasureConfig(
           (await deps.getChannelStorageConfig?.()) ?? {},
@@ -707,6 +743,11 @@ export function createUserMethods(
       if (result.deletedCount === 0) {
         return { deletedCount: 0, message: 'No user found with that ID.' };
       }
+      /** The favourites the account held, as read before its erasure began, are what each agent loses. */
+      await adjustAgentFavoriteCounts(mongoose.models.Agent, owner?.tenantId, {
+        before: favoritedAgentIds(owner?.favorites),
+        after: new Set(),
+      });
       await invalidateAuthUserDocCache(userId);
       return { deletedCount: result.deletedCount, message: 'User was deleted successfully.' };
     } catch (error: unknown) {

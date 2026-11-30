@@ -1,0 +1,325 @@
+import mongoose from 'mongoose';
+import { Collection } from 'mongodb';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { CommandStartedEvent, Document } from 'mongodb';
+import {
+  backfillAgentFavoriteCounts,
+  warnOnUnbackfilledAgentFavoriteCounts,
+} from './agentFavorites';
+import logger from '~/config/winston';
+
+jest.mock('~/config/winston', () => ({
+  error: jest.fn(),
+  warn: jest.fn(),
+  info: jest.fn(),
+  debug: jest.fn(),
+}));
+
+let mongoServer: MongoMemoryServer;
+
+beforeAll(async () => {
+  mongoServer = await MongoMemoryServer.create();
+  await mongoose.connect(mongoServer.getUri(), { monitorCommands: true });
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongoServer?.stop();
+});
+
+beforeEach(async () => {
+  await mongoose.connection.dropDatabase();
+  jest.clearAllMocks();
+});
+
+const agents = () => mongoose.connection.db!.collection('agents');
+const users = () => mongoose.connection.db!.collection('users');
+
+const agent = (id: string, extra: Document = {}): Document => ({
+  _id: new mongoose.Types.ObjectId(),
+  id,
+  name: id,
+  ...extra,
+});
+
+const fan = (agentIds: unknown[], extra: Document = {}): Document => ({
+  _id: new mongoose.Types.ObjectId(),
+  email: `${new mongoose.Types.ObjectId()}@example.com`,
+  favorites: agentIds.map((agentId) => ({ agentId })),
+  ...extra,
+});
+
+const countOf = async (id: string, tenantId?: string) =>
+  (await agents().findOne({ id, ...(tenantId ? { tenantId } : { tenantId: { $exists: false } }) }))
+    ?.favoriteCount;
+
+/** Every command the driver sends while `run` executes. */
+const recordCommands = async (run: () => Promise<unknown>): Promise<CommandStartedEvent[]> => {
+  const commands: CommandStartedEvent[] = [];
+  const observe = (event: CommandStartedEvent) => commands.push(event);
+  const client = mongoose.connection.getClient();
+  client.on('commandStarted', observe);
+  try {
+    await run();
+  } finally {
+    client.off('commandStarted', observe);
+  }
+  return commands;
+};
+
+describe('backfillAgentFavoriteCounts', () => {
+  it('stores the number of users who favourited each agent, zero for the rest', async () => {
+    await agents().insertMany([agent('popular'), agent('liked'), agent('ignored')]);
+    await users().insertMany([
+      fan(['popular', 'liked']),
+      fan(['popular']),
+      fan(['popular']),
+      fan([]),
+    ]);
+
+    const result = await backfillAgentFavoriteCounts(mongoose.connection);
+
+    expect(result).toEqual({ pending: 3, updated: 3 });
+    expect([await countOf('popular'), await countOf('liked'), await countOf('ignored')]).toEqual([
+      3, 1, 0,
+    ]);
+  });
+
+  it('counts a user once however often they list an agent', async () => {
+    await agents().insertOne(agent('once'));
+    await users().insertMany([fan(['once', 'once', 'once']), fan(['once'])]);
+
+    await backfillAgentFavoriteCounts(mongoose.connection);
+
+    expect(await countOf('once')).toBe(2);
+  });
+
+  it('keeps tenants apart when an agent id repeats across them', async () => {
+    await agents().insertMany([
+      agent('shared', { tenantId: 'a' }),
+      agent('shared', { tenantId: 'b' }),
+      agent('shared'),
+    ]);
+    await users().insertMany([
+      fan(['shared'], { tenantId: 'a' }),
+      fan(['shared'], { tenantId: 'b' }),
+      fan(['shared'], { tenantId: 'b' }),
+      fan(['shared']),
+      fan(['shared']),
+      fan(['shared']),
+    ]);
+
+    await backfillAgentFavoriteCounts(mongoose.connection);
+
+    expect([
+      await countOf('shared', 'a'),
+      await countOf('shared', 'b'),
+      await countOf('shared'),
+    ]).toEqual([1, 2, 3]);
+  });
+
+  it('ignores favourites that name no agent or name one that no longer exists', async () => {
+    await agents().insertOne(agent('kept'));
+    await users().insertMany([
+      {
+        _id: new mongoose.Types.ObjectId(),
+        email: 'mixed@example.com',
+        favorites: [
+          { agentId: 'kept' },
+          { agentId: 'gone' },
+          { agentId: 42 },
+          { agentId: '' },
+          { model: 'gpt-4', endpoint: 'openAI' },
+          { spec: 'a-spec' },
+        ],
+      },
+      { _id: new mongoose.Types.ObjectId(), email: 'legacy@example.com', favorites: 'oops' },
+      { _id: new mongoose.Types.ObjectId(), email: 'none@example.com' },
+    ]);
+
+    const result = await backfillAgentFavoriteCounts(mongoose.connection);
+
+    expect(result.updated).toBe(1);
+    expect(await countOf('kept')).toBe(1);
+    expect(await agents().countDocuments()).toBe(1);
+  });
+
+  it('repairs a count that is too high or too low and leaves a correct one alone', async () => {
+    await agents().insertMany([
+      agent('high', { favoriteCount: 9 }),
+      agent('low', { favoriteCount: 0 }),
+      agent('right', { favoriteCount: 1 }),
+      agent('stale-zero', { favoriteCount: 4 }),
+    ]);
+    await users().insertMany([fan(['low', 'right']), fan(['low'])]);
+
+    const result = await backfillAgentFavoriteCounts(mongoose.connection);
+
+    expect(result).toEqual({ pending: 3, updated: 3 });
+    expect([
+      await countOf('high'),
+      await countOf('low'),
+      await countOf('right'),
+      await countOf('stale-zero'),
+    ]).toEqual([0, 2, 1, 0]);
+  });
+
+  it('is idempotent: a second run finds nothing to write', async () => {
+    await agents().insertMany([agent('a'), agent('b')]);
+    await users().insertOne(fan(['a']));
+    await backfillAgentFavoriteCounts(mongoose.connection);
+
+    const commands = await recordCommands(async () => {
+      expect(await backfillAgentFavoriteCounts(mongoose.connection)).toEqual({
+        pending: 0,
+        updated: 0,
+      });
+    });
+
+    expect(commands.filter((event) => event.commandName === 'update')).toEqual([]);
+  });
+
+  it('counts without writing on a dry run', async () => {
+    await agents().insertMany([agent('a'), agent('b', { favoriteCount: 5 })]);
+    await users().insertOne(fan(['a']));
+
+    const commands = await recordCommands(async () => {
+      expect(await backfillAgentFavoriteCounts(mongoose.connection, { dryRun: true })).toEqual({
+        pending: 2,
+        updated: 0,
+      });
+    });
+
+    expect(await countOf('a')).toBeUndefined();
+    expect(await countOf('b')).toBe(5);
+    expect(
+      commands.filter((event) => ['update', 'createIndexes'].includes(event.commandName)),
+    ).toEqual([]);
+  });
+
+  it('writes in batches of the requested size', async () => {
+    await agents().insertMany(['a', 'b', 'c', 'd', 'e'].map((id) => agent(id)));
+
+    const commands = await recordCommands(() =>
+      backfillAgentFavoriteCounts(mongoose.connection, { batchSize: 2 }),
+    );
+
+    expect(
+      commands
+        .filter((event) => event.commandName === 'update')
+        .map((event) => (event.command.updates as Document[]).length),
+    ).toEqual([2, 2, 1]);
+  });
+
+  it('skips an agent whose count moved after it was read', async () => {
+    await agents().insertMany([agent('moved'), agent('still')]);
+    await users().insertMany([fan(['moved', 'still'])]);
+    const write = Collection.prototype.bulkWrite;
+    const spy = jest
+      .spyOn(Collection.prototype, 'bulkWrite')
+      .mockImplementationOnce(async function (this: Collection, ...args: Parameters<typeof write>) {
+        /** A favourites write lands between the read and the guarded write. */
+        await agents().updateOne({ id: 'moved' }, { $set: { favoriteCount: 7 } });
+        return write.apply(this, args);
+      });
+
+    await backfillAgentFavoriteCounts(mongoose.connection);
+    spy.mockRestore();
+
+    expect(await countOf('still')).toBe(1);
+    expect(await countOf('moved')).toBe(7);
+    /** The next run reconciles what the guard skipped. */
+    await backfillAgentFavoriteCounts(mongoose.connection);
+    expect(await countOf('moved')).toBe(1);
+  });
+
+  it('builds the indexes the popular sort pages through, and nothing else', async () => {
+    await agents().insertOne(agent('a'));
+
+    await backfillAgentFavoriteCounts(mongoose.connection);
+
+    const keys = (await agents().indexes()).map((index) => JSON.stringify(index.key));
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        JSON.stringify({ favoriteCount: -1, _id: 1 }),
+        JSON.stringify({ tenantId: 1, favoriteCount: -1, _id: 1 }),
+      ]),
+    );
+  });
+
+  it('leaves updatedAt and every other field untouched', async () => {
+    const updatedAt = new Date('2025-01-01T00:00:00Z');
+    await agents().insertOne(agent('a', { updatedAt, description: 'kept' }));
+    await users().insertOne(fan(['a']));
+
+    await backfillAgentFavoriteCounts(mongoose.connection);
+
+    expect(await agents().findOne({ id: 'a' })).toMatchObject({
+      favoriteCount: 1,
+      updatedAt,
+      description: 'kept',
+    });
+  });
+
+  it('does nothing when there are no agents', async () => {
+    await users().insertOne(fan(['a']));
+
+    expect(await backfillAgentFavoriteCounts(mongoose.connection)).toEqual({
+      pending: 0,
+      updated: 0,
+    });
+  });
+});
+
+describe('warnOnUnbackfilledAgentFavoriteCounts', () => {
+  const WARNING = expect.stringContaining('npm run migrate:agent-favorite-counts');
+
+  it('stays quiet when there is no agents collection yet', async () => {
+    await warnOnUnbackfilledAgentFavoriteCounts(mongoose.connection);
+
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('warns while an agent has no stored count', async () => {
+    await agents().insertMany([agent('a', { favoriteCount: 0 }), agent('b')]);
+    await backfillAgentFavoriteCounts(mongoose.connection, { dryRun: true });
+    await agents().createIndex({ favoriteCount: -1, _id: 1 });
+    await agents().createIndex({ tenantId: 1, favoriteCount: -1, _id: 1 });
+
+    await warnOnUnbackfilledAgentFavoriteCounts(mongoose.connection);
+
+    expect(logger.warn).toHaveBeenCalledWith(WARNING);
+  });
+
+  it('warns while the count indexes are missing, even if every agent has a count', async () => {
+    await agents().insertOne(agent('a', { favoriteCount: 0 }));
+
+    await warnOnUnbackfilledAgentFavoriteCounts(mongoose.connection);
+
+    expect(logger.warn).toHaveBeenCalledWith(WARNING);
+  });
+
+  it('stays quiet once the backfill has run', async () => {
+    await agents().insertMany([agent('a'), agent('b')]);
+    await backfillAgentFavoriteCounts(mongoose.connection);
+
+    await warnOnUnbackfilledAgentFavoriteCounts(mongoose.connection);
+
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('logs a failed check and never throws', async () => {
+    const failure = new Error('probe failed');
+    const spy = jest.spyOn(mongoose.connection.db!, 'collection').mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    await expect(
+      warnOnUnbackfilledAgentFavoriteCounts(mongoose.connection),
+    ).resolves.toBeUndefined();
+
+    expect(logger.error).toHaveBeenCalledWith(expect.any(String), failure);
+    spy.mockRestore();
+  });
+});

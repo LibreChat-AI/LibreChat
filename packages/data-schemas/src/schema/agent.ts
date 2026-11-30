@@ -197,6 +197,17 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       enum: ['user', 'agent'],
       default: undefined,
     },
+    /**
+     * Distinct users of this agent's tenant whose favourites name it, kept in step by the
+     * favourites write paths and repaired by `backfillAgentFavoriteCounts`. Only the popular
+     * marketplace sort reads it, so it is never selected by default and never reaches a response.
+     */
+    favoriteCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+      select: false,
+    },
     tenantId: {
       type: String,
       index: true,
@@ -214,6 +225,9 @@ agentSchema.index({ tenantId: 1, updatedAt: -1, _id: 1 });
 // Supports newest and oldest scans; oldest reverses the complete key pattern.
 agentSchema.index({ createdAt: -1, _id: 1 });
 agentSchema.index({ tenantId: 1, createdAt: -1, _id: 1 });
+// Serves the popular sort: favourite count descending, `_id` ascending within a count.
+agentSchema.index({ favoriteCount: -1, _id: 1 });
+agentSchema.index({ tenantId: 1, favoriteCount: -1, _id: 1 });
 agentSchema.index({ 'edges.to': 1 });
 /** Reference checks before code environment removal match either field; each `$or` branch needs its own index. */
 agentSchema.index(
