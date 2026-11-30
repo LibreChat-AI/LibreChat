@@ -437,6 +437,15 @@ interface:
   #   - 'artifacts'
   #   - 'execute_code'
   #   - 'mcp'
+  # Agent events: who may subscribe an agent to events from a connected app, such as a
+  # review on a GitHub pull request. Off for every role by default. `use` lets a user see
+  # and delete their subscriptions, withdraw tool access and stop a conversation's watches;
+  # `create` lets them add and edit subscriptions and allow tools. The feature itself is
+  # turned on under endpoints.agents.events.
+  # Setup guide: docs/agent-events.md
+  # agentEvents:
+  #   use: true
+  #   create: true
   # Remote Agents configuration
   # Controls user permissions for remote agents with external API support
   # remoteAgents:
@@ -649,7 +658,8 @@ registration:
 #   # Minimum 3, so enable -> verify -> confirm can complete within one window.
 #   twoFactorManagement:
 #     requestsPerFiveMinutes: 7
-#   # Authenticated agent-event admission has its own API-key-principal bucket.
+#   # Authenticated agent-event admission has its own API-key-principal bucket. It does not
+#   # apply to the signed webhook of endpoints.agents.events, whose signature is its only gate.
 #   agentEvents:
 #     userMax: 40
 #     userWindowInMinutes: 1
@@ -1112,6 +1122,69 @@ endpoints:
   #     completionReceiptBatching: true
   #     # Allow owners to cooperatively cancel ordinary background tools, including BYOM Bash.
   #     ordinaryToolCancellation: false
+  #   # (optional) Agent events: signed deliveries from a GitHub App start agent runs, and an
+  #   # agent can follow a pull request from its conversation. Off unless `enabled` is true, and
+  #   # read from this file only. Setup guide: docs/agent-events.md
+  #   # Turn it on only once every replica runs a version that knows event subscriptions. Users
+  #   # also need the interface.agentEvents permission above.
+  #   events:
+  #     enabled: true # default false
+  #     # The GitHub App registered for this deployment: one app, one webhook secret, one webhook
+  #     # URL (<DOMAIN_SERVER>/api/agents/events/in/github). Every credential is an environment
+  #     # variable reference like ${NAME}, never the value; anything else fails validation.
+  #     github:
+  #       appId: "${GITHUB_EVENTS_APP_ID}" # the app's ID or its client ID
+  #       # The PEM from the app's settings page, with its line breaks kept or written as \n.
+  #       privateKey: "${GITHUB_EVENTS_PRIVATE_KEY}"
+  #       webhookSecret: "${GITHUB_EVENTS_WEBHOOK_SECRET}"
+  #       # The app's OAuth client. Needed only to bind an installation to a tenant through the
+  #       # admin API; deliveries are verified and routed without it.
+  #       clientId: "${GITHUB_EVENTS_CLIENT_ID}"
+  #       clientSecret: "${GITHUB_EVENTS_CLIENT_SECRET}"
+  #       # GitHub Enterprise Server host or a *.ghe.com tenant; github.com when omitted.
+  #       # host: "github.example.com"
+  #       # Longest one request to GitHub may take, in seconds (1 to 60). Default 10.
+  #       # requestTimeoutSeconds: 10
+  #       # Seconds GitHub's answer on whether an account may write to a repository is reused
+  #       # (0 to 3600; 0 asks for every event). A collaborator removed meanwhile can still start
+  #       # runs until it lapses. Default 300.
+  #       # accessTtlSeconds: 300
+  #     # Largest webhook body accepted, in bytes (65536 to 26214400); a longer one is refused
+  #     # with 413. Default 1048576 (1 MiB).
+  #     # maxBodyBytes: 1048576
+  #     # Bounds on what one delivery becomes.
+  #     # limits:
+  #     #   excerpt: 2000 # characters of a review's or comment's text kept (16 to 65536)
+  #     #   fanout: 10    # most pull requests one finished check suite becomes events for (1 to 100)
+  #     # How a subscription's runs are bounded and kept.
+  #     # runs:
+  #     #   perHour: 20      # runs per clock hour when the owner set no cap (1 to 1000)
+  #     #   maxPerHour: 100  # the most any subscription may start; an owner's higher cap is held to it
+  #     #   failures: 5      # failed runs in a row before the subscription is turned off; 0 never (0 to 100)
+  #     #   staleMinutes: 30 # a run active this long with no live generation ends as interrupted (5 to 1440)
+  #     #   listed: 20       # most runs one request for a subscription's history may ask for (1 to 100)
+  #     # How agents may follow a pull request from a conversation (the watch and unwatch tools).
+  #     # watch:
+  #     #   maxPerConversation: 5 # pull requests one conversation may follow at once (1 to 50)
+  #     #   ttlDays: 14           # days a watch lasts before it ends on its own (1 to 90)
+  #     # Gathers events about one pull request into a single turn. The window opens with the
+  #     # first event and is not extended; a turn answers at most eight events. Set a window only
+  #     # once every replica runs a version that knows it.
+  #     # window:
+  #     #   defaultMs: 0  # used when the owner set none; 0 starts a turn for every event (0 to 3600000)
+  #     #   maxMs: 300000 # the longest any subscription may use; 0 turns gathering off (0 to 3600000)
+  #     # Asks GitHub to send again the deliveries the webhook failed to take; GitHub never
+  #     # retries one on its own. Runs on one replica at a time, and only with Redis-backed
+  #     # streams or SCHEDULES_SINGLE_PROCESS=true.
+  #     # redeliver:
+  #     #   enabled: true       # on unless set to false
+  #     #   intervalMinutes: 15 # minutes between passes (5 to 1440)
+  #     #   lookbackHours: 72   # how old an event may be and still be asked for again (1 to 168)
+  #     #   maxPerPass: 100     # most deliveries asked for again in one pass (1 to 1000)
+  #     #   maxAttempts: 3      # most times one event is asked for again (1 to 10)
+  #     # Seconds a subscription's check that an MCP server is ready is reused (0 to 3600; 0
+  #     # checks on every delivery). Default 300.
+  #     # readyTtlSeconds: 300
   #   # (optional) Show a conversation's pull request in the chat header and the sidebar. It is on
   #   # as soon as the server has a GitHub token and a repository scope, with no switch needed:
   #   # the token is `token` below, else the first of GITHUB_PULL_REQUEST_TOKEN, GITHUB_TOKEN and
