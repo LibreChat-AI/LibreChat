@@ -16,11 +16,11 @@ import {
 } from '~/utils/stripUIResourceMarkers';
 import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { activeExpirationFilter } from '~/utils/retention';
-import { isValidObjectIdString } from '~/utils/objectId';
 import { hideTrashedMessageFiles } from './messageFiles';
+import { isValidObjectIdString } from '~/utils/objectId';
+import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import { buildIndexWithRetry } from '~/utils/retry';
-import { CLIENT_MESSAGE_SELECT } from './message';
 import logger from '~/config/winston';
 
 class ShareServiceError extends Error {
@@ -306,6 +306,19 @@ function collectSteerFileIds(content: unknown, target: Set<string>): void {
   }
 }
 
+export function sharedFileIds(
+  messages: ReadonlyArray<{ files?: unknown; attachments?: unknown; content?: unknown }>,
+): Set<string> {
+  const fileIds = new Set<string>();
+  for (const message of messages) {
+    collectFileIds(message.files, fileIds);
+    collectFileIds(message.attachments, fileIds);
+    collectSteerFileIds(message.content, fileIds);
+  }
+
+  return fileIds;
+}
+
 /**
  * Build the per-share file snapshot from the messages being shared. Captures only
  * the metadata the share-scoped routes need to stream each file; references the
@@ -323,14 +336,7 @@ async function buildFileSnapshots(
     return [];
   }
 
-  const fileIds = new Set<string>();
-  for (const message of messages) {
-    collectFileIds(message.files, fileIds);
-    collectFileIds(message.attachments, fileIds);
-    collectSteerFileIds(message.content, fileIds);
-  }
-
-  return readFileSnapshots(mongoose, fileIds, ownerId);
+  return readFileSnapshots(mongoose, sharedFileIds(messages), ownerId);
 }
 
 async function readFileSnapshots(
@@ -931,7 +937,9 @@ function advanceTargetToBranchTail(messages: t.IMessage[], targetMessageId: stri
  * Filter messages up to and including the target message (branch-specific)
  * Similar to getMessagesUpToTargetLevel from fork utilities
  */
-function getMessagesUpToTarget(messages: t.IMessage[], targetMessageId: string): t.IMessage[] {
+export function getMessagesUpToTarget<
+  T extends { messageId: string; parentMessageId?: string | null },
+>(messages: T[], targetMessageId: string): T[] {
   if (!messages || messages.length === 0) {
     return [];
   }
@@ -942,7 +950,7 @@ function getMessagesUpToTarget(messages: t.IMessage[], targetMessageId: string):
   }
 
   // Create a map of parentMessageId to children messages
-  const parentToChildrenMap = new Map<string, t.IMessage[]>();
+  const parentToChildrenMap = new Map<string, T[]>();
   for (const message of messages) {
     const parentId = message.parentMessageId || Constants.NO_PARENT;
     if (!parentToChildrenMap.has(parentId)) {
@@ -962,7 +970,7 @@ function getMessagesUpToTarget(messages: t.IMessage[], targetMessageId: string):
   const visited = new Set<string>();
   const rootMessages = parentToChildrenMap.get(Constants.NO_PARENT) || [];
   let currentLevel = rootMessages.length > 0 ? [...rootMessages] : [targetMessage];
-  const results = new Set<t.IMessage>(currentLevel);
+  const results = new Set<T>(currentLevel);
   let targetFound = currentLevel.some((msg) => msg.messageId === targetMessageId);
 
   // Check if the target message is at the root level
@@ -975,7 +983,7 @@ function getMessagesUpToTarget(messages: t.IMessage[], targetMessageId: string):
 
   // Iterate level by level until the target is found
   while (!targetFound && currentLevel.length > 0) {
-    const nextLevel: t.IMessage[] = [];
+    const nextLevel: T[] = [];
     for (const node of currentLevel) {
       if (visited.has(node.messageId)) {
         continue;
@@ -1277,7 +1285,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
 
       /** Filtered messages based on targetMessageId if present (branch-specific sharing) */
       let messagesToShare: t.IMessage[] = share.messages;
-      if (share.targetMessageId) {
+      if (share.targetMessageId && !share.fixedMessageSet) {
         messagesToShare = getMessagesUpToTarget(share.messages, share.targetMessageId);
       }
 
@@ -1822,6 +1830,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       // Clear any prior snapshot when snapshotting is off so a disabled-feature
       // update can't keep serving stale file ids that the update dropped.
       const unset = {
+        fixedMessageSet: 1,
         ...(expiredAt === null ? { expiredAt: 1 } : {}),
         ...(snapshotFiles ? {} : { fileSnapshots: 1 }),
         ...(spec ? {} : { spec: 1 }),
@@ -1968,7 +1977,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       }
 
       let messages: t.IMessage[] = share.messages ?? [];
-      if (share.targetMessageId) {
+      if (share.targetMessageId && !share.fixedMessageSet) {
         messages = getMessagesUpToTarget(messages, share.targetMessageId);
       }
 

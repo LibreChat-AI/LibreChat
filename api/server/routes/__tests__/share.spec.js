@@ -78,6 +78,7 @@ const mockCreateShareContentPreflight = jest.fn((filters, options = {}) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  withConversationHistory: (_db, _user, _conversation, action) => action(async () => {}),
   createSharedFileResolver: jest.requireActual('../../../../packages/api/src/shared-links/files')
     .createSharedFileResolver,
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),

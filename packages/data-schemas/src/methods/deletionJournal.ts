@@ -1,0 +1,84 @@
+import { Constants } from 'librechat-data-provider';
+import type { ClientSession, Types } from 'mongoose';
+import { tenantStorage } from '~/config/tenantContext';
+
+type Scope = { user: string; conversationId: string };
+type Entry = {
+  _id: string;
+  source?: Types.ObjectId;
+  expiredAt?: Date;
+  done?: boolean;
+  parent?: string;
+};
+type Journal = {
+  mark(id: string, parent: string, source: Types.ObjectId, expiredAt?: Date | null): Promise<void>;
+  read(id: string): Promise<Entry | null>;
+  finish(id: string): Promise<void>;
+  resolve(
+    id: string,
+    parent?: string | null,
+    session?: ClientSession,
+  ): Promise<{ deleted: true } | { deleted: false; parent?: string | null }>;
+};
+type Store = typeof import('mongoose');
+
+/** Only identifiers are persisted. The collection's unique primary key scopes every entry. */
+export function deletionJournal(mongoose: Store, scope: Scope): Journal {
+  const records = mongoose.connection.collection<Entry>('messageDeletionJournal');
+  const partition = [tenantStorage.getStore()?.tenantId ?? null, scope.user, scope.conversationId];
+  const key = (id?: string) => JSON.stringify(id == null ? partition : [...partition, id]);
+  return {
+    async mark(
+      id: string,
+      parent: string,
+      source: Types.ObjectId,
+      expiredAt?: Date | null,
+    ): Promise<void> {
+      if (expiredAt) await records.createIndex({ expiredAt: 1 }, { expireAfterSeconds: 0 });
+      await records.updateOne(
+        { _id: key(id) },
+        { $setOnInsert: { parent, source, ...(expiredAt && { expiredAt }) } },
+        { upsert: true },
+      );
+    },
+    read: (id: string) => records.findOne({ _id: key(id) }),
+    async finish(id: string) {
+      await records.updateOne({ _id: key(id) }, { $set: { done: true } });
+    },
+    async resolve(id: string, parent?: string | null, session?: ClientSession) {
+      const ids = [key(id)];
+      if (parent && parent !== Constants.NO_PARENT) ids.push(key(parent));
+      const entries = await records.find({ _id: { $in: ids } }, { session }).toArray();
+      if (entries.some((entry) => entry._id === ids[0])) return { deleted: true } as const;
+      let edge = entries.find((entry) => entry._id === ids[1]);
+      if (!edge) return { deleted: false, parent } as const;
+      const seen = new Set([id]);
+      while (edge?.parent && edge.parent !== Constants.NO_PARENT && !seen.has(edge.parent)) {
+        seen.add(edge.parent);
+        parent = edge.parent;
+        edge = (await records.findOne({ _id: key(parent) }, { session })) ?? undefined;
+      }
+      return { deleted: false, parent: edge ? String(Constants.NO_PARENT) : parent } as const;
+    },
+  };
+}
+
+/** Exact JSON-array prefixes keep account and conversation cleanup on the primary index. */
+export async function clearDeletionJournal(
+  mongoose: Store,
+  user: string,
+  conversation: string | { $in: string[] } | undefined,
+  tenant: string | null = tenantStorage.getStore()?.tenantId ?? null,
+): Promise<void> {
+  const conversations = typeof conversation === 'string' ? [conversation] : conversation?.$in;
+  const groups = conversations?.map((id) => [tenant, user, id]) ?? [[tenant, user]];
+  const ranges = groups.map((parts) => {
+    const prefix = JSON.stringify(parts).slice(0, -1) + ',';
+    return { _id: { $gte: prefix, $lt: prefix + '\uffff' } };
+  });
+  if (ranges.length) {
+    await mongoose.connection
+      .collection<Entry>('messageDeletionJournal')
+      .deleteMany({ $or: ranges });
+  }
+}

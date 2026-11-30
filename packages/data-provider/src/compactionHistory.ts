@@ -76,3 +76,28 @@ export function findCheckpointSummaryPart(content: unknown): SummaryContentPart 
   }
   return checkpoint;
 }
+
+type HistoryNode = {
+  messageId: string;
+  parentMessageId?: string | null;
+  summary?: string | null;
+  hasCheckpointSummary?: boolean;
+  content?: unknown;
+};
+
+/** A persisted checkpoint includes its own turn and all its ancestors. */
+export function coveredByCompaction(rows: readonly HistoryNode[]): Set<string> {
+  let parents: Map<string, string | null | undefined> | undefined;
+  const covered = new Set<string>();
+  for (const row of rows) {
+    if (!row.hasCheckpointSummary && !row.summary && !findCheckpointSummaryPart(row.content))
+      continue;
+    parents ??= new Map(rows.map((item) => [item.messageId, item.parentMessageId]));
+    let id: string | null | undefined = row.messageId;
+    while (id && parents.has(id) && !covered.has(id)) {
+      covered.add(id);
+      id = parents.get(id);
+    }
+  }
+  return covered;
+}

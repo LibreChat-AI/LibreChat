@@ -96,6 +96,8 @@ export interface IMessage extends Document {
   sender?: string;
   text?: string;
   summary?: string;
+  /** Owner-history projection only. */
+  hasCheckpointSummary?: boolean;
   /** Authenticated ciphertext, available only through the owner-view read. */
   privateText?: string;
   privacyRevision?: string;

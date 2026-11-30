@@ -5,6 +5,7 @@ import {
   backgroundResultMetadata,
   Constants,
   RetentionMode,
+  EModelEndpoint,
   Tools,
   MCP_APP_MIME_TYPE,
 } from 'librechat-data-provider';
@@ -17,8 +18,8 @@ import {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
 } from './message';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
-import { createCheckpointWriter } from './checkpointPublication';
 import { MAX_MCP_APP_MESSAGE_BSON_BYTES } from './appSnapshots';
+import { createShareMethods } from './share';
 import { createModels } from '../models';
 import logger from '~/config/winston';
 
@@ -135,121 +136,285 @@ describe('Message Operations', () => {
     expect(stored.text).toBe(saves.find(Boolean)?.text);
   });
 
-  it('leaves ordinary writes and the default publication path unchanged until activated', async () => {
-    const conversationId = uuidv4();
-    const ctx = { userId: 'owner' };
-    const input = { conversationId, messageId: uuidv4(), text: 'reply' };
-    const save = jest.fn().mockResolvedValue(input);
-    const unregistered = new mongoose.Mongoose();
-    await createCheckpointWriter(unregistered as unknown as typeof mongoose, save)(ctx, input);
-    expect(save).toHaveBeenCalledWith(ctx, input, undefined);
-    await mongoose.models.Conversation.create({
-      user: ctx.userId,
-      conversationId,
-      endpoint: 'agents',
-      messageHistoryRevision: 'new',
-    });
-    const summary = { ...input, messageId: uuidv4(), summary: 'checkpoint' };
-    const standard = createMessageMethods(mongoose).saveMessage;
-    expect(await standard(ctx, summary)).toBeTruthy();
-    const guarded = createCheckpointWriter(mongoose, standard);
-    await expect(guarded(ctx, { ...summary, messageId: uuidv4() })).resolves.toBeNull();
-    expect(
-      await guarded({ ...ctx, messageHistoryRevision: 'new' }, { ...summary, messageId: uuidv4() }),
-    ).toBeTruthy();
-  });
-
-  it.each([true, false])(
-    'revoked reservations cannot publish a summary (existing row: %s)',
-    async (existing) => {
-      const conversationId = uuidv4();
-      const ctx = { userId: 'owner' };
-      const input = { conversationId, messageId: uuidv4(), summary: 'private checkpoint' };
-      if (existing) await Message.create({ ...input, user: ctx.userId, summary: 'previous' });
-      const guarded = createCheckpointWriter(
-        mongoose,
-        async (...args: Parameters<typeof standard>) => {
-          const row = await Message.findOne({
-            'checkpointReservation.scope': { $exists: true },
-          }).lean();
-          expect(row).not.toHaveProperty('checkpointReservation');
-          await Message.updateMany(
-            { 'checkpointReservation.scope': { $exists: true } },
-            { $unset: { checkpointReservation: 1 } },
-          );
-          return standard(...args);
-        },
-      );
-      const standard = createMessageMethods(mongoose).saveMessage;
-      await expect(guarded(ctx, input)).resolves.toBeNull();
-      expect(await Message.exists({ summary: input.summary })).toBeNull();
-      if (existing)
-        expect(
-          await Message.exists({ messageId: input.messageId, summary: 'previous' }),
-        ).toBeTruthy();
-    },
-  );
-
-  it('replaces an expired reservation on an existing row and leaves its content available', async () => {
-    const conversationId = uuidv4();
-    const messageId = uuidv4();
-    const ctx = { userId: 'owner' };
-    await Message.create({
-      conversationId,
-      messageId,
-      user: ctx.userId,
-      text: 'reply',
-      checkpointReservation: { token: 'crashed', scope: 'old', until: new Date(0) },
-    });
-    const guarded = createCheckpointWriter(mongoose, createMessageMethods(mongoose).saveMessage);
-    await expect(
-      guarded(ctx, { conversationId, messageId, summary: 'new' }),
-    ).resolves.toMatchObject({ text: 'reply', summary: 'new' });
-    expect(
-      await Message.findOne({ messageId }).select('+checkpointReservation').lean(),
-    ).not.toHaveProperty('checkpointReservation');
-  });
-
-  it('persists ordinary schema defaults when publishing a fresh reserved row', async () => {
-    const conversationId = uuidv4();
-    const messageId = uuidv4();
-    const writer = createCheckpointWriter(mongoose, createMessageMethods(mongoose).saveMessage);
-    await writer(
-      { userId: 'owner' },
-      { conversationId, messageId, summary: 'checkpoint', isCreatedByUser: false },
-    );
-    expect(await Message.findOne({ conversationId, messageId }).lean()).toMatchObject({
-      isCreatedByUser: false,
-      isUserSubmitted: false,
-      isTemporary: false,
-      unfinished: false,
-      error: false,
-    });
-  });
-
-  it('refuses a summary inside a transaction started before the publication lease', async () => {
-    const session = await mongoose.startSession();
-    const save = jest.fn();
-    const guarded = createCheckpointWriter(mongoose, save, session);
-    session.startTransaction();
-    try {
-      await expect(
-        guarded(
-          { userId: 'owner' },
-          { messageId: uuidv4(), conversationId: uuidv4(), summary: 'stale' },
-        ),
-      ).rejects.toThrow('existing transaction');
-      expect(save).not.toHaveBeenCalled();
-    } finally {
-      await session.abortTransaction();
-      await session.endSession();
-    }
-  });
-
   it('constructs message methods before the host registers models', () => {
     const unregistered = new mongoose.Mongoose();
     expect(unregistered.models.Message).toBeUndefined();
     expect(() => createMessageMethods(unregistered as unknown as typeof mongoose)).not.toThrow();
+  });
+
+  it.each([Constants.NO_PARENT, 'parent'])(
+    'promotes all direct children to %s and preserves later turns and file grants',
+    async (parentMessageId) => {
+      const scope = { user: 'owner', conversationId: uuidv4() };
+      await mongoose.models.Conversation.create({
+        ...scope,
+        endpoint: EModelEndpoint.agents,
+        file_ids: ['private', 'shared'],
+      });
+      const ancestors =
+        parentMessageId === Constants.NO_PARENT
+          ? []
+          : [
+              (
+                await Message.create({
+                  ...scope,
+                  messageId: parentMessageId,
+                  parentMessageId: Constants.NO_PARENT,
+                })
+              )._id,
+            ];
+      const target = await Message.create({
+        ...scope,
+        messageId: 'selected',
+        parentMessageId,
+        files: [{ file_id: 'private' }, { file_id: 'shared' }],
+      });
+      const [first, alternative, tail] = await Message.create([
+        {
+          ...scope,
+          messageId: 'first',
+          parentMessageId: 'selected',
+          files: [{ file_id: 'shared' }],
+        },
+        { ...scope, messageId: 'alternative', parentMessageId: 'selected' },
+        { ...scope, messageId: 'tail', parentMessageId: 'first' },
+      ]);
+      const Share = mongoose.models.SharedLink;
+      const snapshots = [{ file_id: 'private' }, { file_id: 'shared' }];
+      const specific = await Share.create({
+        ...scope,
+        shareId: uuidv4(),
+        targetMessageId: 'selected',
+        messages: [target._id],
+      });
+      const surviving = await Share.create({
+        ...scope,
+        shareId: uuidv4(),
+        targetMessageId: 'tail',
+        messages: [...ancestors, target._id, first._id, tail._id],
+        fileSnapshots: snapshots,
+      });
+      const files = mongoose.connection.collection('files');
+      const usage = mongoose.connection.collection('transactions');
+      const asset = await files.insertOne({ ...scope, file_id: 'private' });
+      const charge = await usage.insertOne({ ...scope, messageId: 'selected', tokenValue: 42 });
+      const { deleteMessage } = createMessageMethods(mongoose);
+      await deleteMessage({ ...scope, user: 'other', messageId: 'selected' });
+      expect(await Message.exists({ _id: target._id })).toBeTruthy();
+      await deleteMessage({ ...scope, messageId: 'selected' });
+      await deleteMessage({ ...scope, messageId: 'selected' });
+      expect(await mongoose.models.Conversation.findOne(scope).lean()).toMatchObject({
+        file_ids: ['shared'],
+      });
+      expect(await files.findOne({ _id: asset.insertedId })).toMatchObject({ file_id: 'private' });
+      expect(await usage.findOne({ _id: charge.insertedId })).toMatchObject({ tokenValue: 42 });
+      expect(await Message.exists({ _id: target._id })).toBeNull();
+      expect(await Message.findById(first._id)).toMatchObject({
+        parentMessageId,
+        files: [{ file_id: 'shared' }],
+      });
+      expect(await Message.findById(alternative._id)).toMatchObject({ parentMessageId });
+      expect(await Message.findById(tail._id)).toMatchObject({ parentMessageId: 'first' });
+      expect(await Share.exists({ _id: specific._id })).toBeNull();
+      await expect(
+        createShareMethods(mongoose).getSharedMessages(specific.shareId),
+      ).resolves.toBeNull();
+      expect(await Share.findById(surviving._id)).toMatchObject({
+        messages: [...ancestors, first._id, tail._id],
+        fileSnapshots: [{ file_id: 'shared' }],
+      });
+    },
+  );
+
+  it.each([
+    [EModelEndpoint.agents, 'before'],
+    [EModelEndpoint.agents, 'after'],
+    [EModelEndpoint.openAI, 'before'],
+    [EModelEndpoint.openAI, 'after'],
+  ] as const)('reconciles a %s reply saved %s child promotion', async (endpoint, order) => {
+    const scope = { user: 'race-owner', conversationId: uuidv4() };
+    const target = { ...scope, messageId: uuidv4(), parentMessageId: String(Constants.NO_PARENT) };
+    await Message.create(target);
+    const child = {
+      ...scope,
+      endpoint,
+      messageId: uuidv4(),
+      parentMessageId: target.messageId,
+      text: 'reply computed from earlier context',
+    };
+    let signalEntered!: () => void;
+    let continueDelete!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      signalEntered = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      continueDelete = resolve;
+    });
+    let step = 0;
+    const deletion = createMessageMethods(mongoose).deleteMessage(
+      { ...scope, messageId: target.messageId },
+      async () => {
+        if (++step === (order === 'before' ? 1 : 3)) {
+          signalEntered();
+          await resume;
+        }
+      },
+    );
+    await entered;
+    try {
+      await saveMessage({ userId: scope.user }, child);
+    } finally {
+      continueDelete();
+      await deletion;
+    }
+    expect(await Message.findOne({ ...scope, messageId: child.messageId })).toMatchObject({
+      parentMessageId: Constants.NO_PARENT,
+      text: child.text,
+    });
+    expect(await Message.exists({ ...scope, messageId: target.messageId })).toBeNull();
+    await saveMessage({ userId: scope.user }, { ...target, endpoint, text: 'late snapshot' });
+    expect(await Message.exists({ ...scope, messageId: target.messageId })).toBeNull();
+    const entries = await mongoose.connection
+      .collection('messageDeletionJournal')
+      .find({ parent: Constants.NO_PARENT })
+      .toArray();
+    expect(entries.some((entry) => entry._id.toString().includes(target.messageId))).toBe(true);
+    expect(
+      entries.every((entry) => Object.keys(entry).sort().join(',') === '_id,done,parent,source'),
+    ).toBe(true);
+  });
+
+  it('keeps a previously hidden branch private when promoting a root changes its depth', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    const [root, hidden, published] = await Message.create([
+      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT, text: 'remove' },
+      { ...scope, messageId: 'hidden', parentMessageId: 'root', text: 'unpublished' },
+      { ...scope, messageId: 'published', parentMessageId: Constants.NO_PARENT, text: 'published' },
+    ]);
+    const shareId = uuidv4();
+    await mongoose.models.SharedLink.create({
+      ...scope,
+      shareId,
+      targetMessageId: 'published',
+      messages: [published._id, root._id, hidden._id],
+    });
+    const { getSharedMessages } = createShareMethods(mongoose);
+    const read = async () =>
+      (await getSharedMessages(shareId, undefined, { snapshotFiles: false }))?.messages.map(
+        (row) => row.text,
+      );
+    expect(await read()).toEqual(['published', 'remove']);
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'root' });
+    expect(await read()).toEqual(['published']);
+  });
+
+  it('locks only a compaction checkpoint and the ancestors it summarizes', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    const { deleteMessage } = createMessageMethods(mongoose);
+    await Message.create([
+      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+      { ...scope, messageId: 'checkpoint', parentMessageId: 'root', summary: 'Earlier context' },
+      { ...scope, messageId: 'later', parentMessageId: 'checkpoint' },
+      { ...scope, messageId: 'sibling', parentMessageId: 'root' },
+    ]);
+    const visible = await getMessages(scope, CLIENT_MESSAGE_SELECT);
+    const checkpoint = visible.find((row) => row.messageId === 'checkpoint');
+    expect(checkpoint?.hasCheckpointSummary).toBe(true);
+    expect(checkpoint).not.toHaveProperty('summary');
+    for (const messageId of ['root', 'checkpoint']) {
+      await expect(deleteMessage({ ...scope, messageId })).resolves.toBe(
+        'compaction_history_locked',
+      );
+      expect(await Message.exists({ ...scope, messageId })).toBeTruthy();
+    }
+    for (const messageId of ['later', 'sibling']) {
+      await deleteMessage({ ...scope, messageId });
+      expect(await Message.exists({ ...scope, messageId })).toBeNull();
+    }
+  });
+
+  it('releases an interrupted deletion if a persisted compaction prevents recovery', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({
+      ...scope,
+      endpoint: EModelEndpoint.agents,
+      messageDeletionInProgress: 'selected',
+    });
+    await Message.create([
+      { ...scope, messageId: 'selected' },
+      { ...scope, messageId: 'checkpoint', parentMessageId: 'selected', summary: 'retained' },
+    ]);
+    const result = await createMessageMethods(mongoose).deleteMessage({
+      ...scope,
+      messageId: 'checkpoint',
+    });
+    expect(result).toBe('compaction_history_locked');
+    expect(
+      await mongoose.models.Conversation.findOne(scope).select('+messageDeletionInProgress').lean(),
+    ).not.toHaveProperty('messageDeletionInProgress');
+    expect(await Message.countDocuments(scope)).toBe(2);
+  });
+
+  it.each(['delete-first', 'summary-first'])(
+    'orders compaction publication with deletion (%s)',
+    async (order) => {
+      const scope = { user: 'owner', conversationId: uuidv4() };
+      await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+      const target = await Message.create({
+        ...scope,
+        messageId: 'selected',
+        parentMessageId: Constants.NO_PARENT,
+      });
+      const row = {
+        conversationId: scope.conversationId,
+        messageId: 'summary',
+        parentMessageId: 'selected',
+        summary: 'previous turn',
+      };
+      const methods = createMessageMethods(mongoose);
+      const remove = () => methods.deleteMessage({ ...scope, messageId: 'selected' });
+      const publish = (messageHistoryRevision?: string) =>
+        methods.saveMessage({ userId: scope.user, messageHistoryRevision }, row);
+      if (order === 'summary-first') {
+        expect(await publish()).toBeTruthy();
+        await expect(remove()).resolves.toBe('compaction_history_locked');
+        expect(await Message.exists({ _id: target._id })).toBeTruthy();
+      } else {
+        await remove();
+        await expect(publish()).resolves.toBeNull();
+        expect(await Message.exists({ ...scope, messageId: 'summary' })).toBeNull();
+        const current = await mongoose.models.Conversation.findOne(scope);
+        row.parentMessageId = Constants.NO_PARENT;
+        expect(await publish(current?.get('messageHistoryRevision'))).toBeTruthy();
+      }
+    },
+  );
+
+  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
+    'refuses deletion on %s before changing the message tree',
+    async (endpoint) => {
+      const scope = { user: 'owner', conversationId: uuidv4() };
+      await mongoose.models.Conversation.create({ ...scope, endpoint });
+      const row = await Message.create({ ...scope, messageId: 'protected' });
+      await expect(
+        createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'protected' }),
+      ).resolves.toBe('assistants_history_locked');
+      expect(await Message.exists({ _id: row._id })).toBeTruthy();
+    },
+  );
+
+  it.each([
+    { agentEventActor: { checkpoint: { checkpointId: 'active' } } },
+    { agentEventActor: { summary: { text: 'durable checkpoint' } } },
+    { agentEventActorSuspension: { status: 'pending' } },
+  ])('refuses to change durable agent history', async (actor) => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.connection.collection('conversations').insertOne({ ...scope, ...actor });
+    const row = await Message.create({ ...scope, messageId: 'protected' });
+    await expect(
+      createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'protected' }),
+    ).resolves.toBe('agent_history_locked');
+    expect(await Message.exists({ _id: row._id })).toBeTruthy();
   });
 
   let mockCtx: {

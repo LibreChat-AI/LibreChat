@@ -6,6 +6,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const mockNext = (_req, _res, next) => next();
 
 jest.mock('@librechat/api', () => ({
+  withConversationHistory: (_db, _user, _conversation, action) => action(async () => {}),
   ...jest.requireActual('@librechat/api'),
   isEnabled: () => true,
   generateCheckAccess: () => mockNext,

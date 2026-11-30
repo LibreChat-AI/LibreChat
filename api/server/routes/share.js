@@ -2,6 +2,7 @@ const express = require('express');
 const {
   assertModelBoundContent,
   createShareContentPreflight,
+  withConversationHistory,
   createSharedFileResolver,
   reportLocatorTraversalFailure,
   isEnabled,
@@ -35,6 +36,7 @@ const {
   createChatExpirationDate,
 } = require('@librechat/data-schemas');
 const { FileSources, PermissionTypes, Permissions } = require('librechat-data-provider');
+const db = require('~/models');
 const {
   getFiles,
   updateFile,
@@ -49,7 +51,7 @@ const {
   backfillSharedLinkFiles,
   getMessages,
   getRoleByName,
-} = require('~/models');
+} = db;
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
 const canAccessSharedLink = require('~/server/middleware/canAccessSharedLink');
@@ -80,6 +82,7 @@ const SHARE_SERVICE_ERROR_STATUS = {
   CONVERSATION_NOT_FOUND: 404,
   SHARE_NOT_FOUND: 404,
   SHARE_EXISTS: 409,
+  RESOURCE_PERMISSIONS_BUSY: 409,
   SHARE_REVISION_MISMATCH: 409,
 };
 
@@ -607,16 +610,27 @@ router.post(
         legacyPii: req.config?.messageFilter?.pii,
       });
 
-      const created = await createSharedLink(
-        req.user.id,
+      const created = await withConversationHistory(
+        db,
+        req.user,
         req.params.conversationId,
-        targetMessageId,
-        expiredAt,
-        snapshotFiles,
-        ...(contentPreflight == null ? [] : [contentPreflight]),
+        async (fence) => {
+          const link = await createSharedLink(
+            req.user.id,
+            req.params.conversationId,
+            targetMessageId,
+            expiredAt,
+            snapshotFiles,
+            ...(contentPreflight == null ? [] : [contentPreflight]),
+          );
+          if (link) {
+            await fence();
+            await grantCreationPermissions(link._id, req.user.id, grantPublic, expiredAt);
+          }
+          return link;
+        },
       );
       if (created) {
-        await grantCreationPermissions(created._id, req.user.id, grantPublic, expiredAt);
         res.status(200).json(created);
       } else {
         res.status(404).end();
@@ -677,14 +691,20 @@ router.patch(
         existing?._id && expiredAt !== undefined
           ? () => updateSharedLinkPermissionsExpiration(existing._id, expiredAt)
           : undefined;
-      const updatedShare = await updateSharedLink(
-        req.user.id,
-        req.params.shareId,
-        targetMessageId,
-        expiredAt,
-        snapshotFiles,
-        contentPreflight,
-        beforePublish,
+      const updatedShare = await withConversationHistory(
+        db,
+        req.user,
+        existing?.conversationId,
+        () =>
+          updateSharedLink(
+            req.user.id,
+            req.params.shareId,
+            targetMessageId,
+            expiredAt,
+            snapshotFiles,
+            contentPreflight,
+            beforePublish,
+          ),
       );
       if (!updatedShare) {
         return res.status(404).end();
