@@ -1,18 +1,15 @@
-import type { TAgentsEndpoint } from 'librechat-data-provider';
-import type { AppConfig } from './github/app';
-import type { Limits } from './catalog';
-import { resolvePullRequestHost, resolveTokenReference } from '~/pulls/settings';
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '~/pulls/shared';
-import { LIMITS } from './catalog';
+import type { EventConfig, Env } from './provider';
+import type { Resolved } from './providers';
+import type { Limits } from './occurrence';
+import { resolveProviders } from './providers';
+import { LIMITS } from './occurrence';
 
-export type EventConfig = NonNullable<TAgentsEndpoint['events']>;
+export type { EventConfig } from './provider';
 
 /** The part of the deployment's configuration events are read from. */
 export interface EventsConfigSource {
   endpoints?: { agents?: { events?: Partial<EventConfig> | null } | null } | null;
 }
-
-type Env = Readonly<Record<string, string | undefined>>;
 
 /**
  * Largest webhook body accepted when none is set: 1 MiB. The largest catalog delivery is a
@@ -22,60 +19,17 @@ type Env = Readonly<Record<string, string | undefined>>;
  */
 export const MAX_BODY_BYTES = 1_048_576;
 
-/** How long an answer about an account's write access is reused when none is set: 5 minutes. */
-export const ACCESS_TTL_MS = 300_000;
-
-/** The GitHub App's resolved credentials. Never log or return `app.key` or `secret`. */
-export interface GitHubSettings {
-  app: AppConfig;
-  /** The app's webhook secret, which `github.verify` checks deliveries against. */
-  secret: string;
-  /** How long an answer about an account's write access is reused; 0 asks every time. */
-  accessTtlMs: number;
-}
-
-export interface EventSettings {
+/**
+ * The events config, resolved. Beside the bounds every provider shares, it holds each
+ * provider's own block under the provider's name, as that provider resolved it: `null` where
+ * the block is absent or does not resolve. A provider's settings hold credentials.
+ */
+export interface EventSettings extends Resolved {
   limits: Limits;
   /** The largest webhook body read; a longer one is refused before it is parsed. */
   maxBodyBytes: number;
-  /** `null` when no app is configured, a reference does not resolve, or the host is not one. */
-  github: GitHubSettings | null;
   /** How long events about one pull request are gathered into a single turn. */
   window: WindowSettings;
-}
-
-/** A PEM kept on one line in an environment variable writes its line breaks as `\n`. */
-function pem(value: string): string {
-  return value.replace(/\\n/g, '\n').trim();
-}
-
-function resolveGitHub(config: EventConfig['github'], env: Env): GitHubSettings | null {
-  if (config == null) {
-    return null;
-  }
-  const id = resolveTokenReference(config.appId, env);
-  const key = resolveTokenReference(config.privateKey, env);
-  const secret = resolveTokenReference(config.webhookSecret, env);
-  const host = resolvePullRequestHost(config.host, 'github');
-  if (id == null || key == null || secret == null || host == null) {
-    return null;
-  }
-  const timeoutMs =
-    config.requestTimeoutSeconds == null
-      ? DEFAULT_REQUEST_TIMEOUT_MS
-      : config.requestTimeoutSeconds * 1000;
-  // Only binding needs the OAuth client, so deliveries are verified without it.
-  const clientId = config.clientId == null ? null : resolveTokenReference(config.clientId, env);
-  const clientSecret =
-    config.clientSecret == null ? null : resolveTokenReference(config.clientSecret, env);
-  const client = clientId && clientSecret ? { id: clientId, secret: clientSecret } : undefined;
-  const accessTtlMs =
-    config.accessTtlSeconds == null ? ACCESS_TTL_MS : config.accessTtlSeconds * 1000;
-  return {
-    app: { id, key: pem(key), host, timeoutMs, ...(client && { client }) },
-    secret,
-    accessTtlMs,
-  };
 }
 
 /**
@@ -96,7 +50,7 @@ export function eventSettings(
       fanout: config.limits?.fanout ?? LIMITS.fanout,
     },
     maxBodyBytes: config.maxBodyBytes ?? MAX_BODY_BYTES,
-    github: resolveGitHub(config.github, env),
+    ...resolveProviders(config, env),
     window: windowSettings(config),
   };
 }

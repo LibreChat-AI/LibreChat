@@ -2,6 +2,7 @@ export * from './access';
 export * from './catalog';
 export * from './item';
 export * from './provider';
+export * from './providers';
 export * from './receive';
 export * from './route';
 export * from './settings';
