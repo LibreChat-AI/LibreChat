@@ -5,6 +5,9 @@ cache: true
 # Sign-in buttons on the login and sign-up pages (shown only when the provider's client ID is set).
 registration:
   socialLogins: ['google', 'github']
+  # Welcome email once a new account is usable: after the activation link (email sign-up) or on
+  # first Google/GitHub sign-in. Needs EMAIL_* (or MAILGUN_*) in the environment.
+  welcomeEmail: true
 
 # TSPI access. 2FA is off for everyone (it was required for clinical roles in M12, DF10); turn
 # it back on with require2FA: true, require2FARoles: [clinic_staff, clinician, reviewer, auditor, ADMIN].

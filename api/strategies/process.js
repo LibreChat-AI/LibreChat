@@ -1,8 +1,9 @@
-const { getBalanceConfig } = require('@librechat/api');
+const { getBalanceConfig, sendWelcomeEmail } = require('@librechat/api');
 const { FileSources } = require('librechat-data-provider');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { updateUser, createUser, getUserById } = require('~/models');
+const sendEmail = require('~/server/utils/sendEmail');
 
 /**
  * Updates the avatar URL and email of an existing user. If the user's avatar URL does not include the query parameter
@@ -116,7 +117,15 @@ const createSocialUser = async ({
     await updateUser(newUserId, { avatar });
   }
 
-  return await getUserById(newUserId);
+  const newUser = await getUserById(newUserId);
+  await sendWelcomeEmail({
+    user: newUser,
+    registration: appConfig?.registration,
+    appName: process.env.APP_TITLE || 'TSPI Digital Twin',
+    clientUrl: process.env.DOMAIN_CLIENT,
+    sendEmail,
+  });
+  return newUser;
 };
 
 module.exports = {

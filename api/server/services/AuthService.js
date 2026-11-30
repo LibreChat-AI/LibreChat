@@ -17,6 +17,7 @@ const {
   getCloudFrontConfig,
   parseCloudFrontCookieScope,
   CLOUDFRONT_SCOPE_COOKIE,
+  sendWelcomeEmail,
   isEmailDomainAllowed,
   shouldUseSecureCookie,
   setRefreshTokenCookie,
@@ -362,6 +363,17 @@ const verifyEmail = async (req) => {
 
   await deleteTokens(getEmailVerificationTokenDeleteQuery(emailVerificationData));
   logger.info(`[verifyEmail] Email verification successful [Email: ${decodedEmail}]`);
+
+  const tenantId = getTenantId();
+  const appConfig = await getAppConfig(tenantId ? { tenantId } : {});
+  await sendWelcomeEmail({
+    user: updatedUser,
+    registration: appConfig?.registration,
+    appName: process.env.APP_TITLE || 'TSPI Digital Twin',
+    clientUrl: domains.client,
+    sendEmail,
+  });
+
   return { message: 'Email verification was successful', status: 'success' };
 };
 
