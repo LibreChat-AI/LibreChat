@@ -337,9 +337,7 @@ const sorted = (list?: unknown[]) => list && [...list].sort();
 const runtimeSettings = ['model', 'provider', 'model_parameters'];
 
 const matchesCurrentSettings = (version: VersionSettings, current: VersionSettings) =>
-  runtimeSettings.every(
-    (field) => !(field in version) || _.isEqual(version[field], current[field]),
-  ) &&
+  runtimeSettings.every((field) => _.isEqual(version[field] ?? null, current[field] ?? null)) &&
   version.name === current.name &&
   version.description === current.description &&
   version.instructions === current.instructions &&
