@@ -133,10 +133,12 @@ test.describe('quieter management panels', () => {
       await openPanel(page, 'schedules', 'Scheduled chats');
       const panel = page.getByRole('region', { name: 'Scheduled chats', exact: true });
       const count = fixture.schedules.length;
-      const quota = panel.getByText(`${count} of ${initial.limits.maxPerUser} schedules used`);
+      const quota = panel.getByRole('img', {
+        name: `${count} of ${initial.limits.maxPerUser} schedules used`,
+      });
       const create = panel.getByRole('button', { name: 'New schedule', exact: true });
-      const filter = panel.getByRole('textbox', { name: 'Filter schedules...' });
-      const fade = panel.locator('[aria-hidden="true"].pointer-events-none');
+      const filter = panel.getByRole('textbox', { name: 'Search schedules' });
+      const fade = panel.locator('div[aria-hidden="true"].pointer-events-none');
       const schedule = fixture.schedules[0];
 
       await expect(panel.getByTestId('schedule-card')).toHaveCount(count);
@@ -328,7 +330,7 @@ test.describe('quieter management panels', () => {
     await expect(file).toHaveCount(0);
     await disclosure.press('Enter');
     await file.click();
-    await expect(page).toHaveURL(/\/skills\/[^?]+\?file=guide.txt$/);
+    await expect(page).toHaveURL(/[?&]skill=[^&]+&file=guide\.txt$/);
     await expect(page.getByText('deployment skill file fixture', { exact: true })).toBeVisible();
   });
 
