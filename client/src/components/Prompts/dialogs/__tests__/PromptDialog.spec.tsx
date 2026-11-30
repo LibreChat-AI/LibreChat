@@ -5,6 +5,7 @@ import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
 import PromptDialog from '../PromptDialog';
 
 const mockCreate = jest.fn();
+let mockCreateOutcome: 'success' | 'error' = 'success';
 const mockUpdateGroup = jest.fn();
 const mockAddPrompt = jest.fn();
 let mockGroup: TPromptGroup | undefined;
@@ -61,7 +62,20 @@ jest.mock('~/hooks/Prompts/usePromptGroupPermissions', () => ({
   }),
 }));
 jest.mock('~/data-provider', () => ({
-  useCreatePrompt: () => ({ mutate: mockCreate, isLoading: false }),
+  useCreatePrompt: (options?: {
+    onSuccess?: (response: unknown) => void;
+    onError?: (error: unknown) => void;
+  }) => ({
+    mutate: (...args: unknown[]) => {
+      mockCreate(...args);
+      if (mockCreateOutcome === 'success') {
+        options?.onSuccess?.({ prompt: { groupId: 'g9' } });
+      } else {
+        options?.onError?.(new Error('failed'));
+      }
+    },
+    isLoading: false,
+  }),
   useGetPromptGroup: () => ({
     data: mockGroup,
     isLoading: false,
@@ -118,6 +132,7 @@ function mount(promptId?: string) {
 describe('PromptDialog', () => {
   beforeEach(() => {
     mockCreate.mockClear();
+    mockCreateOutcome = 'success';
     mockUpdateGroup.mockReset().mockResolvedValue({});
     mockAddPrompt
       .mockReset()
@@ -181,6 +196,42 @@ describe('PromptDialog', () => {
         screen.getByRole('button', { name: 'com_agents_editor_leave_discard' }),
       );
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('new, saving from the leave prompt', () => {
+    const fill = async () => {
+      await userEvent.type(screen.getByLabelText(/com_ui_name/), 'Standup');
+      await userEvent.type(screen.getByLabelText(/^com_ui_prompt_text\*?$/), 'Summarize');
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    };
+
+    it('creates the prompt and closes once it exists', async () => {
+      const { onClose, onCreated } = mount();
+      await fill();
+      await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+      await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+      expect(onCreated).toHaveBeenCalledWith('g9');
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the draft open when the request fails', async () => {
+      mockCreateOutcome = 'error';
+      const { onClose } = mount();
+      await fill();
+      await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+      await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByLabelText(/com_ui_name/)).toHaveValue('Standup');
+    });
+
+    it('keeps the draft open when it does not validate', async () => {
+      const { onClose } = mount();
+      await userEvent.type(screen.getByLabelText(/com_ui_name/), 'Draft');
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
     });
   });
 

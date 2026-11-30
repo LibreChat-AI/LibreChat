@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useForm, useWatch } from 'react-hook-form';
 import { LocalStorageKeys, PermissionTypes, Permissions } from 'librechat-data-provider';
@@ -45,6 +45,10 @@ export default function useCreatePromptForm({
     };
   }, [hasAccess, navigate, onSuccess]);
 
+  const formRef = useRef<HTMLFormElement>(null);
+  /** What to do once a save started from the leave prompt has created the prompt. */
+  const afterCreate = useRef<(() => void) | null>(null);
+
   const methods = useForm<PromptValues>({
     defaultValues: { ...defaultValues, category: defaultValues.category || lastCategory() },
     mode: 'onChange',
@@ -56,11 +60,17 @@ export default function useCreatePromptForm({
   const createPromptMutation = useCreatePrompt({
     onSuccess: (response) => {
       const groupId = response.prompt.groupId;
+      const leave = afterCreate.current;
+      afterCreate.current = null;
       if (onSuccess && groupId) {
         onSuccess(groupId);
       } else {
         navigate(`/prompts/${groupId}`, { replace: true });
       }
+      leave?.();
+    },
+    onError: () => {
+      afterCreate.current = null;
     },
   });
   const isCreating = createPromptMutation.isLoading;
@@ -82,12 +92,23 @@ export default function useCreatePromptForm({
     createPromptMutation.mutate({ prompt: { type: 'text', prompt: data.prompt }, group });
   };
 
+  /** Creates the prompt, then calls back; a form that does not validate or a request that
+   *  fails keeps the draft open and drops the callback. */
+  const saveThen = (leave: () => void) => {
+    afterCreate.current = leave;
+    formRef.current?.requestSubmit();
+  };
+
   return {
     methods,
+    formRef,
+    saveThen,
     hasAccess: hasAccess === true,
     isCreating,
     canCreate,
     localize,
-    submit: methods.handleSubmit(onSubmit),
+    submit: methods.handleSubmit(onSubmit, () => {
+      afterCreate.current = null;
+    }),
   };
 }

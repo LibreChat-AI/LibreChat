@@ -71,9 +71,11 @@ function PromptCreate({
       focusId={FOCUS_ID}
       leaveDescription={localize('com_ui_prompt_leave_desc')}
       onClose={onClose}
+      onSaveAndClose={f.saveThen}
       main={
         <FormProvider {...f.methods}>
           <form
+            ref={f.formRef}
             id={formId}
             noValidate={true}
             onSubmit={f.submit}
