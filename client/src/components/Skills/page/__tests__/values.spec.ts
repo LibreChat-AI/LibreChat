@@ -18,10 +18,22 @@ describe('invocation mode', () => {
     expect(modeOf({ userInvocable: false })).toBe(InvocationMode.auto);
   });
 
-  it('sends nothing about the mode or flags when they did not change', () => {
+  it('sends nothing about the mode, the flags or the body when they did not change', () => {
     const payload = toPayload(toValues(skill), skill);
     expect(payload).not.toHaveProperty('frontmatter');
     expect(payload).not.toHaveProperty('alwaysApply');
+    expect(payload).not.toHaveProperty('body');
+  });
+
+  it('keeps always-apply on when a later save carries the body', () => {
+    const stored = { ...skill, alwaysApply: true } as TSkill;
+    const payload = toPayload({ ...toValues(stored), body: 'b2' }, stored);
+    expect(payload).toMatchObject({ body: 'b2', alwaysApply: true });
+  });
+
+  it('creates with the body and the switch as set', () => {
+    const payload = toPayload({ ...toValues(skill), alwaysApply: true });
+    expect(payload).toMatchObject({ body: 'b', alwaysApply: true });
   });
 
   it('writes the mode through frontmatter, keeping the other keys', () => {

@@ -177,7 +177,6 @@ describe('SkillPage', () => {
       payload: {
         name: 'release-notes',
         description: 'Drafts release notes. More.',
-        body: '# Notes',
       },
     });
     await userEvent.keyboard('{Control>}s{/Control}');

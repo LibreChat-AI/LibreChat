@@ -130,7 +130,6 @@ describe('SkillDialog', () => {
       payload: {
         name: 'release-notes',
         description: 'Drafts release notes. More.',
-        body: '# Notes',
       },
     });
   });

@@ -66,20 +66,25 @@ function modeFrontmatter(mode: InvocationMode) {
 
 /** What the form sends. Only what changed rides along on an update, so an edit to the name
  *  never rewrites a mode or flag the author did not touch. */
-export function toPayload(values: SkillValues, skill?: TSkill): TCreateSkill & TUpdateSkillPayload {
+export function toPayload(values: SkillValues): TCreateSkill;
+export function toPayload(values: SkillValues, skill: TSkill): TUpdateSkillPayload;
+export function toPayload(values: SkillValues, skill?: TSkill): TCreateSkill | TUpdateSkillPayload {
   const base = skill ? toValues(skill) : EMPTY_VALUES;
-  const payload: TCreateSkill & TUpdateSkillPayload = {
+  const sendsBody = skill == null || values.body !== base.body;
+  const payload: TUpdateSkillPayload = {
     name: values.name.trim(),
     description: values.description.trim(),
-    body: values.body,
+    ...(sendsBody ? { body: values.body } : {}),
     category: values.category || undefined,
   };
-  if (values.alwaysApply !== base.alwaysApply) {
+  /* The server reads a submitted body for its own always-apply line and takes a missing one
+     as off, so the switch's value rides along with any body to keep it as shown. */
+  if (sendsBody || values.alwaysApply !== base.alwaysApply) {
     payload.alwaysApply = values.alwaysApply;
   }
   if (values.mode !== base.mode) {
     const { name: _name, description: _description, ...rest } = skill?.frontmatter ?? {};
     payload.frontmatter = { ...rest, ...modeFrontmatter(values.mode) };
   }
-  return payload;
+  return skill == null ? ({ ...payload, body: values.body } as TCreateSkill) : payload;
 }
