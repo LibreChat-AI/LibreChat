@@ -14,6 +14,7 @@ import type { Agents } from 'librechat-data-provider';
 import type { Redis, Cluster } from 'ioredis';
 import type {
   SerializableJobData,
+  QueuedCompactionAction,
   CreatedJobData,
   ReplacedGeneration,
   SteerQueueItem,
@@ -681,6 +682,31 @@ const JOB_CREATE_LUA =
   'replacedCreatedAt or "", replacedStatus or "", replacedConversationId or "", ' +
   'replacedProviderAbortReady or "", replacedProviderExecutionId or "", ' +
   'replacedProviderDrained or "", previousJobExists == 1 and replacedCompletedAt or "" }';
+
+const QUEUED_COMPACTION_LUA = `
+  if redis.call('HGET', KEYS[1], 'createdAt') ~= ARGV[1] then return 0 end
+  local status = redis.call('HGET', KEYS[1], 'status')
+  local action = ARGV[2]
+  if status ~= 'running' and (action ~= 'queue' or status ~= 'requires_action') then return 0 end
+  local state = redis.call('HGET', KEYS[1], 'queuedCompaction')
+  if action == 'enable' then
+    redis.call('HSETNX', KEYS[1], 'queuedCompaction', 'open')
+    return 1
+  end
+  if action == 'queue' then
+    if state == 'open' then redis.call('HSET', KEYS[1], 'queuedCompaction', 'queued') end
+    if state == 'open' or state == 'queued' or state == 'claimed' then return 1 end
+    return 0
+  end
+  if state == 'queued' then
+    redis.call('HSET', KEYS[1], 'queuedCompaction', 'claimed')
+    return 1
+  end
+  if action == 'close' and state == 'open' then
+    redis.call('HSET', KEYS[1], 'queuedCompaction', 'closed')
+  end
+  return 0
+`;
 
 /**
  * Epoch-guarded field update. Terminal writes reclaim same-slot content in the
@@ -2548,6 +2574,22 @@ export class RedisJobStore implements IJobStoreV2 {
 
     logger.debug(`[RedisJobStore] Created job: ${streamId}`);
     return currentJob;
+  }
+
+  async updateQueuedCompaction(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+  ): Promise<boolean> {
+    return (
+      (await this.redis.eval(
+        QUEUED_COMPACTION_LUA,
+        1,
+        KEYS.job(streamId),
+        String(createdAt),
+        action,
+      )) === 1
+    );
   }
 
   async getJob(streamId: string): Promise<SerializableJobData | null> {

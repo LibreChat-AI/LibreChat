@@ -127,7 +127,11 @@ export type GenerationSettlementState = Pick<
 >;
 
 /** Serializable job data without object references, suitable for external storage. */
+export type QueuedCompactionState = 'open' | 'queued' | 'claimed' | 'closed';
+export type QueuedCompactionAction = 'enable' | 'queue' | 'claim' | 'close';
+
 export interface SerializableJobData {
+  queuedCompaction?: QueuedCompactionState;
   streamId: string;
   userId: string;
   tenantId?: string;
@@ -1207,6 +1211,12 @@ export interface IJobStore {
  * generation startup.
  */
 export interface IJobStoreV2 extends IJobStore {
+  /** Only an active exact generation can enable, accept, or claim this one-shot request. */
+  updateQueuedCompaction?(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+  ): Promise<boolean>;
   /** Opt-in contract: status transitions atomically enforce expectProviderExecutionId. */
   readonly providerGuardedStatusTransitions?: true;
   readonly providerStartOwnership?: true;

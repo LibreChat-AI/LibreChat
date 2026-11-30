@@ -1817,6 +1817,13 @@ export function getSchedules(): Promise<sch.TSchedulesResponse> {
   return request.get(endpoints.schedules());
 }
 
+export function queueLiveCompaction(payload: {
+  conversationId: string;
+  generationCreatedAt: number;
+}): Promise<{ queued: true }> {
+  return request.post(endpoints.liveCompaction(), payload);
+}
+
 export async function enqueueAgentQueuedTurn(
   payload: qt.TEnqueueAgentQueuedTurnRequest,
 ): Promise<qt.TEnqueueAgentQueuedTurnResponse> {

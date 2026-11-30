@@ -77,6 +77,8 @@ function ContextCard({
             compact={compaction.compact}
             canCompact={compaction.canCompact}
             isCompacting={compaction.isCompacting}
+            isQueued={compaction.isQueued}
+            isSubmitting={isSubmitting}
           />
         </>
       )}
@@ -92,17 +94,19 @@ function TokenUsageIndicator({
   currency,
   langfuseConnectionAccess,
   compactionEnabled,
+  queuedCompactionEnabled,
 }: TokenUsageProps & {
   showCost: boolean;
   currency?: CurrencyConfig;
   langfuseConnectionAccess: boolean;
   compactionEnabled: boolean;
+  queuedCompactionEnabled: boolean;
 }) {
   const localize = useLocalize();
   const view = useTokenUsage({ index, conversation, isSubmitting });
   /** Owned here, not in the popover: `unmountOnHide` would otherwise lose the
    *  in-flight state the moment the pointer leaves. */
-  const compaction = useCompactConversation();
+  const compaction = useCompactConversation(queuedCompactionEnabled);
   const compactionAvailable = compactionEnabled && supportsCompaction(conversation?.endpoint);
   const conversationId = conversation?.conversationId ?? '';
   const hasContext = view.usedTokens > 0;
@@ -121,7 +125,9 @@ function TokenUsageIndicator({
     : localize('com_ui_context_usage_label_unknown', { 0: formatTokens(view.usedTokens) });
   const ariaLabel = compaction.isCompacting
     ? localize('com_ui_context_compacting')
-    : usageAriaLabel;
+    : compaction.isQueued
+      ? localize('com_ui_context_compaction_queued')
+      : usageAriaLabel;
 
   return (
     <UsagePopover
@@ -186,6 +192,7 @@ const TokenUsage = memo(function TokenUsage(props: TokenUsageProps) {
        *  (a cached config from an older release) must not receive the request,
        *  which it would run as an empty, billed ordinary turn. */
       compactionEnabled={startupConfig.compactionEnabled === true}
+      queuedCompactionEnabled={startupConfig.queuedCompactionEnabled === true}
     />
   );
 });

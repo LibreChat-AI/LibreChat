@@ -639,6 +639,29 @@ describe('RedisJobStore Integration Tests', () => {
     },
   );
 
+  it('accepts and claims queued compaction atomically across replicas', async () => {
+    if (ioredisClient == null) return;
+    const { RedisJobStore } = await import('../implementations/RedisJobStore');
+    const owner = new RedisJobStore(ioredisClient);
+    const route = new RedisJobStore(ioredisClient);
+    const id = 'queued-compaction';
+    const { createdAt } = await owner.createJob(id, 'owner', id);
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'enable')).toBe(true);
+    expect(await route.updateQueuedCompaction(id, createdAt - 1, 'queue')).toBe(false);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue')).toBe(true);
+    const claims = await Promise.all([
+      owner.updateQueuedCompaction(id, createdAt, 'claim'),
+      route.updateQueuedCompaction(id, createdAt, 'close'),
+    ]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue')).toBe(true);
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'claim')).toBe(false);
+    const replacement = await owner.createJob(id, 'owner', id);
+    expect(await owner.updateQueuedCompaction(id, replacement.createdAt, 'enable')).toBe(true);
+    expect(await owner.updateQueuedCompaction(id, replacement.createdAt, 'close')).toBe(false);
+    expect(await route.updateQueuedCompaction(id, replacement.createdAt, 'queue')).toBe(false);
+  });
+
   describe('Job CRUD Operations', () => {
     test('should create and retrieve a job', async () => {
       if (!ioredisClient) {

@@ -4,6 +4,7 @@ import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type {
   SerializableJobData,
+  QueuedCompactionAction,
   CreatedJobData,
   ReplacedGeneration,
   SteerArmOutcome,
@@ -718,6 +719,33 @@ export class InMemoryJobStore implements IJobStoreV2 {
     logger.debug(`[InMemoryJobStore] Created job: ${streamId}`);
 
     return createdJob;
+  }
+
+  async updateQueuedCompaction(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+  ): Promise<boolean> {
+    const job = this.jobs.get(streamId);
+    if (job == null || job.createdAt !== createdAt) return false;
+    if (job.status !== 'running' && (action !== 'queue' || job.status !== 'requires_action')) {
+      return false;
+    }
+    const state = job.queuedCompaction;
+    if (action === 'enable') {
+      job.queuedCompaction ??= 'open';
+      return true;
+    }
+    if (action === 'queue') {
+      if (state === 'open') job.queuedCompaction = 'queued';
+      return state === 'open' || state === 'queued' || state === 'claimed';
+    }
+    if (state === 'queued') {
+      job.queuedCompaction = 'claimed';
+      return true;
+    }
+    if (action === 'close' && state === 'open') job.queuedCompaction = 'closed';
+    return false;
   }
 
   async getJob(streamId: string): Promise<SerializableJobData | null> {

@@ -12,6 +12,8 @@ export interface CompactActionProps {
   compact: () => void;
   canCompact: boolean;
   isCompacting: boolean;
+  isQueued?: boolean;
+  isSubmitting?: boolean;
 }
 
 /**
@@ -23,11 +25,17 @@ function CompactAction({
   compact,
   canCompact,
   isCompacting,
+  isQueued,
+  isSubmitting,
   reclaimableTokens,
 }: CompactActionProps): React.JSX.Element {
   const localize = useLocalize();
   const descriptionId = useId();
-  const description = localize('com_ui_context_compact_info');
+  const description = localize(
+    isSubmitting && !isCompacting
+      ? 'com_ui_context_compaction_queue_info'
+      : 'com_ui_context_compact_info',
+  );
   const hasReclaimableTokens = normalizeTokenCount(reclaimableTokens) > 0;
 
   return (
@@ -48,7 +56,7 @@ function CompactAction({
             size="sm"
             onClick={compact}
             disabled={!canCompact}
-            aria-busy={isCompacting}
+            aria-busy={isCompacting || isQueued}
             aria-describedby={descriptionId}
             className={hasReclaimableTokens ? 'ms-auto shrink-0' : 'w-full'}
           >
@@ -59,7 +67,9 @@ function CompactAction({
             )}
             {isCompacting
               ? localize('com_ui_context_compacting')
-              : localize('com_ui_context_compact')}
+              : isQueued
+                ? localize('com_ui_context_compaction_queued')
+                : localize('com_ui_context_compact')}
           </Button>
         }
       />
