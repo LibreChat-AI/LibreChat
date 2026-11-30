@@ -70,13 +70,14 @@ export default function ModelPanel({
   );
 
   const setOption = (optionKey: keyof t.AgentModelParameters) => (value: t.AgentParameterValue) => {
-    setValue(`model_parameters.${optionKey}`, value);
+    /* Marked dirty so leaving or starting a chat counts a parameter change as an edit. */
+    setValue(`model_parameters.${optionKey}`, value, { shouldDirty: true });
   };
 
   /** Remounting the icon with a new key replays its one-turn spin on every press. */
   const [resetCount, setResetCount] = useState(0);
   const handleResetParameters = () => {
-    setValue('model_parameters', {} as t.AgentModelParameters);
+    setValue('model_parameters', {} as t.AgentModelParameters, { shouldDirty: true });
     announcePolite({ message: localize('com_ui_model_parameters_reset'), isStatus: true });
     setResetCount((count) => count + 1);
   };

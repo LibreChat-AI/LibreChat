@@ -324,6 +324,8 @@ describe('ModelPanel', () => {
 
     fireEvent.click(reset);
     expect(formRef.current?.getValues('model_parameters')).toEqual({});
+    /* A parameter change alone is an edit: leaving asks first and a chat saves it first. */
+    expect(formRef.current?.getFieldState('model_parameters').isDirty).toBe(true);
 
     fireEvent.click(getByRole('button', { name: 'com_ui_close' }));
     expect(setActivePanel).toHaveBeenCalledWith('builder');
@@ -411,6 +413,8 @@ describe('ModelPanel', () => {
 
     fireEvent.click(reset);
     expect(formRef.current?.getValues('model_parameters')).toEqual({});
+    /* A parameter change alone is an edit: leaving asks first and a chat saves it first. */
+    expect(formRef.current?.getFieldState('model_parameters').isDirty).toBe(true);
     expect(icon()).toHaveClass('animate-reset-spin');
     expect(icon()).not.toBe(first);
 
