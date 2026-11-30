@@ -43,6 +43,7 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED]:
       'com_error_stateful_code_environment_not_allowed',
     [ErrorTypes.STREAM_EXPIRED]: 'com_error_stream_expired',
+    [ErrorTypes.SUBSCRIPTION_RUN_REFUSED]: 'com_error_subscription_run_refused',
     [ErrorTypes.MODEL_STREAM_CLOSED]: 'com_error_model_stream_closed',
     [ErrorTypes.MODEL_STREAM_STALLED]: 'com_error_model_stream_stalled',
     [ErrorTypes.COMPACTION_FAILED]: 'com_error_compaction_failed',
