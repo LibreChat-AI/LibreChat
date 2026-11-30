@@ -178,6 +178,8 @@ export default function MCPServerCard({
   );
 
   const status = statusText != null && <span className="sr-only">{statusText}</span>;
+  /** Names the server and its state as one group, so it can be found and announced whole. */
+  const label = statusText != null ? `${displayName} - ${statusText}` : displayName;
 
   return (
     <>
@@ -185,7 +187,11 @@ export default function MCPServerCard({
         /* A tile in the workspace grid. The open button covers the whole card, so the hover
            fill is the tile's own shape; the body draws above it without taking the pointer,
            and the connection actions sit above both as their own targets. */
-        <div className="border-border-light relative flex min-h-16 items-center gap-3 rounded-2xl border px-3.5 py-3">
+        <div
+          role="group"
+          aria-label={label}
+          className="border-border-light relative flex min-h-16 items-center gap-3 rounded-2xl border px-3.5 py-3"
+        >
           {canEdit && (
             <Button
               type="button"
@@ -204,6 +210,8 @@ export default function MCPServerCard({
         </div>
       ) : (
         <div
+          role="group"
+          aria-label={label}
           className={cn(
             'group flex items-center gap-3 rounded-lg px-3 py-2.5',
             /** Flat row, not a card: the hover fill is the only affordance a list needs. */
