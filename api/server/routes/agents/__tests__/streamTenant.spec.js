@@ -3,6 +3,8 @@ const request = require('supertest');
 
 const mockGenerationJobManager = {
   getJob: jest.fn(),
+  getTerminalOutcome: jest.fn(),
+  getJobTerminalOutcome: jest.fn(),
   subscribe: jest.fn(),
   subscribeWithResume: jest.fn(),
   getResumeState: jest.fn(),
@@ -45,24 +47,39 @@ jest.mock('~/models', () => ({
 
 let mockUserId = 'user-123';
 let mockTenantId;
+let mockInterfaceConfig;
 
-jest.mock('~/server/middleware', () => ({
-  uaParser: (req, res, next) => next(),
-  checkBan: (req, res, next) => next(),
-  requireJwtAuth: (req, res, next) => {
-    req.user = { id: mockUserId, tenantId: mockTenantId };
-    next();
-  },
-  moderateText: (req, res, next) => next(),
-  messageIpLimiter: (req, res, next) => next(),
-  configMiddleware: (req, res, next) => next(),
-  requireTermsAcceptance: (req, res, next) => next(),
-  loadStreamKeepaliveMs: (req) =>
-    jest
-      .requireActual('@librechat/api')
-      .createStreamKeepaliveLoader((...args) => mockLoadPlainAppConfig(...args))(req),
-  messageUserLimiter: (req, res, next) => next(),
-}));
+jest.mock('~/server/middleware', () => {
+  const middleware = {
+    uaParser: (req, res, next) => next(),
+    checkBan: (req, res, next) => next(),
+    requireJwtAuth: (req, res, next) => {
+      req.user = { id: mockUserId, tenantId: mockTenantId };
+      next();
+    },
+    moderateText: (req, res, next) => next(),
+    messageIpLimiter: (req, res, next) => next(),
+    configMiddleware: (req, res, next) => {
+      req.config = { interfaceConfig: mockInterfaceConfig };
+      next();
+    },
+    requireTermsAcceptance: (req, res, next) => next(),
+    loadStreamKeepaliveMs: (req) =>
+      jest
+        .requireActual('@librechat/api')
+        .createStreamKeepaliveLoader((...args) => mockLoadPlainAppConfig(...args))(req),
+    messageUserLimiter: (req, res, next) => next(),
+  };
+  const strictRequests = new WeakSet();
+  return {
+    ...middleware,
+    strictConfigMiddleware: (req, res, next) => {
+      if (strictRequests.has(req)) return next();
+      strictRequests.add(req);
+      return middleware.configMiddleware(req, res, next);
+    },
+  };
+});
 
 jest.mock('~/server/routes/agents/chat', () => require('express').Router());
 jest.mock('~/server/routes/agents/v1', () => {
@@ -114,6 +131,7 @@ describe('SSE stream tenant isolation', () => {
     jest.clearAllMocks();
     mockUserId = 'user-123';
     mockTenantId = undefined;
+    mockInterfaceConfig = undefined;
     mockCaptureAgentCheckpointGeneration.mockResolvedValue({
       threadId: 'stream-123',
       checkpointIds: ['checkpoint-a'],
@@ -580,6 +598,24 @@ describe('SSE stream tenant isolation', () => {
       );
     });
 
+    it('returns the terminal outcome for the authenticated owner after job cleanup', async () => {
+      const terminalOutcome = {
+        createdAt: 41,
+        status: 'aborted',
+        userMessageId: 'question',
+        responseMessageId: 'reply',
+      };
+      mockGenerationJobManager.getJob.mockResolvedValue(null);
+      mockGenerationJobManager.getTerminalOutcome.mockResolvedValueOnce(terminalOutcome);
+      const res = await request(app).get('/agents/chat/status/conv-123');
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ active: false, terminalOutcome });
+      expect(mockGenerationJobManager.getTerminalOutcome).toHaveBeenCalledWith(
+        'conv-123',
+        expect.objectContaining({ id: 'user-123' }),
+      );
+    });
+
     it('downgrades a jobless v2 request when its parked payload is legacy', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(null);
       mockGenerationJobManager.steering.claimDetailed.mockResolvedValue({
@@ -648,6 +684,18 @@ describe('SSE stream tenant isolation', () => {
         expect(res.body.isTemporary).toBe(isTemporary);
       },
     );
+
+    it('reports forced retention for a job admitted before the policy', async () => {
+      mockInterfaceConfig = { retentionMode: 'ephemeral' };
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: mockUserId, isTemporary: false },
+        status: 'running',
+        createdAt: Date.now(),
+      });
+      const res = await request(app).get('/agents/chat/status/conv-123');
+      expect(res.status).toBe(200);
+      expect(res.body.isTemporary).toBe(true);
+    });
 
     it('preserves the immutable v2 marker on an active status response', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue({
@@ -959,7 +1007,13 @@ describe('SSE stream tenant isolation', () => {
     });
 
     it('reports an already-settled generation when natural completion wins the abort CAS', async () => {
+      /** Read by the child-job guard, by the route, and again after the abort lost its CAS. */
       mockGenerationJobManager.getJob
+        .mockResolvedValueOnce({
+          metadata: { userId: 'user-123', generationProtocolVersion: 2 },
+          status: 'running',
+          createdAt: 1000,
+        })
         .mockResolvedValueOnce({
           metadata: { userId: 'user-123', generationProtocolVersion: 2 },
           status: 'running',
@@ -996,7 +1050,13 @@ describe('SSE stream tenant isolation', () => {
     });
 
     it('keeps the legacy abort ACK shape when natural completion wins for protocol v1', async () => {
+      /** Read by the child-job guard, by the route, and again after the abort lost its CAS. */
       mockGenerationJobManager.getJob
+        .mockResolvedValueOnce({
+          metadata: { userId: 'user-123', generationProtocolVersion: 1 },
+          status: 'running',
+          createdAt: 1000,
+        })
         .mockResolvedValueOnce({
           metadata: { userId: 'user-123', generationProtocolVersion: 1 },
           status: 'running',

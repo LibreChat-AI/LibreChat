@@ -104,6 +104,7 @@ function initialDebitBalance(balance: TxData['balance']): IBalanceUpdate | undef
     refillMode: balance.refillMode ?? 'add',
     refillIntervalValue: balance.refillIntervalValue,
     refillIntervalUnit: balance.refillIntervalUnit,
+    refillAnchor: balance.refillAnchor ?? null,
   };
 }
 
@@ -143,6 +144,7 @@ export function createTransactionMethods(
   deleteTransactions: (
     filter: FilterQuery<ITransaction>,
   ) => Promise<import('mongodb').DeleteResult>;
+  deleteBalancesForUser: (userId: string) => Promise<import('mongodb').DeleteResult>;
   deleteBalances: (filter: FilterQuery<IBalance>) => Promise<import('mongodb').DeleteResult>;
   createTransaction: (_txData: TxData) => Promise<TransactionResult | undefined>;
   reserveBalance: (request: BalanceReservationRequest) => Promise<BalanceReservationResult | null>;
@@ -429,6 +431,7 @@ export function createTransactionMethods(
         refillMode: record.refillMode ?? null,
         refillIntervalValue: record.refillIntervalValue ?? null,
         refillIntervalUnit: record.refillIntervalUnit ?? null,
+        refillAnchor: record.refillAnchor ?? null,
       },
       {
         $set: {
@@ -563,7 +566,8 @@ export function createTransactionMethods(
             ((record.refillMode ?? 'add') !== (refillPolicy.refillMode ?? 'add') ||
               record.refillAmount !== refillPolicy.refillAmount ||
               record.refillIntervalValue !== refillPolicy.refillIntervalValue ||
-              record.refillIntervalUnit !== refillPolicy.refillIntervalUnit)))
+              record.refillIntervalUnit !== refillPolicy.refillIntervalUnit ||
+              (record.refillAnchor ?? null) !== (refillPolicy.refillAnchor ?? null))))
       ) {
         await upsertBalanceRecord(user, refillPolicy);
         continue;
@@ -827,6 +831,10 @@ export function createTransactionMethods(
     return Transaction.deleteMany(filter);
   }
 
+  async function deleteBalancesForUser(userId: string) {
+    return deleteBalances({ user: new mongoose.Types.ObjectId(userId) });
+  }
+
   /** Deletes balance records matching a filter. */
   async function deleteBalances(
     filter: FilterQuery<IBalance>,
@@ -869,6 +877,7 @@ export function createTransactionMethods(
     upsertBalanceFields,
     getTransactions,
     deleteTransactions,
+    deleteBalancesForUser,
     deleteBalances,
     createTransaction,
     reserveBalance,

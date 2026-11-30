@@ -12,6 +12,7 @@ import {
   cadenceIntervalMinutes,
 } from 'librechat-data-provider';
 import type { TSchedule, TCreateSchedule } from 'librechat-data-provider';
+import type { Authorization } from './Authorize';
 import type { ScheduleFormValues } from './values';
 import {
   useProjectQuery,
@@ -27,7 +28,15 @@ import {
   formatTimezoneOffset,
 } from './cadence';
 import { FREQUENCY_LABELS, PREVIEW_RUN_COUNT, getDefaultValues, buildCadence } from './values';
-import { scheduleMCPErrorMessage, scheduleMCPErrorOutcomes } from './errors';
+import {
+  useScheduleMCPOfferRefresh,
+  useScheduleMCPConsentMutations,
+} from '~/data-provider/Schedules/consent';
+import {
+  scheduleMCPErrorMessage,
+  scheduleMCPErrorOutcomes,
+  scheduleAuthorizationRejected,
+} from './errors';
 import { useLocalize, useClockFormat, useWeekStart } from '~/hooks';
 import { useChatProjectPicker } from './useScheduleProjects';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
@@ -104,6 +113,16 @@ export default function useScheduleForm({
   const pinnedProjectId = schedulesData?.limits.projectId;
   const minIntervalMinutes = schedulesData?.limits.minIntervalMinutes;
   const requireProject = schedulesData?.limits.requireProject === true;
+  /**
+   * Where consent is on, a schedule is authorized in the same step that creates it, and
+   * again in the same step that edits it: an edit ends the grant it had.
+   */
+  const authorizes = schedulesData?.limits.mcpConsent === true;
+  const [authorization, setAuthorization] = useState<Authorization>({
+    value: null,
+    owed: false,
+    unsaved: false,
+  });
   const {
     items: loadedProjectItems,
     namesById: projectNames,
@@ -178,6 +197,7 @@ export default function useScheduleForm({
   /** Fingerprint of the payload the current key was last attempted with. */
   const lastAttemptedPayload = useRef<string | null>(null);
 
+  const refreshOffer = useScheduleMCPOfferRefresh();
   const createSchedule = useCreateScheduleMutation({
     onSuccess: (created) => {
       setMCPRecoveryOutcomes([]);
@@ -188,36 +208,51 @@ export default function useScheduleForm({
     },
     onError: (error) => {
       setMCPRecoveryOutcomes(scheduleMCPErrorOutcomes(error));
-      showToast({
-        message: scheduleMCPErrorMessage(error, localize) ?? localize('com_ui_error'),
-        status: 'error',
-      });
-    },
-  });
-
-  const updateSchedule = useUpdateScheduleMutation({
-    onSuccess: (updated) => {
-      setMCPRecoveryOutcomes([]);
-      showToast({ message: localize('com_ui_schedule_updated'), status: 'success' });
-      onDone(updated);
-    },
-    onError: (error) => {
-      setMCPRecoveryOutcomes(scheduleMCPErrorOutcomes(error));
-      const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
+      // What could be allowed changed under the owner's choice. The form stays open on the
+      // new offer, with the ticks that still apply, so the next create is not turned down too.
+      const rejected = scheduleAuthorizationRejected(error);
+      if (rejected) refreshOffer();
       showToast({
         message:
           scheduleMCPErrorMessage(error, localize) ??
-          localize(status === 409 ? 'com_ui_schedule_conflict' : 'com_ui_error'),
+          localize(rejected ? 'com_ui_schedule_authorize_changed' : 'com_ui_error'),
         status: 'error',
       });
     },
   });
 
-  const isLoading = createSchedule.isLoading || updateSchedule.isLoading;
-  const failed = createSchedule.isError || updateSchedule.isError;
+  const updated = (saved?: TSchedule) => {
+    setMCPRecoveryOutcomes([]);
+    showToast({ message: localize('com_ui_schedule_updated'), status: 'success' });
+    onDone(saved);
+  };
+  const refused = (error: Error) => {
+    setMCPRecoveryOutcomes(scheduleMCPErrorOutcomes(error));
+    const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
+    // As on create: the offer the choice was made from is not the one the server holds.
+    const rejected = scheduleAuthorizationRejected(error);
+    if (rejected) refreshOffer();
+    const fallback = status === 409 ? 'com_ui_schedule_conflict' : 'com_ui_error';
+    showToast({
+      message:
+        scheduleMCPErrorMessage(error, localize) ??
+        localize(rejected ? 'com_ui_schedule_authorize_changed' : fallback),
+      status: 'error',
+    });
+  };
+  const updateSchedule = useUpdateScheduleMutation({ onSuccess: updated, onError: refused });
+  /**
+   * The schedule's own authorization step, for a save that changes what the schedule may use
+   * and nothing else: an edit with no field is refused, and this is not an edit.
+   */
+  const { confirm: authorize } = useScheduleMCPConsentMutations(schedule?.id ?? '');
+
+  const isLoading = createSchedule.isLoading || updateSchedule.isLoading || authorize.isLoading;
+  const failed = createSchedule.isError || updateSchedule.isError || authorize.isError;
   const dismissFailure = () => {
     createSchedule.reset();
     updateSchedule.reset();
+    authorize.reset();
   };
 
   /** Whether this submit carries a cadence at all: a pure rename does not, and the
@@ -257,11 +292,22 @@ export default function useScheduleForm({
           : {}),
         ...(cadenceTouched ? { cadence } : {}),
         ...(dirtyFields.timezone === true ? { timezone: values.timezone } : {}),
+        ...(dirtyFields.mcpStrict === true ? { mcpStrict: values.mcpStrict } : {}),
       };
-      // Nothing touched: a field-less PATCH is refused server-side (it would rotate
-      // the schedule's fencing for a request that changes nothing), so just finish.
+      // No field touched: a field-less PATCH is refused server-side (it would rotate
+      // the schedule's fencing for a request that changes nothing). A choice that is not the
+      // grant in force is stored through the schedule's authorization step instead, which
+      // leaves the schedule's revision alone. Otherwise there is nothing to save.
       if (Object.keys(payload).length === 0) {
-        onDone(schedule);
+        if (!(authorizes && authorization.value && authorization.unsaved)) {
+          onDone(schedule);
+          return;
+        }
+        const { expectedRevision, ...choice } = authorization.value;
+        authorize.mutate(
+          { ...choice, expectedRevision: expectedRevision ?? null },
+          { onSuccess: () => updated(schedule), onError: (error) => refused(error as Error) },
+        );
         return;
       }
       updateSchedule.mutate({
@@ -272,6 +318,7 @@ export default function useScheduleForm({
         // overwritten, and the server answers 409 instead.
         payload: {
           ...payload,
+          ...(authorizes && authorization.value && { authorization: authorization.value }),
           ...(openedConfigRevision.current != null
             ? { expectedConfigRevision: openedConfigRevision.current }
             : {}),
@@ -290,6 +337,8 @@ export default function useScheduleForm({
       timezone: values.timezone,
       target: 'new' as const,
       enabled: true,
+      ...(values.mcpStrict && { mcpStrict: true }),
+      ...(authorizes && authorization.value && { authorization: authorization.value }),
     };
     // STABLE across retries of the SAME intent, which is the whole point: the server
     // commits the row and arms it in two writes, so a failure between them leaves the
@@ -368,7 +417,13 @@ export default function useScheduleForm({
   } else if (belowFloor && minIntervalMinutes != null) {
     cadenceError = localize('com_ui_schedule_min_interval', { minutes: minIntervalMinutes });
   }
-  const canSubmit = cronIsValid && daysAreValid && !belowFloor && !isLoading;
+  const canSubmit =
+    cronIsValid &&
+    daysAreValid &&
+    !belowFloor &&
+    !isLoading &&
+    // Something to allow, and nothing allowed yet: the schedule would only be refused its tools.
+    !(authorizes && authorization.owed && authorization.value == null);
 
   /** The offset disambiguates two similar names, which matters now that the zone is
    *  something the user picks rather than the browser's own. */
@@ -388,6 +443,7 @@ export default function useScheduleForm({
     dismissFailure,
     canSubmit,
     mcpRecoveryOutcomes,
+    authorization: { enabled: authorizes, onChange: setAuthorization, unsaved: authorization.unsaved },
     values: { frequency, hour, minute, daysOfWeek, expression, timezone, selectedAgentId },
     prefersMeridiem,
     weekIndexes: weekdayIndexes,

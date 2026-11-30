@@ -33,6 +33,7 @@ export default function AgentConfig({
   channels,
   providers = NO_PROVIDERS,
   capabilitiesAction,
+  events,
 }: {
   instructionsPromptStatus?: InstructionsPromptStatus;
   onRetryInstructionsPrompt?: () => void;
@@ -43,6 +44,8 @@ export default function AgentConfig({
   /** Sits at the end of the Capabilities heading, the top of the column beside the history
    *  pane, such as the control that puts that pane away. */
   capabilitiesAction?: ReactNode;
+  /** The viewer's event subscriptions on the agent: what outside events start a run of it. */
+  events?: ReactNode;
 }) {
   const localize = useLocalize();
   const workspace = useWorkspace();
@@ -309,6 +312,9 @@ export default function AgentConfig({
       {/* CHANNELS: where else people can talk to the agent */}
       {channels}
 
+      {/* EVENTS: what outside events start a run of the agent */}
+      {events}
+
       {/* SUPPORT CONTACT */}
       <div className="mb-3 flex flex-col">
         <Label
@@ -402,6 +408,7 @@ export default function AgentConfig({
           <Section title={localize('com_agents_editor_access')}>
             <Rows>
               {channels}
+              {events}
               <div className="pb-2">
                 <RowHead label={localize('com_ui_support_contact')}>
                   {/* Both fields' messages share the heading line, so the inputs never move. */}

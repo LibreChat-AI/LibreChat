@@ -177,7 +177,7 @@ export default function Apps({
               edit();
             }}
           >
-            <Plus className="size-4" aria-hidden="true" />
+            <Plus className="size-theme-icon" aria-hidden="true" />
             {localize('com_ui_slack_apps_add')}
           </Button>
         )}
@@ -456,7 +456,7 @@ export default function Apps({
                           disabled={disabled || Boolean(form)}
                           onClick={() => onInstall(appId)}
                         >
-                          <Plus className="size-4" aria-hidden="true" />
+                          <Plus className="size-theme-icon" aria-hidden="true" />
                           {localize('com_ui_slack_workspaces_connect')}
                         </Button>
                       )}

@@ -63,6 +63,7 @@ import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { Section } from '~/components/Workspace/Page/Section';
 import { agentHistoryOpenAtom } from '~/store/agentEditor';
 import Failed from '~/components/Workspace/Page/Failed';
+import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import VersionPanel from './Version/VersionPanel';
 import { hasUnsavedEdits } from './Page/unsaved';
@@ -76,6 +77,7 @@ import AgentConfig from './AgentConfig';
 import AgentSelect from './AgentSelect';
 import AgentFooter from './AgentFooter';
 import ModelPanel from './ModelPanel';
+import Events from './Events/Events';
 import Channels from './Channels';
 
 /* Helpers */
@@ -198,6 +200,7 @@ export function composeAgentUpdatePayload(
     skill_authoring_enabled,
     skills_scope,
     memory_scope,
+    text_only,
     avatar_action: avatarActionState,
   } = data;
 
@@ -290,6 +293,7 @@ export function composeAgentUpdatePayload(
       skills_enabled,
       skill_authoring_enabled,
       skills_scope,
+      text_only,
       /** A hidden stale 'agent' scope must not survive disabling memory —
        *  runtime partitioning keys off memory_scope alone. */
       memory_scope: data.memory === true ? memory_scope : MemoryScope.user,
@@ -500,6 +504,14 @@ export default function AgentPanel() {
     permissionType: PermissionTypes.REMOTE_AGENTS,
     permission: Permissions.USE,
   });
+  const canUseEvents = useHasAccess({
+    permissionType: PermissionTypes.AGENT_EVENTS,
+    permission: Permissions.USE,
+  });
+  const canCreateEvents = useHasAccess({
+    permissionType: PermissionTypes.AGENT_EVENTS,
+    permission: Permissions.CREATE,
+  });
   const { showToast } = useToastContext();
   const {
     activePanel,
@@ -566,14 +578,14 @@ export default function AgentPanel() {
    *  the editor for a linked agent even without ACL EDIT on it. */
   const hasEditorAccess = canEdit || user?.role === SystemRoles.ADMIN;
 
+  const isPersistedAgent = Boolean(current_agent_id) && !isEphemeralAgent(current_agent_id);
   const expandedAgentQuery = useGetExpandedAgentByIdQuery(current_agent_id ?? '', {
-    enabled: !isEphemeralAgent(current_agent_id) && hasEditorAccess && !permissionsLoading,
+    enabled: isPersistedAgent && hasEditorAccess && !permissionsLoading,
   });
 
   const agentQuery =
     hasEditorAccess && expandedAgentQuery.data ? expandedAgentQuery : basicAgentQuery;
 
-  const isPersistedAgent = Boolean(current_agent_id) && !isEphemeralAgent(current_agent_id);
   /** `instructionsPrompt` only ever arrives on the expanded query. A persisted,
    *  editable agent stays in a disabled loading (or error) state here until that
    *  query resolves, instead of briefly reading a linked agent as unlinked. */
@@ -710,6 +722,11 @@ export default function AgentPanel() {
     [getValues, uploadAvatarMutation],
   );
   const agent_id = useWatch({ control, name: 'id' });
+  const selectionReady = !isPersistedAgent || agent_id === current_agent_id;
+  // The builder's fields subscribe after reset installs this selection's values.
+  const basicFailed = basicAgentQuery.isError && !basicAgentQuery.data;
+  const selectionFailed = !selectionReady && (basicFailed || instructionsPromptStatus === 'error');
+  const selectionLoading = !selectionReady && !selectionFailed;
   /** What to do once the next save has landed, such as opening a chat with what was
    *  just stored. Cleared when that save fails or never starts. */
   const afterSaveRef = useRef<((agentId: string) => void) | null>(null);
@@ -938,6 +955,9 @@ export default function AgentPanel() {
 
   const onSubmit = useCallback(
     async (data: AgentForm) => {
+      if (!selectionReady) {
+        return;
+      }
       const tools = Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)]));
 
       /** A persisted agent whose expanded query hasn't resolved (or failed) carries no
@@ -1040,6 +1060,7 @@ export default function AgentPanel() {
       instructionsPromptStatus,
       models,
       isProviderReady,
+      selectionReady,
       update,
       showToast,
       startupConfig,
@@ -1084,10 +1105,30 @@ export default function AgentPanel() {
       />
     ) : null;
 
+  /** Each user of the agent subscribes it for themselves, so editing it is not required. */
+  const eventsSection =
+    activePanel === Panel.builder &&
+    !agentQuery.isInitialLoading &&
+    Boolean(user?.id) &&
+    canUseAgents &&
+    canUseEvents ? (
+      <Events
+        agentId={isPersistedAgent ? current_agent_id! : undefined}
+        canCreate={canCreateEvents}
+      />
+    ) : null;
+
   const formRef = useRef<HTMLFormElement>(null);
   const queryClient = useQueryClient();
   const agentName = useWatch({ control, name: 'name' });
   const loading = agentQuery.isInitialLoading;
+  const selectionError = selectionFailed ? (
+    <LoadError
+      messageKey="com_agents_error_title"
+      onRetry={basicFailed ? () => void basicAgentQuery.refetch() : retryInstructionsPrompt}
+      retrying={basicFailed ? basicAgentQuery.isFetching : expandedAgentQuery.isFetching}
+    />
+  ) : null;
   const isSaving =
     create.isLoading ||
     update.isLoading ||
@@ -1188,7 +1229,7 @@ export default function AgentPanel() {
       setCurrentAgentId={setCurrentAgentId}
       selectedAgentId={agentQuery.isInitialLoading ? null : (current_agent_id ?? null)}
       defaultStatefulCodeEnvironment={defaultStatefulCodeEnvironment}
-      instructionsPromptReady={instructionsPromptStatus === 'ready'}
+      formReady={!permissionsLoading && instructionsPromptStatus === 'ready'}
     />
   );
   const modelPanel = (
@@ -1220,7 +1261,7 @@ export default function AgentPanel() {
       })}
     </>
   );
-  const footer = canEditAgent && !agentQuery.isInitialLoading && (
+  const footer = canEditAgent && selectionReady && !agentQuery.isInitialLoading && (
     <AgentFooter
       formId={formId}
       save={saveState}
@@ -1236,7 +1277,7 @@ export default function AgentPanel() {
   );
 
   if (workspace) {
-    const editable = canEditAgent && !loading;
+    const editable = canEditAgent && selectionReady && !loading;
     /* One page, two panes. The form is the build pane; the preview beside it mirrors what
        is typed and hands off to a real chat. The banners sit above both, so neither pane's
        first line moves when one appears. */
@@ -1273,7 +1314,8 @@ export default function AgentPanel() {
               {/* A page reaches other agents through its list, so the switcher stays only for
                 the form state it loads. */}
               <div className="hidden">{agentSelect}</div>
-              {loading && <PageLoading />}
+              {(loading || selectionLoading) && <PageLoading />}
+              {selectionError}
               {!canEditAgent && !loading && (
                 <div data-agent-columns="">
                   <div className="col-span-full flex flex-col items-center gap-4 py-8">
@@ -1286,6 +1328,9 @@ export default function AgentPanel() {
                     {channelsSection != null && (
                       <div className="w-full max-w-md">{channelsSection}</div>
                     )}
+                    {eventsSection != null && (
+                      <div className="w-full max-w-md">{eventsSection}</div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1294,6 +1339,7 @@ export default function AgentPanel() {
                   instructionsPromptStatus={instructionsPromptStatus}
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
                   channels={channelsSection}
+                  events={eventsSection}
                   providers={providers}
                   capabilitiesAction={historyToggle}
                 />
@@ -1384,12 +1430,14 @@ export default function AgentPanel() {
                   disabled={agentQuery.isInitialLoading}
                   aria-label={localize('com_ui_create_new_agent')}
                 >
-                  <Plus className="me-1 h-4 w-4" aria-hidden="true" />
+                  <Plus className="size-theme-icon me-1" aria-hidden="true" />
                   {localize('com_ui_create_new_agent')}
                 </Button>
                 <Button
                   variant="submit"
-                  disabled={isEphemeralAgent(agent_id) || agentQuery.isInitialLoading}
+                  disabled={
+                    !selectionReady || isEphemeralAgent(agent_id) || agentQuery.isInitialLoading
+                  }
                   onClick={(e) => {
                     e.preventDefault();
                     handleSelectAgent();
@@ -1401,7 +1449,8 @@ export default function AgentPanel() {
               </div>
             )}
           </div>
-          {agentQuery.isInitialLoading && <AgentPanelSkeleton />}
+          {(agentQuery.isInitialLoading || selectionLoading) && <AgentPanelSkeleton />}
+          {selectionError}
           {!canEditAgent && !agentQuery.isInitialLoading && (
             <div
               className={
@@ -1424,22 +1473,29 @@ export default function AgentPanel() {
             </div>
           )}
           {canEditAgent &&
+            selectionReady &&
             !agentQuery.isInitialLoading &&
             activePanel === Panel.model &&
             modelPanel}
-          {canEditAgent && !agentQuery.isInitialLoading && activePanel === Panel.builder && (
-            <AgentConfig
-              instructionsPromptStatus={instructionsPromptStatus}
-              onRetryInstructionsPrompt={retryInstructionsPrompt}
-              channels={channelsSection}
-              providers={providers}
-            />
-          )}
+          {canEditAgent &&
+            selectionReady &&
+            !agentQuery.isInitialLoading &&
+            activePanel === Panel.builder && (
+              <AgentConfig
+                instructionsPromptStatus={instructionsPromptStatus}
+                onRetryInstructionsPrompt={retryInstructionsPrompt}
+                channels={channelsSection}
+                events={eventsSection}
+                providers={providers}
+              />
+            )}
           {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
           {!canEditAgent && channelsSection}
-          {canEditAgent && !agentQuery.isInitialLoading && activePanel === Panel.advanced && (
-            <AdvancedPanel />
-          )}
+          {!canEditAgent && eventsSection}
+          {canEditAgent &&
+            selectionReady &&
+            !agentQuery.isInitialLoading &&
+            activePanel === Panel.advanced && <AdvancedPanel />}
         </div>
         {footer}
       </form>

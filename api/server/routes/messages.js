@@ -8,7 +8,7 @@ const {
   stripReasoningLabelMetadata,
 } = require('librechat-data-provider');
 const {
-  unescapeLaTeX,
+  handleArtifactEdit,
   countTokens,
   sendFeedbackScore,
   traceIdForMessage,
@@ -26,7 +26,7 @@ const {
   mergeUserSubmittedPaths,
   mergeUserSubmittedMessageFieldPaths,
   isContentFilterError,
-  withoutTraceRefs,
+  withoutServerRecords,
   createPrivateTextView,
   stripPrivateMessageFields,
   applyForcedRetention,
@@ -421,6 +421,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
         interfaceConfig: req?.config?.interfaceConfig,
       },
       conversationId: sourceMessage.conversationId,
+      messageId: savedMessage.messageId,
     });
 
     res.status(201).json(withMessageToolCallPreviews(req, toClientMessage(savedMessage)));
@@ -433,120 +434,22 @@ router.post('/branch', configMiddleware, async (req, res) => {
   }
 });
 
-router.post('/artifact/:messageId', configMiddleware, async (req, res) => {
-  try {
-    const { messageId } = req.params;
-    const { index, original, updated } = req.body;
-
-    if (typeof index !== 'number' || index < 0 || original == null || updated == null) {
-      return res.status(400).json({ error: 'Invalid request parameters' });
-    }
-
-    assertStoredMessageMutationAllowed(req.config?.filters, { original, updated });
-
-    const message = await db.getMessage({ user: req.user.id, messageId });
-    if (!message) {
-      return res.status(404).json({ error: 'Message not found' });
-    }
-
-    if (await rejectSubagentThreadWrite(req, res, message.conversationId)) {
-      return;
-    }
-
-    const artifacts = findAllArtifacts(message);
-    if (index >= artifacts.length) {
-      return res.status(400).json({ error: 'Artifact index out of bounds' });
-    }
-
-    // Unescape LaTeX preprocessing done by the frontend
-    // The frontend escapes $ signs for display, but the database has unescaped versions
-    const unescapedOriginal = unescapeLaTeX(original);
-    const unescapedUpdated = unescapeLaTeX(updated);
-
-    const targetArtifact = artifacts[index];
-    let updatedText = null;
-
-    if (targetArtifact.source === 'content') {
-      const part = message.content[targetArtifact.partIndex];
-      updatedText = replaceArtifactContent(
-        part.text,
-        targetArtifact,
-        unescapedOriginal,
-        unescapedUpdated,
-      );
-      if (updatedText) {
-        part.text = updatedText;
-      }
-    } else {
-      updatedText = replaceArtifactContent(
-        message.text,
-        targetArtifact,
-        unescapedOriginal,
-        unescapedUpdated,
-      );
-      if (updatedText) {
-        message.text = updatedText;
-      }
-    }
-
-    if (!updatedText) {
-      return res.status(400).json({ error: 'Original content not found in target artifact' });
-    }
-
-    const filteredArtifact =
-      targetArtifact.source === 'content'
-        ? { content: [{ text: updatedText }] }
-        : { text: updatedText };
-    assertStoredMessageMutationAllowed(req.config?.filters, filteredArtifact);
-
-    const reqCtx = {
-      userId: req?.user?.id,
-      isTemporary: message.isTemporary,
-      expiredAt: message.expiredAt,
-      interfaceConfig: req?.config?.interfaceConfig,
-    };
-    const context = 'POST /api/messages/artifact/:messageId';
-    const savedMessage = await db.saveMessage(
-      reqCtx,
-      {
-        messageId,
-        conversationId: message.conversationId,
-        text: message.text,
-        content: message.content,
-        userSubmittedPaths: mergeUserSubmittedPaths(
-          message.userSubmittedPaths,
-          targetArtifact.source === 'content'
-            ? `/content/${targetArtifact.partIndex}/text`
-            : '/text',
-        ),
-        user: req.user.id,
-      },
-      { context },
-    );
-    await applyForcedRetention(retentionStore, {
-      ctx: reqCtx,
-      conversationId: message.conversationId,
-    });
-
-    res.status(200).json(
-      withMessageToolCallPreviews(
-        req,
-        {
-          conversationId: savedMessage.conversationId,
-          content: savedMessage.content,
-          text: savedMessage.text,
-        },
-        message.attachments,
-      ),
-    );
-  } catch (error) {
-    if (isContentFilterError(error)) {
-      return res.status(error.statusCode).json(error.body);
-    }
-    logger.error('Error editing artifact:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+const artifactEditDeps = {
+  getMessage: db.getMessage,
+  saveMessage: db.saveMessage,
+  rejectSubagentThreadWrite,
+  assertStoredMessageMutationAllowed,
+  findAllArtifacts,
+  replaceArtifactContent,
+  mergeUserSubmittedPaths,
+  applyForcedRetention,
+  retentionStore,
+  withMessageToolCallPreviews,
+  isContentFilterError,
+};
+router.post('/artifact/:messageId', configMiddleware, (req, res) =>
+  handleArtifactEdit(req, res, artifactEditDeps),
+);
 
 router.get('/:conversationId', prepareMessageRequestValidation, async (req, res) => {
   try {
@@ -585,8 +488,11 @@ router.post('/:conversationId', storedMessageMutationMiddleware, async (req, res
     if (await rejectSubagentThreadWrite(req, res, req.params.conversationId)) {
       return;
     }
-    /** Trace sampling fields are ownership claims only the server writes. */
-    const message = withoutTraceRefs({ ...req.body, conversationId: req.params.conversationId });
+    /** Trace sampling and what started a turn are records only the server writes. */
+    const message = withoutServerRecords({
+      ...req.body,
+      conversationId: req.params.conversationId,
+    });
     delete message.isUserSubmitted;
     delete message.userSubmittedPaths;
     delete message.userSubmittedMessageFieldPaths;

@@ -3,6 +3,7 @@ const {
   reportLocatorTraversalFailure,
   isEnabled,
   GenerationJobManager,
+  createBackgroundChildAbortGuard,
   TERMINAL_PUBLICATION_RECONNECT_ERROR,
   hasPersistableAbortContent,
   announceStoppedReply,
@@ -11,6 +12,8 @@ const {
   isPendingActionStale,
   toClientPendingAction,
   getGenerationElapsedMs,
+  isTemporaryGeneration,
+  getJoblessStatus,
   isHITLEnabled,
   captureAgentCheckpointGeneration,
   deleteAgentCheckpoint,
@@ -24,7 +27,7 @@ const {
   isAgentTriggerRequest,
   exemptAgentTriggerFromIpLimiter,
   captureScheduleFireContext,
-  exemptFromUserLimiter: exemptScheduleFromUserLimiter,
+  exemptTriggerFromUserLimiter,
   detectGenerationRetry,
   isConfirmedGenerationRetry,
   generationRetryProbeLimiter,
@@ -40,7 +43,7 @@ const {
   requireJwtAuth,
   requireTermsAcceptance,
   messageIpLimiter,
-  configMiddleware,
+  strictConfigMiddleware,
   messageUserLimiter,
   loadStreamKeepaliveMs,
 } = require('~/server/middleware');
@@ -78,6 +81,7 @@ const {
   cancelOwnerBackgroundResponse,
 } = require('~/server/services/Responses');
 const management = require('./management');
+const conversations = require('./conversations');
 const skills = require('./skills');
 const openai = require('./openai');
 const { v1 } = require('./v1');
@@ -111,28 +115,15 @@ function sendGenerationJson(res, status, body, generationProtocolVersion) {
 }
 
 async function sendJoblessStatus(req, res, conversationId) {
-  // The default completeJob path deletes the job record immediately, so the
-  // jobless branch IS the common reload-after-terminal case — parked steers
-  // live under their own bounded-TTL key and authorize from their stored owner.
-  const requestedProtocolVersion = getRequestedGenerationProtocol(req);
-  const claimed = await GenerationJobManager.steering.claimDetailed(
+  const status = await getJoblessStatus(
+    GenerationJobManager,
     conversationId,
-    {
-      userId: req.user.id,
-      tenantId: req.user.tenantId,
-    },
-    requestedProtocolVersion,
+    req.user,
+    getRequestedGenerationProtocol(req),
+    getServerGenerationProtocol(),
   );
-  const generationProtocolVersion = Math.min(
-    requestedProtocolVersion,
-    claimed.steers.length > 0 ? claimed.generationProtocolVersion : getServerGenerationProtocol(),
-  );
-  res.set(GENERATION_PROTOCOL_HEADER, String(generationProtocolVersion));
-  return res.json({
-    active: false,
-    generationProtocolVersion,
-    ...(claimed.steers.length > 0 && { unrecoveredSteers: claimed.steers }),
-  });
+  res.set(GENERATION_PROTOCOL_HEADER, String(status.generationProtocolVersion));
+  return res.json(status);
 }
 
 const router = express.Router();
@@ -152,6 +143,7 @@ router.use('/v1/responses', responses);
  */
 router.use('/v1/agents', management);
 router.use('/v1/skills', skills);
+router.use('/v1/conversations', conversations);
 
 /**
  * OpenAI-compatible API routes (API key authentication handled in route file)
@@ -174,10 +166,10 @@ const privateTextIngress = createPrivateTextIngress({
   getLegacyPii: (req) => req.config?.messageFilter?.pii,
   getKey: () => process.env.CREDS_KEY ?? '',
 });
-const chatConfigMiddleware = unless((req) => req.config != null, configMiddleware);
+const chatConfigMiddleware = strictConfigMiddleware;
 router.use(
   '/chat',
-  unless((req) => !isPreDenialTextSubmission(req), configMiddleware),
+  unless((req) => !isPreDenialTextSubmission(req), strictConfigMiddleware),
   unless((req) => !isPrivateTextChatSubmission(req), privateTextIngress),
 );
 router.use(checkBan);
@@ -361,7 +353,7 @@ router.get('/chat/stream/:streamId', async (req, res) => {
     res.end();
   };
 
-  const onError = (error) => {
+  const onError = (error, conversation) => {
     if (!res.writableEnded) {
       streamTelemetry.recordErrorEventEmitted();
       if (error === TERMINAL_PUBLICATION_RECONNECT_ERROR) {
@@ -372,7 +364,7 @@ router.get('/chat/stream/:streamId', async (req, res) => {
         res.destroy();
         return;
       }
-      writeEvent({ error, generationProtocolVersion }, { eventName: 'error' });
+      writeEvent({ error, generationProtocolVersion, conversation }, { eventName: 'error' });
       res.end();
     }
   };
@@ -495,7 +487,7 @@ router.get('/chat/active', async (req, res) => {
  * @access Private
  * @returns { active, streamId, status, aggregatedContent, createdAt, resumeState }
  */
-router.get('/chat/status/:conversationId', async (req, res) => {
+router.get('/chat/status/:conversationId', chatConfigMiddleware, async (req, res) => {
   const { conversationId } = req.params;
   const requestProtocolVersion = negotiateRequestGenerationProtocol(req);
 
@@ -596,6 +588,7 @@ router.get('/chat/status/:conversationId', async (req, res) => {
 
   res.json({
     active: isActive,
+    terminalOutcome: GenerationJobManager.getJobTerminalOutcome(job),
     generationProtocolVersion,
     ...(unrecoveredSteers && { unrecoveredSteers }),
     streamId: conversationId,
@@ -603,7 +596,7 @@ router.get('/chat/status/:conversationId', async (req, res) => {
     aggregatedContent: resumeState?.aggregatedContent ?? [],
     createdAt: job.createdAt,
     elapsedMs: getGenerationElapsedMs(job),
-    isTemporary: job.metadata?.isTemporary === true,
+    isTemporary: isTemporaryGeneration(req, job.metadata),
     resumeState,
     // Surface the live pending approval so a client rebuilding from /chat/status
     // (reload / cross-replica) has the action id + payload to render and submit
@@ -622,6 +615,12 @@ router.get('/chat/status/:conversationId', async (req, res) => {
  * @access Private
  * @description Mounted before chatRouter to bypass buildEndpointOption middleware
  */
+router.post(
+  '/chat/abort',
+  createBackgroundChildAbortGuard({
+    getJob: (streamId) => GenerationJobManager.getJob(streamId),
+  }),
+);
 router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
   logger.debug(`[AgentStream] ========== ABORT ENDPOINT HIT ==========`);
   logger.debug(`[AgentStream] Method: ${req.method}, Path: ${req.path}`);
@@ -917,6 +916,7 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
             try {
               const persistedResponse = await saveMessage(messageContext, responseMessage, {
                 context: 'api/server/routes/agents/index.js - abort endpoint',
+                requireParent: abortPersistencePlan.requireParent,
               });
               if (!persistedResponse) {
                 throw new Error('Abort response was not persisted');
@@ -940,6 +940,7 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
                     content,
                     attachments: responseMessage.attachments,
                   },
+                  finalEvent: pendingAbortResult.finalEvent,
                   appendMessageIds: [persistedRequestId, persistedResponse._id],
                   context: 'api/server/routes/agents/index.js - abort reply stamp',
                 },
@@ -1223,7 +1224,7 @@ router.post(
   AgentQueuedTurnEnqueueController,
 );
 router.post(
-  '/chat/queued-turns/v2',
+  ['/chat/queued-turns/v2', '/chat/queued-turns/v3'],
   chatConfigMiddleware,
   ...steerLimiters,
   createMessageFilterPii({
@@ -1254,14 +1255,14 @@ chatRouter.use(chatConfigMiddleware);
 if (useMessageIpLimiter || useMessageUserLimiter) {
   chatRouter.use(
     unless(
-      (req) => exemptAgentTriggerFromIpLimiter(req) || exemptScheduleFromUserLimiter(req),
+      (req) => exemptAgentTriggerFromIpLimiter(req) || exemptTriggerFromUserLimiter(req),
       generationRetryProbeLimiter,
     ),
   );
   chatRouter.use(detectGenerationRetry);
   chatRouter.use(
     unless(
-      (req) => exemptAgentTriggerFromIpLimiter(req) || exemptScheduleFromUserLimiter(req),
+      (req) => exemptAgentTriggerFromIpLimiter(req) || exemptTriggerFromUserLimiter(req),
       generationRetryLimiter,
     ),
   );
@@ -1274,7 +1275,7 @@ if (useMessageIpLimiter) {
 if (useMessageUserLimiter) {
   chatRouter.use(
     unless(
-      (req) => exemptScheduleFromUserLimiter(req) || isConfirmedGenerationRetry(req),
+      (req) => exemptTriggerFromUserLimiter(req) || isConfirmedGenerationRetry(req),
       messageUserLimiter,
     ),
   );

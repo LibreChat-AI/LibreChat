@@ -19,6 +19,7 @@ import useScheduleForm from './form';
 import { FORM_ID } from './values';
 import Cadence from './Cadence';
 import Fields from './Fields';
+import Tools from './Tools';
 import State from './State';
 import Menu from './Menu';
 import '~/components/Workspace/Page/page.css';
@@ -126,13 +127,15 @@ function ScheduleEditor({
     state = 'failed';
   } else if (invalid) {
     state = 'invalid';
-  } else if (isDirty) {
+  } else if (isDirty || (f.authorization.enabled && f.authorization.unsaved)) {
     state = 'unsaved';
   } else if (isNew) {
     state = 'new';
   }
   const saveLabel = localize(isNew ? 'com_ui_create' : 'com_ui_save');
-  const saveDisabled = !f.canSubmit || (!isNew && !isDirty);
+  /** An authorization chosen alone is something to save, though no field of the form moved. */
+  const pending = isDirty || (f.authorization.enabled && f.authorization.unsaved);
+  const saveDisabled = !f.canSubmit || (!isNew && !pending);
   const heading = localize(isNew ? 'com_ui_schedule_new' : 'com_ui_schedule_edit');
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);
 
@@ -215,6 +218,7 @@ function ScheduleEditor({
               </div>
               <div data-page-side="">
                 <Cadence f={f} />
+                <Tools f={f} />
                 {current != null && !isNew && (
                   <State
                     schedule={current}

@@ -7,6 +7,7 @@ import useScheduleForm from './form';
 import { FORM_ID } from './values';
 import Cadence from './Cadence';
 import Fields from './Fields';
+import Tools from './Tools';
 
 interface ScheduleDialogProps {
   open: boolean;
@@ -56,6 +57,7 @@ export default function ScheduleDialog({
             />
             <Fields f={f} dialog={true} />
             <Cadence f={f} dialog={true} />
+            <Tools f={f} />
           </form>
         }
         buttons={

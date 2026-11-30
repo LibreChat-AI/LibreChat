@@ -52,12 +52,12 @@ jest.mock('~/models', () => {
     deleteAllUserMemories: jest.fn().mockResolvedValue(undefined),
     deleteSchedulesByUser: jest.fn().mockResolvedValue(undefined),
     deleteTransactions: jest.fn().mockResolvedValue(undefined),
-    deleteAclEntries: jest.fn().mockResolvedValue(undefined),
+    deleteAclEntriesForUser: jest.fn().mockResolvedValue(undefined),
     deleteUserChatProjects: jest.fn().mockResolvedValue(0),
     deleteUserToolFavorites: jest.fn().mockResolvedValue(0),
     cancelUserToolFavoriteDeletion: jest.fn().mockResolvedValue(undefined),
     deleteRefreshTokenBridges: jest.fn().mockResolvedValue(undefined),
-    deleteAllAgentQueuedTurnsForUser: jest.fn().mockResolvedValue(0),
+    deleteQueuedTurnsForUser: jest.fn().mockResolvedValue(0),
     findUserErasableMCPServers: jest.fn().mockResolvedValue([]),
     deleteMCPServersWithAcl: jest.fn().mockResolvedValue(0),
     updateUserPlugins: jest.fn(),
@@ -71,7 +71,7 @@ jest.mock('~/models', () => {
     deleteUserSkills: jest.fn().mockResolvedValue(undefined),
     deleteUserCodeEnvironments: jest.fn().mockResolvedValue(undefined),
     deleteMessages: jest.fn().mockResolvedValue(undefined),
-    deleteBalances: jest.fn().mockResolvedValue(undefined),
+    deleteBalancesForUser: jest.fn().mockResolvedValue(undefined),
     deleteActions: jest.fn().mockResolvedValue(undefined),
     deletePresets: jest.fn().mockResolvedValue(undefined),
     deleteUserKey: jest.fn().mockResolvedValue(undefined),
@@ -211,6 +211,7 @@ const {
 const { verifyEmail, resendVerificationEmail } = require('~/server/services/AuthService');
 const { updateUserPluginAuth, deleteUserPluginAuth } = require('~/server/services/PluginService');
 const { webSearchSelectionFields } = require('@librechat/data-schemas');
+const { PUBLIC_USER_RESPONSE_FIELDS } = require('@librechat/api');
 
 describe('updateUserPluginsController', () => {
   const mockRes = {
@@ -525,6 +526,7 @@ describe('getUserController', () => {
     expect(sentUser).not.toHaveProperty('openidTokens');
     expect(sentUser).not.toHaveProperty('tokenset');
     expect(sentUser).not.toHaveProperty('safeLookingRuntimeField');
+    expect(Object.keys(sentUser).sort()).toEqual([...PUBLIC_USER_RESPONSE_FIELDS].sort());
   });
 });
 

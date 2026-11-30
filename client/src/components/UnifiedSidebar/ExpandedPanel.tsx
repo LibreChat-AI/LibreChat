@@ -14,6 +14,7 @@ import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import Credits from '~/components/Balance/Credits';
 import { useLocalize } from '~/hooks';
 import './navigation.css';
 import { workspacePanel } from '~/components/Workspace/presentation';
@@ -242,7 +243,8 @@ function ExpandedPanel({
         ))}
       </div>
 
-      <div className="mt-auto shrink-0">
+      <div className="mt-auto flex shrink-0 flex-col gap-2">
+        <Credits />
         <Suspense fallback={<Skeleton className="h-9 w-9 rounded-lg" />}>
           <AccountSettings collapsed={!showLabels} />
         </Suspense>

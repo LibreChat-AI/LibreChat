@@ -1,9 +1,10 @@
 import { Constants, ContentTypes } from 'librechat-data-provider';
-import type { TMessage, TActivityLabelEvent, TMessageContentParts } from 'librechat-data-provider';
+import type { TMessage, TActivityLabelEvent, StoredContentPart } from 'librechat-data-provider';
 import { findResponseMessageIndex } from '../steer';
 import { hasParallelLanes } from '../lanes';
+import { sameItems } from '../same';
 
-type ActivityLabelPart = Extract<TMessageContentParts, { type: ContentTypes.ACTIVITY_LABEL }> & {
+type ActivityLabelPart = Extract<StoredContentPart, { type: ContentTypes.ACTIVITY_LABEL }> & {
   activity_label_type?: 'phase';
   activity_start_index?: number;
   activity_end_index?: number;
@@ -14,13 +15,13 @@ type ActivityLabelPart = Extract<TMessageContentParts, { type: ContentTypes.ACTI
 export type ActivityPhaseSegment =
   | {
       type: 'content';
-      content: Array<TMessageContentParts | undefined>;
+      content: Array<StoredContentPart | undefined>;
       contentIndices: number[];
       startIndex: number;
     }
   | {
       type: 'phase';
-      content: Array<TMessageContentParts | undefined>;
+      content: Array<StoredContentPart | undefined>;
       contentIndices: number[];
       startIndex: number;
       labelPart: ActivityLabelPart;
@@ -36,7 +37,53 @@ export type ActivityPhaseSegment =
       live?: boolean;
     };
 
-function isVisibleContentPart(part: TMessageContentParts | undefined): boolean {
+function sameSegment(a: ActivityPhaseSegment, b: ActivityPhaseSegment): boolean {
+  if (
+    a.type !== b.type ||
+    a.startIndex !== b.startIndex ||
+    !sameItems(a.content, b.content) ||
+    !sameItems(a.contentIndices, b.contentIndices)
+  ) {
+    return false;
+  }
+  if (a.type !== 'phase' || b.type !== 'phase') {
+    return true;
+  }
+  return (
+    a.labelPart === b.labelPart &&
+    a.labelIndex === b.labelIndex &&
+    a.hasContent === b.hasContent &&
+    a.synthesized === b.synthesized &&
+    a.live === b.live
+  );
+}
+
+/**
+ * Carries the segments of the previous grouping over into the next one wherever a segment at the
+ * same position came out the same: same parts by identity, same indexes, same marker. A streamed
+ * update changes the tail of a message, so every settled segment keeps the object it had, and a
+ * component memoized on its segment is skipped. Returns `previous` itself when nothing changed.
+ */
+export function shareActivitySegments(
+  previous: ActivityPhaseSegment[] | undefined,
+  next: ActivityPhaseSegment[],
+): ActivityPhaseSegment[] {
+  if (previous == null) {
+    return next;
+  }
+  let reused = 0;
+  const shared = next.map((segment, index) => {
+    const earlier = previous[index];
+    if (earlier != null && sameSegment(earlier, segment)) {
+      reused += 1;
+      return earlier;
+    }
+    return segment;
+  });
+  return reused === next.length && previous.length === next.length ? previous : shared;
+}
+
+function isVisibleContentPart(part: StoredContentPart | undefined): boolean {
   return (
     part != null &&
     !(
@@ -47,7 +94,7 @@ function isVisibleContentPart(part: TMessageContentParts | undefined): boolean {
 }
 
 function isLogicallyEarlierPhaseMarker(
-  parts: ReadonlyArray<TMessageContentParts | undefined>,
+  parts: ReadonlyArray<StoredContentPart | undefined>,
   index: number,
 ): boolean {
   const part = parts[index];
@@ -79,7 +126,7 @@ function isLogicallyEarlierPhaseMarker(
 }
 
 function findLateActivityLabelsConsumedByPhase(
-  parts: ReadonlyArray<TMessageContentParts | undefined>,
+  parts: ReadonlyArray<StoredContentPart | undefined>,
 ): Set<number> {
   const consumed = new Set<number>();
   let earliestPhaseEnd: number | undefined;
@@ -109,7 +156,7 @@ export function isPhaseActivityLabel(part: ActivityLabelPart | undefined): boole
 }
 
 export function getBatchActivityLabelPart(
-  part: TMessageContentParts | undefined,
+  part: StoredContentPart | undefined,
 ): ActivityLabelPart | undefined {
   const label = getActivityLabelPart(part);
   return label != null && !isPhaseActivityLabel(label) ? label : undefined;
@@ -117,7 +164,7 @@ export function getBatchActivityLabelPart(
 
 /** Returns the activity-label content part when `part` is one, else undefined. */
 export function getActivityLabelPart(
-  part: TMessageContentParts | undefined,
+  part: StoredContentPart | undefined,
 ): ActivityLabelPart | undefined {
   return part?.type === ContentTypes.ACTIVITY_LABEL ? (part as ActivityLabelPart) : undefined;
 }
@@ -160,7 +207,7 @@ const SUBSTANTIAL_TEXT_CHARS = 200;
  */
 const MIN_FOLD_ACTIVITIES = 2;
 
-function textValue(part: TMessageContentParts | undefined): string {
+function textValue(part: StoredContentPart | undefined): string {
   if (part?.type !== ContentTypes.TEXT) {
     return '';
   }
@@ -197,7 +244,7 @@ function getActivityBlockTypes(): Set<string> {
  * a fold too, matching `SUBSTANTIAL_TEXT_CHARS`, so a card cannot swallow an
  * essay. Steers and existing phase markers end one because the server says so.
  */
-function isFoldBoundaryPart(part: TMessageContentParts | undefined): boolean {
+function isFoldBoundaryPart(part: StoredContentPart | undefined): boolean {
   if (part == null) {
     return false;
   }
@@ -222,7 +269,7 @@ function isFoldBoundaryPart(part: TMessageContentParts | undefined): boolean {
  * handoff call is never groupable, so a label covering only handoffs claims
  * nothing and renders standalone rather than heading a group.
  */
-function claimsActivity(part: TMessageContentParts | undefined): boolean {
+function claimsActivity(part: StoredContentPart | undefined): boolean {
   if (part == null) {
     return false;
   }
@@ -246,7 +293,7 @@ function claimsActivity(part: TMessageContentParts | undefined): boolean {
  * and subagents also retain their own cards: optimistic answers, child
  * progress and detached-thread navigation are not carried by the outer part.
  */
-function endsLiveSpan(part: TMessageContentParts | undefined): boolean {
+function endsLiveSpan(part: StoredContentPart | undefined): boolean {
   if (part?.type !== ContentTypes.TOOL_CALL) {
     return false;
   }
@@ -261,7 +308,7 @@ function endsLiveSpan(part: TMessageContentParts | undefined): boolean {
 }
 
 type FoldRun = {
-  content: Array<TMessageContentParts | undefined>;
+  content: Array<StoredContentPart | undefined>;
   contentIndices: number[];
 };
 
@@ -499,7 +546,7 @@ function synthesizeActivityFolds(
  * preserve feature-off UI; finalized empty markers only restore child order.
  */
 export function groupActivityPhases(
-  content: Array<TMessageContentParts | undefined> | undefined,
+  content: Array<StoredContentPart | undefined> | undefined,
   laneGroups?: ReadonlySet<number>,
   /** True while this message is the one the run is streaming into. */
   live = false,
@@ -550,7 +597,7 @@ export function groupActivityPhases(
   let cursor = 0;
   let definedPosition = 0;
   const collect = () => ({
-    content: [] as Array<TMessageContentParts | undefined>,
+    content: [] as Array<StoredContentPart | undefined>,
     contentIndices: [] as number[],
     hasContent: false,
   });
@@ -595,7 +642,7 @@ export function groupActivityPhases(
         if (segment.type !== 'content' && segment.type !== 'phase') {
           continue;
         }
-        const retainedContent: Array<TMessageContentParts | undefined> = [];
+        const retainedContent: Array<StoredContentPart | undefined> = [];
         const retainedIndices: number[] = [];
         for (
           let childPosition = 0;
@@ -715,7 +762,7 @@ export function groupActivityPhases(
  * the sequential and parallel content renderers so they stay in lockstep.
  */
 export function lastVisibleContentIdx(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
 ): number {
   const parts = content ?? [];
   const consumedLateActivityLabels = findLateActivityLabelsConsumedByPhase(parts);
@@ -750,7 +797,7 @@ export function lastVisibleContentIdx(
   return -1;
 }
 
-function isEmptyTextContentPart(part: TMessageContentParts | undefined): boolean {
+function isEmptyTextContentPart(part: StoredContentPart | undefined): boolean {
   return part?.type === ContentTypes.TEXT && textValue(part).length === 0;
 }
 
@@ -761,7 +808,7 @@ function isEmptyTextContentPart(part: TMessageContentParts | undefined): boolean
  * moving the cursor away from the visible part in either renderer.
  */
 export function lastCursorContentIdx(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
 ): number {
   const parts = content ?? [];
   const lastIdx = lastVisibleContentIdx(parts);
@@ -796,7 +843,7 @@ export function applyActivityLabelPart(message: TMessage, event: TActivityLabelE
     return message;
   }
   const content = Array.isArray(message.content) ? message.content : [];
-  const existing = getActivityLabelPart(content[index] as TMessageContentParts | undefined);
+  const existing = getActivityLabelPart(content[index] as StoredContentPart | undefined);
   const incoming = part as ActivityLabelPart;
   if (
     existing != null &&
@@ -812,7 +859,7 @@ export function applyActivityLabelPart(message: TMessage, event: TActivityLabelE
   if (existing != null && existing.pending !== true && part.pending === true) {
     return message;
   }
-  const nextContent = [...content] as TMessageContentParts[];
-  nextContent[index] = part as TMessageContentParts;
+  const nextContent = [...content] as StoredContentPart[];
+  nextContent[index] = part as StoredContentPart;
   return { ...message, content: nextContent };
 }

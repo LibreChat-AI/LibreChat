@@ -321,6 +321,8 @@ export interface AgentQueuedTurnMethods {
       admissionMode: 'warm' | 'ordinary';
       generationId?: string;
       generationCreatedAt?: number;
+      userMessageId?: string;
+      responseMessageId?: string;
       effectivePredecessorCreatedAt?: number;
       lineagePredecessorId?: string;
       settledAt: Date;
@@ -372,6 +374,7 @@ export interface AgentQueuedTurnMethods {
     deliveryKey: string;
   }) => Promise<boolean>;
   markAgentQueuedTurnMissingDeliveryRetired: (input: { deliveryKey: string }) => Promise<boolean>;
+  deleteQueuedTurnsForUser: (userId: string) => Promise<number>;
   deleteAllAgentQueuedTurnsForUser: (input: { user: Types.ObjectId }) => Promise<number>;
 }
 
@@ -2381,6 +2384,8 @@ export function createAgentQueuedTurnMethods(
       admissionMode: 'warm' | 'ordinary';
       generationId?: string;
       generationCreatedAt?: number;
+      userMessageId?: string;
+      responseMessageId?: string;
       effectivePredecessorCreatedAt?: number;
       lineagePredecessorId?: string;
       settledAt: Date;
@@ -2432,6 +2437,8 @@ export function createAgentQueuedTurnMethods(
               settledAt: input.settledAt,
               admissionId,
               admissionMode: input.admissionMode,
+              ...(input.userMessageId && { userMessageId: input.userMessageId }),
+              ...(input.responseMessageId && { responseMessageId: input.responseMessageId }),
               ...(generationId != null && { generationId }),
               ...(generationCreatedAt != null && { generationCreatedAt }),
               ...(effectivePredecessorCreatedAt != null && { effectivePredecessorCreatedAt }),
@@ -3157,6 +3164,10 @@ export function createAgentQueuedTurnMethods(
     );
   }
 
+  async function deleteQueuedTurnsForUser(userId: string) {
+    return deleteAllAgentQueuedTurnsForUser({ user: new mongoose.Types.ObjectId(userId) });
+  }
+
   async function deleteAllAgentQueuedTurnsForUser(input: {
     user: Types.ObjectId;
   }): Promise<number> {
@@ -3195,6 +3206,7 @@ export function createAgentQueuedTurnMethods(
     markAgentQueuedTurnDeliveryRetired,
     beginAgentQueuedTurnMissingDeliveryRetirement,
     markAgentQueuedTurnMissingDeliveryRetired,
+    deleteQueuedTurnsForUser,
     deleteAllAgentQueuedTurnsForUser,
   };
 }

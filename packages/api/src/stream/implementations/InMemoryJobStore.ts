@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import { logger } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
@@ -25,6 +26,7 @@ import type {
   ParkedSteerClaim,
   ScheduleCleanupScope,
   ScheduleProviderOwner,
+  ActiveJobFilter,
 } from '~/stream/interfaces/IJobStore';
 import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
@@ -35,6 +37,7 @@ import {
   STEER_ENQUEUE_QUEUE_FULL,
   STEER_ENQUEUE_RECEIPT_FULL,
   STEER_QUEUE_MAX_DEPTH,
+  REAPED_JOB_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
@@ -50,6 +53,7 @@ import { retainedScheduleReceipt } from '~/stream/internal/scheduleReceipts';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { retainScheduleMCPFailure } from '../scheduleFailure';
 import { toPendingSteer } from '~/stream/SteeringLifecycle';
+import { terminalOutcome } from '../terminalOutcome';
 
 /** Recovery window for parked steers (mirrors Redis's completed-job TTL). */
 export const PARKED_STEERS_TTL_MS: number = 5 * 60 * 1000;
@@ -150,6 +154,12 @@ interface ContentState {
  * - No chunk persistence needed - same instance handles generation and reconnects
  */
 export class InMemoryJobStore implements IJobStoreV2 {
+  private retireCompaction?: (job: SerializableJobData) => Promise<void>;
+
+  setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
+    this.retireCompaction = handler;
+  }
+
   readonly providerGuardedStatusTransitions = true as const;
   readonly providerStartOwnership = true as const;
   readonly providerTerminalPersistence = true as const;
@@ -217,7 +227,14 @@ export class InMemoryJobStore implements IJobStoreV2 {
   /** Latest per-stream epoch retained briefly after its job disappears. This
    * is also the conditional-create fence: a delayed queue drain must not treat
    * an empty job slot as proof that no intervening generation ran. */
-  private generationEpochs = new Map<string, { createdAt: number; expiresAt: number }>();
+  private generationEpochs = new Map<
+    string,
+    {
+      createdAt: number;
+      expiresAt: number;
+      terminal?: { userId: string; tenantId?: string; outcome: Agents.TerminalOutcome };
+    }
+  >();
 
   /**
    * Failsafe timeout (ms) for jobs stuck in "running" status. Mirrors
@@ -512,6 +529,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
       now,
       previousCreatedAt == null ? 0 : previousCreatedAt + 1,
       this.lastGenerationEpoch + 1,
+      // The Responses restart fence compares journaled epochs to process start.
+      safeInitialMetadata.endpoint === 'responses' &&
+        safeInitialMetadata.terminalPersistenceOwner === 'external'
+        ? Math.ceil(performance.timeOrigin)
+        : 0,
     );
     const replacedJobs: ReplacedGeneration[] = [];
     const replacedEpochs = new Set<number>();
@@ -553,6 +575,12 @@ export class InMemoryJobStore implements IJobStoreV2 {
       if (previousJob.providerDrained != null) {
         Object.defineProperty(replaced, 'providerDrained', {
           value: previousJob.providerDrained,
+          enumerable: false,
+        });
+      }
+      if (previousJob.completedAt != null) {
+        Object.defineProperty(replaced, 'completedAt', {
+          value: previousJob.completedAt,
           enumerable: false,
         });
       }
@@ -1091,6 +1119,18 @@ export class InMemoryJobStore implements IJobStoreV2 {
     this.idempotencyClaims.delete(key);
   }
 
+  async getTerminalOutcome(
+    streamId: string,
+    userId: string,
+    tenantId?: string,
+  ): Promise<Agents.TerminalOutcome | undefined> {
+    if (this.getRetainedGenerationEpoch(streamId) == null) return undefined;
+    const terminal = this.generationEpochs.get(streamId)?.terminal;
+    return terminal?.userId === userId && terminal.tenantId === tenantId
+      ? terminal.outcome
+      : undefined;
+  }
+
   async deleteJob(streamId: string, expectedCreatedAt?: number): Promise<boolean> {
     const job = this.jobs.get(streamId);
     if (!job || (expectedCreatedAt != null && job.createdAt !== expectedCreatedAt)) {
@@ -1098,6 +1138,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
     }
 
     this.retainGenerationEpoch(streamId, job.createdAt);
+    const retained = this.generationEpochs.get(streamId);
+    const outcome = terminalOutcome(job.status, job, job.finalEvent);
+    if (outcome && retained?.createdAt === job.createdAt) {
+      retained.terminal = { userId: job.userId, tenantId: job.tenantId, outcome };
+    }
     this.jobs.delete(streamId);
     this.contentState.delete(streamId);
     this.lastActivity.delete(streamId);
@@ -1132,6 +1177,15 @@ export class InMemoryJobStore implements IJobStoreV2 {
       }
       this.extendRecoveryLease(streamId, job, this.runningRecoveryLeaseExpiry(now));
     }
+  }
+
+  async touchJob(streamId: string, expectedCreatedAt: number): Promise<boolean> {
+    const job = this.jobs.get(streamId);
+    if (job?.createdAt !== expectedCreatedAt || job.status !== 'running') {
+      return false;
+    }
+    this.recordActivity(streamId, expectedCreatedAt);
+    return true;
   }
 
   async hasJob(streamId: string): Promise<boolean> {
@@ -1368,16 +1422,29 @@ export class InMemoryJobStore implements IJobStoreV2 {
             continue;
           }
           this.parkQueuedSteers(streamId, job, now);
-          if (job.preserveForScheduleReconcile === true) {
+          staleRunning++;
+          const retirement = job.compact ? this.retireCompaction : undefined;
+          if (job.preserveForScheduleReconcile || retirement) {
             job.status = 'error';
             job.completedAt = now;
-            job.error = 'Scheduled generation owner became unavailable';
+            job.error = job.preserveForScheduleReconcile
+              ? 'Scheduled generation owner became unavailable'
+              : REAPED_JOB_ERROR;
             job.steersClosed = true;
-            // Cancel the exact local owner before readers can observe retirement.
+            if (retirement) job.terminalHostActionPending = true;
             this.staleGenerationHandler?.(streamId, job.createdAt);
-            retainedRecovered++;
-          } else toDelete.push({ streamId, createdAt: job.createdAt });
-          staleRunning++;
+            if (retirement) {
+              // A rejected write leaves the exact generation in the host-action retry set.
+              await retirement(job);
+              if (!job.agentEventDeliveryKey)
+                await this.clearTerminalHostAction(streamId, job.createdAt);
+            }
+            if (job.preserveForScheduleReconcile || job.terminalHostActionPending) {
+              retainedRecovered++;
+              continue;
+            }
+          }
+          toDelete.push({ streamId, createdAt: job.createdAt });
         }
       }
     }
@@ -1413,16 +1480,34 @@ export class InMemoryJobStore implements IJobStoreV2 {
     return toDelete.length + retainedRecovered;
   }
 
+  /** Makes room at capacity. A finished job goes before any live one: evicting a running
+   * or paused generation ends a run somebody is still waiting on. A terminal job that still
+   * owes persistence, a host action, a schedule reconciliation or a provider drain is not
+   * finished, since its owner comes back for the record. */
   private async evictOldest(): Promise<void> {
     let oldestId: string | null = null;
     let oldestTime = Infinity;
+    let oldestFinishedId: string | null = null;
+    let oldestFinishedTime = Infinity;
 
     for (const [streamId, job] of this.jobs) {
       if (job.createdAt < oldestTime) {
         oldestTime = job.createdAt;
         oldestId = streamId;
       }
+      const live =
+        job.status === 'running' ||
+        job.status === 'requires_action' ||
+        job.terminalPersistencePending === true ||
+        job.terminalHostActionPending === true ||
+        job.preserveForScheduleReconcile === true ||
+        job.providerDrained === false;
+      if (!live && job.createdAt < oldestFinishedTime) {
+        oldestFinishedTime = job.createdAt;
+        oldestFinishedId = streamId;
+      }
     }
+    oldestId = oldestFinishedId ?? oldestId;
 
     if (oldestId) {
       logger.warn(`[InMemoryJobStore] Evicting oldest job: ${oldestId}`);
@@ -1476,8 +1561,12 @@ export class InMemoryJobStore implements IJobStoreV2 {
    * Returns conversation IDs of running jobs belonging to the user.
    * Also performs self-healing cleanup: removes stale entries for jobs that no longer exist.
    */
-  async getActiveJobIdsByUser(userId: string, tenantId?: string): Promise<string[]> {
-    return this.getJobIdsByUser(userId, tenantId, false);
+  async getActiveJobIdsByUser(
+    userId: string,
+    tenantId?: string,
+    accept?: ActiveJobFilter,
+  ): Promise<string[]> {
+    return this.getJobIdsByUser(userId, tenantId, false, accept);
   }
 
   async getCleanupBlockingJobIdsByUser(userId: string, tenantId?: string): Promise<string[]> {
@@ -1501,6 +1590,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
     userId: string,
     tenantId: string | undefined,
     includeUndrained: boolean,
+    accept?: ActiveJobFilter,
   ): string[] {
     const userKey = tenantId ? `${tenantId}:${userId}` : userId;
     const trackedIds = this.userJobMap.get(userKey);
@@ -1544,7 +1634,9 @@ export class InMemoryJobStore implements IJobStoreV2 {
         ) {
           continue;
         }
-        activeIds.push(streamId);
+        if (accept == null || accept(job)) {
+          activeIds.push(streamId);
+        }
       } else if (
         job.providerDrained !== false &&
         job.terminalPersistencePending !== true &&

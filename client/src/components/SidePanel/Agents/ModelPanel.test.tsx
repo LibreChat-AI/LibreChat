@@ -19,6 +19,31 @@ jest.mock('@librechat/client', () => ({
   Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
     <div role={role}>{children}</div>
   ),
+  Switch: ({
+    id,
+    checked,
+    onCheckedChange,
+    'aria-label': ariaLabel,
+  }: {
+    id?: string;
+    checked: boolean;
+    onCheckedChange: (value: boolean) => void;
+    'aria-label'?: string;
+  }) => (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      onClick={() => onCheckedChange(!checked)}
+    />
+  ),
+  HoverCard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardPortal: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  CircleHelpIcon: () => null,
   Button: ({
     children,
     onClick,
@@ -194,6 +219,28 @@ describe('ModelPanel', () => {
     expect(queryByRole('status')).toBeNull();
   });
 
+  it('declares the agent text-only from the switch below the model', () => {
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole, getByText } = render(
+      <TestForm
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        formRef={formRef}
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+      />,
+    );
+
+    const toggle = getByRole('switch', { name: 'com_ui_agent_text_only' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(getByText('com_ui_agent_text_only_info')).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(formRef.current?.getValues('text_only')).toBe(true);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(toggle);
+    expect(formRef.current?.getValues('text_only')).toBe(false);
+  });
+
   it('marks the view busy while the catalogue is still loading', () => {
     const { container } = render(
       <TestForm defaultProvider="custom" models={{}} modelsReady={false} />,
@@ -228,7 +275,7 @@ describe('ModelPanel', () => {
     expect(getByTestId('model-select')).toHaveTextContent('custom,other');
     expect(container.querySelector('label[for="provider"]')).not.toBeNull();
     expect(container.querySelector('#model')).toBeNull();
-    expect(container.querySelectorAll('label')).toHaveLength(1);
+    expect(container.querySelectorAll('label:not([for="agent-text-only"])')).toHaveLength(1);
     expect(queryByTestId('parameters-model')).toBeNull();
   });
 

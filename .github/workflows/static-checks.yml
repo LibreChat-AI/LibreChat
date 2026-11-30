@@ -20,6 +20,13 @@ on:
       - '.github/workflows/static-checks.yml'
       - '.github/actions/mongodb-binary/**'
       - '.husky/pre-push'
+      # Compose files and Dockerfiles sit outside the source trees above, and
+      # the container image name test below has to run when one of them changes.
+      - '**/Dockerfile*'
+      - '**/*compose*.yml'
+      - '**/*compose*.yaml'
+      - '**/*compose*.yml.example'
+      - 'rag.yml'
       - '!**.md'
   # The merge queue tests the commit about to land on dev. It has no path filter; the checks
   # below stay scoped to what the queued change touches, read against the merge group base.
@@ -144,6 +151,7 @@ jobs:
             runner:
               - 'scripts/i18n*.mts'
               - 'scripts/pre-push*.mts'
+              - 'scripts/staged-checks.test.mts'
               - 'scripts/static-checks.mts'
               - '.husky/pre-push'
               - '.github/workflows/static-checks.yml'
@@ -217,6 +225,12 @@ jobs:
       - name: Test scoped dependency overrides
         if: steps.cache-node-modules.outputs.cache-hit == 'true' || steps.install_dependencies.outcome == 'success'
         run: npm run test:dependencies
+
+      # Podman has no default registry, so a short image name such as
+      # `mongo:8.0.20` fails to resolve for anyone running it with Podman.
+      - name: Test container image names
+        if: steps.cache-node-modules.outputs.cache-hit == 'true' || steps.install_dependencies.outcome == 'success'
+        run: npm run test:images
 
       # The @shadcn/lint design rules read each primitive's `cva` variants through
       # the @librechat/client entry point, which resolves to packages/client/dist.
@@ -366,7 +380,7 @@ jobs:
           # execution path this step exists to protect.
           node scripts/static-checks.mts package.json --only json
           # The pre-push hook, driven through real pushes to local bare remotes.
-          node --test scripts/pre-push.test.mts
+          node --test scripts/pre-push.test.mts scripts/staged-checks.test.mts
 
       - name: Validate ESLint config on config changes
         id: eslint_config
@@ -389,6 +403,12 @@ jobs:
           # whether the changed files still owe what they record, and that needs
           # the diff rather than one file name.
           BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          if ! git diff --quiet "$base" HEAD -- eslint.config.mjs package.json package-lock.json scripts/eslint packages/client client/src/components/ui; then
+            export STATIC_CHECKS_BASE_ROOT="$RUNNER_TEMP/design-base"
+            git worktree add --detach "$STATIC_CHECKS_BASE_ROOT" "$base"
+            (cd "$STATIC_CHECKS_BASE_ROOT" && HUSKY=0 npm ci && npm run build:client-package)
+          fi
           node scripts/static-checks.mts --against "$BASE_SHA" --only suppressions
 
       - name: Check CSS colour literals

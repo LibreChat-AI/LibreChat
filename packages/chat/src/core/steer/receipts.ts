@@ -53,6 +53,11 @@ function settledEvidenceForReceipt(
     return {
       clientRequestId: receipt.clientRequestId,
       status: 'admitted',
+      ...(receipt.generationCreatedAt != null && {
+        generationCreatedAt: receipt.generationCreatedAt,
+      }),
+      ...(receipt.userMessageId && { userMessageId: receipt.userMessageId }),
+      ...(receipt.responseMessageId && { responseMessageId: receipt.responseMessageId }),
       ...(receipt.effectivePredecessorCreatedAt != null && {
         effectivePredecessorCreatedAt: receipt.effectivePredecessorCreatedAt,
       }),

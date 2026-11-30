@@ -783,6 +783,28 @@ describe('steps', () => {
       ).toBeUndefined();
     });
 
+    it('keeps the matching approval decision through tool completion', () => {
+      const approval = { actionId: 'action', decision: 'reject' as const, allowed_decisions: [] };
+      const message = createResponse([
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: { id: 'call', name: 'search', type: ToolCallTypes.TOOL_CALL, approval },
+        },
+      ]);
+      const step = toolStep('step', 0, [{ id: 'call', name: 'search', args: '' }]);
+      const completed = applyToolCallCompleted(
+        message,
+        step,
+        toolEnd('step', {
+          id: 'call',
+          name: 'search',
+          output: 'Blocked',
+        }),
+        0,
+      );
+      expect(toolCallAt(completed, 0)).toMatchObject({ approval, output: 'Blocked' });
+    });
+
     it('records the last non-empty tool call id announced by a step', () => {
       const parallel = toolStep('step-many', 0, [
         { id: 'call-a', name: 'a', args: '' },
@@ -904,6 +926,42 @@ describe('steps', () => {
       expect(
         finalizeSummaries(settled as TMessage, { id: summarize.id, agentId: 'a' }, 1),
       ).toBeUndefined();
+    });
+
+    it('replaces what an abandoned attempt streamed when a delta is marked reset', () => {
+      const text = (message: TMessage) =>
+        ((message.content?.[1] as SummaryContentPart).content ?? [])
+          .map((block) => ('text' in block ? block.text : ''))
+          .join('');
+      const abandoned = streamSummary();
+      expect(text(abandoned)).toBe('Earlier, we talked.');
+
+      let retried = applySummarizeDelta(
+        abandoned,
+        summarize,
+        { ...summaryDelta('Second '), reset: true },
+        0,
+      );
+      retried = applySummarizeDelta(retried, summarize, summaryDelta('attempt.'), 0);
+      expect(text(retried)).toBe('Second attempt.');
+      expect(retried.content?.[1]).toMatchObject({ summarizing: true });
+      expectStepPositions(retried, [[summarize, ContentTypes.SUMMARY]]);
+
+      const withdrawn = applySummarizeDelta(
+        retried,
+        summarize,
+        {
+          id: summarize.id,
+          reset: true,
+          delta: { summary: { type: ContentTypes.SUMMARY, content: [] } as SummaryContentPart },
+        },
+        0,
+      );
+      expect(text(withdrawn)).toBe('');
+      expect(withdrawn.content?.[1]).toMatchObject({
+        type: ContentTypes.SUMMARY,
+        summarizing: true,
+      });
     });
 
     it('carries agent and group metadata onto the finalized summary', () => {

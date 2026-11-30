@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
-import { useFormContext } from 'react-hook-form';
+import { Controller, useFormContext } from 'react-hook-form';
 import type * as t from 'librechat-data-provider';
 import type { AgentForm, AgentModelPanelProps } from '~/common';
 import { groupParameters, hasControl } from '~/components/SidePanel/Parameters/groups';
@@ -13,6 +13,7 @@ import BackButton from '~/components/SidePanel/BackButton';
 import useModelParameters from './useModelParameters';
 import ModelSelect from './ModelSelect';
 import { useLiveAnnouncer } from '~/Providers';
+import { ToggleSetting } from './Advanced/ui';
 import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
 import { cn } from '~/utils';
@@ -35,7 +36,7 @@ export default function ModelPanel({
   const workspace = useWorkspace();
   const { announcePolite } = useLiveAnnouncer();
 
-  const { setValue } = useFormContext<AgentForm>();
+  const { control, setValue } = useFormContext<AgentForm>();
   const { model, provider, modelParameters, endpointsConfig, parameterSettings, webSearchAllowed } =
     useModelParameters();
   const modelsPending = !modelsReady && !modelsError;
@@ -156,6 +157,19 @@ export default function ModelPanel({
           <ModelSelect providers={providers} labelledBy="model-label" />
         </div>
       )}
+      <Controller
+        name="text_only"
+        control={control}
+        render={({ field }) => (
+          <ToggleSetting
+            id="agent-text-only"
+            label={localize('com_ui_agent_text_only')}
+            checked={field.value === true}
+            onCheckedChange={field.onChange}
+            info={<p>{localize('com_ui_agent_text_only_info')}</p>}
+          />
+        )}
+      />
       {modelsError && <Alert variant="error">{localize('com_error_models_not_loaded')}</Alert>}
       {webSearchBlocked && (
         <Alert variant="warning" role="status">

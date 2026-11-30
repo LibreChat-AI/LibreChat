@@ -60,10 +60,16 @@ const file: Schema<IMongoFile> = new Schema(
       type: String,
       required: true,
     },
+    originalName: String,
     filepath: {
       type: String,
       required: true,
     },
+    trashedAt: Date,
+    trashUploadExpiry: Date,
+    purgeAfter: Date,
+    purgeStartedAt: Date,
+    purgeRetryable: Boolean,
     storageKey: {
       type: String,
     },
@@ -275,6 +281,7 @@ file.index(
     partialFilterExpression: { 'metadata.searchDestination': true },
   },
 );
+file.index({ user: 1, tenantId: 1, trashedAt: 1, updatedAt: -1, _id: -1 });
 file.index({ createdAt: 1, updatedAt: 1 });
 file.index(
   { filename: 1, conversationId: 1, context: 1, tenantId: 1 },
@@ -296,5 +303,11 @@ file.index(
     partialFilterExpression: { context: FileContext.run_artifact },
   },
 );
+
+file.index(
+  { user: 1, tenantId: 1, trashedAt: -1, _id: -1 },
+  { partialFilterExpression: { trashedAt: { $exists: true } } },
+);
+file.index({ purgeAfter: 1 }, { partialFilterExpression: { purgeAfter: { $exists: true } } });
 
 export default file;

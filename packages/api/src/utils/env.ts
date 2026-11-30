@@ -1,5 +1,9 @@
 import { logger } from '@librechat/data-schemas';
-import { extractEnvVariable, isEphemeralAgentId } from 'librechat-data-provider';
+import {
+  extractEnvVariable,
+  isEphemeralAgentId,
+  stripAgentIdSuffix,
+} from 'librechat-data-provider';
 import type { Agent, MCPOptions } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import type { RequestBody } from '~/types';
@@ -224,6 +228,18 @@ const OPENID_ACCESS_CREDENTIAL_PLACEHOLDER_PATTERN =
   /\{\{LIBRECHAT_OPENID_(?:ACCESS_TOKEN|TOKEN)\}\}/;
 
 /**
+ * Whether resolving these header templates needs the user's OpenID access token. Environment
+ * variables expand first, as in `processSingleValue`, so a `${VAR}` that holds the placeholder counts.
+ */
+export function needsOpenIDAccessToken(headers?: Record<string, string>): boolean {
+  return Object.values(headers ?? {}).some(
+    (value) =>
+      typeof value === 'string' &&
+      OPENID_ACCESS_CREDENTIAL_PLACEHOLDER_PATTERN.test(extractEnvVariable(value)),
+  );
+}
+
+/**
  * Replaces resolvable-but-unresolved placeholders with an empty string so
  * LibreChat's internal template syntax is never sent upstream as if it were
  * real user data (e.g. a gateway trusting a literal
@@ -342,7 +358,7 @@ export function processAgentPlaceholders(value: string, agent: Partial<Agent>): 
     }
 
     const fieldValue = agent[field];
-    const replacementValue = fieldValue == null ? '' : String(fieldValue);
+    const replacementValue = fieldValue == null ? '' : stripAgentIdSuffix(fieldValue);
     value = value.replace(new RegExp(placeholder, 'g'), replacementValue);
   }
 

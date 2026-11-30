@@ -17,6 +17,8 @@ export type ScheduleFormValues = {
    *  user who tries a preset does not lose the expression they typed. */
   expression: string;
   timezone: string;
+  /** Run only while every MCP server the agent uses is ready. */
+  mcpStrict: boolean;
 };
 
 export const FREQUENCY_LABELS: Record<ScheduleFrequency, TranslationKeys> = {
@@ -56,6 +58,7 @@ export const getDefaultValues = (schedule?: TSchedule): ScheduleFormValues => {
       daysOfWeek: DEFAULT_WEEKLY_DAYS,
       expression: DEFAULT_CRON,
       timezone: localTimezone,
+      mcpStrict: false,
     };
   }
   const identity = {
@@ -66,6 +69,7 @@ export const getDefaultValues = (schedule?: TSchedule): ScheduleFormValues => {
     // A stored row always has one; the fallback only covers a legacy row written
     // before the field existed, which would otherwise render an empty picker.
     timezone: schedule.timezone || localTimezone,
+    mcpStrict: schedule.mcpStrict === true,
   };
   const cadence = schedule.cadence;
   if (isCronCadence(cadence)) {

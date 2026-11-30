@@ -16,8 +16,7 @@
  *
  * The per-file checks see the exact staged content of a commit, because the
  * pre-commit hook runs them through lint-staged. The tree-wide gates read the
- * working tree, the same as running them by hand — reading the index instead
- * would mean materializing a second checkout with its own installs and builds.
+ * working tree only when it matches the index. CI runs the deferred gates.
  *
  * Runs on Node 24+ via native type-stripping (`.mts` keeps ESM semantics under
  * the CommonJS repo root):
@@ -35,7 +34,7 @@
  *
  * Flags: --staged, --full, --fast, --only <ids>, --skip <ids>, --verbose,
  * --list. Check ids: eslint, prettier, imports, eslint-config, json,
- * suppressions, css-colors, circular-deps, typecheck, config-tests, i18n, depcheck.
+ * suppressions, css-colors, casing, circular-deps, typecheck, config-tests, i18n, depcheck.
  */
 
 import { fileURLToPath } from 'node:url';
@@ -58,8 +57,9 @@ import {
 
 import type { Dirent } from 'node:fs';
 import type { LintReport, SuppressionsFile } from './diagnostics.mts';
-import { isTranslationReferenced } from './i18n.mts';
+import { isTranslationReferenced, referenceIn } from './i18n.mts';
 import { introducedViolations, isDesignRule } from './diagnostics.mts';
+import { findCasingCollisions, trackedPaths } from './casing.mts';
 import { resolveTypecheck } from './typecheck.mts';
 import { importedPackages } from './imports.mts';
 
@@ -153,6 +153,9 @@ const FILTERS = {
     '.github/workflows/static-checks.yml',
     '!**.md',
   ],
+  /** Any added or renamed path can collide with a tracked one on a file system that ignores case.
+   *  CI runs this check in the Repository Safety workflow, which has no path filter. */
+  casing: ['**'],
   // Mirrors the Backend Unit Tests workflow, which owns both of these jobs.
   circular_deps: [
     'api/**',
@@ -323,6 +326,7 @@ interface CheckOutcome {
 }
 
 interface CheckContext {
+  staged: boolean;
   files: string[];
   sourceFiles: string[];
   groups: Record<FilterName, boolean>;
@@ -808,13 +812,20 @@ function validateEslintConfig(): CheckOutcome {
   };
 }
 
-async function validatePackageJson(): Promise<CheckOutcome> {
+async function validatePackageJson(context: CheckContext): Promise<CheckOutcome> {
   const invalid: string[] = [];
-  for (const file of PACKAGE_JSON_FILES) {
+  const manifests = context.staged
+    ? captureStdout(GIT, ['ls-files', '-z', '--', ...PACKAGE_JSON_FILES])
+        .split('\0')
+        .filter(Boolean)
+    : PACKAGE_JSON_FILES;
+  for (const file of manifests) {
     const path = resolve(ROOT, file);
-    if (!existsSync(path)) continue;
+    if (!context.staged && !existsSync(path)) continue;
     try {
-      JSON.parse(await readFile(path, 'utf8'));
+      JSON.parse(
+        context.staged ? captureStdout(GIT, ['show', `:${file}`]) : await readFile(path, 'utf8'),
+      );
     } catch (error) {
       invalid.push(`${file}: ${(error as Error).message}`);
     }
@@ -1464,14 +1475,15 @@ async function introducedWithinAllowance(
 
   let lintText: (source: string, options: { filePath: string }) => Promise<LintReport[]>;
   try {
-    const { ESLint } = createRequire(import.meta.url)('eslint') as {
+    const lintRoot = process.env.STATIC_CHECKS_BASE_ROOT ?? ROOT;
+    const { ESLint } = createRequire(resolve(lintRoot, 'package.json'))('eslint') as {
       ESLint: new (options: Record<string, unknown>) => {
         lintText: (source: string, options: { filePath: string }) => Promise<LintReport[]>;
       };
     };
     const instance = new ESLint({
-      cwd: ROOT,
-      overrideConfigFile: resolve(ROOT, 'eslint.config.mjs'),
+      cwd: lintRoot,
+      overrideConfigFile: resolve(lintRoot, 'eslint.config.mjs'),
       warnIgnored: false,
     });
     lintText = (source, options) => instance.lintText(source, options);
@@ -1504,9 +1516,15 @@ async function introducedWithinAllowance(
     const base = inheritedFrom && {
       path: inheritedFrom.path,
       reports: await lintText(inheritedFrom.source, {
-        filePath: resolve(ROOT, inheritedFrom.path),
+        filePath: resolve(process.env.STATIC_CHECKS_BASE_ROOT ?? ROOT, inheritedFrom.path),
       }),
     };
+    // ESLint can omit source when every diagnostic was suppressed.
+    file.source ??= readFileSync(file.filePath, 'utf8').replace(/^\uFEFF/, '');
+    if (base && inheritedFrom) {
+      for (const report of base.reports)
+        report.source ??= inheritedFrom.source.replace(/^\uFEFF/, '');
+    }
     problems.push(...introducedViolations({ path, head: file, base }, recorded, recordedBefore));
   }
   return problems;
@@ -1794,12 +1812,7 @@ async function findUnusedI18nKeys(): Promise<CheckOutcome> {
     }
   }
 
-  let tokenList: string[] | null = null;
-  const isReferenced = (key: string): boolean => {
-    if (tokens.has(key)) return true;
-    tokenList ??= [...tokens];
-    return tokenList.some((token) => token.includes(key));
-  };
+  const isReferenced = referenceIn(tokens);
 
   const unused = keys.filter((key) => {
     // Special variable labels are built dynamically from TSpecialVarLabel.
@@ -1839,6 +1852,30 @@ function checkCssColors(): CheckOutcome {
     output: [scan.output, scannerTests.status === 0 ? '' : scannerTests.output]
       .filter(Boolean)
       .join('\n'),
+  };
+}
+
+// --------------------------------------------------------------- path casing
+
+/** Changed paths that are one path on macOS or Windows, where the file system ignores case. */
+function checkCasing(context: CheckContext): CheckOutcome {
+  const tracked = trackedPaths(ROOT);
+  const index = new Set(tracked);
+  /** Exact index spellings, not `existsSync`: on macOS the old spelling of a case-only rename
+   *  still opens the renamed file. */
+  const changed = context.files.filter((file) => index.has(file));
+  if (changed.length === 0) return { ok: true, skipped: 'no added or changed paths' };
+  const collisions = findCasingCollisions(tracked, changed);
+  if (collisions.length === 0) return { ok: true };
+  return {
+    ok: false,
+    output: `Found ${collisions.length} path(s) that differ only by case or extension:\n${collisions
+      .map((collision) => `  ${collision}`)
+      .join('\n')}`,
+    hints: [
+      'An import such as `./Files` resolves to `files.ts` on macOS and Windows.',
+      'Rename one side to a different word (for example `files.ts` -> `rows.ts`), not a different case.',
+    ],
   };
 }
 
@@ -2201,6 +2238,7 @@ const CHECKS: Check[] = [
     group: 'css_colors',
     run: checkCssColors,
   },
+  { id: 'casing', title: 'Path casing', tier: 'fast', group: 'casing', run: checkCasing },
   {
     id: 'circular-deps',
     title: 'Circular dependencies',
@@ -2264,6 +2302,7 @@ async function main(): Promise<void> {
   ) as Record<FilterName, boolean>;
 
   const context: CheckContext = {
+    staged: target.label === 'staged diff',
     files: target.files,
     groups,
     sourceFiles: target.existing
@@ -2298,6 +2337,11 @@ async function main(): Promise<void> {
     return;
   }
 
+  const mixed =
+    context.staged &&
+    (runCommand(GIT, ['diff', '--quiet', '--']).status !== 0 ||
+      captureStdout(GIT, ['ls-files', '--others', '--exclude-standard', '-z']).length > 0);
+  const deferred: string[] = [];
   const failures: string[] = [];
   let skipped = 0;
 
@@ -2317,6 +2361,10 @@ async function main(): Promise<void> {
       continue;
     }
 
+    if (mixed && check.id !== 'json') {
+      deferred.push(check.title);
+      continue;
+    }
     const started = Date.now();
     // The CI job gives every step continue-on-error; a check that throws
     // (malformed translation JSON, say) must not cancel the ones after it.
@@ -2345,6 +2393,12 @@ async function main(): Promise<void> {
     for (const hint of outcome.hints ?? []) printBlock(hint);
   }
 
+  if (deferred.length) {
+    console.log(
+      `Skipped against the index because the working tree has unstaged files: ${deferred.join(', ')}. CI will run these checks.`,
+    );
+    if (failures.length === 0) return;
+  }
   const tail = skipped > 0 ? ` (${skipped} skipped)` : '';
   if (failures.length === 0) {
     console.log(`\nAll affected static checks passed${tail}.`);

@@ -1,13 +1,17 @@
 import { useState, useRef, useEffect } from 'react';
-import { Button, MCPIcon, TooltipAnchor } from '@librechat/client';
+import { Button, MCPIcon, CustomIcon, TooltipAnchor } from '@librechat/client';
 import { PermissionBits, hasPermissions } from 'librechat-data-provider';
 import type { MCPServerStatusIconProps } from '~/components/MCP/MCPServerStatusIcon';
 import type { MCPServerDefinition } from '~/hooks';
+import {
+  getMCPControlState,
+  getMCPDisplayStatus,
+  getMCPStatusColor,
+  getMCPStatusLabelKey,
+} from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
 import { useMCPServerManager, useLocalize } from '~/hooks';
-import { getStatusDotColor } from './MCPStatusBadge';
-import CustomIcon from '~/components/ui/CustomIcon';
 import MCPServerDialog from './MCPServerDialog';
 import MCPCardActions from './MCPCardActions';
 import { cn } from '~/utils';
@@ -45,6 +49,7 @@ export default function MCPServerCard({
   const statusIconProps = getServerStatusIconProps(server.serverName);
   const {
     serverStatus,
+    view,
     onConfigClick,
     isInitializing,
     canCancel,
@@ -55,7 +60,8 @@ export default function MCPServerCard({
   const canEditThisServer = hasPermissions(server.effectivePermissions, PermissionBits.EDIT);
   const displayName = server.config?.title || server.serverName;
   const description = server.config?.description;
-  const statusDotColor = getStatusDotColor(serverStatus, isInitializing);
+  const displayStatus = getMCPDisplayStatus(serverStatus, view);
+  const statusDotColor = getMCPStatusColor(displayStatus, isInitializing);
   const canEdit = canCreateEditMCPs && canEditThisServer;
   /** The shared flow URL is cleared when its initialization ends, so it can never be stale. */
   const sharedOAuthUrl = getOAuthUrl(server.serverName);
@@ -74,7 +80,11 @@ export default function MCPServerCard({
     /** If server has custom user vars and is not already connected, show config dialog first
      *  This ensures users can enter credentials before initialization attempts
      */
-    if (hasCustomUserVars && serverStatus?.connectionState !== 'connected') {
+    if (
+      hasCustomUserVars &&
+      serverStatus?.configurationState !== 'configured' &&
+      getMCPControlState(serverStatus, view) !== 'connected'
+    ) {
       onConfigClick({ stopPropagation: () => {}, preventDefault: () => {} } as React.MouseEvent);
       return;
     }
@@ -100,23 +110,18 @@ export default function MCPServerCard({
   };
   const tile = workspace && onOpen != null;
 
-  // Determine status text for accessibility
-  const getStatusText = () => {
-    if (isInitializing) return localize('com_nav_mcp_status_initializing');
-    if (!serverStatus) return localize('com_nav_mcp_status_unknown');
-    const { connectionState, requiresOAuth } = serverStatus;
-    if (connectionState === 'connecting') return localize('com_nav_mcp_status_connecting');
-    if (serverStatus.requestScoped) return localize('com_nav_mcp_status_on_demand');
-    if (connectionState === 'connected') return localize('com_nav_mcp_status_connected');
-    if (connectionState === 'error') return localize('com_nav_mcp_status_error');
-    if (connectionState === 'disconnected') {
-      return requiresOAuth
-        ? localize('com_nav_mcp_status_needs_auth')
-        : localize('com_nav_mcp_status_disconnected');
-    }
-    return localize('com_nav_mcp_status_unknown');
-  };
+  const statusLabelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view);
+  /** An unobserved server has no state to name, so its dot and its card stay unlabeled. */
+  const statusText = statusLabelKey
+    ? localize(statusLabelKey, { 0: server.serverName })
+    : undefined;
 
+  const dotClassName = cn(
+    'pointer-events-auto absolute -inset-e-0.5 -bottom-0.5 size-3 rounded-full',
+    'border-surface-primary border-2',
+    statusDotColor,
+    (isInitializing || serverStatus?.connectionState === 'connecting') && 'animate-pulse',
+  );
   const icon = (
     <div className="text-text-primary relative shrink-0">
       {server.config?.iconPath ? (
@@ -132,21 +137,15 @@ export default function MCPServerCard({
       )}
       {/* The dot's color is the connection state; pointing at it names the state. The
           card carries the same words for screen readers, so the dot itself stays silent. */}
-      <TooltipAnchor
-        description={getStatusText()}
-        side="top"
-        render={
-          <span
-            className={cn(
-              'pointer-events-auto absolute -inset-e-0.5 -bottom-0.5 size-3 rounded-full',
-              'border-surface-primary border-2',
-              statusDotColor,
-              (isInitializing || serverStatus?.connectionState === 'connecting') && 'animate-pulse',
-            )}
-            aria-hidden="true"
-          />
-        }
-      />
+      {statusText != null ? (
+        <TooltipAnchor
+          description={statusText}
+          side="top"
+          render={<span className={dotClassName} aria-hidden="true" />}
+        />
+      ) : (
+        <span className={dotClassName} aria-hidden="true" />
+      )}
     </div>
   );
 
@@ -162,6 +161,7 @@ export default function MCPServerCard({
       <MCPCardActions
         serverName={server.serverName}
         serverStatus={serverStatus}
+        view={view}
         isInitializing={isInitializing}
         canCancel={canCancel}
         hasCustomUserVars={hasCustomUserVars}
@@ -177,7 +177,7 @@ export default function MCPServerCard({
     </div>
   );
 
-  const status = <span className="sr-only">{getStatusText()}</span>;
+  const status = statusText != null && <span className="sr-only">{statusText}</span>;
 
   return (
     <>
@@ -212,7 +212,7 @@ export default function MCPServerCard({
         >
           {icon}
           {info}
-          <span className="sr-only">{getStatusText()}</span>
+          {status}
           {actions}
         </div>
       )}

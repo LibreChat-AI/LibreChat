@@ -1,3 +1,9 @@
+jest.mock('~/server/services/Config', () => ({
+  getAppConfig: jest.fn(async () => ({
+    twoFactor: { setupTtlSeconds: 45, loginChallengeTtlSeconds: 45 },
+  })),
+}));
+
 const mockGenerate2FATempToken = jest.fn(() => 'challenge-token');
 const mockSetAuthTokens = jest.fn(() => Promise.resolve('auth-token'));
 const mockClearCloudFrontCookies = jest.fn();
@@ -73,7 +79,10 @@ describe('loginController', () => {
 
     await loginController(req, res);
 
-    expect(mockGenerate2FATempToken).toHaveBeenCalledWith('user-1');
+    expect(mockGenerate2FATempToken).toHaveBeenCalledWith('user-1', {
+      setupTtlSeconds: 45,
+      loginChallengeTtlSeconds: 45,
+    });
     expect(res.json).toHaveBeenCalledWith({
       twoFAPending: true,
       tempToken: 'challenge-token',
@@ -264,7 +273,10 @@ describe('loginController', () => {
 
       await loginController(req, res);
 
-      expect(mockGenerate2FATempToken).toHaveBeenCalledWith('user-9');
+      expect(mockGenerate2FATempToken).toHaveBeenCalledWith('user-9', {
+        setupTtlSeconds: 45,
+        loginChallengeTtlSeconds: 45,
+      });
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.json).toHaveBeenCalledWith({ message: 'Invalid credentials' });
       expect(res.json).not.toHaveBeenCalledWith(
