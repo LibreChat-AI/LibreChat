@@ -205,8 +205,10 @@ export {
   backfillMCPServerNormalizedNames,
   backfillSearchTokens,
   warnOnMissingSearchTokens,
+  backfillAgentFavoriteCounts,
+  warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
-export type { SearchTokenBackfillResult } from './migrations';
+export type { SearchTokenBackfillResult, AgentFavoriteBackfillResult } from './migrations';
 
 export { createBrowserSetupStore, createBrowserSetupBackend } from './methods/browserSetup';
 export type * from './types/browserSetup';

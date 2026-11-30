@@ -5,7 +5,7 @@ const {
   createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
-const { createIngressHandler, createProxyAwareFetch } = require('@librechat/api');
+const { createProviders, createIngressHandler, createProxyAwareFetch } = require('@librechat/api');
 const { enqueueAgentTrigger } = require('~/server/services/Agents/triggers');
 const { getAppConfig } = require('~/server/services/Config/app');
 
@@ -23,7 +23,7 @@ router.post(
     match: subscriptions.match,
     watches: { following: createWatches(mongoose).following, subscription: subscriptions.get },
     enqueue: enqueueAgentTrigger,
-    fetch: createProxyAwareFetch(),
+    providers: createProviders({ fetch: createProxyAwareFetch() }),
   }),
 );
 

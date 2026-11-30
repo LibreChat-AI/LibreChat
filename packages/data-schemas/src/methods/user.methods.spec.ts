@@ -1577,14 +1577,17 @@ describe('User Methods - Database Tests', () => {
         const pendingWrite = new Promise<void>((resolve) => {
           entered = resolve;
         });
-        const original = User.collection.deleteOne.bind(User.collection);
+        const original = User.collection.findOneAndDelete.bind(User.collection) as unknown as (
+          filter: unknown,
+          options: unknown,
+        ) => Promise<never>;
         const write = jest
-          .spyOn(User.collection, 'deleteOne')
-          .mockImplementationOnce(async (filter, options) => {
+          .spyOn(User.collection, 'findOneAndDelete')
+          .mockImplementationOnce((async (filter: unknown, options: unknown) => {
             entered();
             await gate;
             return original(filter, options);
-          });
+          }) as never);
         const pendingDelete = methods.deleteUserById(id, { startedAt, attemptId });
         try {
           await pendingWrite;
@@ -1650,7 +1653,7 @@ describe('User Methods - Database Tests', () => {
 
     test('rejects invalid commit fences before any cleanup or delete', async () => {
       const id = new mongoose.Types.ObjectId().toString();
-      const write = jest.spyOn(User, 'deleteOne');
+      const write = jest.spyOn(User, 'findOneAndDelete');
       const grants = jest.spyOn(mongoose.models.ToolApprovalGrant, 'deleteMany');
       await expect(
         methods.deleteUserById(id, { startedAt: new Date(Number.NaN), attemptId: randomUUID() }),
@@ -2570,7 +2573,7 @@ describe('personal grant cleanup before account deletion', () => {
     const cleanup = jest
       .spyOn(mongoose.models.ToolApprovalGrant.collection, 'deleteMany')
       .mockRejectedValueOnce(new Error('synthetic grant-store failure'));
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     try {
       await expect(methods.deleteUserById(id)).rejects.toThrow('synthetic grant-store failure');
       expect(deletion).not.toHaveBeenCalled();
@@ -2595,7 +2598,7 @@ describe('personal grant cleanup before account deletion', () => {
       binding: 'other-consent',
     });
     const cleanup = jest.spyOn(mongoose.models.ToolApprovalGrant, 'deleteMany');
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     try {
       await expect(methods.deleteUserById(id)).resolves.toMatchObject({ deletedCount: 1 });
       expect(cleanup.mock.invocationCallOrder[0]).toBeLessThan(
@@ -2640,7 +2643,7 @@ describe('private response cleanup before account deletion', () => {
   it('removes private payloads before committing deletion and preserves other owners and tenants', async () => {
     const { userId, model } = await createResponses();
     const cleanup = jest.spyOn(model, 'deleteMany');
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     await expect(methods.deleteUserById(userId)).resolves.toMatchObject({ deletedCount: 1 });
     expect(cleanup).toHaveBeenCalledWith({ userId, tenantId: { $in: [null, ''] } });
     expect(cleanup.mock.invocationCallOrder[0]).toBeLessThan(deletion.mock.invocationCallOrder[0]);
@@ -2672,7 +2675,7 @@ describe('private response cleanup before account deletion', () => {
     jest
       .spyOn(model.collection, 'deleteMany')
       .mockRejectedValueOnce(new Error('response-store down'));
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     await expect(methods.deleteUserById(userId)).rejects.toThrow('response-store down');
     expect(deletion).not.toHaveBeenCalled();
     expect(await User.exists({ _id: userId })).not.toBeNull();

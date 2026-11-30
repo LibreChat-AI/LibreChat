@@ -958,7 +958,7 @@ describe('MCPManager', () => {
       );
       const call = (agentId = 'root') =>
         manager.callTool({
-          user: fixture.user,
+          user: fixture.caller,
           serverName: 'warehouse',
           serverConfig: fixture.config,
           toolName: 'query',
@@ -1090,7 +1090,7 @@ describe('MCPManager', () => {
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
       const call = () =>
         manager.callTool({
-          user: fixture.user,
+          user: fixture.caller,
           serverName: 'warehouse',
           serverConfig: fixture.config,
           toolName: 'query',
@@ -1116,7 +1116,7 @@ describe('MCPManager', () => {
       });
       await expect(
         manager.callTool({
-          user: fixture.user,
+          user: fixture.caller,
           serverName: 'warehouse',
           serverConfig: fixture.config,
           toolName: 'query',

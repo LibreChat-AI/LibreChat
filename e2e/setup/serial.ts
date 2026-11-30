@@ -15,7 +15,7 @@ const RULES: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
       "worker for the runner's CPUs",
   },
   {
-    pattern: /\bsetRuntime(Filters|MessageFilterPii|AssistantProtection)\b/,
+    pattern: /\bsetRuntime(Filters|MessageFilterPii|AssistantProtection|Events)\b/,
     reason: "rewrites the server's base config and reloads it for every user",
   },
   {

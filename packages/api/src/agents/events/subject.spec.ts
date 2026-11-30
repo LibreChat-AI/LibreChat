@@ -50,6 +50,7 @@ import { createRunPolicy } from '~/agents/authority/run';
 import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
 import { keySubject } from '~/apiKeys/grants';
+import { createSafeUser } from '~/utils/env';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const NOW = 1_800_000_000_000;
@@ -527,6 +528,54 @@ describe('a subscription with no grant', () => {
           });
     }
 
+    it("goes ahead for a tenant's subscription, called for the user the run carries", async () => {
+      getAppConfig.mockResolvedValue({} as never);
+      host = build({
+        getRoleByName: async () => ({ permissions: { ...subscriber, ...mcp } }) as IRole,
+      });
+      const owner = { id: OWNER, role: 'USER', tenantId: 'tenant-a' } as IUser;
+      findUser.mockResolvedValue(owner);
+      const within = <T>(fn: () => Promise<T>) => tenantStorage.run({ tenantId: 'tenant-a' }, fn);
+      // The tenant's own install of the provider, and a subscription on it.
+      const bound = await within(() =>
+        connections.bind({
+          provider: 'github',
+          installation: '4343',
+          account: { id: '100', name: 'tenant-a-org' },
+          createdBy: OWNER,
+        }),
+      );
+      if (!bound.ok) throw new Error('connection was not bound');
+      const subscription = await within(() =>
+        subscriptions.create(OWNER, { ...draft, connection: bound.value.id }),
+      );
+      expect(subscription.tenantId).toBe('tenant-a');
+      await within(() => grant(subscription, { everything: true }));
+      const req = delivery(subscription.id, { user: { id: OWNER, tenantId: 'tenant-a' } });
+      const input = inputFor(req);
+      await within(() => place(input));
+      // What the run's config carries for the owner: an id, and no tenant.
+      const caller = createSafeUser(owner);
+      expect(caller).toMatchObject({ id: OWNER });
+      expect(caller).not.toHaveProperty('tenantId');
+      const authorize = (user: { id: string }) =>
+        within(() =>
+          grantExecution(input.context)!
+            .bind(AGENT, 'query')
+            .authorize({
+              user,
+              serverName: 'warehouse',
+              serverConfig: { type: 'streamable-http', url: 'https://warehouse.example/mcp' },
+              toolName: 'query',
+              loadTools: unused,
+            }),
+        );
+      await expect(authorize({ id: OWNER })).resolves.toBeUndefined();
+      await expect(authorize({ id: OTHER })).rejects.toMatchObject({
+        failure: { reason: 'binding_mismatch' },
+      });
+    });
+
     it('goes ahead, reading the owner and their configuration fail-closed', async () => {
       getAppConfig.mockResolvedValue({} as never);
       const authorize = await call();
@@ -947,6 +996,7 @@ describe('the later turns of a run a subscription started', () => {
     expect(grantExecution(input.context)).toMatchObject({ stage: 'resume', enrolled: true });
     expect(attach).toHaveBeenCalledWith(input.context, identityOf(subscription), 'resume', false, {
       approvedToolCalls: ['call_1'],
+      principal: { userId: OWNER },
     });
   });
 
@@ -955,13 +1005,9 @@ describe('the later turns of a run a subscription started', () => {
     const input = inputFor(delivery(subscription.id), undefined, { approvedToolCalls: ['call_1'] });
     const attach = jest.spyOn(host.execution, 'attach');
     await place(input);
-    expect(attach).toHaveBeenCalledWith(
-      input.context,
-      identityOf(subscription),
-      'invoke',
-      false,
-      {},
-    );
+    expect(attach).toHaveBeenCalledWith(input.context, identityOf(subscription), 'invoke', false, {
+      principal: { userId: OWNER },
+    });
   });
 
   it('asks whether the subscription is live again when the run resumes', async () => {

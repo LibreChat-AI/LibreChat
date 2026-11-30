@@ -11,7 +11,12 @@ import type { Subject } from './trigger';
 
 /** A request a run is being initialized for, with what its host knows of it. */
 export interface SubjectInput {
-  req: { _isAgentTrigger?: boolean; body?: Record<string, unknown> };
+  req: {
+    _isAgentTrigger?: boolean;
+    body?: Record<string, unknown>;
+    /** The user the request authenticated. The run's tool calls are held to this user. */
+    user?: { id: string; tenantId?: string };
+  };
   signal?: AbortSignal;
   /** Where the request's MCP tools are built, and so where its grant is held. */
   context?: RequestScopedMCPConnectionStore;

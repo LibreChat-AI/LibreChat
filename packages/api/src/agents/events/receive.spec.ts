@@ -31,6 +31,7 @@ import {
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
 import { createIngressHandler, createReceive } from './receive';
 import { MAX_BODY_BYTES, WINDOW_DEFAULTS } from './settings';
+import { createProviders } from './providers';
 import { itemKey } from './item';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
@@ -120,7 +121,7 @@ const deps = (overrides: Partial<ReceiveDeps> = {}): ReceiveDeps => ({
   connections,
   match: subscriptions.match,
   enqueue: store,
-  fetch: github,
+  providers: createProviders({ fetch: github, ...(overrides.now && { now: overrides.now }) }),
   ...overrides,
 });
 
