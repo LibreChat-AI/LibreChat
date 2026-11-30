@@ -32,6 +32,8 @@ jest.mock('@librechat/client', () => {
       open ? React.createElement(React.Fragment, null, children) : null,
     OGDialogContent: ({ children }: { children: ReactNode }) =>
       ReactDOM.createPortal(React.createElement('div', null, children), globalThis.document.body),
+    OGDialogTitle: ({ children }: { children: ReactNode }) =>
+      React.createElement('h2', null, children),
     TextareaAutosize: React.forwardRef<
       HTMLTextAreaElement,
       React.TextareaHTMLAttributes<HTMLTextAreaElement> & {

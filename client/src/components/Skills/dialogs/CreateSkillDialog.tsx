@@ -6,6 +6,7 @@ import {
   Button,
   OGDialog,
   OGDialogContent,
+  OGDialogTitle,
   TextareaAutosize,
   useToastContext,
 } from '@librechat/client';
@@ -167,9 +168,10 @@ export default function CreateSkillDialog({
           onSubmit={handleFormSubmit}
           className="flex max-h-[85vh] min-w-0 flex-col gap-3 overflow-y-auto p-1 sm:gap-4 sm:p-2"
         >
-          <h2 className="text-text-primary text-lg font-bold">
+          {/* The dialog's title, so the dialog is announced and found by this name. */}
+          <OGDialogTitle className="text-lg font-bold">
             {localize('com_ui_skill_create_title')}
-          </h2>
+          </OGDialogTitle>
 
           {/* Skill name */}
           <div className="flex flex-col gap-1.5">
