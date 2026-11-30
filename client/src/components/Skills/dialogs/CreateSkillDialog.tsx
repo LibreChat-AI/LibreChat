@@ -17,9 +17,9 @@ import {
 } from 'librechat-data-provider';
 import type { TSkill } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
-import { useCreateSkillMutation } from '~/data-provider';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { skillHref } from '~/components/Skills/utils/links';
+import { useCreateSkillMutation } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
 interface CreateSkillDialogProps {

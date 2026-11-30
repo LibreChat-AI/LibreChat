@@ -25,20 +25,23 @@ export default function ExpandingToggle({
       aria-label={label}
       aria-pressed={pressed}
       disabled={disabled}
-      className="group h-8 shrink-0 gap-0 rounded-lg"
+      className="group h-8 shrink-0"
     >
-      {/* The button owns the state through `aria-pressed`; this is the mark, not a
+      {/* One child, so the check and the name sit flush without the Button's own gap. */}
+      <span className="flex items-center">
+        {/* The button owns the state through `aria-pressed`; this is the mark, not a
           second control inside it. */}
-      <span className="flex size-8 shrink-0 items-center justify-center">
-        <CheckboxGlyph checked={pressed} />
-      </span>
-      <span
-        aria-hidden="true"
-        className="grid grid-cols-[0fr] transition-all duration-(--resize-dur) ease-(--resize-ease) group-hover:grid-cols-[1fr] group-focus-visible:grid-cols-[1fr] motion-reduce:transition-none"
-      >
-        <span className="min-w-0 overflow-hidden">
-          <span className="block pe-2.5 text-sm whitespace-nowrap opacity-0 transition-opacity duration-200 ease-out group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
-            {label}
+        <span className="flex size-8 shrink-0 items-center justify-center">
+          <CheckboxGlyph checked={pressed} />
+        </span>
+        <span
+          aria-hidden="true"
+          className="grid grid-cols-[0fr] transition-all duration-(--resize-dur) ease-(--resize-ease) group-hover:grid-cols-[1fr] group-focus-visible:grid-cols-[1fr] motion-reduce:transition-none"
+        >
+          <span className="min-w-0 overflow-hidden">
+            <span className="block pe-2.5 text-sm whitespace-nowrap opacity-0 transition-opacity duration-200 ease-out group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
+              {label}
+            </span>
           </span>
         </span>
       </span>

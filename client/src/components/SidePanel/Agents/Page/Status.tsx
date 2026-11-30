@@ -1,7 +1,7 @@
+import type { SaveState } from '~/components/Workspace/Page/Status';
+import Status from '~/components/Workspace/Page/Status';
 import { useUnsaved } from './unsaved';
 import { useLocalize } from '~/hooks';
-import Status from '~/components/Workspace/Page/Status';
-import type { SaveState } from '~/components/Workspace/Page/Status';
 
 export type { SaveState };
 export default Status;

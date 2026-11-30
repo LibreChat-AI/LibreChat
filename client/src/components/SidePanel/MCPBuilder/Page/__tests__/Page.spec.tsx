@@ -1,5 +1,5 @@
-import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor } from '@testing-library/react';
 import type { MCPServerDefinition } from '~/hooks';
 import MCPServerPage from '../Page';

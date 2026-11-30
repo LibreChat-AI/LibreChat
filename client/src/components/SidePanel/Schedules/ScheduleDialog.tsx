@@ -5,7 +5,7 @@ import ScheduleMCPRecovery from './ScheduleMCPRecovery';
 import { useLocalize } from '~/hooks';
 import useScheduleForm from './form';
 import { FORM_ID } from './values';
-import Cadence from './Cadence';
+import Timing from './Timing';
 import Fields from './Fields';
 import Tools from './Tools';
 
@@ -56,7 +56,7 @@ export default function ScheduleDialog({
               }}
             />
             <Fields f={f} dialog={true} />
-            <Cadence f={f} dialog={true} />
+            <Timing f={f} dialog={true} />
             <Tools f={f} />
           </form>
         }

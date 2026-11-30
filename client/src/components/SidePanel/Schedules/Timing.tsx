@@ -13,7 +13,7 @@ import { useLocalize } from '~/hooks';
  *  and a line saying what they add up to. Every row is a title and one control, so none of
  *  them changes height with its value, and the line below is the one place a problem with
  *  the cadence shows. */
-export default function Cadence({ f, dialog = false }: { f: ScheduleForm; dialog?: boolean }) {
+export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?: boolean }) {
   const localize = useLocalize();
   const {
     control,

@@ -5,8 +5,8 @@ import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
 import { useHasAccess, useAuthContext, useLocalize } from '~/hooks';
 import { useGetStartupConfig, useGetRole } from '~/data-provider';
-import { isNotFoundError } from '~/utils';
 import { promptHref } from '../utils/links';
+import { isNotFoundError } from '~/utils';
 
 /**
  * The prompt deep link `/prompts/:promptId`. Beside the sidebar it opens the prompt in the

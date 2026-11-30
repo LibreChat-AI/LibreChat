@@ -22,8 +22,8 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import MemoryCardSkeleton from './MemoryCardSkeleton';
 import MemoryCreateDialog from './MemoryCreateDialog';
 import MemoryEmptyState from './MemoryEmptyState';
-import MemoryUsage from './MemoryUsage';
 import AdminSettings from './AdminSettings';
+import MemoryUsage from './MemoryUsage';
 import MemoryList from './MemoryList';
 import { cn } from '~/utils';
 

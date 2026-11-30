@@ -1,10 +1,10 @@
 import type { TUserMemory } from 'librechat-data-provider';
-import MemoryEmptyState from './MemoryEmptyState';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { TileGrid } from '~/components/Workspace/Tile';
+import MemoryEmptyState from './MemoryEmptyState';
 import { VirtualGrid } from '~/components/ui';
-import MemoryTile from './MemoryTile';
 import { getMemoryListKey } from './address';
+import MemoryTile from './MemoryTile';
 import MemoryCard from './MemoryCard';
 import { useLocalize } from '~/hooks';
 

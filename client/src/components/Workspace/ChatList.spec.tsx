@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import ChatList from './ChatList';
 
 let mockActiveJobIds: string[] = [];
@@ -13,6 +14,7 @@ jest.mock('@librechat/client', () => ({
     </div>
   ),
   Spinner: () => <div data-testid="spinner" />,
+  Shimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 
 jest.mock('~/components/ui', () => ({

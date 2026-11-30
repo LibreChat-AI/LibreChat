@@ -1,8 +1,8 @@
 import { Brain } from 'lucide-react';
 import { Chip } from '@librechat/client';
 import type { TUserMemory } from 'librechat-data-provider';
-import { Tile } from '~/components/Workspace/Tile';
 import MemoryCardActions from './MemoryCardActions';
+import { Tile } from '~/components/Workspace/Tile';
 import { formatDate } from './MemoryCard';
 import { useLocalize } from '~/hooks';
 

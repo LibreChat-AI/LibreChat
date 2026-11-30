@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
-import * as Ariakit from '@ariakit/react';
 import { Ellipsis } from 'lucide-react';
+import * as Ariakit from '@ariakit/react';
 import { Button, DropdownPopup, TooltipAnchor } from '@librechat/client';
 import type { MenuItemProps } from '~/common/menus';
 import { useLocalize } from '~/hooks';

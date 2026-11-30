@@ -17,10 +17,10 @@ import useScheduleActions from './actions';
 import useScheduleView from './view';
 import useScheduleForm from './form';
 import { FORM_ID } from './values';
-import Cadence from './Cadence';
+import Overview from './Overview';
+import Timing from './Timing';
 import Fields from './Fields';
 import Tools from './Tools';
-import State from './State';
 import Menu from './Menu';
 import '~/components/Workspace/Page/page.css';
 
@@ -217,10 +217,10 @@ function ScheduleEditor({
                 <Fields f={f} />
               </div>
               <div data-page-side="">
-                <Cadence f={f} />
+                <Timing f={f} />
                 <Tools f={f} />
                 {current != null && !isNew && (
-                  <State
+                  <Overview
                     schedule={current}
                     canWrite={canWrite}
                     nextRun={view.nextRun}

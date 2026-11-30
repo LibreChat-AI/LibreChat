@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import SchedulePage from '../SchedulePage';
@@ -60,11 +61,17 @@ const stored = {
   failureCount: 0,
 } as TSchedule;
 
-const renderPage = (schedule?: TSchedule) =>
-  render(<SchedulePage schedule={schedule} consentEnabled={false} onLeave={jest.fn()} />, {
+const renderPage = (schedule?: TSchedule) => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<SchedulePage schedule={schedule} consentEnabled={false} onLeave={jest.fn()} />, {
     wrapper: ({ children }: { children: ReactNode }) =>
-      createElement(MemoryRouter, null, createElement(ToastProvider, null, children)),
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(MemoryRouter, null, createElement(ToastProvider, null, children)),
+      ),
   });
+};
 
 describe('SchedulePage', () => {
   afterEach(() => {

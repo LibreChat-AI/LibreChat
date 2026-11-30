@@ -6,8 +6,8 @@ import type { ComponentProps } from 'react';
 import type { MenuItemProps } from '~/common/menus';
 import { useDuplicateAgent } from '~/components/SidePanel/Agents/DuplicateAgent';
 import { DeleteAgentDialog } from '~/components/SidePanel/Agents/DeleteButton';
-import { GenericGrantAccessDialog } from '~/components/Sharing';
 import More, { hasItems } from '~/components/Workspace/Page/More';
+import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { isEphemeralAgent } from '~/common';
 import { useLocalize } from '~/hooks';
 

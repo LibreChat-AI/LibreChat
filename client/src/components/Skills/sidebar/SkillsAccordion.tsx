@@ -2,9 +2,9 @@ import { useSearchParams } from 'react-router-dom';
 import { SystemRoles, PermissionTypes, Permissions } from 'librechat-data-provider';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
-import SkillPage from '~/components/Skills/page/Page';
 import { AdminSettings } from '~/components/Skills/buttons';
 import { useAuthContext, useHasAccess } from '~/hooks';
+import SkillPage from '~/components/Skills/page/Page';
 import SkillsSidePanel from './SkillsSidePanel';
 import { PanelFooter } from '~/components/ui';
 

@@ -10,7 +10,7 @@ import { useLocalize } from '~/hooks';
 /** Where a stored schedule stands: whether it runs, when it runs next and how the last run
  *  ended. These act at once, apart from the form, since switching a schedule off should not
  *  wait for a Save. */
-export default function State({
+export default function Overview({
   schedule,
   canWrite,
   nextRun,

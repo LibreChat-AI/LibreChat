@@ -2,8 +2,8 @@ import { Controller } from 'react-hook-form';
 import { Checkbox, Label } from '@librechat/client';
 import type { ScheduleForm } from './form';
 import { useLocalize } from '~/hooks';
-import { FORM_ID } from './values';
 import Authorize from './Authorize';
+import { FORM_ID } from './values';
 
 /** What the schedule's runs may count on: whether every MCP server must be ready, and,
  *  where consent is on, what the agent may use while its owner is away. */

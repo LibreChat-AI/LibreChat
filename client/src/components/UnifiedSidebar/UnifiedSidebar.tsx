@@ -335,17 +335,17 @@ function UnifiedSidebar({
       <ActivePanelProvider>
         <aside
           data-icon-motion-scope="sidebar"
-          className="relative flex h-full shrink-0 overflow-hidden"
+          /* Reduced motion drops the width animation; the class outranks the inline transition. */
+          className="relative flex h-full shrink-0 overflow-hidden motion-reduce:transition-none!"
           style={{
             width: pxToRem(panelExpanded ? sidebarWidth + labelWidth : railWidth),
             minWidth: panelExpanded
               ? `min(${pxToRem(EXPANDED_MIN + labelWidth)}, calc(40% + ${pxToRem(labelWidth)}))`
               : pxToRem(railWidth),
             maxWidth: panelExpanded ? `calc(40% + ${pxToRem(labelWidth)})` : pxToRem(railWidth),
-            transition:
-              isResizing || prefersReducedMotion
-                ? 'none'
-                : `width ${TRANSITION_MS}ms ${EASING}, min-width ${TRANSITION_MS}ms ${EASING}, max-width ${TRANSITION_MS}ms ${EASING}`,
+            transition: isResizing
+              ? 'none'
+              : `width ${TRANSITION_MS}ms ${EASING}, min-width ${TRANSITION_MS}ms ${EASING}, max-width ${TRANSITION_MS}ms ${EASING}`,
           }}
           aria-label={localize('com_nav_control_panel')}
         >
