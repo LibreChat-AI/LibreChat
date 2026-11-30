@@ -11,6 +11,8 @@ const mockAddPrompt = jest.fn();
 let mockGroup: TPromptGroup | undefined;
 let mockCanEdit = true;
 let mockPrompts: TPrompt[] = [];
+let mockPromptsError = false;
+const mockPromptsRefetch = jest.fn();
 
 const group = {
   _id: 'g1',
@@ -82,7 +84,12 @@ jest.mock('~/data-provider', () => ({
     isError: mockGroup == null,
     refetch: jest.fn(),
   }),
-  useGetPrompts: () => ({ data: mockPrompts, isLoading: false }),
+  useGetPrompts: () => ({
+    data: mockPromptsError ? undefined : mockPrompts,
+    isLoading: false,
+    isError: mockPromptsError,
+    refetch: mockPromptsRefetch,
+  }),
   useUpdatePromptGroup: () => ({ mutateAsync: mockUpdateGroup }),
   useAddPromptToGroup: () => ({ mutateAsync: mockAddPrompt }),
   useMakePromptProduction: () => ({ mutateAsync: jest.fn(), mutate: jest.fn(), isLoading: false }),
@@ -139,6 +146,7 @@ describe('PromptDialog', () => {
       .mockResolvedValue({ prompt: { _id: 'p3', prompt: 'new text', groupId: 'g1' } });
     mockGroup = group;
     mockCanEdit = true;
+    mockPromptsError = false;
     mockPrompts = [
       version('p2', 'Summarize {{topic}}', '2026-11-02T00:00:00.000Z'),
       version('p1', 'Older text', '2026-11-01T00:00:00.000Z'),
@@ -322,6 +330,27 @@ describe('PromptDialog', () => {
       await userEvent.keyboard('{Escape}');
       expect(onClose).not.toHaveBeenCalled();
       expect(screen.getByText('com_ui_prompt_leave_desc')).toBeInTheDocument();
+    });
+
+    it('keeps a close queued by a failed save-and-leave from firing on a later save', async () => {
+      const { onClose } = mount('g1');
+      const name = screen.getByLabelText(/com_ui_name/);
+      await userEvent.clear(name);
+      await userEvent.keyboard('{Escape}');
+      await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+      expect(onClose).not.toHaveBeenCalled();
+      await userEvent.type(name, 'Daily');
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('offers a retry instead of an empty editor when the versions cannot be read', async () => {
+      mockPromptsError = true;
+      mount('g1');
+      expect(screen.queryByLabelText(/^com_ui_prompt_text\*?$/)).not.toBeInTheDocument();
+      expect(screen.getByText('com_ui_prompt_versions_load_error')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      expect(mockPromptsRefetch).toHaveBeenCalled();
     });
 
     it('closes at once without edits', async () => {

@@ -255,7 +255,16 @@ function PromptEditForm({
                 {!resolving && f.loadingText && (
                   <Skeleton className="h-60 w-full rounded-lg" aria-hidden="true" />
                 )}
-                {!resolving && !f.loadingText && (
+                {!resolving && !f.loadingText && f.versionsFailed && (
+                  <ErrorCard
+                    message={localize('com_ui_prompt_versions_load_error')}
+                    action={{
+                      label: localize('com_ui_retry'),
+                      onClick: () => void f.promptsQuery.refetch(),
+                    }}
+                  />
+                )}
+                {!resolving && !f.loadingText && !f.versionsFailed && (
                   <Body readOnly={readOnly} portal={false} minRows={10} />
                 )}
                 {content.resolved?.source === 'langfuse' && (

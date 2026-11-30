@@ -3072,6 +3072,7 @@
   "com_ui_prompt_text_placeholder": "Write the prompt",
   "com_ui_prompt_text_required": "Text is required",
   "com_ui_prompt_update_error": "There was an error updating the prompt",
+  "com_ui_prompt_versions_load_error": "Couldn't load this prompt's versions.",
   "com_ui_prompt_variables_list": "Prompt variables list",
   "com_ui_prompt_version": "v{{0}}",
   "com_ui_prompt_view": "Show",

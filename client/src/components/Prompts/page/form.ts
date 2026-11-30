@@ -49,6 +49,9 @@ export default function usePromptForm({
   const prompts = useMemo(() => promptsQuery.data ?? [], [promptsQuery.data]);
   const selected = prompts[selectionIndex];
   const loadingText = readOnly ? content.isLoading : promptsQuery.isLoading;
+  /** The versions could not be read and none are cached: the editor has no text to start from,
+   *  and a save could not tell an edit from the stored text, so it waits for a retry. */
+  const versionsFailed = !readOnly && promptsQuery.isError && prompts.length === 0;
 
   const values = useMemo(
     () => toValues(group, readOnly ? { prompt: content.text } : selected),
@@ -164,6 +167,7 @@ export default function usePromptForm({
     selected,
     selectionIndex,
     loadingText,
+    versionsFailed,
     values,
     isDirty,
     saving,
@@ -171,7 +175,11 @@ export default function usePromptForm({
     state,
     hasVariables,
     valid,
-    submit: handleSubmit(onSubmit),
+    /* A failed validation keeps the editor open, so a close queued from the leave prompt must
+       not fire on a later, ordinary save. */
+    submit: handleSubmit(onSubmit, () => {
+      afterSave.current = null;
+    }),
     saveThen,
     onSelect,
     setSelectionIndex,

@@ -176,6 +176,7 @@ function PromptForm({
   const alwaysMakeProd = useRecoilValue(store.alwaysMakeProd);
   const f = usePromptForm({ group, permissions, alwaysMakeProd });
   const { formId, content, promptsQuery, prompts, selected, saving, failed, loadingText } = f;
+  const { versionsFailed } = f;
   const { methods, isDirty, state } = f;
   const resolving = readOnly && (content.isLoading || content.error != null);
   const [historyOpen, setHistoryOpen] = useAtom(promptHistoryOpenAtom);
@@ -312,7 +313,16 @@ function PromptForm({
                   {!resolving && loadingText && (
                     <Skeleton className="min-h-40 flex-1 rounded-lg" aria-hidden="true" />
                   )}
-                  {!resolving && !loadingText && <Body readOnly={readOnly} />}
+                  {!resolving && !loadingText && versionsFailed && (
+                    <ErrorCard
+                      message={localize('com_ui_prompt_versions_load_error')}
+                      action={{
+                        label: localize('com_ui_retry'),
+                        onClick: () => void promptsQuery.refetch(),
+                      }}
+                    />
+                  )}
+                  {!resolving && !loadingText && !versionsFailed && <Body readOnly={readOnly} />}
                 </div>
               </Section>
               {content.resolved?.source === 'langfuse' && (
