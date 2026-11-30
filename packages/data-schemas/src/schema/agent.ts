@@ -201,11 +201,12 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
      * Distinct users of this agent's tenant whose favourites name it, kept in step by the
      * favourites write paths and repaired by `backfillAgentFavoriteCounts`. Only the popular
      * marketplace sort reads it, so it is never selected by default and never reaches a response.
+     * The write paths increment it without a floor, so it can sit below zero between two changes
+     * that finish out of order; the sort counts from the users while it does.
      */
     favoriteCount: {
       type: Number,
       default: 0,
-      min: 0,
       select: false,
     },
     tenantId: {

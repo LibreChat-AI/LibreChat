@@ -7316,7 +7316,7 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
 
         const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 2 });
-        await backfillAgentFavoriteCounts(mongoose.connection);
+        await backfillAgentFavoriteCounts(mongoose.connection, { settleMs: 0 });
         const aggregate = jest.spyOn(User, 'aggregate');
         const second = await getListAgentsByAccess({
           accessibleIds,

@@ -17,6 +17,17 @@ export function favoritedAgentIds(favorites: unknown): Set<string> {
   return ids;
 }
 
+/**
+ * The agents of one tenant. A user without a tenant, or with an empty one, favourites the agents
+ * that have none, in whichever form they record it: absent, null or empty, which is what the
+ * tenant plugin itself treats as the one tenantless partition.
+ */
+function tenantScope(tenantId: string | null | undefined): Record<string, unknown> {
+  return typeof tenantId === 'string' && tenantId !== ''
+    ? { tenantId }
+    : { tenantId: { $in: [null, ''] } };
+}
+
 /** Ids in `from` that `other` lacks. */
 function without(from: Set<string>, other: Set<string>): string[] {
   return [...from].filter((id) => !other.has(id));
@@ -57,7 +68,7 @@ export async function adjustAgentFavoriteCounts(
     return;
   }
   /** Agent ids repeat across tenants, and a user favourites only agents of their own. */
-  const scope = { tenantId: tenantId ?? null };
+  const scope = tenantScope(tenantId);
   try {
     await Promise.all([
       added.length > 0

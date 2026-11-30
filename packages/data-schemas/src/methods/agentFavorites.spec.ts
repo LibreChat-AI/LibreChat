@@ -210,6 +210,26 @@ describe('agent favourite counts follow the favourites write paths', () => {
       expect([await stored(inA), await stored(inB)]).toEqual([0, 1]);
     });
 
+    it('counts a tenantless agent however it records having no tenant', async () => {
+      const shapes = [{}, { tenantId: null }, { tenantId: '' }];
+      const tenantless = [];
+      for (const shape of shapes) {
+        const agent = await agentWith();
+        await Agent.collection.updateOne({ _id: agent._id }, { $set: shape });
+        tenantless.push(agent);
+      }
+      const tenanted = await agentWith({ id: tenantless[0].id, tenantId: 'tenant-a' });
+      const fan = await userIn();
+
+      await users.updateUser(fan, {
+        favorites: favorite(...tenantless.map((agent) => agent.id), tenanted.id),
+      });
+
+      for (const agent of [...tenantless, tenanted]) {
+        expect(await stored(agent)).toBe(agent === tenanted ? 0 : 1);
+      }
+    });
+
     it('counts an agent that has no tenant for a user that has none', async () => {
       const tenantless = await agentWith();
       const tenanted = await agentWith({ id: tenantless.id, tenantId: 'tenant-a' });

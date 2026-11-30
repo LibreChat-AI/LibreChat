@@ -4,6 +4,12 @@ import { buildIndexWithRetry } from '~/utils/retry';
 import logger from '~/config/winston';
 
 const DEFAULT_BATCH_SIZE = 500;
+/**
+ * Pause before the totals are checked again. A favourites write saves the user and then moves
+ * the counter, so a write caught between the two when the totals were counted moves the counter
+ * a moment after the backfill wrote them; the pause lets that increment land first.
+ */
+const DEFAULT_SETTLE_MS = 1_000;
 /** Passes after which a backfill that keeps finding changes made while it ran gives up. */
 const MAX_PASSES = 5;
 /** Upper bound on the startup probe, in case it runs before the count index exists. */
@@ -50,7 +56,7 @@ function countKey(tenantId: unknown, agentId: string): string {
  */
 export async function backfillAgentFavoriteCounts(
   connection: Connection,
-  options: { batchSize?: number; dryRun?: boolean } = {},
+  options: { batchSize?: number; dryRun?: boolean; settleMs?: number } = {},
 ): Promise<AgentFavoriteBackfillResult> {
   const result: AgentFavoriteBackfillResult = { pending: 0, updated: 0 };
   const agents = connection.db!.collection('agents');
@@ -75,6 +81,9 @@ export async function backfillAgentFavoriteCounts(
     }
     if (found.pending === 0) {
       break;
+    }
+    if (found.updated > 0 && pass < MAX_PASSES && !options.dryRun) {
+      await new Promise((resolve) => setTimeout(resolve, options.settleMs ?? DEFAULT_SETTLE_MS));
     }
     if (pass === MAX_PASSES) {
       logger.warn(
@@ -117,7 +126,9 @@ async function reconcile(
   ]);
   for await (const row of holders) {
     if (typeof row._id.agentId === 'string' && row._id.agentId.length > 0 && row.count > 0) {
-      totals.set(countKey(row._id.tenantId, row._id.agentId), row.count);
+      /** A missing, null and empty tenant are one tenant, but `$group` keeps them apart. */
+      const key = countKey(row._id.tenantId, row._id.agentId);
+      totals.set(key, (totals.get(key) ?? 0) + row.count);
     }
   }
 
