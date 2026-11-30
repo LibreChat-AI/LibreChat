@@ -1764,6 +1764,63 @@ describe('AgentPanel - full page', () => {
     expect(mockRevealChat).toHaveBeenCalledTimes(1);
   });
 
+  describe('a chat started while the save runs', () => {
+    const pendingUpdate = () => {
+      const { mockUpdateAgent } = setupMocks();
+      let finish: () => void = () => undefined;
+      mockUpdateAgent.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(createMockAgent({ name: 'Renamed', version: 3 }));
+          }),
+      );
+      return () => finish();
+    };
+
+    it('opens once the save lands', async () => {
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() => expect(mockRevealChat).toHaveBeenCalledTimes(1));
+    });
+
+    it('stays in the editor when a field was edited before the save landed', async () => {
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
+      await act(async () => {
+        await capturedFormMethods
+          ?.register('name')
+          .onChange({ target: { name: 'name', value: 'Renamed again' }, type: 'change' });
+      });
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() =>
+        expect(screen.queryByText('com_agents_editor_save_failed')).not.toBeInTheDocument(),
+      );
+      expect(mockRevealChat).not.toHaveBeenCalled();
+      expect(capturedFormMethods?.getValues('name')).toBe('Renamed again');
+    });
+  });
+
   it('keeps a failed save on screen with a retry, until it is dismissed', async () => {
     const { mockUpdateAgent } = setupMocks();
     mockUpdateAgent.mockRejectedValue(new Error('Update failed'));

@@ -1,7 +1,6 @@
 import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
 import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
-import { useQueryClient } from '@tanstack/react-query';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
 import { LockKeyhole, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
 import {
@@ -492,6 +491,9 @@ export const mayHavePersistedChange = (
   return fields.some((field) => !isEqual(previous[field], updated[field]));
 };
 
+/** What a submit did: started a save that reports back, finished one, or saved nothing. */
+type SubmitOutcome = 'pending' | 'saved' | 'stopped';
+
 export default function AgentPanel() {
   const workspace = useWorkspace();
   const formId = useId();
@@ -950,9 +952,9 @@ export default function AgentPanel() {
   });
 
   const onSubmit = useCallback(
-    async (data: AgentForm) => {
+    async (data: AgentForm): Promise<SubmitOutcome> => {
       if (!selectionReady) {
-        return;
+        return 'stopped';
       }
       const tools = Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)]));
 
@@ -983,12 +985,13 @@ export default function AgentPanel() {
         if (data.avatar_action === 'upload' && isAvatarUploadOnlyDirty(dirtyFields)) {
           try {
             const uploaded = await handleAvatarUpload(agent_id);
-            if (!uploaded) {
-              showToast({
-                message: localize('com_agents_avatar_upload_error'),
-                status: 'error',
-              });
+            if (uploaded) {
+              return 'saved';
             }
+            showToast({
+              message: localize('com_agents_avatar_upload_error'),
+              status: 'error',
+            });
           } catch (error) {
             console.error('[AgentPanel] Avatar upload failed for avatar-only submission', error);
             showToast({
@@ -996,7 +999,7 @@ export default function AgentPanel() {
               status: 'error',
             });
           }
-          return;
+          return 'stopped';
         }
         submittedInstructionsRef.current =
           'instructionsPrompt' in basePayload
@@ -1004,32 +1007,36 @@ export default function AgentPanel() {
             : null;
         submittedStartersRef.current = { agentId: agent_id, starters: data.conversation_starters };
         update.mutate({ agent_id, data: { ...basePayload, tools } });
-        return;
+        return 'pending';
       }
 
       if (!provider || !model) {
-        return showToast({
+        showToast({
           message: localize('com_agents_missing_provider_model'),
           status: 'error',
         });
+        return 'stopped';
       }
       if (!isProviderReady(provider)) {
-        return showToast({
+        showToast({
           message: localize('com_error_models_not_loaded'),
           status: 'error',
         });
+        return 'stopped';
       }
       if (!(models[resolveModelCatalogKey(provider, models)] ?? []).includes(model)) {
-        return showToast({
+        showToast({
           message: localize('com_error_model_not_found'),
           status: 'error',
         });
+        return 'stopped';
       }
       if (!data.name) {
-        return showToast({
+        showToast({
           message: localize('com_agents_missing_name'),
           status: 'error',
         });
+        return 'stopped';
       }
 
       submittedInstructionsRef.current = {
@@ -1046,6 +1053,7 @@ export default function AgentPanel() {
         tools,
         provider,
       });
+      return 'pending';
     },
     [
       agent_id,
@@ -1115,7 +1123,6 @@ export default function AgentPanel() {
     ) : null;
 
   const formRef = useRef<HTMLFormElement>(null);
-  const queryClient = useQueryClient();
   const agentName = useWatch({ control, name: 'name' });
   const loading = agentQuery.isInitialLoading;
   const selectionError = selectionFailed ? (
@@ -1194,10 +1201,13 @@ export default function AgentPanel() {
       afterSave.queue(action);
       void handleSubmit(
         async (data) => {
-          await onSubmit(data);
-          /* An avatar-only save uploads on its own and starts no agent write to wait for. */
-          if (queryClient.isMutating() === 0) {
+          const outcome = await onSubmit(data);
+          /* An avatar-only save uploads on its own and starts no agent write to wait for; a
+             save that never started keeps the editor open and forgets what was queued. */
+          if (outcome === 'saved') {
             runAfterSave(agent_id);
+          } else if (outcome === 'stopped') {
+            afterSave.drop();
           }
         },
         () => {
@@ -1205,7 +1215,7 @@ export default function AgentPanel() {
         },
       )();
     },
-    [afterSave, agent_id, handleSubmit, onSubmit, queryClient, runAfterSave],
+    [afterSave, agent_id, handleSubmit, onSubmit, runAfterSave],
   );
   const startChat = useCallback(() => {
     const { dirtyFields: dirty, defaultValues } = methods.formState;
