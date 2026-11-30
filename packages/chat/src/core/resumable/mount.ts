@@ -102,6 +102,24 @@ async function settleStartResult(
   attachStartedStream(mount, startResult);
 }
 
+/** A reload forgets which titles were pending, and a resumed first turn's title no longer rides
+ *  its chat stream: an untitled chat re-attached here asks again whether one is on the way. */
+function queueRestoredTitle(host: MountContext['host'], submission: MountContext['submission']) {
+  const conversationId = submission.conversation?.conversationId;
+  if (!conversationId || conversationId === Constants.NEW_CONVO || submission.isTemporary) {
+    return;
+  }
+  const conversation = host.cache.getConversation(conversationId) ?? submission.conversation;
+  const title = conversation?.title;
+  if (
+    conversation?.titleSetByUser === true ||
+    (title != null && title !== '' && title !== 'New Chat')
+  ) {
+    return;
+  }
+  host.cache.queueTitleGeneration(conversationId, { restored: true });
+}
+
 /** Starts the submission's generation, or re-attaches to the one it resumes. */
 async function initStream(
   mount: MountContext,
@@ -137,6 +155,7 @@ async function initStream(
     host.pane.setStreamId(resumeStreamId);
     // Optimistically add to active jobs (in case it's not already there)
     host.cache.addActiveJob(resumeStreamId);
+    queueRestoredTitle(host, submission);
     attachResumableStream(run, host, {
       streamId: resumeStreamId,
       submission,

@@ -193,8 +193,9 @@ export interface ResumableCache {
   getConversation: (conversationId: string) => TConversation | undefined;
   /** Drops the conversation's own record and messages from the cache. */
   removeConversationQueries: (conversationId: string) => void;
-  /** Polls for the title the server generates for a new conversation. */
-  queueTitleGeneration: (conversationId: string) => void;
+  /** Waits for the title the server generates for a new conversation. `restored` marks one
+   *  re-attached after a reload, which waits only if the server still reports a title pending. */
+  queueTitleGeneration: (conversationId: string, options?: { restored?: boolean }) => void;
   /**
    * Gives a new chat its conversation record and messages under the id the server assigned,
    * before any stream event names it; returns the submission rewritten onto that id.
