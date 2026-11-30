@@ -332,10 +332,39 @@ describe('Message Operations', () => {
       .findOne({ _id: JSON.stringify([null, scope.user, scope.conversationId, target.messageId]) });
     expect(entry).toEqual({
       _id: expect.any(String),
+      ...scope,
       done: true,
       parent: Constants.NO_PARENT,
       source: expect.anything(),
     });
+  });
+
+  it('erases system-scoped account journal entries across tenants and preserves other users', async () => {
+    const owner = uuidv4();
+    const other = uuidv4();
+    const conversationId = uuidv4();
+    const { deleteMessage } = createMessageMethods(mongoose);
+    const journal = mongoose.connection.collection('messageDeletionJournal');
+    for (const [user, tenantId] of [
+      [owner, undefined],
+      [owner, 'tenant-a'],
+      [other, 'tenant-a'],
+    ] as const) {
+      await tenantStorage.run({ tenantId }, async () => {
+        const messageId = uuidv4();
+        await Message.create({
+          user,
+          conversationId,
+          messageId,
+          parentMessageId: Constants.NO_PARENT,
+        });
+        await deleteMessage({ user, conversationId, messageId });
+      });
+    }
+    expect(await journal.countDocuments({ user: owner })).toBe(2);
+    await runAsSystem(() => deleteMessages({ user: owner }));
+    expect(await journal.countDocuments({ user: owner })).toBe(0);
+    expect(await journal.countDocuments({ user: other })).toBe(1);
   });
 
   it('keeps a previously hidden branch private when promoting a root changes its depth', async () => {

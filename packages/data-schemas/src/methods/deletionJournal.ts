@@ -1,11 +1,13 @@
 import { Constants } from 'librechat-data-provider';
 import type { ClientSession, Types } from 'mongoose';
-import { tenantStorage } from '~/config/tenantContext';
+import { tenantStorage, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { buildIndexWithRetry } from '~/utils/retry';
 
 type Scope = { user: string; conversationId: string };
 type Entry = {
   _id: string;
+  user: string;
+  conversationId: string;
   source?: Types.ObjectId;
   expiredAt?: Date;
   done?: boolean;
@@ -56,7 +58,15 @@ export function deletionJournal(mongoose: Store, scope: Scope): Journal {
     ): Promise<void> {
       await records.updateOne(
         { _id: key(id) },
-        { $setOnInsert: { parent, source, ...(expiredAt && { expiredAt }) } },
+        {
+          $setOnInsert: {
+            user: scope.user,
+            conversationId: scope.conversationId,
+            parent,
+            source,
+            ...(expiredAt && { expiredAt }),
+          },
+        },
         { upsert: true },
       );
     },
@@ -89,6 +99,13 @@ export async function clearDeletionJournal(
   conversation: string | { $in: string[] } | undefined,
   tenant: string | null = tenantStorage.getStore()?.tenantId ?? null,
 ): Promise<void> {
+  if (tenant === SYSTEM_TENANT_ID) {
+    await mongoose.connection.collection<Entry>('messageDeletionJournal').deleteMany({
+      user,
+      ...(conversation !== undefined && { conversationId: conversation }),
+    });
+    return;
+  }
   const conversations = typeof conversation === 'string' ? [conversation] : conversation?.$in;
   const groups = conversations?.map((id) => [tenant, user, id]) ?? [[tenant, user]];
   const ranges = groups.map((parts) => {
