@@ -645,21 +645,48 @@ describe('RedisJobStore Integration Tests', () => {
     const owner = new RedisJobStore(ioredisClient);
     const route = new RedisJobStore(ioredisClient);
     const id = 'queued-compaction';
-    const { createdAt } = await owner.createJob(id, 'owner', id);
-    expect(await owner.updateQueuedCompaction(id, createdAt, 'enable')).toBe(true);
-    expect(await route.updateQueuedCompaction(id, createdAt - 1, 'queue')).toBe(false);
-    expect(await route.updateQueuedCompaction(id, createdAt, 'queue')).toBe(true);
+    const providerExecutionId = 'owner-segment';
+    const { createdAt } = await owner.createJob(id, 'owner', id, undefined, {
+      providerExecutionId,
+    });
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'enable', providerExecutionId)).toBe(
+      true,
+    );
+    expect(
+      await route.updateQueuedCompaction(id, createdAt - 1, 'queue', providerExecutionId),
+    ).toBe(false);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
+      true,
+    );
+    await route.updateJob(id, { providerExecutionId: 'old-resume-worker' }, createdAt);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue', 'old-resume-worker')).toBe(
+      false,
+    );
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'claim', providerExecutionId)).toBe(
+      false,
+    );
+    await route.updateJob(id, { providerExecutionId }, createdAt);
     const claims = await Promise.all([
-      owner.updateQueuedCompaction(id, createdAt, 'claim'),
-      route.updateQueuedCompaction(id, createdAt, 'close'),
+      owner.updateQueuedCompaction(id, createdAt, 'claim', providerExecutionId),
+      route.updateQueuedCompaction(id, createdAt, 'close', providerExecutionId),
     ]);
     expect(claims.filter(Boolean)).toHaveLength(1);
-    expect(await route.updateQueuedCompaction(id, createdAt, 'queue')).toBe(true);
-    expect(await owner.updateQueuedCompaction(id, createdAt, 'claim')).toBe(false);
-    const replacement = await owner.createJob(id, 'owner', id);
-    expect(await owner.updateQueuedCompaction(id, replacement.createdAt, 'enable')).toBe(true);
-    expect(await owner.updateQueuedCompaction(id, replacement.createdAt, 'close')).toBe(false);
-    expect(await route.updateQueuedCompaction(id, replacement.createdAt, 'queue')).toBe(false);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
+      true,
+    );
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'claim', providerExecutionId)).toBe(
+      false,
+    );
+    const replacement = await owner.createJob(id, 'owner', id, undefined, { providerExecutionId });
+    expect(
+      await owner.updateQueuedCompaction(id, replacement.createdAt, 'enable', providerExecutionId),
+    ).toBe(true);
+    expect(
+      await owner.updateQueuedCompaction(id, replacement.createdAt, 'close', providerExecutionId),
+    ).toBe(false);
+    expect(
+      await route.updateQueuedCompaction(id, replacement.createdAt, 'queue', providerExecutionId),
+    ).toBe(false);
   });
 
   describe('Job CRUD Operations', () => {

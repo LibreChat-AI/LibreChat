@@ -725,17 +725,21 @@ export class InMemoryJobStore implements IJobStoreV2 {
     streamId: string,
     createdAt: number,
     action: QueuedCompactionAction,
+    providerExecutionId: string,
   ): Promise<boolean> {
     const job = this.jobs.get(streamId);
     if (job == null || job.createdAt !== createdAt) return false;
     if (job.status !== 'running' && (action !== 'queue' || job.status !== 'requires_action')) {
       return false;
     }
+    if (!providerExecutionId || job.providerExecutionId !== providerExecutionId) return false;
     const state = job.queuedCompaction;
     if (action === 'enable') {
+      job.queuedCompactionExecutionId = providerExecutionId;
       job.queuedCompaction ??= 'open';
       return true;
     }
+    if (job.queuedCompactionExecutionId !== providerExecutionId) return false;
     if (action === 'queue') {
       if (state === 'open') job.queuedCompaction = 'queued';
       return state === 'open' || state === 'queued' || state === 'claimed';

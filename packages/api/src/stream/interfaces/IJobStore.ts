@@ -132,6 +132,8 @@ export type QueuedCompactionAction = 'enable' | 'queue' | 'claim' | 'close';
 
 export interface SerializableJobData {
   queuedCompaction?: QueuedCompactionState;
+  /** An older resume owner rotates providerExecutionId without inheriting this assertion. */
+  queuedCompactionExecutionId?: string;
   streamId: string;
   userId: string;
   tenantId?: string;
@@ -1216,6 +1218,7 @@ export interface IJobStoreV2 extends IJobStore {
     streamId: string,
     createdAt: number,
     action: QueuedCompactionAction,
+    providerExecutionId: string,
   ): Promise<boolean>;
   /** Opt-in contract: status transitions atomically enforce expectProviderExecutionId. */
   readonly providerGuardedStatusTransitions?: true;

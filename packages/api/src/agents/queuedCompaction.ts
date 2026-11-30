@@ -7,6 +7,11 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 
 type CompactionStore = Pick<IJobStoreV2, 'getJob' | 'updateQueuedCompaction'>;
 
+type QueuedCompactionControl = {
+  enable: () => Promise<boolean>;
+  claim: (boundary: 'model' | 'terminal') => Promise<boolean>;
+};
+
 const sdkRun: typeof Run & { supportsQueuedCompaction?: boolean } = Run;
 
 export function supportsQueuedCompaction(): boolean {
@@ -16,15 +21,26 @@ export function supportsQueuedCompaction(): boolean {
 export function createQueuedCompactionControl({
   streamId,
   createdAt,
+  providerExecutionId,
   store,
 }: {
   streamId: string | undefined;
   createdAt: number | undefined;
+  providerExecutionId: string | undefined;
   store: CompactionStore;
-}) {
-  if (streamId == null || createdAt == null || !supportsQueuedCompaction()) return;
-  const update = store.updateQueuedCompaction?.bind(store, streamId, createdAt);
-  if (update == null) return;
+}): QueuedCompactionControl | undefined {
+  if (
+    streamId == null ||
+    createdAt == null ||
+    !providerExecutionId ||
+    !supportsQueuedCompaction()
+  ) {
+    return;
+  }
+  const updateCompaction = store.updateQueuedCompaction;
+  if (updateCompaction == null) return;
+  const update = (action: 'enable' | 'claim' | 'close') =>
+    updateCompaction.call(store, streamId, createdAt, action, providerExecutionId);
   return {
     enable: () => update('enable'),
     claim: (boundary: 'model' | 'terminal') => update(boundary === 'terminal' ? 'close' : 'claim'),
@@ -83,8 +99,14 @@ export async function queueCompaction({
   if (!(await checkAgentAccess({ agentId: job.agent_id, endpoint: job.endpoint }))) {
     return { status: 403, code: 'FORBIDDEN' };
   }
-  return (await store.updateQueuedCompaction?.(conversationId, generationCreatedAt, 'queue')) ===
-    true
+  const providerExecutionId = job.providerExecutionId;
+  return providerExecutionId != null &&
+    (await store.updateQueuedCompaction?.(
+      conversationId,
+      generationCreatedAt,
+      'queue',
+      providerExecutionId,
+    )) === true
     ? { status: 202 }
     : { status: 409, code: 'COMPACTION_NOT_AVAILABLE' };
 }

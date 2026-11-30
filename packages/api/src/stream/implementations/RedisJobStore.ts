@@ -687,12 +687,16 @@ const QUEUED_COMPACTION_LUA = `
   if redis.call('HGET', KEYS[1], 'createdAt') ~= ARGV[1] then return 0 end
   local status = redis.call('HGET', KEYS[1], 'status')
   local action = ARGV[2]
+  local owner = ARGV[3]
+  if owner == '' or redis.call('HGET', KEYS[1], 'providerExecutionId') ~= owner then return 0 end
   if status ~= 'running' and (action ~= 'queue' or status ~= 'requires_action') then return 0 end
   local state = redis.call('HGET', KEYS[1], 'queuedCompaction')
   if action == 'enable' then
     redis.call('HSETNX', KEYS[1], 'queuedCompaction', 'open')
+    redis.call('HSET', KEYS[1], 'queuedCompactionExecutionId', owner)
     return 1
   end
+  if redis.call('HGET', KEYS[1], 'queuedCompactionExecutionId') ~= owner then return 0 end
   if action == 'queue' then
     if state == 'open' then redis.call('HSET', KEYS[1], 'queuedCompaction', 'queued') end
     if state == 'open' or state == 'queued' or state == 'claimed' then return 1 end
@@ -2580,6 +2584,7 @@ export class RedisJobStore implements IJobStoreV2 {
     streamId: string,
     createdAt: number,
     action: QueuedCompactionAction,
+    providerExecutionId: string,
   ): Promise<boolean> {
     return (
       (await this.redis.eval(
@@ -2588,6 +2593,7 @@ export class RedisJobStore implements IJobStoreV2 {
         KEYS.job(streamId),
         String(createdAt),
         action,
+        providerExecutionId,
       )) === 1
     );
   }

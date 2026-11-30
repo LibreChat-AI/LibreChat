@@ -38,6 +38,13 @@ function CompactAction({
   );
   const hasReclaimableTokens = normalizeTokenCount(reclaimableTokens) > 0;
 
+  let label = localize('com_ui_context_compact');
+  if (isCompacting) {
+    label = localize('com_ui_context_compacting');
+  } else if (isQueued) {
+    label = localize('com_ui_context_compaction_queued');
+  }
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-3" data-usage-stage="footer">
       {hasReclaimableTokens && (
@@ -65,11 +72,7 @@ function CompactAction({
             ) : (
               <ScrollText className="size-4" aria-hidden="true" />
             )}
-            {isCompacting
-              ? localize('com_ui_context_compacting')
-              : isQueued
-                ? localize('com_ui_context_compaction_queued')
-                : localize('com_ui_context_compact')}
+            {label}
           </Button>
         }
       />

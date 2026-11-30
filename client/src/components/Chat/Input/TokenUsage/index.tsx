@@ -123,11 +123,12 @@ function TokenUsageIndicator({
         2: String(Math.round(view.percent)),
       })
     : localize('com_ui_context_usage_label_unknown', { 0: formatTokens(view.usedTokens) });
-  const ariaLabel = compaction.isCompacting
-    ? localize('com_ui_context_compacting')
-    : compaction.isQueued
-      ? localize('com_ui_context_compaction_queued')
-      : usageAriaLabel;
+  let ariaLabel = usageAriaLabel;
+  if (compaction.isCompacting) {
+    ariaLabel = localize('com_ui_context_compacting');
+  } else if (compaction.isQueued) {
+    ariaLabel = localize('com_ui_context_compaction_queued');
+  }
 
   return (
     <UsagePopover

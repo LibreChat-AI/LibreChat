@@ -5050,6 +5050,7 @@ class AgentClient extends BaseClient {
           queuedCompaction: createQueuedCompactionControl({
             streamId,
             createdAt: this.jobCreatedAt,
+            providerExecutionId: this.providerExecutionId,
             store: GenerationJobManager.getJobStore(),
           }),
           activityLabel,
@@ -5877,6 +5878,7 @@ class AgentClient extends BaseClient {
         queuedCompaction: createQueuedCompactionControl({
           streamId,
           createdAt: this.jobCreatedAt,
+          providerExecutionId: this.providerExecutionId,
           store: GenerationJobManager.getJobStore(),
         }),
         // Activity labels likewise survive pause/resume: post-resume tool

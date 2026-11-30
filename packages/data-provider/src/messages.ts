@@ -263,7 +263,7 @@ export function isCompactedLeaf(message?: Pick<TMessage, 'content'> | null): boo
   }
   let usable = false;
   for (const part of content) {
-    if (part?.type !== ContentTypes.SUMMARY) {
+    if (part?.type !== ContentTypes.SUMMARY || part.inline === true) {
       return false;
     }
     /** No `boundary` means the round never completed: only the final summary

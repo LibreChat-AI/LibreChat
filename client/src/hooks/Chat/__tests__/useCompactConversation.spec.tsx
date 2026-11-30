@@ -1,7 +1,7 @@
 import React from 'react';
 import { getDefaultStore } from 'jotai';
+import { ContentTypes, request } from 'librechat-data-provider';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { ContentTypes, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { activeGenerationCreatedAtByConvoId, ChatContext } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
@@ -105,9 +105,7 @@ describe('useCompactConversation', () => {
   });
 
   it('queues against the active generation without submitting a second chat turn', async () => {
-    const queue = jest
-      .spyOn(dataService, 'queueLiveCompaction')
-      .mockResolvedValue({ queued: true });
+    const queue = jest.spyOn(request, 'post').mockResolvedValue({ queued: true });
     mockContext.isSubmitting = true;
     getDefaultStore().set(activeGenerationCreatedAtByConvoId('convo-1'), 123);
     const hook = renderHook(() => useCompactConversation(true), { wrapper });
@@ -115,7 +113,10 @@ describe('useCompactConversation', () => {
     expect(hook.result.current.canCompact).toBe(true);
     act(() => hook.result.current.compact());
     await waitFor(() => expect(hook.result.current.isQueued).toBe(true));
-    expect(queue).toHaveBeenCalledWith({ conversationId: 'convo-1', generationCreatedAt: 123 });
+    expect(queue).toHaveBeenCalledWith(expect.stringMatching(/\/api\/agents\/chat\/compact$/), {
+      conversationId: 'convo-1',
+      generationCreatedAt: 123,
+    });
     expect(mockAsk).not.toHaveBeenCalled();
     expect(hook.result.current.canCompact).toBe(false);
 
