@@ -66,8 +66,13 @@ const mockUseInsightsQuery = jest.fn(
   }),
 );
 
+const mockStartupConfig = jest.fn(() => ({
+  data: { insightsEnabled: true } as Record<string, unknown>,
+  isLoading: false,
+}));
+
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { insightsEnabled: true }, isLoading: false }),
+  useGetStartupConfig: () => mockStartupConfig(),
   useInsightsQuery: (params: TInsightsParams, options?: { enabled?: boolean; retry?: boolean }) =>
     mockUseInsightsQuery(params, options),
 }));
@@ -174,6 +179,10 @@ describe('InsightsView agent selection', () => {
 
   beforeEach(() => {
     mockUseInsightsQuery.mockClear();
+    mockStartupConfig.mockImplementation(() => ({
+      data: { insightsEnabled: true },
+      isLoading: false,
+    }));
     mockUseInsightsQuery.mockImplementation((params) => ({
       data: insightsData,
       isLoading: false,
@@ -193,6 +202,25 @@ describe('InsightsView agent selection', () => {
     expect(screen.getByRole('combobox')).toHaveTextContent('Beta');
     expect(screen.getByText('com_insights_loading')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'com_insights_models' })).not.toBeInTheDocument();
+  });
+
+  it('shows only as many version markers as the configured limit allows', () => {
+    const versioned: TInsightsResponse = {
+      ...insightsData,
+      daily: [dailyPoint('2026-10-01', null), dailyPoint('2026-10-02', null)],
+      agentVersions: [
+        { agentId: 'agent-1', version: 1, savedAt: '2026-10-01T09:00:00.000Z', active: false },
+        { agentId: 'agent-1', version: 2, savedAt: '2026-10-02T09:00:00.000Z', active: true },
+      ],
+    };
+    mockUseInsightsQuery.mockImplementation((params) => queryResult(params, versioned));
+    mockStartupConfig.mockReturnValue({
+      data: { insightsEnabled: true, interface: { insights: { versionMarkerLimit: 1 } } },
+      isLoading: false,
+    });
+    renderView('/insights?agentIds=agent-1');
+    expect(screen.getAllByText('com_insights_version_tag:2').length).toBeGreaterThan(0);
+    expect(screen.queryByText('com_insights_version_tag:1')).not.toBeInTheDocument();
   });
 
   it('keeps the conversation search mounted and focused while a new search loads', async () => {

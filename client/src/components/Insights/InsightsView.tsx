@@ -4,6 +4,7 @@ import { Navigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle, Check, Info, Minus, Search } from 'lucide-react';
 import { Button, Input, MultiSelect, Spinner, TooltipAnchor } from '@librechat/client';
 import {
+  resolveInsightsConfig,
   INSIGHTS_MAX_RANGE_DAYS,
   INSIGHTS_SEARCH_MAX_LENGTH,
   INSIGHTS_SEARCH_MIN_LENGTH,
@@ -470,12 +471,13 @@ export default function InsightsView() {
     setPage(1);
   }, [isRecoveringAgentFilters, setUrlSearchParams, urlSearchParams]);
 
+  const markerLimit = resolveInsightsConfig(startupConfig?.interface?.insights).versionMarkerLimit;
   const versionDays = useMemo(() => {
     if (!data?.agentVersions || effectiveAgentIds.length !== 1) return undefined;
     const versions = data.agentVersions.filter(({ agentId }) => agentId === effectiveAgentIds[0]);
     if (versions.length === 0) return undefined;
-    return getVersionDays(data.daily, versions, timeZone);
-  }, [data, effectiveAgentIds, timeZone]);
+    return getVersionDays(data.daily, versions, timeZone, new Date(), markerLimit);
+  }, [data, effectiveAgentIds, markerLimit, timeZone]);
 
   const versionMarks = useMemo(
     () => (versionDays ? getVersionMarks(versionDays, localize) : undefined),

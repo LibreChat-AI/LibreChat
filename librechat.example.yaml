@@ -228,6 +228,8 @@ interface:
   #   adminAutoSelectAllAgents: false
   #   # Number of the latest written feedback comments to list (default: 20, max: 100).
   #   commentLimit: 20
+  #   # Number of agent version markers shown on the charts of one period (default: 5, max: 30).
+  #   versionMarkerLimit: 5
 
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # What heads the welcome screen when an agent, assistant or model spec is selected (default: entity).

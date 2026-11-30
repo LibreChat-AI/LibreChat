@@ -1,7 +1,6 @@
+import { INSIGHTS_VERSION_MARKER_LIMIT } from 'librechat-data-provider';
 import type { TInsightsAgentVersion } from 'librechat-data-provider';
 import type { useLocalize } from '~/hooks';
-
-const versionMarkerLimit = 5;
 
 type VersionDay = {
   inUse: number | null;
@@ -30,7 +29,7 @@ export function getVersionDays(
   versions: TInsightsAgentVersion[],
   timeZone: string,
   now: Date = new Date(),
-  limit: number = versionMarkerLimit,
+  limit: number = INSIGHTS_VERSION_MARKER_LIMIT,
 ): VersionDay[] {
   const dated = versions
     .filter((version) => version.savedAt != null)

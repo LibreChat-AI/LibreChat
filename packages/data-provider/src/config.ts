@@ -38,7 +38,12 @@ import {
   eReasoningParameterFormatSchema,
   eReasoningResponseKeySchema,
 } from './schemas';
-import { INSIGHTS_COMMENT_LIMIT, INSIGHTS_COMMENT_LIMIT_MAX } from './types/insights';
+import {
+  INSIGHTS_COMMENT_LIMIT,
+  INSIGHTS_MAX_RANGE_DAYS,
+  INSIGHTS_COMMENT_LIMIT_MAX,
+  INSIGHTS_VERSION_MARKER_LIMIT,
+} from './types/insights';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { partialWithoutDefaults } from './zod';
 
@@ -3422,6 +3427,7 @@ const insightsConfigSchema = z
     /** Load all agents when admins or global READ_INSIGHTS holders open Insights (default false). */
     adminAutoSelectAllAgents: z.boolean().optional(),
     commentLimit: z.number().int().min(1).max(INSIGHTS_COMMENT_LIMIT_MAX).optional(),
+    versionMarkerLimit: z.number().int().min(1).max(INSIGHTS_MAX_RANGE_DAYS).optional(),
   })
   .strict();
 
@@ -3431,6 +3437,7 @@ export type TResolvedInsightsConfig = {
   showDetails: boolean;
   adminAutoSelectAllAgents: boolean;
   commentLimit: number;
+  versionMarkerLimit: number;
 };
 
 export function resolveInsightsConfig(
@@ -3442,6 +3449,7 @@ export function resolveInsightsConfig(
     showDetails: config?.showDetails ?? false,
     adminAutoSelectAllAgents: config?.adminAutoSelectAllAgents ?? false,
     commentLimit: config?.commentLimit ?? INSIGHTS_COMMENT_LIMIT,
+    versionMarkerLimit: config?.versionMarkerLimit ?? INSIGHTS_VERSION_MARKER_LIMIT,
   };
 }
 
