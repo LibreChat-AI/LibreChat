@@ -324,17 +324,20 @@ test.describe('composer palette on touch', () => {
     await expect
       .poll(() => grid.evaluate((el) => el.scrollHeight > el.clientHeight && el.clientHeight > 0))
       .toBe(true);
-    // Virtualization must use the smaller grid height, or scrolling stops before the last rows.
-    await grid.evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    /* Virtualization must use the smaller grid height, or scrolling stops before the last rows.
+     * The list sizes a row it has not drawn yet from an estimate, so `scrollHeight` grows as
+     * the end comes into view, and a later catalog wave adds rows below it: one jump lands
+     * short. Keep scrolling, as a finger would, until the last row itself is above the keyboard. */
     await expect
       .poll(() =>
         grid.evaluate((el) => {
+          el.scrollTop = el.scrollHeight;
+          const last = el.querySelector(`[aria-rowindex="${el.getAttribute('aria-rowcount')}"]`);
           const box = el.getBoundingClientRect();
           return (
-            box.bottom <= window.visualViewport!.offsetTop + window.visualViewport!.height &&
-            el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+            last != null &&
+            last.getBoundingClientRect().bottom <= box.bottom + 1 &&
+            box.bottom <= window.visualViewport!.offsetTop + window.visualViewport!.height
           );
         }),
       )

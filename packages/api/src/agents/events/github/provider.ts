@@ -4,6 +4,7 @@ import type { Limits, Occurrence, Outcome } from '../occurrence';
 import type { GitHubSettings } from './settings';
 import { entries, read as readEvent } from './catalog';
 import { gitHubKey, resolveGitHub } from './settings';
+import { pullRequestLabel } from './watch';
 import { openGitHub } from './source';
 import { isId } from '../item';
 
@@ -174,6 +175,7 @@ export const github: GitHub = {
   read: readEvent,
   parse,
   lifecycle,
+  reference: (input, settings) => pullRequestLabel(input, settings?.app.host),
   settings: resolveGitHub,
   key: gitHubKey,
   open: openGitHub,

@@ -34,7 +34,12 @@ const warningCopy: Partial<Record<TranslationKeys, TranslationKeys>> = {
     'com_agents_instructions_prompt_preview_version_missing',
 };
 
-const loadingReasons: ReadonlySet<TranslationKeys> = new Set<TranslationKeys>([
+/**
+ * Left to infer as `Set<TranslationKeys>`. Annotated `ReadonlySet<TranslationKeys>`, `tsc`
+ * relates the two sets member by member, matches the key union against itself (several
+ * thousand keys squared) and dies with `RangeError: Map maximum size exceeded`.
+ */
+const loadingReasons = new Set<TranslationKeys>([
   'com_ui_loading',
   'com_agents_instructions_prompt_preview_loading',
 ]);

@@ -119,6 +119,10 @@ describe('errorCopyKey', () => {
   it('gives the one sentence a code renders as', () => {
     expect(errorCopyKey(ErrorTypes.MODERATION)).toBe('com_error_moderation');
     expect(errorCopyKey(ViolationTypes.BAN)).toBe('com_error_ban');
+    expect(errorCopyKey(ErrorTypes.MODEL_TOOL_CALL_FAILED)).toBe(
+      'com_error_model_tool_call_failed',
+    );
+    expect(errorCopyKey(ErrorTypes.MODEL_NO_ANSWER)).toBe('com_error_model_no_answer');
   });
 
   it('has no copy for a code with a renderer of its own, or for an inherited name', () => {
