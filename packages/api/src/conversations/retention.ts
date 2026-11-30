@@ -10,8 +10,10 @@ export interface ForcedRetentionWrite {
   ctx: ConversationWriteContext;
   /** The stored owner of the written message; a write with none has nothing to re-stamp. */
   conversationId?: string | null;
-  /** Stamps this message as well; omit when the caller already saved it through `saveMessage`. */
+  /** Identifies the message written by the caller. */
   messageId?: string;
+  /** Stored messages belonging to a resumed turn. */
+  messageIds?: string[];
 }
 
 /**
@@ -25,15 +27,15 @@ export interface ForcedRetentionWrite {
  */
 export async function applyForcedRetention(
   { stampForcedRetention }: ForcedRetentionStore,
-  { ctx, conversationId, messageId }: ForcedRetentionWrite,
-): Promise<void> {
+  { ctx, conversationId, messageId, messageIds = [] }: ForcedRetentionWrite,
+): Promise<Date | undefined> {
   if (!conversationId || !isForcedTemporaryRetention(ctx.interfaceConfig?.retentionMode)) {
     return;
   }
 
-  await stampForcedRetention(
+  return stampForcedRetention(
     { userId: ctx.userId, interfaceConfig: ctx.interfaceConfig },
-    { conversationId, messageIds: messageId == null ? [] : [messageId] },
+    { conversationId, messageIds: messageId == null ? messageIds : [...messageIds, messageId] },
   );
 }
 
@@ -60,14 +62,35 @@ export function applyForcedTemporaryRequest(
   }
 }
 
+/** Effective visibility of a job admitted before the administrator enabled ephemeral mode. */
+export function isTemporaryGeneration(
+  req: ForcedTemporaryRequest,
+  metadata?: Pick<GenerationJobMetadata, 'isTemporary'>,
+): boolean {
+  return (
+    metadata?.isTemporary === true ||
+    isForcedTemporaryRetention(req.config?.interfaceConfig?.retentionMode)
+  );
+}
+
 /** Makes a converted resume's policy survive a later pause, reload, or configuration change. */
 export async function persistForcedTemporaryMetadata(
   req: ForcedTemporaryRequest,
-  { streamId, createdAt }: { streamId: string; createdAt: number },
+  {
+    streamId,
+    createdAt,
+    deadline,
+    metadata,
+  }: {
+    streamId: string;
+    createdAt: number;
+    deadline?: Date;
+    metadata?: Pick<GenerationJobMetadata, 'isTemporary' | 'retentionExpiresAt'>;
+  },
   store: {
     updateMetadata: (
       streamId: string,
-      metadata: Pick<GenerationJobMetadata, 'isTemporary'>,
+      metadata: Pick<GenerationJobMetadata, 'isTemporary' | 'retentionExpiresAt'>,
       expectedCreatedAt: number,
     ) => Promise<void>;
   },
@@ -75,7 +98,39 @@ export async function persistForcedTemporaryMetadata(
   if (!isForcedTemporaryRetention(req.config?.interfaceConfig?.retentionMode)) {
     return;
   }
-  await store.updateMetadata(streamId, { isTemporary: true }, createdAt);
+  const update = {
+    isTemporary: true,
+    ...(deadline && { retentionExpiresAt: deadline.toISOString() }),
+  };
+  await store.updateMetadata(streamId, update, createdAt);
+  if (metadata) {
+    Object.assign(metadata, update);
+  }
+}
+
+/** Applies the conversation deadline to the stored messages and the resumed generation. */
+export async function applyResumeRetention(
+  req: ForcedTemporaryRequest & { user: { id: string } },
+  conversationId: string,
+  streamId: string,
+  job: { createdAt: number; metadata: GenerationJobMetadata },
+  store: ForcedRetentionStore,
+  generations: Parameters<typeof persistForcedTemporaryMetadata>[2],
+): Promise<void> {
+  const { metadata, createdAt } = job;
+  const messageIds = [metadata.userMessage?.messageId, metadata.responseMessageId].filter(
+    (id): id is string => Boolean(id),
+  );
+  const deadline = await applyForcedRetention(store, {
+    ctx: { userId: req.user.id, interfaceConfig: req.config?.interfaceConfig },
+    conversationId,
+    messageIds,
+  });
+  await persistForcedTemporaryMetadata(
+    req,
+    { streamId, createdAt, metadata, deadline },
+    generations,
+  );
 }
 
 /**

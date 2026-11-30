@@ -1,4 +1,13 @@
-const { Constants, ContentTypes, EModelEndpoint } = require('librechat-data-provider');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const {
+  Constants,
+  Providers,
+  ContentTypes,
+  FileSources,
+  EModelEndpoint,
+} = require('librechat-data-provider');
 const BaseClientClass = require('../BaseClient');
 const {
   ContentFilterError,
@@ -403,7 +412,10 @@ describe('BaseClient', () => {
           addPreviousAttachments: async (messages) => messages,
           onHistoryLoaded: jest.fn(),
         });
-      const wholeConversationQuery = [{ conversationId, user: 'user-1' }, '+privateTextTokens'];
+      const wholeConversationQuery = [
+        { conversationId, user: 'user-1' },
+        '+privateTextTokens +trigger',
+      ];
       const messageIds = (messages) => messages.map((message) => message.messageId);
 
       test('fetches only the active branch, and hands that branch to the history consumer', async () => {
@@ -417,7 +429,7 @@ describe('BaseClient', () => {
         const [filter, select] = getMessages.mock.calls[0];
         expect(filter).toMatchObject({ conversationId, user: 'user-1' });
         expect([...filter.messageId.$in].sort()).toEqual(['a1', 'a2b', 'u1', 'u2b']);
-        expect(select).toBe('+privateTextTokens');
+        expect(select).toBe('+privateTextTokens +trigger');
         expect(messageIds(result)).toEqual(['u1', 'a1', 'u2b', 'a2b']);
         expect(messageIds(client.onHistoryLoaded.mock.calls[0][0])).toEqual([
           'u1',
@@ -1757,7 +1769,10 @@ describe('BaseClient', () => {
 
       const chatMessages = await TestClient.loadHistory(conversationId, '1');
 
-      expect(getMessages).toHaveBeenCalledWith({ conversationId, user }, '+privateTextTokens');
+      expect(getMessages).toHaveBeenCalledWith(
+        { conversationId, user },
+        '+privateTextTokens +trigger',
+      );
       expect(chatMessages).toHaveLength(1);
       expect(chatMessages[0].text).toBe('Hello');
     });
@@ -4258,6 +4273,150 @@ describe('BaseClient', () => {
       expect(TestClient.mergeEditedContent(existing, completion, ContentTypes.TEXT)).toEqual([
         existing[0],
         completion[0],
+      ]);
+    });
+  });
+
+  describe('addDocuments for agents that share the history', () => {
+    const pdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n');
+    const file = {
+      file_id: 'file-invoice',
+      filename: 'invoice.pdf',
+      filepath: '/uploads/user-1/invoice.pdf',
+      source: FileSources.local,
+      type: 'application/pdf',
+      bytes: pdf.length,
+    };
+    let uploads;
+
+    beforeAll(async () => {
+      uploads = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'uploads-'));
+      await fs.promises.mkdir(path.join(uploads, 'user-1'));
+      await fs.promises.writeFile(path.join(uploads, 'user-1', 'invoice.pdf'), pdf);
+    });
+
+    afterAll(() => fs.promises.rm(uploads, { recursive: true, force: true }));
+
+    beforeEach(() => {
+      TestClient.options = {
+        endpoint: EModelEndpoint.agents,
+        req: { config: { paths: { uploads } } },
+        agent: {
+          provider: EModelEndpoint.anthropic,
+          endpoint: EModelEndpoint.anthropic,
+          model_parameters: { model: 'claude-sonnet-4-5' },
+        },
+      };
+      TestClient.modelOptions = { model: 'claude-sonnet-4-5' };
+    });
+
+    it("encodes the primary agent's own block when no other agent reads the history", async () => {
+      const message = {};
+      await TestClient.addDocuments(message, [file]);
+
+      expect(message.documents).toEqual([
+        expect.objectContaining({ type: 'document', context: 'File: "invoice.pdf"' }),
+      ]);
+    });
+
+    it('encodes a block every agent can read when a chained agent runs on another provider', async () => {
+      TestClient.agentConfigs = new Map([
+        ['agent_gpt', { provider: EModelEndpoint.openAI, model_parameters: { model: 'gpt-4.1' } }],
+      ]);
+      const message = {};
+      await TestClient.addDocuments(message, [file]);
+
+      expect(message.documents).toEqual([
+        {
+          type: 'file',
+          source_type: 'base64',
+          mime_type: 'application/pdf',
+          data: pdf.toString('base64'),
+          metadata: {
+            name: 'invoice_pdf',
+            filename: 'invoice.pdf',
+            context: 'File: "invoice.pdf"',
+            citations: { enabled: true },
+          },
+        },
+      ]);
+    });
+  });
+
+  describe('addAudios and addVideos for agents that share the history', () => {
+    const audio = Buffer.from('RIFF recorded memo');
+    const video = Buffer.from('ftypmp42 recorded clip');
+    const files = {
+      audio: {
+        file_id: 'file-memo',
+        filename: 'memo.wav',
+        filepath: '/uploads/user-1/memo.wav',
+        source: FileSources.local,
+        type: 'audio/wav',
+        bytes: audio.length,
+      },
+      video: {
+        file_id: 'file-clip',
+        filename: 'clip.mp4',
+        filepath: '/uploads/user-1/clip.mp4',
+        source: FileSources.local,
+        type: 'video/mp4',
+        bytes: video.length,
+      },
+    };
+    let uploads;
+
+    beforeAll(async () => {
+      uploads = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'uploads-'));
+      await fs.promises.mkdir(path.join(uploads, 'user-1'));
+      await fs.promises.writeFile(path.join(uploads, 'user-1', 'memo.wav'), audio);
+      await fs.promises.writeFile(path.join(uploads, 'user-1', 'clip.mp4'), video);
+    });
+
+    afterAll(() => fs.promises.rm(uploads, { recursive: true, force: true }));
+
+    beforeEach(() => {
+      TestClient.options = {
+        endpoint: EModelEndpoint.agents,
+        req: { config: { paths: { uploads } } },
+        agent: {
+          provider: Providers.OPENROUTER,
+          endpoint: 'OpenRouter',
+          model_parameters: { model: 'google/gemini-2.5-flash' },
+        },
+      };
+      TestClient.agentConfigs = undefined;
+    });
+
+    it("encodes the primary agent's own parts when no other agent reads the history", async () => {
+      const message = {};
+      await TestClient.addAudios(message, [files.audio]);
+      await TestClient.addVideos(message, [files.video]);
+
+      expect(message.audios).toEqual([
+        { type: 'input_audio', input_audio: { data: audio.toString('base64'), format: 'wav' } },
+      ]);
+      expect(message.videos).toEqual([
+        {
+          type: 'video_url',
+          video_url: { url: `data:video/mp4;base64,${video.toString('base64')}` },
+        },
+      ]);
+    });
+
+    it('encodes Gemini parts when a chained agent cannot read OpenAI-compatible audio and video', async () => {
+      TestClient.agentConfigs = new Map([
+        ['agent_gpt', { provider: EModelEndpoint.openAI, model_parameters: { model: 'gpt-4.1' } }],
+      ]);
+      const message = {};
+      await TestClient.addAudios(message, [files.audio]);
+      await TestClient.addVideos(message, [files.video]);
+
+      expect(message.audios).toEqual([
+        { type: 'media', mimeType: 'audio/wav', data: audio.toString('base64') },
+      ]);
+      expect(message.videos).toEqual([
+        { type: 'media', mimeType: 'video/mp4', data: video.toString('base64') },
       ]);
     });
   });

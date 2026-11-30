@@ -3,13 +3,19 @@ import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
-import type { ConnectionChoice, Subscription, RunGrantView } from 'librechat-data-provider';
-import { changes, filtersFrom } from '../EventDialog';
+import type {
+  ConnectionChoice,
+  SubscriptionRun,
+  Subscription,
+  RunGrantView,
+} from 'librechat-data-provider';
+import { changes, filtersFrom, seconds, windowFrom } from '../EventDialog';
 import Events from '../Events';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
+  useClockFormat: () => true,
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
@@ -21,6 +27,7 @@ jest.mock('librechat-data-provider', () => ({
     updateAgentEventSubscription: jest.fn(),
     deleteAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
+    getAgentEventSubscriptionRuns: jest.fn(),
   },
 }));
 
@@ -44,6 +51,7 @@ const subscription: Subscription = {
   actors: 'write',
   bots: false,
   enabled: true,
+  watch: false,
   revision: 3,
 };
 
@@ -74,6 +82,14 @@ beforeEach(() => {
   service.getAgentEventConnections.mockResolvedValue({ connections: [connection] });
   service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [subscription] });
   service.getAgentEventSubscriptionGrant.mockResolvedValue(grant('active'));
+  service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [] });
+});
+
+const ran = (overrides: Partial<SubscriptionRun> = {}): SubscriptionRun => ({
+  key: 'trigger_delivery_1',
+  status: 'success',
+  firedAt: '2026-11-29T08:00:00.000Z',
+  ...overrides,
 });
 
 describe('Events', () => {
@@ -131,6 +147,21 @@ describe('Events', () => {
     service.getAgentEventSubscriptionGrant.mockResolvedValue(grant(state));
     renderEvents();
     expect(await screen.findByText(label)).toBeInTheDocument();
+  });
+
+  it('says why the server turned a subscription off, and nothing for one it did not', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [
+        {
+          ...subscription,
+          enabled: false,
+          suspended: { reason: 'failures', at: '2026-11-24T10:00:00.000Z', failures: 5 },
+        },
+      ],
+    });
+    renderEvents();
+    const card = await screen.findByTestId('event-card');
+    expect(within(card).getByText('com_ui_events_suspended_failures:5')).toBeInTheDocument();
   });
 
   it('turns a subscription off from its switch, fenced on the revision it shows', async () => {
@@ -198,10 +229,268 @@ describe('Events', () => {
         actors: 'write',
         bots: false,
         filters: { branches: ['main', 'release'] },
+        watch: false,
       }),
     );
     // Saving the subscription is not saving the agent around it.
     expect(onAgentSave).not.toHaveBeenCalled();
+  });
+
+  it('creates a subscription that gathers events for the seconds the owner typed', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
+    service.createAgentEventSubscription.mockResolvedValue(subscription);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    const dialog = await screen.findByRole('dialog');
+    const save = within(dialog).getByRole('button', { name: 'com_ui_save' });
+    await userEvent.click(
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_review' }),
+    );
+    await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Read it.');
+    const wait = within(dialog).getByLabelText('com_ui_events_window');
+    expect(wait).toHaveValue('');
+    expect(wait).toHaveAccessibleDescription('com_ui_events_window_unit com_ui_events_window_note');
+    // Longer than a subscription may wait: nothing is sent until it is corrected.
+    await userEvent.type(wait, '3601');
+    expect(wait).toHaveAttribute('aria-invalid', 'true');
+    expect(save).toBeDisabled();
+    // Half a millisecond more than whole milliseconds, and text that is no number at all.
+    for (const text of ['1.0005', 'soon']) {
+      await userEvent.clear(wait);
+      await userEvent.type(wait, text);
+      expect(wait).toHaveAttribute('aria-invalid', 'true');
+      expect(save).toBeDisabled();
+    }
+    await userEvent.clear(wait);
+    await userEvent.type(wait, '1.5');
+    expect(wait).toHaveAttribute('aria-invalid', 'false');
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+        expect.objectContaining({ window: { ms: 1500 } }),
+      ),
+    );
+  });
+
+  /** Opens the edit dialog of a subscription that stores `window`. */
+  async function editing(window: Subscription['window']) {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [{ ...subscription, window }],
+    });
+    service.updateAgentEventSubscription.mockResolvedValue(subscription);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
+    const dialog = await screen.findByRole('dialog');
+    return {
+      dialog,
+      wait: within(dialog).getByLabelText('com_ui_events_window'),
+      prompt: within(dialog).getByLabelText('com_ui_events_prompt'),
+      save: within(dialog).getByRole('button', { name: 'com_ui_save' }),
+    };
+  }
+
+  it('saves another field of a subscription whose window is not whole seconds, and leaves the window alone', async () => {
+    // Written through the API, which stores any whole number of milliseconds.
+    const { wait, prompt, save } = await editing({ ms: 1500 });
+    expect(wait).toHaveValue('1.5');
+    expect(wait).toHaveAttribute('aria-invalid', 'false');
+    await userEvent.type(prompt, ' Then reply.');
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        prompt: 'Review the feedback. Then reply.',
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('sends nothing when only an untouched window stands between the owner and a save', async () => {
+    const { dialog, save } = await editing({ ms: 1500 });
+    await userEvent.click(save);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    // No edit at all, so the tool access the owner allowed is not ended.
+    expect(service.updateAgentEventSubscription).not.toHaveBeenCalled();
+  });
+
+  it('keeps a stored window the field would refuse, as long as the field is left as it was', async () => {
+    // Longer than a subscription may now wait: typed afresh it is refused, untouched it stays.
+    const { wait, prompt, save } = await editing({ ms: 3_600_500 });
+    expect(wait).toHaveValue('3600.5');
+    expect(wait).toHaveAttribute('aria-invalid', 'false');
+    await userEvent.type(prompt, ' Then reply.');
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        prompt: 'Review the feedback. Then reply.',
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('saves a window typed with decimals as whole milliseconds, and only the window', async () => {
+    const { wait, save } = await editing({ ms: 1500 });
+    await userEvent.clear(wait);
+    await userEvent.type(wait, '0.25');
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        window: { ms: 250 },
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('shows the stored wait in seconds and clears it when the field is emptied', async () => {
+    const { wait, save } = await editing({ ms: 45_000 });
+    expect(wait).toHaveValue('45');
+    await userEvent.clear(wait);
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        window: null,
+        expectedRevision: 3,
+      }),
+    );
+  });
+});
+
+describe('the last run on a subscription card', () => {
+  it('says that it is loading, and asks for the latest run alone', () => {
+    service.getAgentEventSubscriptionRuns.mockReturnValue(new Promise(() => undefined));
+    renderEvents();
+    return screen.findByTestId('event-card').then((card) => {
+      expect(within(card).getByRole('status')).toHaveTextContent('com_ui_events_run_loading');
+      expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledWith('sub_1', 1);
+    });
+  });
+
+  it('says when no event has arrived yet', async () => {
+    renderEvents();
+    const card = await screen.findByTestId('event-card');
+    expect(await within(card).findByText('com_ui_events_run_none')).toBeInTheDocument();
+    expect(within(card).queryByTestId('event-last-run')).not.toBeInTheDocument();
+  });
+
+  it('announces that the last run could not be loaded, keeps the card, and reads again on retry', async () => {
+    service.getAgentEventSubscriptionRuns.mockRejectedValueOnce(new Error('down'));
+    const onAgentSave = jest.fn();
+    renderEvents('agent-1', true, onAgentSave);
+    const card = await screen.findByTestId('event-card');
+    const alert = await within(card).findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_events_run_load_error');
+    expect(within(card).getByText('com_ui_events_type_review')).toBeInTheDocument();
+
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran()] });
+    await userEvent.click(within(alert).getByRole('button', { name: 'com_ui_retry' }));
+    expect(await within(card).findByTestId('event-last-run')).toHaveTextContent(
+      'com_ui_events_run_success',
+    );
+    expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
+    expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledTimes(2);
+    // The retry is a plain button: it never submits the agent form the panel sits in.
+    expect(onAgentSave).not.toHaveBeenCalled();
+  });
+
+  it('shows when the last run fired in the short form, with the full time in its title', async () => {
+    const firedAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ firedAt })] });
+    renderEvents();
+    const time = (await screen.findByTestId('event-last-run')).querySelector('time');
+    expect(time).toHaveAttribute('datetime', firedAt);
+    expect(time).toHaveTextContent('5 minutes ago');
+    // The full date and time, to the minute: never the seconds the long form carried.
+    expect(time?.getAttribute('title')).toMatch(/\d{4}.*\d{1,2}:\d{2}/);
+    expect(`${time?.textContent} ${time?.getAttribute('title')}`).not.toMatch(/:\d{2}:\d{2}/);
+  });
+
+  it('keeps the time whole and lets the status give way, whatever their lengths', async () => {
+    // The longest pairing the card can show: the longest status with a long relative time.
+    const firedAt = new Date(Date.now() - 59 * 60_000).toISOString();
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({
+      runs: [ran({ status: 'requires_action', firedAt, reason: 'approval_expired' })],
+    });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    const time = line.querySelector('time') as HTMLElement;
+    const status = within(line).getByText('com_ui_events_run_waiting');
+    expect(time).toHaveTextContent('59 minutes ago');
+    // The time is one unbreakable, unshrinkable box at the end of the row.
+    expect(time).toHaveClass('whitespace-nowrap', 'shrink-0');
+    expect(time.parentElement).toHaveClass('flex');
+    expect(time.parentElement).toBe(status.parentElement);
+    expect(time.previousElementSibling).toBe(status);
+    // The status takes what is left and truncates, with all of it still in its title.
+    expect(status).toHaveClass('min-w-0', 'flex-1', 'truncate');
+    expect(status).toHaveAttribute('title', 'com_ui_events_run_waiting');
+    // Nothing loose sits between them for a line to break on.
+    expect(time.parentElement?.childNodes).toHaveLength(2);
+    // The reason is on a line of its own, outside that row.
+    const reason = within(line).getByText('com_ui_events_reason_approval_expired');
+    expect(reason.parentElement).toBe(line);
+    expect(time.parentElement).not.toContainElement(reason);
+  });
+
+  it.each([
+    ['success', 'com_ui_events_run_success'],
+    ['started', 'com_ui_events_run_started'],
+    ['requires_action', 'com_ui_events_run_waiting'],
+    ['skipped_cap', 'com_ui_events_run_skipped_cap'],
+  ] as const)('shows a run that is %s, with when it fired', async (status, label) => {
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ status })] });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    expect(within(line).getByText(label)).toBeInTheDocument();
+    expect(line.querySelector('time')).toHaveAttribute('datetime', '2026-11-29T08:00:00.000Z');
+  });
+
+  it.each([
+    ['refused', 'binding_mismatch', 'com_ui_events_run_refused', 'com_ui_events_reason_changed'],
+    ['refused', 'provider_missing', 'com_ui_events_run_refused', 'com_ui_events_reason_connection'],
+    ['refused', 'rbac_denied', 'com_ui_events_run_refused', 'com_ui_events_reason_access'],
+    [
+      'interrupted',
+      'approval_expired',
+      'com_ui_events_run_interrupted',
+      'com_ui_events_reason_approval_expired',
+    ],
+  ] as const)('says why a %s run ended: %s', async (status, reason, label, why) => {
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ status, reason })] });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    expect(within(line).getByText(label)).toBeInTheDocument();
+    expect(within(line).getByText(why)).toBeInTheDocument();
+  });
+
+  it('shows the status alone for a code it has no words for, never the code', async () => {
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({
+      runs: [ran({ status: 'error', reason: 'run_failed' })],
+    });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    expect(within(line).getByText('com_ui_events_run_error')).toBeInTheDocument();
+    expect(line).not.toHaveTextContent('run_failed');
+  });
+
+  it('says once, for the deployment, that events cannot start runs yet', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [subscription, { ...subscription, id: 'sub_2' }],
+      recorded: false,
+    });
+    renderEvents();
+    await screen.findAllByTestId('event-card');
+    expect(screen.getAllByText('com_ui_events_not_recorded')).toHaveLength(1);
+  });
+
+  it('says nothing of the record where the server says runs are recorded, or says nothing', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [subscription],
+      recorded: true,
+    });
+    renderEvents();
+    await screen.findByTestId('event-card');
+    expect(screen.queryByText('com_ui_events_not_recorded')).not.toBeInTheDocument();
   });
 });
 
@@ -211,7 +500,9 @@ describe('changes', () => {
     prompt: subscription.prompt,
     actors: subscription.actors,
     bots: subscription.bots,
+    watch: subscription.watch,
     filters: null,
+    window: null,
   };
 
   it('is nothing when nothing changed, so an unchanged save keeps the grant', () => {
@@ -226,6 +517,74 @@ describe('changes', () => {
     expect(
       changes({ ...subscription, filters: { labels: ['bug'] } }, { ...fields, filters: null }),
     ).toEqual({ filters: null });
+    // Letting the agent watch is an activation edit: it travels alone.
+    expect(changes(subscription, { ...fields, watch: true })).toEqual({ watch: true });
+  });
+
+  it('sends a window that was set, changed or cleared, and nothing for one left alone', () => {
+    const waiting = { ...subscription, window: { ms: 30_000 } };
+    expect(changes(subscription, { ...fields, window: { ms: 30_000 } })).toEqual({
+      window: { ms: 30_000 },
+    });
+    expect(changes(waiting, { ...fields, window: { ms: 0 } })).toEqual({ window: { ms: 0 } });
+    expect(changes(waiting, { ...fields, window: null })).toEqual({ window: null });
+    expect(changes(waiting, { ...fields, window: { ms: 30_000 } })).toBeNull();
+  });
+});
+
+describe('windowFrom', () => {
+  it('reads seconds as milliseconds, and an empty field as no window of its own', () => {
+    expect(windowFrom('')).toBeNull();
+    expect(windowFrom('  ')).toBeNull();
+    expect(windowFrom('0')).toEqual({ ms: 0 });
+    expect(windowFrom(' 30 ')).toEqual({ ms: 30_000 });
+    expect(windowFrom('3600')).toEqual({ ms: 3_600_000 });
+  });
+
+  it('reads any seconds that come to whole milliseconds', () => {
+    expect(windowFrom('1.5')).toEqual({ ms: 1500 });
+    expect(windowFrom('0.001')).toEqual({ ms: 1 });
+    expect(windowFrom('.5')).toEqual({ ms: 500 });
+    expect(windowFrom('2.050')).toEqual({ ms: 2050 });
+    expect(windowFrom('1.5000')).toEqual({ ms: 1500 });
+    expect(windowFrom('3599.999')).toEqual({ ms: 3_599_999 });
+    // Exact, where multiplying the number by a thousand would not be.
+    expect(windowFrom('1.005')).toEqual({ ms: 1005 });
+    expect(windowFrom('0.07')).toEqual({ ms: 70 });
+  });
+
+  it('reads nothing from a value a subscription cannot store', () => {
+    for (const text of [
+      '3600.001',
+      '3601',
+      '-1',
+      '1.0005',
+      '0.0001',
+      '1.',
+      '.',
+      '1e3',
+      '1,5',
+      'soon',
+      '9999999',
+    ]) {
+      expect(windowFrom(text)).toBeUndefined();
+    }
+  });
+
+  it('shows every window a subscription can store as seconds it reads back the same', () => {
+    for (const ms of [0, 1, 70, 999, 1000, 1005, 1500, 59_999, 3_599_999, 3_600_000]) {
+      expect(windowFrom(seconds({ ms }))).toEqual({ ms });
+    }
+    expect(seconds(undefined)).toBe('');
+  });
+
+  it('keeps the stored window for a field left as it was, and reads one that was changed', () => {
+    const stored = { ms: 3_600_500 };
+    expect(windowFrom('3600.5', stored)).toBe(stored);
+    expect(windowFrom('3600.50', stored)).toBeUndefined();
+    expect(windowFrom('', stored)).toBeNull();
+    expect(windowFrom('', undefined)).toBeNull();
+    expect(windowFrom('2', stored)).toEqual({ ms: 2000 });
   });
 });
 

@@ -84,7 +84,8 @@ const {
   collectAllowAlwaysAliases,
   agentRunUsesCheckpointer,
   canAgentGraphPause,
-  resolveScheduledPause,
+  resolveRunPause,
+  waitsUnattended,
   getPluginHookSource,
   captureAgentCheckpointGeneration,
   isContentFilterError,
@@ -149,6 +150,7 @@ const {
   countFormattedMessageTokens,
   prependFileContext,
   prependQuotes,
+  appendEvent,
   applyAttachmentOnlyText,
   hydrateMissingIndexTokenCounts,
   injectSkillPrimes,
@@ -2592,6 +2594,8 @@ class AgentClient extends BaseClient {
     const tokenCountMap = {};
     const memoryPayload = [];
     let hasFileContext = false;
+    /** Some row's model copy holds text the memory agent must not read (`appendEvent`). */
+    let needsMemoryCopy = false;
     let promptTokenTotal = 0;
     const encoding = this.getEncoding();
     /**
@@ -2657,6 +2661,9 @@ class AgentClient extends BaseClient {
         prependQuotes(formattedMessage, message.quotes);
       }
 
+      const added = appendEvent(formattedMessage, message.trigger);
+      needsMemoryCopy ||= added.memoryCopy;
+
       /**
        * An attachment-only turn whose files reach the model out-of-band (file
        * search, code environment) leaves nothing in the content itself, and
@@ -2692,7 +2699,8 @@ class AgentClient extends BaseClient {
       const needsCanonicalTokenCount =
         !hasDbTokenCount ||
         (this.isVisionModel && (message.image_urls || message.files)) ||
-        (Array.isArray(message.quotes) && message.quotes.length > 0);
+        (Array.isArray(message.quotes) && message.quotes.length > 0) ||
+        added.recount;
 
       let canonicalTokenCount = hasDbTokenCount ? dbTokenCount : 0;
       if (needsCanonicalTokenCount) {
@@ -2872,7 +2880,7 @@ class AgentClient extends BaseClient {
     }
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
-    if (hasFileContext) {
+    if (hasFileContext || needsMemoryCopy) {
       for (let i = 0; i < orderedMessages.length; i++) {
         memoryPayload.push(
           memoryFormattedMessages[i] ?? buildMemoryFormattedMessage(orderedMessages[i]),
@@ -2898,7 +2906,7 @@ class AgentClient extends BaseClient {
         });
       }
     }
-    this.memoryPayload = hasFileContext ? memoryPayload : null;
+    this.memoryPayload = hasFileContext || needsMemoryCopy ? memoryPayload : null;
     messages = orderedMessages;
     promptTokens = promptTokenTotal;
 
@@ -4324,7 +4332,7 @@ class AgentClient extends BaseClient {
 
     const appConfig = this.options.req?.config;
     const checkpointerCfg = appConfig?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
-    if (this.options.req?._isScheduledFire === true) {
+    if (waitsUnattended(this.options.req)) {
       if (!GenerationJobManager.isRedis) {
         const error = new Error(
           'The agent paused, but its shared action state is unavailable. Please retry the run.',
@@ -4553,7 +4561,7 @@ class AgentClient extends BaseClient {
        * LangGraph continuation must also use a durable shared checkpointer. Redis
        * provides the first half, while handleRunInterrupt verifies the exact durable
        * checkpoint before exposing the pause. On a topology that cannot hold a pause the
-       * run starts without the wiring (`resolveScheduledPause`), so it never reaches one. */
+       * run starts without the wiring (`resolveRunPause`), so it never reaches one. */
       /** @type {AppConfig['endpoints']['agents']} */
       const agentsEConfig = appConfig.endpoints?.[EModelEndpoint.agents];
       const topLevelAgents = [this.options.agent, ...(this.agentConfigs?.values() ?? [])];
@@ -4610,8 +4618,8 @@ class AgentClient extends BaseClient {
         agents: topLevelAgents,
         askUserQuestionAdminDisabled,
       });
-      const pause = await resolveScheduledPause({
-        scheduled: this.options.req?._isScheduledFire === true,
+      const pause = await resolveRunPause({
+        req: this.options.req,
         canPause: runCanPause,
         sharedStore: GenerationJobManager.isRedis,
         getCheckpointer: () => getAgentCheckpointer(agentsEConfig?.checkpointer),
@@ -5101,6 +5109,7 @@ class AgentClient extends BaseClient {
           ),
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
+          watch: this.options.watch,
         }).then((createdRun) => {
           if (!createdRun) {
             throw new Error('Failed to create run');
@@ -5912,6 +5921,7 @@ class AgentClient extends BaseClient {
         ),
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
+        watch: this.options.watch,
       });
 
       if (!run) {

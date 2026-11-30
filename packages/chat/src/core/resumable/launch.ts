@@ -23,6 +23,12 @@ import {
 } from './start';
 import { GENERATION_PROTOCOL_VERSION, getGenerationProtocolVersion } from '../protocol';
 import { restoreRefusedStart, restoreReleasedSource } from './steers';
+import { isDefiniteSteerRejection } from '../steer/errors';
+import { isInitialNewConversation } from './messages';
+
+/** A conflicting start can still identify an admitted generation. */
+const isRefusedFirstStart = (error: unknown): boolean =>
+  toStartGenerationError(error)?.response?.status !== 409 && isDefiniteSteerRejection(error);
 
 /**
  * Starts a generation (the POST that returns the stream to attach to) through the host
@@ -36,6 +42,7 @@ export async function startGeneration(
   host: ResumableHost,
   currentSubmission: TSubmission,
   signal?: AbortSignal,
+  transportSignal: AbortSignal | undefined = signal,
 ): Promise<StartGenerationResult | null> {
   const payloadData = createPayload(currentSubmission);
   let { payload } = payloadData;
@@ -70,9 +77,27 @@ export async function startGeneration(
     try {
       const data = await host.start(
         { server: url, payload, productTrackingContext: currentSubmission.productTrackingContext },
-        { signal },
+        { signal: transportSignal },
       );
       if (signal?.aborted) {
+        const owner = getStartGenerationConversationId(data) ?? getStartGenerationStreamId(data);
+        if (owner && !transportSignal?.aborted && !isUnnegotiatedV2StartControl(data)) {
+          const original = !isReplacedStartResponse(data);
+          const responseMessageId =
+            original &&
+            data &&
+            typeof data === 'object' &&
+            'responseMessageId' in data &&
+            typeof data.responseMessageId === 'string'
+              ? data.responseMessageId
+              : undefined;
+          host.queue.settleFirstQueue?.(
+            currentSubmission,
+            owner,
+            original ? (getStartGenerationCreatedAt(data) ?? undefined) : undefined,
+            responseMessageId,
+          );
+        }
         return null;
       }
       if (isSettledStartResponse(data)) {
@@ -134,6 +159,9 @@ export async function startGeneration(
       break;
     } catch (error) {
       if (signal?.aborted) {
+        if (!transportSignal?.aborted && isRefusedFirstStart(error)) {
+          host.queue.settleFirstQueue?.(currentSubmission, null);
+        }
         return null;
       }
 
@@ -196,6 +224,14 @@ export async function startGeneration(
 
   host.logger.error('ResumableSSE', 'Error starting generation:', lastError);
 
+  if (
+    isInitialNewConversation(currentSubmission) &&
+    isRefusedFirstStart(lastError) &&
+    host.queue.detachFirstQueue?.(currentSubmission)
+  ) {
+    // Clearing the submission also detaches the pane. Restore these rows before that cleanup.
+    host.queue.settleFirstQueue?.(currentSubmission, null);
+  }
   const startError = toStartGenerationError(lastError);
   const errorData = startError?.response?.data;
   // The server rejected admission before exposing a generation. Restore

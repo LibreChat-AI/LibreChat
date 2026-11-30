@@ -7,6 +7,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
 
 jest.mock('~/server/services/Config', () => ({
+  attachAuditPolicy: (_req, _res, next) => next(),
   syncStaticTools: jest.fn().mockResolvedValue(undefined),
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
@@ -41,6 +42,14 @@ jest.mock('~/server/services/Agents/triggers', () => ({
   initializeAgentTriggerService: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('~/server/services/Events/reconcile', () => ({
+  initialize: jest.fn(),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('~/server/services/Events/redeliver', () => ({
+  initialize: jest.fn().mockResolvedValue(undefined),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
 jest.mock('~/server/services/Schedules', () => ({
   initializeScheduleEngine: jest.fn().mockResolvedValue(undefined),
 }));
@@ -120,20 +129,61 @@ describe('Telemetry wiring', () => {
   });
 });
 
+describe('Agent event ingress wiring', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+
+  it('mounts signed deliveries before every body parser and the session-guarded routes', () => {
+    const ingressIndex = source.indexOf("app.use('/api/agents/events/in', routes.ingress);");
+    const jsonParserIndex = source.indexOf(
+      "app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));",
+    );
+    const formParserIndex = source.indexOf(
+      "app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));",
+    );
+    const eventsIndex = source.indexOf("app.use('/api/agents/events', routes.events);");
+
+    expect(ingressIndex).toBeGreaterThan(-1);
+    expect(ingressIndex).toBeLessThan(jsonParserIndex);
+    expect(ingressIndex).toBeLessThan(formParserIndex);
+    expect(ingressIndex).toBeLessThan(eventsIndex);
+  });
+});
+
 describe('Startup readiness wiring', () => {
   const source = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 
   it('starts code-environment lifecycle reconciliation only after Mongo connects', () => {
     const connectIndex = source.indexOf('await connectDb();');
-    const reconcileIndex = source.indexOf('startCodeEnvironmentLifecycleReconciler({ mongoose });');
+    const reconcileIndex = source.indexOf(
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+    );
     const listenIndex = source.indexOf('const server = app.listen');
 
     expect(connectIndex).toBeGreaterThan(-1);
     expect(reconcileIndex).toBeGreaterThan(connectIndex);
     expect(listenIndex).toBeGreaterThan(reconcileIndex);
     expect(
-      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose \}\);/g),
+      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose, idleCeilingMs \}\);/g),
     ).toHaveLength(1);
+  });
+
+  it('reads the deployment-wide idle ceiling from the base config before it starts an idle loop', () => {
+    const configIndex = source.indexOf('const appConfig = await getAppConfig({ baseOnly: true });');
+    const ceilingIndex = source.indexOf(
+      'const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;',
+    );
+    const reconcileIndex = source.indexOf(
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+    );
+    const triggerStart = source.indexOf('await initializeAgentTriggerService({');
+
+    expect(configIndex).toBeGreaterThan(-1);
+    expect(ceilingIndex).toBeGreaterThan(configIndex);
+    expect(reconcileIndex).toBeGreaterThan(ceilingIndex);
+    expect(source.slice(triggerStart, source.indexOf('});', triggerStart))).toContain(
+      'idleCeilingMs,',
+    );
+    expect(source).toContain('await initializeScheduleEngine({ idleCeilingMs })');
   });
 
   it('configures social logins with the app config loaded at startup in both server entries', () => {

@@ -4,7 +4,7 @@ import type {
   TAttachment,
   PartMetadata,
   FunctionToolCall,
-  TMessageContentParts,
+  StoredContentPart,
 } from 'librechat-data-provider';
 import type { ToolPreparationInput } from './preparation';
 import { backgroundTaskOutcome, parseBackgroundTaskOutput } from './background';
@@ -99,7 +99,7 @@ function resolveOutcome(
 }
 
 export function getToolMeta(
-  part: TMessageContentParts,
+  part: StoredContentPart,
   attachmentsByToolCallId?: Record<string, TAttachment[] | undefined>,
   /** Step ids other parts with this provider id already own. A call that has
    *  no step yet must not inherit what an earlier occurrence produced. */
@@ -268,7 +268,7 @@ export type SpanSummary = SpanOutcome & {
    *  Reasoning and labels describe the work without breaking its sequence. */
   trailingToolCount: number;
   /** The verdict for one part of the span, scoped the way the count was. */
-  metaOf: (part: TMessageContentParts) => ToolMeta | null;
+  metaOf: (part: StoredContentPart) => ToolMeta | null;
 };
 
 type CachedMeta = {
@@ -280,9 +280,9 @@ type CachedMeta = {
 /** Content parts are immutable and a streamed delta replaces only the part it
  *  touched, so a verdict is good for as long as the part object, its
  *  attachment list and its sibling steps are the same ones. */
-const metaCache = new WeakMap<TMessageContentParts, CachedMeta>();
+const metaCache = new WeakMap<StoredContentPart, CachedMeta>();
 
-type ToolCallPart = Extract<TMessageContentParts, { type: ContentTypes.TOOL_CALL }>;
+type ToolCallPart = Extract<StoredContentPart, { type: ContentTypes.TOOL_CALL }>;
 
 const toolCallIdentity = (part: ToolCallPart): { id: string; stepId?: string } => {
   const toolCall = part[ContentTypes.TOOL_CALL];
@@ -305,7 +305,7 @@ const toolCallIdentity = (part: ToolCallPart): { id: string; stepId?: string } =
  * cache.
  */
 export function summarizeSpan(
-  parts: ReadonlyArray<TMessageContentParts | undefined>,
+  parts: ReadonlyArray<StoredContentPart | undefined>,
   attachmentsByToolCallId?: Record<string, TAttachment[] | undefined>,
 ): SpanSummary {
   /** Step ownership only matters when there are attachments to route, which
@@ -332,7 +332,7 @@ export function summarizeSpan(
     }
     return stepsById.get(id);
   };
-  const metaOf = (part: TMessageContentParts): ToolMeta | null => {
+  const metaOf = (part: StoredContentPart): ToolMeta | null => {
     if (part.type !== ContentTypes.TOOL_CALL) {
       return null;
     }

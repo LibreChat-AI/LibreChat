@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ScheduleRunStatus } from './schedules';
 import { partialWithoutDefaults } from '../zod';
 
 /** Where a subscription's turn lands: a new conversation for each delivery. */
@@ -81,6 +82,8 @@ export const subscriptionCreateSchema = z
     cap: subscriptionCapSchema.optional(),
     window: subscriptionWindowSchema.optional(),
     enabled: z.boolean().default(true),
+    /** Whether the agent may follow a pull request from a conversation under this subscription. */
+    watch: z.boolean().default(false),
   })
   .strict();
 export type SubscriptionCreate = z.infer<typeof subscriptionCreateSchema>;
@@ -109,6 +112,19 @@ export type SubscriptionUpdate = z.infer<typeof subscriptionUpdateSchema>;
 export type SubscriptionUpdateInput = z.input<typeof subscriptionUpdateSchema>;
 
 /** A standing instruction: when these events arrive on a connection, run this agent. */
+/** Why the server turned a subscription off. `failures`: its runs failed too many times in a row. */
+export const subscriptionSuspendReasons = ['failures'] as const;
+export type SubscriptionSuspendReason = (typeof subscriptionSuspendReasons)[number];
+
+/** The server turned the subscription off; its owner turning it back on clears this. */
+export interface SubscriptionSuspension {
+  reason: SubscriptionSuspendReason;
+  /** When it was turned off, as an ISO date. */
+  at: string;
+  /** How many runs in a row had failed when it was turned off. */
+  failures: number;
+}
+
 export interface Subscription {
   id: string;
   /** The user who created it. Its runs act as this user. */
@@ -126,10 +142,43 @@ export interface Subscription {
   cap?: SubscriptionCap;
   window?: SubscriptionWindow;
   enabled: boolean;
+  /** Whether the agent may follow a pull request from a conversation under this subscription. */
+  watch: boolean;
   /** Moves forward with every edit, so a run can tell it started under an older one. */
   revision: number;
+  /** Present while the server holds it turned off. */
+  suspended?: SubscriptionSuspension;
 }
 
 export interface SubscriptionsResponse {
   subscriptions: Subscription[];
+  /**
+   * Whether this deployment can put a subscription's runs on record. While it cannot, no
+   * delivery starts a run and none leaves a trace. Absent from a server that does not say.
+   */
+  recorded?: boolean;
 }
+
+/** One run of a subscription as its owner is shown it: codes and times, never an error's text. */
+export interface SubscriptionRun {
+  /** The delivery that started it, or was refused. */
+  key: string;
+  status: ScheduleRunStatus;
+  /** When the delivery fired, as an ISO time. */
+  firedAt: string;
+  /** A stable code for why it ended as it did, where one was kept. */
+  reason?: string;
+  /** The conversation it ran in, when one was created. */
+  conversationId?: string;
+}
+
+export interface SubscriptionRunsResponse {
+  /** The latest first. */
+  runs: SubscriptionRun[];
+}
+
+/**
+ * How many of a subscription's runs one read returns when it asks for no number. The most a
+ * read may ask for is the deployment's: `endpoints.agents.events.runs.listed`.
+ */
+export const SUBSCRIPTION_RUNS_DEFAULT = 5;

@@ -131,6 +131,36 @@ describe('ChatProject handlers', () => {
     expect(deps.updateChatProject).not.toHaveBeenCalled();
   });
 
+  it('rejects attachments before persistence when RAG is disabled @scenario:rag-disabled', async () => {
+    const { handlers, deps } = setup({
+      isRagEnabled: () => false,
+      addChatProjectFile: jest.fn().mockResolvedValue({ _id: projectId }),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(
+      request({ params: { projectId }, body: { file_id: 'file-1' } }),
+      res,
+    );
+    expect(result.statusCode).toBe(409);
+    expect(result.body).toEqual({ error: 'Project file search is disabled' });
+    expect(deps.addChatProjectFile).not.toHaveBeenCalled();
+  });
+
+  it('attaches a file when RAG is configured @scenario:rag-enabled', async () => {
+    const project = { _id: projectId, file_ids: ['file-1'] };
+    const { handlers } = setup({
+      isRagEnabled: () => true,
+      addChatProjectFile: jest.fn().mockResolvedValue(project),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(
+      request({ params: { projectId }, body: { file_id: 'file-1' } }),
+      res,
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.body).toEqual(project);
+  });
+
   it('surfaces atomic resource errors without pretending the attach succeeded', async () => {
     const { handlers } = setup({
       addChatProjectFile: jest.fn().mockRejectedValue(new Error('Project file limit reached')),

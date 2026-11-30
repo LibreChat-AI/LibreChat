@@ -17,6 +17,7 @@ import { evictAuthUserDocsForUsers, isAuthUserDocCacheEnabled } from '~/utils/ev
 import { withCodeEnvironmentReferences } from './codeEnvironment';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS } from './aclEntry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { releaseAgentFavorites } from '~/utils/favorites';
 import { filterExistingSkillIds } from './skill';
 import logger from '~/config/winston';
 
@@ -1264,6 +1265,10 @@ export function createAgentMethods(
   ): Promise<void> {
     if (agentAfterWrite == null) return;
     const { updatedAt } = agentAfterWrite as IAgent & { updatedAt: Date };
+    /** A replacement document carries only what the caller read, and the counter is unselected.
+     *  Counter writes keep `updatedAt`, so the counter read here is fenced separately: one that
+     *  moved before the replacement lands leaves the guarded write unmatched. */
+    const counter = await Agent.findOne({ _id: agentAfterWrite._id }, { favoriteCount: 1 }).lean();
     const restored = await Agent.replaceOne(
       {
         _id: agentAfterWrite._id,
@@ -1272,8 +1277,11 @@ export function createAgentMethods(
           { code_environment_ids: lostEnvironmentId },
         ],
         updatedAt,
+        favoriteCount: counter?.favoriteCount ?? { $exists: false },
       },
-      originalAgent,
+      counter?.favoriteCount == null
+        ? originalAgent
+        : { ...originalAgent, favoriteCount: counter.favoriteCount },
       { timestamps: false },
     );
     if (restored.matchedCount === 0) {
@@ -1314,6 +1322,8 @@ export function createAgentMethods(
     const timestamp = new Date();
     const initialAgentData = {
       ...agentData,
+      /** A new agent has no favourites; the schema has no default, so a counter is only ever written on purpose. */
+      favoriteCount: 0,
       versions: [
         {
           ...versionData,
@@ -1332,7 +1342,12 @@ export function createAgentMethods(
     return await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(agentData),
-      async () => (await Agent.create(initialAgentData)).toObject() as IAgent,
+      async () => {
+        const { favoriteCount: _counter, ...created } = (
+          await Agent.create(initialAgentData)
+        ).toObject() as IAgent;
+        return created as IAgent;
+      },
       async (createdAgent) => {
         await Agent.deleteOne({ _id: createdAgent._id });
       },
@@ -2319,7 +2334,23 @@ export function createAgentMethods(
       throw new AgentSortCursorError(decoded.kind);
     };
 
-    if (sort === 'popular') {
+    /* A stored count is only a ranking once every agent in scope has a sound one. An agent
+       that has not been through `backfillAgentFavoriteCounts` has none, and sorting by the
+       field would place it among the unfavourited whatever its favourites are; a negative
+       count is a change the counter lost track of, and ranks below agents nobody favourited.
+       Until the backfill has run, the ranking below is counted from the users, as it was
+       before the field existed; from then on `popular` is an ordinary stored-field walk
+       served by the path after it. */
+    const storedRanking =
+      sort === 'popular' &&
+      (await Agent.exists({
+        $and: [
+          baseQuery,
+          { $or: [{ favoriteCount: { $exists: false } }, { favoriteCount: { $lt: 0 } }] },
+        ],
+      })) == null;
+
+    if (sort === 'popular' && !storedRanking) {
       const User = mongoose.models.User as Model<IUser>;
       /* Favourites live on user documents, so popularity has to be counted there. The
          group is keyed by tenant as well as agent id because ids collide across
@@ -2703,10 +2734,13 @@ export function createAgentMethods(
       return buildEnvelope(data, hasMore, nextCursor);
     }
 
-    /* The remaining modes sort by a stored date: `createdAt` for the marketplace's newest
+    /* The remaining modes sort by a stored field: `createdAt` for the marketplace's newest
        and oldest, whose descending compound index supports both directions by reversing
-       the scan, and `updatedAt` for the order this endpoint serves when nothing asks. */
+       the scan, `updatedAt` for the order this endpoint serves when nothing asks, and
+       `favoriteCount` for popular once every agent in scope carries one. The count is
+       unselected by default, and the cursor needs the last row's value of it. */
     const { field: dateField, direction: dir, tieBreakDirection } = AGENT_SORT_CONFIG[sort];
+    const listProjection = sort === 'popular' ? { ...projection, favoriteCount: 1 } : projection;
 
     let finalQuery: Record<string, unknown> = baseQuery;
     const decodedCursor = readCursor();
@@ -2722,7 +2756,7 @@ export function createAgentMethods(
           : { ...cursorCondition };
     }
 
-    let query = Agent.find(finalQuery, projection).sort({
+    let query = Agent.find(finalQuery, listProjection).sort({
       [dateField]: dir,
       _id: tieBreakDirection,
     });
@@ -2893,6 +2927,7 @@ export function createAgentMethods(
       'instructionsPrompt',
       'skills_scope',
       'skill_authoring_enabled',
+      'text_only',
     ]) {
       if (!Object.prototype.hasOwnProperty.call(revertToVersion, field)) {
         unsetOnRestore[field] = 1;
@@ -2951,7 +2986,7 @@ export function createAgentMethods(
       return;
     }
 
-    await User.updateMany(
+    const pulled = await User.updateMany(
       {
         _id: { $in: userIds },
         ...(agent.tenantId !== undefined ? { tenantId: agent.tenantId } : {}),
@@ -2960,6 +2995,7 @@ export function createAgentMethods(
       { $pull: { favorites: { agentId: agent.id } } },
     );
     await evictAuthUserDocsForUsers(deps.getCache, userIds);
+    await releaseAgentFavorites(Agent, resourceId, pulled.modifiedCount);
   }
 
   async function findAgentIdentity(agentId: string): Promise<{ _id: string } | null> {

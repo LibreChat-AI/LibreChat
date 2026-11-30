@@ -185,6 +185,66 @@ test.describe('marketplace sorting', () => {
     expect(renderedNames.filter((name) => expectedNames.includes(name))).toEqual(expectedNames);
   });
 
+  test('@scenario:popular-sort-follows-favourites-added-and-removed popular sort moves an agent up when it is favourited and back when it is not', async ({
+    page,
+  }) => {
+    const token = await getAccessToken(page);
+    const prefix = uniqueAgentName('E2E marketplace popular moves');
+    const agents = [];
+    for (let index = 0; index < 3; index++) {
+      agents.push(await createAgent(page, `${prefix}-${index}`, token));
+    }
+    const [first, second, third] = agents.map((agent) => agent.id);
+
+    originalFavorites = await fetchJson<Favorite[]>(page, '/api/user/settings/favorites', token);
+    const others = originalFavorites.filter(
+      (favorite) => !agents.some((agent) => agent.id === favorite.agentId),
+    );
+    const favourite = async (...agentIds: string[]) => {
+      await requestJson<Favorite[]>(page, {
+        path: '/api/user/settings/favorites',
+        token,
+        method: 'POST',
+        body: {
+          favorites: [
+            ...others.slice(0, 50 - agentIds.length),
+            ...agentIds.map((agentId) => ({ agentId })),
+          ],
+        },
+      });
+    };
+    const popular = async () => {
+      const ids: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const params = new URLSearchParams({ search: prefix, sort: 'popular', limit: '1' });
+        if (cursor) {
+          params.set('cursor', cursor);
+        }
+        const result = await getMarketplace(page, `/api/agents?${params.toString()}`, token);
+        expect(result.status).toBe(200);
+        ids.push(...result.body.data.map((agent) => agent.id));
+        cursor = result.body.has_more ? (result.body.after ?? undefined) : undefined;
+      } while (cursor);
+      return ids;
+    };
+
+    // Nobody favourites anything yet: creation order.
+    expect(await popular()).toEqual([first, second, third]);
+
+    await favourite(third);
+    expect(await popular()).toEqual([third, first, second]);
+
+    await favourite(third, second);
+    expect(await popular()).toEqual([second, third, first]);
+
+    await favourite(second);
+    expect(await popular()).toEqual([second, first, third]);
+
+    await favourite();
+    expect(await popular()).toEqual([first, second, third]);
+  });
+
   test('@scenario:popular-sort-reranks-after-another-tab-pins a pin made in another tab re-ranks the cached popular list when it is next shown', async ({
     page,
   }) => {

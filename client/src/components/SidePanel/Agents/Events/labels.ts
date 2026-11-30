@@ -1,5 +1,10 @@
 import { isAxiosError } from 'axios';
-import type { AgentEventType, SubscriptionActors, RunGrantView } from 'librechat-data-provider';
+import type {
+  AgentEventType,
+  ScheduleRunStatus,
+  SubscriptionActors,
+  RunGrantView,
+} from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 
 /** Each catalog event, as an owner reads it. */
@@ -26,6 +31,34 @@ export const grantLabels: Partial<Record<RunGrantView['state'], TranslationKeys>
   changed: 'com_ui_events_needs_regrant',
   expired: 'com_ui_events_grant_expired',
   revoked: 'com_ui_events_needs_grant',
+};
+
+/** What the latest event did for a subscription, as its card says it. */
+export const runLabels: Record<ScheduleRunStatus, TranslationKeys> = {
+  started: 'com_ui_events_run_started',
+  requires_action: 'com_ui_events_run_waiting',
+  success: 'com_ui_events_run_success',
+  error: 'com_ui_events_run_error',
+  interrupted: 'com_ui_events_run_interrupted',
+  skipped_overlap: 'com_ui_events_run_skipped',
+  skipped_balance: 'com_ui_events_run_skipped_balance',
+  skipped_cap: 'com_ui_events_run_skipped_cap',
+  refused: 'com_ui_events_run_refused',
+};
+
+/**
+ * Why a run ended as it did, for the server's codes that say more than the status does. A
+ * code with no words here is not shown: the status still is.
+ */
+export const reasonLabels: Record<string, TranslationKeys> = {
+  binding_mismatch: 'com_ui_events_reason_changed',
+  provider_missing: 'com_ui_events_reason_connection',
+  rbac_denied: 'com_ui_events_reason_access',
+  dependency_unavailable: 'com_ui_events_reason_unavailable',
+  approval_expired: 'com_ui_events_reason_approval_expired',
+  stopped: 'com_ui_events_reason_stopped',
+  step_limit: 'com_ui_events_reason_step_limit',
+  error_response: 'com_ui_events_reason_error_response',
 };
 
 const errorLabels: Record<string, TranslationKeys> = {

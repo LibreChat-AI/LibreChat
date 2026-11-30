@@ -35,6 +35,7 @@ const {
   preflightResumeContent,
   reportLocatorTraversalFailure,
   getResumeProvenance,
+  stampApprovalDecisions,
   getUserFacingResumeError,
   decrementPendingRequest,
   checkAndIncrementPendingRequest,
@@ -42,6 +43,7 @@ const {
   isStopConfirmed,
   createMCPRuntimeRequestBody,
   getSafeErrorMetadata,
+  logGenerationResumeFailure,
   isAgentEventRetentionActive,
   resumeAgentEventActor,
   settleAgentEventActorHistoryTurn,
@@ -59,7 +61,7 @@ const {
   recoverTurnMessageReference,
   applyForcedRetention,
   applyForcedTemporaryRequest,
-  persistForcedTemporaryMetadata,
+  applyResumeRetention,
   announceReply,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
@@ -108,6 +110,7 @@ const {
   releaseScheduleResumeFence,
   isScheduleLive,
 } = require('~/server/services/Schedules');
+const settleResumedRun = require('~/server/services/Events/resumed');
 const {
   GENERATION_PROTOCOL_HEADER,
   negotiateNewGenerationProtocol,
@@ -327,7 +330,14 @@ async function resolveSegmentContent(client, streamId, expectedCreatedAt) {
  * the user loses everything streamed during this segment. Saved as a partial (`$set`,
  * still `unfinished`) so a subsequent successful resume overwrites it on finalize.
  */
-async function persistRePauseProgress({ req, client, job, streamId, conversationId }) {
+async function persistRePauseProgress({
+  req,
+  client,
+  job,
+  streamId,
+  conversationId,
+  pendingAction,
+}) {
   const userId = req.user.id;
   const meta = job.metadata ?? {};
   const responseMessageId = meta.responseMessageId ?? client.responseMessageId;
@@ -335,6 +345,7 @@ async function persistRePauseProgress({ req, client, job, streamId, conversation
     return;
   }
   const content = await resolveSegmentContent(client, streamId, job.createdAt);
+  stampApprovalDecisions(content, pendingAction, req.body.decisions);
   const { userSubmittedPaths, userSubmittedMessageFieldPaths } = getResumeProvenance({
     content,
     pendingAction: meta.pendingAction,
@@ -417,6 +428,7 @@ function resolveResumeValue(pendingAction, body) {
  * successful finish. Best-effort title generation for a first-turn pause.
  */
 async function finalizeResumedTurn({
+  pendingAction,
   req,
   client,
   job,
@@ -468,6 +480,7 @@ async function finalizeResumedTurn({
   // drop empty/malformed tool_call parts so a resumed turn can't persist an invalid
   // part that breaks reload/rendering.
   const content = filterMalformedContentParts(rawContent);
+  stampApprovalDecisions(content, pendingAction, req.body.decisions);
   const { userSubmittedPaths, userSubmittedMessageFieldPaths } = getResumeProvenance({
     content,
     pendingAction: meta.pendingAction,
@@ -696,6 +709,10 @@ async function finalizeResumedTurn({
         }),
       });
     }
+    await settleResumedRun(req, job, {
+      conversationId,
+      ...completedOutcome({ preempted: preemptIncomplete, stepLimit: stepLimitReached, content }),
+    });
 
     const { pendingSteers, promotedSteers } = await promoteUnappliedSteers(req, {
       claim: terminalClaim,
@@ -1924,17 +1941,13 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
 
       req.turnStartedAt = job.createdAt;
 
-      await persistForcedTemporaryMetadata(
+      await applyResumeRetention(
         req,
-        { streamId, createdAt: job.createdAt },
-        GenerationJobManager,
-      );
-      await applyForcedRetention(
+        conversationId,
+        streamId,
+        job,
         { stampForcedRetention },
-        {
-          ctx: { userId: req.user.id, interfaceConfig: req.config?.interfaceConfig },
-          conversationId,
-        },
+        GenerationJobManager,
       );
       if (userSubmittedPaths.length > 0) {
         job.metadata.userSubmittedPaths = userSubmittedPaths;
@@ -2102,7 +2115,14 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
             // overwrites content and merges attachments onto the saved message. A failed
             // required write must reject into the error-finalization path rather than expose
             // the next action while its preceding segment is absent from durable history.
-            await persistRePauseProgress({ req, client, job, streamId, conversationId });
+            await persistRePauseProgress({
+              req,
+              client,
+              job,
+              streamId,
+              conversationId,
+              pendingAction,
+            });
           } catch (pausePersistenceError) {
             pausePersistenceFailed = true;
             try {
@@ -2180,6 +2200,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       }
 
       await finalizeResumedTurn({
+        pendingAction,
         req,
         client,
         job,
@@ -2191,7 +2212,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       });
     } catch (err) {
       await rejectPendingEventActorResume(err);
-      logger.error('[ResumeAgentController] Resume failed', getSafeErrorMetadata(err));
+      logGenerationResumeFailure(err, streamId);
       await releaseScheduleFence();
       if (pausePersistenceFailed) {
         // failPausePersistence already performed the exact requires_action ->
@@ -2283,6 +2304,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         sendGenerationJson(res, 500, { error: GENERIC_RESUME_ERROR }, generationProtocolVersion);
       }
     } finally {
+      // However the resumed turn ended, a triggered run that is not a schedule's is recorded
+      // as its generation was left: paused again, failed or stopped.
+      await settleResumedRun(req, job, {
+        conversationId,
+        checkpointNamespace: client?.checkpointNamespace,
+      });
       try {
         // Tear down the MCP request-context store seeded before the ACK (parity with
         // request.js's finishResumableRequest). No-op if it was never seeded.

@@ -18,6 +18,8 @@ import type { EventHandlers } from './events/handlers';
 import type { StreamChat } from './host';
 import {
   applyPendingAction,
+  hasConcreteConversationId,
+  isInitialNewConversation,
   startedAsNewConversation,
   buildCreatedInitialResponse,
   findPendingActionMessageIndex,
@@ -52,8 +54,9 @@ export function useLegacyStream(
     refreshBalance,
     reopenTermsOnRefusal,
     clearComposerDrafts,
+    releaseNewConversation,
     onSubmissionFailure,
-  } = useStreamHost().useLegacyServices();
+  } = useStreamHost().useLegacyServices(runIndex);
   const [completed, setCompleted] = useState(new Set());
   const setAbortScroll = useSetAtom(abortScrollFamily(runIndex));
   const setShowStopButton = useSetAtom(showStopButtonByIndex(runIndex));
@@ -338,7 +341,20 @@ export function useLegacyStream(
       { signal: controller.signal, onEvent },
     );
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      /** A new chat's first turn the pane leaves wrote the new chat's messages too. The abort
+       *  above flushes its queued frame and the settle it starts finds them empty once released. */
+      const named = currentSubmission.userMessage.conversationId;
+      if (
+        named != null &&
+        hasConcreteConversationId(named) &&
+        isInitialNewConversation(submission)
+      ) {
+        cancelPendingDeltaFlush();
+        releaseNewConversation(named);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [submission]);
 }

@@ -35,6 +35,8 @@ import {
   type AgentMethods,
 } from './agent';
 import { withCodeEnvironmentReference, withCodeEnvironmentReferences } from './codeEnvironment';
+import { adjustAgentFavoriteCounts, favoritedAgentIds } from '~/utils/favorites';
+import { backfillAgentFavoriteCounts } from '~/migrations/agentFavorites';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
 import { createModels } from '~/models';
@@ -3845,6 +3847,23 @@ describe('Agent Methods', () => {
       expect(revertedAgent.skill_authoring_enabled).toBeUndefined();
     });
 
+    test('clears the text-only switch when the restored version predates it', async () => {
+      const agentId = `agent_${uuidv4()}`;
+
+      await createAgent({
+        id: agentId,
+        name: 'Text-only Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await updateAgent({ id: agentId }, { text_only: true });
+
+      const revertedAgent = await revertAgentVersion({ id: agentId }, 0);
+
+      expect(revertedAgent.text_only).toBeUndefined();
+    });
+
     test('renews a code environment reference until the guarded write settles', async () => {
       const environmentId = `environment_${uuidv4()}`;
       await mongoose.models.CodeEnvironment.create({
@@ -6892,14 +6911,21 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
   });
 
   describe('popular', () => {
-    async function createUserWithFavorites(favoriteAgentIds: string[]) {
-      return User.create({
+    /** Saves the favourites and moves the agents' stored counts the way the write path does. */
+    async function createUserWithFavorites(favoriteAgentIds: string[], tenantId?: string) {
+      const user = await User.create({
         _id: new mongoose.Types.ObjectId(),
         name: `Fan ${uuidv4().slice(0, 8)}`,
         email: `fan-${uuidv4()}@example.com`,
         provider: 'local',
+        ...(tenantId ? { tenantId } : {}),
         favorites: favoriteAgentIds.map((agentId) => ({ agentId })),
       });
+      await adjustAgentFavoriteCounts(Agent, tenantId, {
+        before: new Set(),
+        after: favoritedAgentIds(user.favorites),
+      });
+      return user;
     }
 
     test('orders by favorite count desc', async () => {
@@ -6960,24 +6986,9 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         tenantId: tenantB,
       });
 
-      await User.create({
-        _id: new mongoose.Types.ObjectId(),
-        name: 'Tenant A Fan',
-        email: `tenant-a-fan-${uuidv4()}@example.com`,
-        provider: 'local',
-        tenantId: tenantA,
-        favorites: [{ agentId: sharedId }, { agentId: sharedId }],
-      });
-      for (const tenantBFan of ['one', 'two']) {
-        await User.create({
-          _id: new mongoose.Types.ObjectId(),
-          name: `Tenant B Fan ${tenantBFan}`,
-          email: `tenant-b-fan-${tenantBFan}-${uuidv4()}@example.com`,
-          provider: 'local',
-          tenantId: tenantB,
-          favorites: [{ agentId: sharedId }],
-        });
-      }
+      await createUserWithFavorites([sharedId, sharedId], tenantA);
+      await createUserWithFavorites([sharedId], tenantB);
+      await createUserWithFavorites([sharedId], tenantB);
 
       const result = await getListAgentsByAccess({
         accessibleIds: [agentA._id, agentB._id] as mongoose.Types.ObjectId[],
@@ -7134,6 +7145,195 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         'First',
         'Second',
       ]);
+    });
+
+    describe('stored favourite count', () => {
+      async function createFavoriteAgents(count: number) {
+        const author = new mongoose.Types.ObjectId();
+        const agents = [];
+        for (let index = 0; index < count; index++) {
+          agents.push(
+            await createAgent({
+              id: `agent_${uuidv4().slice(0, 12)}`,
+              name: `Agent ${index}`,
+              provider: 'openai',
+              model: 'gpt-4',
+              author,
+            }),
+          );
+        }
+        return agents;
+      }
+
+      async function walk(accessibleIds: mongoose.Types.ObjectId[], limit: number) {
+        const seen: string[] = [];
+        let after: string | null = null;
+        for (let guard = 0; guard < 20; guard++) {
+          const page = await getListAgentsByAccess({
+            accessibleIds,
+            sort: 'popular',
+            limit,
+            after,
+          });
+          seen.push(...page.data.map((agent) => agent.id as string));
+          if (!page.has_more) {
+            break;
+          }
+          after = page.after;
+        }
+        return seen;
+      }
+
+      test('pages through the stored count without counting the users', async () => {
+        const agents = await createFavoriteAgents(4);
+        await createUserWithFavorites([agents[2].id, agents[1].id]);
+        await createUserWithFavorites([agents[2].id]);
+        await createUserWithFavorites([agents[2].id, agents[3].id, agents[1].id]);
+        const aggregate = jest.spyOn(User, 'aggregate');
+
+        const seen = await walk(
+          agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+          2,
+        );
+
+        // Counts: agents[2] 3, agents[1] 2, agents[3] 1, agents[0] 0.
+        expect(seen).toEqual([agents[2].id, agents[1].id, agents[3].id, agents[0].id]);
+        expect(aggregate).not.toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
+
+      test('breaks ties inside a count by _id and lists an unpaginated request whole', async () => {
+        const agents = await createFavoriteAgents(4);
+        await createUserWithFavorites([agents[3].id, agents[0].id]);
+        const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+
+        expect(await walk(accessibleIds, 1)).toEqual([
+          agents[0].id,
+          agents[3].id,
+          agents[1].id,
+          agents[2].id,
+        ]);
+        const whole = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: null });
+        expect(whole.data.map((agent) => agent.id)).toEqual([
+          agents[0].id,
+          agents[3].id,
+          agents[1].id,
+          agents[2].id,
+        ]);
+        expect(whole.has_more).toBe(false);
+      });
+
+      test('never returns the count, in a page or in its cursor', async () => {
+        const agents = await createFavoriteAgents(2);
+        await createUserWithFavorites([agents[0].id]);
+
+        const page = await getListAgentsByAccess({
+          accessibleIds: agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+          sort: 'popular',
+          limit: 1,
+        });
+
+        expect(page.data[0]).not.toHaveProperty('favoriteCount');
+        const cursor = JSON.parse(Buffer.from(page.after as string, 'base64').toString());
+        expect(cursor).toMatchObject({ sort: 'popular', primary: '1' });
+      });
+
+      test('counts from the users while any agent in scope has no stored count', async () => {
+        const agents = await createFavoriteAgents(3);
+        // Seeded straight into the collection: nothing maintained a counter for these.
+        await User.create({
+          name: 'Early Fan',
+          email: `early-${uuidv4()}@example.com`,
+          provider: 'local',
+          favorites: [{ agentId: agents[1].id }],
+        });
+        await User.create({
+          name: 'Other Early Fan',
+          email: `early-${uuidv4()}@example.com`,
+          provider: 'local',
+          favorites: [{ agentId: agents[1].id }, { agentId: agents[2].id }],
+        });
+        await Agent.collection.updateOne({ _id: agents[2]._id }, { $unset: { favoriteCount: '' } });
+        const aggregate = jest.spyOn(User, 'aggregate');
+
+        const seen = await walk(
+          agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+          2,
+        );
+
+        expect(seen).toEqual([agents[1].id, agents[2].id, agents[0].id]);
+        expect(aggregate).toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
+
+      test('counts from the users while a stored count is negative', async () => {
+        const agents = await createFavoriteAgents(3);
+        await createUserWithFavorites([agents[2].id]);
+        await createUserWithFavorites([agents[2].id, agents[1].id]);
+        await Agent.collection.updateOne({ _id: agents[0]._id }, { $set: { favoriteCount: -1 } });
+        const aggregate = jest.spyOn(User, 'aggregate');
+
+        const seen = await walk(
+          agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+          5,
+        );
+
+        expect(seen).toEqual([agents[2].id, agents[1].id, agents[0].id]);
+        expect(aggregate).toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
+
+      test('an agent outside the caller scope does not hold the stored ranking back', async () => {
+        const agents = await createFavoriteAgents(3);
+        await createUserWithFavorites([agents[1].id]);
+        await Agent.collection.updateOne({ _id: agents[2]._id }, { $unset: { favoriteCount: '' } });
+        const aggregate = jest.spyOn(User, 'aggregate');
+
+        const seen = await walk([agents[0]._id, agents[1]._id] as mongoose.Types.ObjectId[], 5);
+
+        expect(seen).toEqual([agents[1].id, agents[0].id]);
+        expect(aggregate).not.toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
+
+      test('a walk begun before the backfill finishes on the stored count', async () => {
+        const agents = await createFavoriteAgents(4);
+        for (const agent of agents) {
+          await Agent.collection.updateOne({ _id: agent._id }, { $unset: { favoriteCount: '' } });
+        }
+        await User.create({
+          name: 'Early Fan',
+          email: `early-${uuidv4()}@example.com`,
+          provider: 'local',
+          favorites: [{ agentId: agents[3].id }, { agentId: agents[1].id }],
+        });
+        await User.create({
+          name: 'Other Early Fan',
+          email: `early-${uuidv4()}@example.com`,
+          provider: 'local',
+          favorites: [{ agentId: agents[3].id }],
+        });
+        const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+
+        const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 2 });
+        await backfillAgentFavoriteCounts(mongoose.connection, { settleMs: 0 });
+        const aggregate = jest.spyOn(User, 'aggregate');
+        const second = await getListAgentsByAccess({
+          accessibleIds,
+          sort: 'popular',
+          limit: 2,
+          after: first.after,
+        });
+
+        expect([...first.data, ...second.data].map((agent) => agent.id)).toEqual([
+          agents[3].id,
+          agents[1].id,
+          agents[0].id,
+          agents[2].id,
+        ]);
+        expect(aggregate).not.toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
     });
   });
 

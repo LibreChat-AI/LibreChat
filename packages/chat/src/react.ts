@@ -7,9 +7,15 @@ export * from './react/thread';
 export * from './react/latest';
 export { useShared } from './react/shared';
 export * from './react/approval';
-export { MessageContext, MessagePartIndex, useMessageContext } from './react/message';
+export {
+  ArtifactRevisionsContext,
+  MessageContext,
+  MessagePartIndex,
+  useMessageContext,
+} from './react/message';
 export {
   useMessagePartsHost,
+  createMessagePartsHost,
   MessagePartsHostProvider,
   setDefaultMessagePartsHost,
 } from './react/host';
@@ -30,8 +36,18 @@ export type {
   MessagePartsUserTextPreferences,
   ToolCallChrome,
   ToolCallLocalize,
+  SetKeyDialogProps,
+  ErrorActionsProps,
+  AgentBuilderAccess,
+  MessagePartsBalanceDisplay,
 } from './react/host';
 export { emptyToolCallChrome } from './react/host';
+export {
+  useOnline,
+  useErrorEndpoint,
+  useBalanceDisplay,
+  useAgentBuilderAccess,
+} from './react/errors';
 export {
   resetSteerFamilies,
   escalatingSteerFamily,
@@ -49,6 +65,9 @@ export type { RevealedQueuedTurn } from './react/steer/atoms';
 export {
   runEndByIndex,
   resetQueueFamilies,
+  detachFirstQueue,
+  settleFirstQueue,
+  requestDetachedResume,
   isDetachedRunManual,
   parkDetachedRunEnd,
   settleDetachedRun,
@@ -173,8 +192,10 @@ export {
 } from './react/messages/messageLayout';
 export {
   useMessagesHost,
+  createMessagesHost,
   MessagesHostProvider,
   setDefaultMessagesHost,
+  setDefaultMessageIcon,
   MessageIconSlot,
 } from './react/messages/host';
 export type {
@@ -341,6 +362,7 @@ export type {
   PaletteSection,
   PaletteModeView,
   PaletteEntryView,
+  PalettePinView,
   PaletteAttachView,
   PaletteListProps,
   PaletteListHandle,

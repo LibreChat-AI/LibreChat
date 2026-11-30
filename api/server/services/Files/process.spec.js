@@ -128,6 +128,7 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/operations'),
     ...jest.requireActual('../../../../packages/api/src/files/finalize'),
     ...jest.requireActual('../../../../packages/api/src/storage/discard'),
+    ...jest.requireActual('../../../../packages/api/src/files/ocr'),
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),
@@ -203,7 +204,7 @@ jest.mock('@librechat/api', () => {
       return getRetentionExpiry(req);
     }),
     sweepExpiredFiles: jest.fn().mockResolvedValue({ scanned: 0, deleted: 0, failed: 0 }),
-    startExpiredFileSweep: jest.fn().mockReturnValue('sweep-interval'),
+    startFileSweeps: jest.fn().mockReturnValue('sweep-interval'),
     isLeader: jest.fn().mockResolvedValue(true),
   };
 });
@@ -288,7 +289,7 @@ const {
   getRetentionExpiry,
   getAgentFileRetentionExpiry,
   sweepExpiredFiles: sweepExpiredFilesWithDeps,
-  startExpiredFileSweep: startExpiredFileSweepWithDeps,
+  startFileSweeps,
 } = require('@librechat/api');
 const {
   EModelEndpoint,
@@ -384,6 +385,7 @@ const makeMetadata = () => ({
 });
 
 const mockRes = {
+  once: jest.fn(),
   status: jest.fn().mockReturnThis(),
   json: jest.fn().mockReturnValue({}),
 };
@@ -916,6 +918,41 @@ describe('processAgentFileUpload', () => {
       expect(db.addAgentResourceFile).not.toHaveBeenCalled();
       expect(db.createFile).not.toHaveBeenCalled();
     });
+
+    test.each(['resolve', 'reject'])(
+      '@scenario:disconnect skips fallback and persistence when disconnected OCR providers %s',
+      async (outcome) => {
+        const { EventEmitter } = require('node:events');
+        const res = Object.assign(new EventEmitter(), {
+          status: mockRes.status,
+          json: mockRes.json,
+        });
+        mergeFileConfig.mockReturnValue(makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME] }));
+        const req = makeReq({
+          mimetype: PDF_MIME,
+          ocrConfig: { strategy: FileSources.mistral_ocr },
+        });
+        let observedSignal;
+        getStrategyFunctions.mockReturnValueOnce({
+          handleFileUpload: async ({ signal }) => {
+            res.emit('close');
+            observedSignal = signal;
+            if (outcome === 'reject') {
+              throw new Error('provider cancelled');
+            }
+            return { text: 'late OCR' };
+          },
+        });
+
+        await expect(
+          processAgentFileUpload({ req, res, metadata: makeMetadata() }),
+        ).rejects.toThrow();
+        expect(observedSignal?.aborted).toBe(true);
+        expect(getStrategyFunctions).not.toHaveBeenCalledWith(FileSources.document_parser);
+        expect(db.createFile).not.toHaveBeenCalled();
+        expect(db.addAgentResourceFile).not.toHaveBeenCalled();
+      },
+    );
 
     test('falls back to document_parser when configured OCR fails for a document MIME type', async () => {
       mergeFileConfig.mockReturnValue(makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME] }));
@@ -3312,7 +3349,7 @@ describe('startExpiredFileSweep', () => {
 
     const interval = startExpiredFileSweep(options);
 
-    expect(startExpiredFileSweepWithDeps).toHaveBeenCalledWith(
+    expect(startFileSweeps).toHaveBeenCalledWith(
       options,
       expect.objectContaining({
         sweepExpiredFiles: expect.any(Function),
