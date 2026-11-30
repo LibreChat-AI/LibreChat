@@ -195,4 +195,20 @@ describe('workspace chats page', () => {
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
     expect(refetchListing).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps pinned chats in the list while the pins request has failed, and Retry asks for them again', () => {
+    mockConversations.mockReturnValue(listing({ hasNextPage: false }));
+    mockPins.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchPins,
+    });
+    mount();
+    expect(screen.getByText('Pinned chat')).toBeInTheDocument();
+    expect(screen.getByText('Alpha')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(refetchPins).toHaveBeenCalledTimes(1);
+    expect(refetchListing).not.toHaveBeenCalled();
+  });
 });

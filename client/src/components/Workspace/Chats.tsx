@@ -68,14 +68,17 @@ export default function Chats() {
     sawNextPageRef.current = false;
     nextPageFailedRef.current = false;
   }
+  /** Pins that could not be fetched leave the listing as the only source of them: they then
+   *  stay in their date groups, and Retry asks for the pins again too. */
+  const pinsFailed = pinsLead && pins.isError;
   const leadingPins = useMemo(
     () =>
-      pinsLead
+      pinsLead && !pinsFailed
         ? (pins.data?.conversations ?? []).filter((row) =>
             (row.title ?? '').toLocaleLowerCase().includes(query.toLocaleLowerCase()),
           )
         : undefined,
-    [pinsLead, pins.data, query],
+    [pinsLead, pinsFailed, pins.data, query],
   );
   const conversations = useMemo(
     () =>
@@ -115,12 +118,17 @@ export default function Chats() {
       void pins.refetch();
       return;
     }
+    if (pinsFailed) {
+      void pins.refetch();
+    }
     if (nextPageFailedRef.current) {
       void listing.fetchNextPage({ cancelRefetch: false });
       return;
     }
-    void listing.refetch();
-  }, [listing, pinned, pins]);
+    if (listing.isError || !pinsFailed) {
+      void listing.refetch();
+    }
+  }, [listing, pinned, pins, pinsFailed]);
   const { startNewChat } = useNewChat();
 
   return (
@@ -185,7 +193,7 @@ export default function Chats() {
         isLoading={pinned ? pins.isLoading : listing.isLoading}
         isFetchingNextPage={!pinned && listing.isFetchingNextPage}
         hasNextPage={!pinned && !suspended && listing.hasNextPage === true}
-        isError={pinned ? pins.isError : listing.isError}
+        isError={pinned ? pins.isError : listing.isError || pinsFailed}
         suspended={suspended}
         query={query}
         pinnedConversations={leadingPins}
