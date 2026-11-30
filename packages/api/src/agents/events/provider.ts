@@ -1,0 +1,323 @@
+import type {
+  AgentEventProvider,
+  ConnectionInstall,
+  AgentEventType,
+  TAgentsEndpoint,
+  Connection,
+} from 'librechat-data-provider';
+import type { InstallState } from '@librechat/data-schemas';
+import type { Entry, Limits, Occurrence, Outcome } from './occurrence';
+import type { PullRequestFetch } from '~/pulls/shared';
+
+/** `endpoints.agents.events` as librechat.yaml holds it; each provider reads its own block. */
+export type EventConfig = NonNullable<TAgentsEndpoint['events']>;
+
+/** Where a config's environment variable references are resolved. */
+export type Env = Readonly<Record<string, string | undefined>>;
+
+/** One HTTP delivery as it arrived. Transport types stay with the caller. */
+export interface Inbound {
+  /**
+   * The body's bytes exactly as received. A signature is checked over these, so a parsed and
+   * re-serialized copy never verifies.
+   */
+  body: Uint8Array;
+  /** Header names in lower case, as Node delivers them. A repeated header arrives as a list. */
+  headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+  /**
+   * What followed the provider's name in the path the delivery was posted to, when the route
+   * carries anything there. A provider that keeps a secret per connection names the connection
+   * by it; it is how the delivery was addressed, never something its body says.
+   */
+  address?: string;
+}
+
+/**
+ * A delivery whose signature passed. Only a provider's `verify` makes one, and its `parse`
+ * accepts nothing else, so a body cannot be read before it is verified.
+ */
+export interface Verified {
+  provider: AgentEventProvider;
+  /**
+   * SHA-256 of the signed body, in hex: the delivery's identity. The signature covers the
+   * body and nothing else, so this is the one value a sender cannot change without the
+   * secret. A provider's own redelivery resends the same body and so has the same digest,
+   * and so does a captured delivery posted again under a new delivery id.
+   */
+  digest: string;
+  /**
+   * The delivery's identity where the provider signs one of its own, such as a message id the
+   * signature covers. It then stands in for the digest wherever a delivery is told from
+   * another, so a resend the provider signs again at a later time is still the same delivery.
+   */
+  key?: string;
+  /**
+   * The provider's id for the delivery, from a header the signature does not cover. A label
+   * for finding the delivery in the provider's own records; never an identity.
+   */
+  delivery?: string;
+  /**
+   * The provider's name for the event, from a header the signature does not cover. `parse`
+   * reads the body as that event, and a body of another event does not read as it.
+   */
+  event?: string;
+}
+
+/** Why a delivery is not trusted: no signature, one that does not read, or the wrong one. */
+export type Rejected = 'missing' | 'malformed' | 'mismatch';
+
+export type Verdict =
+  | { ok: true; value: Verified }
+  | { ok: false; error: { code: 'signature'; reason: Rejected } };
+
+/**
+ * A verified delivery saying the provider changed an install of the deployment's app: removed,
+ * held (suspended), released, or re-granted. It names the install only, not what to do: a
+ * delivery can arrive late or twice, so the caller asks the provider for the install's state
+ * now and applies that, whatever order deliveries come in.
+ */
+export interface Lifecycle {
+  installation: string;
+}
+
+/**
+ * A provider's refusal, as the provider said it. None is an answer, so a caller deciding
+ * whether to act treats every one as a refusal and does not remember it as a "no".
+ * - `credential`: the provider rejected the deployment's identity or a fresh token of it.
+ * - `missing`: the provider has no such install of this deployment's app, or the id is not one.
+ * - `forbidden`: the install exists but may not ask, such as a suspended one.
+ * - `limited`: the provider is rate limiting; `retryAfterMs` is how long it asked callers to wait.
+ * - `code`: the provider does not accept a user's authorization code: wrong, used or expired.
+ *
+ * Anything else is an outage, which a provider's client throws.
+ */
+export type Refusal = 'credential' | 'missing' | 'forbidden' | 'limited' | 'code';
+
+export type Reply<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: { code: Refusal; retryAfterMs?: number } };
+
+/**
+ * What a provider said about one actor: it may start a run that asks for write access
+ * (`write`), it may not (`none`), or nothing could be learned (`unknown`), such as when the
+ * provider limited the deployment or was down. Only `write` lets an event through.
+ */
+export type Answer = 'write' | 'none' | 'unknown';
+
+/**
+ * A provider's actor rule: whether `actor` may write to `scope`, asked through one install.
+ * For GitHub the scope is a repository's `owner/name` and the actor an account's login. An
+ * outage is answered `unknown`, never thrown: one event is refused and the next asks again.
+ */
+export type Actors = (
+  installation: number | string,
+  scope: string,
+  actor: string,
+) => Promise<Answer>;
+
+/** What a person or an agent wrote, read as one of a provider's items. Opaque outside it. */
+export interface Reference {
+  /** The item as it is shown and matched, such as `owner/name#123`, before it is looked up. */
+  label: string;
+}
+
+/** An item a conversation can follow, as found through an install. */
+export interface Followed {
+  /** The item's stored key, as `itemKey` writes it. */
+  item: string;
+  /** The item as the provider spells it now. */
+  label: string;
+  /** The item's page, when the provider names one that is safe to show. */
+  url?: string;
+}
+
+/** Following a provider's items from a conversation. */
+export interface Watching {
+  /**
+   * Finds what `reference` names through one install. `missing` when that install cannot read
+   * it, which includes it not existing. Throws when the provider cannot be asked.
+   */
+  find(installation: string, reference: Reference): Promise<Reply<Followed>>;
+}
+
+/** One attempt a provider made at delivering an event to the deployment's webhook. */
+export interface Attempt {
+  /** The attempt's own id, by which the provider is asked to make another. */
+  id: number;
+  /** The event's id, which every attempt at delivering it shares. */
+  guid: string;
+  /** When the attempt was made, in Unix milliseconds. */
+  at: number;
+  /** The HTTP status the webhook answered with; 0 when the provider reports none. */
+  status: number;
+  /** True for an attempt somebody asked for, false for the provider's own first one. */
+  again: boolean;
+}
+
+/** One page of attempts and the cursor the next page starts at, `null` after the last. */
+export interface Attempts {
+  items: Attempt[];
+  next: string | null;
+}
+
+/** Asking a provider to send again what the webhook failed to take. */
+export interface Redelivery {
+  /** One page of the attempts the provider made at the webhook, newest first. */
+  deliveries(cursor?: string): Promise<Reply<Attempts>>;
+  /** Asks for attempt `id` again; `false` when the provider will not, as for one it no longer keeps. */
+  redeliver(id: number): Promise<Reply<boolean>>;
+}
+
+/** What a setup's callback handed back, once it reads. Opaque outside the provider. */
+export interface Callback {
+  /** The install the callback names, as it is stored on a connection. */
+  installation: string;
+}
+
+/** An install a caller proved they may bind, as the provider reports it now. */
+export interface Claim {
+  installation: string;
+  /** The account the app is installed on: the provider's id for it and its name. */
+  account: { id: string; name: string };
+  /** True while the provider holds the install suspended. */
+  suspended: boolean;
+}
+
+/**
+ * Connecting by installing the deployment's app: an admin follows a link, approves the app at
+ * the provider, and is sent back with proof. The provider supplies its half as one unit: the
+ * links, how the callback reads, and the proofs that the caller can access the install and
+ * that the install is this app's. That the state names this admin and tenant is the
+ * deployment's own proof and stays with the caller.
+ */
+export interface Install {
+  kind: 'install';
+  /** The links an install starts from, each carrying `state` back to the callback. */
+  start(state: string): Promise<Reply<ConnectionInstall>>;
+  /** The callback's parameters as a request body carries them, or `null` when they do not read. */
+  read(body: Readonly<Record<string, unknown>>): Callback | null;
+  /**
+   * Proves the callback's install to the caller: `inaccessible` when the provider says the
+   * caller's account cannot access it. Throws when the provider cannot be asked.
+   */
+  claim(callback: Callback): Promise<Reply<Claim> | { ok: false; error: { code: 'inaccessible' } }>;
+}
+
+/**
+ * How a connection to a provider comes to exist. Only installing an app is listed; a provider
+ * with no app, whose setup is creating a source and showing its address and secret once, adds
+ * its own kind here and offers it through the same member.
+ */
+export type Setup = Install;
+
+/** How one delivery is checked, found from how it was addressed and before its body is read. */
+export interface Admission {
+  /**
+   * The secrets a signature may have been made with: one, or the old and the new while one is
+   * being replaced. Never logged or returned.
+   */
+  secrets: readonly string[];
+  /**
+   * The connection the delivery was posted to, for a provider whose address names it. Absent
+   * for one whose app every tenant shares: the verified body then names the install.
+   */
+  connection?: Connection;
+}
+
+/** What a provider's own client is built with. */
+export interface SourceDeps {
+  /** The deployment's HTTP client, so proxying and instrumentation are the caller's choice. */
+  fetch: PullRequestFetch;
+  /** Unix time in milliseconds; the system clock when omitted. */
+  now?: () => number;
+}
+
+/**
+ * A provider as one deployment has it configured: what can be asked of it with the settings
+ * that resolved. Only `admit` is required. A provider leaves out what it has no notion of: one
+ * with no app has no `install` or `setup`, and one with nobody to check has no `actors`.
+ */
+export interface Source {
+  /**
+   * The secrets to check a delivery against, read from how it was addressed alone. `null`
+   * when nothing is known by that address, which is answered as a signature that does not hold.
+   */
+  admit(inbound: Inbound): Admission | null | Promise<Admission | null>;
+  /**
+   * The state of an install as the provider reports it now; `removed` when the provider has
+   * none by that id. Any other refusal, or an outage, is thrown.
+   */
+  install?(installation: string): Promise<InstallState>;
+  /** The actor rule. Absent, a subscription that asks for write access starts nothing. */
+  actors?: Actors;
+  watch?: Watching;
+  redelivery?: Redelivery;
+  /** Absent while a connection cannot be made, such as before the app's OAuth client is set. */
+  setup?: Setup;
+}
+
+/**
+ * An outside service that signs and posts events, as the code knows it before any deployment
+ * configures it. `S` is its block of the events config, resolved.
+ *
+ * The order on a delivery is fixed: the secrets by how it was addressed, `verify`, then
+ * `parse` or `lifecycle`, and only then may the caller look up anything the body names, such
+ * as the connection for its install.
+ */
+export interface Provider<S = unknown> {
+  name: AgentEventProvider;
+  /** The provider's name as people write it, for log lines and for the text a turn opens with. */
+  title: string;
+  /** The status an accepted delivery is answered with, where the provider wants one; else 202. */
+  accepted?: number;
+  /** The provider's events an agent can be subscribed to, by stored id. */
+  entries: Readonly<Partial<Record<AgentEventType, Entry>>>;
+  /** Its events that report on no one's action, so no actor rule applies to them. */
+  actorless?: readonly AgentEventType[];
+  /**
+   * How the provider's installs are named. Absent for a provider with none, whose connection
+   * is found by the delivery's address.
+   */
+  installs?: {
+    /** The install a verified delivery came through, or `null` when its events do not agree. */
+    of(occurrences: readonly Occurrence[]): string | null;
+    /** A connection's stored install id as the provider's calls take it; `null` if it is not one. */
+    read(stored: string): number | string | null;
+  };
+  /**
+   * Checks the signature over the raw bytes, before anything is parsed. A rejection is an
+   * expected outcome and is returned; a missing secret is the caller's error and throws.
+   * Neither a result nor an error carries the secret.
+   */
+  verify(inbound: Inbound, secret: string): Verdict;
+  /**
+   * Reads a parsed body as the event the provider named. It never throws for what the body
+   * contains. The caller must have verified the delivery first.
+   */
+  read(event: string, body: unknown, limits?: Limits): Outcome;
+  /**
+   * Reads a verified delivery into the catalog's events. It never throws for what the body
+   * contains, and throws only when handed something `verify` did not return.
+   */
+  parse(verified: Verified, limits?: Limits): Outcome;
+  /**
+   * The install a verified delivery reports a change to, or `null` when it is not about the
+   * install itself (every catalog event). Like `parse`, it never throws for what the body
+   * contains. Absent for a provider with no installs.
+   */
+  lifecycle?(verified: Verified): Lifecycle | null;
+  /**
+   * Reads what a person or an agent wrote as one of the provider's items that a conversation
+   * can follow; `null` when it is not one. Absent when nothing of the provider's is followed.
+   */
+  reference?(input: string, settings: S | null): Reference | null;
+  /**
+   * Its block of the events config resolved against the environment: `null` when the block is
+   * absent or a reference in it does not resolve. Holds credentials; never logged or returned.
+   */
+  settings(config: Partial<EventConfig>, env: Env): S | null;
+  /** What tells one resolved configuration from another: a source is rebuilt when it changes. */
+  key(settings: S): string;
+  /** The provider as a deployment with these settings can ask it. Builds clients; asks nothing. */
+  open(settings: S, deps: SourceDeps): Source;
+}

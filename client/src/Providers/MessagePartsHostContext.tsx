@@ -1,6 +1,14 @@
-import { createContext, useCallback, useContext, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
+import { dataService } from 'librechat-data-provider';
+import { AnimatedText } from '@librechat/chat/components';
+import { setDefaultMessagePartsHost, pendingSteersByConvoId } from '@librechat/chat/react';
+import {
+  liveAppliedSteerFamily,
+  liveAppliedSteerIdsAtom,
+  escalatingSteerFamily,
+} from '@librechat/chat/react';
 import {
   useRecoilCallback,
   useRecoilState,
@@ -8,27 +16,69 @@ import {
   useResetRecoilState,
   useSetRecoilState,
 } from 'recoil';
-import type { ReactNode } from 'react';
+import type { ToolCallChrome } from '@librechat/chat/react';
+import type { TOptions } from 'i18next';
 import type {
   MessagePartArtifactPanel,
   MessagePartsUserTextPreferences,
   MessagePartMessage,
   MessagePartsHost,
 } from '~/hooks/Chat/contract';
+import type { MessagesEditing } from './MessagesViewContext';
+import type { TranslationKeys } from '~/hooks';
 import type { Artifact } from '~/common';
 import {
-  liveAppliedSteerFamily,
-  liveAppliedSteerIdsAtom,
-  escalatingSteerFamily,
-} from '~/store/steer';
-import store, { ptcTraceByToolCallId, ptcTraceKey, sandboxStartingByToolCallId } from '~/store';
-import { useMessageContext, useFileMapContext } from '~/Providers';
+  getAppErrorSlots,
+  getAppContentParts,
+  getAppMarkdownSlots,
+  getAppApprovalHooks,
+  getAppPartRenderers,
+  getAppMarkdownExtensions,
+} from '~/components/Chat/Messages/Content/Parts/slots';
+import {
+  useShareContext,
+  useMessageContext,
+  useFileMapContext,
+  useMessagesOperations,
+  useMessagesConversation,
+  useOptionalMessagesOperations,
+} from '~/Providers';
+import {
+  useAppErrorEnvironment,
+  useAppAgentBuilderAccess,
+} from '~/components/Messages/Content/Error/host';
+import { getToolCallAttachments } from '~/components/Chat/Messages/Content/toolCallAttachment';
+import { useToolCallPartQuery } from '~/data-provider/Messages/queries';
+import useSmoothStreaming from '~/hooks/Messages/useSmoothStreaming';
+import { ptcTraceByToolCallId, ptcTraceKey } from '~/hooks/SSE/ptc';
+import useTranscriptAgent from '~/hooks/Agents/useTranscriptAgent';
+import { sandboxStartingByToolCallId } from '~/hooks/SSE/sandbox';
+import { useFileDownload } from '~/data-provider/Files/queries';
+import { useMCPIconMap, useMCPServerNames } from '~/hooks/MCP';
+import useLoadedSkill from '~/hooks/Skills/useLoadedSkill';
+import useBalanceDisplay from '~/hooks/useBalanceDisplay';
+import { chatDirectionAtom } from '~/store/chatDirection';
 import { showThinkingAtom } from '~/store/showThinking';
+import { reportBoundaryError } from '~/lib/rum/logs';
 import { fontSizeAtom } from '~/store/fontSize';
+import { logger, openInNewTab } from '~/utils';
+import { renderAgentAvatar } from '~/utils';
+import { useLocalize } from '~/hooks';
+import store from '~/store';
 
 function useAppMessage(): MessagePartMessage {
-  const { messageId, isSubmitting, isLatestMessage, nextType } = useMessageContext();
-  return { messageId, isSubmitting, isLatestMessage, nextType };
+  const { messageId, isSubmitting, isLatestMessage, nextType, conversationId, partIndex } =
+    useMessageContext();
+  return { messageId, isSubmitting, isLatestMessage, nextType, conversationId, partIndex };
+}
+
+function useAppMessagesEditing(): MessagesEditing {
+  const { conversation } = useMessagesConversation();
+  const { ask, getMessages, setMessages } = useMessagesOperations();
+  return useMemo(
+    () => ({ conversation, ask, getMessages, setMessages }),
+    [conversation, ask, getMessages, setMessages],
+  );
 }
 
 function useAppUserTextPreferences(): MessagePartsUserTextPreferences {
@@ -90,12 +140,62 @@ function useAppLiveAppliedSteer(steerId: string): [boolean, (steerId: string) =>
   return [isLiveApplied, consume];
 }
 
-/** The host the app's own views supply: the Recoil and Jotai stores and the app providers. */
+/** Service and logging callbacks keep one identity for the page: the card's OAuth bind effect lists
+ *  them as dependencies, so a catalog or locale change must not look like a new bind. */
+const bindMCPOAuth: ToolCallChrome['bindMCPOAuth'] = (serverName) =>
+  dataService.bindMCPOAuth(serverName);
+const bindActionOAuth: ToolCallChrome['bindActionOAuth'] = (actionId) =>
+  dataService.bindActionOAuth(actionId);
+const logToolCallError: ToolCallChrome['logError'] = (message, error) => {
+  logger.error(message, error);
+};
+
+function useAppToolCallChrome(): ToolCallChrome {
+  const localize = useLocalize();
+  const mcpServerNames = useMCPServerNames();
+  const mcpIconMap = useMCPIconMap();
+  return useMemo(
+    () => ({
+      localize: (key, values) => localize(key as TranslationKeys, values as TOptions | undefined),
+      mcpServerNames,
+      mcpIconUrl: (serverName: string) => mcpIconMap.get(serverName),
+      bindMCPOAuth,
+      bindActionOAuth,
+      openUrl: openInNewTab,
+      logError: logToolCallError,
+      renderAttachments: (attachments) => getToolCallAttachments()(attachments),
+    }),
+    [localize, mcpServerNames, mcpIconMap],
+  );
+}
+
+/** Fetches a file the signed-in user owns that a reply links to, as a URL the browser can save. */
+function useAppFileDownload(fileId: string): () => Promise<string | undefined> {
+  const user = useRecoilValue(store.user);
+  const { refetch } = useFileDownload(user?.id ?? '', fileId, { direct: false });
+  return useCallback(async () => (await refetch()).data, [refetch]);
+}
+
+/**
+ * The host the app's own views supply: the Recoil and Jotai stores and the app providers. It is
+ * registered as the default, so parts rendered outside a provider read the app's stores.
+ */
 export const appMessagePartsHost: MessagePartsHost = {
   useMessage: useAppMessage,
+  renderMarkdown: (props) => getAppPartRenderers().renderMarkdown(props),
+  renderStreamingText: (text) => <AnimatedText text={text} />,
+  renderImage: (props) => getAppPartRenderers().renderImage(props),
+  renderFilePreview: (props) => getAppPartRenderers().renderFilePreview(props),
+  useSmoothStreaming,
+  useAgent: useTranscriptAgent,
+  renderAgentIcon: (agent) => getAppPartRenderers().renderAgentIcon(agent),
+  renderContentParts: (props) => getAppContentParts()(props),
+  renderAgentAvatar: (agent) => renderAgentAvatar(agent, { size: 'icon', showBorder: false }),
   useFontSize: () => useAtomValue(fontSizeAtom),
   useShowThinking: () => useAtomValue(showThinkingAtom),
   useAutoExpandTools: () => useRecoilValue<boolean>(store.autoExpandTools),
+  useLaTeXParsing: () => useRecoilValue<boolean>(store.LaTeXParsing),
+  useChatDirection: () => useAtomValue(chatDirectionAtom),
   useUserTextPreferences: useAppUserTextPreferences,
   /* The atom rather than the auth context: AuthContextProvider mirrors the user into it, and the
    * public share route mounts outside that provider. */
@@ -104,31 +204,38 @@ export const appMessagePartsHost: MessagePartsHost = {
   useToast: () => useToastContext().showToast,
   useSandboxStarting: (toolCallId) => useAtomValue(sandboxStartingByToolCallId(toolCallId)),
   usePtcTrace: (messageId, toolCallId) =>
-    useRecoilValue(
+    useAtomValue(
       ptcTraceByToolCallId(toolCallId && messageId ? ptcTraceKey(messageId, toolCallId) : ''),
     ),
   useToolArtifactClaim: (artifactId) => useRecoilState(store.toolArtifactClaim(artifactId)),
   useArtifactPanel: useAppArtifactPanel,
-  usePendingSteers: (conversationId) =>
-    useRecoilValue(store.pendingSteersByConvoId(conversationId)),
+  usePendingSteers: (conversationId) => useAtomValue(pendingSteersByConvoId(conversationId)),
   useSteerEscalating: (conversationId) => useAtomValue(escalatingSteerFamily(conversationId)),
   usePaneConversationId: (index) => useRecoilValue(store.conversationIdByIndex(index)),
   useLiveAppliedSteer: useAppLiveAppliedSteer,
+  useMessagesEditing: useAppMessagesEditing,
+  useMessagesAsk: () => useOptionalMessagesOperations().ask,
+  useShare: () => {
+    const { isSharedConvo, shareId } = useShareContext();
+    return useMemo(() => ({ isSharedConvo, shareId }), [isSharedConvo, shareId]);
+  },
+  useLoadedSkill,
+  useToolCallChrome: useAppToolCallChrome,
+  renderCodeBlock: (props) => getAppMarkdownSlots()?.renderCodeBlock(props) ?? null,
+  renderMermaid: (props) => getAppMarkdownSlots()?.renderMermaid(props) ?? null,
+  useFileDownload: useAppFileDownload,
+  onBoundaryError: (boundary, error) => reportBoundaryError(boundary, error),
+  markdownExtensions: getAppMarkdownExtensions,
+  useToolCallPart: useToolCallPartQuery,
+  useErrorEnvironment: useAppErrorEnvironment,
+  useAgentBuilderAccess: useAppAgentBuilderAccess,
+  useBalanceDisplay,
+  renderSetKeyDialog: (props) => getAppErrorSlots()?.renderSetKeyDialog(props) ?? null,
+  renderErrorActions: (props) => getAppErrorSlots()?.renderErrorActions(props) ?? null,
+  useApprovalResumeHost: () => getAppApprovalHooks().useApprovalResumeHost(),
+  useAskAnswerMode: (conversationId) => getAppApprovalHooks().useAskAnswerMode(conversationId),
 };
 
-const MessagePartsHostContext = createContext<MessagePartsHost>(appMessagePartsHost);
+setDefaultMessagePartsHost(appMessagePartsHost);
 
-/** Supplies the host the message parts read from. Without one, parts read the app's stores. */
-export function MessagePartsHostProvider({
-  host,
-  children,
-}: {
-  host: MessagePartsHost;
-  children: ReactNode;
-}) {
-  return (
-    <MessagePartsHostContext.Provider value={host}>{children}</MessagePartsHostContext.Provider>
-  );
-}
-
-export const useMessagePartsHost = () => useContext(MessagePartsHostContext);
+export { MessagePartsHostProvider, useMessagePartsHost } from '@librechat/chat/react';

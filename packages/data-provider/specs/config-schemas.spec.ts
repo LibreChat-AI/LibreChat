@@ -27,6 +27,7 @@ import {
   setMaxSubagents,
   traceViewerDefaults,
   resolveTraceViewerConfig,
+  outboundTimeoutsSchema,
 } from '../src/config';
 import {
   tModelSpecPresetSchema,
@@ -923,6 +924,16 @@ describe('agentsEndpointSchema', () => {
     ).toBe(false);
   });
 
+  it('leaves subagentSelfNesting on unless it is turned off', () => {
+    const omitted = agentsEndpointSchema.safeParse({});
+    expect(omitted.success && omitted.data.subagentSelfNesting).toBe(true);
+
+    const off = agentsEndpointSchema.safeParse({ subagentSelfNesting: false });
+    expect(off.success && off.data.subagentSelfNesting).toBe(false);
+
+    expect(agentsEndpointSchema.safeParse({ subagentSelfNesting: 'no' }).success).toBe(false);
+  });
+
   it('rejects empty or unknown stateful code environment allowlists', () => {
     expect(
       agentsEndpointSchema.safeParse({
@@ -1212,6 +1223,48 @@ describe('configSchema fileStrategy', () => {
     expect(result.success).toBe(true);
     expect(result.data?.fileStrategy).toBe(FileSources.local);
   });
+});
+
+describe('file trash cleanup and write limits', () => {
+  it('defaults to a 24-hour abandoned-claim lease and four concurrent writes', () => {
+    expect(configSchema.parse({ version: '1.3.7' })).toMatchObject({
+      fileTrashPurgeLeaseHours: 24,
+      fileTrashWriteConcurrency: 4,
+    });
+  });
+  it('loads independent cleanup and write limits', () => {
+    const options = { fileTrashPurgeLeaseHours: 12, fileTrashWriteConcurrency: 2 };
+    expect(configSchema.parse({ version: '1.3.7', ...options })).toMatchObject(options);
+  });
+  it.each([
+    { fileTrashPurgeLeaseHours: 25 },
+    { fileTrashPurgeLeaseHours: 0 },
+    { fileTrashWriteConcurrency: 0 },
+    { fileTrashWriteConcurrency: 1.5 },
+  ])('rejects invalid limits %p', (options) => {
+    expect(configSchema.safeParse({ version: '1.3.7', ...options }).success).toBe(false);
+  });
+});
+
+describe('configSchema fileTrashPurgeIntervalHours', () => {
+  it.each([
+    [undefined, 24],
+    [1, 1],
+    [12, 12],
+    [24, 24],
+  ])('loads %p as %p hours', (fileTrashPurgeIntervalHours, expected) => {
+    expect(
+      configSchema.parse({ version: '1.3.7', fileTrashPurgeIntervalHours })
+        .fileTrashPurgeIntervalHours,
+    ).toBe(expected);
+  });
+  it.each([0, 1.5, 25])(
+    'rejects %p hours with the invalid field name',
+    (fileTrashPurgeIntervalHours) => {
+      const result = configSchema.safeParse({ version: '1.3.7', fileTrashPurgeIntervalHours });
+      expect(result.error?.issues[0].path).toEqual(['fileTrashPurgeIntervalHours']);
+    },
+  );
 });
 
 describe('configSchema fileListLimit', () => {
@@ -1574,6 +1627,30 @@ describe('interfaceSchema', () => {
       expect(interfaceSchema.safeParse({ generalChatRetention }).success).toBe(false);
     },
   );
+
+  it('accepts the welcome screen heading and footer settings', () => {
+    expect(
+      interfaceSchema.parse({ landingHeading: 'greeting', landingFooter: false }),
+    ).toMatchObject({ landingHeading: 'greeting', landingFooter: false });
+    expect(interfaceSchema.parse({})).not.toHaveProperty('landingHeading');
+    expect(interfaceSchema.safeParse({ landingHeading: 'name' }).success).toBe(false);
+    expect(interfaceSchema.safeParse({ landingFooter: 'false' }).success).toBe(false);
+    expect(interfaceSchema.parse({ landingFooter: 'composer' }).landingFooter).toBe('composer');
+  });
+
+  it('accepts the conversation icons setting', () => {
+    expect(interfaceSchema.parse({ conversationIcons: false }).conversationIcons).toBe(false);
+    expect(interfaceSchema.parse({})).not.toHaveProperty('conversationIcons');
+    expect(interfaceSchema.safeParse({ conversationIcons: 'false' }).success).toBe(false);
+  });
+
+  it('accepts the message author setting', () => {
+    expect(interfaceSchema.parse({ messageAuthor: 'whenDifferent' }).messageAuthor).toBe(
+      'whenDifferent',
+    );
+    expect(interfaceSchema.parse({})).not.toHaveProperty('messageAuthor');
+    expect(interfaceSchema.safeParse({ messageAuthor: 'never' }).success).toBe(false);
+  });
 
   it('silently strips removed legacy fields', () => {
     const result = interfaceSchema.parse({
@@ -2134,6 +2211,37 @@ describe('balance refill mode', () => {
   });
 });
 
+describe('balance refill anchor', () => {
+  test('is optional and keeps rolling periods by default', () => {
+    expect(balanceSchema.parse({ autoRefillEnabled: true }).refillAnchor).toBeUndefined();
+  });
+  test('accepts an ISO timestamp with an explicit offset', () => {
+    expect(
+      balanceSchema.parse({
+        refillMode: 'reset',
+        refillIntervalValue: 1,
+        refillIntervalUnit: 'weeks',
+        refillAnchor: '2026-01-05T00:00:00-05:00',
+      }).refillAnchor,
+    ).toBe('2026-01-05T00:00:00-05:00');
+  });
+  test.each(['2026-01-05T00:00:00', 'monday', '2026-02-30T00:00:00Z'])(
+    'rejects anchor %s',
+    (refillAnchor) => {
+      expect(balanceSchema.safeParse({ refillAnchor }).success).toBe(false);
+    },
+  );
+  test.each([0, 1.5])('rejects anchored interval %s even for additive refill', (value) => {
+    expect(
+      balanceSchema.safeParse({
+        refillMode: 'add',
+        refillIntervalValue: value,
+        refillAnchor: '2026-01-05T00:00:00Z',
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe('reset interval validation', () => {
   test.each([0, -1, 0.5, 1.5])(
     'rejects reset interval %s while preserving additive settings',
@@ -2146,4 +2254,27 @@ describe('reset interval validation', () => {
       );
     },
   );
+});
+
+describe('passwordHashing config', () => {
+  it.each([1, 4, 32])('accepts %s hash workers', (maxWorkers) => {
+    expect(configSchema.shape.passwordHashing.parse({ maxWorkers })).toEqual({ maxWorkers });
+  });
+
+  it.each([0, 33, 1.5])('rejects %s hash workers', (maxWorkers) => {
+    expect(configSchema.shape.passwordHashing.safeParse({ maxWorkers }).success).toBe(false);
+  });
+});
+
+describe('outboundTimeoutsSchema', () => {
+  it('accepts budgets within the Node timer range', () => {
+    expect(outboundTimeoutsSchema.parse({ ragMs: 3_000, ocrMs: 2_147_483_647 })).toEqual({
+      ragMs: 3_000,
+      ocrMs: 2_147_483_647,
+    });
+  });
+
+  it.each([0, -1, 1.5, 2_147_483_648])('rejects %s, which no timer could honor', (value) => {
+    expect(outboundTimeoutsSchema.safeParse({ actionsMs: value }).success).toBe(false);
+  });
 });

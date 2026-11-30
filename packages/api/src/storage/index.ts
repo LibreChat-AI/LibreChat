@@ -1,5 +1,7 @@
 export * from './cloudfront';
 export * from './s3';
+export * from './firebase';
+export * from './discard';
 export * from './types';
 export * from './images';
 export * from './avatar';
@@ -7,3 +9,4 @@ export * from './metadata';
 export * from './url';
 export * from './path';
 export * from './local';
+export * from './ownedBlobDelete';

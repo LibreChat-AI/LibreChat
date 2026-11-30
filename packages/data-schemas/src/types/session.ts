@@ -1,7 +1,13 @@
 import type { Document, Types } from 'mongoose';
 
+export interface ReplacedRefreshToken {
+  hash: string;
+  rotatedAt: Date;
+}
+
 export interface ISession extends Document {
   refreshTokenHash: string;
+  previousRefreshTokens?: ReplacedRefreshToken[];
   expiration: Date;
   user: Types.ObjectId;
   tenantId?: string;
@@ -18,11 +24,6 @@ export interface UpsertSessionOptions {
   tenantId?: string;
 }
 
-export interface UpdateExpirationOptions {
-  /** Duration in milliseconds for session expiry. Default: 7 days */
-  expiresIn?: number;
-}
-
 export interface SessionSearchParams {
   refreshToken?: string;
   userId?: string;
@@ -31,6 +32,11 @@ export interface SessionSearchParams {
 
 export interface SessionQueryOptions {
   lean?: boolean;
+  /**
+   * Also match a refresh token that a rotation replaced at most this many milliseconds ago. Tabs
+   * share one refresh cookie, so a refresh can carry a token another tab's refresh just replaced.
+   */
+  graceMs?: number;
 }
 
 export interface DeleteSessionParams {

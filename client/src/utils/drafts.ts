@@ -1,4 +1,9 @@
-import { Constants, LocalStorageKeys } from 'librechat-data-provider';
+import {
+  Constants,
+  LocalStorageKeys,
+  tQueryParamsSchema,
+  MAX_FILE_TEXT_PREVIEW_LENGTH,
+} from 'librechat-data-provider';
 import { isPasteSubmitted } from './files';
 
 export type PendingTextAttachmentDraft = {
@@ -19,6 +24,8 @@ export type FilesDraft = {
   /** Paste-generated attachment ids, kept after `pendingPastes` is consumed so provenance
    * survives reloads without holding the (much larger) paste text indefinitely. */
   pastedTextIds?: string[];
+  /** Bounded display text, not the source used by editing or inline submission. */
+  textPreviews?: Record<string, string>;
   /** The browser tab that first wrote the draft. Every draft key is reachable from more than
    * one tab (the unsaved-chat key by every default composer, a conversation key by every tab
    * viewing it), so destructive actions read this to leave other tabs' composers alone.
@@ -40,12 +47,32 @@ type StoredPendingTextAttachmentDraft = {
 
 type StoredFilesDraft = {
   fileIds: string[];
+  textPreviews?: Record<string, string>;
   pendingPastes: Record<string, StoredPendingTextAttachmentDraft>;
   pastedTextIds?: string[];
   tabId?: string;
 };
 
 const newConversationDraftTokens = new Map<number, symbol>();
+const newConversationDraftRevisions = new Map<number, string>();
+const newConversationRevisionKey = (index: number): string => `librechat-new-composer:${index}`;
+
+/** Reload preserves the revision; an explicit reset replaces it before any new work starts. */
+export const getNewConversationDraftRevision = (index = 0): string => {
+  const current = newConversationDraftRevisions.get(index);
+  if (current) return current;
+  let revision: string;
+  try {
+    revision = sessionStorage.getItem(newConversationRevisionKey(index)) || mintTabId();
+    // Verify persistence is writable; a blocked reload must not trust an old reset revision.
+    sessionStorage.setItem(newConversationRevisionKey(index), revision);
+  } catch {
+    revision = mintTabId();
+  }
+  const scopedRevision = `${getBrowserTabId()}:${revision}`;
+  newConversationDraftRevisions.set(index, scopedRevision);
+  return scopedRevision;
+};
 
 /** Per-composer identity so a side-by-side new-chat reset cannot discard another pane's paste recovery. */
 export const getNewConversationDraftToken = (index = 0): symbol => {
@@ -59,7 +86,27 @@ export const getNewConversationDraftToken = (index = 0): symbol => {
 };
 
 export const renewNewConversationDraftToken = (index = 0): void => {
-  newConversationDraftTokens.set(index, Symbol('new-conversation-draft'));
+  const generation = Symbol('new-conversation-draft');
+  newConversationDraftTokens.set(index, generation);
+  const revision = mintTabId();
+  newConversationDraftRevisions.set(index, `${getBrowserTabId()}:${revision}`);
+  try {
+    sessionStorage.setItem(newConversationRevisionKey(index), revision);
+  } catch {
+    // The live revision still fences this document; blocked reloads start a fresh revision.
+  }
+  const scope = composerDraftScopes.get(index);
+  if (scope?.active && scope.conversationId === Constants.NEW_CONVO) {
+    composerDraftScopes.set(index, {
+      ...scope,
+      generation,
+      route: composerRoute(),
+      sourceId: undefined,
+      sourcePropPending: false,
+      assignedRoute: undefined,
+      assignments: new Set(),
+    });
+  }
 };
 
 /** Draft key used while a run is in flight. Extra panes get a suffix so one run cannot migrate another pane's attachments. */
@@ -201,11 +248,6 @@ export const resolvePendingPasteInsertStart = (
   );
 };
 
-export const applyPendingPasteToDraft = (
-  draftText: string,
-  pendingPaste: PendingTextAttachmentDraft,
-): string => applyPendingPastesToDraft(draftText, [pendingPaste]);
-
 /** Replay leftover pre-deletion ranges, then insert paste text at rebased or anchored offsets. */
 export const applyPendingPastesToDraft = (
   draftText: string,
@@ -271,9 +313,335 @@ const getLocalStorageItem = (key: string): string | null => {
   }
 };
 
+const ownershipChanges = new Set<string>();
+const ownershipListeners = new Set<(keys: ReadonlySet<string>) => void>();
+let ownershipNotificationPending = false;
+
+const notifyOwnershipChange = (key: string): void => {
+  ownershipChanges.add(key);
+  if (ownershipNotificationPending) return;
+  ownershipNotificationPending = true;
+  void Promise.resolve().then(() => {
+    ownershipNotificationPending = false;
+    const keys = new Set(ownershipChanges);
+    ownershipChanges.clear();
+    ownershipListeners.forEach((listener) => listener(keys));
+  });
+};
+
+export const subscribeDraftOwnership = (id: string, onChange: () => void): (() => void) => {
+  const draftKey = `${LocalStorageKeys.FILES_DRAFT}${id}`;
+  const relevant = (key: string): boolean =>
+    key === draftKey || key.startsWith(TAB_PRESENCE_KEY_PREFIX);
+  const local = (keys: ReadonlySet<string>) => {
+    for (const key of keys) {
+      if (!relevant(key)) continue;
+      onChange();
+      return;
+    }
+  };
+  const external = (event: StorageEvent) => {
+    if (event.key == null || relevant(event.key)) onChange();
+  };
+  ownershipListeners.add(local);
+  window.addEventListener('storage', external);
+  return () => {
+    ownershipListeners.delete(local);
+    window.removeEventListener('storage', external);
+  };
+};
+
+type ComposerDraftScope = {
+  conversationId: string;
+  draftId: string;
+  host?: object;
+  registration: object;
+  active: boolean;
+  generation: symbol;
+  answerId: string | null;
+  route: string;
+  assignedRoute?: string;
+  sourceId?: string;
+  sourcePropPending?: boolean;
+  assignments: Set<(sourceId: string, targetId: string) => void>;
+};
+const composerDraftMigrations = new Set<(fromId: string, toId: string) => void>();
+const composerDraftScopes = new Map<number, ComposerDraftScope>();
+const composerLaunches = new WeakMap<object, { index: number; scope: ComposerDraftScope }>();
+/** A new chat mirrors its model selection into its address (`createChatSearchParams`) and its
+ * first run navigates without it, so those keys say what the chat is sent to, not which composer
+ * it is. Every other parameter (the project, a deep-link prompt) still identifies the composer. */
+const selectionKeys = new Set(Object.keys(tQueryParamsSchema.shape));
+const composerSearch = (search: string): URLSearchParams => {
+  const params = new URLSearchParams(search);
+  for (const key of Array.from(params.keys())) {
+    if (selectionKeys.has(key)) params.delete(key);
+  }
+  return params;
+};
+const composerRoute = () => {
+  const search = composerSearch(window.location.search).toString();
+  return window.location.pathname + (search ? `?${search}` : '');
+};
+
+/** A run ends by navigating to its saved chat's bare path, which shows the same conversation as
+ * the address it was assigned while a project still sat in the query. */
+const isAssignedRoute = (scope: ComposerDraftScope, route: string): boolean =>
+  scope.assignedRoute != null &&
+  (route === scope.assignedRoute || route === scope.assignedRoute.split('?')[0]);
+
+const matchesComposerRoute = (scope: ComposerDraftScope): boolean => {
+  const route = composerRoute();
+  if (!scope.sourcePropPending && isAssignedRoute(scope, route)) {
+    scope.route = route;
+  }
+  return route === scope.route || isAssignedRoute(scope, route);
+};
+
+export const registerComposerDraft = (
+  index: number,
+  conversationId: string,
+  draftId: string,
+  host?: object,
+): (() => void) => {
+  const previous = composerDraftScopes.get(index);
+  const generation = getNewConversationDraftToken(index);
+  const answerId = isAskAnswerDraftId(draftId) ? draftId : null;
+  const route = composerRoute();
+  const scope: ComposerDraftScope =
+    host &&
+    previous != null &&
+    (previous.host === host || (!previous.active && previous.sourceId != null)) &&
+    previous.generation === generation &&
+    (previous.conversationId === conversationId ||
+      (previous.sourcePropPending && previous.sourceId === conversationId)) &&
+    previous.answerId === answerId &&
+    (previous.route === route || isAssignedRoute(previous, route))
+      ? previous
+      : {
+          conversationId,
+          draftId,
+          host,
+          registration: {},
+          generation,
+          answerId,
+          active: true,
+          route,
+          assignments: new Set<(sourceId: string, targetId: string) => void>(),
+        };
+  if (previous && scope !== previous && conversationId === Constants.NEW_CONVO) {
+    renewNewConversationDraftToken(index);
+    scope.generation = getNewConversationDraftToken(index);
+  }
+  const registration = {};
+  scope.registration = registration;
+  scope.host = host;
+  scope.active = true;
+  scope.draftId = draftId;
+  if (scope.conversationId === conversationId) {
+    scope.sourcePropPending = false;
+    if (isAssignedRoute(scope, route)) scope.route = route;
+  }
+  composerDraftScopes.set(index, scope);
+  return () => {
+    const current = composerDraftScopes.get(index);
+    if (current?.registration !== registration) return;
+    current.active = false;
+    void Promise.resolve().then(() => {
+      if (composerDraftScopes.get(index) === current && !current.active) {
+        if (current.conversationId === Constants.NEW_CONVO) {
+          renewNewConversationDraftToken(index);
+        }
+        composerDraftScopes.delete(index);
+      }
+    });
+  };
+};
+
+export const getActiveComposerDraftId = (index: number, conversationId: string): string | null => {
+  const scope = composerDraftScopes.get(index);
+  return scope?.active && scope.conversationId === conversationId ? scope.draftId : null;
+};
+
+const normalizedComposerSearch = (search: string): string => {
+  const params = composerSearch(search);
+  params.sort();
+  return params.toString();
+};
+
+/** Only consumed parameters change here; project and navigation changes keep their fence. */
+export const consumeComposerQuery = (
+  index: number,
+  conversationId: string,
+  pathname: string,
+  previousSearch: string,
+  nextSearch: string,
+): void => {
+  const scope = composerDraftScopes.get(index);
+  if (
+    !scope?.active ||
+    scope.generation !== getNewConversationDraftToken(index) ||
+    (scope.conversationId !== conversationId && scope.sourceId !== conversationId)
+  ) {
+    return;
+  }
+  const previous = new URLSearchParams(previousSearch);
+  const next = new URLSearchParams(nextSearch);
+  if (
+    (previous.get('projectId') || null) !== (next.get('projectId') || null) ||
+    Array.from(next.keys()).some((key) => key !== 'projectId')
+  ) {
+    return;
+  }
+  const expectedSearch = normalizedComposerSearch(previousSearch);
+  const cleanedSearch = next.toString();
+  for (const field of ['route', 'assignedRoute'] as const) {
+    const value = scope[field];
+    if (value == null) continue;
+    const route = new URL(value, window.location.origin);
+    if (route.pathname !== pathname || normalizedComposerSearch(route.search) !== expectedSearch) {
+      continue;
+    }
+    scope[field] = pathname + (cleanedSearch ? `?${cleanedSearch}` : '');
+  }
+};
+
+export const bindComposerLaunch = (
+  conversation: object | null | undefined,
+  index: number,
+): void => {
+  const scope = composerDraftScopes.get(index);
+  if (conversation && scope?.active) composerLaunches.set(conversation, { index, scope });
+};
+
+/** Only an acknowledged submission may rename a composer; assignment effects run once. */
+export const adoptComposerConversation = (
+  conversation: object | null | undefined,
+  targetId: string,
+  index: number,
+  onAssignment?: (sourceId: string, targetId: string) => void,
+): boolean => {
+  const launch = conversation ? composerLaunches.get(conversation) : undefined;
+  const scope = launch?.scope;
+  if (
+    !scope ||
+    launch?.index !== index ||
+    !scope.active ||
+    composerDraftScopes.get(index) !== scope ||
+    scope.generation !== getNewConversationDraftToken(index) ||
+    !targetId ||
+    targetId === Constants.NEW_CONVO
+  )
+    return false;
+  if (scope.sourceId === Constants.NEW_CONVO && scope.conversationId === targetId) {
+    return matchesComposerRoute(scope);
+  }
+  if (scope.conversationId !== Constants.NEW_CONVO || composerRoute() !== scope.route) return false;
+  const sourceId = scope.conversationId;
+  scope.sourceId = sourceId;
+  scope.sourcePropPending = true;
+  scope.conversationId = targetId;
+  const assignedRoute = new URL(scope.route, window.location.origin);
+  assignedRoute.pathname = assignedRoute.pathname.replace(
+    /\/new$/,
+    `/${encodeURIComponent(targetId)}`,
+  );
+  scope.assignedRoute = assignedRoute.pathname + assignedRoute.search;
+  scope.assignments.forEach((listener) => listener(sourceId, targetId));
+  onAssignment?.(sourceId, targetId);
+  return true;
+};
+
+export const resolveComposerConversationId = (conversationId: string): string => {
+  let assignedId: string | undefined;
+  for (const [index, scope] of composerDraftScopes) {
+    if (!scope.active || scope.generation !== getNewConversationDraftToken(index)) continue;
+    if (scope.conversationId === conversationId) return conversationId;
+    if (scope.sourceId !== conversationId) continue;
+    if (assignedId != null) return conversationId;
+    assignedId = scope.conversationId;
+  }
+  return assignedId ?? conversationId;
+};
+
+export type CapturedComposerDraft = (() => boolean) & {
+  registered: boolean;
+  newChatGeneration?: Readonly<{ index: number; revision: string }>;
+  conversationId: () => string;
+  retainsFile: (fileId: string) => boolean;
+  discardFile: (fileId: string) => void;
+  onAssignment: (listener: (sourceId: string, targetId: string) => void) => () => void;
+};
+
+export const captureComposerDraft = (
+  index: number,
+  conversationId: string,
+): CapturedComposerDraft => {
+  const scope = composerDraftScopes.get(index);
+  const generation = getNewConversationDraftToken(index);
+  const route = composerRoute();
+  return Object.assign(
+    () =>
+      (!scope ||
+        (scope.active &&
+          (scope.conversationId === conversationId || scope.sourceId === conversationId))) &&
+      composerDraftScopes.get(index) === scope &&
+      getNewConversationDraftToken(index) === generation &&
+      (scope ? matchesComposerRoute(scope) : composerRoute() === route),
+    {
+      registered: scope != null,
+      newChatGeneration:
+        conversationId === Constants.NEW_CONVO
+          ? { index, revision: getNewConversationDraftRevision(index) }
+          : undefined,
+      conversationId: () => scope?.conversationId ?? conversationId,
+      retainsFile: (fileId: string) => {
+        if (!scope || scope.conversationId === Constants.NEW_CONVO) return false;
+        const draft = getFilesDraft(scope.draftId);
+        return isFilesDraftOwnedByThisTab(draft) && draft.fileIds.includes(fileId);
+      },
+      discardFile: (fileId: string) => {
+        const draftIds = new Set([scope?.draftId ?? getConversationDraftId(index, conversationId)]);
+        if (conversationId === Constants.NEW_CONVO) {
+          draftIds.add(getNewConversationDraftId(index));
+          draftIds.add(getPendingDraftId(index));
+        }
+        for (const id of draftIds) {
+          const draft = getFilesDraft(id);
+          if (isFilesDraftOwnedByThisTab(draft) && draft.fileIds.includes(fileId)) {
+            removePendingTextAttachmentDraft({ id, fileId, removeFile: true });
+          }
+        }
+      },
+      onAssignment: (listener: (sourceId: string, targetId: string) => void) => {
+        const migrate = (fromId: string, toId: string) => {
+          if (
+            scope != null &&
+            scope.draftId === fromId &&
+            isPendingDraftId(fromId) &&
+            scope.conversationId === toId &&
+            toId !== Constants.NEW_CONVO
+          ) {
+            scope.draftId = toId;
+          }
+        };
+        scope?.assignments.add(listener);
+        composerDraftMigrations.add(migrate);
+        return () => {
+          scope?.assignments.delete(listener);
+          composerDraftMigrations.delete(migrate);
+        };
+      },
+    },
+  );
+};
+
 const setLocalStorageItem = (key: string, value: string): void => {
   try {
+    const changed =
+      key.startsWith(LocalStorageKeys.FILES_DRAFT) && localStorage.getItem(key) !== value;
     localStorage.setItem(key, value);
+    if (changed) notifyOwnershipChange(key);
   } catch {
     // Quota or disabled storage must not abort paste/upload recovery.
   }
@@ -281,17 +649,39 @@ const setLocalStorageItem = (key: string, value: string): void => {
 
 const removeLocalStorageItem = (key: string): void => {
   try {
+    const changed =
+      key.startsWith(LocalStorageKeys.FILES_DRAFT) && localStorage.getItem(key) != null;
     localStorage.removeItem(key);
+    if (changed) notifyOwnershipChange(key);
   } catch {
     // Ignore storage failures on cleanup.
   }
 };
+
+/** A draft can be discarded and recreated under the same conversation ID. Undo
+ * observes explicit discards without treating normal autosave writes as a new draft. */
+const draftDiscardListeners = new Set<(id: string | number) => void>();
+
+/** An accepted ordinary send consumes this pane even when its storage key changes during ask. */
+export function notifyDraftSubmission(index: number): void {
+  draftDiscardListeners.forEach((listener) => listener(index));
+}
+
+export function watchDraftDiscard(listener: (id: string | number) => void): () => void {
+  draftDiscardListeners.add(listener);
+  return () => {
+    draftDiscardListeners.delete(listener);
+  };
+}
 
 /** Navigation must clear before another visit can save replacement text under the same key. */
 export const clearDraft = (id?: string | null) => {
   const key = id ?? '';
   if (!mayClearComposerDrafts(key)) {
     return;
+  }
+  if (getLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`) != null) {
+    draftDiscardListeners.forEach((listener) => listener(key));
   }
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`);
 };
@@ -300,14 +690,18 @@ export const clearDraft = (id?: string | null) => {
  * A record another live tab owns is left alone, attachment or not: every key here is reachable
  * from more than one tab, and clearing one would take that tab's unsent text and its attachment
  * recovery with it. */
-export const clearAllDrafts = (conversationId?: string | null) => {
+export const clearAllDrafts = (conversationId?: string | null) =>
+  clearDraftStorage(conversationId, true);
+
+function clearDraftStorage(conversationId: string | null | undefined, notify: boolean) {
   const key = conversationId || Constants.NEW_CONVO;
   if (!mayClearComposerDrafts(key)) {
     return;
   }
+  if (notify) draftDiscardListeners.forEach((listener) => listener(key));
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`);
   removeLocalStorageItem(`${LocalStorageKeys.FILES_DRAFT}${key}`);
-};
+}
 
 /** Clears this pane's concrete conversation draft. The idle new-chat key is only removed when the finished run originated as an unsaved chat. Leaves PENDING so unsent during-run attachments can migrate. */
 export const clearComposerDrafts = (
@@ -332,7 +726,7 @@ export const clearComposerDrafts = (
     }
   }
   for (const key of keys) {
-    clearAllDrafts(key);
+    clearDraftStorage(key, false);
   }
 };
 
@@ -407,6 +801,14 @@ export const getFilesDraft = (id: string): FilesDraft => {
     return {
       fileIds: Array.isArray(storedDraft.fileIds) ? storedDraft.fileIds : [],
       pendingPastes,
+      ...(storedDraft.textPreviews &&
+        typeof storedDraft.textPreviews === 'object' && {
+          textPreviews: Object.fromEntries(
+            Object.entries(storedDraft.textPreviews)
+              .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+              .map(([id, text]) => [id, text.slice(0, MAX_FILE_TEXT_PREVIEW_LENGTH)]),
+          ),
+        }),
       pastedTextIds: Array.isArray(storedDraft.pastedTextIds) ? storedDraft.pastedTextIds : [],
       tabId: typeof storedDraft.tabId === 'string' ? storedDraft.tabId : undefined,
     };
@@ -603,6 +1005,7 @@ const readLiveTabs = (): Map<string, TabPresence> => {
     }
     for (const key of expired) {
       localStorage.removeItem(key);
+      if (key !== `${TAB_PRESENCE_KEY_PREFIX}${documentTabId}`) notifyOwnershipChange(key);
     }
   } catch {
     // An unreadable store just means no other tab can be proven live.
@@ -876,6 +1279,14 @@ export const addPastedTextDraftFile = ({ id, fileId }: { id: string; fileId: str
 export const setFilesDraft = (id: string, draft: FilesDraft): void => {
   const key = `${LocalStorageKeys.FILES_DRAFT}${id}`;
   const pendingPasteEntries = Object.entries(draft.pendingPastes);
+  const previewIds = new Set([...draft.fileIds, ...(draft.pastedTextIds ?? [])]);
+  const textPreviews = Object.fromEntries(
+    Object.entries({ ...getFilesDraft(id).textPreviews, ...draft.textPreviews })
+      .filter(([fileId, text]) => previewIds.has(fileId) && typeof text === 'string')
+      .map(([fileId, text]) => [fileId, text.slice(0, MAX_FILE_TEXT_PREVIEW_LENGTH)]),
+  );
+  const previewFields = Object.keys(textPreviews).length > 0 ? { textPreviews } : {};
+
   /** Stamp only the first writer, and only for as long as that writer is still open. A later
    * restore or autosave from another live tab must not steal ownership: that stamp is what keeps
    * Edit / Move back / New Chat from deleting a file the original tab still has attached. Once
@@ -906,7 +1317,8 @@ export const setFilesDraft = (id: string, draft: FilesDraft): void => {
 
   if (pendingPasteEntries.length === 0) {
     /** Keep the bare array shape when there is nothing to add, so older readers are unaffected. */
-    const bareFileIds = !draft.pastedTextIds?.length && !tabId;
+    const bareFileIds =
+      !draft.pastedTextIds?.length && !tabId && Object.keys(textPreviews).length === 0;
     setLocalStorageItem(
       key,
       JSON.stringify(
@@ -914,6 +1326,7 @@ export const setFilesDraft = (id: string, draft: FilesDraft): void => {
           ? draft.fileIds
           : {
               fileIds: draft.fileIds,
+              ...previewFields,
               ...(draft.pastedTextIds?.length ? { pastedTextIds: draft.pastedTextIds } : {}),
               ...(tabId ? { tabId } : {}),
             },
@@ -954,6 +1367,7 @@ export const setFilesDraft = (id: string, draft: FilesDraft): void => {
     JSON.stringify({
       fileIds: draft.fileIds,
       pendingPastes,
+      ...previewFields,
       ...(draft.pastedTextIds?.length ? { pastedTextIds: draft.pastedTextIds } : {}),
       ...(tabId ? { tabId } : {}),
     } satisfies StoredFilesDraft),
@@ -1131,13 +1545,44 @@ export const migrateFilesDraft = (fromId: string, toId: string): string => {
 
   removeLocalStorageItem(key);
   try {
-    localStorage.setItem(`${LocalStorageKeys.FILES_DRAFT}${toId}`, record);
+    const destinationKey = `${LocalStorageKeys.FILES_DRAFT}${toId}`;
+    const changed = getLocalStorageItem(destinationKey) !== record;
+    localStorage.setItem(destinationKey, record);
+    if (isFilesDraftOwnedByThisTab(getFilesDraft(toId))) {
+      composerDraftMigrations.forEach((listener) => listener(fromId, toId));
+    }
+    if (changed) notifyOwnershipChange(destinationKey);
     return toId;
   } catch {
     /** Storage cannot hold the record even with the source freed, so put it back rather than
      * dropping attachments that recovery can still read from the key it came from. */
     setLocalStorageItem(key, record);
     return fromId;
+  }
+};
+
+/**
+ * Moves what a composer wrote under its pane's pending key to the conversation it was written
+ * for, when the composer goes away before its run ends. Its own migration only happens when the
+ * run ends in front of it, and a pane that then shows another conversation would find the
+ * leftover there. The same guards as that migration apply: the pending record has to be this
+ * tab's, and the conversation's key writable by it. Anything else is left exactly as it is.
+ */
+export const settlePendingDraft = (index: number, conversationId: string): void => {
+  const pendingId = getPendingDraftId(index);
+  const pending = getFilesDraft(pendingId);
+  if (!isFilesDraftOwnedByThisTab(pending)) {
+    return;
+  }
+  if (
+    !isFilesDraftOwnedByThisTab(getFilesDraft(conversationId)) ||
+    !mayWriteComposerText(conversationId)
+  ) {
+    return;
+  }
+  migrateTextDraft(pendingId, conversationId);
+  if (pending.fileIds.length > 0 || Object.keys(pending.pendingPastes).length > 0) {
+    migrateFilesDraft(pendingId, conversationId);
   }
 };
 
@@ -1259,6 +1704,7 @@ export const clearFilesDraft = (id: string): void => {
   if (!mayClearComposerDrafts(id)) {
     return;
   }
+  draftDiscardListeners.forEach((listener) => listener(id));
   setFilesDraft(id, { fileIds: [], pendingPastes: {} });
 };
 

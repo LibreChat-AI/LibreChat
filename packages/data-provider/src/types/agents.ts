@@ -1,12 +1,20 @@
 /* eslint-disable @typescript-eslint/no-namespace */
 import { z } from 'zod';
 import type {
+  TPlugin,
+  TAttachment,
+  MemoryScope,
+  SkillsScope,
+  AgentProvider,
+  TMessageTrigger,
+} from 'src/schemas';
+import type {
   FunctionTool,
   ToolResources,
   AgentToolOptions,
   ToolApprovalGrantBinding,
 } from './tools';
-import type { TAttachment, TPlugin, AgentProvider, MemoryScope, SkillsScope } from 'src/schemas';
+import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection } from '../types';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
@@ -22,6 +30,14 @@ export {
 export type { StatefulCodeEnvironment } from '../stateful-code';
 
 export namespace Agents {
+  export interface TerminalOutcome {
+    createdAt: number;
+    status: 'complete' | 'aborted' | 'error';
+    userMessageId: string;
+    responseMessageId: string;
+    clientRequestId?: string;
+  }
+
   export type MessageType = 'human' | 'ai' | 'generic' | 'system' | 'function' | 'tool' | 'remove';
 
   export type ImageDetail = 'auto' | 'low' | 'high';
@@ -83,6 +99,9 @@ export namespace Agents {
   /**
    * A call to a tool.
    */
+  /** A tool call inside a subagent transcript, with the scope its saved files may carry. */
+  export type SubagentAttachmentCall = { id: string; agentId?: string; stepId?: string };
+
   export type ToolCall = {
     /** Type ("tool_call") according to Assistants Tool Call Structure; optional literal
      *  form included to mirror langchain's ToolCall, whose `type` is optional. */
@@ -133,6 +152,10 @@ export namespace Agents {
     subagentContentOmitted?: true;
     /** Number of top-level parts in the omitted `subagent_content`. */
     subagentContentParts?: number;
+    /** Tool calls inside the omitted `subagent_content` that the message's attachments were
+     *  saved under, with their scope, so those files still route to this call before the
+     *  transcript loads. */
+    subagentAttachmentCalls?: SubagentAttachmentCall[];
     /** When the stored message last changed, set on previews so a client cache of the full part
      *  is keyed to the stored version it came from. */
     previewRevision?: string;
@@ -140,6 +163,12 @@ export namespace Agents {
     inputValidationError?: true;
     /** Server-stamped provenance; see `PartMetadata.executor`. */
     executor?: 'attached_workspace';
+    /**
+     * Server-stamped id of the skill a `skill` call loaded. Names are unique only per author,
+     * so this is what names the skill that ran; a call saved without it can vouch only for its
+     * output. Public share links leave it out.
+     */
+    skillId?: string;
     /** Auth URL */
     auth?: string;
     /** Expiration time */
@@ -337,6 +366,8 @@ export namespace Agents {
      *  until reload). */
     manualSkills?: string[];
     alwaysAppliedSkills?: string[];
+    /** What started the turn, when no person sent it. */
+    trigger?: TMessageTrigger;
   }
 
   /** Client-safe state for one MCP authorization prompt that remains actionable. */
@@ -621,6 +652,8 @@ export namespace Agents {
      * no longer reconstruct the ephemeral config — still rebuilds the same agent/graph.
      */
     resumeContext?: Record<string, unknown>;
+    /** Server-only identities of the initialized participants bound to this pause. */
+    resumeAgentIds?: string[];
     /**
      * Opaque, server-only identity of the stateful code targets selected when a
      * tool approval paused. Resume rejects a changed target before provider or
@@ -763,6 +796,13 @@ export namespace Agents {
 
   export interface SummarizeDeltaEvent {
     id: string;
+    /**
+     * Discard what the step has streamed so far, then apply `delta`. Deltas arrive while the
+     * provider is still responding, so an attempt that is then abandoned (a retry, a fallback
+     * provider) has already shown text; the next attempt's first delta carries this, or a delta
+     * with no content when no attempt follows.
+     */
+    reset?: boolean;
     delta: {
       summary: SummaryContentPart;
     };
@@ -1012,6 +1052,8 @@ export type AgentSubagentGraph = {
 
 export type AgentSubagentsConfig = {
   enabled?: boolean;
+  /** Enables saved graph teams independently. Omitted legacy records follow enabled. */
+  graphsEnabled?: boolean;
   /** When true (default), the agent may spawn itself in an isolated context. */
   allowSelf?: boolean;
   /** Share current-turn files with authorized descendants. Off unless explicitly enabled. */
@@ -1031,7 +1073,7 @@ export type AgentGitIdentity = {
 
 // GitHub App bot noreply addresses contain `[bot]`, which Zod's email validator rejects.
 const githubAppBotEmail =
-  /^\d+\+[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?\[bot\]@users\.noreply\.github\.com$/i;
+  /^\d+\+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\[bot\]@users\.noreply\.github\.com$/i;
 const standardGitEmail = z.string().email();
 
 export const agentGitIdentitySchema: z.ZodType<AgentGitIdentity | undefined> = z
@@ -1048,30 +1090,38 @@ export const agentGitIdentitySchema: z.ZodType<AgentGitIdentity | undefined> = z
       .max(254)
       .refine(
         (value) =>
+          // Zod still runs refinements after .max() fails.
+          value.length <= 254 &&
           !/[\0\r\n]/.test(value) &&
           (standardGitEmail.safeParse(value).success || githubAppBotEmail.test(value)),
       ),
   })
   .optional();
 
-/** Selects which revision of a linked prompt group an agent's instructions follow. */
-export type AgentInstructionsPromptSelection =
-  | { type: 'production' }
-  | { type: 'exact'; promptId: string };
+export type AgentInstructionsPromptSelection = NativePromptSelection;
 
 /** A link from an agent to a native LibreChat prompt group used as its instructions. */
-export type AgentInstructionsPrompt = {
+export type NativeAgentInstructionsPrompt = {
   source: 'native';
   groupId: string;
   selection: AgentInstructionsPromptSelection;
 };
 
-/** Returned to an editor who lacks VIEW on the linked group. Hides the group identity.
- *  `matchesCurrent` is set only on a version snapshot's stub (never on the current
- *  agent's own stub): whether that version's raw link equals the agent's current raw
- *  link (same `groupId` and selection), without revealing which group either is. */
+export type LangfuseAgentInstructionsPromptSelection = LangfusePromptSelection;
+
+export type LangfuseAgentInstructionsPrompt = {
+  source: 'langfuse';
+  groupId: string;
+  selection: LangfuseAgentInstructionsPromptSelection;
+};
+
+export type AgentInstructionsPrompt =
+  | NativeAgentInstructionsPrompt
+  | LangfuseAgentInstructionsPrompt;
+
+/** Returned to an editor who lacks VIEW on the linked group; hides its identity. */
 export type RestrictedAgentInstructionsPrompt = {
-  source: 'native';
+  source: TPromptGroupSource;
   restricted: true;
   matchesCurrent?: boolean;
 };
@@ -1090,6 +1140,15 @@ export const InstructionsPromptErrorCode = {
 
 export type InstructionsPromptErrorCode =
   (typeof InstructionsPromptErrorCode)[keyof typeof InstructionsPromptErrorCode];
+
+export const sdkRuntimeBindingSchema = z
+  .object({
+    id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+    protocolVersion: z.literal(1),
+  })
+  .strict();
+
+export type SdkRuntimeBinding = z.infer<typeof sdkRuntimeBindingSchema>;
 
 export type Agent = {
   _id?: string;
@@ -1110,6 +1169,8 @@ export type Agent = {
   tool_kwargs?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
   provider: AgentProvider;
+  /** Selects an operator-installed SDK runtime; never contains executable code or credentials. */
+  sdk_runtime?: SdkRuntimeBinding | null;
   model: string | null;
   model_parameters: AgentModelParameters;
   conversation_starters?: string[];
@@ -1119,6 +1180,9 @@ export type Agent = {
   edges?: GraphEdge[];
   end_after_tools?: boolean;
   hide_sequential_outputs?: boolean;
+  /** Treats the agent's model as unable to read images, so the run gives it a short text note
+   *  in place of each image. Off leaves the decision to librechat.yaml. */
+  text_only?: boolean;
   /** Per-agent opt-in for stateful code sessions (requires the app-level capability). */
   stateful_code_sessions?: boolean;
   /** Stateful workspace sharing scope. Defaults to one workspace per user. */
@@ -1175,6 +1239,7 @@ export type Agent = {
 export type TAgentsMap = Record<string, Agent | undefined>;
 
 export type AgentCreateParams = {
+  sdk_runtime?: SdkRuntimeBinding | null;
   git_identity?: AgentGitIdentity;
   name?: string | null;
   description?: string | null;
@@ -1211,9 +1276,11 @@ export type AgentCreateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'text_only'
 >;
 
 export type AgentUpdateParams = {
+  sdk_runtime?: SdkRuntimeBinding | null;
   name?: string | null;
   description?: string | null;
   avatar?: AgentAvatar | null;
@@ -1251,6 +1318,7 @@ export type AgentUpdateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'text_only'
 >;
 
 /**
@@ -1292,3 +1360,7 @@ export type AgentFile = {
   object: string;
   purpose: 'fine-tune' | 'fine-tune-results' | 'agents' | 'agents_output';
 };
+
+/** Display identity shared by saved agents and model-spec transcript targets. */
+export type AgentDisplay = Pick<Agent, 'id' | 'name' | 'provider' | 'model' | 'avatar'>;
+export type ModelSpecHandoffTarget = AgentDisplay;

@@ -8,6 +8,7 @@ import {
   resolveImportRetentionFields,
   resolveImportTagCounts,
   isTemporaryRecord,
+  isTemporaryTurn,
 } from './retention';
 
 describe('applyForcedRetention', () => {
@@ -157,6 +158,35 @@ describe('persistForcedTemporaryMetadata', () => {
     },
   );
 
+  it('persists the converted parent deadline for the current and later resumes @scenario:resume-deadline', async () => {
+    const deadline = new Date('2030-01-01T00:00:00.000Z');
+    const metadata = { isTemporary: true };
+    const store = { updateMetadata: jest.fn() };
+    await persistForcedTemporaryMetadata(
+      { config: { interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } } },
+      { streamId: 'chat', createdAt: 1000, deadline, metadata },
+      store,
+    );
+    const expected = { isTemporary: true, retentionExpiresAt: deadline.toISOString() };
+    expect(store.updateMetadata).toHaveBeenCalledWith('chat', expected, 1000);
+    expect(metadata).toEqual(expected);
+  });
+
+  it('reuses the parent deadline when a paused job carries a different deadline', async () => {
+    const metadata = { isTemporary: true, retentionExpiresAt: '2030-01-01T00:00:00.000Z' };
+    const store = { updateMetadata: jest.fn() };
+    await persistForcedTemporaryMetadata(
+      { config: { interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } } },
+      { streamId: 'chat', createdAt: 1000, deadline: new Date('2031-01-01'), metadata },
+      store,
+    );
+    expect(store.updateMetadata).toHaveBeenCalledWith(
+      'chat',
+      { isTemporary: true, retentionExpiresAt: '2031-01-01T00:00:00.000Z' },
+      1000,
+    );
+  });
+
   it('fences the persisted temporary flag to the generation being resumed', async () => {
     const store = { updateMetadata: jest.fn() };
     await persistForcedTemporaryMetadata(
@@ -222,6 +252,45 @@ describe('resolveResumableRetention', () => {
       ),
     ).toEqual({ isTemporary, retentionExpiresAt: deadline.toISOString() });
     expect(createExpiration).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('isTemporaryTurn', () => {
+  it('follows the stored conversation over the request flag', () => {
+    expect(
+      isTemporaryTurn({
+        body: { isTemporary: false },
+        resolvedConversation: { isTemporary: true },
+      }),
+    ).toBe(true);
+    expect(
+      isTemporaryTurn({
+        body: { isTemporary: true },
+        resolvedConversation: { isTemporary: false },
+      }),
+    ).toBe(false);
+  });
+
+  it('counts a turn the administrator forces temporary', () => {
+    expect(
+      isTemporaryTurn({
+        resolvedConversation: { isTemporary: false },
+        config: { interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } },
+      }),
+    ).toBe(true);
+  });
+
+  it('counts a legacy conversation that stores only a deadline', () => {
+    const expiredAt = new Date('2099-01-01T00:00:00.000Z');
+    expect(isTemporaryTurn({ resolvedConversation: { expiredAt } })).toBe(true);
+    expect(isTemporaryTurn({ resolvedConversation: { isTemporary: false, expiredAt } })).toBe(
+      false,
+    );
+  });
+
+  it('treats a turn without request state as permanent', () => {
+    expect(isTemporaryTurn()).toBe(false);
+    expect(isTemporaryTurn({ body: {} })).toBe(false);
   });
 });
 

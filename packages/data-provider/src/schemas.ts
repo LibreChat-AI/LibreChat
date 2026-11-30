@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { TMessageContentParts } from './types/content';
+import type { StoredContentPart } from './types/content';
 import type { AgentSubagentGraph } from './types/agents';
 import type { SearchResultData } from './types/web';
 import type { FunctionTool } from './types/tools';
@@ -13,9 +13,10 @@ import {
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
 import { CODE_APPROVAL_MODES } from './code/approval';
+import { getGeminiForegroundLimits } from './gemini';
 import { Tools } from './types/tools';
 
-export const isUUID = z.string().uuid();
+export const isUUID = z.guid();
 
 export enum AuthType {
   OVERRIDE_AUTH = 'override_auth',
@@ -185,6 +186,11 @@ export const getModelKey = (endpoint: EModelEndpoint | string, model: string) =>
     const provider = [parts[0], parts[1]].find((part) =>
       Object.values(BedrockProviders).includes(part as BedrockProviders),
     );
+    /** A bare `claude-*` ID (one mapped to an inference profile) names no provider,
+     *  so it is keyed by its family, the way `bedrockInputParser` already reads it. */
+    if (provider == null && model.includes('claude')) {
+      return BedrockProviders.Anthropic;
+    }
     return (provider ?? parts[0]) as BedrockProviders;
   }
   return model;
@@ -321,6 +327,7 @@ export enum ThinkingLevel {
   low = 'low',
   medium = 'medium',
   high = 'high',
+  xhigh = 'xhigh',
 }
 
 /** OpenAI Responses API `reasoning.mode` (GPT-5.6+). */
@@ -445,6 +452,7 @@ export const defaultAgentFormValues = {
   skills_enabled: undefined as boolean | undefined,
   /** Enables runtime skill creation without exposing an existing skill catalog. */
   skill_authoring_enabled: undefined as boolean | undefined,
+  text_only: undefined as boolean | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
   /** `undefined` = feature disabled by default (no subagent tool injected). */
@@ -539,6 +547,10 @@ const GOOGLE_LEGACY_MAX_OUTPUT = 8192 as const;
  * (2.0 and earlier, including legacy image models) and Gemma retain the 8K limit.
  */
 const getGoogleMaxOutputTokens = (modelName: string): number => {
+  const limits = getGeminiForegroundLimits(modelName);
+  if (limits) {
+    return limits.output;
+  }
   if (/gemini-(?:2\.5|[3-9]|\d{2,})/i.test(modelName)) {
     if (/image/i.test(modelName)) {
       return GOOGLE_IMAGE_MAX_OUTPUT;
@@ -584,9 +596,6 @@ export const getGoogleThinkingBudgetBounds = (
   }
   return undefined;
 };
-
-export const getGoogleThinkingBudgetMax = (modelName: string): number | undefined =>
-  getGoogleThinkingBudgetBounds(modelName)?.max;
 
 export const googleSettings = {
   model: {
@@ -650,6 +659,8 @@ const DEFAULT_MAX_OUTPUT = 8192 as const;
 const LEGACY_ANTHROPIC_MAX_OUTPUT = 4096 as const;
 const CLAUDE_SONNET_128K_OUTPUT_PATTERN =
   /claude-sonnet[-.]?(?:4[-.]?(?:[6-9]|\d{2})|[5-9]|\d{2,})(?=$|[^0-9])/;
+const CLAUDE_HAIKU_128K_OUTPUT_PATTERN =
+  /claude-haiku[-.]?(?:5[-.]?(?:[5-9]|\d{2})|[6-9]|\d{2,})(?=$|[^0-9])/;
 
 /**
  * Claude "Mythos-class" model families — new top-level classes (peers of
@@ -710,7 +721,10 @@ export const anthropicSettings = {
         return ANTHROPIC_MAX_OUTPUT;
       }
 
-      if (CLAUDE_SONNET_128K_OUTPUT_PATTERN.test(modelName)) {
+      if (
+        CLAUDE_SONNET_128K_OUTPUT_PATTERN.test(modelName) ||
+        CLAUDE_HAIKU_128K_OUTPUT_PATTERN.test(modelName)
+      ) {
         return ANTHROPIC_MAX_OUTPUT;
       }
 
@@ -743,7 +757,10 @@ export const anthropicSettings = {
         return value;
       }
 
-      if (CLAUDE_SONNET_128K_OUTPUT_PATTERN.test(modelName)) {
+      if (
+        CLAUDE_SONNET_128K_OUTPUT_PATTERN.test(modelName) ||
+        CLAUDE_HAIKU_128K_OUTPUT_PATTERN.test(modelName)
+      ) {
         if (value > ANTHROPIC_MAX_OUTPUT) {
           return ANTHROPIC_MAX_OUTPUT;
         }
@@ -929,6 +946,79 @@ const agentFadingTierSchema = z.object({
   masked: z.boolean(),
 });
 
+const tTriggerEventSchema = z.object({
+  type: z.string(),
+  /** ISO 8601. */
+  occurredAt: z.string(),
+});
+
+/**
+ * What an outside event was about, on the first message of the turn an event subscription
+ * started: the pull request it concerns and what was said about it. Copied from the verified
+ * event, field by field and bounded. Its text was written by people outside the deployment,
+ * so a model is given it only as labelled data, never as part of the prompt.
+ */
+const triggerDetailFields = {
+  /** The account that caused the event. */
+  actor: z.string(),
+  /** True when that account is a bot, such as an app's own. */
+  bot: z.boolean().optional(),
+  /** The page of the review, the comment or the pull request. */
+  url: z.string().optional(),
+  /** The pull request's title. */
+  title: z.string().optional(),
+  /** A review's verdict, a check suite's conclusion, or `merged` or `closed`. */
+  state: z.string().optional(),
+  /** An excerpt of the review's or comment's text. */
+  text: z.string().optional(),
+  /** The commit the event applies to. */
+  sha: z.string().optional(),
+  /** The branch the pull request merges into. */
+  branch: z.string().optional(),
+  /** The pull request's labels. */
+  labels: z.array(z.string()).optional(),
+};
+
+/** Another event about the same pull request that the same turn answers. */
+export const tTriggerDetailEventSchema = tTriggerEventSchema.extend(triggerDetailFields);
+
+export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
+
+export const tTriggerDetailSchema = z.object({
+  /** `owner/name` of the repository, as it read when the event was sent. */
+  repo: z.string(),
+  /** The pull request's number in that repository. */
+  number: z.number(),
+  ...triggerDetailFields,
+  /**
+   * On a turn that answers several events about the pull request at once: the others, oldest
+   * first. The fields beside this one describe the event the turn's delivery carried. A client
+   * that does not know the field shows that one event alone.
+   */
+  more: z.array(tTriggerDetailEventSchema).optional(),
+});
+
+export type TTriggerDetail = z.infer<typeof tTriggerDetailSchema>;
+
+/**
+ * What started a turn no person sent, on the turn's first message. The server writes it from
+ * the run it verified and returns it to the conversation's owner alone: no request sets it,
+ * and it is left out of shared links and exports. A model reads none of it but `detail`,
+ * which it is given as labelled data. Later servers may add fields; none is renamed or removed.
+ */
+export const tMessageTriggerSchema = z.object({
+  /** The event whose delivery started the turn. */
+  event: tTriggerEventSchema,
+  /** The schedule or API key the run acts for. Absent on a turn the server began for a chat. */
+  subject: z.object({ kind: z.string(), id: z.string() }).optional(),
+  /** On a turn that reports background work: the event that began the run the work belongs to. */
+  origin: z.object({ event: tTriggerEventSchema }).optional(),
+  /** On a turn an event subscription started: what the event was about. */
+  detail: tTriggerDetailSchema.optional(),
+});
+
+export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
+
 export const tMessageSchema = z.object({
   messageId: z.string(),
   endpoint: z.string().optional(),
@@ -949,7 +1039,9 @@ export const tMessageSchema = z.object({
   privacyRevision: z.string().optional(),
   /** True when the complete stored row came from outside the model. */
   isUserSubmitted: z.boolean().optional(),
+  trigger: tMessageTriggerSchema.optional(),
   /** JSON pointers to caller-authored fields in an otherwise mixed model response. */
+  artifactRevisions: z.record(z.string(), z.number().int().nonnegative()).optional(),
   userSubmittedPaths: z.array(z.string().startsWith('/')).optional(),
   /** Exact HITL message-field identity for caller-authored values stored in mixed responses. */
   userSubmittedMessageFieldPaths: z.array(userSubmittedMessageFieldPathSchema).optional(),
@@ -975,7 +1067,7 @@ export const tMessageSchema = z.object({
   iconURL: z.string().nullable().optional(),
   feedback: feedbackSchema.optional(),
   /** metadata */
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   /** Output tokens for assistant messages, calibrated prompt-side estimate for user messages */
   tokenCount: z.number().optional(),
   contextMeta: z
@@ -1135,7 +1227,7 @@ export type TAttachment =
 
 export type TMessage = z.input<typeof tMessageSchema> & {
   children?: TMessage[];
-  content?: TMessageContentParts[];
+  content?: StoredContentPart[];
   files?: Partial<TFile>[];
   depth?: number;
   siblingIndex?: number;
@@ -1168,7 +1260,10 @@ const DocumentType: z.ZodType<DocumentTypeValue> = z.lazy(() =>
     z.number(),
     z.string(),
     z.array(z.lazy(() => DocumentType)),
-    z.record(z.lazy(() => DocumentType)),
+    z.record(
+      z.string(),
+      z.lazy(() => DocumentType),
+    ),
   ]),
 );
 
@@ -1304,7 +1399,7 @@ export const tConversationSchema = z.object({
   additional_instructions: z.string().optional(),
   append_current_datetime: z.boolean().optional(),
   /** Used to overwrite active conversation settings when saving a Preset */
-  presetOverride: z.record(z.unknown()).optional(),
+  presetOverride: z.record(z.string(), z.unknown()).optional(),
   stop: z.array(z.string()).optional(),
   /* frontend components */
   greeting: z.string().optional(),
@@ -1525,6 +1620,11 @@ export type TConversation = z.infer<typeof tConversationSchema> & {
   disableParams?: boolean;
 };
 
+export type TConversationDetail = TConversation & {
+  /** The stored conversation was returned because target resolution threw. */
+  targetResolutionFailed?: true;
+};
+
 export const tSharedLinkSchema = z.object({
   conversationId: z.string(),
   shareId: z.string(),
@@ -1576,34 +1676,6 @@ export const googleBaseSchema = tConversationSchema.pick({
 export const googleSchema = googleBaseSchema
   .transform((obj: Partial<TConversation>) => removeNullishValues(obj, true))
   .catch(() => ({}));
-
-/**
-   * TODO: Map the following fields:
-  - presence_penalty -> presencePenalty
-  - frequency_penalty -> frequencyPenalty
-  - stop -> stopSequences
-   */
-export const googleGenConfigSchema = z
-  .object({
-    maxOutputTokens: coerceNumber.optional(),
-    temperature: coerceNumber.optional(),
-    topP: coerceNumber.optional(),
-    topK: coerceNumber.optional(),
-    presencePenalty: coerceNumber.optional(),
-    frequencyPenalty: coerceNumber.optional(),
-    stopSequences: z.array(z.string()).optional(),
-    thinkingConfig: z
-      .object({
-        includeThoughts: z.boolean().optional(),
-        thinkingBudget: coerceNumber.optional(),
-        thinkingLevel: z.string().optional(),
-      })
-      .optional(),
-    web_search: z.boolean().optional(),
-    url_context: z.boolean().optional(),
-  })
-  .strip()
-  .optional();
 
 export function removeNullishValues<T extends Record<string, unknown>>(
   obj: T,

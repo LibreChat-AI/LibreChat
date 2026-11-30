@@ -78,6 +78,26 @@ function makeDeps(overrides: Partial<AgentManagementUpdateDeps> = {}): AgentMana
 }
 
 describe('Agent Management update handler', () => {
+  it('returns success for an unrelated update without truncating legacy oversized options', async () => {
+    const tool_options = { ['q' + '_mcp_z'.repeat(4000)]: { approval_mode: 'ask' as const } };
+    const stored = { ...existingAgent, tool_options };
+    const deps = makeDeps({
+      getAgentWithVersionCount: jest.fn().mockResolvedValue(stored),
+      updateAgent: jest.fn(async (req: Request, res: Response) => {
+        stored.name = req.body.name;
+        return res.json(stored);
+      }),
+    });
+    const response = makeResponse();
+    await createAgentManagementUpdateHandler(deps)(makeRequest(), response);
+    expect(stored.name).toBe(updatedAgent.name);
+    expect(response.status).toHaveBeenCalledWith(200);
+    expect(response.json).toHaveBeenCalledWith(
+      expect.objectContaining({ name: updatedAgent.name, tool_options }),
+    );
+    expect(stored.tool_options).toEqual(tool_options);
+  });
+
   it('delegates a partial update and returns the management projection', async () => {
     const deps = makeDeps();
     const request = makeRequest();
@@ -230,3 +250,42 @@ describe('Agent Management update handler', () => {
     });
   });
 });
+
+it.each([false, true])(
+  'updates project the saved graph enablement choice after commit: %s',
+  async (graphsEnabled) => {
+    const subagents = {
+      enabled: false,
+      graphsEnabled,
+      shareFiles: true,
+      allowSelf: false,
+      agent_ids: [],
+      graphs: [
+        {
+          type: 'review',
+          name: 'Review',
+          description: 'Review work',
+          agent_ids: ['member'],
+          edges: [],
+          entry_agent_id: 'member',
+          result_agent_id: 'member',
+        },
+      ],
+    };
+    const deps = makeDeps({
+      updateAgent: jest.fn(async (_req: Request, res: Response) =>
+        res.json({ ...updatedAgent, subagents }),
+      ),
+    });
+    const request = makeRequest({ body: { subagents } });
+    const response = makeResponse();
+    await createAgentManagementUpdateHandler(deps)(request, response);
+    expect(deps.updateAgent).toHaveBeenCalledTimes(1);
+    expect(request.body.subagents).toEqual(subagents);
+    expect(response.status).toHaveBeenCalledWith(200);
+    expect(response.status).not.toHaveBeenCalledWith(500);
+    expect(response.json).toHaveBeenCalledWith(
+      expect.objectContaining({ id: existingAgent.id, subagents }),
+    );
+  },
+);

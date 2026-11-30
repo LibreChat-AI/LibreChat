@@ -15,7 +15,6 @@ import {
   Providers,
   anthropicSchema,
   assistantSchema,
-  // agentsSchema,
   compactAgentsSchema,
   compactGoogleSchema,
   compactAssistantSchema,
@@ -69,10 +68,6 @@ const getFallbackEndpointSchema = <TSchema>(
     : undefined;
   return overrideSchema ?? schemas[endpointType];
 };
-
-// const schemaCreators: Record<EModelEndpoint, (customSchema: DefaultSchemaValues) => EndpointSchema> = {
-//   [EModelEndpoint.google]: createGoogleSchema,
-// };
 
 /** Get the enabled endpoints from the `ENDPOINTS` environment variable */
 export function getEnabledEndpoints() {
@@ -380,7 +375,7 @@ export const parseCompactConvo = ({
 };
 
 export function parseTextParts(
-  contentParts: Array<a.TMessageContentParts | undefined>,
+  contentParts: Array<a.StoredContentPart | undefined>,
   skipReasoning: boolean = false,
   options?: { includeSteer?: boolean },
 ): string {
@@ -439,7 +434,7 @@ export function parseThinkingContent(text: string): {
  * and the legacy `:::thinking ... :::` block in plain text.
  */
 export function getSpeechText(message: {
-  content?: Array<a.TMessageContentParts | undefined> | string | null;
+  content?: Array<a.StoredContentPart | undefined> | string | null;
   text?: string | null;
 }): string {
   if (Array.isArray(message.content) && message.content.length > 0) {

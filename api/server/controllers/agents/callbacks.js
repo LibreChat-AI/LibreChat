@@ -19,7 +19,10 @@ const {
 } = require('@librechat/agents');
 const {
   sendEvent,
+  getModelEndUsage,
+  collectGoogleThoughtSignatures,
   computeUsageCostUSD,
+  captureResponseAccountingUsage,
   GenerationJobManager,
   waitForGenerationSettled,
   writeAttachmentEvent,
@@ -30,13 +33,18 @@ const {
   isCodeSessionToolName,
   isCodeArtifactToolOutput,
   getModelRefusalInfo,
+  recordModelTruncation,
   shouldSignalSandboxStart,
   getToolInputValidationDetails,
   captureSubagentIdentity,
+  feedSubagentAggregator,
   getAttachmentOwnership,
+  getImageAttachmentContent,
   collectToolCallIds,
   createToolTimingAdapter,
   stampCommandExecutor,
+  stampSkillId,
+  writeGuarded,
 } = require('@librechat/api');
 const { processFileCitations } = require('~/server/services/Files/Citations');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
@@ -90,27 +98,26 @@ async function enqueueCodeOutputBatch({
 class ModelEndHandler {
   /**
    * @param {Array<UsageMetadata>} collectedUsage
-   * @param {Record<string, string> | null} [collectedThoughtSignatures] Map of
-   *   `tool_call_id → thoughtSignature` accumulated across `chat_model_end`
-   *   events. Used to persist Vertex Gemini 3 thought signatures across DB
-   *   round-trips so resumed conversations don't 400 on the next API call.
-   *   Each `model_end` may emit multiple tool calls (one per LLM cycle in a
-   *   tool-using turn); per-id storage preserves the mapping so each tool
-   *   call's signature can be restored onto the right reconstructed
-   *   AIMessage rather than being concentrated on the last one.
-   *   Optional; when `null`, the handler is a no-op for signatures. Non-Vertex
-   *   providers don't emit `additional_kwargs.signatures`, so capture is also
-   *   a no-op for them even when the map is provided.
+   * @param {import('@librechat/api').GoogleThoughtSignatures | null} [collectedThoughtSignatures]
+   *   Provider replay metadata accumulated across model calls and saved with the assistant row.
    * @param {(data: Record<string, unknown>) => Promise<void> | void} [emitUsage] Optional
    *   callback to stream per-call token usage to the client.
+   * @param {import('@librechat/api').OutputTruncationSink | null} [truncationSink] Whether the
+   *   latest answer call hit its output limit; the client settles it after the run.
    */
-  constructor(collectedUsage, collectedThoughtSignatures = null, emitUsage = null) {
+  constructor(
+    collectedUsage,
+    collectedThoughtSignatures = null,
+    emitUsage = null,
+    truncationSink = null,
+  ) {
     if (!Array.isArray(collectedUsage)) {
       throw new Error('collectedUsage must be an array');
     }
     this.collectedUsage = collectedUsage;
     this.collectedThoughtSignatures = collectedThoughtSignatures;
     this.emitUsage = emitUsage;
+    this.truncationSink = truncationSink;
   }
 
   finalize(errorMessage) {
@@ -150,8 +157,10 @@ class ModelEndHandler {
           conversationId: metadata.thread_id,
         });
       }
+      recordModelTruncation(this.truncationSink, data?.output, metadata);
 
-      const usage = data?.output?.usage_metadata;
+      collectGoogleThoughtSignatures(this.collectedThoughtSignatures, data?.output);
+      const usage = getModelEndUsage(data?.output);
       if (!usage) {
         return;
       }
@@ -188,7 +197,12 @@ class ModelEndHandler {
             total_tokens: taggedUsage.total_tokens,
             input_token_details:
               cache_creation != null || cache_read != null
-                ? { cache_creation, cache_read }
+                ? {
+                    cache_creation,
+                    cache_creation_1h: taggedUsage.input_token_details?.cache_creation_1h,
+                    cache_creation_12h: taggedUsage.input_token_details?.cache_creation_12h,
+                    cache_read,
+                  }
                 : undefined,
             model: taggedUsage.model,
             provider: taggedUsage.provider,
@@ -203,33 +217,8 @@ class ModelEndHandler {
           });
         } catch (err) {
           /** Best-effort telemetry: a failed emit (closed SSE, Redis publish
-           *  error) must not abort the handler before the thought-signature
-           *  capture below, or resumed tool-call requests lose that metadata */
+           *  error) must not abort the handler */
           logger.warn('[ModelEndHandler] Failed to emit token usage', err);
-        }
-      }
-
-      /**
-       * `additional_kwargs.signatures` is a flat array indexed by response
-       * part position (text + functionCall interleaved). `tool_calls` is
-       * just the function calls in their original order. Non-empty
-       * signatures correspond 1:1 with `tool_calls` in order — see
-       * `partsToSignatures` in `@langchain/google-common`. Walk both in a
-       * single pass to map each signature onto the right `tool_call.id`.
-       */
-      const signatures = data?.output?.additional_kwargs?.signatures;
-      const toolCalls = data?.output?.tool_calls;
-      if (
-        this.collectedThoughtSignatures &&
-        Array.isArray(signatures) &&
-        Array.isArray(toolCalls)
-      ) {
-        let toolIdx = 0;
-        for (const sig of signatures) {
-          if (typeof sig !== 'string' || sig.length === 0) continue;
-          if (toolIdx >= toolCalls.length) break;
-          const id = toolCalls[toolIdx++]?.id;
-          if (id) this.collectedThoughtSignatures[id] = sig;
         }
       }
     } catch (error) {
@@ -301,66 +290,6 @@ async function maybeEmitSandboxStarting(emitForJob, data, metadata) {
 }
 
 /**
- * Maps a {@link SubagentUpdateEvent} phase to the corresponding
- * {@link GraphEvents} name that the SDK's `createContentAggregator`
- * knows how to consume. Phases that don't carry content (`start`, `stop`,
- * `error`) or whose payload doesn't match a handled event (`run_step`
- * with an `ON_TOOL_EXECUTE`-shaped batch request rather than a RunStep)
- * return `null` so the caller skips them.
- * @param {SubagentUpdateEvent} event
- * @returns {string | null}
- */
-function subagentPhaseToGraphEvent(event) {
-  switch (event?.phase) {
-    case 'run_step':
-      /** `ON_RUN_STEP` and `ON_TOOL_EXECUTE` both forward with phase
-       *  `run_step`; only the former matches the aggregator's RunStep
-       *  schema. Detect by presence of `stepDetails`. */
-      return event.data?.stepDetails ? GraphEvents.ON_RUN_STEP : null;
-    case 'run_step_delta':
-      return GraphEvents.ON_RUN_STEP_DELTA;
-    case 'run_step_completed':
-      return GraphEvents.ON_RUN_STEP_COMPLETED;
-    case 'message_delta':
-      return GraphEvents.ON_MESSAGE_DELTA;
-    case 'reasoning_delta':
-      return GraphEvents.ON_REASONING_DELTA;
-    default:
-      return null;
-  }
-}
-
-/**
- * Folds a single {@link SubagentUpdateEvent} into the given content
- * aggregator. Silent no-op for phases outside the aggregator's domain.
- * @param {{ aggregateContent: Function, contentParts?: Array, stepMap?: Map }} aggregator
- * @param {SubagentUpdateEvent} event
- */
-function feedSubagentAggregator(aggregator, event, applyChildTiming) {
-  const graphEvent = subagentPhaseToGraphEvent(event);
-  if (graphEvent) aggregator.aggregateContent({ event: graphEvent, data: event.data });
-  applyChildTiming(aggregator, event);
-  if (!graphEvent) return;
-
-  /** The SDK aggregator intentionally projects run-step tool calls onto its
-   * public content shape, so host-only routing metadata is not copied. Restore
-   * the server-owned identity by call id after that projection; otherwise the
-   * persistence fallback has to parse an ambiguous delimiter-bearing name. */
-  const toolCalls = event.data?.stepDetails?.tool_calls ?? [];
-  const stepIndex = aggregator.stepMap?.get(event.data?.id)?.index;
-  if (!Number.isInteger(stepIndex) || !Array.isArray(aggregator.contentParts)) {
-    return;
-  }
-  for (let index = 0; index < toolCalls.length; index++) {
-    const source = toolCalls[index];
-    const target = aggregator.contentParts[stepIndex + index]?.tool_call;
-    if (target?.id === source?.id && typeof source?.mcpServerName === 'string') {
-      target.mcpServerName = source.mcpServerName;
-    }
-  }
-}
-
-/**
  * @typedef {Object} ToolExecuteOptions
  * @property {(toolNames: string[]) => Promise<{loadedTools: StructuredTool[]}>} loadTools - Function to load tools by name
  * @property {Object} configurable - Configurable context for tool invocation
@@ -388,6 +317,8 @@ function feedSubagentAggregator(aggregator, event, applyChildTiming) {
  *   which usage events and which content parts came after it.
  * @param {Array<TTokenUsageEvent>} [options.usageEmitSink] - Array collecting each emitted
  *   `on_token_usage` payload (incl. cost) so the response's usage rollup can be persisted.
+ * @param {import('@librechat/api').OutputTruncationSink} [options.truncationSink] - Whether the
+ *   latest answer call hit its output limit, settled into the response by the client.
  * @param {(toolName: string, agentId?: string) => string | undefined} [options.resolveMcpServerName]
  * @returns {Record<string, t.EventHandler>} The default handlers.
  * @throws {Error} If the request is not found.
@@ -409,6 +340,7 @@ function getDefaultHandlers({
   usageCost = null,
   contextUsageSink = null,
   usageEmitSink = null,
+  truncationSink = null,
   eventChildActivity = null,
   resolveMcpServerName = null,
   toolTimingReplayEvents = [],
@@ -522,6 +454,7 @@ function getDefaultHandlers({
       collectedUsage,
       collectedThoughtSignatures,
       emitTokenUsage,
+      truncationSink,
     ),
     [GraphEvents.TOOL_END]: createOwnedToolEndHandler(toolEndCallback, logger),
     [GraphEvents.ON_RUN_STEP]: {
@@ -676,6 +609,7 @@ function getDefaultHandlers({
           }
         }
         stampCommandExecutor(toolExecuteOptions?.attachedCommandStepIds, data?.result, toolCall);
+        stampSkillId(toolExecuteOptions?.skillCalls, data?.result, contentParts, runStep?.index);
         if (data?.result != null) {
           await emitForJob({ event, data });
         } else if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
@@ -776,7 +710,7 @@ function getDefaultHandlers({
         }
         try {
           captureSubagentIdentity(aggregator, data);
-          feedSubagentAggregator(aggregator, data, toolTiming.child);
+          feedSubagentAggregator(aggregator, data, toolTiming.child, toolExecuteOptions);
         } catch (err) {
           logger.warn(
             `[ON_SUBAGENT_UPDATE] Failed to aggregate phase "${data?.phase}" for tool_call ${key}: ${err?.message ?? err}`,
@@ -903,7 +837,7 @@ function writeAttachment(res, streamId, attachment, expectedCreatedAt) {
       { expectedCreatedAt },
     );
   } else {
-    res.write(`event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
+    writeGuarded(res, `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
   }
 }
 
@@ -965,9 +899,17 @@ function writeAttachmentUpdate(res, streamId, attachment, expectedCreatedAt) {
  * @param {Promise<MongoFile | { filename: string; filepath: string; expires: number;} | null>[]} params.artifactPromises
  * @param {string | null} [params.streamId] - The stream ID for resumable mode, or null for standard mode.
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted attachments.
+ * @param {ReturnType<import('@librechat/api').createGeneratedFileQueue>} [params.queueGeneratedFile] - Hands each generated image to the code queue of the agent that produced it.
  * @returns {ToolEndCallback} The tool end callback.
  */
-function createToolEndCallback({ req, res, artifactPromises, streamId = null, jobCreatedAt }) {
+function createToolEndCallback({
+  req,
+  res,
+  artifactPromises,
+  streamId = null,
+  jobCreatedAt,
+  queueGeneratedFile,
+}) {
   /**
    * @type {ToolEndCallback}
    */
@@ -1078,7 +1020,7 @@ function createToolEndCallback({ req, res, artifactPromises, streamId = null, jo
 
     if (output.artifact.content) {
       /** @type {FormattedContent[]} */
-      const content = output.artifact.content;
+      const content = getImageAttachmentContent(output.artifact);
       for (let i = 0; i < content.length; i++) {
         const part = content[i];
         if (!part) {
@@ -1092,13 +1034,15 @@ function createToolEndCallback({ req, res, artifactPromises, streamId = null, jo
           (async () => {
             const filename = `${output.name}_img_${nanoid()}`;
             const file_id = output.artifact.file_ids?.[i];
-            const file = await saveBase64Image(url, {
+            const saving = saveBase64Image(url, {
               req,
               file_id,
               filename,
               endpoint: metadata.provider,
               context: FileContext.image_generation,
             });
+            queueGeneratedFile?.(saving, metadata);
+            const file = await saving;
             const fileMetadata = Object.assign(file, {
               messageId: metadata.run_id,
               toolCallId: output.tool_call_id,
@@ -1338,9 +1282,16 @@ function writeResponsesAttachment(res, tracker, attachment, metadata) {
  * @param {ServerResponse} params.res
  * @param {Object} params.tracker - Response tracker with sequence number
  * @param {Promise<MongoFile | { filename: string; filepath: string; expires: number;} | null>[]} params.artifactPromises
+ * @param {ReturnType<import('@librechat/api').createGeneratedFileQueue>} [params.queueGeneratedFile] - Hands each generated image to the code queue of the agent that produced it.
  * @returns {ToolEndCallback} The tool end callback.
  */
-function createResponsesToolEndCallback({ req, res, tracker, artifactPromises }) {
+function createResponsesToolEndCallback({
+  req,
+  res,
+  tracker,
+  artifactPromises,
+  queueGeneratedFile,
+}) {
   /**
    * @type {ToolEndCallback}
    */
@@ -1444,7 +1395,7 @@ function createResponsesToolEndCallback({ req, res, tracker, artifactPromises })
 
     if (output.artifact.content) {
       /** @type {FormattedContent[]} */
-      const content = output.artifact.content;
+      const content = getImageAttachmentContent(output.artifact);
       for (let i = 0; i < content.length; i++) {
         const part = content[i];
         if (!part) {
@@ -1458,13 +1409,15 @@ function createResponsesToolEndCallback({ req, res, tracker, artifactPromises })
           (async () => {
             const filename = `${output.name}_img_${nanoid()}`;
             const file_id = output.artifact.file_ids?.[i];
-            const file = await saveBase64Image(url, {
+            const saving = saveBase64Image(url, {
               req,
               file_id,
               filename,
               endpoint: metadata.provider,
               context: FileContext.image_generation,
             });
+            queueGeneratedFile?.(saving, metadata);
+            const file = await saving;
             const fileMetadata = Object.assign(file, {
               toolCallId: output.tool_call_id,
             });
@@ -1633,7 +1586,7 @@ function markSummarizationUsage(usage, metadata) {
  * not consistently include it, and cache normalization depends on it.
  */
 function contextualizeModelUsage(usage, metadata, agentContext = {}) {
-  const taggedUsage = { ...usage };
+  const taggedUsage = captureResponseAccountingUsage(usage, metadata, agentContext);
   const context = agentContext ?? {};
   const invokedProvider = metadata?.__invoked_provider;
   const invokedModel = metadata?.__invoked_model;

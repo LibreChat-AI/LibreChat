@@ -2,16 +2,26 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { Constants, ContentTypes, Tools } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { setDefaultMessagesHost, useStreamedAttachments } from '@librechat/chat/react';
+import { useAttachments, FOLD_GLYPH_CLASS, litFoldPath } from '@librechat/chat/components';
 import type { EventSubmission, TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type { MessagesHost } from '@librechat/chat/react';
+import type { MCPAppResourceOccurrence } from '~/utils/mcpApps';
 import useAttachmentHandler from '~/hooks/SSE/useAttachmentHandler';
-import useAttachments from '~/hooks/Messages/useAttachments';
 import { ParallelColumns } from '../ParallelContent';
 import ContentParts from '../ContentParts';
-import { FOLD_GLYPH_CLASS } from '../rows';
-import { litFoldPath } from '../rail';
 import { Text } from '../Parts';
 
+/** No previewed subagent run here leaves a file in doubt, so no owner is ever asked for. */
+/** The one host member `useAttachments` reads: the SSE atom this spec drives. */
+setDefaultMessagesHost({ useStreamedAttachments } as unknown as MessagesHost);
+
+jest.mock('~/data-provider', () => ({
+  useSubagentAttachmentCallsQueries: () => [],
+}));
+
 jest.mock('~/hooks', () => ({
+  scheduleMessageContentLayoutReconcile: jest.fn(() => jest.fn()),
   useLocalize: () => (key: string, values?: Record<string | number, string>) => {
     if (key === 'com_ui_ran_n_actions') {
       return `Ran ${values?.[0]} actions`;
@@ -24,11 +34,18 @@ jest.mock('~/hooks', () => ({
     }
     return key;
   },
+}));
+
+jest.mock('@librechat/chat/components', () => ({
+  ...jest.requireActual('@librechat/chat/components'),
   useExpandCollapse: (isExpanded: boolean) => ({
     style: { display: 'grid', gridTemplateRows: isExpanded ? '1fr' : '0fr' },
     ref: { current: null },
   }),
-  useLazyCollapseBody: jest.requireActual('~/hooks/Messages/useLazyCollapseBody').default,
+}));
+
+jest.mock('@librechat/chat/react', () => ({
+  ...jest.requireActual('@librechat/chat/react'),
   useProgress: (initial: number) => (initial >= 1 ? 1 : initial),
   scheduleMessageContentLayoutReconcile: jest.fn(() => jest.fn()),
 }));
@@ -41,20 +58,42 @@ jest.mock('~/hooks/MCP', () => {
   };
 });
 
+jest.mock('~/Providers/MCPAppsPolicyContext', () => ({
+  useMCPAppsPolicy: () => ({ enabled: true }),
+}));
+
 jest.mock('~/components/MCPUIResource', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
-  const MCPAppSuppressionContext = ReactActual.createContext<ReadonlySet<TAttachment> | null>(null);
+  /** The package's context: its content renderer is what provides the suppressed set. */
+  const { AppSuppressionContext: MCPAppSuppressionContext } =
+    jest.requireActual<typeof import('@librechat/chat/react')>('@librechat/chat/react');
   return {
     MCPAppSuppressionContext,
-    MCPAppViews: ({ attachments }: { attachments?: TAttachment[] }) => {
+    MCPAppViews: ({
+      attachments,
+      resources,
+      ordinalStart = 1,
+    }: {
+      attachments?: TAttachment[];
+      resources?: MCPAppResourceOccurrence[];
+      ordinalStart?: number;
+    }) => {
       const suppressed = ReactActual.useContext(MCPAppSuppressionContext);
-      const visible = (attachments ?? []).filter((attachment) => !suppressed?.has(attachment));
+      const selectedAttachments =
+        resources?.map(({ attachment, resource }) => ({
+          ...attachment,
+          ui_resources: [resource],
+        })) ?? attachments;
+      const visible = (selectedAttachments ?? []).filter(
+        (attachment) => attachment.ui_resources != null && !suppressed?.has(attachment),
+      );
       if (visible.length === 0) {
         return null;
       }
       return (
         <div
           data-testid="mcp-app-attachments"
+          data-ordinal={ordinalStart}
           data-owners={visible
             .map((attachment) => {
               const owned = attachment as TAttachment & { agentId?: string; stepId?: string };
@@ -105,7 +144,10 @@ jest.mock('lucide-react', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   useMediaQuery: () => false,
+  /** The tool group reads the localizer from the package, so it delegates to the `~/hooks` mock. */
+  useLocalize: () => jest.requireMock('~/hooks').useLocalize(),
   Button: ({
     children,
     variant: _variant,
@@ -120,10 +162,19 @@ jest.mock('../Parts', () => ({
   StreamingThoughtPeek: ({ text }: { text: string }) => (
     <div data-testid="streaming-thought-peek">{text}</div>
   ),
-  AttachmentGroup: ({ attachments }: { attachments?: TAttachment[] }) => {
+  AttachmentGroup: ({ attachments: source }: { attachments?: TAttachment[] }) => {
+    const { useVisibleAttachments } = jest.requireActual<
+      typeof import('@librechat/chat/components')
+    >('@librechat/chat/components');
+    const { Tools } =
+      jest.requireActual<typeof import('librechat-data-provider')>('librechat-data-provider');
+    const attachments = useVisibleAttachments(source)?.filter(
+      (file) => file.type !== Tools.ui_resources,
+    );
     const { isSubmitting } = jest
       .requireActual<typeof import('~/Providers/MessageContext')>('~/Providers/MessageContext')
       .useMessageContext();
+    if (!attachments?.length) return null;
     return (
       <div
         data-testid="attachment-group"
@@ -135,42 +186,146 @@ jest.mock('../Parts', () => ({
   },
   ExecuteCode: () => <div data-testid="execute-code" />,
   ImageGen: () => <div data-testid="image-gen" />,
-  AgentUpdate: () => <div data-testid="agent-update" />,
+  AgentUpdate: ({ currentAgentId }: { currentAgentId?: string }) => (
+    <div data-testid="agent-update" data-agent-id={currentAgentId} />
+  ),
   EmptyText: () => <div data-testid="empty-text" />,
   Reasoning: () => <div data-testid="reasoning" />,
-  ReasoningCompact: () => <div data-testid="compact-reasoning" />,
   Summary: () => <div data-testid="summary" />,
-  Text: jest.fn(({ text }: { text?: string }) => <div data-testid="text">{text}</div>),
+  SteerPart: () => <div data-testid="steer" />,
+  Text: jest.fn(function MockText({ text }: { text?: string }) {
+    const { nextType } = jest
+      .requireActual<typeof import('~/Providers/MessageContext')>('~/Providers/MessageContext')
+      .useMessageContext();
+    return (
+      <div data-testid="text" data-next-type={nextType}>
+        {text}
+      </div>
+    );
+  }),
   MemoryCall: ({ attachments }: { attachments?: TAttachment[] }) => (
     <div data-testid="memory-call" data-count={attachments?.length ?? 0} />
   ),
+  /** Mirrors the card: it offers its run's Apps only while it shows attachments. */
+  SubagentCall: ({
+    attachments,
+    hideAttachments,
+  }: {
+    attachments?: TAttachment[];
+    hideAttachments?: boolean;
+  }) => {
+    const { MCPAppViews } = jest.requireMock<typeof import('~/components/MCPUIResource')>(
+      '~/components/MCPUIResource',
+    );
+    return (
+      <div data-testid="subagent-call">
+        {!hideAttachments && <MCPAppViews attachments={attachments} />}
+      </div>
+    );
+  },
 }));
 
-jest.mock('../MemoryArtifacts', () => ({
+/**
+ * The chat package routes parts to its own cards, which it imports by module and not through
+ * `../Parts`. These stand the same stubs in for those modules, so a part draws the stub whichever
+ * side routes it.
+ */
+function mockCards() {
+  return jest.requireMock<Record<string, React.ComponentType>>('../Parts');
+}
+jest.mock('@librechat/chat/dist/components/Text.cjs', () => ({
   __esModule: true,
-  default: () => <div data-testid="memory-artifacts" />,
+  default: mockCards().Text,
 }));
-
-jest.mock('../WebSearch', () => ({
+jest.mock('@librechat/chat/dist/components/Summary.cjs', () => ({
   __esModule: true,
-  default: ({ attachments }: { attachments?: TAttachment[] }) => (
-    <div data-testid="web-search" data-count={attachments?.length ?? 0} />
-  ),
+  default: mockCards().Summary,
 }));
-
-jest.mock('../RetrievalCall', () => ({
+jest.mock('@librechat/chat/dist/components/EmptyText.cjs', () => ({
+  __esModule: true,
+  default: mockCards().EmptyText,
+}));
+jest.mock('@librechat/chat/dist/components/AgentUpdate.cjs', () => ({
+  __esModule: true,
+  default: mockCards().AgentUpdate,
+}));
+jest.mock('@librechat/chat/dist/components/parts/Reasoning.cjs', () => ({
+  ...jest.requireActual('@librechat/chat/dist/components/parts/Reasoning.cjs'),
+  default: mockCards().Reasoning,
+}));
+jest.mock('@librechat/chat/dist/components/parts/SteerPart.cjs', () => ({
+  __esModule: true,
+  default: mockCards().SteerPart,
+}));
+jest.mock('@librechat/chat/dist/components/parts/ExecuteCode.cjs', () => ({
+  ...jest.requireActual('@librechat/chat/dist/components/parts/ExecuteCode.cjs'),
+  default: mockCards().ExecuteCode,
+}));
+jest.mock('@librechat/chat/dist/components/parts/ImageGen.cjs', () => ({
+  __esModule: true,
+  default: mockCards().ImageGen,
+}));
+jest.mock('@librechat/chat/dist/components/parts/SubagentCall.cjs', () => ({
+  ...jest.requireActual('@librechat/chat/dist/components/parts/SubagentCall.cjs'),
+  __esModule: true,
+  default: mockCards().SubagentCall,
+}));
+jest.mock('@librechat/chat/dist/components/parts/MemoryCall.cjs', () => ({
+  __esModule: true,
+  default: mockCards().MemoryCall,
+}));
+jest.mock('@librechat/chat/dist/components/parts/Retrieval.cjs', () => ({
   __esModule: true,
   default: () => <div data-testid="retrieval-call" />,
 }));
-
-jest.mock('../AgentHandoff', () => ({
+jest.mock('@librechat/chat/dist/components/parts/AgentHandoff.cjs', () => ({
   __esModule: true,
   default: () => <div data-testid="agent-handoff" />,
 }));
-
-jest.mock('../CodeAnalyze', () => ({
+jest.mock('@librechat/chat/dist/components/parts/CodeAnalyze.cjs', () => ({
   __esModule: true,
   default: () => <div data-testid="code-analyze" />,
+}));
+jest.mock('@librechat/chat/dist/components/parts/Image.cjs', () => ({
+  __esModule: true,
+  default: () => <div data-testid="image" />,
+}));
+jest.mock('@librechat/chat/dist/components/parts/Attachment.cjs', () => ({
+  ...jest.requireActual('@librechat/chat/dist/components/parts/Attachment.cjs'),
+  AttachmentGroup: mockCards().AttachmentGroup,
+}));
+jest.mock('@librechat/chat/dist/components/parts/MemoryArtifacts.cjs', () => ({
+  ...jest.requireActual('@librechat/chat/dist/components/parts/MemoryArtifacts.cjs'),
+  __esModule: true,
+  default: () => <div data-testid="memory-artifacts" />,
+}));
+jest.mock('@librechat/chat/dist/components/parts/Container.cjs', () => ({
+  __esModule: true,
+  default: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+}));
+
+jest.mock('~/components/Web/Sources', () => ({
+  __esModule: true,
+  default: ({ messageId, conversationId }: { messageId?: string; conversationId?: string }) => {
+    const { searchResults } = jest
+      .requireActual<typeof import('~/Providers/SearchContext')>('~/Providers/SearchContext')
+      .useSearchContext();
+    return (
+      <div
+        data-testid="sources"
+        data-message-id={messageId}
+        data-conversation-id={conversationId}
+        data-search-keys={Object.keys(searchResults ?? {}).join(',')}
+      />
+    );
+  },
+}));
+
+jest.mock('@librechat/chat/dist/components/parts/WebSearch.cjs', () => ({
+  ...jest.requireActual('@librechat/chat/dist/components/parts/WebSearch.cjs'),
+  WebSearchCall: ({ attachments }: { attachments?: TAttachment[] }) => (
+    <div data-testid="web-search" data-count={attachments?.length ?? 0} />
+  ),
 }));
 
 jest.mock('../Image', () => ({
@@ -178,15 +333,18 @@ jest.mock('../Image', () => ({
   default: () => <div data-testid="image" />,
 }));
 
-jest.mock('../Container', () => ({
-  __esModule: true,
-  default: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+jest.mock('@librechat/chat/components', () => ({
+  ...jest.requireActual('@librechat/chat/components'),
+  Container: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }));
-
-jest.mock('../SiblingHeader', () => ({
+jest.mock('@librechat/chat/dist/components/ColumnHeader.cjs', () => ({
   __esModule: true,
-  default: ({ agentId }: { agentId?: string }) => (
-    <div data-testid="sibling-header" data-agent-id={agentId} />
+  default: ({ agentId, useBranch }: { agentId?: string; useBranch?: unknown }) => (
+    <div
+      data-testid="sibling-header"
+      data-agent-id={agentId}
+      data-branch={String(typeof useBranch === 'function')}
+    />
   ),
 }));
 
@@ -369,9 +527,9 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
     });
 
     const groups = screen.getAllByTestId('attachment-group');
-    // One AttachmentGroup hoisted at the group level — inner ToolCalls skip rendering theirs.
-    expect(groups).toHaveLength(1);
-    expect(groups[0].getAttribute('data-count')).toBe('2');
+    // Output ownership stays with each producing call when the activity group changes.
+    expect(groups).toHaveLength(2);
+    expect(groups.map((row) => row.getAttribute('data-count'))).toEqual(['1', '1']);
   });
 
   it('marks grouped artifacts as history while another response regenerates', () => {
@@ -385,17 +543,25 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
       content,
       attachments,
     });
-    expect(screen.getByTestId('attachment-group')).toHaveAttribute('data-submitting', 'false');
+    expect(
+      screen
+        .getAllByTestId('attachment-group')
+        .every((row) => row.getAttribute('data-submitting') === 'false'),
+    ).toBe(true);
 
     rerender(
       <RecoilRoot>
         <ContentParts {...baseProps} isSubmitting content={content} attachments={attachments} />
       </RecoilRoot>,
     );
-    expect(screen.getByTestId('attachment-group')).toHaveAttribute('data-submitting', 'true');
+    expect(
+      screen
+        .getAllByTestId('attachment-group')
+        .every((row) => row.getAttribute('data-submitting') === 'true'),
+    ).toBe(true);
   });
 
-  it('does not group a single tool call — image renders inline (no hoist)', () => {
+  it('keeps a single call output beside the tool without adding a tool group', () => {
     const content = [makeMcpToolCall('t1')];
     const attachments = [imageAttachment('t1', 'a.png')];
 
@@ -405,7 +571,7 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
       attachments,
     });
 
-    // Single tool call: AttachmentGroup is rendered by ToolCall, not hoisted.
+    // A single tool still has one output row and no activity-group label.
     const groups = screen.queryAllByTestId('attachment-group');
     expect(groups).toHaveLength(1);
     expect(groups[0].getAttribute('data-count')).toBe('1');
@@ -432,9 +598,11 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
     });
 
     const groups = screen.getAllByTestId('attachment-group');
-    expect(groups).toHaveLength(1);
-    // Both image and file are in the hoisted group.
-    expect(groups[0].getAttribute('data-count')).toBe('2');
+    expect(groups).toHaveLength(2);
+    expect(groups.map((row) => row.getAttribute('data-paths'))).toEqual([
+      '/files/a.png',
+      '/files/doc.pdf',
+    ]);
   });
 
   it('renders no AttachmentGroup when grouped tool calls have no attachments', () => {
@@ -540,6 +708,132 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
     ]);
   });
 
+  const appAttachment = (toolCallId: string): TAttachment =>
+    ({
+      type: Tools.ui_resources,
+      toolCallId,
+      ui_resources: [
+        {
+          resourceId: toolCallId,
+          uri: 'ui://demo/view',
+          mimeType: 'text/html;profile=mcp-app',
+          toolName: 'show_app',
+          serverName: 'demo',
+        },
+      ],
+    }) as TAttachment;
+
+  it.each([false, true])(
+    'retains the handed-off author after an App with phase %s',
+    (withPhase) => {
+      const handoff: TMessageContentParts = {
+        type: ContentTypes.AGENT_UPDATE,
+        agent_update: { agentId: 'agent_b', index: 1, runId: 'run' },
+      };
+      renderContentParts({
+        ...baseProps,
+        authorHeader: <div data-testid="top-level-author" />,
+        content: [
+          handoff,
+          makeMcpToolCall('app'),
+          undefined,
+          { type: ContentTypes.STEER, steer: 'continue' },
+          undefined,
+          makeTextPart('resumed answer'),
+          ...(withPhase ? [makePhasePart(3, 6, 'Resumed work')] : []),
+        ],
+        attachments: [appAttachment('app')],
+      });
+      if (withPhase) fireEvent.click(screen.getByRole('button', { name: /Resumed work/ }));
+      const markers = screen.getAllByTestId('agent-update');
+      expect(markers).toHaveLength(2);
+      expect(markers[1]).toHaveAttribute('data-agent-id', 'agent_b');
+      expect(screen.queryByTestId('top-level-author')).toBeNull();
+      expect(markers[1].compareDocumentPosition(screen.getByText('resumed answer'))).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    },
+  );
+
+  it.each(['before', 'after', 'between', 'phase', 'none'])(
+    'renders Sources once with Apps %s parallel content',
+    (layout) => {
+      const lanes: TMessageContentParts[] = [
+        { ...makeTextPart('lane A'), agentId: 'agent_a', groupId: 1 },
+        { ...makeTextPart('lane B'), agentId: 'agent_b', groupId: 1 },
+      ];
+      const app = makeMcpToolCall('app');
+      const layouts: Record<string, TMessageContentParts[]> = {
+        before: [app, ...lanes],
+        after: [...lanes, app],
+        between: [app, ...lanes, makeMcpToolCall('second-app')],
+        phase: [app, ...lanes, makePhasePart(1, 3, 'Parallel research')],
+        none: lanes,
+      };
+      renderContentParts({
+        ...baseProps,
+        conversationId: 'conversation',
+        content: layouts[layout],
+        attachments: [appAttachment('app'), appAttachment('second-app')],
+        searchResults: { search: { organic: [] } },
+      });
+      expect(screen.getAllByTestId('sources')).toHaveLength(1);
+      expect(screen.getByTestId('sources')).toHaveAttribute('data-message-id', 'msg1');
+      expect(screen.getByTestId('sources')).toHaveAttribute('data-conversation-id', 'conversation');
+      expect(screen.getByTestId('sources')).toHaveAttribute('data-search-keys', 'search');
+    },
+  );
+
+  it('updates Sources as parallel content streams after an App', () => {
+    const frame = (content: TMessageContentParts[]) => (
+      <RecoilRoot>
+        <ContentParts {...baseProps} content={content} attachments={[appAttachment('app')]} />
+      </RecoilRoot>
+    );
+    const app = makeMcpToolCall('app');
+    const { rerender } = render(frame([app]));
+    expect(screen.queryByTestId('sources')).toBeNull();
+    const lanes: TMessageContentParts[] = [
+      { ...makeTextPart('lane A'), agentId: 'agent_a', groupId: 1 },
+      { ...makeTextPart('lane B'), agentId: 'agent_b', groupId: 1 },
+    ];
+    rerender(frame([app, ...lanes]));
+    const sources = screen.getByTestId('sources');
+    rerender(frame([app, ...lanes, makeTextPart('answer')]));
+    expect(screen.getAllByTestId('sources')).toEqual([sources]);
+  });
+
+  it('uses the latest handoff across multiple Apps and a subsequent handoff to the top-level author', () => {
+    const handoff = (agentId: string): TMessageContentParts => ({
+      type: ContentTypes.AGENT_UPDATE,
+      agent_update: { agentId, index: 1, runId: 'run' },
+    });
+    const steer: TMessageContentParts = { type: ContentTypes.STEER, steer: 'continue' };
+    renderContentParts({
+      ...baseProps,
+      authorHeader: <div data-testid="top-level-author" />,
+      content: [
+        handoff('agent_a'),
+        makeMcpToolCall('app'),
+        handoff('agent_b'),
+        makeMcpToolCall('second-app'),
+        steer,
+        makeTextPart('agent answer'),
+        handoff(''),
+        steer,
+        makeTextPart('top-level answer'),
+      ],
+      attachments: [appAttachment('app'), appAttachment('second-app')],
+    });
+    expect(screen.getAllByTestId('agent-update').map((marker) => marker.dataset.agentId)).toEqual([
+      'agent_a',
+      'agent_b',
+      'agent_b',
+      '',
+    ]);
+    expect(screen.getAllByTestId('top-level-author')).toHaveLength(1);
+  });
+
   it('routes repeated App call ids by agent and exact-or-fallback host step', () => {
     const content = [
       makeMcpToolCall('call_0', true, 'step-1', 'agent-a'),
@@ -582,7 +876,7 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
     renderContentParts({ ...baseProps, content, attachments });
 
     expect(screen.getAllByTestId('mcp-app-attachments').map((view) => view.dataset.owners)).toEqual(
-      ['agent-a/step-1/alpha,agent-a/step-2/beta,agent-b/step-1/gamma'],
+      ['agent-a/step-1/alpha', 'agent-a/step-2/beta', 'agent-b/step-1/gamma'],
     );
   });
 
@@ -620,12 +914,18 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
         />
       </RecoilRoot>
     );
-    const { rerender } = render(frame({}));
+    const { rerender } = render(frame({ content: [undefined, ...content] }));
     const appView = screen.getByTestId('mcp-app-attachments');
 
     /** `createdHandler` replaces both the user-derived response id and new-chat conversation id,
      * while `clientQueueParentMessageId` keeps this response linked to its submission. */
-    rerender(frame({ messageId: 'server-user_', conversationId: 'conversation-1' }));
+    rerender(
+      frame({
+        messageId: 'server-user_',
+        conversationId: 'conversation-1',
+        content: [undefined, ...content],
+      }),
+    );
     expect(screen.getByTestId('mcp-app-attachments')).toBe(appView);
 
     /** `finalHandler` installs the durable response and drops the client-only owner anchor. */
@@ -674,6 +974,14 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
     );
     const { rerender } = render(frame([appCall]));
     const appView = screen.getByTestId('mcp-app-attachments');
+    rerender(frame([makeTextPart('inserted preface'), appCall]));
+    expect(screen.getByTestId('mcp-app-attachments')).toBe(appView);
+    rerender(frame([appCall, makeTextPart('after the app')]));
+    expect(
+      appView.compareDocumentPosition(screen.getByText('after the app')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByTestId('mcp-app-attachments')).toBe(appView);
 
     /** A second adjacent call changes the sequential card presentation. */
     rerender(frame([appCall, otherCall]));
@@ -690,6 +998,112 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
     ] as unknown as TMessageContentParts[];
     rerender(frame(parallel));
     expect(screen.getByTestId('mcp-app-attachments')).toBe(appView);
+  });
+
+  const makeSubagentCall = (id: string, childId: string): TMessageContentParts =>
+    ({
+      type: ContentTypes.TOOL_CALL,
+      [ContentTypes.TOOL_CALL]: {
+        id,
+        name: Constants.SUBAGENT,
+        args: '{}',
+        output: 'Shown.',
+        subagent_content: [
+          {
+            type: ContentTypes.TOOL_CALL,
+            [ContentTypes.TOOL_CALL]: {
+              id: childId,
+              name: `show_app${MCP_DELIMITER}demo`,
+              args: '{}',
+              output: 'shown',
+            },
+          },
+        ],
+      },
+    }) as unknown as TMessageContentParts;
+
+  it('keeps a subagent run App mounted while its row is regrouped', () => {
+    const subagent = makeSubagentCall('call_subagent', 'child_app');
+    const otherCall = makeMcpToolCall('call_other');
+    const frame = (content: TMessageContentParts[]) => (
+      <RecoilRoot>
+        <ContentParts
+          {...baseProps}
+          content={content}
+          attachments={[appAttachment('child_app')]}
+          messageId="response_"
+          conversationId="conversation-1"
+          isLatestMessage
+        />
+      </RecoilRoot>
+    );
+    const { rerender } = render(frame([subagent]));
+    const appView = screen.getByTestId('mcp-app-attachments');
+    expect(appView).toHaveAttribute('data-owners', 'none/none/child_app');
+
+    /** An adjacent call moves the subagent row into a tool group. */
+    rerender(frame([subagent, otherCall]));
+    expect(screen.getByTestId('mcp-app-attachments')).toBe(appView);
+
+    /** A phase marker then claims both calls. */
+    rerender(frame([subagent, otherCall, makePhasePart(0, 2, 'Showed the app')]));
+    expect(screen.getByTestId('mcp-app-attachments')).toBe(appView);
+  });
+
+  it('numbers subagent run Apps across the message', () => {
+    renderContentParts({
+      ...baseProps,
+      content: [
+        makeSubagentCall('call_first', 'child_first'),
+        makeTextPart('between the runs'),
+        makeSubagentCall('call_second', 'child_second'),
+      ],
+      attachments: [appAttachment('child_first'), appAttachment('child_second')],
+    });
+    expect(
+      screen.getAllByTestId('mcp-app-attachments').map((view) => view.dataset.ordinal),
+    ).toEqual(['1', '2']);
+  });
+
+  it('retains an existing resource when another App is inserted into its tool result', () => {
+    const call = makeMcpToolCall('call_app', true, 'step-1', 'agent-a');
+    const resource = (resourceId: string) => ({
+      resourceId,
+      uri: 'ui://demo/view',
+      mimeType: 'text/html;profile=mcp-app',
+      toolName: 'show_app',
+      serverName: 'demo',
+    });
+    const alpha = resource('alpha');
+    const beta = resource('beta');
+    const frame = (resources: (typeof alpha)[]) => (
+      <RecoilRoot>
+        <ContentParts
+          {...baseProps}
+          content={[call]}
+          attachments={[
+            {
+              type: Tools.ui_resources,
+              toolCallId: 'call_app',
+              agentId: 'agent-a',
+              stepId: 'step-1',
+              [Tools.ui_resources]: resources,
+            } as unknown as TAttachment,
+          ]}
+        />
+      </RecoilRoot>
+    );
+    const { rerender } = render(frame([alpha]));
+    const original = screen.getByTestId('mcp-app-attachments');
+    rerender(frame([beta, alpha]));
+    const views = screen.getAllByTestId('mcp-app-attachments');
+    expect(views.map((view) => view.dataset.owners)).toEqual([
+      'agent-a/step-1/beta',
+      'agent-a/step-1/alpha',
+    ]);
+    expect(views[1]).toBe(original);
+    rerender(frame([alpha]));
+    expect(screen.getByTestId('mcp-app-attachments')).toBe(original);
   });
 
   it('remounts an App for a same-parent regeneration and a real sibling switch', () => {
@@ -865,7 +1279,7 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
     fireEvent.click(screen.getByRole('button', { name: 'stream beta' }));
 
     expect(screen.getAllByTestId('mcp-app-attachments').map((view) => view.dataset.owners)).toEqual(
-      ['agent-a/step-1/alpha,agent-a/step-2/beta'],
+      ['agent-a/step-1/alpha', 'agent-a/step-2/beta'],
     );
   });
 
@@ -991,7 +1405,9 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
     const toggle = screen.getByRole('button', { name: /^Running 2 actions/ });
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
 
-    fireEvent.click(screen.getAllByTestId('progress-text')[0]);
+    /** The first call's own row: the package's tool call card draws it. */
+    const row = document.querySelector<HTMLElement>('[data-tool-call-id]');
+    fireEvent.click(within(row as HTMLElement).getAllByRole('button')[0]);
 
     rerender(
       <RecoilRoot>
@@ -1142,7 +1558,7 @@ describe('ContentParts: synthesized activity folds', () => {
 
     const group = screen.getByRole('button', { name: /Running 2 actions.*1\/2 failed/ });
     expect(group).toHaveAttribute('aria-expanded', 'true');
-    expect(group).toHaveTextContent('1/2 failed');
+    expect(group).not.toHaveTextContent('1/2 failed');
     expect(screen.getAllByTestId('failed-reveal-pill')).toHaveLength(1);
 
     rerender(
@@ -1497,26 +1913,26 @@ describe('ContentParts integration: phase media row', () => {
   ];
   const phaseAttachments = [imageAttachment('t1', 'a.png'), imageAttachment('t2', 'b.png')];
 
-  it("lifts a phase's files into a media row the fold cannot hide", () => {
+  it("lifts a phase's files into stable rows the fold cannot hide", () => {
     renderContentParts({ ...baseProps, content: phaseContent(), attachments: phaseAttachments });
 
     const rows = screen.getAllByTestId('attachment-group');
-    expect(rows).toHaveLength(1);
-    expect(rows[0].getAttribute('data-count')).toBe('2');
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.getAttribute('data-count'))).toEqual(['1', '1']);
     // The row is a sibling of the collapsed card, not a child of its panel.
     expect(
       within(screen.getByTestId('activity-phase-panel')).queryByTestId('attachment-group'),
     ).toBeNull();
   });
 
-  it('still shows one row once the reader expands the phase', () => {
+  it('still shows each output once the reader expands the phase', () => {
     renderContentParts({ ...baseProps, content: phaseContent(), attachments: phaseAttachments });
 
     fireEvent.click(screen.getByRole('button', { name: 'Generated five mortgage charts' }));
 
     const rows = screen.getAllByTestId('attachment-group');
-    expect(rows).toHaveLength(1);
-    expect(rows[0].getAttribute('data-count')).toBe('2');
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.getAttribute('data-count'))).toEqual(['1', '1']);
   });
 
   it('lifts the file of a lone tool call too, not just a grouped batch', () => {
@@ -1534,20 +1950,142 @@ describe('ContentParts integration: phase media row', () => {
     ).toBeNull();
   });
 
-  it('shows the latest record when a tool writes the same file twice', () => {
-    // Both records name one stored file; the later carries the fresher
-    // lifecycle fields. Hoisting makes this row the only surface for it, so a
-    // first-seen dedup would pin the stale record on screen.
-    const stale = { ...imageAttachment('t1', 'a.png'), file_id: 'f1' } as TAttachment;
-    const fresh = { ...stale, filepath: '/files/a.png?v=2' } as TAttachment;
-    const content = [makeMcpToolCall('t1'), makePhasePart(0, 1, 'Redrew the chart')];
-
-    renderContentParts({ ...baseProps, content, attachments: [stale, fresh] });
-
+  it('keeps a generated file mounted when the same tool also publishes an MCP App', async () => {
+    const call = makeMcpToolCall('chart');
+    const image = imageAttachment('chart', 'chart.png');
+    const app = {
+      type: Tools.ui_resources,
+      toolCallId: 'chart',
+      [Tools.ui_resources]: [
+        {
+          resourceId: 'app',
+          uri: 'ui://demo/view',
+          mimeType: 'text/html;profile=mcp-app',
+          toolName: 'show_app',
+          serverName: 'demo',
+        },
+      ],
+    } as TAttachment;
+    const frame = (attachments: TAttachment[]) => (
+      <RecoilRoot>
+        <ContentParts {...baseProps} content={[call]} attachments={attachments} />
+      </RecoilRoot>
+    );
+    const { rerender } = render(frame([image]));
     const row = screen.getByTestId('attachment-group');
-    expect(row.getAttribute('data-count')).toBe('1');
-    expect(row.getAttribute('data-paths')).toBe('/files/a.png?v=2');
+    rerender(frame([image, app]));
+    expect(screen.getByTestId('attachment-group')).toBe(row);
+    expect(screen.getByTestId('mcp-app-attachments')).toBeInTheDocument();
+    await act(async () => {});
   });
+
+  it.each([false, true])(
+    'deduplicates legacy shared files while retaining step-scoped outputs (scoped %s)',
+    (scoped) => {
+      const first = makeMcpToolCall('call_0', true, 'step-a');
+      const second = makeMcpToolCall('call_0', true, 'step-b');
+      const shared = {
+        ...imageAttachment('call_0', 'shared.png'),
+        file_id: 'shared',
+      } as TAttachment;
+      const attachments = scoped
+        ? [
+            { ...shared, stepId: 'step-a' },
+            { ...shared, stepId: 'step-b' },
+          ]
+        : [shared];
+      renderContentParts({
+        ...baseProps,
+        content: [first, second, makePhasePart(0, 2, 'Generated charts')],
+        attachments,
+      });
+      const rows = screen.getAllByTestId('attachment-group');
+      expect(rows).toHaveLength(scoped ? 2 : 1);
+      expect(rows.map((row) => row.getAttribute('data-count'))).toEqual(
+        scoped ? ['1', '1'] : ['1'],
+      );
+    },
+  );
+
+  it.each([true, false])(
+    'shows the latest record when a tool writes the same file twice (phase %s)',
+    (phase) => {
+      // Both records name one stored file; the later carries the fresher
+      // lifecycle fields. Hoisting makes this row the only surface for it, so a
+      // first-seen dedup would pin the stale record on screen.
+      const stale = { ...imageAttachment('t1', 'a.png'), file_id: 'f1' } as TAttachment;
+      const fresh = { ...stale, filepath: '/files/a.png?v=2' } as TAttachment;
+      const content = [
+        makeMcpToolCall('t1'),
+        ...(phase ? [makePhasePart(0, 1, 'Redrew the chart')] : []),
+      ];
+
+      renderContentParts({ ...baseProps, content, attachments: [stale, fresh] });
+
+      const row = screen.getByTestId('attachment-group');
+      expect(row.getAttribute('data-count')).toBe('1');
+      expect(row.getAttribute('data-paths')).toBe('/files/a.png?v=2');
+    },
+  );
+
+  it.each([true, false])(
+    'keeps the output row mounted through the exported chat phases (live folding %s)',
+    async (foldLiveActivity) => {
+      const batch = (id: string, label: string): TMessageContentParts => ({
+        type: ContentTypes.ACTIVITY_LABEL,
+        activity_label: label,
+        tool_call_ids: [id],
+        status: 'ok',
+        pending: false,
+      });
+      // The exported response: a skill phase, query, prose, chart, answer, then summary.
+      const content: TMessageContentParts[] = [
+        { type: ContentTypes.THINK, think: 'Load the warehouse guidance.' },
+        makeMcpToolCall('skill'),
+        batch('skill', 'Loaded guidance'),
+        { type: ContentTypes.THINK, think: 'Query annual prices.' },
+        makeTextPart('Let us query the annual price trend.'),
+        makePhasePart(0, 4, 'Prepared the query'),
+        makeMcpToolCall('query'),
+        batch('query', 'Queried annual prices'),
+        makeTextPart('Now let us chart the query results.'),
+        makeMcpToolCall('chart'),
+        batch('chart', 'Created the chart'),
+        makeTextPart('Here is the chart and CSV.'),
+        makePhasePart(6, 11, 'Charted query results'),
+      ];
+      const files = [imageAttachment('chart', 'chart.png')];
+      const frame = (parts: TMessageContentParts[], settled = false, sibling = false) => {
+        const messageId = settled ? 'response' : 'request_';
+        return (
+          <RecoilRoot>
+            <ContentParts
+              {...baseProps}
+              messageId={sibling ? 'sibling' : messageId}
+              conversationId="conversation"
+              renderOwnerId={settled ? undefined : 'request'}
+              isSubmitting={!settled}
+              foldLiveActivity={foldLiveActivity}
+              content={parts}
+              attachments={files}
+            />
+          </RecoilRoot>
+        );
+      };
+      const { rerender } = render(frame(content.slice(0, 11)));
+      const row = screen.getByTestId('attachment-group');
+      rerender(frame(content.slice(0, 12)));
+      expect(screen.getByTestId('attachment-group')).toBe(row);
+      rerender(frame(content));
+      expect(screen.getByTestId('attachment-group')).toBe(row);
+      rerender(frame(content, true));
+      expect(screen.getByTestId('attachment-group')).toBe(row);
+      // A real sibling switch starts a fresh output surface, even when it reused a file.
+      rerender(frame(content, true, true));
+      expect(screen.getByTestId('attachment-group')).not.toBe(row);
+      await act(async () => {});
+    },
+  );
 
   it('renders no row for a phase that produced nothing', () => {
     renderContentParts({ ...baseProps, content: phaseContent() });
@@ -1619,6 +2157,25 @@ describe('ContentParts integration: lane groups backed by one agent', () => {
       'agent_a',
       'agent_b____1',
     ]);
+    /** This app can branch, so the package's header gets the hook that does it. */
+    expect(headers.map((header) => header.getAttribute('data-branch'))).toEqual(['true', 'true']);
+  });
+
+  it('only lets a later part in the same lane settle an artifact text part', () => {
+    const artifact = ':::artifact{identifier="report" title="Report" type="text/html"}';
+    const frame = (parts: TMessageContentParts[]) => (
+      <RecoilRoot>
+        <ContentParts {...baseProps} isSubmitting content={parts} />
+      </RecoilRoot>
+    );
+    const primary = inLane(makeTextPart(artifact), 'agent_a');
+    const other = inLane(makeTextPart('Other model text'), 'agent_b____1');
+    const { rerender } = render(frame([primary, other]));
+    expect(screen.getByText(artifact)).not.toHaveAttribute('data-next-type');
+
+    rerender(frame([primary, other, inLane(makeTextPart('Same model text'), 'agent_a')]));
+    expect(screen.getByText(artifact)).toHaveAttribute('data-next-type', ContentTypes.TEXT);
+    expect(screen.getByText('Other model text')).not.toHaveAttribute('data-next-type');
   });
 
   it('keeps lane attribution when a phase marker leaves one agent per slice', () => {
@@ -1839,7 +2396,11 @@ describe('ContentParts — live activity fold', () => {
     });
 
     expect(screen.queryByTestId('activity-phase-card')).toBeNull();
-    expect(screen.getByTestId('compact-reasoning')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^com_ui_thinking\b/ })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.getByText('Weighing the refs.')).toBeVisible();
   });
 
   it('holds the block at one row from a thought through the calls that follow it', () => {
@@ -2229,7 +2790,7 @@ describe('ContentParts — live activity fold', () => {
 });
 
 describe('fold paths in parallel columns', () => {
-  it('marks real lane boundaries and selects the header owning each output', () => {
+  it('marks real lane boundaries and keeps lane rows off the fold trunk', () => {
     const { container } = render(
       <div data-fold-root="">
         <div data-fold-panel="">
@@ -2267,12 +2828,45 @@ describe('fold paths in parallel columns', () => {
       ({ top: 300, height: 20 }) as DOMRect;
     screen.getByTestId('lane-glyph-1').getBoundingClientRect = () =>
       ({ top: 50, height: 20 }) as DOMRect;
+    /** Lane rows are not branches of the fold, which keeps its trunk dark over them. */
     const cache = new WeakMap<Element, Element[]>();
-    expect(litFoldPath(root, screen.getByTestId('lane-output-0'), 350, cache)).toEqual([
-      { rail, length: 268, end: true },
-    ]);
-    expect(litFoldPath(root, screen.getByTestId('lane-output-1'), 350, cache)).toEqual([
-      { rail, length: 18, end: true },
-    ]);
+    expect(litFoldPath(root, screen.getByTestId('lane-output-0'), 350, cache)).toEqual([]);
+    expect(litFoldPath(root, screen.getByTestId('lane-output-1'), 350, cache)).toEqual([]);
+  });
+});
+
+describe('generated single-call hierarchy', () => {
+  const baseProps = {
+    messageId: 'single-tool',
+    isCreatedByUser: false,
+    isLast: true,
+    isSubmitting: false,
+    showThinking: false,
+    isLatestMessage: true,
+  };
+  it('opens a single MCP result directly without a second group header', () => {
+    const title = 'Opened the model page';
+    const child = {
+      type: ContentTypes.ACTIVITY_LABEL,
+      activity_label: title,
+      pending: false,
+    } as TMessageContentParts;
+    renderContentParts({
+      ...baseProps,
+      content: [makeMcpToolCall('only'), child, makePhasePart(0, 2, title)],
+    });
+    fireEvent.click(screen.getByRole('button', { name: title }));
+    expect(
+      within(screen.getByTestId('activity-phase-panel')).queryByRole('button', { name: title }),
+    ).not.toBeInTheDocument();
+  });
+  it('keeps multiple MCP calls under their generated phase', () => {
+    const title = 'Opened both model pages';
+    renderContentParts({
+      ...baseProps,
+      content: [makeMcpToolCall('first'), makeMcpToolCall('second'), makePhasePart(0, 2, title)],
+    });
+    fireEvent.click(screen.getByRole('button', { name: title }));
+    expect(screen.getByRole('button', { name: /Ran 2 actions/ })).toBeInTheDocument();
   });
 });

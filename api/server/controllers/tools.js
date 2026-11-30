@@ -52,7 +52,6 @@ const verifyWebSearchAuth = async (req, res) => {
       userId,
       loadAuthValues,
       webSearchConfig,
-      throwError: false,
     });
 
     return res.status(200).json({
@@ -161,7 +160,6 @@ const callTool = async (req, res) => {
     const { loadedTools } = await loadTools({
       user: req.user.id,
       tools: [toolId],
-      functions: true,
       options: {
         req,
         returnMetadata: true,

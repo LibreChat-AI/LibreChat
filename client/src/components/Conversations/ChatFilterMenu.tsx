@@ -2,8 +2,13 @@ import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { BookmarkFilledIcon, BookmarkIcon } from '@radix-ui/react-icons';
-import { TooltipAnchor, buttonVariants, usePopoverZIndex } from '@librechat/client';
 import { alternateName, PermissionTypes, Permissions } from 'librechat-data-provider';
+import {
+  TooltipAnchor,
+  buttonVariants,
+  disabledInkClasses,
+  usePopoverZIndex,
+} from '@librechat/client';
 import {
   Archive,
   ArrowDownAZ,
@@ -53,6 +58,7 @@ import {
   updatedRangeAtom,
 } from './facets';
 import { useGetConversationTags, useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import MinimalIcon from '~/components/Endpoints/MinimalIcon';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -68,9 +74,9 @@ const groupLabelClassName = 'px-2 pb-1 pt-1.5 text-xs font-medium text-text-seco
 /** Keeps every row's label on the same x, checked or not. */
 const CheckSlot = ({ checked }: { checked: boolean }) =>
   checked ? (
-    <Check className="text-text-primary ml-auto size-4 shrink-0" aria-hidden="true" />
+    <Check className="text-text-primary ms-auto size-4 shrink-0" aria-hidden="true" />
   ) : (
-    <span className="ml-auto size-4 shrink-0" aria-hidden="true" />
+    <span className="ms-auto size-4 shrink-0" aria-hidden="true" />
   );
 
 type ChoiceProps = {
@@ -151,9 +157,10 @@ const PropertyRow = ({
   children,
 }: PropertyRowProps) => {
   const zIndex = usePopoverZIndex();
+  const submenuSide = inlineSide(useDirection(), 'end');
 
   return (
-    <Ariakit.MenuProvider placement="right-start" focusLoop={true}>
+    <Ariakit.MenuProvider placement={`${submenuSide}-start`} focusLoop={true}>
       <Ariakit.MenuButton
         render={<Ariakit.MenuItem />}
         data-testid={testId}
@@ -163,10 +170,13 @@ const PropertyRow = ({
           {icon}
         </span>
         <span className="shrink-0">{label}</span>
-        <span className="text-text-secondary ml-auto flex min-w-0 items-center gap-1.5 pl-4">
+        <span className="text-text-secondary ms-auto flex min-w-0 items-center gap-1.5 ps-4">
           {valueIcon}
           <span className="truncate">{value}</span>
-          <ChevronRight className="text-text-tertiary size-4 shrink-0" aria-hidden="true" />
+          <ChevronRight
+            className="text-text-tertiary size-4 shrink-0 rtl:-scale-x-100"
+            aria-hidden="true"
+          />
         </span>
       </Ariakit.MenuButton>
       <Ariakit.Menu
@@ -250,7 +260,7 @@ const BookmarkChoices = memo(() => {
               )}
             </span>
             <span className="truncate">{bookmark.tag}</span>
-            <span className="text-text-tertiary ml-auto shrink-0 text-xs tabular-nums">
+            <span className="text-text-tertiary ms-auto shrink-0 text-xs tabular-nums">
               {bookmark.count}
             </span>
           </Ariakit.MenuItem>
@@ -334,14 +344,74 @@ const EndpointLimitNote = ({ limit }: { limit: number }) => {
   );
 };
 
+type EndpointsStatusProps = {
+  failed: boolean;
+  fetching: boolean;
+  onRetry: () => void;
+};
+
+/**
+ * Stands in for the endpoint list until it arrives. The endpoints query never refetches
+ * on its own (`staleTime: Infinity`, no refetch on mount), so a failed first load would
+ * otherwise leave this submenu empty until a reload. Retry stays mounted, disabled, while
+ * its request runs, so the keyboard focus it holds is not dropped.
+ */
+const EndpointsStatus = ({ failed, fetching, onRetry }: EndpointsStatusProps) => {
+  const localize = useLocalize();
+  const loading = !failed || fetching;
+  return (
+    <>
+      <Ariakit.MenuItem
+        disabled={true}
+        accessibleWhenDisabled={true}
+        className={cn(itemClassName, 'text-text-secondary cursor-default')}
+        data-testid="chat-filter-endpoints-status"
+      >
+        <span className="text-xs" aria-live="polite">
+          {localize(
+            loading ? 'com_ui_endpoint_filter_loading' : 'com_ui_endpoint_filter_load_error',
+          )}
+        </span>
+      </Ariakit.MenuItem>
+      {failed && (
+        <Ariakit.MenuItem
+          hideOnClick={false}
+          disabled={fetching}
+          accessibleWhenDisabled={true}
+          onClick={onRetry}
+          className={cn(
+            itemClassName,
+            'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
+            disabledInkClasses,
+          )}
+        >
+          <RotateCcw className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">{localize('com_ui_retry')}</span>
+        </Ariakit.MenuItem>
+      )}
+    </>
+  );
+};
+
 /** The endpoints this deployment actually serves, named the way the rest of the app
  *  names them. A chat matches if it used any of the chosen ones. */
 const EndpointFacet = memo(() => {
   const localize = useLocalize();
   const selected = useAtomValue(endpointFilterAtom);
   const toggleEndpoint = useSetAtom(toggleEndpointFilterAtom);
-  const { data: endpointsConfig } = useGetEndpointsQuery();
+  const {
+    data: endpointsConfig,
+    errorUpdatedAt,
+    isFetching,
+    isInitialLoading,
+    refetch,
+  } = useGetEndpointsQuery();
   const { limit, maxNameLength, atLimit } = useEndpointFilterLimit(selected.length);
+  /** A refetch without data puts the query back to `loading` and clears its error, so
+   *  whether a load failed is read from when it last did. Cached endpoints are listed
+   *  even when a later refetch failed. */
+  const failed = errorUpdatedAt > 0;
+  const pending = endpointsConfig == null && (failed || isInitialLoading);
 
   const endpoints = useMemo(
     () =>
@@ -391,6 +461,9 @@ const EndpointFacet = memo(() => {
             disabled={atLimit && !selected.includes(endpoint.value)}
           />
         ))}
+        {pending && (
+          <EndpointsStatus failed={failed} fetching={isFetching} onRetry={() => refetch()} />
+        )}
         {atLimit && limit != null && <EndpointLimitNote limit={limit} />}
       </Ariakit.MenuGroup>
     </PropertyRow>
@@ -869,7 +942,7 @@ const ChatFilterMenu = () => {
             <ListFilter aria-hidden="true" className="size-4" />
             {totalCount > 0 && (
               <span
-                className="bg-text-primary absolute top-0.5 right-0.5 size-1.5 rounded-full"
+                className="bg-text-primary absolute inset-e-0.5 top-0.5 size-1.5 rounded-full"
                 aria-hidden="true"
               />
             )}
@@ -902,6 +975,7 @@ const ChatFilterMenu = () => {
               buttonVariants({ variant: 'ghost', size: 'xs' }),
               'text-text-secondary cursor-pointer font-medium outline-hidden',
               'aria-disabled:hover:text-text-secondary aria-disabled:opacity-50',
+              'theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
               'data-[active-item]:bg-surface-hover data-[active-item]:text-text-primary',
             )}
           >

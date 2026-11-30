@@ -1,22 +1,16 @@
 import { Suspense, useMemo, Fragment } from 'react';
-import { useRecoilValue } from 'recoil';
 import { DelayedRender } from '@librechat/client';
 import { ContentTypes } from 'librechat-data-provider';
-import type {
-  Agents,
-  TMessage,
-  TAttachment,
-  SearchResultData,
-  TMessageContentParts,
-} from 'librechat-data-provider';
+import { MessagePartIndex } from '@librechat/chat/react';
+import type { Agents, TMessage, TAttachment, SearchResultData } from 'librechat-data-provider';
 import type { ReactNode, ReactElement } from 'react';
 import { ErrorSourceProvider } from '~/components/Messages/Content/Error/source';
-import { MessageContext, SearchContext, useMessageContext } from '~/Providers';
+import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import { ErrorMessage, UnfinishedMessage } from './MessageContent';
 import { cn, mapAttachments } from '~/utils';
+import { SearchContext } from '~/Providers';
 import MarkdownLite from './MarkdownLite';
 import { AgentUpdate } from './Parts';
-import store from '~/store';
 import Part from './Part';
 
 /**
@@ -39,14 +33,13 @@ const SearchContent = ({
   /** Author icon + label re-rendered before content that resumes after an inline steer. */
   authorHeader?: ReactNode;
 }) => {
-  const enableUserMsgMarkdown = useRecoilValue(store.enableUserMsgMarkdown);
-  const messageContext = useMessageContext();
+  const { enableUserMsgMarkdown } = useMessagePartsHost().useUserTextPreferences();
   const { messageId } = message;
 
   const attachmentMap = useMemo(() => mapAttachments(attachments ?? []), [attachments]);
 
   if (Array.isArray(message.content) && message.content.length > 0) {
-    const parts = message.content.filter((part): part is TMessageContentParts => part != null);
+    const parts = message.content.filter((part) => part != null);
     /** Active agent from the latest preceding AGENT_UPDATE: post-steer content
      *  after a handoff belongs to that agent, not the message-level author.
      *  Captured BEFORE the current part's own handoff applies, mirroring
@@ -55,9 +48,11 @@ const SearchContent = ({
     return (
       <ErrorSourceProvider message={message}>
         <SearchContext.Provider value={{ searchResults }}>
-          {parts.map((part: TMessageContentParts, idx: number) => {
+          {parts.map((part, idx) => {
             const toolCallId =
-              (part?.[ContentTypes.TOOL_CALL] as Agents.ToolCall | undefined)?.id ?? '';
+              part.type === ContentTypes.TOOL_CALL
+                ? ((part.tool_call as Agents.ToolCall | undefined)?.id ?? '')
+                : '';
             const partAttachments = attachmentMap[toolCallId];
             const resumesAfterSteer =
               authorHeader != null &&
@@ -79,16 +74,13 @@ const SearchContent = ({
               />
             );
             /** An error part resolves the agent a handoff made active from its own position,
-             *  which it reads from `MessageContext`; persisted content is compacted, so `idx` is
+             *  which it reads from the message context; persisted content is compacted, so `idx` is
              *  that position in `message.content`. */
             const rendered: ReactElement =
               part.type === ContentTypes.ERROR ? (
-                <MessageContext.Provider
-                  key={`display-${messageId}-${idx}`}
-                  value={{ ...messageContext, partIndex: idx }}
-                >
+                <MessagePartIndex key={`display-${messageId}-${idx}`} index={idx}>
                   {partElement}
-                </MessageContext.Provider>
+                </MessagePartIndex>
               ) : (
                 partElement
               );

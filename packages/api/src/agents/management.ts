@@ -4,15 +4,15 @@ import type {
   AgentSubagentGraphEdge,
   AgentSubagentsConfig,
 } from 'librechat-data-provider';
-import { agentCreateSchema, agentUpdateSchema } from './validation';
+import { agentCreateSchema, agentUpdateSchema, toolOptionsSchema } from './validation';
 
 const MAX_LIST_LIMIT = 100;
 const DEFAULT_LIST_LIMIT = 20;
 const MAX_CURSOR_LENGTH = 512;
 
 /**
- * `instructionsPrompt` (the Builder's link to a native prompt group) is a Builder-only
- * feature in this slice: the Management API never accepts or returns it, so every
+ * `instructionsPrompt` (the Builder's link to a native or Langfuse prompt group) is a
+ * Builder-only feature in this slice: the Management API never accepts or returns it, so every
  * Management type and schema below omits the field entirely, the same way an unknown
  * top-level field is rejected rather than silently stripped (see the note above
  * `agentManagementCreateSchema`).
@@ -106,7 +106,6 @@ export type AgentManagementError = {
  */
 export const agentManagementCreateSchema: z.ZodType<
   AgentManagementCreate,
-  z.ZodTypeDef,
   AgentManagementCreateInput
 > = agentCreateSchema.omit({ instructionsPrompt: true }).extend({ model: z.string() }).strict();
 export const agentManagementUpdateSchema: z.ZodType<AgentManagementUpdate> = agentUpdateSchema
@@ -143,7 +142,7 @@ const agentManagementCursorSchema = z
     }
   });
 
-export const agentManagementListSchema: z.ZodType<AgentManagementList, z.ZodTypeDef, unknown> = z
+export const agentManagementListSchema: z.ZodType<AgentManagementList, unknown> = z
   .object({
     limit: z.coerce.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
     cursor: agentManagementCursorSchema.optional(),
@@ -175,7 +174,9 @@ const agentManagementGraphResponseSchema: z.ZodType<AgentSubagentGraph> = z
 const agentManagementSubagentsResponseSchema: z.ZodType<AgentSubagentsConfig | undefined> = z
   .object({
     enabled: z.boolean().optional(),
+    graphsEnabled: z.boolean().optional(),
     allowSelf: z.boolean().optional(),
+    shareFiles: z.boolean().optional(),
     agent_ids: z.array(z.string()).optional(),
     graphs: z.array(agentManagementGraphResponseSchema).optional(),
   })
@@ -194,6 +195,8 @@ export const agentManagementResponseSchema: z.ZodType<AgentManagementResponse> =
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
     subagents: agentManagementSubagentsResponseSchema,
+    // Legacy records remain readable; write and execution ceilings are enforced separately.
+    tool_options: z.record(z.string(), toolOptionsSchema).optional(),
   })
   .strict();
 
@@ -276,6 +279,7 @@ export function projectAgentManagementResponse(
   return agentManagementResponseSchema.parse({
     id: source.id,
     provider: source.provider,
+    sdk_runtime: source.sdk_runtime,
     model: source.model,
     version: getVersion(source),
     createdAt: toTimestamp(source.createdAt),
@@ -290,6 +294,7 @@ export function projectAgentManagementResponse(
     skills_enabled: source.skills_enabled,
     skill_authoring_enabled: source.skill_authoring_enabled,
     skills_scope: source.skills_scope,
+    text_only: source.text_only,
     memory_scope: source.memory_scope,
     agent_ids: source.agent_ids,
     edges: source.edges,

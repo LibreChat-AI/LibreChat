@@ -68,39 +68,11 @@ export interface CodeExecutionContext {
     maxCommandTimeoutMs?: number;
     /** Edit features the worker negotiated with the Code API. Omitted by older workers. */
     editFileFeatures?: WorkspaceEditFileFeature[];
+    /** The worker negotiated detached commands and the environment has not opted out. */
+    detachedCommands?: boolean;
     instructions?: CodeWorkspaceDescriptor['instructions'];
     environment?: CodeWorkspaceDescriptor['environment'];
   };
-}
-
-/** Removes live capability data before a workspace binding is persisted. */
-export function getCodeWorkspaceSelections(
-  contexts: Array<
-    | Pick<CodeExecutionContext, 'environmentId' | 'environmentType' | 'codeWorkspace'>
-    | null
-    | undefined
-  >,
-): CodeWorkspaceSelection[] | undefined {
-  const selections = new Map<string, CodeWorkspaceSelection>();
-  for (const context of contexts) {
-    const workspace = context?.codeWorkspace;
-    if (
-      context?.environmentType !== 'attached' ||
-      context.environmentId == null ||
-      workspace == null ||
-      workspace.environmentId !== context.environmentId
-    ) {
-      continue;
-    }
-    selections.set(workspace.environmentId, {
-      environmentId: workspace.environmentId,
-      workspaceId: workspace.workspaceId,
-      ...(workspace.checkout == null ? {} : { checkout: workspace.checkout }),
-      ...(workspace.agentIds == null ? {} : { agentIds: [...workspace.agentIds] }),
-    });
-  }
-  if (selections.size === 0) return undefined;
-  return [...selections.values()].sort((a, b) => a.environmentId.localeCompare(b.environmentId));
 }
 
 type CodeExecutionApprovalAgent = {

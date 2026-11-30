@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { getE2EUser } from '../../../setup/user';
@@ -18,6 +17,7 @@ import {
   sendMessageAndWaitForCompletion,
 } from '../helpers';
 import { openConversationMenu, openSidebar } from './sidebar';
+import { expect, test } from '../fixtures';
 
 const userEmail = getE2EUser().email;
 const now = () => new Date();
@@ -145,6 +145,89 @@ test.describe('unseen replies', () => {
     const match = (await page.title()).match(/^\((\d+)\)/);
     return match ? Number(match[1]) : 0;
   }
+
+  test('counts a collapsed project reply at startup @scenario:collapsed-project-reply-at-startup', async ({
+    page,
+  }) => {
+    const id = conversationId();
+    const stamp = now().toISOString();
+    const row = {
+      conversationId: id,
+      title: 'Reply inside a collapsed project',
+      chatProjectId: randomUUID(),
+      lastResponseAt: stamp,
+      updatedAt: stamp,
+      endpoint: 'openAI',
+    };
+    await enableUnseenBadge(page);
+    await page.route(
+      (url) => url.pathname === '/api/convos',
+      async (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        const scoped = params.has('projectId') || params.has('pinned');
+        await route.fulfill({ json: { conversations: scoped ? [] : [row], nextCursor: null } });
+      },
+    );
+    await page.goto(NEW_CHAT_PATH);
+    await openSidebar(page);
+    await expect.poll(() => titleCount(page)).toBe(1);
+    await expect(page.getByTestId('convo-item').filter({ hasText: row.title })).toHaveCount(0);
+  });
+
+  test('an unrelated reply gets its unread dot while open history is pending @scenario:away-batch', async ({
+    page,
+  }) => {
+    const first = conversationId();
+    const second = conversationId();
+    const firstTitle = `Open history ${first}`;
+    const secondTitle = `Independent reply ${second}`;
+    const release = Promise.withResolvers<void>();
+    try {
+      await seedConversation(first, firstTitle);
+      await seedReplyMessage(first, firstTitle);
+      await seedConversation(second, secondTitle);
+      await enableUnseenBadge(page);
+      await serveReplyNotificationConfig(page, { pollIntervalMs: 10_000, pollLimit: 7 });
+      await page.goto(`/c/${first}`);
+      await expect(page.getByText(`Earlier reply ${firstTitle}`, { exact: true })).toBeVisible();
+      await openSidebar(page);
+      const row = page.getByTestId('convo-item').filter({ hasText: secondTitle });
+      await expect(row).toBeVisible();
+      const dot = row.locator('span[aria-hidden="true"].bg-status-info');
+      await expect(dot).toHaveCount(0);
+      const stamp = now().toISOString();
+      await page.route(
+        (url) => url.pathname === '/api/convos' && url.searchParams.get('limit') === '7',
+        (route) =>
+          route.fulfill({
+            json: {
+              conversations: [first, second].map((id) => ({
+                conversationId: id,
+                lastResponseAt: stamp,
+              })),
+              nextCursor: null,
+            },
+          }),
+      );
+      const history = page.waitForRequest(
+        (request) => new URL(request.url()).pathname === `/api/messages/${first}`,
+      );
+      await page.route(
+        (url) => url.pathname === `/api/messages/${first}`,
+        async (route) => {
+          await release.promise;
+          await route.continue();
+        },
+      );
+      await unfocus(page);
+      await history;
+      await expect(dot).toBeVisible();
+    } finally {
+      release.resolve();
+      await cleanup(first);
+      await cleanup(second);
+    }
+  });
 
   test('opening a conversation clears its dot and the title count @scenario:open-conversation-clears-dot-and-title-count', async ({
     page,
@@ -491,6 +574,7 @@ test.describe('unseen replies', () => {
     const id = conversationId();
     const title = `Withheld reply ${id.slice(0, 8)}`;
     const replyAt = new Date(Date.now() - 2_000);
+    let completedReplyAt: Date;
     await page.addInitScript(() => {
       const constructions: string[] = [];
       const calls: string[] = [];
@@ -506,8 +590,8 @@ test.describe('unseen replies', () => {
         }
         close() {}
         onclick: (() => void) | null = null;
-        constructor() {
-          constructions.push('notification');
+        constructor(_title: string, options?: NotificationOptions) {
+          constructions.push(options?.tag ?? '');
         }
       }
       Object.defineProperty(window, 'Notification', {
@@ -568,12 +652,29 @@ test.describe('unseen replies', () => {
         await selectMockEndpoint(second, MOCK_ENDPOINTS[0]);
         await second.bringToFront();
         await unfocus(page);
+        const acknowledged = second.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === '/api/convos/seen' &&
+            response.request().method() === 'POST',
+        );
         await sendMessageAndWaitForCompletion(second, `E2E_REPLY:withheld-${id.slice(0, 8)}`);
-        await restoreUnreadBaseline(id, now(), replyAt);
+        /* The reply tab acknowledges the reply it just rendered. Restoring the unread baseline
+         * before that write lands is overwritten by it, and the first tab then polls a
+         * conversation the server considers read, so its dot never appears. */
+        await acknowledged;
+        const completed = await readConversation(id);
+        if (completed?.lastResponseAt == null) throw new Error('Reply timestamp was not saved');
+        completedReplyAt = new Date(completed.lastResponseAt);
+        await restoreUnreadBaseline(id, completedReplyAt, replyAt);
       } finally {
         await second.evaluate(() => window.dispatchEvent(new Event('blur'))).catch(() => {});
         await second.close();
       }
+      /* The reply tab may collapse the shared sidebar; observe the arrival before granting. */
+      await openSidebar(page);
+      await expect(row.locator('span[aria-hidden="true"].bg-status-info')).toBeVisible({
+        timeout: 45_000,
+      });
       await expect
         .poll(() =>
           page.evaluate(
@@ -589,23 +690,19 @@ test.describe('unseen replies', () => {
           window as Window & { __grantNotificationPermission: () => void }
         ).__grantNotificationPermission();
       });
-      await restoreUnreadBaseline(id, now(), replyAt);
-      /* `sidebarExpanded` is stored per browser, so the reply tab's own mobile shell closed this
-         list while it was open. Looking at the list again is what a reader does, and it is where
-         the dot has to show. */
-      await openSidebar(page);
-      await expect(row.locator('span[aria-hidden="true"].bg-status-info')).toBeVisible({
-        timeout: 45_000,
-      });
+      await restoreUnreadBaseline(id, completedReplyAt, replyAt);
+      /* Other scenarios leave unseen history for this user; only this reply must notify once. */
       await expect
         .poll(() =>
           page.evaluate(
-            () =>
-              (window as Window & { __notificationConstructions: string[] })
-                .__notificationConstructions,
+            (conversationId) =>
+              (
+                window as Window & { __notificationConstructions: string[] }
+              ).__notificationConstructions.filter((tag) => tag === conversationId),
+            id,
           ),
         )
-        .toEqual(['notification']);
+        .toEqual([id]);
     } finally {
       await cleanup(id);
     }

@@ -29,6 +29,35 @@ export type SubagentTriggerProjection = {
   expectedActionToolName?: string;
 };
 
+type MessageTriggerEvent = { type: string; occurredAt: Date };
+
+type MessageTriggerFields = {
+  actor: string;
+  bot?: boolean;
+  url?: string;
+  title?: string;
+  state?: string;
+  text?: string;
+  sha?: string;
+  branch?: string;
+  labels?: string[];
+};
+
+/** What an outside event was about. See `tTriggerDetailSchema` for each field. */
+export type MessageTriggerDetail = MessageTriggerFields & {
+  repo: string;
+  number: number;
+  more?: Array<MessageTriggerEvent & MessageTriggerFields>;
+};
+
+/** What started a turn no person sent. See `tMessageTriggerSchema` for the form a client reads. */
+export type MessageTrigger = {
+  event: MessageTriggerEvent;
+  subject?: { kind: string; id: string };
+  origin?: { event: MessageTriggerEvent };
+  detail?: MessageTriggerDetail;
+};
+
 /** Server-private durable receipt for one parent-to-child control invocation. */
 export interface ISubagentTaskControlReceipt {
   invocationId: string;
@@ -46,6 +75,8 @@ export interface ISubagentTaskControlReceipt {
 
 // @ts-ignore
 export interface IMessage extends Document {
+  /** Public content capture version and expected terminal watermark; never a transcript. */
+  subagentContent?: { version: 1; throughSequence?: number; deleted?: boolean };
   messageId: string;
   conversationId: string;
   user: string;
@@ -68,11 +99,13 @@ export interface IMessage extends Document {
   /** True when the complete stored row came from outside the model. */
   isUserSubmitted?: boolean;
   /** JSON pointers to caller-authored fields in an otherwise mixed model response. */
+  artifactRevisions?: Record<string, number>;
   userSubmittedPaths?: string[];
   /** Exact HITL message fields stored at caller-authored paths in a mixed response. */
   userSubmittedMessageFieldPaths?: UserSubmittedMessageFieldPath[];
   isTemporary?: boolean;
   unfinished?: boolean;
+  snapshotOwner?: { streamId: string; createdAt: number; version: number };
   error?: boolean;
   finish_reason?: string;
   feedback?: {
@@ -80,6 +113,7 @@ export interface IMessage extends Document {
     tag: TFeedbackTag | undefined;
     text?: string;
   };
+  langfuseCentralTraceExportEnabled?: boolean;
   langfuseSampled?: boolean;
   langfuseDestinationIds?: string[];
   /** The run whose trace this response reports, when that run's id is not the message's own (a failed turn's error row). */
@@ -106,7 +140,7 @@ export interface IMessage extends Document {
   /** Server-private bounded rendering projection derived once at child settlement. */
   subagentActivityProjection?: {
     taskId: string;
-    version: 1;
+    version: 1 | 2;
     activityJson: string;
     truncated: boolean;
   };
@@ -127,6 +161,7 @@ export interface IMessage extends Document {
     controlReceipts?: ISubagentTaskControlReceipt[];
   };
   subagentTriggerProjection?: SubagentTriggerProjection;
+  trigger?: MessageTrigger;
   contextMeta?: Partial<IAgentEventActorContextMeta>;
   attachments?: unknown[];
   /** Skills the user invoked manually via the `$` popover on this turn. UI-only metadata for `SkillPills`. */

@@ -1,32 +1,10 @@
-import fs from 'fs';
-import path from 'path';
+import { hash } from 'bcryptjs';
+import { randomBytes } from 'node:crypto';
 import { MongoClient, ObjectId } from 'mongodb';
 import type { Db } from 'mongodb';
+import { getMongoUri } from '../../setup/env';
 
-const DEFAULT_MONGO_URI = 'mongodb://127.0.0.1:27017/LibreChat-e2e';
-
-/**
- * e2e/setup/start-server.js writes the active Mongo URI (memory-Mongo port included)
- * here on boot. It honors `E2E_RUNTIME_ENV_PATH`, so resolve the same override the
- * server used before falling back to the default location.
- */
-function getRuntimeEnvPath(): string {
-  return (
-    process.env.E2E_RUNTIME_ENV_PATH ?? path.resolve(__dirname, '../.test-results/runtime-env.json')
-  );
-}
-
-function getMongoUri(): string {
-  try {
-    const env = JSON.parse(fs.readFileSync(getRuntimeEnvPath(), 'utf8')) as { MONGO_URI?: string };
-    if (env.MONGO_URI) {
-      return env.MONGO_URI;
-    }
-  } catch {
-    /* fall through to env/default */
-  }
-  return process.env.MONGO_URI ?? DEFAULT_MONGO_URI;
-}
+export { getMongoUri };
 
 async function resolveUserId(db: Db, userEmail: string): Promise<string> {
   const user = await db.collection('users').findOne({ email: userEmail });
@@ -81,6 +59,38 @@ export async function deleteConversations(conversationIds: string[]): Promise<vo
   });
 }
 
+/** Seed sidebar projects and return their IDs for targeted cleanup. */
+export async function seedProjects(userEmail: string, names: string[]): Promise<string[]> {
+  return withMongo(async (db) => {
+    const user = await resolveUserId(db, userEmail);
+    const now = new Date();
+    const result = await db.collection('chatprojects').insertMany(
+      names.map((name) => ({
+        name,
+        user,
+        description: '',
+        instructions: '',
+        contextRevision: 0,
+        file_ids: [],
+        conversationCount: 0,
+        lastConversationAt: null,
+        lastConversationId: null,
+        createdAt: now,
+        updatedAt: now,
+      })),
+    );
+    return Object.values(result.insertedIds).map((id) => id.toHexString());
+  });
+}
+
+export async function deleteProjects(projectIds: string[]): Promise<void> {
+  await withMongo((db) =>
+    db
+      .collection('chatprojects')
+      .deleteMany({ _id: { $in: projectIds.map((id) => new ObjectId(id)) } }),
+  );
+}
+
 export interface SeedMessage {
   messageId: string;
   parentMessageId: string;
@@ -92,9 +102,15 @@ export interface SeedMessage {
   content?: Record<string, unknown>[];
   /** Why the turn stopped; the hover Continue is offered only for some values. */
   finish_reason?: string;
+  /** A turn the server left incomplete, such as one that ran out of agent steps. */
+  unfinished?: boolean;
   model?: string;
   /** Attachments on the turn, as the client renders them (an image opens the lightbox). */
   files?: Record<string, unknown>[];
+  /** Tool attachments on the turn, such as the web search results behind its sources. */
+  attachments?: Record<string, unknown>[];
+  /** What the server recorded about the turn, such as the tokens a reply used. */
+  metadata?: Record<string, unknown>;
 }
 
 /**
@@ -115,7 +131,7 @@ export async function seedMessages(
       user: userId,
       endpoint: 'openAI',
       error: false,
-      unfinished: false,
+      unfinished: message.unfinished ?? false,
       createdAt: new Date(start + index * 1000),
       updatedAt: new Date(start + index * 1000),
       __v: 0,
@@ -136,6 +152,14 @@ export async function clearUserConversations(userEmail: string): Promise<void> {
   await withMongo(async (db) => {
     const userId = await resolveUserId(db, userEmail);
     await db.collection('conversations').deleteMany({ user: userId });
+  });
+}
+
+/** Clears every project for the user, which other specs create and leave in the sidebar. */
+export async function clearUserProjects(userEmail: string): Promise<void> {
+  await withMongo(async (db) => {
+    const userId = await resolveUserId(db, userEmail);
+    await db.collection('chatprojects').deleteMany({ user: userId });
   });
 }
 
@@ -200,4 +224,22 @@ export async function deleteUserByEmail(userEmail: string): Promise<void> {
     ]);
     await db.collection('users').deleteOne({ _id: user._id });
   });
+}
+
+/** Test-only recovery credential, independent of the public reset request response. */
+export async function seedPasswordReset(userEmail: string): Promise<string> {
+  const token = randomBytes(32).toString('hex');
+  const tokenHash = await hash(token, 4);
+  await withMongo(async (db) => {
+    const userId = new ObjectId(await resolveUserId(db, userEmail));
+    await db.collection('tokens').insertOne({
+      userId,
+      email: userEmail.toLowerCase(),
+      type: 'password_reset',
+      token: tokenHash,
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 900_000),
+    });
+  });
+  return token;
 }

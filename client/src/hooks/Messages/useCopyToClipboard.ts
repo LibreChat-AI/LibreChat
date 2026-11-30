@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import copy from 'copy-to-clipboard';
 import { useRecoilValue } from 'recoil';
+import { parseWakeupMessage } from '@librechat/chat';
 import { ContentTypes, SearchResultData } from 'librechat-data-provider';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { TMessage, StoredContentPart } from 'librechat-data-provider';
 import type { MarkdownVariant, RichTextMode } from '~/utils/richtext';
 import {
   SPAN_REGEX,
@@ -11,7 +12,6 @@ import {
   STANDALONE_PATTERN,
   INVALID_CITATION_REGEX,
 } from '~/utils/citations';
-import { parseWakeupMessage } from '~/components/Chat/Messages/Content/Parts/wakeup';
 import { markdownToHtml } from '~/utils/richtext';
 import store from '~/store';
 
@@ -44,7 +44,7 @@ type ClipboardSource = Partial<Pick<TMessage, 'text' | 'content'>> & {
   richText?: RichTextMode;
 };
 
-function getPartText(part: TMessageContentParts): string {
+function getPartText(part: StoredContentPart): string {
   if (part?.type !== ContentTypes.TEXT) {
     return '';
   }
@@ -67,12 +67,6 @@ function getMessageParts({ text, content }: Partial<Pick<TMessage, 'text' | 'con
   }
 
   return parts;
-}
-
-export function serializeMessageForClipboard(
-  source: Partial<Pick<TMessage, 'text' | 'content'>>,
-): string {
-  return getMessageParts(source).join('\n');
 }
 
 type CitationSegment = {

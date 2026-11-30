@@ -13,6 +13,8 @@ import {
   getUserFacingProviderError,
   isFatalAgentInitializationError,
   getAgentErrorMetadata,
+  AgentNotFoundError,
+  AgentModelPolicyError,
   AGENT_ATTACHMENT_LIMIT_EXCEEDED,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
   isStepLimitError,
@@ -22,9 +24,22 @@ import {
 import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from '~/mcp/errors';
 import { createTerminalRunErrorObserver } from './failures/terminal';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
+import { assertToolOptionsWithinLimits } from './options';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 
 describe('isFatalAgentInitializationError', () => {
+  it('never downgrades a persisted option-limit violation to optional-tool fallback', () => {
+    let error;
+    try {
+      assertToolOptionsWithinLimits({ ['q' + '_mcp_z'.repeat(4000)]: {} });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(RangeError);
+    expect(isFatalAgentInitializationError(error)).toBe(true);
+    expect(isFatalAgentInitializationError(error, { allowExpectedMCPFallback: true })).toBe(true);
+  });
+
   it.each([
     new OpenIDReauthRequiredError('Please sign in again'),
     new MCPAuthenticationRejectedError('private-mcp', false),
@@ -122,6 +137,44 @@ describe('LangChain provider error text', () => {
       expect(resolveLangChainError(error)).toBe(JSON.stringify({ type }));
     });
 
+    it('carries the provider message as info when the caller allows it', () => {
+      const error = Object.assign(
+        new Error(
+          `429 Budget exhausted, ask the service desk${troubleshooting('MODEL_RATE_LIMIT')}`,
+        ),
+        { lc_error_code: 'MODEL_RATE_LIMIT' },
+      );
+      expect(resolveLangChainError(error, { includeProviderMessage: true })).toBe(
+        JSON.stringify({
+          type: ErrorTypes.MODEL_RATE_LIMIT,
+          info: 'Budget exhausted, ask the service desk',
+        }),
+      );
+      expect(resolveLangChainError(error)).toBe(
+        JSON.stringify({ type: ErrorTypes.MODEL_RATE_LIMIT }),
+      );
+    });
+
+    it('applies the caller formatter and omits info that ends up empty', () => {
+      const error = Object.assign(new Error('429 secret'), { lc_error_code: 'MODEL_RATE_LIMIT' });
+      expect(
+        resolveLangChainError(error, {
+          includeProviderMessage: true,
+          formatProviderMessage: (text) => text.toUpperCase(),
+        }),
+      ).toBe(JSON.stringify({ type: ErrorTypes.MODEL_RATE_LIMIT, info: 'SECRET' }));
+      expect(
+        resolveLangChainError(error, {
+          includeProviderMessage: true,
+          formatProviderMessage: () => ' ',
+        }),
+      ).toBe(JSON.stringify({ type: ErrorTypes.MODEL_RATE_LIMIT }));
+      const bare = Object.assign(new Error('429 '), { lc_error_code: 'MODEL_RATE_LIMIT' });
+      expect(resolveLangChainError(bare, { includeProviderMessage: true })).toBe(
+        JSON.stringify({ type: ErrorTypes.MODEL_RATE_LIMIT }),
+      );
+    });
+
     it('leaves codes without localized copy to the provider message', () => {
       const error = Object.assign(new Error('failed'), { lc_error_code: 'OUTPUT_PARSING_FAILURE' });
       expect(resolveLangChainError(error)).toBeUndefined();
@@ -129,6 +182,23 @@ describe('LangChain provider error text', () => {
   });
 
   describe('getUserFacingProviderError', () => {
+    it('keeps a model-policy rejection safe and actionable under content protection', () => {
+      const error = new AgentModelPolicyError();
+      expect(getUserFacingProviderError(error, true)).toBe(error.message);
+      expect(getAgentErrorMetadata(error, true)).toMatchObject({
+        status: 403,
+        code: 'model_not_allowed',
+      });
+    });
+    it.each(['model_not_allowed', 'ERR_REMOTE'])(
+      'withholds provider code %s under protection',
+      (code) => {
+        const error = Object.assign(new Error('private provider text'), { status: 403, code });
+        expect(getAgentErrorMetadata(error, true)).toEqual({ status: 403 });
+        expect(getUserFacingProviderError(error, true)).toBe(GENERIC_PROVIDER_ERROR);
+      },
+    );
+
     it('strips the docs URL from the forwarded provider message', () => {
       const error = new Error(`429 budget exceeded${troubleshooting('MODEL_RATE_LIMIT')}`);
       expect(getUserFacingProviderError(error, false)).toBe('429 budget exceeded');
@@ -301,6 +371,16 @@ describe('getAgentErrorMetadata', () => {
       expect(error).not.toHaveProperty('statusCode');
     },
   );
+
+  it('names a missing agent with its status and the code the chat route answers with', () => {
+    const error = new AgentNotFoundError();
+
+    expect(getAgentErrorMetadata(error)).toEqual({
+      status: 404,
+      code: ErrorTypes.AGENT_NOT_FOUND,
+    });
+    expect(error.message).toBe('Agent not found');
+  });
 
   it('keeps status precedence and code-only provider failures', () => {
     expect(getAgentErrorMetadata({ status: 409, statusCode: 401, code: 'RUN_REPLACED' })).toEqual({

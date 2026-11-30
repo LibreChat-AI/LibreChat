@@ -1,13 +1,27 @@
-import { ErrorTypes } from 'librechat-data-provider';
+import { redactMessage } from '@librechat/data-schemas';
+import {
+  ErrorTypes,
+  ViolationTypes,
+  stripLangChainTroubleshootingUrl,
+} from 'librechat-data-provider';
+import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
+import type { AssistantConfig } from '../../protection/assistant';
 import type { SafeErrorMetadata } from '../../utils/errors';
 import type { ModelErrorTrackerCallback } from './tracker';
+import type { LangChainErrorOptions } from '../errors';
 import {
   resolveLangChainError,
   getModelStreamFailure,
   resolveModelStreamError,
   getProviderErrorMessage,
 } from '../errors';
-import { getSafeErrorMetadata, isOwnedAbortError } from '../../utils/errors';
+import {
+  requiresAssistantProtection,
+  isAssistantProtectionError,
+} from '../../protection/assistant';
+import { getSafeErrorText, getSafeErrorMetadata, isOwnedAbortError } from '../../utils/errors';
+import { hasModelBoundContentProtection } from '../../middleware/modelBoundContent';
+import { getContentFilterError } from '../../middleware/contentFilter';
 import { traceIdForMessage } from '../../langfuse/trace';
 import { createModelErrorTracker } from './tracker';
 
@@ -16,9 +30,18 @@ const UPSTREAM_MODEL_ERROR_ORIGIN = 'model_provider';
 const UNKNOWN_UPSTREAM_MODEL_ERROR_TYPE = '_OTHER';
 const UPSTREAM_MODEL_ERROR_FALLBACK = 'The model provider could not complete this request.';
 
-function safelyResolveLangChainError(error: unknown): string | undefined {
+export function getAssistantProtectionFailure(error: unknown): string | undefined {
+  if (isAssistantProtectionError(error)) {
+    return JSON.stringify({ type: ErrorTypes.ASSISTANT_OUTPUT_WITHHELD });
+  }
+}
+
+function safelyResolveLangChainError(
+  error: unknown,
+  options: LangChainErrorOptions,
+): string | undefined {
   try {
-    return resolveLangChainError(error);
+    return resolveLangChainError(error, options);
   } catch {
     return undefined;
   }
@@ -101,14 +124,21 @@ export function createTerminalRunErrorObserver({
     modelCallback: modelErrorTracker.callback,
     getUserFacingError(error: unknown, fallback: () => string) {
       const upstreamModelError = modelErrorTracker.getUpstreamModelError(error);
+      const withheld =
+        getAssistantProtectionFailure(error) ?? getAssistantProtectionFailure(upstreamModelError);
+      if (withheld != null) return withheld;
       if (upstreamModelError == null) {
         return fallback();
       }
 
       const { status } = getSafeErrorMetadata(upstreamModelError);
+      const langChainOptions: LangChainErrorOptions = {
+        includeProviderMessage: protectionEnabled === false,
+        maxProviderErrorChars,
+      };
       const classifiedError =
-        safelyResolveLangChainError(error) ??
-        safelyResolveLangChainError(upstreamModelError) ??
+        safelyResolveLangChainError(error, langChainOptions) ??
+        safelyResolveLangChainError(upstreamModelError, langChainOptions) ??
         (status == null || status < 400
           ? (resolveModelStreamError(upstreamModelError) ?? resolveModelStreamError(error))
           : undefined);
@@ -136,7 +166,11 @@ export function createTerminalRunErrorObserver({
       }
 
       const upstreamModelError = modelErrorTracker.getUpstreamModelError(error);
-      if (upstreamModelError == null) {
+      if (
+        upstreamModelError == null ||
+        isAssistantProtectionError(error) ||
+        isAssistantProtectionError(upstreamModelError)
+      ) {
         logger.error(genericMessage, getSafeErrorMetadata(error));
         return;
       }
@@ -147,4 +181,144 @@ export function createTerminalRunErrorObserver({
       );
     },
   });
+}
+
+const TYPED_ERROR_CODES: ReadonlySet<string> = new Set<string>([
+  ...Object.values(ErrorTypes),
+  ...Object.values(ViolationTypes),
+]);
+
+type TypedErrorPayload = Record<string, unknown> & { type: string };
+
+/** A host-thrown `{"type": ...}` payload whose type the client maps to localized copy. */
+function parseTypedErrorMessage(message: string): TypedErrorPayload | undefined {
+  if (!message.trimStart().startsWith('{')) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(message);
+    if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return undefined;
+    }
+    const type = (parsed as { type?: unknown }).type;
+    return typeof type === 'string' && TYPED_ERROR_CODES.has(type)
+      ? (parsed as TypedErrorPayload)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The typed payload as a reader may see it: credentials and emails are always redacted, and while
+ * a content policy is active only the code and its numeric and boolean fields (a balance, a limit)
+ * remain, since any string field may carry provider or submitted content.
+ */
+function getSafeTypedErrorText(
+  message: string,
+  payload: TypedErrorPayload,
+  protectionEnabled: boolean,
+): string {
+  if (!protectionEnabled) {
+    return redactMessage(message);
+  }
+  const safe: Record<string, unknown> = { type: payload.type };
+  for (const [key, value] of Object.entries(payload)) {
+    if ((typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean') {
+      safe[key] = value;
+    }
+  }
+  return JSON.stringify(safe);
+}
+
+/** The deployment config that decides whether a failure may show its own text. */
+export interface GenerationErrorConfig extends AssistantConfig {
+  readonly filters?: FiltersConfig | null;
+  readonly messageFilter?: { readonly pii?: MessageFilterPiiConfig | null } | null;
+  readonly endpoints?: {
+    readonly agents?: { readonly maxProviderErrorChars?: number } | null;
+  } | null;
+}
+
+export function hasGenerationContentProtection(appConfig?: GenerationErrorConfig | null): boolean {
+  return (
+    requiresAssistantProtection(appConfig) ||
+    hasModelBoundContentProtection(appConfig?.filters, appConfig?.messageFilter?.pii)
+  );
+}
+
+/** User-facing fallback for an Agent chat run that failed outside the provider. */
+export function getUserFacingRequestError(
+  baseMessage: string,
+  error: Error | undefined,
+  appConfig?: GenerationErrorConfig | null,
+): string {
+  if (error?.name === 'ManualSummarizationSkippedError') {
+    const { reason } = error as Error & { reason?: string };
+    return JSON.stringify({ type: ErrorTypes.COMPACTION_SKIPPED, reason });
+  }
+  const withheld = getAssistantProtectionFailure(error);
+  if (withheld != null) return withheld;
+  if (hasGenerationContentProtection(appConfig) || !error?.message) return baseMessage;
+  const classified = resolveClassifiedProviderError(error, appConfig);
+  if (classified != null) return classified;
+  const message = stripLangChainTroubleshootingUrl(error.message);
+  return message ? `${baseMessage}: ${message}` : baseMessage;
+}
+
+/**
+ * The typed payload of a LangChain-classified provider failure, or `undefined` for any other error.
+ * The provider's message rides along as `info`, bounded by `endpoints.agents.maxProviderErrorChars`,
+ * only while no content policy is active; `formatProviderMessage` applies the caller's redaction.
+ */
+export function resolveClassifiedProviderError(
+  error: unknown,
+  appConfig: GenerationErrorConfig | null | undefined,
+  formatProviderMessage?: (message: string) => string,
+): string | undefined {
+  return safelyResolveLangChainError(error, {
+    includeProviderMessage: !hasGenerationContentProtection(appConfig),
+    maxProviderErrorChars: appConfig?.endpoints?.agents?.maxProviderErrorChars,
+    formatProviderMessage,
+  });
+}
+
+/**
+ * The error text a failed generation publishes and persists on its error row, under the same rule
+ * the run's content error parts follow. Host-authored outcomes keep their wording: a typed
+ * `{"type": ...}` payload (redacted, and reduced to its code and numeric fields under a content policy), a LangChain-classified provider failure (with the provider's redacted message as `info` when no
+ * content policy is active), or a content policy block.
+ * Any other exception may echo submitted content, so while a content policy is active the turn
+ * carries `fallback`; otherwise it carries the message with URLs, credentials (API keys, tokens, auth headers) and email
+ * addresses redacted. The exception
+ * itself reaches the logs only through `getSafeErrorMetadata`.
+ */
+export function getUserFacingGenerationError(
+  error: unknown,
+  appConfig: GenerationErrorConfig | null | undefined,
+  fallback: string,
+): string {
+  const withheld = getAssistantProtectionFailure(error);
+  if (withheld != null) return withheld;
+  const policyError = getContentFilterError(error);
+  if (policyError != null) {
+    return policyError.message;
+  }
+  const message = error instanceof Error ? error.message : undefined;
+  const protectionEnabled = hasGenerationContentProtection(appConfig);
+  const typed = message != null ? parseTypedErrorMessage(message) : undefined;
+  if (message != null && typed != null) {
+    return getSafeTypedErrorText(message, typed, protectionEnabled);
+  }
+  const classified = resolveClassifiedProviderError(error, appConfig, (text) =>
+    redactMessage(getSafeErrorText(text)),
+  );
+  if (classified != null) {
+    return classified;
+  }
+  if (message == null || protectionEnabled) {
+    return fallback;
+  }
+  const trimmed = message.trim();
+  return trimmed === '' ? fallback : redactMessage(getSafeErrorText(trimmed));
 }

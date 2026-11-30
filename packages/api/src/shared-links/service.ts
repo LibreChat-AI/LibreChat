@@ -1,14 +1,19 @@
 import mongoose from 'mongoose';
-import { logger } from '@librechat/data-schemas';
+import { logger, createMethods } from '@librechat/data-schemas';
 import {
   PrincipalType,
   ResourceType,
   AccessRoleIds,
   PermissionBits,
 } from 'librechat-data-provider';
-import type { Model, Types, DeleteResult, UpdateQuery } from 'mongoose';
-import type { IAclEntry, ISharedLink } from '@librechat/data-schemas';
+import type { AllMethods } from '@librechat/data-schemas';
+import type { Types } from 'mongoose';
 import { AccessControlService } from '~/acl/accessControlService';
+
+let _methods: AllMethods | undefined;
+function getMethods(): AllMethods {
+  return (_methods ??= createMethods(mongoose));
+}
 
 let _aclService: AccessControlService | null = null;
 function getAclService(): AccessControlService {
@@ -19,7 +24,7 @@ function getAclService(): AccessControlService {
 }
 
 interface RawSharedLink {
-  _id?: Types.ObjectId;
+  _id?: string | Types.ObjectId;
   conversationId: string;
   title?: string;
   user?: string;
@@ -29,6 +34,26 @@ interface RawSharedLink {
   expiredAt?: Date;
 }
 
+/**
+ * A grant is written for a link read earlier, and a deletion can remove the link and its entries
+ * in between, which would leave the grant on a link that no longer exists. Every deletion removes
+ * the link before its last sweep of the entries, so reading the link again after the write settles
+ * it: a grant written before that sweep is removed by it, and one written after finds the link
+ * gone here. Returns whether the link is gone.
+ */
+async function withdrawIfDeleted(resourceId: string): Promise<boolean> {
+  if (await getMethods().findSharedLinkById(resourceId)) {
+    return false;
+  }
+  await cleanupSharedLinkPermissions(resourceId);
+  return true;
+}
+
+/**
+ * The share page reads a link's config and its messages together, so the first view of a legacy
+ * link runs this twice at once, in one process or two: both find no grant and both write one.
+ * The grants are therefore made as unique entries, which the database refuses to insert twice.
+ */
 export async function autoMigrateLegacyLink(share: RawSharedLink): Promise<void> {
   const shareId = share._id;
   if (!shareId) {
@@ -39,6 +64,8 @@ export async function autoMigrateLegacyLink(share: RawSharedLink): Promise<void>
   let ownerGranted = false;
   let publicGranted = false;
   let existingOwner = false;
+  /** A grant that failed may still have been written, so any attempt is checked afterwards. */
+  let attempted = false;
   if (share.user) {
     existingOwner = await getAclService().checkPermission({
       userId: share.user,
@@ -48,6 +75,7 @@ export async function autoMigrateLegacyLink(share: RawSharedLink): Promise<void>
     });
 
     if (!existingOwner) {
+      attempted = true;
       try {
         await getAclService().grantPermission({
           principalType: PrincipalType.USER,
@@ -57,6 +85,7 @@ export async function autoMigrateLegacyLink(share: RawSharedLink): Promise<void>
           accessRoleId: AccessRoleIds.SHARED_LINK_OWNER,
           grantedBy: share.user,
           expiredAt: share.expiredAt,
+          uniqueEntry: true,
         });
         existingOwner = true;
         ownerGranted = true;
@@ -76,6 +105,7 @@ export async function autoMigrateLegacyLink(share: RawSharedLink): Promise<void>
     });
 
     if (!hasPublic) {
+      attempted = true;
       try {
         await getAclService().grantPermission({
           principalType: PrincipalType.PUBLIC,
@@ -85,6 +115,7 @@ export async function autoMigrateLegacyLink(share: RawSharedLink): Promise<void>
           accessRoleId: AccessRoleIds.SHARED_LINK_VIEWER,
           grantedBy: share.user,
           expiredAt: share.expiredAt,
+          uniqueEntry: true,
         });
         publicGranted = true;
       } catch (err) {
@@ -96,6 +127,10 @@ export async function autoMigrateLegacyLink(share: RawSharedLink): Promise<void>
     } else {
       publicGranted = true;
     }
+  }
+
+  if (attempted && (await withdrawIfDeleted(resourceId))) {
+    return;
   }
 
   const ownerOk = existingOwner || !share.user;
@@ -110,9 +145,7 @@ export async function autoMigrateLegacyLink(share: RawSharedLink): Promise<void>
     return;
   }
 
-  await mongoose.connection
-    .db!.collection('sharedlinks')
-    .updateOne({ _id: shareId }, { $unset: { isPublic: 1 } });
+  await getMethods().clearSharedLinkLegacyVisibility(resourceId);
 
   logger.info('[autoMigrateLegacyLink] Migrated legacy shared link', {
     shareId: share.shareId,
@@ -145,7 +178,10 @@ export async function grantCreationPermissions(
       resourceId,
       error: err instanceof Error ? err.message : String(err),
     });
-    await mongoose.models.SharedLink.deleteOne({ _id: sharedLinkId });
+    await Promise.all([
+      getMethods().deleteSharedLinkById(resourceId),
+      cleanupSharedLinkPermissions(resourceId),
+    ]);
     throw err;
   }
 
@@ -166,7 +202,7 @@ export async function grantCreationPermissions(
         error: err instanceof Error ? err.message : String(err),
       });
       await Promise.all([
-        mongoose.models.SharedLink.deleteOne({ _id: sharedLinkId }),
+        getMethods().deleteSharedLinkById(resourceId),
         getAclService().removeAllPermissions({
           resourceType: ResourceType.SHARED_LINK,
           resourceId,
@@ -175,14 +211,15 @@ export async function grantCreationPermissions(
       throw err;
     }
   }
+
+  await withdrawIfDeleted(resourceId);
 }
 
 export async function ensureLinkPermissions(
   sharedLinkId: string | Types.ObjectId,
   userId: string,
 ): Promise<void> {
-  const SharedLink = mongoose.models.SharedLink as Model<ISharedLink>;
-  const rawDoc = await SharedLink.findById(sharedLinkId).lean();
+  const rawDoc = await getMethods().findSharedLinkById(sharedLinkId.toString());
 
   if (!rawDoc) {
     return;
@@ -192,7 +229,7 @@ export async function ensureLinkPermissions(
    * back through the migration: the owner grant alone does not mean the public one was
    * ever created. `autoMigrateLegacyLink` skips the grants that are already in place. */
   if ('isPublic' in rawDoc) {
-    await autoMigrateLegacyLink(rawDoc as Parameters<typeof autoMigrateLegacyLink>[0]);
+    await autoMigrateLegacyLink(rawDoc);
     return;
   }
 
@@ -227,116 +264,103 @@ export async function ensureLinkPermissions(
       error: err instanceof Error ? err.message : String(err),
     });
   }
+  await withdrawIfDeleted(sharedLinkId.toString());
 }
 
 export async function cleanupSharedLinkPermissions(
   resourceId: string | Types.ObjectId,
-): Promise<DeleteResult> {
-  return getAclService().removeAllPermissions({
-    resourceType: ResourceType.SHARED_LINK,
-    resourceId,
-  });
+): Promise<{ acknowledged: boolean; deletedCount: number }> {
+  return getMethods().deleteSharedLinkAclEntries([resourceId.toString()]);
 }
 
 export async function cleanupBulkSharedLinkPermissions(
   resourceIds: (string | Types.ObjectId)[],
-): Promise<DeleteResult> {
-  const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-  return AclEntry.deleteMany({
-    resourceType: ResourceType.SHARED_LINK,
-    resourceId: { $in: resourceIds },
-  });
+): Promise<{ acknowledged: boolean; deletedCount: number }> {
+  return getMethods().deleteSharedLinkAclEntries(resourceIds.map((id) => id.toString()));
 }
 
 export async function updateSharedLinkPermissionsExpiration(
   resourceId: string | Types.ObjectId,
   expiredAt: Date | null,
 ): Promise<void> {
-  const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-  const update: UpdateQuery<IAclEntry> =
-    expiredAt instanceof Date ? { $set: { expiredAt } } : { $unset: { expiredAt: 1 } };
-
-  await AclEntry.updateMany(
-    {
-      resourceType: ResourceType.SHARED_LINK,
-      resourceId,
-    },
-    update,
-  );
+  await getMethods().updateSharedLinkAclExpiration(resourceId.toString(), expiredAt);
 }
 
 export async function deleteSharedLinkWithCleanup(
   user: string,
   shareId: string,
 ): Promise<{ _id?: string; success: boolean; shareId: string; message: string } | null> {
-  const SharedLink = mongoose.models.SharedLink as Model<ISharedLink>;
-  const result = await SharedLink.findOneAndDelete({ shareId, user }).lean();
-
+  const result = await getMethods().deleteSharedLink(user, shareId);
   if (!result) {
     return null;
   }
-
-  const resourceId = result._id;
-  if (resourceId) {
-    cleanupSharedLinkPermissions(resourceId).catch((err) => {
+  if (result._id) {
+    cleanupSharedLinkPermissions(result._id).catch((err) => {
       logger.error('[deleteSharedLinkWithCleanup] ACL cleanup failed', {
         shareId,
         error: err instanceof Error ? err.message : String(err),
       });
     });
   }
-
-  return {
-    _id: resourceId?.toString(),
-    success: true,
-    shareId,
-    message: 'Share deleted successfully',
-  };
+  return result;
 }
 
 export async function deleteConvoSharedLinksWithCleanup(
   user: string,
   conversationId: string,
 ): Promise<{ message: string; deletedCount: number }> {
-  const SharedLink = mongoose.models.SharedLink as Model<ISharedLink>;
-  const links = await SharedLink.find({ user, conversationId }).select('_id').lean();
-  const ids = links.map((l) => l._id);
-  const result = await SharedLink.deleteMany({ user, conversationId });
-
-  if (ids.length > 0) {
-    cleanupBulkSharedLinkPermissions(ids).catch((err) => {
+  const { deletedIds, ...result } = await getMethods().deleteConvoSharedLink(user, conversationId);
+  if (deletedIds.length > 0) {
+    cleanupBulkSharedLinkPermissions(deletedIds).catch((err) => {
       logger.error('[deleteConvoSharedLinksWithCleanup] ACL cleanup failed', {
         conversationId,
         error: err instanceof Error ? err.message : String(err),
       });
     });
   }
-
-  return {
-    message: 'Shared links deleted successfully',
-    deletedCount: result.deletedCount,
-  };
+  return result;
 }
 
 export async function deleteAllSharedLinksWithCleanup(
   user: string,
+  options: { awaitCleanup?: boolean } = {},
 ): Promise<{ message: string; deletedCount: number }> {
-  const SharedLink = mongoose.models.SharedLink as Model<ISharedLink>;
-  const links = await SharedLink.find({ user }).select('_id').lean();
-  const ids = links.map((l) => l._id);
-  const result = await SharedLink.deleteMany({ user });
-
-  if (ids.length > 0) {
-    cleanupBulkSharedLinkPermissions(ids).catch((err) => {
+  /**
+   * The cleanup before the delete keeps the links as the retry anchor when it fails, and it keeps
+   * the owner's grants, which name the links once their rows are gone. A request that read a link
+   * before the delete can still grant on it after that cleanup, so the sweep after the delete
+   * removes every entry of the links those grants name, and a retry after it failed finds them.
+   */
+  const { deletedIds, ...result } = await getMethods().deleteAllSharedLinks(
+    user,
+    options.awaitCleanup
+      ? async (ids) => {
+          if (ids.length > 0) {
+            await getMethods().deleteSharedLinkAclEntries(ids, user);
+          }
+        }
+      : undefined,
+  );
+  if (options.awaitCleanup) {
+    const owned = (
+      await getMethods().getSoleOwnedResourceIds(
+        new mongoose.Types.ObjectId(user),
+        ResourceType.SHARED_LINK,
+      )
+    ).map((id) => id.toString());
+    const live = new Set(await getMethods().findExistingSharedLinkIds(owned));
+    const gone = new Set([...deletedIds, ...owned.filter((id) => !live.has(id))]);
+    if (gone.size > 0) {
+      await cleanupBulkSharedLinkPermissions([...gone]);
+    }
+  }
+  if (!options.awaitCleanup && deletedIds.length > 0) {
+    cleanupBulkSharedLinkPermissions(deletedIds).catch((err) => {
       logger.error('[deleteAllSharedLinksWithCleanup] ACL cleanup failed', {
         user,
         error: err instanceof Error ? err.message : String(err),
       });
     });
   }
-
-  return {
-    message: 'All shared links deleted successfully',
-    deletedCount: result.deletedCount,
-  };
+  return result;
 }

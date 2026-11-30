@@ -34,7 +34,9 @@ import {
   isMCPTransportAuthenticationError,
   MCPTransportAuthenticationError,
   isStandaloneSseConflict,
+  isAuthorizationRequired,
   isMCPInitializationError,
+  MCPOAuthDeferredError,
 } from './errors';
 import {
   withMCPRequestSignal,
@@ -57,6 +59,7 @@ import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
 import { isOwnedAbortError } from '~/utils/errors';
 import { mediaTypeEssence } from '~/utils/headers';
+import { getTunnelOptions } from '~/utils/proxy';
 import { isAddressAllowed } from '~/auth/domain';
 import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
@@ -162,6 +165,12 @@ const TOOL_LIST_REFRESH_RETRY_BASE_MS = 250;
 const TOOL_LIST_REFRESH_RETRY_MAX_MS = 30_000;
 /** Max 307/308 redirects to follow per request (prevents redirect loops) */
 const MAX_REDIRECTS = 5;
+/**
+ * `createFetchFunction` is the only redirect authority (SSRF checks, the hop cap, cross-origin
+ * credential stripping, no tool-call replay). `'follow'` leaves redirects to that fetch, so the
+ * SDK's own same-origin follower cannot re-issue a request it declined.
+ */
+const SDK_REDIRECT_POLICY = 'follow' as const;
 const DEFAULT_MCP_STREAMABLE_HTTP_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MCP_STREAMABLE_HTTP_MAX_LINE_BYTES = 5 * 1024 * 1024;
 
@@ -961,6 +970,7 @@ function createMCPDispatcher(options: {
     return new ProxyAgent({
       uri: proxyUrl,
       ...baseOptions,
+      ...getTunnelOptions(baseOptions),
     });
   }
 
@@ -1118,7 +1128,6 @@ export class MCPConnection extends EventEmitter {
   private reportedStandaloneSseConflict = false;
   private agents: Dispatcher[] = [];
   private readonly userId?: string;
-  private lastPingTime: number;
   private lastConnectionCheckAt: number = 0;
   private lastConnectionCheckError?: unknown;
   private lastConnectionCheckCredentialSetId?: string | null;
@@ -1315,7 +1324,6 @@ export class MCPConnection extends EventEmitter {
     this.iconPath = params.serverConfig.iconPath;
     this.timeout = params.serverConfig.timeout;
     this.sseReadTimeout = params.serverConfig.sseReadTimeout;
-    this.lastPingTime = Date.now();
     this.createdAt = Date.now(); // Record creation timestamp for staleness detection
     if (params.oauthTokens) {
       this.oauthTokens = params.oauthTokens;
@@ -1829,6 +1837,7 @@ export class MCPConnection extends EventEmitter {
             Object.keys(headers).map((key) => key.toLowerCase()),
           );
           const transport = new SSEClientTransport(url, {
+            redirectPolicy: SDK_REDIRECT_POLICY,
             requestInit: {
               /** User/OAuth headers override SSE defaults */
               headers: { ...SSE_REQUEST_HEADERS, ...headers },
@@ -1956,6 +1965,7 @@ export class MCPConnection extends EventEmitter {
             Object.keys(headers).map((key) => key.toLowerCase()),
           );
           const transport = new StreamableHTTPClientTransport(url, {
+            redirectPolicy: SDK_REDIRECT_POLICY,
             requestInit: {
               headers,
               signal: abortController.signal,
@@ -2442,10 +2452,12 @@ export class MCPConnection extends EventEmitter {
               `${this.getLogPrefix()} OAuth handled successfully, connection will be retried`,
             );
             return;
-          } catch {
+          } catch (handlingError) {
             // OAuth failed or timed out
             this.oauthRequired = false;
-            logger.error(`${this.getLogPrefix()} OAuth handling failed`);
+            logger[handlingError instanceof MCPOAuthDeferredError ? 'warn' : 'error'](
+              `${this.getLogPrefix()} OAuth handling failed`,
+            );
             // Re-throw the original authentication error
             throw error;
           }
@@ -2497,12 +2509,6 @@ export class MCPConnection extends EventEmitter {
 
     const originalSend = this.transport.send.bind(this.transport);
     this.transport.send = async (msg) => {
-      if ('result' in msg && !('method' in msg) && Object.keys(msg.result ?? {}).length === 0) {
-        if (Date.now() - this.lastPingTime < FIVE_MINUTES) {
-          throw new Error('Empty result');
-        }
-        this.lastPingTime = Date.now();
-      }
       const method = 'method' in msg ? msg.method : undefined;
       const id = 'id' in msg ? msg.id : undefined;
       if (
@@ -2568,7 +2574,9 @@ export class MCPConnection extends EventEmitter {
         throw new Error('Connection not established');
       }
     } catch (error) {
-      logger.error(`${this.getLogPrefix()} Connection failed`);
+      logger[isAuthorizationRequired(error) ? 'warn' : 'error'](
+        `${this.getLogPrefix()} Connection failed`,
+      );
       throw error;
     }
   }
@@ -3249,6 +3257,11 @@ export class MCPConnection extends EventEmitter {
 
   public setOAuthTokens(tokens: MCPOAuthTokens): void {
     this.oauthTokens = tokens;
+  }
+
+  /** A local observation only; callers must not infer other replicas' transport state. */
+  public getConnectionState(): t.ConnectionState {
+    return this.connectionState;
   }
 
   /** Whether this connection's resolved runtime config uses MCP OAuth. */

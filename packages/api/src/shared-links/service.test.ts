@@ -8,6 +8,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMethods } from '@librechat/data-schemas';
 import { PrincipalType, AccessRoleIds } from 'librechat-data-provider';
 import type { IAclEntry, ISharedLink } from '@librechat/data-schemas';
+import { AccessControlService } from '~/acl/accessControlService';
 import {
   autoMigrateLegacyLink,
   grantCreationPermissions,
@@ -34,7 +35,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await mongoose.disconnect();
-  await mongoServer.stop();
+  await mongoServer?.stop();
 });
 
 beforeEach(async () => {
@@ -54,15 +55,15 @@ async function createTestLink(overrides: Partial<ISharedLink> = {}) {
   });
 }
 
-describe('autoMigrateLegacyLink', () => {
-  async function createLegacyLink(isPublic: boolean) {
-    const link = await createTestLink();
-    await mongoose.connection
-      .db!.collection('sharedlinks')
-      .updateOne({ _id: link._id }, { $set: { isPublic } });
-    return link;
-  }
+async function createLegacyLink(isPublic: boolean) {
+  const link = await createTestLink();
+  await mongoose.connection
+    .db!.collection('sharedlinks')
+    .updateOne({ _id: link._id }, { $set: { isPublic } });
+  return link;
+}
 
+describe('autoMigrateLegacyLink', () => {
   async function createOwnerlessLegacyLink(isPublic: boolean) {
     const link = await SharedLink.create({
       shareId: `share-${Date.now()}-${Math.random()}`,
@@ -182,6 +183,44 @@ describe('autoMigrateLegacyLink', () => {
       principalType: PrincipalType.USER,
     }).lean();
     expect(ownerEntries).toHaveLength(1);
+  });
+
+  /**
+   * The share page requests a link's config and its messages together, and both requests run the
+   * migration. Each finds no grant, so each used to write its own.
+   */
+  test('grants each principal once when a legacy link is first viewed by concurrent requests', async () => {
+    const links = await Promise.all(Array.from({ length: 40 }, () => createLegacyLink(true)));
+
+    /** One link at a time keeps each link's requests overlapping instead of queueing for a socket. */
+    for (const link of links) {
+      await Promise.all(
+        Array.from({ length: 8 }, () =>
+          autoMigrateLegacyLink({
+            _id: link._id,
+            conversationId: link.conversationId,
+            user: userId,
+            shareId: link.shareId,
+            isPublic: true,
+          }),
+        ),
+      );
+    }
+
+    const entries = await AclEntry.find({
+      resourceId: { $in: links.map((link) => link._id) },
+    }).lean();
+    const grants = new Map<string, number>();
+    for (const entry of entries) {
+      const grant = `${entry.resourceId.toString()}:${entry.principalType}`;
+      grants.set(grant, (grants.get(grant) ?? 0) + 1);
+    }
+    expect(grants.size).toBe(links.length * 2);
+    expect([...grants.values()].every((count) => count === 1)).toBe(true);
+    const migrated = await mongoose.connection
+      .db!.collection('sharedlinks')
+      .countDocuments({ _id: { $in: links.map((link) => link._id) }, isPublic: { $exists: true } });
+    expect(migrated).toBe(0);
   });
 });
 
@@ -329,11 +368,28 @@ describe('updateSharedLinkPermissionsExpiration', () => {
   });
 });
 
+function observeAclDeletion() {
+  const deleteMany = AclEntry.collection.deleteMany.bind(AclEntry.collection);
+  return new Promise<void>((resolve, reject) => {
+    jest.spyOn(AclEntry.collection, 'deleteMany').mockImplementationOnce(async (...args) => {
+      try {
+        const result = await deleteMany(...args);
+        resolve();
+        return result;
+      } catch (error) {
+        reject(error);
+        throw error;
+      }
+    });
+  });
+}
+
 describe('deleteSharedLinkWithCleanup', () => {
   test('deletes link and triggers ACL cleanup', async () => {
     const link = await createTestLink();
     await grantCreationPermissions(link._id, userId, true);
 
+    const cleanup = observeAclDeletion();
     const result = await deleteSharedLinkWithCleanup(userId, link.shareId!);
 
     expect(result).toMatchObject({ success: true, shareId: link.shareId! });
@@ -342,8 +398,7 @@ describe('deleteSharedLinkWithCleanup', () => {
     const linkAfter = await SharedLink.findById(link._id);
     expect(linkAfter).toBeNull();
 
-    // ACL cleanup is async (fire-and-forget), wait briefly
-    await new Promise((r) => setTimeout(r, 100));
+    await cleanup;
     const aclAfter = await AclEntry.find({ resourceId: link._id }).lean();
     expect(aclAfter).toHaveLength(0);
   });
@@ -361,11 +416,12 @@ describe('deleteConvoSharedLinksWithCleanup', () => {
     await grantCreationPermissions(link1._id, userId, true);
     await grantCreationPermissions(link2._id, userId, false);
 
+    const cleanup = observeAclDeletion();
     const result = await deleteConvoSharedLinksWithCleanup(userId, 'convo-a');
 
     expect(result.deletedCount).toBe(2);
 
-    await new Promise((r) => setTimeout(r, 100));
+    await cleanup;
     const aclAfter = await AclEntry.find({
       resourceId: { $in: [link1._id, link2._id] },
     }).lean();
@@ -380,14 +436,265 @@ describe('deleteAllSharedLinksWithCleanup', () => {
     await grantCreationPermissions(link1._id, userId, true);
     await grantCreationPermissions(link2._id, userId, true);
 
+    const cleanup = observeAclDeletion();
     const result = await deleteAllSharedLinksWithCleanup(userId);
 
     expect(result.deletedCount).toBe(2);
 
-    await new Promise((r) => setTimeout(r, 100));
+    await cleanup;
     const aclAfter = await AclEntry.find({
       resourceId: { $in: [link1._id, link2._id] },
     }).lean();
     expect(aclAfter).toHaveLength(0);
+  });
+
+  test('awaits ACL cleanup and keeps the links when it fails', async () => {
+    const link = await createTestLink({ conversationId: 'c1' });
+    await grantCreationPermissions(link._id, userId, true);
+    const failure = jest.spyOn(AclEntry, 'deleteMany').mockRejectedValueOnce(new Error('acl down'));
+
+    await expect(deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true })).rejects.toThrow(
+      'acl down',
+    );
+    failure.mockRestore();
+
+    expect(await SharedLink.countDocuments({ _id: link._id })).toBe(1);
+
+    const result = await deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true });
+    expect(result.deletedCount).toBe(1);
+    expect(await AclEntry.countDocuments({ resourceId: link._id })).toBe(0);
+  });
+});
+
+describe('persistence failures', () => {
+  test.each([1, 2])(
+    'compensates link and ACL after grant %s partially writes then fails',
+    async (failingGrant) => {
+      const link = await createTestLink();
+      const original = AccessControlService.prototype.grantPermission;
+      let calls = 0;
+      const grant = jest
+        .spyOn(AccessControlService.prototype, 'grantPermission')
+        .mockImplementation(async function (this: AccessControlService, params) {
+          const result = await original.call(this, params);
+          if (++calls === failingGrant) {
+            throw new Error('grant failed');
+          }
+          return result;
+        });
+      try {
+        await expect(grantCreationPermissions(link._id, userId, true)).rejects.toThrow(
+          'grant failed',
+        );
+        expect(await SharedLink.findById(link._id)).toBeNull();
+        expect(await AclEntry.countDocuments({ resourceId: link._id })).toBe(0);
+      } finally {
+        grant.mockRestore();
+      }
+    },
+  );
+
+  test('expiration update failures reject instead of reporting success', async () => {
+    const link = await createTestLink();
+    const update = jest.spyOn(AclEntry, 'updateMany').mockRejectedValueOnce(new Error('acl down'));
+    await expect(updateSharedLinkPermissionsExpiration(link._id, null)).rejects.toThrow('acl down');
+    update.mockRestore();
+  });
+
+  test('ordinary deletion remains successful when ACL cleanup fails', async () => {
+    const link = await createTestLink();
+    const cleanup = jest.spyOn(AclEntry, 'deleteMany').mockRejectedValueOnce(new Error('acl down'));
+    await expect(deleteSharedLinkWithCleanup(userId, link.shareId!)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(await SharedLink.findById(link._id)).toBeNull();
+    cleanup.mockRestore();
+  });
+});
+
+/**
+ * A request grants on a link it read before a deletion removed the link and swept its entries.
+ * Each writer below reads its link (the access middleware hands the migration a record it read)
+ * and grants after the deletion it is given has run, as when the request and the deletion overlap.
+ */
+describe('grants written while their link is deleted', () => {
+  type Link = Awaited<ReturnType<typeof createTestLink>>;
+  type Write = (link: Link, during: () => Promise<unknown>) => Promise<void>;
+
+  /** Runs a deletion to the end, including the ACL cleanup it does not await. */
+  async function settled(remove: () => Promise<unknown>) {
+    const cleanup = observeAclDeletion();
+    await remove();
+    await cleanup;
+  }
+
+  const deletions: Array<[string, (link: Link) => Promise<unknown>]> = [
+    [
+      'deleting the link',
+      (link) => settled(() => deleteSharedLinkWithCleanup(userId, link.shareId!)),
+    ],
+    [
+      'deleting its conversation',
+      (link) => settled(() => deleteConvoSharedLinksWithCleanup(userId, link.conversationId)),
+    ],
+    ['clearing all chats', () => settled(() => deleteAllSharedLinksWithCleanup(userId))],
+    ['erasing the account', () => deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true })],
+  ];
+
+  const migrate: Write = async (link, during) => {
+    const record = {
+      _id: link._id,
+      conversationId: link.conversationId,
+      user: userId,
+      shareId: link.shareId,
+      isPublic: true,
+    };
+    await during();
+    await autoMigrateLegacyLink(record);
+  };
+
+  /** The owner's read finds its grant missing only once the deletion's cleanup has run. */
+  const read: Write = async (link, during) => {
+    const check = AccessControlService.prototype.checkPermission;
+    jest
+      .spyOn(AccessControlService.prototype, 'checkPermission')
+      .mockImplementationOnce(async function (this: AccessControlService, params) {
+        await during();
+        return check.call(this, params);
+      });
+    await ensureLinkPermissions(link._id, userId);
+  };
+
+  const create: Write = async (link, during) => {
+    await during();
+    await grantCreationPermissions(link._id, userId, true);
+  };
+
+  const writers: Array<[string, () => Promise<Link>, Write]> = [
+    ['the first view of a legacy link', () => createLegacyLink(true), migrate],
+    [
+      'the owner reading the link',
+      async () => {
+        const link = await createTestLink();
+        await grantCreationPermissions(link._id, userId, true);
+        return link;
+      },
+      read,
+    ],
+    ['creating the link', () => createTestLink(), create],
+  ];
+
+  describe.each(writers)('from %s', (_writer, setup, write) => {
+    test.each(deletions)('leave nothing when written after %s', async (_deletion, remove) => {
+      const link = await setup();
+
+      await write(link, () => remove(link));
+
+      expect(await SharedLink.countDocuments({ _id: link._id })).toBe(0);
+      expect(await AclEntry.countDocuments({ resourceId: link._id })).toBe(0);
+    });
+
+    test('leave nothing when written between the erasure cleanup and the link delete', async () => {
+      const link = await setup();
+      const deleteLinks = SharedLink.collection.deleteMany.bind(SharedLink.collection);
+      let granted = 0;
+      jest.spyOn(SharedLink.collection, 'deleteMany').mockImplementationOnce(async (...args) => {
+        await write(link, async () => undefined);
+        granted = await AclEntry.countDocuments({ resourceId: link._id });
+        return deleteLinks(...args);
+      });
+
+      await deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true });
+
+      expect(granted).toBeGreaterThan(0);
+      expect(await SharedLink.countDocuments({ _id: link._id })).toBe(0);
+      expect(await AclEntry.countDocuments({ resourceId: link._id })).toBe(0);
+    });
+  });
+
+  /** The rows that named the links are gone by then, so only the owner's grant can find them. */
+  test('a retried erasure removes what its window left when the sweep after the delete failed', async () => {
+    const links = [await createLegacyLink(true), await createLegacyLink(true)];
+    const ids = links.map((link) => link._id);
+    const deleteLinks = SharedLink.collection.deleteMany.bind(SharedLink.collection);
+    jest.spyOn(SharedLink.collection, 'deleteMany').mockImplementationOnce(async (...args) => {
+      for (const link of links) {
+        await migrate(link, async () => undefined);
+      }
+      return deleteLinks(...args);
+    });
+    const sweep = AclEntry.deleteMany.bind(AclEntry);
+    jest
+      .spyOn(AclEntry, 'deleteMany')
+      .mockImplementationOnce(sweep)
+      .mockRejectedValueOnce(new Error('acl down'));
+
+    await expect(deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true })).rejects.toThrow(
+      'acl down',
+    );
+    expect(await AclEntry.countDocuments({ resourceId: { $in: ids } })).toBe(4);
+
+    await deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true });
+
+    expect(await SharedLink.countDocuments({ _id: { $in: ids } })).toBe(0);
+    expect(await AclEntry.countDocuments({ resourceId: { $in: ids } })).toBe(0);
+  });
+
+  /** The erasure deletes the user's links by user, so it also removes one it never captured. */
+  test('a link created between the erasure capturing the links and deleting them keeps no grant', async () => {
+    await createTestLink();
+    let created: Link | undefined;
+    const cleanup = AclEntry.collection.deleteMany.bind(AclEntry.collection);
+    jest.spyOn(AclEntry.collection, 'deleteMany').mockImplementationOnce(async (...args) => {
+      created = await createTestLink();
+      await grantCreationPermissions(created._id, userId, true);
+      return cleanup(...args);
+    });
+
+    await deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true });
+
+    expect(created).toBeDefined();
+    expect(await SharedLink.countDocuments({ user: userId })).toBe(0);
+    expect(await AclEntry.countDocuments({ resourceId: created?._id })).toBe(0);
+  });
+
+  /** A creation whose owner grant lands before the erasure's first cleanup and its public one after. */
+  test('a retried erasure removes a grant made across its first cleanup when the last sweep failed', async () => {
+    const link = await createTestLink();
+    let ownerGranted!: () => void;
+    const owner = new Promise<void>((resolve) => (ownerGranted = resolve));
+    let grantPublic!: () => void;
+    const publicGate = new Promise<void>((resolve) => (grantPublic = resolve));
+    const grant = AccessControlService.prototype.grantPermission;
+    jest
+      .spyOn(AccessControlService.prototype, 'grantPermission')
+      .mockImplementation(async function (this: AccessControlService, params) {
+        if (params.principalType === PrincipalType.PUBLIC) {
+          ownerGranted();
+          await publicGate;
+        }
+        return grant.call(this, params);
+      });
+    const creating = grantCreationPermissions(link._id, userId, true);
+    await owner;
+    const deleteLinks = SharedLink.collection.deleteMany.bind(SharedLink.collection);
+    jest.spyOn(SharedLink.collection, 'deleteMany').mockImplementationOnce(async (...args) => {
+      grantPublic();
+      await creating;
+      return deleteLinks(...args);
+    });
+    const sweep = AclEntry.deleteMany.bind(AclEntry);
+    jest
+      .spyOn(AclEntry, 'deleteMany')
+      .mockImplementationOnce(sweep)
+      .mockRejectedValueOnce(new Error('acl down'));
+
+    await expect(deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true })).rejects.toThrow(
+      'acl down',
+    );
+    await deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true });
+
+    expect(await SharedLink.countDocuments({ _id: link._id })).toBe(0);
+    expect(await AclEntry.countDocuments({ resourceId: link._id })).toBe(0);
   });
 });

@@ -1,22 +1,25 @@
 import React from 'react';
+import { RecoilRoot } from 'recoil';
 import { QueryKeys } from 'librechat-data-provider';
-import { RecoilRoot, useSetRecoilState } from 'recoil';
-import { Provider as JotaiProvider, createStore } from 'jotai';
+import { selectQueuedTurnReveal } from '@librechat/chat';
+import { isSubmittingFamily } from '@librechat/chat/react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { TMessage, TAgentQueuedTurnReceipt } from 'librechat-data-provider';
-import type { QueuedMessage, RunEnd } from '~/hooks/Chat/queue';
-import type { RevealedQueuedTurn } from '~/store/steer';
-import useQueuedTurnReveal, {
-  buildRevealedMessage,
+import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
+import {
   hasRevealSuccessor,
-  selectQueuedTurnReveal,
+  useQueuedTurnReveal,
   shouldRollbackReveal,
-} from '../useQueuedTurnReveal';
+  buildRevealedMessage,
+  revealedQueuedTurnFamily,
+  activeGenerationCreatedAtByConvoId,
+} from '@librechat/chat/react';
+import type { TMessage, TAgentQueuedTurnReceipt } from 'librechat-data-provider';
+import type { RevealedQueuedTurn } from '@librechat/chat/react';
+import type { QueuedMessage, RunEnd } from '@librechat/chat';
 import { agentQueuedTurnsQueryKey } from '~/data-provider/SSE/queuedTurns';
 import { streamStatusQueryKey } from '~/data-provider/SSE/queries';
-import { revealedQueuedTurnFamily } from '~/store/steer';
-import store from '~/store';
+import { SteerHostTestProvider } from 'test/steerHost';
 
 const CONVO_ID = 'convo-reveal';
 const RESPONSE_ID = 'response-1';
@@ -179,8 +182,8 @@ describe('useQueuedTurnReveal', () => {
     let setSubmitting: (value: boolean) => void;
     let setEpoch: (value: number | null) => void;
     function StateProbe() {
-      setSubmitting = useSetRecoilState(store.isSubmittingFamily(0));
-      setEpoch = useSetRecoilState(store.activeGenerationCreatedAtByConvoId(CONVO_ID));
+      setSubmitting = useSetAtom(isSubmittingFamily(0));
+      setEpoch = useSetAtom(activeGenerationCreatedAtByConvoId(CONVO_ID));
       return null;
     }
     const queryClient = new QueryClient({
@@ -195,8 +198,10 @@ describe('useQueuedTurnReveal', () => {
       <QueryClientProvider client={queryClient}>
         <RecoilRoot>
           <JotaiProvider store={jotaiStore}>
-            <StateProbe />
-            {children}
+            <SteerHostTestProvider>
+              <StateProbe />
+              {children}
+            </SteerHostTestProvider>
           </JotaiProvider>
         </RecoilRoot>
       </QueryClientProvider>
@@ -211,8 +216,8 @@ describe('useQueuedTurnReveal', () => {
       setMessages,
       current,
       attach: (epoch: number, submitting = true) => {
-        setEpoch(epoch);
         setSubmitting(submitting);
+        setEpoch(epoch);
       },
       setReceipts: (receipts: TAgentQueuedTurnReceipt[]) =>
         queryClient.setQueryData(agentQueuedTurnsQueryKey(CONVO_ID), receipts),
@@ -396,6 +401,147 @@ describe('useQueuedTurnReveal', () => {
     });
     expect(current()?.clientRequestId).toBe('next-request');
   });
+
+  it('settles a claimed turn revealed after its own reply when admission arrives later', () => {
+    const { result, current, queryClient, setReceipts } = setup();
+    const end = completedEnd({ generationCreatedAt: 42, responseMessageId: 'queued-response' });
+    act(() => {
+      setReceipts([receipt({ status: 'claimed', expectedPredecessorCreatedAt: 41 })]);
+      queryClient.setQueryData(streamStatusQueryKey(CONVO_ID), {
+        active: false,
+        status: 'complete',
+        createdAt: 42,
+        resumeState: { responseMessageId: 'queued-response' },
+      });
+      result.current(serverRow(), end);
+    });
+    expect(current()).not.toBeNull();
+
+    act(() => {
+      setReceipts([receipt({ status: 'admitted', effectivePredecessorCreatedAt: 41 })]);
+    });
+    expect(current()).toBeNull();
+    act(() => {
+      result.current(serverRow(), end);
+      setReceipts([]);
+    });
+    expect(current()).toBeNull();
+  });
+
+  it('settles a turn revealed after its own reply once its admission and the queued sibling leave the projection', () => {
+    const { result, current, queryClient, setReceipts } = setup();
+    const end = completedEnd({ generationCreatedAt: 42, responseMessageId: 'queued-response' });
+    act(() => {
+      setReceipts([receipt({ status: 'claimed', expectedPredecessorCreatedAt: 41 })]);
+      queryClient.setQueryData(streamStatusQueryKey(CONVO_ID), {
+        active: false,
+        status: 'complete',
+        createdAt: 42,
+        resumeState: { responseMessageId: 'queued-response' },
+      });
+      result.current(serverRow(), end);
+    });
+    expect(current()).not.toBeNull();
+    act(() => {
+      setReceipts([
+        receipt({ status: 'admitted', effectivePredecessorCreatedAt: 41 }),
+        receipt({ clientRequestId: 'sibling', status: 'queued', expectedPredecessorCreatedAt: 42 }),
+      ]);
+    });
+    expect(current()).not.toBeNull();
+    act(() => {
+      setReceipts([
+        receipt({ clientRequestId: 'sibling', status: 'queued', expectedPredecessorCreatedAt: 42 }),
+      ]);
+    });
+    expect(current()).not.toBeNull();
+    act(() => {
+      setReceipts([]);
+    });
+    expect(current()).toBeNull();
+  });
+
+  it.each([
+    ['the actual predecessor', { effectivePredecessorCreatedAt: 41 }, RESPONSE_ID],
+    [
+      'another request',
+      { clientRequestId: 'other', effectivePredecessorCreatedAt: 40 },
+      RESPONSE_ID,
+    ],
+    ['another response', { effectivePredecessorCreatedAt: 40 }, 'other-response'],
+    ['no response', { effectivePredecessorCreatedAt: 40 }, undefined],
+    ['an unconfirmed admission boundary', { expectedPredecessorCreatedAt: 40 }, RESPONSE_ID],
+  ] as const)(
+    'keeps admission guarded when terminal evidence describes %s',
+    (_, admitted, responseId) => {
+      const { result, current, queryClient, setReceipts } = setup();
+      act(() => {
+        queryClient.setQueryData(streamStatusQueryKey(CONVO_ID), {
+          active: false,
+          status: 'complete',
+          createdAt: 41,
+          ...(responseId != null && { resumeState: { responseMessageId: responseId } }),
+        });
+        setReceipts([receipt({ status: 'admitted', ...admitted })]);
+        result.current(serverRow(), completedEnd());
+      });
+      expect(current()).not.toBeNull();
+    },
+  );
+
+  it.each([
+    ['a known', { effectivePredecessorCreatedAt: 42 }],
+    ['an unconfirmed', { expectedPredecessorCreatedAt: 41 }],
+  ] as const)(
+    'remembers a sibling admission with %s boundary after its receipt disappears',
+    (_, boundary) => {
+      const { result, current, queryClient, setReceipts } = setup();
+      act(() => {
+        queryClient.setQueryData(streamStatusQueryKey(CONVO_ID), {
+          active: false,
+          status: 'complete',
+          createdAt: 42,
+          resumeState: { responseMessageId: 'queued-response' },
+        });
+        setReceipts([receipt({ status: 'claimed' })]);
+        result.current(
+          serverRow(),
+          completedEnd({ generationCreatedAt: 42, responseMessageId: 'queued-response' }),
+        );
+      });
+      act(() => {
+        setReceipts([
+          receipt({ status: 'admitted', effectivePredecessorCreatedAt: 41 }),
+          receipt({
+            clientRequestId: 'sibling',
+            status: 'queued',
+            expectedPredecessorCreatedAt: 41,
+          }),
+        ]);
+      });
+      expect(current()).not.toBeNull();
+      act(() => {
+        setReceipts([receipt({ clientRequestId: 'sibling', status: 'admitted', ...boundary })]);
+      });
+      expect(current()).not.toBeNull();
+      act(() => {
+        setReceipts([]);
+      });
+      act(() => {
+        setReceipts([receipt({ status: 'admitted', effectivePredecessorCreatedAt: 41 })]);
+      });
+      expect(current()).not.toBeNull();
+      act(() => {
+        queryClient.setQueryData(streamStatusQueryKey(CONVO_ID), {
+          active: false,
+          status: 'complete',
+          createdAt: 43,
+          resumeState: { responseMessageId: 'sibling-response' },
+        });
+      });
+      expect(current()).toBeNull();
+    },
+  );
 
   it('does not register a message fetcher or replace history fetching during invalidation', async () => {
     const { queryClient, getMessages, unmount } = setup();

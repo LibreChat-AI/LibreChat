@@ -1,5 +1,6 @@
 import { isBalanceRefillDue } from 'librechat-data-provider';
 import type { AnyBulkWriteOperation, FilterQuery, Model, Types } from 'mongoose';
+import type { TCustomConfig } from 'librechat-data-provider';
 import type {
   BalanceReservationRequest,
   BalanceReservationRenewal,
@@ -29,7 +30,7 @@ type MultiplierParams = {
 };
 
 type CacheMultiplierParams = {
-  cacheType?: 'write' | 'read';
+  cacheType?: 'write' | 'read' | 'write1h' | 'write12h';
   model?: string;
   endpointTokenConfig?: Record<string, Record<string, number>>;
   inputTokenCount?: number;
@@ -49,6 +50,10 @@ interface InternalTxDoc {
   rateDetail?: Record<string, number>;
   inputTokens?: number;
   writeTokens?: number;
+  /** Subset of `writeTokens` written to the 1-hour cache */
+  write1hTokens?: number;
+  /** Subset of `writeTokens` written to the 12-hour cache */
+  write12hTokens?: number;
   readTokens?: number;
 }
 
@@ -65,8 +70,12 @@ export interface TxData {
   inputTokenCount?: number;
   inputTokens?: number;
   writeTokens?: number;
+  /** Subset of `writeTokens` written to the 1-hour cache */
+  write1hTokens?: number;
+  /** Subset of `writeTokens` written to the 12-hour cache */
+  write12hTokens?: number;
   readTokens?: number;
-  balance?: { enabled?: boolean };
+  balance?: Partial<TCustomConfig['balance']>;
   transactions?: { enabled?: boolean };
 }
 
@@ -80,6 +89,25 @@ export interface TransactionResult {
   credits?: number;
 }
 
+function initialDebitBalance(balance: TxData['balance']): IBalanceUpdate | undefined {
+  if (!balance?.enabled || balance.startBalance == null) {
+    return;
+  }
+  const grantedAt = new Date();
+  return {
+    tokenCredits: balance.startBalance,
+    allotment: balance.startBalance,
+    allottedAt: grantedAt,
+    lastRefill: grantedAt,
+    autoRefillEnabled: balance.autoRefillEnabled ?? false,
+    refillAmount: balance.refillAmount,
+    refillMode: balance.refillMode ?? 'add',
+    refillIntervalValue: balance.refillIntervalValue,
+    refillIntervalUnit: balance.refillIntervalUnit,
+    refillAnchor: balance.refillAnchor ?? null,
+  };
+}
+
 export function createTransactionMethods(
   mongoose: typeof import('mongoose'),
   txMethods: {
@@ -91,15 +119,21 @@ export function createTransactionMethods(
     user,
     incrementValue,
     setValues,
+    balanceConfig,
   }: {
     user: string;
     incrementValue: number;
     setValues?: IBalanceUpdate;
+    balanceConfig?: TxData['balance'];
   }) => Promise<IBalance>;
   bulkInsertTransactions: (docs: TransactionData[]) => Promise<void>;
   findBalanceByUser: (
     user: string,
     options?: { includeReservedCredits?: boolean; applyReset?: boolean },
+  ) => Promise<IBalance | null>;
+  initializeNullBalance: (
+    user: string,
+    input: { tokenCredits: number; sync?: IBalanceUpdate },
   ) => Promise<IBalance | null>;
   upsertBalanceFields: (
     user: string,
@@ -110,6 +144,7 @@ export function createTransactionMethods(
   deleteTransactions: (
     filter: FilterQuery<ITransaction>,
   ) => Promise<import('mongodb').DeleteResult>;
+  deleteBalancesForUser: (userId: string) => Promise<import('mongodb').DeleteResult>;
   deleteBalances: (filter: FilterQuery<IBalance>) => Promise<import('mongodb').DeleteResult>;
   createTransaction: (_txData: TxData) => Promise<TransactionResult | undefined>;
   reserveBalance: (request: BalanceReservationRequest) => Promise<BalanceReservationResult | null>;
@@ -169,31 +204,57 @@ export function createTransactionMethods(
           inputTokenCount,
         }) ?? inputMultiplier;
 
+      const inputAbs = Math.abs(txn.inputTokens ?? 0);
+      const writeAbs = Math.abs(txn.writeTokens ?? 0);
+      const write1hAbs = Math.min(Math.abs(txn.write1hTokens ?? 0), writeAbs);
+      const write12hAbs = Math.min(Math.abs(txn.write12hTokens ?? 0), writeAbs - write1hAbs);
+      const readAbs = Math.abs(txn.readTokens ?? 0);
+      const write1hMultiplier =
+        write1hAbs > 0
+          ? (txMethods.getCacheMultiplier({
+              cacheType: 'write1h',
+              model,
+              endpointTokenConfig: etConfig,
+              inputTokenCount,
+            }) ?? writeMultiplier)
+          : writeMultiplier;
+
+      /** Missing TTL pricing retains the existing write/input fallback. */
+      const write12hMultiplier =
+        write12hAbs > 0
+          ? (txMethods.getCacheMultiplier({
+              cacheType: 'write12h',
+              model,
+              endpointTokenConfig: etConfig,
+              inputTokenCount,
+            }) ?? writeMultiplier)
+          : writeMultiplier;
+
       txn.rateDetail = {
         input: inputMultiplier,
         write: writeMultiplier,
         read: readMultiplier,
+        ...(write1hAbs > 0 && { write1h: write1hMultiplier }),
+        ...(write12hAbs > 0 && { write12h: write12hMultiplier }),
       };
 
-      const totalPromptTokens =
-        Math.abs(txn.inputTokens ?? 0) +
-        Math.abs(txn.writeTokens ?? 0) +
-        Math.abs(txn.readTokens ?? 0);
+      const totalPromptTokens = inputAbs + writeAbs + readAbs;
+      const promptValue =
+        inputAbs * Math.abs(inputMultiplier) +
+        (writeAbs - write1hAbs - write12hAbs) * Math.abs(writeMultiplier) +
+        write1hAbs * Math.abs(write1hMultiplier) +
+        write12hAbs * Math.abs(write12hMultiplier) +
+        readAbs * Math.abs(readMultiplier);
 
-      if (totalPromptTokens > 0) {
-        txn.rate =
-          (Math.abs(inputMultiplier * (txn.inputTokens ?? 0)) +
-            Math.abs(writeMultiplier * (txn.writeTokens ?? 0)) +
-            Math.abs(readMultiplier * (txn.readTokens ?? 0))) /
-          totalPromptTokens;
-      } else {
-        txn.rate = Math.abs(inputMultiplier);
-      }
+      txn.rate =
+        totalPromptTokens > 0 ? promptValue / totalPromptTokens : Math.abs(inputMultiplier);
 
       txn.tokenValue = -(
-        Math.abs(txn.inputTokens ?? 0) * inputMultiplier +
-        Math.abs(txn.writeTokens ?? 0) * writeMultiplier +
-        Math.abs(txn.readTokens ?? 0) * readMultiplier
+        inputAbs * inputMultiplier +
+        (writeAbs - write1hAbs - write12hAbs) * writeMultiplier +
+        write1hAbs * write1hMultiplier +
+        write12hAbs * write12hMultiplier +
+        readAbs * readMultiplier
       );
 
       txn.rawAmount = -totalPromptTokens;
@@ -228,10 +289,12 @@ export function createTransactionMethods(
     user,
     incrementValue,
     setValues,
+    balanceConfig,
   }: {
     user: string;
     incrementValue: number;
     setValues?: IBalanceUpdate;
+    balanceConfig?: TxData['balance'];
   }): Promise<IBalance> {
     const Balance = mongoose.models.Balance as Model<IBalance>;
     const maxRetries = 10;
@@ -266,7 +329,11 @@ export function createTransactionMethods(
           }
           lastError = new Error(`Concurrency conflict for user ${user} on attempt ${attempt}.`);
         } else {
-          await upsertBalanceRecord(user, {}, { tokenCredits: 0 });
+          await upsertBalanceRecord(
+            user,
+            {},
+            initialDebitBalance(balanceConfig) ?? { tokenCredits: 0 },
+          );
           continue;
         }
       } catch (error) {
@@ -364,11 +431,14 @@ export function createTransactionMethods(
         refillMode: record.refillMode ?? null,
         refillIntervalValue: record.refillIntervalValue ?? null,
         refillIntervalUnit: record.refillIntervalUnit ?? null,
+        refillAnchor: record.refillAnchor ?? null,
       },
       {
         $set: {
           tokenCredits: credits,
           lastRefill: now,
+          allotment: record.refillAmount,
+          allottedAt: now,
           pendingRefill,
         },
       },
@@ -496,7 +566,8 @@ export function createTransactionMethods(
             ((record.refillMode ?? 'add') !== (refillPolicy.refillMode ?? 'add') ||
               record.refillAmount !== refillPolicy.refillAmount ||
               record.refillIntervalValue !== refillPolicy.refillIntervalValue ||
-              record.refillIntervalUnit !== refillPolicy.refillIntervalUnit)))
+              record.refillIntervalUnit !== refillPolicy.refillIntervalUnit ||
+              (record.refillAnchor ?? null) !== (refillPolicy.refillAnchor ?? null))))
       ) {
         await upsertBalanceRecord(user, refillPolicy);
         continue;
@@ -629,6 +700,7 @@ export function createTransactionMethods(
     const balanceResponse = await updateBalance({
       user: transaction.user as string,
       incrementValue,
+      balanceConfig: transaction.tokenType === 'credits' ? undefined : balance,
     });
 
     return {
@@ -654,6 +726,8 @@ export function createTransactionMethods(
     const transaction = new Transaction(txData);
     transaction.endpointTokenConfig = txData.endpointTokenConfig;
     transaction.inputTokenCount = txData.inputTokenCount;
+    transaction.write1hTokens = txData.write1hTokens;
+    transaction.write12hTokens = txData.write12hTokens;
 
     calculateStructuredTokenValue(transaction);
 
@@ -668,6 +742,7 @@ export function createTransactionMethods(
     const balanceResponse = await updateBalance({
       user: transaction.user as string,
       incrementValue,
+      balanceConfig: transaction.tokenType === 'credits' ? undefined : balance,
     });
 
     return {
@@ -756,6 +831,10 @@ export function createTransactionMethods(
     return Transaction.deleteMany(filter);
   }
 
+  async function deleteBalancesForUser(userId: string) {
+    return deleteBalances({ user: new mongoose.Types.ObjectId(userId) });
+  }
+
   /** Deletes balance records matching a filter. */
   async function deleteBalances(
     filter: FilterQuery<IBalance>,
@@ -777,13 +856,28 @@ export function createTransactionMethods(
     }
   }
 
+  /** Null also matches legacy missing credit; a miss must never upsert or restore spent credit. */
+  async function initializeNullBalance(
+    user: string,
+    { tokenCredits, sync }: { tokenCredits: number; sync?: IBalanceUpdate },
+  ): Promise<IBalance | null> {
+    const Balance = mongoose.models.Balance as Model<IBalance>;
+    return Balance.findOneAndUpdate(
+      { user, tokenCredits: null },
+      { $set: { tokenCredits, ...(sync && Object.keys(sync).length > 0 ? sync : {}) } },
+      { new: true, sort: oldestFirst },
+    ).lean<IBalance>();
+  }
+
   return {
+    initializeNullBalance,
     updateBalance,
     bulkInsertTransactions,
     findBalanceByUser,
     upsertBalanceFields,
     getTransactions,
     deleteTransactions,
+    deleteBalancesForUser,
     deleteBalances,
     createTransaction,
     reserveBalance,

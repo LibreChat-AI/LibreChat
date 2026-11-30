@@ -224,7 +224,7 @@ function makeFindUser(...users: IUser[]): jest.MockedFunction<UserMethods['findU
 function makeDeps(appConfig: AppConfig = makeConfig()) {
   return {
     findUser: makeFindUser(makeUser()),
-    updateUser: jest.fn(),
+    updateUser: jest.fn().mockResolvedValue({ _id: 'uid123' }),
     getRolesByNames: jest.fn(async (roleNames: string[]) =>
       roleNames.map((roleName) => ({ name: roleName })),
     ),
@@ -1613,8 +1613,124 @@ describe('createRemoteAgentAuth', () => {
       const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
       await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
 
-      expect(deps.updateUser).toHaveBeenCalledWith('uid123', { role: 'STANDARD-USER' });
+      expect(deps.updateUser).toHaveBeenCalledWith(
+        'uid123',
+        { role: 'STANDARD-USER', roleToken: expect.any(String) },
+        { role: 'user' },
+      );
       expect(req.user).toMatchObject({ role: 'STANDARD-USER' });
+      expect(mockNext).toHaveBeenCalled();
+    });
+
+    it('records a user.role_changed audit entry after persisting a synced role', async () => {
+      enableApiRoleSync();
+      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+
+      const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
+      const deps = { ...makeDeps(), recordAuditEntry };
+      await createRemoteAgentAuth(asDeps(deps))(
+        makeReq({ authorization: `Bearer ${FAKE_TOKEN}` }) as Request,
+        makeRes().res,
+        mockNext,
+      );
+
+      expect(deps.updateUser).toHaveBeenCalledWith(
+        'uid123',
+        { role: 'STANDARD-USER', roleToken: expect.any(String) },
+        { role: 'user' },
+      );
+      expect(recordAuditEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'user.role_changed',
+          actor: expect.objectContaining({ type: 'system' }),
+          target: { type: 'user', id: 'uid123' },
+          metadata: expect.objectContaining({
+            role: 'STANDARD-USER',
+            source: 'remote_agent_oidc',
+          }),
+        }),
+      );
+      expect(mockNext).toHaveBeenCalled();
+    });
+
+    it('does not record an audit entry when the user is gone before the synced role is written', async () => {
+      enableApiRoleSync();
+      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+
+      const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
+      const base = makeDeps();
+      const findUser = jest.fn(async (query: Parameters<UserMethods['findUser']>[0]) =>
+        '_id' in query ? null : base.findUser(query),
+      );
+      const deps = {
+        ...base,
+        findUser,
+        updateUser: jest.fn().mockResolvedValue(null),
+        recordAuditEntry,
+      };
+      await createRemoteAgentAuth(asDeps(deps))(
+        makeReq({ authorization: `Bearer ${FAKE_TOKEN}` }) as Request,
+        makeRes().res,
+        mockNext,
+      );
+
+      expect(deps.updateUser).toHaveBeenCalledTimes(1);
+      expect(findUser).toHaveBeenCalledWith({ _id: 'uid123' }, 'role');
+      expect(recordAuditEntry).not.toHaveBeenCalled();
+    });
+
+    it('does not audit a synced role a concurrent request already wrote', async () => {
+      enableApiRoleSync();
+      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+
+      const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
+      const base = makeDeps();
+      const stored = makeUser({ role: 'STANDARD-USER' });
+      const findUser = jest.fn(async (query: Parameters<UserMethods['findUser']>[0]) =>
+        '_id' in query ? stored : base.findUser(query),
+      );
+      const updateUser = jest.fn(
+        async (_id: string, update: Partial<IUser>, expected?: { role?: string | null }) =>
+          expected?.role === stored.role ? { ...stored, ...update } : null,
+      );
+      const deps = { ...base, findUser, updateUser, recordAuditEntry };
+      const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
+      await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
+
+      expect(updateUser).toHaveBeenNthCalledWith(
+        1,
+        'uid123',
+        { role: 'STANDARD-USER', roleToken: expect.any(String) },
+        { role: 'user' },
+      );
+      expect(updateUser).toHaveBeenNthCalledWith(
+        2,
+        'uid123',
+        { role: 'STANDARD-USER' },
+        { role: 'STANDARD-USER' },
+      );
+      expect(recordAuditEntry).not.toHaveBeenCalled();
+      expect(req.user).toMatchObject({ role: 'STANDARD-USER' });
+      expect(mockNext).toHaveBeenCalled();
+    });
+
+    it('does not record an audit entry when role sync keeps the current role', async () => {
+      enableApiRoleSync();
+      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+
+      const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
+      const deps = {
+        ...makeDeps(),
+        findUser: makeFindUser(makeUser({ role: 'STANDARD-USER' })),
+        recordAuditEntry,
+      };
+      await createRemoteAgentAuth(asDeps(deps))(
+        makeReq({ authorization: `Bearer ${FAKE_TOKEN}` }) as Request,
+        makeRes().res,
+        mockNext,
+      );
+
+      expect(recordAuditEntry).not.toHaveBeenCalled();
       expect(mockNext).toHaveBeenCalled();
     });
 
@@ -1630,7 +1746,11 @@ describe('createRemoteAgentAuth', () => {
       const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
       await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
 
-      expect(deps.updateUser).toHaveBeenCalledWith('uid123', { role: 'USER' });
+      expect(deps.updateUser).toHaveBeenCalledWith(
+        'uid123',
+        { role: 'USER', roleToken: expect.any(String) },
+        { role: 'user' },
+      );
       expect(req.user).toMatchObject({ role: 'USER' });
     });
 
@@ -1646,7 +1766,11 @@ describe('createRemoteAgentAuth', () => {
       const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
       await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
 
-      expect(deps.updateUser).toHaveBeenCalledWith('uid123', { role: 'USER' });
+      expect(deps.updateUser).toHaveBeenCalledWith(
+        'uid123',
+        { role: 'USER', roleToken: expect.any(String) },
+        { role: 'user' },
+      );
       expect(req.user).toMatchObject({ role: 'USER' });
     });
 
@@ -1694,7 +1818,11 @@ describe('createRemoteAgentAuth', () => {
       const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
       await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
 
-      expect(deps.updateUser).toHaveBeenCalledWith('uid123', { role: 'USER' });
+      expect(deps.updateUser).toHaveBeenCalledWith(
+        'uid123',
+        { role: 'USER', roleToken: expect.any(String) },
+        { role: 'STANDARD-USER' },
+      );
       expect(req.user).toMatchObject({ role: 'USER' });
     });
 
@@ -1709,6 +1837,11 @@ describe('createRemoteAgentAuth', () => {
           ? makeConfig({ scope: undefined }, { enabled: false })
           : makeConfig({ scope: undefined }, { enabled: true }),
       );
+      const lookupTenants: Array<string | undefined> = [];
+      deps.getRolesByNames.mockImplementation(async (roleNames: string[]) => {
+        lookupTenants.push(getTenantId());
+        return roleNames.map((roleName) => ({ name: roleName }));
+      });
       const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
 
       await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
@@ -1717,7 +1850,15 @@ describe('createRemoteAgentAuth', () => {
         ['STANDARD-USER', 'BASIC-USER', 'USER'],
         'name',
       );
-      expect(deps.updateUser).toHaveBeenCalledWith('uid123', { role: 'BASIC-USER' });
+      /** The configured roles are validated, the held role read before the write and the
+       * assigned one read back after it, all in the tenant. */
+      expect(deps.getRolesByNames).toHaveBeenLastCalledWith(['BASIC-USER'], 'name');
+      expect(lookupTenants).toEqual(['tenant-role-sync', 'tenant-role-sync', 'tenant-role-sync']);
+      expect(deps.updateUser).toHaveBeenCalledWith(
+        'uid123',
+        { role: 'BASIC-USER', roleToken: expect.any(String) },
+        { role: 'user' },
+      );
       expect(req.user).toMatchObject({ tenantId: 'tenant-role-sync', role: 'BASIC-USER' });
     });
 

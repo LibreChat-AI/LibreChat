@@ -179,8 +179,8 @@ const getTOTPSecret = async (storedSecret) => {
  * @param {string} userId
  * @returns {string}
  */
-const generate2FATempToken = (userId) => {
-  return generateTwoFactorLoginChallengeToken(userId, process.env.JWT_SECRET);
+const generate2FATempToken = (userId, config) => {
+  return generateTwoFactorLoginChallengeToken(userId, process.env.JWT_SECRET, config);
 };
 
 module.exports = {

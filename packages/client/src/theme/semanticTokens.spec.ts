@@ -1,12 +1,15 @@
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
-import type { IThemeAppearance, IThemeRGB } from './types';
+import {
+  darkTheme,
+  defaultTheme,
+  defaultAppearance,
+  highContrastDarkTheme,
+  highContrastLightTheme,
+} from 'librechat-data-provider';
+import type { IThemeAppearance, IThemeRGB } from 'librechat-data-provider';
 import { clickHouseDarkTheme, clickHouseLightTheme, clickHouseTheme } from './themes/clickhouse';
-import { highContrastDarkTheme, highContrastLightTheme } from './themes/highContrast';
 import { fieldControl } from '../components/Field';
-import { defaultTheme } from './themes/default';
-import { defaultAppearance } from './registry';
-import { darkTheme } from './themes/dark';
 
 const sharedComponents = [
   'AnimatedSearchInput.tsx',
@@ -14,8 +17,6 @@ const sharedComponents = [
   'Button.tsx',
   'Chip.tsx',
   'SegmentedMeter.tsx',
-  'Dialog.tsx',
-  'DialogTemplate.tsx',
   'IconButton.tsx',
   'OGDialogTemplate.tsx',
   'OriginalDialog.tsx',
@@ -23,13 +24,7 @@ const sharedComponents = [
   'Toast.tsx',
 ];
 
-const sharedDialogComponents = [
-  'AlertDialog.tsx',
-  'Dialog.tsx',
-  'DialogTemplate.tsx',
-  'OGDialogTemplate.tsx',
-  'OriginalDialog.tsx',
-];
+const sharedDialogComponents = ['AlertDialog.tsx', 'OGDialogTemplate.tsx', 'OriginalDialog.tsx'];
 
 describe('shared component color guardrail', () => {
   it('keeps shared primitives free of direct palette utilities and raw colors', () => {
@@ -266,8 +261,10 @@ describe.each([
   it('keeps the tooltip label and the error alert text at WCAG AA', () => {
     const tooltip = belowAA(theme, ['rgb-text-tooltip'], ['rgb-surface-tooltip']);
     const alert = belowAA(theme, ['rgb-status-error'], ['rgb-alert-error-fill']);
+    /** The quiet error alert states its notice in the copy color on the same fill. */
+    const quiet = belowAA(theme, ['rgb-text-secondary'], ['rgb-alert-error-fill']);
 
-    expect({ tooltip, alert }).toEqual({ tooltip: [], alert: [] });
+    expect({ tooltip, alert, quiet }).toEqual({ tooltip: [], alert: [], quiet: [] });
   });
 
   it('keeps warning and destructive text at WCAG AA on canvas surfaces', () => {
@@ -710,11 +707,10 @@ describe('syntax highlighting palette', () => {
   });
 
   it('leaves no hard-coded syntax hex behind in the stylesheet', () => {
-    const appStyles = readFileSync(
-      join(__dirname, '..', '..', '..', '..', 'client', 'src', 'style.css'),
-      'utf8',
+    const syntaxStyles = readFileSync(join(__dirname, 'syntax.css'), 'utf8');
+    const hljsRules = [...syntaxStyles.matchAll(/^\.hljs[^{]*\{([^}]*)\}/gm)].map(
+      (match) => match[1],
     );
-    const hljsRules = [...appStyles.matchAll(/^\.hljs[^{]*\{([^}]*)\}/gm)].map((match) => match[1]);
 
     expect(hljsRules.length).toBeGreaterThan(0);
     expect(hljsRules.filter((body) => /#[0-9a-f]{3,8}|hsla?\(/i.test(body))).toEqual([]);

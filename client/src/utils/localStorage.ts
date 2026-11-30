@@ -1,4 +1,9 @@
-import { LocalStorageKeys, TConversation, isUUID } from 'librechat-data-provider';
+import { LocalStorageKeys } from 'librechat-data-provider';
+import type { TConversation } from 'librechat-data-provider';
+import { FILE_SEARCH_CHOICE_PREFIX, clearFileSearchChoices } from './choices';
+import { PRODUCT_SESSION_KEY_PREFIX } from './productSession';
+
+export const FILE_SEARCH_UPLOAD_PREFIX = 'file-search-upload:';
 
 export function getLocalStorageItems() {
   const items = {
@@ -31,10 +36,13 @@ export function getLocalStorageItems() {
  * on the way in, because a social sign-in returns through the silent refresh and never passes the
  * login mutation at all. */
 export function clearComposerDraftStorage() {
+  clearFileSearchChoices();
   Object.keys(localStorage).forEach((key) => {
     if (
       key.startsWith(LocalStorageKeys.FILES_DRAFT) ||
-      key.startsWith(LocalStorageKeys.TEXT_DRAFT)
+      key.startsWith(LocalStorageKeys.TEXT_DRAFT) ||
+      key.startsWith(FILE_SEARCH_UPLOAD_PREFIX) ||
+      key.startsWith(FILE_SEARCH_CHOICE_PREFIX)
     ) {
       localStorage.removeItem(key);
     }
@@ -45,6 +53,10 @@ export function clearLocalStorage(skipFirst?: boolean) {
   /** Ahead of `skipFirst`: that exception exists to preserve the first pane's settings, and a
    * shared browser is no place to make an exception for someone else's writing. */
   clearComposerDraftStorage();
+  /** Product sessions that are not shared across tabs live in this tab's `sessionStorage`. */
+  Object.keys(sessionStorage).forEach((key) => {
+    if (key.startsWith(PRODUCT_SESSION_KEY_PREFIX)) sessionStorage.removeItem(key);
+  });
   const keys = Object.keys(localStorage);
   keys.forEach((key) => {
     if (skipFirst === true && key.endsWith('0')) {
@@ -57,6 +69,7 @@ export function clearLocalStorage(skipFirst?: boolean) {
       key.startsWith(LocalStorageKeys.ASST_ID_PREFIX) ||
       key.startsWith(LocalStorageKeys.AGENT_ID_PREFIX) ||
       key.startsWith(LocalStorageKeys.LAST_CONVO_SETUP) ||
+      key.startsWith(PRODUCT_SESSION_KEY_PREFIX) ||
       key === LocalStorageKeys.LAST_SPEC ||
       key === LocalStorageKeys.LAST_TOOLS ||
       key === LocalStorageKeys.LAST_MODEL ||
@@ -70,23 +83,6 @@ export function clearLocalStorage(skipFirst?: boolean) {
   });
 }
 
-export function clearConversationStorage(conversationId?: string | null) {
-  if (!conversationId) {
-    return;
-  }
-  if (!isUUID.safeParse(conversationId)?.success) {
-    console.warn(
-      `Conversation ID ${conversationId} is not a valid UUID. Skipping local storage cleanup.`,
-    );
-    return;
-  }
-  const keys = Object.keys(localStorage);
-  keys.forEach((key) => {
-    if (key.includes(conversationId)) {
-      localStorage.removeItem(key);
-    }
-  });
-}
 export function clearAllConversationStorage() {
   const keys = Object.keys(localStorage);
   keys.forEach((key) => {
