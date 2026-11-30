@@ -387,27 +387,33 @@ describe('Message Operations', () => {
     }
   });
 
-  it('releases an interrupted deletion if a persisted compaction prevents recovery', async () => {
-    const scope = { user: 'owner', conversationId: uuidv4() };
-    await mongoose.models.Conversation.create({
-      ...scope,
-      endpoint: EModelEndpoint.agents,
-      messageDeletionInProgress: 'selected',
-    });
-    await Message.create([
-      { ...scope, messageId: 'selected' },
-      { ...scope, messageId: 'checkpoint', parentMessageId: 'selected', summary: 'retained' },
-    ]);
-    const result = await createMessageMethods(mongoose).deleteMessage({
-      ...scope,
-      messageId: 'checkpoint',
-    });
-    expect(result).toBe('compaction_history_locked');
-    expect(
-      await mongoose.models.Conversation.findOne(scope).select('+messageDeletionInProgress').lean(),
-    ).not.toHaveProperty('messageDeletionInProgress');
-    expect(await Message.countDocuments(scope)).toBe(2);
-  });
+  it.each(['checkpoint', 'sibling'])(
+    're-evaluates %s after a persisted compaction prevents recovery',
+    async (requested) => {
+      const scope = { user: 'owner', conversationId: uuidv4() };
+      await mongoose.models.Conversation.create({
+        ...scope,
+        endpoint: EModelEndpoint.agents,
+        messageDeletionInProgress: 'selected',
+      });
+      await Message.create([
+        { ...scope, messageId: 'selected' },
+        { ...scope, messageId: 'sibling' },
+        { ...scope, messageId: 'checkpoint', parentMessageId: 'selected', summary: 'retained' },
+      ]);
+      const result = await createMessageMethods(mongoose).deleteMessage({
+        ...scope,
+        messageId: requested,
+      });
+      expect(result).toBe(requested === 'checkpoint' ? 'compaction_history_locked' : undefined);
+      expect(
+        await mongoose.models.Conversation.findOne(scope)
+          .select('+messageDeletionInProgress')
+          .lean(),
+      ).not.toHaveProperty('messageDeletionInProgress');
+      expect(await Message.countDocuments(scope)).toBe(requested === 'checkpoint' ? 3 : 2);
+    },
+  );
 
   it.each(['delete-first', 'summary-first'])(
     'orders compaction publication with deletion (%s)',

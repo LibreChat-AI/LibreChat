@@ -4513,7 +4513,7 @@ export function createMessageMethods(
     const interrupted = conversation?.messageDeletionInProgress;
     if (!recovering && interrupted && interrupted !== messageId) {
       const reason = await deleteMessage({ ...scope, messageId: interrupted }, fence, true);
-      if (reason) return reason;
+      if (reason && reason !== 'compaction_history_locked') return reason;
     }
     const release = (changed = true) =>
       Conversation.updateOne(
