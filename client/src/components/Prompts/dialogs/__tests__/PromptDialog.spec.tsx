@@ -10,6 +10,7 @@ let mockCreateOutcome: 'success' | 'error' = 'success';
 const mockUpdateGroup = jest.fn();
 const mockAddPrompt = jest.fn();
 let mockGroup: TPromptGroup | undefined;
+let mockGroupError = false;
 let mockCanEdit = true;
 let mockPrompts: TPrompt[] = [];
 let mockPromptsError = false;
@@ -82,7 +83,7 @@ jest.mock('~/data-provider', () => ({
   useGetPromptGroup: () => ({
     data: mockGroup,
     isLoading: false,
-    isError: mockGroup == null,
+    isError: mockGroup == null || mockGroupError,
     refetch: jest.fn(),
   }),
   useGetPrompts: () => ({
@@ -147,6 +148,7 @@ describe('PromptDialog', () => {
       .mockReset()
       .mockResolvedValue({ prompt: { _id: 'p3', prompt: 'new text', groupId: 'g1' } });
     mockGroup = group;
+    mockGroupError = false;
     mockCanEdit = true;
     mockPromptsError = false;
     mockPrompts = [
@@ -253,6 +255,20 @@ describe('PromptDialog', () => {
   });
 
   describe('edit', () => {
+    it('keeps the editor and its edits when a refresh fails over a loaded prompt', async () => {
+      const dialog = () => (
+        <MemoryRouter>
+          <PromptDialog promptId="g1" onClose={jest.fn()} onCreated={jest.fn()} />
+        </MemoryRouter>
+      );
+      const view = render(dialog());
+      const name = screen.getByLabelText(/com_ui_name/);
+      await userEvent.type(name, ' v2');
+      mockGroupError = true;
+      view.rerender(dialog());
+      expect(screen.getByLabelText(/com_ui_name/)).toHaveValue(`${group.name} v2`);
+    });
+
     it('is one titled dialog with the fields, settings and variables, and the history in its own view', async () => {
       mount('g1');
       const dialog = screen.getByRole('dialog', { name: 'com_ui_prompt_edit_title' });

@@ -63,7 +63,8 @@ function SkillDialogLoader({ skillId, onClose, onOpen }: SkillDialogProps) {
       />
     );
   }
-  if (!isNew && (query.isError || !query.data)) {
+  /* A refresh that fails over a skill already on screen keeps the editor and its edits. */
+  if (!isNew && !query.data) {
     return (
       <EditorDialog
         title={localize('com_ui_skill_not_found')}

@@ -91,7 +91,8 @@ export default function PromptPage({ promptId, onLeave }: PromptPageProps) {
         </div>
       </div>
     );
-  } else if (query.isError || group == null || group._id == null) {
+  } else if (group == null || group._id == null) {
+    /* A refresh that fails over a prompt already on screen keeps the editor and its edits. */
     content = (
       <>
         <Back

@@ -7,6 +7,7 @@ import SkillPage from '../Page';
 const mockUpdate = jest.fn();
 const mockCreate = jest.fn();
 let mockCreating = false;
+let mockSkillError = false;
 let mockSkill: TSkill | undefined;
 let mockCanEdit = true;
 
@@ -48,7 +49,7 @@ jest.mock('~/data-provider', () => ({
   useGetSkillQuery: () => ({
     data: mockSkill,
     isLoading: false,
-    isError: false,
+    isError: mockSkillError,
     refetch: jest.fn(),
   }),
   useCreateSkillMutation: () => ({
@@ -95,6 +96,22 @@ describe('SkillPage', () => {
     mockSkill = skill;
     mockCanEdit = true;
     mockCreating = false;
+    mockSkillError = false;
+  });
+
+  it('keeps the editor and its edits when a refresh fails over a loaded skill', async () => {
+    const page = () => (
+      <MemoryRouter initialEntries={['/skills/x']}>
+        <SkillPage skillId="abc" onLeave={jest.fn()} onOpen={jest.fn()} />
+      </MemoryRouter>
+    );
+    const view = render(page());
+    const description = screen.getByLabelText(/com_ui_description/);
+    await userEvent.type(description, ' More.');
+    mockSkillError = true;
+    view.rerender(page());
+    expect(screen.queryByText('com_ui_skill_not_found')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/com_ui_description/)).toHaveValue('Drafts release notes. More.');
   });
 
   it('locks the fields while a new skill is being created', () => {

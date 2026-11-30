@@ -71,7 +71,8 @@ export default function SkillPage({ skillId, onLeave, onOpen }: SkillPageProps) 
         </div>
       </div>
     );
-  } else if (!isNew && (query.isError || !query.data)) {
+  } else if (!isNew && !query.data) {
+    /* A refresh that fails over a skill already on screen keeps the editor and its edits. */
     content = (
       <>
         <Back

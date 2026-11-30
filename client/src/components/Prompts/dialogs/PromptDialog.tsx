@@ -139,7 +139,8 @@ function PromptEdit({ promptId, onClose }: { promptId: string; onClose: () => vo
       />
     );
   }
-  if (query.isError || group == null || group._id == null) {
+  /* A refresh that fails over a prompt already on screen keeps the editor and its edits. */
+  if (group == null || group._id == null) {
     return (
       <EditorDialog
         title={localize('com_ui_prompt_not_found')}
