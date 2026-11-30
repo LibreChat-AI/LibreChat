@@ -86,6 +86,18 @@ describe('queueCompaction', () => {
     });
   });
 
+  it('reopens a terminally closed queue only when another model entry happens', async () => {
+    const { params, store, createdAt } = await createHarness();
+    const update = (action: 'enable' | 'claim' | 'close') =>
+      store.updateQueuedCompaction(conversationId, createdAt, action, providerExecutionId);
+    await update('enable');
+    expect(await update('close')).toBe(false);
+    expect((await queueCompaction(params)).status).toBe(409);
+    expect(await update('claim')).toBe(false);
+    expect((await queueCompaction(params)).status).toBe(202);
+    expect(await update('claim')).toBe(true);
+  });
+
   it('fences an older resume owner and carries the request to a compatible segment', async () => {
     const { params, store, createdAt } = await createHarness();
     await store.updateQueuedCompaction(conversationId, createdAt, 'enable', providerExecutionId);

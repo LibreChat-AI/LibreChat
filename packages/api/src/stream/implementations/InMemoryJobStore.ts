@@ -749,6 +749,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
       return true;
     }
     if (action === 'close' && state === 'open') job.queuedCompaction = 'closed';
+    if (action === 'claim' && state === 'closed') job.queuedCompaction = 'open';
     return false;
   }
 

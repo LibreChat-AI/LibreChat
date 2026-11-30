@@ -708,6 +708,8 @@ const QUEUED_COMPACTION_LUA = `
   end
   if action == 'close' and state == 'open' then
     redis.call('HSET', KEYS[1], 'queuedCompaction', 'closed')
+  elseif action == 'claim' and state == 'closed' then
+    redis.call('HSET', KEYS[1], 'queuedCompaction', 'open')
   end
   return 0
 `;
