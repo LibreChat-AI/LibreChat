@@ -84,6 +84,17 @@ describe('provider name sync', () => {
     expect(
       await methods.claimSamlIdentity(id, 'subject', { ...profile, username: 'new' }),
     ).toMatchObject({ name: 'Chosen', username: 'new' });
+    const snapshot = await methods.findUser({ _id: id });
+    expect(snapshot?.nameUserSet).toBe(true);
+    const writes = jest.spyOn(User, 'findOneAndUpdate');
+    try {
+      expect(
+        await methods.updateProviderUser(id, { ...snapshot, name: 'Directory' }),
+      ).toMatchObject({ name: 'Chosen' });
+      expect(writes).toHaveBeenCalledTimes(1);
+    } finally {
+      writes.mockRestore();
+    }
     expect(await methods.claimSamlIdentity(id, 'different', profile)).toBeNull();
   });
 });

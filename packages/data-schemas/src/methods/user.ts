@@ -557,10 +557,13 @@ export function createUserMethods(
     if (data.name === undefined) {
       return updateUser(userId, data, guard);
     }
-    const synced = await updateUser(userId, data, { ...guard, nameUserSet: { $ne: true } });
-    if (synced) return synced;
+    if (!data.nameUserSet) {
+      const synced = await updateUser(userId, data, { ...guard, nameUserSet: { $ne: true } });
+      if (synced) return synced;
+    }
     const fields = { ...data };
     delete fields.name;
+    delete fields.nameUserSet;
     return updateUser(userId, fields, { ...guard, nameUserSet: true });
   }
 
