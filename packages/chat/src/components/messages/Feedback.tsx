@@ -25,6 +25,8 @@ import {
 import type { TFeedback, TFeedbackTag } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
 
+import ActionButton from './ActionButton';
+
 interface FeedbackProps {
   handleFeedback: ({ feedback }: { feedback: TFeedback | undefined }) => void;
   feedback?: TFeedback;
@@ -143,7 +145,7 @@ function FeedbackButtons({
           <TooltipAnchor
             description={localize('com_ui_feedback_positive')}
             render={
-              <Button
+              <ActionButton
                 variant={isLast ? 'message-hover' : 'message-hover-reveal'}
                 data-hover-active={feedback?.rating === 'thumbsUp' || undefined}
                 onClick={handleThumbsUpClick}
@@ -152,7 +154,7 @@ function FeedbackButtons({
                 aria-haspopup="menu"
               >
                 <ThumbUpIcon size="1.1875rem" bold={feedback?.rating === 'thumbsUp'} />
-              </Button>
+              </ActionButton>
             }
           />
         }
@@ -162,7 +164,7 @@ function FeedbackButtons({
         gutter={8}
         portal
         unmountOnHide
-        className="animate-composer-popover border-border-medium bg-surface-secondary rounded-theme-popover flex w-auto flex-col gap-1.5 overflow-hidden border p-1.5 shadow-lg motion-reduce:transition-none"
+        className="animate-composer-popover border-border-medium bg-surface-secondary rounded-theme-popover z-50 flex w-auto flex-col gap-1.5 overflow-hidden border p-1.5 shadow-lg motion-reduce:transition-none"
       >
         <div className="flex flex-col items-stretch justify-center">
           {positiveTags.map((tag) => (
@@ -182,7 +184,7 @@ function FeedbackButtons({
           <TooltipAnchor
             description={localize('com_ui_feedback_negative')}
             render={
-              <Button
+              <ActionButton
                 variant={isLast ? 'message-hover' : 'message-hover-reveal'}
                 data-hover-active={feedback?.rating === 'thumbsDown' || undefined}
                 onClick={handleThumbsDownClick}
@@ -191,7 +193,7 @@ function FeedbackButtons({
                 aria-haspopup="menu"
               >
                 <ThumbDownIcon size="1.1875rem" bold={feedback?.rating === 'thumbsDown'} />
-              </Button>
+              </ActionButton>
             }
           />
         }
@@ -201,7 +203,7 @@ function FeedbackButtons({
         gutter={8}
         portal
         unmountOnHide
-        className="animate-composer-popover border-border-medium bg-surface-secondary rounded-theme-popover flex w-auto flex-col gap-1.5 overflow-hidden border p-1.5 shadow-lg motion-reduce:transition-none"
+        className="animate-composer-popover border-border-medium bg-surface-secondary rounded-theme-popover z-50 flex w-auto flex-col gap-1.5 overflow-hidden border p-1.5 shadow-lg motion-reduce:transition-none"
       >
         <div className="flex flex-col items-stretch justify-center">
           {negativeTags.map((tag) => (
@@ -275,7 +277,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
       <TooltipAnchor
         description={label}
         render={
-          <Button
+          <ActionButton
             variant={isLast ? 'message-hover' : 'message-hover-reveal'}
             data-hover-active
             onClick={() => {
@@ -289,7 +291,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
             aria-pressed="true"
           >
             <Icon size="1.1875rem" bold />
-          </Button>
+          </ActionButton>
         }
       />
     );

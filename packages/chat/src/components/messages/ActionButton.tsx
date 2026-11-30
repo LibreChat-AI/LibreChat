@@ -1,0 +1,41 @@
+import { forwardRef } from 'react';
+import * as Ariakit from '@ariakit/react';
+import { Button, cn } from '@librechat/client';
+import type { ComponentPropsWithoutRef, ForwardRefExoticComponent, RefAttributes } from 'react';
+
+type Props = ComponentPropsWithoutRef<typeof Button>;
+
+/** The same disclosure can open its existing popover from a standalone button or a menu row. */
+const ActionButton: ForwardRefExoticComponent<Props & RefAttributes<HTMLButtonElement>> =
+  forwardRef<HTMLButtonElement, Props>(function ActionButton(
+    { children, className, ...props },
+    ref,
+  ) {
+    const menu = Ariakit.useMenuContext();
+    if (!menu) {
+      return (
+        <Button {...props} className={className} ref={ref}>
+          {children}
+        </Button>
+      );
+    }
+    return (
+      <Ariakit.MenuItem
+        store={menu}
+        hideOnClick={false}
+        render={
+          <Button
+            ref={ref}
+            {...props}
+            variant={props.variant === 'destructive-soft' ? 'destructive-soft' : 'ghost'}
+          />
+        }
+        className={cn('w-full justify-start gap-2 text-start', className)}
+      >
+        {children}
+        {props['aria-label']}
+      </Ariakit.MenuItem>
+    );
+  });
+
+export default ActionButton;

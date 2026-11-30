@@ -67,6 +67,12 @@ function renderButtons(
   );
 }
 
+const openOptions = () => fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+const deleteItem = () => {
+  openOptions();
+  return screen.getByRole('menuitem', { name: 'Delete message' });
+};
+
 describe('HoverButtons', () => {
   it('disables a summarized ancestor but allows a later turn on the path', () => {
     const checkpoint = { ...answer, summary: 'Saved context' };
@@ -78,13 +84,13 @@ describe('HoverButtons', () => {
         coveredByCompaction(rows).has(id),
     };
     const { unmount } = renderButtons(options, false, false, question);
-    const locked = screen.getByRole('button', { name: 'Delete message' });
+    const locked = deleteItem();
     expect(locked).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(locked);
     expect(options.renderDeleteDialog).not.toHaveBeenCalled();
     unmount();
     renderButtons(options, false, false, later);
-    fireEvent.click(screen.getByRole('button', { name: 'Delete message' }));
+    fireEvent.click(deleteItem());
     expect(options.renderDeleteDialog).toHaveBeenCalled();
   });
 
@@ -103,12 +109,12 @@ describe('HoverButtons', () => {
       false,
       question,
     );
-    const action = screen.getByRole('button', { name: 'Delete message' });
+    const action = deleteItem();
     fireEvent.click(action);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     const checkpoint = { ...answer, hasCheckpointSummary: true };
     act(() => update([question, checkpoint]));
-    expect(action).toHaveAttribute('aria-disabled', 'true');
+    expect(deleteItem()).toHaveAttribute('aria-disabled', 'true');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -116,7 +122,7 @@ describe('HoverButtons', () => {
     const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
     renderButtons({ renderDeleteDialog });
     expect(renderDeleteDialog).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Delete message' }));
+    fireEvent.click(deleteItem());
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(renderDeleteDialog).toHaveBeenCalledWith(
       expect.objectContaining({ messageId: answer.messageId, conversation }),
@@ -128,7 +134,7 @@ describe('HoverButtons', () => {
     (endpoint) => {
       const renderDeleteDialog = jest.fn(() => null);
       renderButtons({ renderDeleteDialog }, false, false, answer, { ...conversation, endpoint });
-      const action = screen.getByRole('button', { name: 'Delete message' });
+      const action = deleteItem();
       expect(action).toHaveAttribute('aria-disabled', 'true');
       expect(action).toHaveAttribute(
         'aria-description',
@@ -145,7 +151,7 @@ describe('HoverButtons', () => {
       ...conversation,
       messageDeletionLocked: true,
     });
-    const action = screen.getByRole('button', { name: 'Delete message' });
+    const action = deleteItem();
     expect(action).toHaveAttribute('aria-disabled', 'true');
     expect(action).toHaveAttribute('aria-description');
     fireEvent.click(action);
@@ -164,12 +170,17 @@ describe('HoverButtons', () => {
         sending,
         readOnly,
       );
-      expect(screen.queryByRole('button', { name: 'Delete message' })).toBeNull();
+      const options = screen.queryByRole('button', { name: 'More options' });
+      if (options) fireEvent.click(options);
+      expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
     },
   );
   it.each([false, true])('offers usage for a response, streaming=%s', (streaming) => {
-    const renderMessageUsage = jest.fn(() => <span>Usage details</span>);
+    const renderMessageUsage = jest.fn(
+      ({ children }: { children?: React.ReactNode }) => children ?? <span>Usage details</span>,
+    );
     renderButtons({ renderMessageUsage }, streaming);
+    openOptions();
     expect(renderMessageUsage).toHaveBeenCalledWith({
       message: answer,
       conversationId: 'convo-1',

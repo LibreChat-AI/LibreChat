@@ -1,26 +1,30 @@
 import React, { useState, useMemo, useCallback, useContext, memo } from 'react';
+import { Ellipsis } from 'lucide-react';
+import * as Ariakit from '@ariakit/react';
 import { Copy, Check, Trash2 } from 'lucide';
-import {
-  Button,
-  EditIcon,
-  MorphIcon,
-  useLocalize,
-  ContinueIcon,
-  TooltipAnchor,
-  RegenerateIcon,
-} from '@librechat/client';
 import {
   getSpeechText,
   findMessageById,
   isUserInitiatedCompaction,
   isAssistantsEndpoint,
 } from 'librechat-data-provider';
+import {
+  Button,
+  EditIcon,
+  DropdownPopup,
+  MorphIcon,
+  useLocalize,
+  ContinueIcon,
+  TooltipAnchor,
+  RegenerateIcon,
+} from '@librechat/client';
 import type { TConversation, TMessage, TFeedback } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode } from 'react';
 import { MessageAudioSlot, MessageUsageSlot, useMessagesHost } from '../../react/messages/host';
 import useGenerationsByLatest from '../../react/messages/generations';
 import { hasEditablePart } from '../../core/parts/editableParts';
 import { ChatContext } from '../../react/chat/context';
+import ActionButton from './ActionButton';
 import Feedback from './Feedback';
 import Fork from './Fork';
 
@@ -178,10 +182,8 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   } = useMessagesHost();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
-  const openDelete = useCallback((event?: React.MouseEvent<HTMLButtonElement>) => {
-    triggerRef.current = event?.currentTarget ?? null;
-    setConfirmDelete(true);
-  }, []);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuId = React.useId();
   const getMessages = useGetMessages();
   const hasPendingTurn = useHasPendingTurn(conversation?.conversationId ?? '');
 
@@ -290,6 +292,85 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
     deleteReason = localize('com_ui_delete_message_assistants_unavailable');
   else if (covered) deleteReason = localize('com_ui_delete_message_compacted');
   const icons = getToolbarIcons();
+  const canFork =
+    !isActiveStreamingMessage && !error && forkingSupported && Boolean(conversation.conversationId);
+  const canRate = !isActiveStreamingMessage && !error && !isCreatedByUser && handleFeedback != null;
+  const canDelete =
+    renderDeleteDialog &&
+    conversation.conversationId &&
+    !message.searchResult &&
+    (!readOnly || isSubagentThreadReadOnly) &&
+    !isSubmitting &&
+    !hasPendingTurn;
+
+  const menu = (
+    <DropdownPopup
+      items={[]}
+      menuId={menuId}
+      isOpen={menuOpen}
+      setIsOpen={setMenuOpen}
+      portal
+      focusLoop
+      mountByState
+      finalFocus={triggerRef}
+      trigger={
+        <Ariakit.MenuButton
+          ref={triggerRef}
+          render={
+            <Button
+              data-hover-active={menuOpen || undefined}
+              variant={isLast ? 'message-hover' : 'message-hover-reveal'}
+              aria-label={localize('com_ui_more_options')}
+            />
+          }
+        >
+          <Ellipsis className="size-5" aria-hidden="true" />
+        </Ariakit.MenuButton>
+      }
+    >
+      {canFork && (
+        <Fork
+          messageId={message.messageId}
+          conversationId={conversation.conversationId}
+          forkingSupported={forkingSupported}
+          getLatestMessageId={getLatestMessageId ?? (() => latestMessageId)}
+          isLast={isLast}
+        />
+      )}
+
+      {canRate && (
+        <Feedback handleFeedback={handleFeedback} feedback={message.feedback} isLast={isLast} />
+      )}
+
+      {!isCreatedByUser && (
+        <MessageUsageSlot
+          message={message}
+          conversationId={conversation.conversationId ?? undefined}
+          isLast={isLast}
+        />
+      )}
+      {canDelete && (
+        <TooltipAnchor
+          description={deleteReason ?? localize('com_ui_delete_message')}
+          render={
+            <ActionButton
+              aria-label={localize('com_ui_delete_message')}
+              aria-description={deleteReason}
+              aria-disabled={deleteReason ? true : undefined}
+              variant="destructive-soft"
+              onClick={() => {
+                if (deleteReason) return;
+                setMenuOpen(false);
+                setConfirmDelete(true);
+              }}
+            >
+              {icons.delete}
+            </ActionButton>
+          }
+        />
+      )}
+    </DropdownPopup>
+  );
   const speechText = getSpeechText(message);
 
   return (
@@ -341,45 +422,6 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
         />
       )}
 
-      {/* Fork Button: withheld on a failed turn, whose copy would carry the provider's error as an
-          ordinary answer. The error card's "Branch without files" copies up to the turn before. */}
-      {!error && !isActiveStreamingMessage && (
-        <Fork
-          messageId={message.messageId}
-          conversationId={conversation.conversationId}
-          forkingSupported={forkingSupported}
-          getLatestMessageId={getLatestMessageId ?? (() => latestMessageId)}
-          isLast={isLast}
-        />
-      )}
-
-      {renderDeleteDialog &&
-        !isActiveStreamingMessage &&
-        conversation.conversationId &&
-        !message.searchResult &&
-        (!readOnly || isSubagentThreadReadOnly) && (
-          <span hidden={isSubmitting || hasPendingTurn}>
-            <HoverButton
-              onClick={openDelete}
-              disabledReason={deleteReason}
-              title={localize('com_ui_delete_message')}
-              icon={icons.delete}
-              isLast={isLast}
-            />
-            {confirmDelete &&
-              !deleteReason &&
-              renderDeleteDialog({
-                conversation,
-                messageId: message.messageId,
-                triggerRef,
-                onClose: () => setConfirmDelete(false),
-              })}
-          </span>
-        )}
-      {!error && !isActiveStreamingMessage && !isCreatedByUser && handleFeedback != null && (
-        <Feedback handleFeedback={handleFeedback} feedback={message.feedback} isLast={isLast} />
-      )}
-
       {/* Regenerate Button: mounted for as long as the row has a rerun to offer, and concealed
           while a run is in flight. Every row loses and regains its rerun together when a run
           starts and ends; unmounting and remounting a button on each of them is a layout of the
@@ -406,13 +448,26 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           dataTestId={isLast ? 'continue-generation-button' : undefined}
         />
       )}
-      {!isCreatedByUser && (
-        <MessageUsageSlot
-          message={message}
-          conversationId={conversation.conversationId ?? undefined}
-          isLast={isLast}
-        />
-      )}
+      {canFork || canRate || canDelete
+        ? menu
+        : !isCreatedByUser && (
+            <MessageUsageSlot
+              message={message}
+              conversationId={conversation.conversationId ?? undefined}
+              isLast={isLast}
+            >
+              {menu}
+            </MessageUsageSlot>
+          )}
+      {confirmDelete &&
+        canDelete &&
+        !deleteReason &&
+        renderDeleteDialog?.({
+          conversation,
+          messageId: message.messageId,
+          triggerRef,
+          onClose: () => setConfirmDelete(false),
+        })}
     </div>
   );
 });

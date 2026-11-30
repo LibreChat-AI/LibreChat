@@ -109,7 +109,7 @@ test.describe('message hover actions', () => {
       .filter({ has: page.locator('.user-turn') })
       .first();
     const editButton = row.locator('button[id^="edit-"]');
-    const forkButton = row.getByRole('button', { name: 'Open Fork Menu' });
+    const forkButton = row.getByRole('button', { name: 'More options' });
 
     /** Baseline: an idle action really does fade, so the assertions below are
      *  measuring the active state rather than a row that never hides anything. */
@@ -160,7 +160,7 @@ test.describe('message hover actions', () => {
       .filter({ has: page.locator('.user-turn') })
       .first();
     const editButton = row.locator('button[id^="edit-"]');
-    const forkButton = row.getByRole('button', { name: 'Open Fork Menu' });
+    const forkButton = row.getByRole('button', { name: 'More options' });
     const copyButton = row.getByRole('button', { name: 'Copy to clipboard' });
 
     await row.hover();

@@ -7,6 +7,7 @@ import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
 
 interface DropdownProps {
+  children?: React.ReactNode;
   keyPrefix?: string;
   trigger: React.ReactNode;
   items: t.MenuItemProps[];
@@ -76,6 +77,7 @@ const DropdownPopup: React.FC<DropdownProps> = ({
 
 const Menu: React.FC<MenuProps> = ({
   items,
+  children,
   menuId,
   keyPrefix,
   className,
@@ -215,6 +217,7 @@ const Menu: React.FC<MenuProps> = ({
       {items
         .filter((item) => item.show !== false)
         .map((item, index) => renderItem(item, index, menuId))}
+      {children}
     </Ariakit.Menu>
   );
 };

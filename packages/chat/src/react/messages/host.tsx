@@ -193,6 +193,7 @@ export type MessageAudioProps = {
  * object may be a frame behind.
  */
 export type MessageUsageProps = {
+  children?: ReactNode;
   message: TMessage;
   conversationId?: string;
   isLast?: boolean;
@@ -421,6 +422,7 @@ export function MessageAudioSlot(props: MessageAudioProps): ReactNode {
 /** Whether two renders of the usage control are for the same response with the same usage. */
 function isSameUsage(prev: MessageUsageProps, next: MessageUsageProps): boolean {
   return (
+    prev.children === next.children &&
     prev.isLast === next.isLast &&
     prev.conversationId === next.conversationId &&
     prev.message.messageId === next.message.messageId &&
