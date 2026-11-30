@@ -80,7 +80,7 @@ export interface ReceiveDeps {
    * The providers a delivery may name, opened for this receiver: each one's client, and what
    * it remembers, lives as long as its settings stay the same.
    */
-  providers: Providers;
+  providers: Pick<Providers, 'describe' | 'get'>;
   now?: () => number;
 }
 
@@ -139,6 +139,7 @@ export function createReceive(deps: ReceiveDeps) {
         match: deps.match,
         enqueue: deps.enqueue,
         access: source.actors ?? null,
+        describe: deps.providers.describe,
         ...(watches && { watches }),
         ...(deps.now && { now: deps.now }),
       });

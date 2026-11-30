@@ -1,5 +1,6 @@
 import type { TTriggerDetailEvent, TMessageTrigger, TTriggerDetail } from 'librechat-data-provider';
 import { excerpt, line, link } from './text';
+import { describe } from './providers';
 
 /** Longest values a turn keeps of an event. The catalog applies tighter bounds when it reads. */
 const REPO = 200;
@@ -113,9 +114,9 @@ export function toDetail(payload: unknown): TTriggerDetail | undefined {
   return { repo, number, ...rest, ...(more.length > 0 && { more }) };
 }
 
-/** The service that sent an event, by the prefix of its type. */
+/** The service that sent an event: the provider its type is prefixed with, as people write it. */
 function sender(type: string): string {
-  return type.startsWith('github.') ? 'GitHub' : 'an outside service';
+  return describe(type.slice(0, Math.max(0, type.indexOf('.'))))?.title ?? 'an outside service';
 }
 
 /**
