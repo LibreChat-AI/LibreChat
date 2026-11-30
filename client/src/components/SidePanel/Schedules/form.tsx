@@ -436,6 +436,11 @@ export default function useScheduleForm({
     form,
     schedule,
     submit: handleSubmit(onSubmit),
+    /** An update made outside the form (the Enabled switch) moves the fence on; the form's
+     *  own fields are untouched, so what is typed stays. */
+    adoptRevision: (revision?: number) => {
+      if (revision != null) openedConfigRevision.current = revision;
+    },
     control,
     locale,
     isLoading,

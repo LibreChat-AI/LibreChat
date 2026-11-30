@@ -9,6 +9,7 @@ import type { ReactNode } from 'react';
 import SchedulePage from '../SchedulePage';
 
 const mockMutate = jest.fn();
+const mockStoredSchedule = (): TSchedule => stored;
 let mockCanWrite = true;
 
 jest.mock('~/hooks', () => ({
@@ -42,7 +43,21 @@ jest.mock('~/data-provider', () => ({
     isLoading: false,
   }),
   useCreateScheduleMutation: () => ({ mutate: mockMutate, isLoading: false, reset: jest.fn() }),
-  useUpdateScheduleMutation: () => ({ mutate: mockMutate, isLoading: false, reset: jest.fn() }),
+  useUpdateScheduleMutation: (options?: {
+    onSuccess?: (updated: TSchedule, variables: unknown) => void;
+  }) => ({
+    mutate: (variables: { payload: { enabled?: boolean } }) => {
+      mockMutate(variables);
+      if (variables.payload.enabled != null) {
+        options?.onSuccess?.(
+          { ...mockStoredSchedule(), enabled: variables.payload.enabled, configRevision: 4 },
+          variables,
+        );
+      }
+    },
+    isLoading: false,
+    reset: jest.fn(),
+  }),
   useDeleteScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useRunScheduleNowMutation: () => ({ mutate: jest.fn(), isLoading: false }),
 }));
@@ -107,6 +122,23 @@ describe('SchedulePage', () => {
     expect(mockMutate.mock.calls[0][0]).toEqual({
       id: 'sched-1',
       payload: { name: 'Digest 2', expectedConfigRevision: 3 },
+    });
+  });
+
+  it('fences the next save on the revision the Enabled switch produced, keeping typed edits', async () => {
+    const user = userEvent.setup();
+    renderPage(stored);
+    const name = screen.getByPlaceholderText('com_ui_schedule_name_placeholder');
+    await user.type(name, ' 2');
+    await user.click(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' }));
+    expect(name).toHaveValue('Digest 2');
+    const save = screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() => expect(mockMutate).toHaveBeenCalledTimes(2));
+    expect(mockMutate.mock.calls[1][0]).toEqual({
+      id: 'sched-1',
+      payload: { name: 'Digest 2', expectedConfigRevision: 4 },
     });
   });
 

@@ -29,7 +29,11 @@ const DISABLED_REASON_LABELS: Record<ScheduleDisabledReason, TranslationKeys> = 
 /** What can be done to a stored schedule without opening its editor: switch it on or off
  *  and run it now. Shared by the sidebar card and the page, so both meet the same failures
  *  and show the same MCP recovery. */
-export default function useScheduleActions(schedule: TSchedule) {
+export default function useScheduleActions(
+  schedule: TSchedule,
+  /** Called with the stored schedule after a switch, for a surface holding its revision. */
+  onUpdated?: (schedule: TSchedule) => void,
+) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const lastRunKey = scheduleLastRunKey(schedule);
@@ -43,6 +47,7 @@ export default function useScheduleActions(schedule: TSchedule) {
       : (disabledMCPLabel ?? DISABLED_REASON_LABELS[schedule.disabledReason]);
 
   const update = useUpdateScheduleMutation({
+    onSuccess: (updated) => onUpdated?.(updated),
     /** Re-enabling re-validates the schedule's EFFECTIVE state, so this switch is a real
      *  place to meet a 400. A generic failure toast would leave the owner flipping a
      *  switch that keeps flipping back; point them at the editor instead. */
