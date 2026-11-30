@@ -1,5 +1,6 @@
 import { createPrivateKey, createSign } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
+import type { Attempt, Attempts, Refusal, Reply } from '../provider';
 import type { PullRequestFetch } from '~/pulls/shared';
 import { gitHubApiBase, gitHubRateLimit } from '~/pulls/github';
 import { isPathSegment, isRecord } from '~/pulls/shared';
@@ -50,7 +51,9 @@ export interface AppDeps {
  *
  * Everything else is an outage and is thrown as a `GitHubError`.
  */
-export type AppFailure = 'credential' | 'missing' | 'forbidden' | 'limited' | 'code';
+export type AppFailure = Refusal;
+
+export type { Attempt, Attempts, Reply } from '../provider';
 
 /**
  * Why GitHub could not be asked at all:
@@ -76,10 +79,6 @@ export class GitHubError extends Error {
     this.name = 'GitHubError';
   }
 }
-
-export type Reply<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: { code: AppFailure; retryAfterMs?: number } };
 
 /** What GitHub says an account may do in a repository. Safe to cache for a short while. */
 export interface Access {
@@ -109,26 +108,6 @@ export interface Repository {
   name: string;
   /** The repository's page, when it is an https address on the configured host. */
   url?: string;
-}
-
-/** One attempt GitHub made at delivering an event to the app's webhook. */
-export interface Attempt {
-  /** The attempt's own id, by which GitHub is asked to make another. */
-  id: number;
-  /** The event's id, which every attempt at delivering it shares. */
-  guid: string;
-  /** When the attempt was made, in Unix milliseconds. */
-  at: number;
-  /** The HTTP status the webhook answered with; 0 when GitHub reports none. */
-  status: number;
-  /** True for an attempt somebody asked for, false for GitHub's own first one. */
-  again: boolean;
-}
-
-/** One page of attempts and the cursor the next page starts at, `null` after the last. */
-export interface Attempts {
-  items: Attempt[];
-  next: string | null;
 }
 
 export interface App {

@@ -1,18 +1,14 @@
-import { createHash } from 'node:crypto';
 import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { Subscriptions, InstallState, Connections, Watches } from '@librechat/data-schemas';
 import type { Connection } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
-import type { EventsConfigSource, EventSettings, GitHubSettings } from './settings';
-import type { App, AppConfig, Installation, Reply } from './github/app';
-import type { Inbound, Lifecycle, Provider } from './provider';
+import type { Inbound, Lifecycle, Source, Verdict } from './provider';
+import type { EventsConfigSource, EventSettings } from './settings';
 import type { Route, RouteDeps, Routed } from './route';
-import type { PullRequestFetch } from '~/pulls/shared';
+import type { Described, Providers } from './providers';
+import type { Occurrence } from './occurrence';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { createAccessCheck } from './access';
-import { github } from './github/provider';
 import { eventSettings } from './settings';
-import { createApp } from './github/app';
 import { createRoute } from './route';
 
 /**
@@ -21,9 +17,10 @@ import { createRoute } from './route';
  * - `not_found`: events are off, or no provider has that name. Answered as if the route did
  *   not exist.
  * - `too_large`: the body is longer than `maxBodyBytes`; it was not read further.
- * - `unconfigured`: events are on but the provider's app does not resolve, so nothing can be
- *   verified.
- * - `signature`: the signature is missing, does not read, or does not match.
+ * - `unconfigured`: events are on but the provider's settings do not resolve, so nothing can
+ *   be verified.
+ * - `signature`: the signature is missing, does not read, or does not match; or the delivery
+ *   was addressed to nothing the provider knows, so there is no secret to check it against.
  * - `malformed`: the body does not read as the event it claims to be.
  * - `ignored`: a verified delivery of an event, action or item nothing subscribes to.
  * - `unbound`: no connection holds the delivery's install; nothing is run for it.
@@ -79,28 +76,35 @@ export interface ReceiveDeps {
     following: Watches['following'];
     subscription: Subscriptions['get'];
   };
-  /** The HTTP client GitHub is asked through. */
-  fetch: PullRequestFetch;
+  /**
+   * The providers a delivery may name, opened for this receiver: each one's client, and what
+   * it remembers, lives as long as its settings stay the same.
+   */
+  providers: Providers;
   now?: () => number;
 }
 
-/** The providers a delivery may name, by the path segment it is posted to. */
-const PROVIDERS: Readonly<Record<string, Provider>> = { github };
+/** What an accepted delivery is answered with, for a provider that names no status of its own. */
+const ACCEPTED = 202;
 
 const reply = (status: number, body: Received['body']): Received => ({ status, body });
 
-/** A delivery's install, for a provider whose app every tenant shares. */
-function installationOf(occurrences: readonly { installation?: number }[]): string | null {
-  const ids = new Set(occurrences.map((occurrence) => occurrence.installation));
-  if (ids.size !== 1) return null;
-  const [id] = ids;
-  return id == null ? null : String(id);
-}
-
-/** The install's state from the provider's answer; only a `missing` refusal reaches here. */
-function stateOf(answer: Reply<Installation>): InstallState {
-  if (!answer.ok) return 'removed';
-  return answer.value.suspended ? 'suspended' : 'active';
+/**
+ * Checks a delivery against every secret it may have been signed with, so a secret being
+ * replaced does not fail the deliveries in between. Each is tried whatever the others gave.
+ */
+function verified(provider: Described, inbound: Inbound, secrets: readonly string[]): Verdict {
+  let verdict: Verdict | undefined;
+  for (const secret of secrets) {
+    const tried = provider.verify(inbound, secret);
+    if (verdict == null || (tried.ok && !verdict.ok)) {
+      verdict = tried;
+    }
+  }
+  if (verdict == null) {
+    throw new Error('A webhook secret is required to verify a delivery');
+  }
+  return verdict;
 }
 
 /** Runs a connection write inside the tenant that holds it; connection writes are scoped. */
@@ -117,52 +121,30 @@ function within<T>(connection: Connection, fn: () => Promise<T>): Promise<T> {
  */
 export function createReceive(deps: ReceiveDeps) {
   const now = deps.now ?? Date.now;
-  const source = deps.watches;
+  const followed = deps.watches;
   /**
    * A delivery carries no user or tenant, so the subscription a watch follows under is read in
    * system scope by id; the router then holds the watch to that subscription's owner and tenant.
    */
-  const watches: RouteDeps['watches'] = source && {
-    following: source.following,
-    subscription: (id) => runAsSystem(() => source.subscription(id)),
+  const watches: RouteDeps['watches'] = followed && {
+    following: followed.following,
+    subscription: (id) => runAsSystem(() => followed.subscription(id)),
   };
-  /**
-   * One app client and router per app configuration, so the app's tokens and access answers
-   * are reused across deliveries.
-   */
-  let held: { key: string; app: App; route: Route } | null = null;
-  function heldFor(settings: GitHubSettings): { app: App; route: Route } {
-    const config: AppConfig = settings.app;
-    const key = createHash('sha256')
-      .update(
-        JSON.stringify([
-          config.id,
-          config.host,
-          config.timeoutMs,
-          config.key,
-          settings.accessTtlMs,
-        ]),
-      )
-      .digest('hex');
-    if (held?.key !== key) {
-      const app = createApp(config, { fetch: deps.fetch, ...(deps.now && { now: deps.now }) });
-      const access = createAccessCheck(app, {
-        ttlMs: settings.accessTtlMs,
+  /** One router per opened provider, so what a provider remembers is reused across deliveries. */
+  const routes = new WeakMap<Source, Route>();
+  function routeFor(source: Source): Route {
+    let route = routes.get(source);
+    if (route == null) {
+      route = createRoute({
+        match: deps.match,
+        enqueue: deps.enqueue,
+        access: source.actors ?? null,
+        ...(watches && { watches }),
         ...(deps.now && { now: deps.now }),
       });
-      held = {
-        key,
-        app,
-        route: createRoute({
-          match: deps.match,
-          enqueue: deps.enqueue,
-          access,
-          ...(watches && { watches }),
-          ...(deps.now && { now: deps.now }),
-        }),
-      };
+      routes.set(source, route);
     }
-    return held;
+    return route;
   }
 
   /**
@@ -175,9 +157,12 @@ export function createReceive(deps: ReceiveDeps) {
    */
   async function reconcile(
     lifecycle: Lifecycle,
-    provider: Provider['name'],
-    app: App,
+    provider: Described['name'],
+    source: Source,
   ): Promise<Received> {
+    if (source.install == null) {
+      throw new Error('A provider that reports install changes must say what state one is in');
+    }
     const connection = await deps.connections.resolve({
       provider,
       installation: lifecycle.installation,
@@ -191,11 +176,7 @@ export function createReceive(deps: ReceiveDeps) {
       // Taken before asking: the answer describes the install at this moment or later, so a
       // lookup sent later can never be overwritten by one sent earlier that arrives last.
       const at = new Date(now());
-      const answer = await app.installation(Number(lifecycle.installation));
-      if (!answer.ok && answer.error.code !== 'missing') {
-        throw new Error(`The installation lookup was refused: ${answer.error.code}`);
-      }
-      const state = stateOf(answer);
+      const state: InstallState = await source.install(lifecycle.installation);
       const recorded = await within(connection, () =>
         deps.connections.record(connection.id, state, at),
       );
@@ -210,63 +191,78 @@ export function createReceive(deps: ReceiveDeps) {
     return reply(503, { code: 'unavailable' });
   }
 
+  /**
+   * The connection holding the install a verified delivery came through, for a provider whose
+   * app every tenant shares. `null` when the delivery names no one install, or none is bound.
+   */
+  async function bound(
+    provider: Described,
+    occurrences: readonly Occurrence[],
+  ): Promise<Connection | null> {
+    const installation = provider.installs?.of(occurrences) ?? null;
+    return installation == null
+      ? null
+      : deps.connections.resolve({ provider: provider.name, installation });
+  }
+
   return async function receive(
     settings: EventSettings | null,
     name: string,
     inbound: Inbound,
   ): Promise<Received> {
-    const provider = Object.prototype.hasOwnProperty.call(PROVIDERS, name)
-      ? PROVIDERS[name]
-      : undefined;
+    const provider = deps.providers.describe(name);
     if (settings == null || provider == null) {
       return reply(404, { code: 'not_found' });
     }
     if (inbound.body.byteLength > settings.maxBodyBytes) {
       return reply(413, { code: 'too_large' });
     }
-    if (settings.github == null) {
-      logger.warn('[events] a delivery arrived but the GitHub App settings do not resolve');
+    const source = deps.providers.get(name, settings);
+    if (source == null) {
+      logger.warn(`[events] a delivery arrived but the ${provider.title} settings do not resolve`);
       return reply(503, { code: 'unconfigured' });
     }
-    const verdict = provider.verify(inbound, settings.github.secret);
+    // Only how the delivery was addressed is read here; nothing its body says is.
+    const admission = await source.admit(inbound);
+    if (admission == null) {
+      return reply(401, { code: 'signature' });
+    }
+    const verdict = verified(provider, inbound, admission.secrets);
     if (!verdict.ok) {
       return reply(401, { code: 'signature' });
     }
-    const verified = verdict.value;
-    /** Ids only: the provider's name and the delivery's GUID, which verify kept only if plain. */
-    const label = `${provider.name} delivery ${verified.delivery ?? '(no id)'}`;
+    const delivery = verdict.value;
+    const accepted = provider.accepted ?? ACCEPTED;
+    /** Ids only: the provider's name and the delivery's id, which verify kept only if plain. */
+    const label = `${provider.name} delivery ${delivery.delivery ?? '(no id)'}`;
     try {
-      const lifecycle = provider.lifecycle(verified);
+      const lifecycle = provider.lifecycle?.(delivery);
       if (lifecycle != null) {
-        return await reconcile(lifecycle, provider.name, heldFor(settings.github).app);
+        return await reconcile(lifecycle, provider.name, source);
       }
-      const outcome = provider.parse(verified, settings.limits);
+      const outcome = provider.parse(delivery, settings.limits);
       if (!outcome.ok) {
         if (outcome.error.code === 'ignored') {
-          return reply(202, { code: 'ignored', reason: outcome.error.reason });
+          return reply(accepted, { code: 'ignored', reason: outcome.error.reason });
         }
         return reply(400, { code: 'malformed', field: outcome.error.field });
       }
-      const installation = installationOf(outcome.value);
-      const connection =
-        installation == null
-          ? null
-          : await deps.connections.resolve({ provider: provider.name, installation });
+      const connection = admission.connection ?? (await bound(provider, outcome.value));
       if (connection == null) {
         logger.info(`[events] ${label} names no bound install`);
-        return reply(202, { code: 'unbound' });
+        return reply(accepted, { code: 'unbound' });
       }
       if (connection.status !== 'active') {
         logger.info(`[events] ${label} dropped: ${connection.id} is suspended`);
-        return reply(202, { code: 'suspended' });
+        return reply(accepted, { code: 'suspended' });
       }
-      const routed = await heldFor(settings.github).route({
-        verified,
+      const routed = await routeFor(source)({
+        verified: delivery,
         occurrences: outcome.value,
         connection,
         window: settings.window,
       });
-      return reply(202, { code: 'routed', ...routed });
+      return reply(accepted, { code: 'routed', ...routed });
     } catch (error) {
       logger.error(`[events] ${label} could not be received`, getSafeErrorMetadata(error));
       return reply(503, { code: 'unavailable' });
@@ -347,7 +343,8 @@ export function createIngressHandler(deps: IngressDeps) {
       const config = await deps.getAppConfig({ baseOnly: true });
       const settings = eventSettings(config?.endpoints?.agents?.events, deps.env);
       const name = String(req.params.provider ?? '');
-      if (settings == null || !Object.prototype.hasOwnProperty.call(PROVIDERS, name)) {
+      const address = req.params.address;
+      if (settings == null || deps.providers.describe(name) == null) {
         result = reply(404, { code: 'not_found' });
       } else {
         const body = await collect(req, settings.maxBodyBytes);
@@ -356,7 +353,11 @@ export function createIngressHandler(deps: IngressDeps) {
           res.once('finish', () => req.destroy());
           result = reply(413, { code: 'too_large' });
         } else {
-          result = await receive(settings, name, { body, headers: req.headers });
+          result = await receive(settings, name, {
+            body,
+            headers: req.headers,
+            ...(typeof address === 'string' && address !== '' && { address }),
+          });
         }
       }
     } catch (error) {
