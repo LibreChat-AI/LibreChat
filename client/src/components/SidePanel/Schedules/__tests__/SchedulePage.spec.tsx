@@ -13,6 +13,7 @@ const mockStoredSchedule = (): TSchedule => stored;
 let mockCanWrite = true;
 let mockConsent = false;
 let mockCreating = false;
+let mockUpdating = false;
 /** Outcomes for the next field saves, in order: a stored schedule or an error. */
 const mockOutcomes: Array<TSchedule | Error> = [];
 
@@ -89,7 +90,7 @@ jest.mock('~/data-provider', () => ({
         );
       }
     },
-    isLoading: false,
+    isLoading: mockUpdating,
     reset: jest.fn(),
   }),
   useDeleteScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false }),
@@ -132,12 +133,19 @@ describe('SchedulePage', () => {
     mockCanWrite = true;
     mockConsent = false;
     mockCreating = false;
+    mockUpdating = false;
     mockOutcomes.length = 0;
   });
 
   it('locks the fields while a new schedule is being created', () => {
     mockCreating = true;
     renderPage();
+    expect(screen.getByPlaceholderText('com_ui_schedule_name_placeholder')).toBeDisabled();
+  });
+
+  it('locks the fields while a stored schedule is being saved', () => {
+    mockUpdating = true;
+    renderPage(stored);
     expect(screen.getByPlaceholderText('com_ui_schedule_name_placeholder')).toBeDisabled();
   });
 

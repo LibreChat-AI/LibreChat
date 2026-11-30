@@ -218,9 +218,9 @@ function ScheduleEditor({
           data-page-form=""
         >
           {/* A schedule its viewer may not change is the same page with every control off, and
-             so is a new one while it is created: the page leaves once it lands, so an edit typed
-             meanwhile would be lost. */}
-          <fieldset disabled={readOnly || (isNew && f.isLoading)} className="contents">
+             so is one while it saves: a save that lands leaves a new schedule and starts a stored
+             one afresh from what the server kept, so an edit typed meanwhile would be lost. */}
+          <fieldset disabled={readOnly || f.isLoading} className="contents">
             <div data-page-columns="">
               <div data-page-main="">
                 <Fields f={f} />
