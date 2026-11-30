@@ -234,6 +234,7 @@ describe('requireJwtAuth tenant context chaining', () => {
   });
 
   it('blocks protected API access for unenrolled local users', async () => {
+    mockGetAppConfig.mockResolvedValueOnce({ twoFactor: { setupTtlSeconds: 45 } });
     isTwoFactorEnrollmentRequired.mockReturnValue(true);
     const req = mockReq(
       { id: 'user-123', provider: 'local', twoFactorEnabled: false },
@@ -245,7 +246,9 @@ describe('requireJwtAuth tenant context chaining', () => {
     requireJwtAuth(req, res, next);
     await flushPolicy();
 
-    expect(generateTwoFactorSetupToken).toHaveBeenCalledWith('user-123', process.env.JWT_SECRET);
+    expect(generateTwoFactorSetupToken).toHaveBeenCalledWith('user-123', process.env.JWT_SECRET, {
+      setupTtlSeconds: 45,
+    });
     expect(clearCloudFrontCookies).toHaveBeenCalledWith(res, {
       userId: 'user-123',
       tenantId: undefined,

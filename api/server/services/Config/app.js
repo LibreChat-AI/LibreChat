@@ -83,6 +83,7 @@ const appConfigService = createAppConfigService({
   },
 });
 const {
+  attachAuditPolicy,
   getAppConfig,
   resolveConfigLayers,
   clearAppConfigCache,
@@ -137,6 +138,7 @@ function reloadConfigCaches(tenantId) {
 }
 
 module.exports = {
+  attachAuditPolicy,
   getAppConfig,
   resolveConfigLayers,
   overrideCacheTtl,

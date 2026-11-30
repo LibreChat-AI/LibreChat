@@ -20,6 +20,7 @@ const {
   issueCsp,
   apiNotFound,
   createMetrics,
+  createProductTrackingMiddleware,
   applyCspNonce,
   createCspPolicy,
   shellCacheHeaders,
@@ -33,6 +34,7 @@ const {
   GenerationJobManager,
   QUERY_DEVTOOLS_HEADER,
   createStreamServices,
+  createCompactionRetirement,
   agentStartupIngressMiddleware,
   agentStartupTelemetryMiddleware,
   initializeFileStorage,
@@ -113,6 +115,7 @@ const {
 } = require('./services/Channels');
 const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
 const subscriptionRuns = require('./services/Events/reconcile');
+const redeliveries = require('./services/Events/redeliver');
 const { initializeScheduleEngine, recordExpiredScheduleApproval } = require('./services/Schedules');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { startExpiredFileSweep } = require('./services/Files/process');
@@ -122,7 +125,12 @@ const initializeMCPs = require('./services/initializeMCPs');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
-const { getAppConfig, rederiveEndpoints, loadCustomConfig } = require('./services/Config');
+const {
+  attachAuditPolicy,
+  getAppConfig,
+  rederiveEndpoints,
+  loadCustomConfig,
+} = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
@@ -170,6 +178,7 @@ const configureGenerationStreams = () => {
   const streamServices = createStreamServices();
   GenerationJobManager.configure({
     ...streamServices,
+    retireCompaction: createCompactionRetirement(agentEventMethods),
     cleanupOnComplete: !isEnabled(process.env.STREAM_KEEP_COMPLETED_JOBS),
   });
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
@@ -410,10 +419,13 @@ const startServer = async () => {
   );
 
   /* Middleware */
+  app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
   app.use(requestContextMiddleware);
   app.use('/api/agents/chat', agentStartupIngressMiddleware);
   app.use(metricsMiddleware);
   app.use(noIndex);
+  /** Signed provider deliveries: before every body parser, since the signature covers the raw body. */
+  app.use('/api/agents/events/in', routes.ingress);
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
   app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));
   app.use(handleJsonParseError);
@@ -476,6 +488,7 @@ const startServer = async () => {
    * The reverse proxy / auth gateway sets `X-Tenant-Id` header for multi-tenant deployments. */
   app.use('/oauth', preAuthTenantMiddleware, routes.oauth);
   /* API Endpoints */
+  app.use('/api', attachAuditPolicy);
   app.use('/api/auth', preAuthTenantMiddleware, routes.auth);
   app.use('/api/insights', routes.insights);
   app.use('/api/admin', routes.adminAuth);
@@ -611,6 +624,8 @@ const startServer = async () => {
       const scheduleEngineArmed = (await initializeScheduleEngine({ idleCeilingMs })) != null;
       subscriptionRuns.initialize();
       registerShutdownTask('subscription runs', subscriptionRuns.stop, { priority: 100 });
+      redeliveries.initialize();
+      registerShutdownTask('event redeliveries', redeliveries.stop, { priority: 100 });
       await initializeChannelFeedback();
       registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
       registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });

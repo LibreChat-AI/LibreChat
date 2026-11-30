@@ -251,7 +251,7 @@ function Bar({
     setCatalogOpenRevision((revision) => revision + 1);
   }, []);
   const favorites = useToolFavorites();
-  const allEntries = usePaletteEntries({
+  const { entries: allEntries, retrySkills } = usePaletteEntries({
     conversationId,
     agentId,
     enabled: showTools || agentId != null,
@@ -368,7 +368,7 @@ function Bar({
             </span>
           ) : undefined
         }
-        onRemove={pinnedInactive ? entry.onUnpin : entry.onSelect}
+        onRemove={pinnedInactive ? () => entry.onPinChange?.(false) : entry.onSelect}
         removeLabel={
           pinnedInactive
             ? localize('com_ui_unpin')
@@ -421,6 +421,7 @@ function Bar({
           <Palette
             index={index}
             entries={entries}
+            retrySkills={retrySkills}
             disabled={disabled}
             dictating={dictating}
             onOpened={onPaletteOpen}

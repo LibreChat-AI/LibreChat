@@ -1,8 +1,17 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const { Permissions, PermissionTypes } = require('librechat-data-provider');
-const { createConnections, createSubscriptions } = require('@librechat/data-schemas');
-const { generateCheckAccess, createSubscriptionHandlers } = require('@librechat/api');
+const {
+  createWatches,
+  createTriggerRuns,
+  createConnections,
+  createSubscriptions,
+} = require('@librechat/data-schemas');
+const {
+  generateCheckAccess,
+  createWatchHandlers,
+  createSubscriptionHandlers,
+} = require('@librechat/api');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
 const { requireJwtAuth } = require('~/server/middleware');
 const { getRoleByName } = require('~/models');
@@ -28,6 +37,13 @@ const handlers = createSubscriptionHandlers({
   connections: createConnections(mongoose),
   access: resolveAgentFireAccess,
   grants: () => require('~/server/services/Events/subject').service,
+  runs: createTriggerRuns(mongoose),
+  bounds: () => require('~/server/services/Events/subject').bounds(),
+});
+
+const watches = createWatchHandlers({
+  watches: createWatches(mongoose),
+  subscriptions: createSubscriptions(mongoose),
 });
 
 router.get('/connections', checkUse, handlers.connections);
@@ -35,8 +51,11 @@ router.get('/subscriptions', checkUse, handlers.list);
 router.post('/subscriptions', checkCreate, handlers.create);
 router.patch('/subscriptions/:id', checkCreate, handlers.update);
 router.delete('/subscriptions/:id', checkUse, handlers.remove);
+router.get('/subscriptions/:id/runs', checkUse, handlers.runs);
 router.get('/subscriptions/:id/grant', checkUse, handlers.grant.get);
 router.post('/subscriptions/:id/grant', checkCreate, handlers.grant.confirm);
 router.delete('/subscriptions/:id/grant', checkUse, handlers.grant.revoke);
+router.get('/watches', checkUse, watches.list);
+router.delete('/watches/:id', checkUse, watches.remove);
 
 module.exports = router;

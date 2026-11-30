@@ -5,3 +5,8 @@ export { MCPServerNameMigrationError, backfillMCPServerNormalizedNames } from '.
 export { backfillSearchTokens, warnOnMissingSearchTokens } from './searchTokens';
 export { backfillInsightsAttribution, createInsightsIndexes } from './insightsAgentIds';
 export type { SearchTokenBackfillResult } from './searchTokens';
+export {
+  backfillAgentFavoriteCounts,
+  warnOnUnbackfilledAgentFavoriteCounts,
+} from './agentFavorites';
+export type { AgentFavoriteBackfillResult } from './agentFavorites';

@@ -11,6 +11,7 @@ import useEventServices, { useLegacyServices } from '~/hooks/SSE/services';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useResumableServices } from '~/hooks/SSE/resumable';
+import { useEventWatches } from '~/data-provider/Events';
 import { useAuthContext } from '~/hooks/AuthContext';
 
 function useTransport() {
@@ -33,6 +34,13 @@ export const appStreamHost: StreamHost = {
   useQueuedTurnReceipts: (conversationId) => useAgentQueuedTurns(conversationId, false),
   useActiveJobs,
   extendActiveJobsGrace,
+  /**
+   * A conversation that follows a pull request is continued by the server when an event about
+   * it arrives. Observes the list the Watching row fetches, without fetching: a watch its
+   * subscription has paused continues nothing, so it expects nothing.
+   */
+  useExpectedRuns: (conversationId) =>
+    useEventWatches(conversationId, false).data?.some((watch) => watch.paused == null) === true,
   useStreamStatus,
   useResumeSettings: (runIndex) => {
     const { config, usePaneConversation } = useChatSettings();

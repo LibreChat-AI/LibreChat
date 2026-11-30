@@ -833,6 +833,28 @@ describe('Meilisearch Mongoose plugin', () => {
     expect(storedDoc?._meiliIndex).toBe(false);
   });
 
+  test('removes only the converted conversation from the message index @scenario:search-cleanup', async () => {
+    const model = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
+    const scope = { user: 'owner', conversationId: 'converted' };
+    await model.collection.insertMany([
+      { ...scope, messageId: 'converted-message', isTemporary: true, _meiliIndex: true },
+      {
+        ...scope,
+        conversationId: 'other-chat',
+        messageId: 'other-message',
+        isTemporary: true,
+        _meiliIndex: true,
+      },
+    ]);
+    await model.cleanupExcludedMeiliIndex(scope);
+    await model.cleanupExcludedMeiliIndex(scope);
+    expect(mockDeleteDocuments).toHaveBeenCalledTimes(1);
+    expect(mockDeleteDocuments).toHaveBeenCalledWith(['converted-message']);
+    expect((await model.collection.findOne({ messageId: 'other-message' }))?._meiliIndex).toBe(
+      true,
+    );
+  });
+
   test('does not schedule cleanup for a child message that was never indexed', async () => {
     const messageModel = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
     await messageModel.deleteMany({});

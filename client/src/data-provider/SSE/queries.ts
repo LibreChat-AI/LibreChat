@@ -24,12 +24,18 @@ export const fetchStreamStatus = async (conversationId: string): Promise<StreamS
   );
 };
 
-export function useStreamStatus(conversationId: string | undefined, enabled = true) {
+export function useStreamStatus(
+  conversationId: string | undefined,
+  enabled = true,
+  visit?: string,
+) {
+  const key = streamStatusQueryKey(conversationId || '');
   return useQuery({
-    queryKey: streamStatusQueryKey(conversationId || ''),
+    queryKey: visit ? [...key, visit] : key,
     queryFn: () => fetchStreamStatus(conversationId!),
     enabled: !!conversationId && enabled,
     staleTime: 1000,
+    ...(visit && { cacheTime: 0 }),
     refetchOnMount: true,
     refetchOnWindowFocus: true,
     retry: false,

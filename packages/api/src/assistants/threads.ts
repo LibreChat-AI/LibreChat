@@ -1,10 +1,10 @@
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { logger, escapeRegExp } from '@librechat/data-schemas';
-import { Constants, ContentTypes, AnnotationTypes } from 'librechat-data-provider';
+import { isUUID, Constants, ContentTypes, AnnotationTypes } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import { isAnnounceableReply } from '~/conversations/announce';
 import { settleAll, settleStarted } from '~/utils/promises';
-import { announceReply } from '~/conversations/announce';
 
 /** A content part of a thread message, as the provider returns it. */
 export interface ThreadContentPart {
@@ -20,9 +20,13 @@ export interface ThreadMessage {
   content: ThreadContentPart[];
   metadata?: { messageId?: string } | null;
   assistant_id?: string | null;
+  /** The run that created the message; empty for one a user or the API added. */
+  run_id?: string | null;
   file_ids?: string[];
   files?: unknown[];
   model?: string;
+  /** The provider messages a read-back reply was folded from (`foldRun`), tagged with its id. */
+  aggregateMessages?: { id: string }[];
 }
 
 /** A LibreChat message as synchronization builds or reuses it. */
@@ -67,19 +71,34 @@ export interface ThreadWriteContext {
   interfaceConfig?: AppConfig['interfaceConfig'];
 }
 
+/** Who writes from an Assistants request, and how long what it writes is kept. */
+export function threadWriteContext(req: ThreadRequest): ThreadWriteContext {
+  return {
+    userId: req.user.id,
+    isTemporary: req.resolvedConversation?.isTemporary ?? req.body?.isTemporary,
+    expiredAt: req.resolvedConversation?.expiredAt,
+    interfaceConfig: req.config?.interfaceConfig,
+  };
+}
+
 export interface ThreadSyncDeps {
-  /** Upserts a message; resolves with the stored row, or empty when nothing was written. */
+  /**
+   * Upserts a message; resolves with the stored row, or empty when nothing was written. With
+   * `insertOnly`, an existing row is left as it is and resolved instead.
+   */
   saveMessage: (
     ctx: ThreadWriteContext,
     message: SyncedMessage & { user: string },
+    options?: { context?: string; insertOnly?: boolean },
   ) => Promise<Record<string, unknown> | null | undefined>;
   /** Merges `update` into the conversation; resolves with the stored conversation, if any. */
   saveConvo: (
     ctx: ThreadWriteContext,
     update: { conversationId: string; file_ids: string[] },
-    options: { context: string },
+    options: { context: string; stampReply?: boolean; replyMessageId?: string },
   ) => Promise<Record<string, unknown> | null | undefined>;
-  stampConvoLastResponse: (
+  /** @deprecated Thread recovery now stamps through saveConvo. */
+  stampConvoLastResponse?: (
     user: string,
     conversationId: string,
     messageId: string,
@@ -101,12 +120,18 @@ export interface SyncMessagesParams {
   apiMessages: ThreadMessage[];
   assistant_id?: string;
   conversationId: string;
+  /** The run read back after a stop or an error, and the id the client shows its reply under. */
+  reply?: { messageId?: string; runId?: string };
 }
 
 /**
  * Synchronizes LibreChat messages to thread messages: saves the thread messages LibreChat is
  * missing, tags them on the thread with their LibreChat ids, and records the files users attached
  * on the conversation.
+ *
+ * The assistant messages of `reply.runId` are saved as one reply under `reply.messageId`, so the
+ * copy a cancelled run kept as it streamed (`unfinished`) is replaced in place, whether it landed
+ * before this read or after it, and is never duplicated.
  *
  * Every save and thread update it starts settles before it returns or throws, so a failed update
  * or a throw partway through cannot leave a save landing after the caller settled, which on a
@@ -122,26 +147,55 @@ export async function syncMessages(
     apiMessages,
     assistant_id,
     conversationId,
+    reply,
   }: SyncMessagesParams,
 ): Promise<SyncedMessage[]> {
   const result: SyncedMessage[] = [];
   const dbMessageMap = new Map(dbMessages.map((msg) => [msg.messageId, msg]));
+  const replyId = isUUID.safeParse(reply?.messageId).success ? reply?.messageId : undefined;
+  /** What cancelled runs kept as they streamed (`unfinished`), by the prompt each answers: a run
+   *  that could not tag its provider message after the cut is found by that prompt instead. */
+  const kept = new Map<string, SyncedMessage>();
+  for (const msg of dbMessages) {
+    if (msg.unfinished === true && msg.isCreatedByUser !== true) {
+      kept.set(String(msg.parentMessageId), msg);
+    }
+  }
+  /** The kept reply an untagged assistant message belongs to: the one it continues, or the one
+   *  answering the message before it. */
+  const keptReply = (previous: SyncedMessage | null) => {
+    if (previous?.unfinished === true && previous.isCreatedByUser !== true) {
+      return previous;
+    }
+    return previous != null ? kept.get(previous.messageId) : undefined;
+  };
 
   const modifyPromises: Promise<unknown>[] = [];
   const recordPromises: Promise<unknown>[] = [];
-  const ctx: ThreadWriteContext = {
-    userId: openai.req.user.id,
-    isTemporary: openai.req.resolvedConversation?.isTemporary ?? openai.req.body?.isTemporary,
-    expiredAt: openai.req.resolvedConversation?.expiredAt,
-    interfaceConfig: openai.req.config?.interfaceConfig,
-  };
+  const ctx = threadWriteContext(openai.req);
   /** The assistant writes this synchronization performed. Their results decide whether a reply
    *  is actually in the history: a write that resolved empty must not raise an indicator. */
   const assistantRecordPromises: Promise<Record<string, unknown> | null | undefined>[] = [];
 
+  /** Saves the run's reply without overwriting another conversation's row; the copy the
+   *  cancelled run kept, which may have landed since the database was read, is replaced. The
+   *  insert-only writer does not stamp model output, so the reply says it is not user input. */
+  const saveReply = async (row: SyncedMessage & { user: string }) => {
+    const message = { ...row, isUserSubmitted: false };
+    const saved = await deps.saveMessage(ctx, message, { insertOnly: true });
+    if (saved == null || saved.conversationId !== conversationId) {
+      return null;
+    }
+    return saved.unfinished === true ? deps.saveMessage(ctx, message) : saved;
+  };
+
   /** Saves `dbMessage` and tags its thread message with the LibreChat id. */
   const processNewMessage = (dbMessage: SyncedMessage, apiMessage: ThreadMessage) => {
-    const recorded = deps.saveMessage(ctx, { ...dbMessage, user: openai.req.user.id });
+    const message = { ...dbMessage, user: openai.req.user.id };
+    const recorded =
+      replyId != null && dbMessage.messageId === replyId
+        ? saveReply(message)
+        : deps.saveMessage(ctx, message);
     recordPromises.push(recorded);
     if (dbMessage.role === 'assistant') {
       assistantRecordPromises.push(recorded);
@@ -185,9 +239,17 @@ export async function syncMessages(
   await settleStarted(
     () => {
       for (const apiMessage of apiMessages) {
+        /* Every assistant message of the read-back run belongs to its reply */
+        const replies =
+          replyId != null && apiMessage.role === 'assistant' && apiMessage.run_id === reply?.runId;
         /* Whether the message exists in the database, by its metadata */
-        const dbMessageId = apiMessage.metadata?.messageId;
-        const dbMessage = dbMessageId != null ? dbMessageMap.get(dbMessageId) : undefined;
+        const dbMessageId = replies ? replyId : apiMessage.metadata?.messageId;
+        let stored = dbMessageId != null ? dbMessageMap.get(dbMessageId) : undefined;
+        if (dbMessageId == null && apiMessage.role === 'assistant') {
+          stored = keptReply(lastMessage);
+        }
+        /* The provider's copy of the reply replaces what the cancelled run kept as it streamed */
+        const dbMessage = replies && stored?.unfinished === true ? undefined : stored;
         const continues =
           apiMessage.role === 'assistant' &&
           lastMessage?.role === 'assistant' &&
@@ -216,7 +278,7 @@ export async function syncMessages(
           /* A row read back from the database carries no aggregation list of its own */
           lastMessage.aggregateMessages = [
             ...(lastMessage.aggregateMessages ?? []),
-            { id: apiMessage.id },
+            ...(apiMessage.aggregateMessages ?? [{ id: apiMessage.id }]),
           ];
           pending = apiMessage;
           continue;
@@ -225,14 +287,14 @@ export async function syncMessages(
         const newMessage: SyncedMessage = {
           thread_id,
           conversationId,
-          messageId: randomUUID(),
+          messageId: replies && replyId != null ? replyId : randomUUID(),
           endpoint,
           parentMessageId: lastMessage ? lastMessage.messageId : Constants.NO_PARENT,
           role: apiMessage.role,
           isCreatedByUser: apiMessage.role === 'user',
           // TODO: process generated files in content parts
           content: apiMessage.content,
-          aggregateMessages: [{ id: apiMessage.id }],
+          aggregateMessages: apiMessage.aggregateMessages ?? [{ id: apiMessage.id }],
           model: apiMessage.role === 'user' ? null : apiMessage.assistant_id,
           user: openai.req.user.id,
           unfinished: false,
@@ -272,39 +334,99 @@ export async function syncMessages(
 
   const recordedAssistantReplies = await Promise.all(assistantRecordPromises);
 
+  let persistedAssistantReply: Record<string, unknown> | undefined;
+  for (let i = recordedAssistantReplies.length - 1; i >= 0 && !persistedAssistantReply; i--) {
+    persistedAssistantReply = recordedAssistantReplies[i] ?? undefined;
+  }
+  const messageId = persistedAssistantReply?.messageId;
+  const announceable =
+    typeof messageId === 'string' &&
+    isAnnounceableReply({ ...persistedAssistantReply, messageId, isTemporary: ctx.isTemporary });
   const savedConvo = await deps.saveConvo(
     ctx,
     { conversationId, file_ids: attached_file_ids },
-    { context: 'packages/api/src/assistants/threads.ts #syncMessages' },
+    {
+      context: 'packages/api/src/assistants/threads.ts #syncMessages',
+      ...(announceable ? { stampReply: true, replyMessageId: messageId } : {}),
+    },
   );
   if (savedConvo != null) {
     openai.req.resolvedConversation = savedConvo as ThreadRequest['resolvedConversation'];
   }
 
-  /* Every caller that reaches here recovers assistant output the normal save path never wrote:
-     a cancelled run, or one that errored after the model had already produced content. The
-     `saveConvo` above carries no reply stamp, so without this the recovered reply would never
-     raise its unseen indicator. Only a write that actually persisted counts, and it is
-     best-effort, since those messages are already durable.
-     A run cancelled before any output still persists the synthetic row `checkMessageGaps`
-     built, and the error handlers add their visible content to the returned object rather
-     than to that row: stamping it would raise a dot for a message that renders nothing, and
-     acknowledgement requires the stamped reply to be on screen. */
-  let persistedAssistantReply: Record<string, unknown> | undefined;
-  for (let i = recordedAssistantReplies.length - 1; i >= 0 && !persistedAssistantReply; i--) {
-    persistedAssistantReply = recordedAssistantReplies[i] ?? undefined;
-  }
-  await announceReply(
-    { stampConvoLastResponse: deps.stampConvoLastResponse },
-    {
-      userId: openai.req.user.id,
-      conversationId,
-      reply: { ...persistedAssistantReply, isTemporary: ctx.isTemporary },
-      context: 'syncMessages',
-    },
-  );
-
   return result;
+}
+
+/** The run step fields the read-back reads. */
+export interface ThreadRunStep {
+  created_at: number;
+  assistant_id?: string | null;
+  step_details?: {
+    type?: string;
+    message_creation?: { message_id?: string };
+    tool_calls?: Record<string, unknown>[];
+  } | null;
+}
+
+export interface FoldRunParams {
+  /** The thread's messages, in any order. */
+  messages: ThreadMessage[];
+  /** The steps of the run read back, in any order. */
+  steps: ThreadRunStep[];
+  run_id: string;
+  /** The LibreChat id the client shows the run's reply under. */
+  messageId?: string;
+}
+
+/**
+ * Folds a run read back after a stop or an error into the thread's messages, oldest first: its
+ * messages and tool calls, in step order, become one reply. The reply takes the place of every
+ * provider message it carries and lists them, so synchronization saves each part once and tags
+ * each of those messages with the reply's id, as a completed run does.
+ */
+export function foldRun({ messages, steps, run_id, messageId }: FoldRunParams): ThreadMessage[] {
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const reply: ThreadMessage = {
+    id: randomUUID(),
+    role: 'assistant',
+    created_at: Math.floor(Date.now() / 1000),
+    content: [],
+    assistant_id: null,
+    run_id,
+    metadata: { messageId },
+  };
+  const carried: { id: string }[] = [];
+
+  for (const step of [...steps].sort((a, b) => a.created_at - b.created_at)) {
+    if (!reply.assistant_id && step.assistant_id) {
+      reply.assistant_id = step.assistant_id;
+    }
+    const message = byId.get(step.step_details?.message_creation?.message_id ?? '');
+    if (message) {
+      reply.id = message.id;
+      reply.created_at = message.created_at;
+      reply.content.push(...message.content);
+      carried.push({ id: message.id });
+      continue;
+    }
+    if (step.step_details?.type !== 'tool_calls') {
+      continue;
+    }
+    for (const toolCall of step.step_details.tool_calls ?? []) {
+      reply.content.push({
+        type: ContentTypes.TOOL_CALL,
+        [ContentTypes.TOOL_CALL]: { ...toolCall, progress: 2 },
+      });
+    }
+  }
+
+  if (carried.length > 0) {
+    reply.aggregateMessages = carried;
+  }
+  const ids = new Set(carried.map(({ id }) => id));
+  return [...messages.filter((message) => !ids.has(message.id)), reply].sort(
+    (a, b) => a.created_at - b.created_at,
+  );
 }
 
 /** A file record the retrieval produced. */

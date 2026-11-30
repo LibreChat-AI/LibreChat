@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
-import { OpenIDIcon, useToastContext } from '@librechat/client';
 import { ErrorTypes, registerPage } from 'librechat-data-provider';
 import { useOutletContext, useSearchParams, useLocation } from 'react-router-dom';
+import { Button, OGDialog, OGDialogTemplate, OpenIDIcon, useToastContext } from '@librechat/client';
 import type { TLoginLayoutContext } from '~/common';
 import type { TranslationKeys } from '~/hooks';
+import MarkdownLite from '~/components/Chat/Messages/Content/MarkdownLite';
 import { getLoginError, persistRedirectToSession } from '~/utils';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import SocialButton from '~/components/Auth/SocialButton';
+import { hasPublishedPolicies } from '~/utils/policies';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize } from '~/hooks';
 import LoginForm from './LoginForm';
+import Footer from './Footer';
 
 interface LoginLocationState {
   redirect_to?: string;
@@ -77,12 +80,65 @@ function Login() {
     startupConfig?.serverDomain &&
     !isAutoRedirectDisabled;
 
+  const terms = startupConfig?.interface?.termsOfService;
+  const requiresConsent =
+    shouldAutoRedirect && (terms?.modalAcceptance === true || hasPublishedPolicies(startupConfig));
+
   useEffect(() => {
-    if (shouldAutoRedirect) {
+    if (shouldAutoRedirect && !requiresConsent) {
       console.log('Auto-redirecting to OpenID provider...');
       window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
     }
-  }, [shouldAutoRedirect, startupConfig]);
+  }, [shouldAutoRedirect, requiresConsent, startupConfig]);
+
+  if (requiresConsent) {
+    return (
+      <OGDialog open onOpenChange={(open) => !open && setIsAutoRedirectDisabled(true)}>
+        <OGDialogTemplate
+          title={localize('com_auth_sign_in')}
+          className="w-11/12 max-w-md"
+          showCancelButton={false}
+          description={localize('com_auth_openid_review_policy', {
+            0: startupConfig.openidLabel || 'OpenID',
+          })}
+          main={
+            <>
+              {terms?.modalAcceptance && terms.modalContent && (
+                <section
+                  className="max-h-[45vh] overflow-auto"
+                  tabIndex={0}
+                  aria-label={terms.modalTitle || localize('com_ui_terms_of_service')}
+                >
+                  <MarkdownLite
+                    content={
+                      Array.isArray(terms.modalContent)
+                        ? terms.modalContent.join('\n')
+                        : terms.modalContent
+                    }
+                  />
+                </section>
+              )}
+              <Footer startupConfig={startupConfig} />
+            </>
+          }
+          buttons={
+            <>
+              <Button variant="outline" onClick={() => setIsAutoRedirectDisabled(true)}>
+                {localize('com_ui_decline')}
+              </Button>
+              <Button
+                onClick={() => {
+                  window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
+                }}
+              >
+                {localize('com_ui_continue')}
+              </Button>
+            </>
+          }
+        />
+      </OGDialog>
+    );
+  }
 
   if (shouldAutoRedirect) {
     return (

@@ -46,7 +46,7 @@ const cache: ChatMessageCache = {
   refetchStreamStatus: jest.fn(),
   invalidateMessages: jest.fn(),
   messagesUpdatedAt: () => undefined,
-  reloadMessages: () => Promise.resolve(),
+  reloadMessages: () => Promise.resolve([]),
   readQueuedTurns: () => undefined,
 };
 

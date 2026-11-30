@@ -21,6 +21,7 @@ import type { StoredKeyForm } from './encoding';
 import type { IConfig } from '~/types';
 import {
   ABSENT_CONFIG_REVISION,
+  ConfigMoveRefusedError,
   ConfigRevisionConflictError,
   createConfigOperations,
   getConfigRevision,
@@ -34,6 +35,7 @@ import {
   CONFIG_KEY_ENCODING_VERSION,
 } from './encoding';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { isBaseConfigPrincipal } from '~/app/precedence';
 import { isFieldNameRejection } from '~/utils/fields';
 import logger from '~/config/winston';
 
@@ -578,6 +580,57 @@ export function createConfigMethods(mongoose: typeof import('mongoose')) {
       options?: ConfigWriteOptions,
     ): Promise<ConfigWriteOutcome | null> =>
       operations.setPriority(toPrincipal(principalType, principalId), priority, options),
+
+    /** Keeps the profile's identity across a journaled role rename. A retry can identify
+     * a committed move even after the process that initiated it has exited. */
+    moveRoleProfile: async (
+      principalType: PrincipalType,
+      from: string,
+      to: string,
+      options?: ConfigMoveOptions,
+    ): Promise<ConfigRecord | null> => {
+      const source = { principalType, principalId: from };
+      const target = { principalType, principalId: to };
+      if (
+        principalType !== PrincipalType.ROLE ||
+        isBaseConfigPrincipal(source) ||
+        isBaseConfigPrincipal(target)
+      ) {
+        throw new ConfigMoveRefusedError('CONFIG_PRINCIPAL_RESERVED');
+      }
+      try {
+        const model = mongoose.models.Config as Model<IConfig>;
+        const filter = {
+          ...principalFilter(source, 'moveRoleProfile'),
+          ...(options?.identity && { _id: options.identity }),
+        };
+        const profile =
+          (await model
+            .findOneAndUpdate(
+              { ...filter, configVersion: { $ne: null } },
+              { $set: { principalId: to }, $inc: { configVersion: 1 } },
+              { new: true },
+            )
+            .lean<StoredConfig>()) ??
+          (await model
+            .findOneAndUpdate(
+              { ...filter, configVersion: null },
+              { $set: { principalId: to, configVersion: 1 } },
+              { new: true },
+            )
+            .lean<StoredConfig>());
+        return profile ? toRecord(profile) : null;
+      } catch (error) {
+        if (isDuplicateKeyError(error)) {
+          throw new ConfigMoveRefusedError('CONFIG_PRINCIPAL_EXISTS');
+        }
+        if (options?.identity) {
+          const committed = await store.read(target);
+          if (committed?._id === options.identity) return committed;
+        }
+        throw error;
+      }
+    },
 
     /**
      * Moves a principal's document to another id of the same type (a role rename) and

@@ -2,16 +2,15 @@ import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import {
   googleSettings,
-  AuthKeys,
   removeNullishValues,
-  isGeminiHydrogen,
-  GEMINI_HYDROGEN_OUTPUT_TOKENS,
-  GEMINI_HYDROGEN_CONTEXT_TOKENS,
+  getGeminiForegroundLimits,
+  supportsGeminiXHighThinking,
 } from 'librechat-data-provider';
 import type { GoogleClientOptions, VertexAIClientOptions } from '@librechat/agents';
 import type { GoogleAIToolType } from '@librechat/agents/langchain/google-common';
 import type * as t from '~/types';
 import { mergeGoogleHeaders } from '~/utils/headers';
+import { resolveGoogleAuth } from './auth';
 import { isEnabled } from '~/utils';
 
 type GoogleThinkingLevel =
@@ -54,13 +53,21 @@ const geminiArgonBlockedParams = ['candidateCount', 'candidate_count', 'n'] as c
  * and error on `minimal`, so an explicit `minimal` is substituted with the
  * nearest supported level. Argon shares the Flash request shape (sampling
  * ignored, `thinkingBudget` rejected); its allowlisted `cyber-permissive`
- * variant defaults to `high`.
+ * variant defaults to `high`. Gemini 4 Neon defaults to `high`, adds `xhigh`, rejects
+ * `minimal` and `thinkingBudget` with HTTP 400, and supports implicit caching only.
  * @see https://ai.google.dev/gemini-api/docs/latest-model#api-changes-and-parameter-updates
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-4-argon
+ * @see https://aistudio.google.com/docs/models/gemini-4-neon
  */
 const geminiFlashThinkingRules: ReadonlyArray<GeminiFlashThinkingRule> = [
+  {
+    id: 'gemini-4-neon',
+    default: 'HIGH',
+    substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
+    blockedParams: ['cachedContent', 'cached_content', 'maxReasoningTokens'],
+  },
   {
     id: 'gemini-4-hydrogen',
     default: 'HIGH',
@@ -122,7 +129,11 @@ const googleThinkingLevels = new Set<GoogleThinkingLevel>([
  * geography; a region outside `us` and `eu` is kept rather than sent to `global`.
  * @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon
  */
-const vertexMultiRegionOnlyModels = ['gemini-4-argon', 'gemini-4-hydrogen'] as const;
+const vertexMultiRegionOnlyModels = [
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+] as const;
 
 const vertexRegionMultiRegions: ReadonlyArray<[prefix: string, multiRegion: string]> = [
   ['europe-', 'eu'],
@@ -235,19 +246,20 @@ function matchesGeminiModelId(model: string, id: string): boolean {
   return modelId === id || modelId.startsWith(`${id}-`);
 }
 
-/** Reserve the foreground response (including thinking) inside Hydrogen's shared window. */
+/** Reserve the foreground response (including thinking) inside the model's shared window. */
 export function getGoogleInputTokenLimit(
   model: string,
   maxOutputTokens?: number,
 ): number | undefined {
-  if (!isGeminiHydrogen(model)) {
+  const limits = getGeminiForegroundLimits(model);
+  if (!limits) {
     return undefined;
   }
   const output =
     maxOutputTokens != null && maxOutputTokens > 0
-      ? Math.min(maxOutputTokens, GEMINI_HYDROGEN_OUTPUT_TOKENS)
-      : GEMINI_HYDROGEN_OUTPUT_TOKENS;
-  return GEMINI_HYDROGEN_CONTEXT_TOKENS - output;
+      ? Math.min(maxOutputTokens, limits.output)
+      : limits.output;
+  return limits.context - output;
 }
 
 function getGeminiFlashThinkingRule(model: string): GeminiFlashThinkingRule | undefined {
@@ -547,33 +559,11 @@ export function getGoogleConfig(
    */
   reasoningEffort?: string;
 } {
-  let creds: t.GoogleCredentials = {};
-  if (acceptRawApiKey && typeof credentials === 'string') {
-    creds[AuthKeys.GOOGLE_API_KEY] = credentials;
-  } else if (typeof credentials === 'string') {
-    try {
-      creds = JSON.parse(credentials);
-    } catch (err: unknown) {
-      throw new Error(
-        `Error parsing string credentials: ${err instanceof Error ? err.message : 'Unknown error'}`,
-      );
-    }
-  } else if (credentials && typeof credentials === 'object') {
-    creds = credentials;
-  }
-
-  const serviceKeyRaw = creds[AuthKeys.GOOGLE_SERVICE_KEY] ?? {};
-  const serviceKey =
-    typeof serviceKeyRaw === 'string' ? JSON.parse(serviceKeyRaw) : (serviceKeyRaw ?? {});
-
-  const apiKey = creds[AuthKeys.GOOGLE_API_KEY] ?? null;
-  let project_id = null;
-  if (options.forceVertex === true) {
-    project_id = options.projectId ?? serviceKey?.project_id ?? null;
-  } else if (!apiKey) {
-    project_id = serviceKey?.project_id ?? null;
-  }
-
+  const { apiKey, serviceKey, projectId } = resolveGoogleAuth(
+    credentials,
+    options,
+    acceptRawApiKey,
+  );
   const reverseProxyUrl = options.reverseProxyUrl;
   const authHeader = options.authHeader;
 
@@ -615,7 +605,7 @@ export function getGoogleConfig(
 
   let provider;
 
-  if (options.forceVertex === true || project_id) {
+  if (options.forceVertex === true || projectId) {
     provider = Providers.VERTEXAI;
   } else {
     provider = Providers.GOOGLE;
@@ -626,7 +616,7 @@ export function getGoogleConfig(
     (llmConfig as VertexAIClientOptions).authOptions = removeNullishValues(
       {
         ...(hasServiceKeyCredentials(serviceKey) && { credentials: { ...serviceKey } }),
-        projectId: project_id,
+        projectId,
       },
       true,
     );
@@ -660,7 +650,7 @@ export function getGoogleConfig(
     };
     if (selectedThinkingLevel) {
       thinkingConfig.thinkingLevel =
-        selectedThinkingLevel === 'XHIGH' && !isGeminiHydrogen(modelName)
+        selectedThinkingLevel === 'XHIGH' && !supportsGeminiXHighThinking(modelName)
           ? 'HIGH'
           : selectedThinkingLevel;
     }
@@ -814,8 +804,9 @@ export function getGoogleConfig(
       googleSettings.maxOutputTokens.reset(resolvedModel);
   }
 
-  if (isGeminiHydrogen(llmConfig.model) && typeof llmConfig.maxOutputTokens === 'number') {
-    llmConfig.maxOutputTokens = Math.min(llmConfig.maxOutputTokens, GEMINI_HYDROGEN_OUTPUT_TOKENS);
+  const limits = getGeminiForegroundLimits(llmConfig.model);
+  if (limits && typeof llmConfig.maxOutputTokens === 'number') {
+    llmConfig.maxOutputTokens = Math.min(llmConfig.maxOutputTokens, limits.output);
   }
 
   applyGeminiFlashOverrides({

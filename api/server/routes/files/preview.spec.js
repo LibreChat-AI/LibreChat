@@ -16,6 +16,9 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  getActivePreview: jest.requireActual('@librechat/api').getActivePreview,
+  createTrashHandlers: jest.requireActual('@librechat/api').createTrashHandlers,
+  checkTrashedCodeOutput: jest.requireActual('@librechat/api').checkTrashedCodeOutput,
   refreshS3FileUrls: jest.fn(),
   resolveUploadErrorMessage: jest.fn(),
   verifyAgentUploadPermission: jest.fn(),

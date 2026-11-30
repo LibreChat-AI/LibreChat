@@ -47,7 +47,7 @@ function hintFor(
 async function readRoots(
   mongoose: typeof import('mongoose'),
   records: readonly InsightsRecordIdentity[],
-  { preview = false }: { preview?: boolean } = {},
+  { preview = false, session }: { preview?: boolean; session?: ClientSession } = {},
 ): Promise<Map<string, string | null>> {
   const Conversation = mongoose.models.Conversation as Model<IConversation> | undefined;
   const identities = new Map<string, InsightsRecordIdentity>();
@@ -75,7 +75,9 @@ async function readRoots(
       isTemporary: 1,
       agent_id: 1,
     },
-  ).lean<ConversationRoot[]>();
+  )
+    .session(session ?? null)
+    .lean<ConversationRoot[]>();
   for (const conversation of conversations) {
     const { agent_id } = conversation;
     const legacy = typeof agent_id === 'string' && agent_id.trim() !== '' ? agent_id : null;
@@ -157,13 +159,16 @@ async function markForRepair(
 export async function lookupInsightsAttributions(
   mongoose: typeof import('mongoose'),
   records: readonly InsightsRecordIdentity[],
+  session?: ClientSession,
 ): Promise<{ fresh: boolean; hints: Map<string, string> }> {
   const turn = getTurn();
   const { hints, legacy } = turn;
   const missing = records.filter((record) => !hints.has(insightsIdentityKey(record)));
   const unread = missing.filter((record) => !legacy.has(insightsIdentityKey(record)));
   try {
-    for (const [key, hint] of await readRoots(mongoose, unread)) remember(turn, key, hint);
+    for (const [key, hint] of await readRoots(mongoose, unread, { session })) {
+      remember(turn, key, hint);
+    }
     return { fresh: unread.length === missing.length, hints };
   } catch (error) {
     logger.error('[lookupInsightsAttributions] Failed to read Insights attribution', error);
@@ -177,8 +182,9 @@ export async function withInsightsAttribution<
 >(
   mongoose: typeof import('mongoose'),
   records: readonly T[],
+  session?: ClientSession,
 ): Promise<Array<Omit<T, 'insightsAgentId'> & { insightsAgentId?: string }>> {
-  const { hints } = await lookupInsightsAttributions(mongoose, records);
+  const { hints } = await lookupInsightsAttributions(mongoose, records, session);
   return records.map((record) => {
     const { insightsAgentId: _hint, ...fields } = record;
     const hint = hints.get(insightsIdentityKey(record));
@@ -256,6 +262,7 @@ export async function syncInsightsAttribution(
   if (session?.inTransaction()) {
     if (!unneeded) await storeAttribution(mongoose, identity, hint, { ...stamp, session });
     if (repairing) await mark(false, { session });
+    if (converted) hints.set(key, hint);
     return runAfterTransaction(session, async () => {
       hints.set(key, hint);
       pending.delete(key);

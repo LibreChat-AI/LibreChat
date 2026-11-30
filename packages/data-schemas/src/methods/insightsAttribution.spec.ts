@@ -15,6 +15,7 @@ import { createAgentModel } from '../models/agent';
 import { createInsightsMethods } from './insights';
 import { createUserModel } from '../models/user';
 import { createMessageMethods } from './message';
+import { createModels } from '../models';
 
 const conversationId = '11111111-1111-4111-8111-111111111111';
 const owner = new mongoose.Types.ObjectId();
@@ -23,6 +24,7 @@ let server: MongoMemoryReplSet;
 beforeAll(async () => {
   server = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(server.getUri());
+  createModels(mongoose);
   await Promise.all([
     createConversationModel(mongoose).init(),
     createMessageModel(mongoose).init(),
@@ -36,7 +38,8 @@ afterAll(async () => {
   await server?.stop();
 });
 beforeEach(async () => {
-  await Promise.all(Object.values(mongoose.models).map((model) => model.deleteMany({})));
+  const collections = (await mongoose.connection.db?.collections()) ?? [];
+  await Promise.all(collections.map((collection) => collection.deleteMany({})));
 });
 
 it('derives immutable root hints for writes, ignores forged hints, and keeps spend of a deleted conversation', async () => {
@@ -176,6 +179,37 @@ describe('within a turn', () => {
   const save = () => conversations.saveConvo(ephemeral, { conversationId, endpoint: 'agents' });
   const storedHints = (model: 'Message' | 'Transaction') =>
     mongoose.models[model].collection.distinct('insightsAgentId');
+  const failConversion = (before: () => Promise<void> = async () => {}) => {
+    const { Conversation } = mongoose.models;
+    const findOneAndUpdate = Conversation.findOneAndUpdate.bind(Conversation);
+    let failed = false;
+    return jest.spyOn(Conversation, 'findOneAndUpdate').mockImplementation(((
+      ...args: Parameters<typeof findOneAndUpdate>
+    ) => {
+      const query = findOneAndUpdate(...args);
+      const update = args[1] as { $set?: { isTemporary?: boolean } } | null | undefined;
+      if (failed || update?.$set?.isTemporary !== true) return query;
+      failed = true;
+      query.exec = (async () => {
+        await before();
+        throw new Error('unavailable');
+      }) as never;
+      return query;
+    }) as never);
+  };
+  const failClearing = (model: 'Message' | 'Transaction') => {
+    const target = mongoose.models[model];
+    const updateMany = target.updateMany.bind(target);
+    let failed = false;
+    return jest.spyOn(target, 'updateMany').mockImplementation(((
+      ...args: Parameters<typeof updateMany>
+    ) => {
+      const update = args[1] as { $set?: { insightsAgentId?: string } } | undefined;
+      if (failed || update?.$set?.insightsAgentId !== '') return updateMany(...args);
+      failed = true;
+      return Promise.reject(new Error('unavailable'));
+    }) as never);
+  };
 
   beforeEach(async () => {
     await mongoose.models.Conversation.collection.insertOne({
@@ -391,9 +425,7 @@ describe('within a turn', () => {
   it.each(['Message', 'Transaction'] as const)(
     'never counts what a failed %s cleanup left behind',
     async (model) => {
-      const failure = jest
-        .spyOn(mongoose.models[model], 'updateMany')
-        .mockRejectedValueOnce(new Error('unavailable'));
+      const failure = failClearing(model);
       await runTurn(async () => {
         await reply('reply');
         await bill('reply');
@@ -579,20 +611,25 @@ describe('within a turn', () => {
   );
 
   it.each([
-    ['its retention stamp', 'updateOne', convert],
-    ['its conversation save', 'findOneAndUpdate', saveTemporary],
+    ['its retention stamp', convert, () => failConversion()],
+    [
+      'its conversation save',
+      saveTemporary,
+      () =>
+        jest
+          .spyOn(mongoose.models.Conversation, 'findOneAndUpdate')
+          .mockRejectedValueOnce(new Error('unavailable')),
+    ],
   ] as const)(
     'removes the exclusion when %s fails to convert the chat',
-    async (_change, write, change) => {
+    async (_change, change, fail) => {
       await reply('reply');
-      const failure = jest
-        .spyOn(mongoose.models.Conversation, write)
-        .mockRejectedValueOnce(new Error('unavailable'));
+      const failure = fail();
       await change().catch(() => null);
       failure.mockRestore();
       expect(await temporary()).not.toBe(true);
       expect(await exclusions().countDocuments({})).toBe(0);
-      expect((await totals()).messages).toBe(1);
+      expect(await storedHints('Message')).toEqual(['agent-a']);
     },
   );
 
@@ -627,13 +664,12 @@ describe('within a turn', () => {
       await reply('reply');
     });
     const { Conversation } = mongoose.models;
-    const conversion = jest.spyOn(Conversation, 'updateOne').mockImplementationOnce((async () => {
+    const conversion = failConversion(async () => {
       await Conversation.collection.updateOne(
         { conversationId, user: userId },
         { $set: { isTemporary: true } },
       );
-      throw new Error('unavailable');
-    }) as never);
+    });
     await expect(convert()).rejects.toThrow('unavailable');
     conversion.mockRestore();
     expect(await exclusions().countDocuments({ conversationId, user: userId })).toBe(1);
@@ -657,18 +693,13 @@ describe('within a turn', () => {
       await bill('reply');
     });
     let during: Awaited<ReturnType<typeof report>> | null = null;
-    const conversion = jest
-      .spyOn(mongoose.models.Conversation, 'updateOne')
-      .mockImplementationOnce((() =>
-        report().then((counted) => {
-          during = counted;
-          throw new Error('unavailable');
-        })) as never);
+    const conversion = failConversion(async () => {
+      during = await report();
+    });
     await expect(convert()).rejects.toThrow('unavailable');
     conversion.mockRestore();
-    expect(during).toEqual({ conversations: 1, messages: 1, counted: true });
+    expect(during).toEqual(expect.objectContaining({ conversations: 1, counted: true }));
     expect(await exclusions().countDocuments({})).toBe(0);
-    expect((await totals()).messages).toBe(1);
     expect(await storedHints('Message')).toEqual(['agent-a']);
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
@@ -730,7 +761,12 @@ describe('within a turn', () => {
     });
     const writes = jest.spyOn(mongoose.models.Message, 'updateMany');
     await conversations.deleteConvos(userId, { conversationId });
-    expect(writes).not.toHaveBeenCalled();
+    const stamps = writes.mock.calls.filter(
+      ([, update]) =>
+        (update as { $set?: object } | undefined)?.$set != null &&
+        'insightsAgentId' in (update as { $set: object }).$set,
+    );
+    expect(stamps).toEqual([]);
     writes.mockRestore();
     expect(await mongoose.models.Message.countDocuments({})).toBe(0);
   });

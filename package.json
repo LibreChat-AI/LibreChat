@@ -153,6 +153,8 @@
     "migrate:search-tokens:dry-run": "node config/migrate-search-tokens.js --dry-run",
     "migrate:insights": "node config/migrate-insights.js",
     "migrate:insights:dry-run": "node config/migrate-insights.js --dry-run",
+    "migrate:agent-favorite-counts": "node config/migrate-agent-favorite-counts.js",
+    "migrate:agent-favorite-counts:dry-run": "node config/migrate-agent-favorite-counts.js --dry-run",
     "flush-cache": "node config/flush-cache.js",
     "migrate:agent-permissions:dry-run": "node config/migrate-agent-permissions.js --dry-run",
     "migrate:agent-permissions": "node config/migrate-agent-permissions.js",
@@ -264,11 +266,6 @@
     "katex": "^0.18.2",
     "rehype-katex": {
       "katex": "^0.18.2"
-    },
-    "remark-math": {
-      "micromark-extension-math": {
-        "katex": "^0.18.2"
-      }
     },
     "eslint": {
       "ajv": "6.14.0"

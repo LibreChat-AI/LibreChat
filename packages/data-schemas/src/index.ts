@@ -39,7 +39,9 @@ export { createTriggerRuns } from './methods/triggerRun';
 export type { TriggerRuns } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
 export type {
+  Recorded,
   Connections,
+  InstallState,
   ConnectionRef,
   ConnectionBound,
   ConnectionBinding,
@@ -51,6 +53,8 @@ export type {
   SubscriptionPatch,
   SubscriptionWrite,
 } from './methods/subscription';
+export { createWatches } from './methods/watch';
+export type { Watches, WatchDraft, WatchAdd, WatchBounds } from './methods/watch';
 export type {
   ResponseOwner,
   ResponseStorage,
@@ -88,6 +92,7 @@ export {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
   RoleConflictError,
   RoleDeletionError,
+  REFRESH_TOKEN_ROTATED,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
   DEFAULT_SESSION_EXPIRY,
   tokenValues,
@@ -202,8 +207,10 @@ export {
   warnOnMissingSearchTokens,
   backfillInsightsAttribution,
   createInsightsIndexes,
+  backfillAgentFavoriteCounts,
+  warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
-export type { SearchTokenBackfillResult } from './migrations';
+export type { SearchTokenBackfillResult, AgentFavoriteBackfillResult } from './migrations';
 
 export { createBrowserSetupStore, createBrowserSetupBackend } from './methods/browserSetup';
 export type * from './types/browserSetup';

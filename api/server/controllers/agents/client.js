@@ -85,6 +85,7 @@ const {
   agentRunUsesCheckpointer,
   canAgentGraphPause,
   resolveRunPause,
+  waitsUnattended,
   getPluginHookSource,
   captureAgentCheckpointGeneration,
   isContentFilterError,
@@ -4331,7 +4332,7 @@ class AgentClient extends BaseClient {
 
     const appConfig = this.options.req?.config;
     const checkpointerCfg = appConfig?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
-    if (this.options.req?._isScheduledFire === true) {
+    if (waitsUnattended(this.options.req)) {
       if (!GenerationJobManager.isRedis) {
         const error = new Error(
           'The agent paused, but its shared action state is unavailable. Please retry the run.',
@@ -5107,6 +5108,7 @@ class AgentClient extends BaseClient {
           ),
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
+          watch: this.options.watch,
         }).then((createdRun) => {
           if (!createdRun) {
             throw new Error('Failed to create run');
@@ -5917,6 +5919,7 @@ class AgentClient extends BaseClient {
         ),
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
+        watch: this.options.watch,
       });
 
       if (!run) {

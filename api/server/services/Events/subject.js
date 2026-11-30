@@ -5,7 +5,12 @@ const {
   createSubscriptions,
   createSubscriptionGrantStorage,
 } = require('@librechat/data-schemas');
-const { createSubscriptionHost, GenerationJobManager } = require('@librechat/api');
+const {
+  getAgentCheckpointer,
+  GenerationJobManager,
+  createSubscriptionHost,
+  createScheduledPauseCheck,
+} = require('@librechat/api');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { getAppConfig } = require('~/server/services/Config/app');
@@ -28,6 +33,12 @@ module.exports = createSubscriptionHost({
   runs: createTriggerRuns(mongoose),
   usage: subscriptions,
   jobs: GenerationJobManager,
+  // What a schedule's run needs to wait for its owner: a subscription's run waits the same way.
+  canPauseRuns: createScheduledPauseCheck({
+    isSharedStore: () => GenerationJobManager.isRedis,
+    getCheckpointer: getAgentCheckpointer,
+    getAppConfig,
+  }),
   enrollment: {
     getAppConfig,
     resolveGraphAccess: (user) =>
