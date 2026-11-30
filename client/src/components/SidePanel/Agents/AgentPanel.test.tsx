@@ -88,6 +88,7 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       createAgent: jest.fn(),
       updateAgent: jest.fn(),
+      uploadAgentAvatar: jest.fn(),
       resetToolApprovalGrants: jest.fn(),
     },
     Tools: actualModule.Tools || {
@@ -1792,6 +1793,36 @@ describe('AgentPanel - full page', () => {
         finish();
       });
       await waitFor(() => expect(mockRevealChat).toHaveBeenCalledTimes(1));
+    });
+
+    it('stays in the editor when the avatar upload after the save fails', async () => {
+      const finish = pendingUpdate();
+      const upload = dataService.uploadAgentAvatar as jest.Mock;
+      upload.mockRejectedValueOnce(new Error('upload failed'));
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
+        capturedFormMethods?.setValue('avatar_action', 'upload', { shouldDirty: true });
+        capturedFormMethods?.setValue(
+          'avatar_file',
+          new File(['x'], 'a.png', { type: 'image/png' }),
+        );
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() => expect(upload).toHaveBeenCalled());
+      await waitFor(() =>
+        expect(mockShowToast).toHaveBeenCalledWith(
+          expect.objectContaining({ message: 'com_agents_avatar_upload_error' }),
+        ),
+      );
+      expect(mockRevealChat).not.toHaveBeenCalled();
     });
 
     it('stays in the editor when a field was edited before the save landed', async () => {

@@ -867,9 +867,12 @@ export default function AgentPanel() {
         setValue('agent', { ...agentOption, ...data }, { shouldDirty: false });
       }
 
+      /* A failed upload leaves its file pending, so a queued leave or chat waits for a retry. */
+      let avatarFailed = false;
       try {
         await handleAvatarUpload(data.id ?? agent_id);
       } catch (error) {
+        avatarFailed = true;
         console.error('[AgentPanel] Avatar upload failed after update', error);
         showToast({
           message: localize('com_agents_avatar_upload_error'),
@@ -887,6 +890,10 @@ export default function AgentPanel() {
       previousVersionRef.current = undefined;
       submittedDirtyRef.current = false;
       submittedRef.current = {};
+      if (avatarFailed) {
+        afterSave.drop();
+        return;
+      }
       runAfterSave(data.id ?? agent_id);
     },
     onError: (err) => {
@@ -920,14 +927,20 @@ export default function AgentPanel() {
         }`,
       });
 
+      let avatarFailed = false;
       try {
         await handleAvatarUpload(data.id);
       } catch (error) {
+        avatarFailed = true;
         console.error('[AgentPanel] Avatar upload failed after create', error);
         showToast({
           message: localize('com_agents_avatar_upload_error'),
           status: 'error',
         });
+      }
+      if (avatarFailed) {
+        afterSave.drop();
+        return;
       }
       runAfterSave(data.id);
     },
