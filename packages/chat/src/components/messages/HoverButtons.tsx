@@ -121,7 +121,10 @@ const HoverButton = memo(
 
 HoverButton.displayName = 'HoverButton';
 
-type ToolbarIcons = Record<'copy' | 'copied' | 'edit' | 'regenerate' | 'continue', ReactNode>;
+type ToolbarIcons = Record<
+  'copy' | 'copied' | 'edit' | 'regenerate' | 'continue' | 'delete',
+  ReactNode
+>;
 
 let toolbarIcons: ToolbarIcons | undefined;
 
@@ -134,6 +137,7 @@ let toolbarIcons: ToolbarIcons | undefined;
  */
 function getToolbarIcons(): ToolbarIcons {
   toolbarIcons ??= {
+    delete: <MorphIcon icon={Trash2} size="1.125rem" />,
     copy: <MorphIcon icon={Copy} size="1.1875rem" />,
     copied: <MorphIcon icon={Check} size="1.1875rem" />,
     edit: <EditIcon size="19" />,
@@ -352,15 +356,13 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
       {renderDeleteDialog &&
         conversation.conversationId &&
         !message.searchResult &&
-        (!readOnly || isSubagentThreadReadOnly) &&
-        !isSubmitting &&
-        !hasPendingTurn && (
-          <>
+        (!readOnly || isSubagentThreadReadOnly) && (
+          <span hidden={isSubmitting || hasPendingTurn}>
             <HoverButton
               onClick={openDelete}
               disabledReason={deleteReason}
               title={localize('com_ui_delete_message')}
-              icon={<MorphIcon icon={Trash2} size="1.125rem" />}
+              icon={icons.delete}
               isLast={isLast}
             />
             {confirmDelete &&
@@ -371,7 +373,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
                 triggerRef,
                 onClose: () => setConfirmDelete(false),
               })}
-          </>
+          </span>
         )}
       {!error && !isActiveStreamingMessage && !isCreatedByUser && handleFeedback != null && (
         <Feedback handleFeedback={handleFeedback} feedback={message.feedback} isLast={isLast} />
