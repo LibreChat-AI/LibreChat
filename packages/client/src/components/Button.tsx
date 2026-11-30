@@ -373,8 +373,9 @@ const buttonVariantRecipe = cva(
          * every button in the composer's action row, for a control that has to
          * line up with them.
          */
-        'icon-theme': 'size-theme-control p-0',
-        theme: 'h-theme-control gap-theme-control-gap px-theme-control-x',
+        'icon-theme': 'min-h-theme-target min-w-theme-target size-theme-control p-0',
+        theme:
+          'min-h-theme-target min-w-theme-target h-theme-control gap-theme-control-gap px-theme-control-x',
         /** The padding of a list row that is itself the click target. */
         row: 'h-auto gap-3 px-3.5 py-3',
         /** The padding of a tile that reserves a corner for an overflow menu. */

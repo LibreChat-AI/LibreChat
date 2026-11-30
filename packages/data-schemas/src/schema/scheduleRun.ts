@@ -76,6 +76,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
         'skipped_overlap',
         'skipped_balance',
         'skipped_cap',
+        'refused',
       ],
       required: true,
     },
@@ -243,6 +244,12 @@ scheduleRunSchema.index(
   { unique: true, partialFilterExpression: { kind: 'subscription' } },
 );
 scheduleRunSchema.index({ scheduleId: 1, firedAt: -1 });
+// A subscription's latest runs, for its owner's card. Partial on the same equality as the
+// delivery index, so no schedule's row is in it.
+scheduleRunSchema.index(
+  { subject: 1, firedAt: -1 },
+  { name: 'subscription_recent', partialFilterExpression: { kind: 'subscription' } },
+);
 // Reconciliation sweeps by status; keeps `started` (capacity) fetch cheap and
 // prevents long-lived `requires_action` rows from starving the scan.
 scheduleRunSchema.index({ status: 1, firedAt: 1 });

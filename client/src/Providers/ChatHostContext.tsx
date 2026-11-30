@@ -6,6 +6,8 @@ import type { ChatHost, ChatMessageCache, ChatMessagesQuery } from '@librechat/c
 import type { TMessage, TAgentQueuedTurnReceipt } from 'librechat-data-provider';
 import type { QueryClient, QueryCacheNotifyEvent } from '@tanstack/react-query';
 import {
+  fetchConversationMessages,
+  getStableMessages,
   refetchMessagesOnMount,
   useAbortStreamMutation,
   useGetMessagesByConvoId,
@@ -74,10 +76,20 @@ export function createMessageCache(queryClient: QueryClient): ChatMessageCache {
     messagesUpdatedAt: (conversationId) =>
       queryClient.getQueryCache().get(messagesHash(conversationId))?.state.dataUpdatedAt,
     reloadMessages: async (conversationId) => {
-      await queryClient.refetchQueries(
-        { queryKey: [QueryKeys.messages, conversationId], exact: true },
-        { throwOnError: true },
-      );
+      const key = [QueryKeys.messages, conversationId];
+      const before = queryClient.getQueryState<TMessage[]>(key);
+      const rows = await fetchConversationMessages(conversationId);
+      if (before?.data && before === queryClient.getQueryState(key)) {
+        const active = queryClient.getQueryData<{ activeJobIds: string[] }>([QueryKeys.activeJobs]);
+        const display = getStableMessages({
+          pathname: window.location.pathname,
+          result: rows,
+          currentMessages: before.data,
+          isStreaming: active?.activeJobIds.includes(conversationId),
+        });
+        if (display !== before.data) queryClient.setQueryData(key, display);
+      }
+      return rows;
     },
     readQueuedTurns: (conversationId) =>
       queryClient.getQueryData<TAgentQueuedTurnReceipt[]>(agentQueuedTurnsQueryKey(conversationId)),

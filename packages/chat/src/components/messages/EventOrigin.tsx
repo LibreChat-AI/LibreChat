@@ -18,6 +18,9 @@ const LABELS: Readonly<Record<string, string>> = {
  * pull request it was about, linked, and the account that caused it. Nothing the event's
  * authors wrote beyond those names is shown here: the message itself is the subscription's
  * prompt, and the event's text goes to the model as labelled data.
+ *
+ * A turn that answers several events at once says how many and names the pull request; the
+ * accounts behind them are several, so none is named.
  */
 export default function EventOrigin({
   message,
@@ -27,12 +30,17 @@ export default function EventOrigin({
   const localize = useLocalize();
   const origin = parseEventOrigin(message);
   if (origin == null) return null;
-  const event = localize(LABELS[origin.type] ?? 'com_ui_events_origin_generic');
+  const several = origin.count != null;
+  const event = several
+    ? localize('com_ui_events_origin_batch', { count: origin.count })
+    : localize(LABELS[origin.type] ?? 'com_ui_events_origin_generic');
   const item = `${origin.repo}#${origin.number}`;
   return (
     <p className="text-text-secondary mb-1 flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs">
       <span className="sr-only">
-        {localize('com_ui_events_origin', { 0: event, 1: item, 2: origin.actor })}
+        {several
+          ? localize('com_ui_events_origin_batch_on', { 0: event, 1: item })
+          : localize('com_ui_events_origin', { 0: event, 1: item, 2: origin.actor })}
       </span>
       <GitPullRequest aria-hidden="true" className="size-3.5 shrink-0" />
       <span aria-hidden="true">{event}</span>
@@ -52,10 +60,14 @@ export default function EventOrigin({
           {item}
         </span>
       )}
-      <span aria-hidden="true">·</span>
-      <span aria-hidden="true" className="min-w-0 truncate">
-        {origin.actor}
-      </span>
+      {!several && (
+        <>
+          <span aria-hidden="true">·</span>
+          <span aria-hidden="true" className="min-w-0 truncate">
+            {origin.actor}
+          </span>
+        </>
+      )}
     </p>
   );
 }

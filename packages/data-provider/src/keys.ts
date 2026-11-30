@@ -50,6 +50,8 @@ export enum QueryKeys {
   channelLinks = 'channelLinks',
   agentChannelManifest = 'agentChannelManifest',
   files = 'files',
+  fileCatalog = 'fileCatalog',
+  trashedFiles = 'trashedFiles',
   fileConfig = 'fileConfig',
   tools = 'tools',
   toolAuth = 'toolAuth',
@@ -129,6 +131,8 @@ export enum QueryKeys {
   agentEventSubscriptions = 'agentEventSubscriptions',
   agentEventConnections = 'agentEventConnections',
   agentEventSubscriptionGrant = 'agentEventSubscriptionGrant',
+  agentEventWatches = 'agentEventWatches',
+  agentEventSubscriptionRuns = 'agentEventSubscriptionRuns',
   schedule = 'schedule',
   parentSubagents = 'parentSubagents',
   subagentThread = 'subagentThread',
@@ -158,6 +162,9 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  trashFile = 'trashFile',
+  restoreFile = 'restoreFile',
+  purgeFile = 'purgeFile',
   slackApps = 'slackApps',
   slackWorkspaces = 'slackWorkspaces',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
@@ -195,6 +202,7 @@ export enum MutationKeys {
   createAgentEventSubscription = 'createAgentEventSubscription',
   updateAgentEventSubscription = 'updateAgentEventSubscription',
   deleteAgentEventSubscription = 'deleteAgentEventSubscription',
+  deleteAgentEventWatch = 'deleteAgentEventWatch',
   confirmAgentEventSubscriptionGrant = 'confirmAgentEventSubscriptionGrant',
   revokeAgentEventSubscriptionGrant = 'revokeAgentEventSubscriptionGrant',
   deleteAgentApiKey = 'deleteAgentApiKey',

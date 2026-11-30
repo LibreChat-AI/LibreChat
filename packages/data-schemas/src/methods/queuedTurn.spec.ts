@@ -1176,6 +1176,8 @@ describe('agent queued turn methods', () => {
       admissionMode: 'ordinary' as const,
       generationId: 'generation-1',
       generationCreatedAt: 84,
+      userMessageId: 'admitted-user',
+      responseMessageId: 'admitted-reply',
       effectivePredecessorCreatedAt: 83,
       lineagePredecessorId: rootLineageId(),
       settledAt: START,
@@ -1197,6 +1199,8 @@ describe('agent queued turn methods', () => {
         deliveryState: 'published',
         terminalReceipt: {
           admissionId: 'admission-1',
+          userMessageId: 'admitted-user',
+          responseMessageId: 'admitted-reply',
           effectivePredecessorCreatedAt: 83,
         },
       },

@@ -73,6 +73,20 @@ describe('event subscription wiring', () => {
     );
   });
 
+  it('builds the settle seams a first turn and a resumed turn report through', async () => {
+    const host = require('./subject');
+    expect(host.settle).toEqual(expect.any(Function));
+    expect(host.close).toEqual(expect.any(Function));
+    const settle = require('./settle');
+    const resumed = require('./resumed');
+    // A request no trigger started, and a saved job no trigger started: neither is recorded.
+    await expect(settle({ user: { id: 'owner' } }, { status: 'success' })).resolves.toBe(true);
+    await expect(
+      resumed({ user: { id: 'owner' } }, { createdAt: 1, metadata: { userId: 'owner' } }, {}),
+    ).resolves.toBe(true);
+    expect(findUser).not.toHaveBeenCalled();
+  });
+
   it('reads nothing for a run no subscription started', async () => {
     const host = require('./subject');
     const executionContext = createRemoteExecutionContext({

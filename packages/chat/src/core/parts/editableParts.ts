@@ -1,12 +1,12 @@
 import { ContentTypes, stripOpaqueReasoning } from 'librechat-data-provider';
-import type { TMessage, TMessageContentParts, TextData } from 'librechat-data-provider';
+import type { TMessage, StoredContentPart, TextData } from 'librechat-data-provider';
 import { splitMarkdownIntoBlocks } from './splitMarkdown';
 
 /** An editable part holds either a bare string or a `{ value, annotations }` object,
  *  which is how the Assistants thread sync stores a response that carries file
  *  citations. Reads and writes both go through this, so an edit lands in the same
  *  shape it was read from. */
-export const getPartValue = (part: TMessageContentParts): string | TextData | undefined => {
+export const getPartValue = (part: StoredContentPart): string | TextData | undefined => {
   if (part.type === ContentTypes.TEXT) {
     return part.text;
   }
@@ -16,12 +16,12 @@ export const getPartValue = (part: TMessageContentParts): string | TextData | un
   return undefined;
 };
 
-export const getPartText = (part: TMessageContentParts): string | undefined => {
+export const getPartText = (part: StoredContentPart): string | undefined => {
   const value = getPartValue(part);
   return typeof value === 'string' ? value : value?.value;
 };
 
-export const withPartText = (part: TMessageContentParts, text: string): string | TextData => {
+export const withPartText = (part: StoredContentPart, text: string): string | TextData => {
   const value = getPartValue(part);
   return value != null && typeof value === 'object' ? { ...value, value: text } : text;
 };
@@ -42,7 +42,7 @@ const containsArtifact = (text: string): boolean => {
  * artifact-bearing text keep their specialized renderers and stay read-only, so
  * neither becomes a textarea.
  */
-export const isEditablePart = (part?: TMessageContentParts | null): boolean => {
+export const isEditablePart = (part?: StoredContentPart | null): boolean => {
   if (!part || (part.type !== ContentTypes.TEXT && part.type !== ContentTypes.THINK)) {
     return false;
   }

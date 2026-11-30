@@ -354,6 +354,28 @@ describe('an edit and the grant', () => {
     });
   });
 
+  it.each([
+    ['sets', undefined, { ms: 30_000 }],
+    ['changes', { ms: 30_000 }, { ms: 1500 }],
+    ['clears', { ms: 30_000 }, null],
+  ] as const)(
+    'leaves it behind when the edit %s the window events are gathered for',
+    async (_what, stored, window) => {
+      // How many events one run is given is part of what the owner allowed tools against.
+      const subscription = await made(owner, { ...(stored && { window: stored }) });
+      const identity = identityOf(subscription);
+      await confirm(identity, whole(0));
+      expect(await edit(subscription.id, { window })).toMatchObject({
+        ok: true,
+        value: { revision: 1 },
+      });
+      expect(await snapshot(identity)).toMatchObject({
+        configRevision: 1,
+        enrollment: { scheduleRevision: 0 },
+      });
+    },
+  );
+
   it('keeps a grant already left behind as far behind when turned off and on', async () => {
     const subscription = await made();
     const identity = identityOf(subscription);

@@ -10,6 +10,7 @@ import {
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
 } from 'librechat-data-provider';
 import {
+  logger,
   createModels,
   tenantStorage,
   createTriggerRuns,
@@ -37,10 +38,13 @@ import {
   SUBSCRIPTION_SOURCE,
   getSourceKey,
 } from '~/agents/authority/context';
-import { createSubscriptionHost, subscriptionSubject, RunRefusal } from './subject';
+import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
+import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
 import { grantExecution, narrowGrantedTools } from '~/agents/authority/execution';
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
+import { resolveRunPause, waitsUnattended } from '~/agents/authority/pause';
 import { scheduleSubject } from '~/schedules/authorization/subject';
+import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createRunPolicy } from '~/agents/authority/run';
 import { getMCPRequestContext } from '~/mcp/request';
@@ -820,6 +824,22 @@ describe("the owner's grant, made through the consent service", () => {
     });
   });
 
+  it('offers a tool to ask about only where the deployment can hold a pause', async () => {
+    const subscription = await made();
+    const identity = identityOf(subscription);
+    await expect(served().service.view(identity)).resolves.toMatchObject({ approval: false });
+    const canPauseRuns = jest.fn(async (user: IUser) => user.id === OWNER);
+    await expect(served({ canPauseRuns }).service.view(identity)).resolves.toMatchObject({
+      approval: true,
+    });
+    expect(canPauseRuns).toHaveBeenCalledWith(expect.objectContaining({ id: OWNER }));
+    // An owner who is gone holds no pause, whatever the deployment can.
+    findUser.mockResolvedValue(null);
+    await expect(
+      served({ canPauseRuns: async () => true }).service.view(identity),
+    ).resolves.toMatchObject({ approval: false });
+  });
+
   it('stores what the owner confirms, and the next delivery runs under it', async () => {
     host = served();
     const subscription = await made();
@@ -904,8 +924,23 @@ describe('the later turns of a run a subscription started', () => {
   it('puts a resumed run under the grant again, with the approvals its owner gave', async () => {
     const subscription = await made();
     await grant(subscription, { everything: true });
-    const req = delivery(subscription.id);
-    const executionContext = restoreExecutionContext({ user: { id: OWNER } }, saved(subscription));
+    const first = delivery(subscription.id);
+    const conversationId = String(first.body?.conversationId);
+    jobStore.set(conversationId, { status: 'running', createdAt: NOW });
+    const turn = inputFor(first);
+    await place(turn);
+    await host.settle({
+      executionContext: turn.executionContext,
+      jobCreatedAt: NOW,
+      status: 'requires_action',
+    });
+    // The owner's own request to resume: the saved job names the trigger, not the request.
+    const req = { user: { id: OWNER }, body: { agent_id: AGENT, conversationId } };
+    const executionContext = restoreExecutionContext(req, {
+      userId: OWNER,
+      agent_id: AGENT,
+      trigger: turn.executionContext!.source as SavedRun['trigger'],
+    });
     const input = inputFor(req, executionContext, { approvedToolCalls: ['call_1'] });
     const attach = jest.spyOn(host.execution, 'attach');
     await place(input);
@@ -1141,6 +1176,10 @@ describe("a subscription's runs on record", () => {
     }
   }
 
+  /** When the generation a request runs in was created: what the chat route settles with. */
+  const createdAt = (req: SubscriptionInput['req']) =>
+    jobStore.get(String(req.body?.conversationId))?.createdAt;
+
   async function started(subscription: Subscription) {
     const req = delivery(subscription.id);
     // The chat route creates the run's generation before the run is initialized.
@@ -1208,6 +1247,7 @@ describe("a subscription's runs on record", () => {
     await host.settle({
       request: input.req,
       executionContext: input.executionContext,
+      jobCreatedAt: createdAt(input.req),
       status: 'error',
     });
     expect(await stored(subscription.id)).toMatchObject({ enabled: true });
@@ -1220,6 +1260,7 @@ describe("a subscription's runs on record", () => {
     await host.settle({
       request: input.req,
       executionContext: input.executionContext,
+      jobCreatedAt: createdAt(input.req),
       status: 'error',
       error: 'connect ECONNREFUSED SECRET-MARKER-7f3 token=abc',
     });
@@ -1235,6 +1276,7 @@ describe("a subscription's runs on record", () => {
     await host.settle({
       request: input.req,
       executionContext: input.executionContext,
+      jobCreatedAt: createdAt(input.req),
       status: 'error',
     });
     // Sixty newer failures push this run's key out of the subscription's remembered keys.
@@ -1291,13 +1333,14 @@ describe("a subscription's runs on record", () => {
       host.settle({
         request: input.req,
         executionContext: input.executionContext,
+        jobCreatedAt: createdAt(input.req),
         status: 'success',
-        conversationId: 'conversation-1',
+        conversationId: String(req.body?.conversationId),
       }),
     ).resolves.toBe(true);
     expect(await row(subscription, req)).toMatchObject({
       status: 'success',
-      conversationId: 'conversation-1',
+      conversationId: req.body?.conversationId,
     });
     expect(await stored(subscription.id)).toMatchObject({ counted: [req.body?.clientRequestId] });
   });
@@ -1310,6 +1353,7 @@ describe("a subscription's runs on record", () => {
       await host.settle({
         request: input.req,
         executionContext: input.executionContext,
+        jobCreatedAt: createdAt(input.req),
         status: 'error',
         error: 'x',
       });
@@ -1327,6 +1371,7 @@ describe("a subscription's runs on record", () => {
     await host.settle({
       request: first.input.req,
       executionContext: first.input.executionContext,
+      jobCreatedAt: createdAt(first.input.req),
       status: 'skipped_balance',
     });
     const second = await started(subscription);
@@ -1334,6 +1379,7 @@ describe("a subscription's runs on record", () => {
       host.settle({
         request: second.input.req,
         executionContext: second.input.executionContext,
+        jobCreatedAt: createdAt(second.input.req),
         status: 'requires_action',
       }),
     ).resolves.toBe(true);
@@ -1363,6 +1409,7 @@ describe("a subscription's runs on record", () => {
       host.settle({
         request: input.req,
         executionContext: input.executionContext,
+        jobCreatedAt: createdAt(input.req),
         status: 'error',
       }),
     ).resolves.toBe(false);
@@ -1372,14 +1419,15 @@ describe("a subscription's runs on record", () => {
     bounds({ failures: 1 });
     const subscription = await made();
     const { req } = await started(subscription);
-    // The same delivery again, refused as a duplicate while the first request runs it; its
-    // initialization failure is then settled on the way out.
+    // The same delivery again, in a generation of its own, refused as a duplicate while the
+    // first request runs it; its initialization failure is then settled on the way out.
     const again = inputFor({ ...req });
     expect(await refusal(again)).toBe('duplicate');
     await expect(
       host.settle({
         request: again.req,
         executionContext: again.executionContext,
+        jobCreatedAt: createdAt(req)! + 60_000,
         status: 'error',
       }),
     ).resolves.toBe(true);
@@ -1387,7 +1435,7 @@ describe("a subscription's runs on record", () => {
     expect(await stored(subscription.id)).toMatchObject({ enabled: true });
   });
 
-  it('settles nothing for a request that put no run on record', async () => {
+  it('settles nothing for a turn that created no generation', async () => {
     const subscription = await made();
     const { req } = await started(subscription);
     const stranger = inputFor({ ...req });
@@ -1399,6 +1447,615 @@ describe("a subscription's runs on record", () => {
       }),
     ).resolves.toBe(true);
     expect(await row(subscription, req)).toMatchObject({ status: 'started' });
+  });
+
+  it('settles a run from a host that never saw it start, by the generation on its row', async () => {
+    bounds({ failures: 1 });
+    const subscription = await made();
+    const { req, input } = await started(subscription);
+    // Another replica, or this one after a restart: nothing of the first request is in memory.
+    const elsewhere = build();
+    await expect(
+      elsewhere.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: createdAt(req),
+        conversationId: String(req.body?.conversationId),
+        status: 'error',
+      }),
+    ).resolves.toBe(true);
+    expect(await row(subscription, req)).toMatchObject({ status: 'error' });
+    expect(await stored(subscription.id)).toMatchObject({ enabled: false });
+  });
+
+  describe('a delivery refused before its run begins', () => {
+    const refused = (subscription: Subscription, req: TriggerRequest) =>
+      runs().get(refOf(subscription, req), ['status', 'error', 'owner', 'revision', 'settledAt']);
+    const unsettled = () => mongoose.models.ScheduleRun.countDocuments({ bookkept: false });
+
+    it('leaves a row that says the subscription was off, uncounted and owed nothing', async () => {
+      bounds({ failures: 1 });
+      const subscription = await made();
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      const req = delivery(subscription.id);
+      expect(await refusal(inputFor(req))).toBe('binding_mismatch');
+      expect(await refused(subscription, req)).toMatchObject({
+        status: 'refused',
+        error: 'binding_mismatch',
+        owner: OWNER,
+        settledAt: expect.any(Date),
+      });
+      // No run started: nothing counts into the streak and no sweep has to come back for it.
+      expect((await stored(subscription.id))?.failures).toBeUndefined();
+      expect(await unsettled()).toBe(0);
+      await expect(host.reconcile()).resolves.toBe(0);
+    });
+
+    it('says a connection that is not active, and an owner who lost the agent', async () => {
+      const subscription = await made();
+      await mongoose.models.AgentEventConnection.updateOne(
+        { id: connectionId },
+        { $set: { status: 'suspended' } },
+      );
+      const first = delivery(subscription.id);
+      expect(await refusal(inputFor(first))).toBe('provider_missing');
+      expect(await refused(subscription, first)).toMatchObject({
+        status: 'refused',
+        error: 'provider_missing',
+      });
+      await mongoose.models.AgentEventConnection.updateOne(
+        { id: connectionId },
+        { $set: { status: 'active' } },
+      );
+      access.mockResolvedValue('forbidden' as AgentAccess);
+      const second = delivery(subscription.id);
+      expect(await refusal(inputFor(second))).toBe('rbac_denied');
+      expect(await refused(subscription, second)).toMatchObject({
+        status: 'refused',
+        error: 'rbac_denied',
+      });
+    });
+
+    it('records a delivery for another agent than the subscription is for', async () => {
+      const subscription = await made();
+      const req = delivery(subscription.id, { agentId: 'agent_other' });
+      expect(await refusal(inputFor(req))).toBe('binding_mismatch');
+      expect(await refused(subscription, req)).toMatchObject({ status: 'refused' });
+    });
+
+    it('records a continuation bound to its conversation as it does a first delivery', async () => {
+      const subscription = await made();
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      // A later event delivered into the conversation an earlier one started: the delivery is
+      // named beside the event, and the subscription is still the event's source.
+      const req: TriggerRequest = {
+        user: { id: OWNER },
+        _isAgentTrigger: true,
+        body: {
+          agent_id: AGENT,
+          conversationId: 'conversation-watched',
+          clientRequestId: 'trigger_continuation_1',
+          agentEventDelivery: {
+            deliveryKey: 'trigger_continuation_1',
+            event: {
+              id: 'gh-delivery-2',
+              type: 'github.check_suite.completed',
+              occurredAt: NOW,
+              source: { type: SUBSCRIPTION_SOURCE, id: subscription.id },
+            },
+          },
+        },
+      };
+      expect(await refusal(inputFor(req))).toBe('binding_mismatch');
+      expect(await refused(subscription, req)).toMatchObject({
+        status: 'refused',
+        error: 'binding_mismatch',
+      });
+    });
+
+    it('writes nothing where there is no subscription of this owner to file it under', async () => {
+      const subscription = await made();
+      const gone = delivery('sub_gone');
+      expect(await refusal(inputFor(gone))).toBe('binding_mismatch');
+      const theirs = delivery(subscription.id, { user: { id: OTHER } });
+      expect(await refusal(inputFor(theirs))).toBe('binding_mismatch');
+      findUser.mockResolvedValue(null);
+      const ownerless = delivery(subscription.id);
+      expect(await refusal(inputFor(ownerless))).toBe('binding_mismatch');
+      expect(await mongoose.models.ScheduleRun.countDocuments({})).toBe(0);
+    });
+
+    it('writes nothing while the record cannot hold a row, and refuses the same', async () => {
+      await legacy(true);
+      try {
+        host = build();
+        const subscription = await made();
+        await subscriptions.update(subscription.id, OWNER, { enabled: false });
+        expect(await refusal(inputFor(delivery(subscription.id)))).toBe('binding_mismatch');
+        expect(await mongoose.models.ScheduleRun.countDocuments({})).toBe(0);
+      } finally {
+        await legacy(false);
+      }
+    });
+
+    it('still refuses when the row cannot be written at all', async () => {
+      const subscription = await made();
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      const record = runs();
+      host = build({
+        runs: {
+          ...record,
+          skip: async () => {
+            throw new Error('write failed SECRET-MARKER');
+          },
+        },
+      });
+      expect(await refusal(inputFor(delivery(subscription.id)))).toBe('binding_mismatch');
+    });
+
+    it('never turns a run already on record into a refusal', async () => {
+      const subscription = await made();
+      const { req } = await started(subscription);
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      expect(await refusal(inputFor({ ...req }))).toBe('binding_mismatch');
+      expect(await row(subscription, req)).toMatchObject({ status: 'started' });
+    });
+
+    it('keeps the reason a run was refused where it was put under its grant', async () => {
+      const subscription = await made();
+      await grant(subscription, { everything: true });
+      // Edited after the grant was made: the run is reserved, then refused under the grant.
+      const edited = await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
+      if (!edited.ok) throw new Error('subscription was not edited');
+      const req = delivery(subscription.id);
+      jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: NOW });
+      const input = inputFor(req);
+      let thrown: unknown;
+      await place(input).catch((error: unknown) => (thrown = error));
+      expect(thrown).toBeInstanceOf(RunGrantPolicyError);
+      // The chat route settles the failed turn with the error's own message.
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: NOW,
+        status: 'error',
+        error: (thrown as Error).message,
+      });
+      expect(await row(subscription, req)).toMatchObject({
+        status: 'error',
+        error: 'binding_mismatch',
+      });
+    });
+
+    it('names a refusal by the record in its own words, not as an MCP outage', async () => {
+      await legacy(true);
+      try {
+        host = build();
+        const subscription = await made();
+        let thrown: unknown;
+        await place(inputFor(delivery(subscription.id))).catch(
+          (error: unknown) => (thrown = error),
+        );
+        expect(thrown).toBeInstanceOf(RunRefusal);
+        expect(String(thrown)).toBe('RunRefusal: subscription_run_refused: blocked');
+        expect(String(thrown)).not.toContain('mcp_');
+        // Stored, it is the same code and nothing else.
+        expect(runReason((thrown as Error).message)).toBe('blocked');
+      } finally {
+        await legacy(false);
+      }
+    });
+  });
+
+  describe('what a refused turn writes to the log', () => {
+    let warn: jest.SpyInstance;
+    let error: jest.SpyInstance;
+    let debug: jest.SpyInstance;
+
+    beforeEach(() => {
+      warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      debug = jest.spyOn(logger, 'debug').mockImplementation(() => logger);
+    });
+    afterEach(() => {
+      warn.mockRestore();
+      error.mockRestore();
+      debug.mockRestore();
+    });
+
+    /** The turn as the chat route runs it: put under its subscription, its failure logged. */
+    async function turned(input: SubscriptionInput): Promise<RunRefusal> {
+      let thrown: unknown;
+      await place(input).catch((failure: unknown) => (thrown = failure));
+      logGenerationStartFailure(thrown, {
+        streamId: String(input.req.body?.conversationId),
+        conversationId: String(input.req.body?.conversationId),
+        continuation: false,
+      });
+      return thrown as RunRefusal;
+    }
+
+    /** Said once, as a warning, by the host alone, and never as an MCP failure. */
+    function saidOnce(thrown: RunRefusal, line: string, code: string) {
+      expect(thrown).toBeInstanceOf(RunRefusal);
+      expect(thrown.refusal).toBe(code);
+      expect(error).not.toHaveBeenCalled();
+      expect(warn.mock.calls).toEqual([[line]]);
+      const logged = JSON.stringify([warn.mock.calls, debug.mock.calls]);
+      const carried = `${thrown.name}: ${thrown.message} ${thrown.stack}`;
+      for (const text of [logged, carried]) {
+        expect(text).not.toMatch(/mcp_|"server"|RunGrantPolicyError/);
+        expect(text).not.toMatch(/\n\s+at /);
+      }
+    }
+
+    it.each(['binding_mismatch', 'provider_missing', 'rbac_denied'] as const)(
+      'says a delivery refused as %s once, as a warning, with no stack and no MCP label',
+      async (reason) => {
+        const subscription = await made();
+        if (reason === 'binding_mismatch')
+          await subscriptions.update(subscription.id, OWNER, { enabled: false });
+        if (reason === 'provider_missing')
+          await mongoose.models.AgentEventConnection.updateOne(
+            { id: connectionId },
+            { $set: { status: 'suspended' } },
+          );
+        if (reason === 'rbac_denied') access.mockResolvedValue('forbidden' as AgentAccess);
+        const req = delivery(subscription.id);
+        const thrown = await turned(inputFor(req));
+        saidOnce(
+          thrown,
+          `[events] subscription ${subscription.id}: delivery refused (${reason})`,
+          reason,
+        );
+        // The run host still reads it as the grant refusal it is, and the row keeps the reason.
+        expect(thrown.failure.reason).toBe(reason);
+        expect(await row(subscription, req)).toMatchObject({ status: 'refused', error: reason });
+      },
+    );
+
+    it('says a run refused under its grant once, after its row was reserved', async () => {
+      const subscription = await made();
+      await grant(subscription, { everything: true });
+      const edited = await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
+      if (!edited.ok) throw new Error('subscription was not edited');
+      const req = delivery(subscription.id);
+      jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: NOW });
+      const input = inputFor(req);
+      const thrown = await turned(input);
+      saidOnce(
+        thrown,
+        `[events] subscription ${subscription.id}: run refused (binding_mismatch)`,
+        'binding_mismatch',
+      );
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: NOW,
+        status: 'error',
+        error: thrown.message,
+      });
+      expect(await row(subscription, req)).toMatchObject({
+        status: 'error',
+        error: 'binding_mismatch',
+      });
+    });
+
+    it('says a delivery the run record refused once: over its cap, then a second time', async () => {
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        cap: { perHour: 2 },
+      });
+      const { req } = await started(subscription);
+      warn.mockClear();
+      saidOnce(
+        await turned(inputFor({ ...req })),
+        `[events] subscription ${subscription.id}: run refused (duplicate)`,
+        'duplicate',
+      );
+      warn.mockClear();
+      saidOnce(
+        await turned(inputFor(delivery(subscription.id))),
+        `[events] subscription ${subscription.id}: run refused (capped)`,
+        'capped',
+      );
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it('says a delivery refused while the record cannot hold a row once', async () => {
+      await legacy(true);
+      try {
+        host = build();
+        const subscription = await made();
+        saidOnce(
+          await turned(inputFor(delivery(subscription.id))),
+          `[events] subscription ${subscription.id}: run refused (blocked)`,
+          'blocked',
+        );
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        await legacy(false);
+      }
+    });
+
+    it('says a delivery for a subscription that is gone once, though it leaves no row', async () => {
+      saidOnce(
+        await turned(inputFor(delivery('sub_gone'))),
+        '[events] subscription sub_gone: delivery refused (binding_mismatch)',
+        'binding_mismatch',
+      );
+      expect(await mongoose.models.ScheduleRun.countDocuments({})).toBe(0);
+    });
+
+    it('says the resume of a run whose subscription was turned off once, as the resume route logs it', async () => {
+      const subscription = await made();
+      const { req, input } = await started(subscription);
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: createdAt(req),
+        status: 'requires_action',
+      });
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      const conversationId = String(req.body?.conversationId);
+      const resume = { user: { id: OWNER }, body: { agent_id: AGENT, conversationId } };
+      const resumed = inputFor(
+        resume,
+        restoreExecutionContext(resume, {
+          userId: OWNER,
+          agent_id: AGENT,
+          trigger: input.executionContext!.source as SavedRun['trigger'],
+        }),
+      );
+      warn.mockClear();
+      let thrown: unknown;
+      await place(resumed).catch((failure: unknown) => (thrown = failure));
+      logGenerationResumeFailure(thrown, conversationId);
+      saidOnce(
+        thrown as RunRefusal,
+        `[events] subscription ${subscription.id}: resume refused (binding_mismatch)`,
+        'binding_mismatch',
+      );
+      expect(await row(subscription, req)).toMatchObject({
+        status: 'interrupted',
+        error: 'binding_mismatch',
+      });
+    });
+
+    it('lets a failure nobody expected reach the log as the error it is', async () => {
+      const subscription = await made();
+      host = build({
+        getConnection: async () => {
+          throw new Error('connection store is down');
+        },
+      });
+      let thrown: unknown;
+      await place(inputFor(delivery(subscription.id))).catch(
+        (failure: unknown) => (thrown = failure),
+      );
+      logGenerationStartFailure(thrown, {
+        streamId: 'conversation',
+        conversationId: 'conversation',
+        continuation: false,
+      });
+      expect(thrown).not.toBeInstanceOf(RunRefusal);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0][0])).toContain('connection store is down');
+    });
+  });
+
+  describe('a pause for the owner, and the resume that answers it', () => {
+    /** The owner's own request to resume, and the saved job it continues. */
+    function resumption(req: TriggerRequest, executionContext?: ExecutionContext) {
+      const conversationId = String(req.body?.conversationId);
+      const job = {
+        createdAt: createdAt(req)!,
+        metadata: {
+          userId: OWNER,
+          agent_id: AGENT,
+          trigger: executionContext!.source as SavedRun['trigger'],
+        },
+      };
+      const resume = { user: { id: OWNER }, body: { agent_id: AGENT, conversationId } };
+      const input = inputFor(resume, restoreExecutionContext(resume, job.metadata));
+      return { conversationId, job, resume, input };
+    }
+
+    /** A run that paused for its owner, as the chat route settles the turn that asked. */
+    async function paused(subscription: Subscription) {
+      const run = await started(subscription);
+      await host.settle({
+        request: run.req,
+        executionContext: run.input.executionContext,
+        jobCreatedAt: createdAt(run.req),
+        conversationId: String(run.req.body?.conversationId),
+        checkpointNamespace: 'generation-1',
+        status: 'requires_action',
+      });
+      jobStore.get(String(run.req.body?.conversationId))!.status = 'requires_action';
+      return run;
+    }
+
+    /** The settle seam of another replica, or of this one after a restart. */
+    const elsewhere = () => {
+      const other = build();
+      return { other, settle: createResumeSettler([subscriptionSubject(() => other)]) };
+    };
+
+    it('pauses the row and ends it with what the resumed turn did, on another replica', async () => {
+      bounds({ failures: 1 });
+      const subscription = await made();
+      const { req, input } = await paused(subscription);
+      expect(await row(subscription, req)).toMatchObject({ status: 'requires_action' });
+      const { other, settle } = elsewhere();
+      const {
+        conversationId,
+        job,
+        resume,
+        input: resumed,
+      } = resumption(req, input.executionContext);
+      // The approval was claimed: the generation runs again, and the run is put under the grant.
+      jobStore.get(conversationId)!.status = 'running';
+      await placeRun([subscriptionSubject(() => other)], resumed);
+      expect(await row(subscription, req)).toMatchObject({ status: 'started' });
+      await expect(
+        settle(resume, job, {
+          conversationId,
+          status: 'error',
+          error: 'Scheduled run ended with an error response',
+        }),
+      ).resolves.toBe(true);
+      expect(await row(subscription, req)).toMatchObject({
+        status: 'error',
+        error: 'error_response',
+      });
+      // The real outcome counts into the streak, as a first turn's does.
+      expect(await stored(subscription.id)).toMatchObject({ enabled: false });
+    });
+
+    it.each([
+      ['requires_action', { status: 'requires_action' }],
+      ['error', { status: 'error', error: 'run_failed' }],
+      ['aborted', { status: 'interrupted', error: 'stopped' }],
+      ['complete', { status: 'started' }],
+      ['running', { status: 'started' }],
+    ])('records a resumed turn that left its generation %s', async (left, expected) => {
+      const subscription = await made();
+      const { req, input } = await paused(subscription);
+      const { other, settle } = elsewhere();
+      const {
+        conversationId,
+        job,
+        resume,
+        input: resumed,
+      } = resumption(req, input.executionContext);
+      jobStore.get(conversationId)!.status = 'running';
+      await placeRun([subscriptionSubject(() => other)], resumed);
+      jobStore.get(conversationId)!.status = left;
+      await expect(settle(resume, job, { conversationId })).resolves.toBe(true);
+      expect(await row(subscription, req)).toMatchObject(expected);
+    });
+
+    it('leaves the run to the sweep when a later generation took the conversation', async () => {
+      const subscription = await made();
+      const { req, input } = await paused(subscription);
+      const { conversationId, job, resume } = resumption(req, input.executionContext);
+      jobStore.set(conversationId, { status: 'error', createdAt: job.createdAt + 60_000 });
+      await expect(elsewhere().settle(resume, job, { conversationId })).resolves.toBe(true);
+      expect(await row(subscription, req)).toMatchObject({ status: 'requires_action' });
+    });
+
+    it('refuses a resume of a run that is no longer active on record', async () => {
+      const subscription = await made();
+      const { req, input } = await paused(subscription);
+      await runs().finish(refOf(subscription, req), { status: 'interrupted' });
+      const { input: resumed } = resumption(req, input.executionContext);
+      expect(await refusal(resumed)).toBe('ended');
+      expect(await row(subscription, req)).toMatchObject({ status: 'interrupted' });
+    });
+
+    it('refuses a resume in a generation the run was not put on record with', async () => {
+      const subscription = await made();
+      const { req, input } = await paused(subscription);
+      const { conversationId, input: resumed } = resumption(req, input.executionContext);
+      jobStore.set(conversationId, { status: 'running', createdAt: createdAt(req)! + 60_000 });
+      expect(await refusal(resumed)).toBe('ended');
+      expect(await row(subscription, req)).toMatchObject({ status: 'requires_action' });
+    });
+
+    it('ends the paused run, uncounted, when the subscription is no longer live at the resume', async () => {
+      bounds({ failures: 1 });
+      const subscription = await made();
+      const { req, input } = await paused(subscription);
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      const { conversationId, input: resumed } = resumption(req, input.executionContext);
+      jobStore.get(conversationId)!.status = 'running';
+      expect(await refusal(resumed)).toBe('binding_mismatch');
+      expect(await row(subscription, req)).toMatchObject({
+        status: 'interrupted',
+        error: 'binding_mismatch',
+      });
+      expect((await stored(subscription.id))?.failures).toBeUndefined();
+    });
+
+    it('settles nothing for a saved job no subscription started, or another owner holds', async () => {
+      const subscription = await made();
+      const { req, input } = await paused(subscription);
+      const { conversationId, job, resume } = resumption(req, input.executionContext);
+      const { settle } = elsewhere();
+      await expect(
+        settle(resume, { createdAt: job.createdAt }, { conversationId, status: 'success' }),
+      ).resolves.toBe(true);
+      // A job that belongs to someone else is refused where its context is rebuilt.
+      await expect(
+        settle({ ...resume, user: { id: OTHER } }, job, { conversationId, status: 'success' }),
+      ).resolves.toBe(false);
+      expect(await row(subscription, req)).toMatchObject({ status: 'requires_action' });
+    });
+
+    describe('where the deployment can hold it', () => {
+      const ask = { canPause: true, getCheckpointer: async () => ({}) };
+
+      it('asks a delivery as a schedule is asked: a shared store and a durable checkpointer', async () => {
+        const subscription = await made();
+        const { req } = await started(subscription);
+        await expect(resolveRunPause({ ...ask, sharedStore: true, req })).resolves.toEqual({
+          capable: true,
+          prunes: true,
+        });
+        await expect(resolveRunPause({ ...ask, sharedStore: false, req })).resolves.toEqual({
+          capable: false,
+          prunes: true,
+          missing: 'shared_store',
+        });
+        await expect(
+          resolveRunPause({ ...ask, sharedStore: true, getCheckpointer: async () => null, req }),
+        ).resolves.toEqual({ capable: false, prunes: false, missing: 'durable_checkpointer' });
+        expect(waitsUnattended(req)).toBe(true);
+      });
+
+      it('asks a resume the same, from the grant its run was put under again', async () => {
+        const subscription = await made();
+        const { req, input } = await paused(subscription);
+        const { conversationId, resume, input: resumed } = resumption(req, input.executionContext);
+        jobStore.get(conversationId)!.status = 'running';
+        // Before the run is put under its subscription, the request is anyone's.
+        expect(waitsUnattended(resume)).toBe(false);
+        await place(resumed);
+        expect(waitsUnattended(resume)).toBe(true);
+        await expect(
+          resolveRunPause({ ...ask, sharedStore: false, req: resume }),
+        ).resolves.toMatchObject({ capable: false, missing: 'shared_store' });
+        // Nobody follows a resumed run's sign-in prompt either.
+        expect(resumed.executionContext).toMatchObject({ unattended: true });
+      });
+
+      it('never lets the turn that reports its background work pause', async () => {
+        const subscription = await made();
+        await grant(subscription, { everything: true });
+        const req: TriggerRequest = {
+          user: { id: OWNER },
+          _isAgentTrigger: true,
+          body: {
+            agent_id: 'descendant',
+            conversationId: 'conversation',
+            clientRequestId: 'trigger_wakeup',
+            agentEvent: { id: 'wake-1', type: 'task.completed', occurredAt: NOW },
+            agentCompletion: {
+              version: 1,
+              sourceId: 'subagent-completion',
+              trigger: {
+                subject: { kind: 'subscription', id: subscription.id },
+                origin: { agentId: AGENT },
+              },
+            },
+          },
+        };
+        await expect(resolveRunPause({ ...ask, sharedStore: true, req })).resolves.toEqual({
+          capable: false,
+          prunes: true,
+          missing: 'unattended',
+        });
+        expect(waitsUnattended(req)).toBe(false);
+      });
+    });
   });
 
   describe('reconcile', () => {
@@ -1420,17 +2077,59 @@ describe("a subscription's runs on record", () => {
       expect(await stored(subscription.id)).toMatchObject({ enabled: true });
     });
 
-    it.each(['running', 'requires_action'])(
-      'leaves a stale run whose own generation is still %s',
-      async (status) => {
-        const subscription = await made();
-        const { req } = await started(subscription);
-        await aged(subscription, req, 'firedAt');
-        generationOf(req).status = status;
-        await expect(host.reconcile()).resolves.toBe(0);
-        expect(await row(subscription, req)).toMatchObject({ status: 'started' });
-      },
-    );
+    it('leaves a stale run whose own generation is still running', async () => {
+      const subscription = await made();
+      const { req } = await started(subscription);
+      await aged(subscription, req, 'firedAt');
+      await expect(host.reconcile()).resolves.toBe(0);
+      expect(await row(subscription, req)).toMatchObject({ status: 'started' });
+    });
+
+    it('leaves a paused run alone for as long as its generation waits', async () => {
+      const subscription = await made();
+      const { req, input } = await started(subscription);
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: createdAt(req),
+        status: 'requires_action',
+      });
+      generationOf(req).status = 'requires_action';
+      await aged(subscription, req, 'firedAt');
+      await expect(host.reconcile()).resolves.toBe(0);
+      await expect(host.reconcile()).resolves.toBe(0);
+      expect(await row(subscription, req)).toMatchObject({ status: 'requires_action' });
+    });
+
+    it('puts a pause on the row when the turn that paused never did', async () => {
+      const subscription = await made();
+      const { req } = await started(subscription);
+      await aged(subscription, req, 'firedAt');
+      generationOf(req).status = 'requires_action';
+      await expect(host.reconcile()).resolves.toBe(0);
+      expect(await row(subscription, req)).toMatchObject({ status: 'requires_action' });
+    });
+
+    it('ends a paused run whose generation is gone as interrupted: its approval expired', async () => {
+      bounds({ failures: 1 });
+      const subscription = await made();
+      const { req, input } = await started(subscription);
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: createdAt(req),
+        status: 'requires_action',
+      });
+      await aged(subscription, req, 'firedAt');
+      // The job store let the paused generation go: nobody answered while it was kept.
+      jobStore.delete(String(req.body?.conversationId));
+      await expect(host.reconcile()).resolves.toBe(1);
+      expect(await row(subscription, req)).toMatchObject({
+        status: 'interrupted',
+        error: 'approval_expired',
+      });
+      // Neither a failure nor the end of a streak, as a schedule's abandoned pause is not.
+      expect(await stored(subscription.id)).toMatchObject({ enabled: true });
+      expect((await stored(subscription.id))?.failures).toBeUndefined();
+    });
 
     it('treats a run as lost when a later generation runs in its conversation', async () => {
       const subscription = await made();
@@ -1452,6 +2151,7 @@ describe("a subscription's runs on record", () => {
       await host.settle({
         request: first.input.req,
         executionContext: first.input.executionContext,
+        jobCreatedAt: createdAt(first.input.req),
         status: 'error',
       });
       // The next run's turn ended in an error part, which a generation still marks complete,

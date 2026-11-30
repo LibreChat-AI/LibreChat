@@ -20,6 +20,7 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
+import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { RedisFinalizationRecovery } from '../redisOutage';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
@@ -94,6 +95,8 @@ export function toWireRunSteps(steps: readonly RunStep[]): Agents.RunStep[] {
  */
 export const PAUSE_PERSISTENCE_TIMEOUT_MS = 30_000;
 export const PAUSE_PERSISTENCE_TIMEOUT_ERROR = 'Paused response persistence timed out';
+export const REAPED_JOB_ERROR = 'Generation timed out';
+export const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 /** Maximum time a terminal provider owner may remain undrained before its
  * process is treated as lost. Terminal host settlement retains the last
  * durable evidence through this grace period, then releases the lane from a
@@ -1036,6 +1039,8 @@ export interface IJobStore {
   /** Receipt evidence survives loss of the generation worker; absent is volatile. */
   readonly durableScheduleReceipts?: boolean;
 
+  setCompactionRetirement?(handler?: (job: SerializableJobData) => Promise<void>): void;
+
   /** Synchronous exact-epoch notification after a retained stale transition.
    * Cancellation is not drain acknowledgement; provider owners still record drain. */
   setStaleGenerationHandler?(handler?: (streamId: string, createdAt: number) => void): void;
@@ -1049,6 +1054,12 @@ export interface IJobStore {
     tenantId?: string,
     initialMetadata?: JobMetadataPatch,
   ): Promise<SerializableJobData>;
+
+  getTerminalOutcome?(
+    streamId: string,
+    userId: string,
+    tenantId?: string,
+  ): Promise<Agents.TerminalOutcome | undefined>;
 
   getJob(streamId: string): Promise<SerializableJobData | null>;
   updateJob(
@@ -1854,7 +1865,7 @@ export interface IEventTransport {
       /** `generationId` identifies the immutable generation that emitted the done event. */
       onDone?: (event: unknown, generationId?: number) => void;
       /** `generationId` identifies the immutable generation that emitted the error. */
-      onError?: (error: string, generationId?: number) => void;
+      onError?: (error: string, generationId?: number, conversation?: ErrorTurnSnapshot) => void;
     },
     options?: {
       /** Hold sequenced events until syncReorderBuffer establishes the replay frontier. */
@@ -1903,7 +1914,12 @@ export interface IEventTransport {
    * Publish an error event - returns Promise in Redis mode for ordered delivery.
    * `generationId` is optional for compatibility with legacy, untagged publishers.
    */
-  emitError(streamId: string, error: string, generationId?: number): void | Promise<void>;
+  emitError(
+    streamId: string,
+    error: string,
+    generationId?: number,
+    conversation?: ErrorTurnSnapshot,
+  ): void | Promise<void>;
 
   /** Optional live-view demand marker used by observational streams that do not replay. */
   renewDemand?(streamId: string, ttlMs: number): void | Promise<void>;

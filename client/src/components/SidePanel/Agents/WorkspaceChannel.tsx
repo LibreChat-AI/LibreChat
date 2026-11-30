@@ -366,7 +366,7 @@ export default function WorkspaceChannel({
                     setEditing(true);
                   }}
                 >
-                  <Plus className="size-4" aria-hidden="true" />
+                  <Plus className="size-theme-icon" aria-hidden="true" />
                   {localize(
                     channel.status === 'disabled' && entries.length > 0
                       ? 'com_ui_channels_activate'

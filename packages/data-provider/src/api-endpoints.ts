@@ -457,8 +457,8 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
-export const agentQueuedTurns = (protocolVersion?: 2) =>
-  protocolVersion === 2 ? `${agentQueuedTurnsRoot}/v2` : agentQueuedTurnsRoot;
+export const agentQueuedTurns = (protocolVersion?: 2 | 3) =>
+  protocolVersion == null ? agentQueuedTurnsRoot : `${agentQueuedTurnsRoot}/v${protocolVersion}`;
 export const agentQueuedTurnsByConversation = (
   conversationId: string,
   clientRequestIds: string[] = [],
@@ -483,6 +483,11 @@ export const mcpServer = (serverName: string) => `${BASE_URL}/api/mcp/servers/${
 export const revertAgentVersion = (agent_id: string) => `${agents({ path: `${agent_id}/revert` })}`;
 
 export const files = () => `${BASE_URL}/api/files`;
+export const fileCatalog = () => `${files()}/catalog`;
+export const fileTrash = () => `${files()}/trash`;
+export const trashedFile = (id: string) => `${fileTrash()}/${encodeURIComponent(id)}`;
+export const restoreTrashedFiles = () => `${fileTrash()}/actions/restore`;
+export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
 export const fileDownload = (userId: string, fileId: string) =>
@@ -590,6 +595,11 @@ export const agentEventSubscriptions = (agentId?: string) =>
 export const agentEventSubscription = (id: string) =>
   `${agentEvents()}/subscriptions/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionGrant = (id: string) => `${agentEventSubscription(id)}/grant`;
+export const agentEventWatches = (conversationId: string) =>
+  `${agentEvents()}/watches${buildQuery({ conversationId })}`;
+export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
+export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
+  `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
 
 /* Skills */
 export const skills = () => `${BASE_URL}/api/skills`;

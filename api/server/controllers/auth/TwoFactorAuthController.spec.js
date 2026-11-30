@@ -1,3 +1,9 @@
+jest.mock('~/server/services/Config', () => ({
+  getAppConfig: jest.fn(async () => ({
+    twoFactor: { acknowledgementTtlSeconds: 37, finalizationTtlSeconds: 53 },
+  })),
+}));
+
 const jwt = require('jsonwebtoken');
 
 const mockSetAuthTokens = jest.fn(() => Promise.resolve('auth-token'));
@@ -407,6 +413,8 @@ describe('confirm2FASetupWithTempToken', () => {
     expect(store.doc.pendingBackupCodes).toEqual([
       { codeHash: 'hash-1', used: false, usedAt: null },
     ]);
+    const { iat, exp } = jwt.verify(jsonPayload(res).acknowledgementToken, process.env.JWT_SECRET);
+    expect(exp - iat).toBe(37);
     expect(
       verifyTwoFactorSetupAcknowledgementToken(
         jsonPayload(res).acknowledgementToken,
@@ -460,6 +468,8 @@ describe('acknowledge2FASetup', () => {
     expect(mockSetAuthTokens).not.toHaveBeenCalled();
     expect(store.doc.twoFactorEnabled).toBe(false);
     expect(store.doc.twoFactorAcknowledgementNonceHash).toBeNull();
+    const { iat, exp } = jwt.verify(jsonPayload(res).finalizationToken, process.env.JWT_SECRET);
+    expect(exp - iat).toBe(53);
     expect(
       verifyTwoFactorSetupFinalizationToken(
         jsonPayload(res).finalizationToken,
@@ -767,7 +777,7 @@ describe('cancel2FASetup', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(mockFindSession).toHaveBeenCalledWith(
       { userId: 'user-1', refreshToken: 'live-session-token' },
-      { lean: false },
+      { lean: false, graceMs: 60_000 },
     );
     expect(mockDeleteSession).toHaveBeenCalledWith({ sessionId: 'session-1' });
   });

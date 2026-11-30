@@ -7,6 +7,7 @@ jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('@librechat/agents', () => require(MOCKS).agents());
 jest.mock('@librechat/api', () =>
   require(MOCKS).api({
+    ...jest.requireActual('../../../../packages/api/src/middleware/resourceLimiters.ts'),
     limiterCache: jest.fn(() => undefined),
     createContentFilter: jest.fn(() => (req, res, next) => next()),
     inspectContent: jest.fn(() => null),

@@ -1,9 +1,9 @@
-import type { ContentTypes, TMessageContentParts, TAttachment } from 'librechat-data-provider';
+import type { ContentTypes, StoredContentPart, TAttachment } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 
 /** A content part of one type. */
 export type ContentPart<T extends ContentTypes = ContentTypes> = Extract<
-  TMessageContentParts,
+  StoredContentPart,
   { type: T }
 >;
 
@@ -14,7 +14,7 @@ type ToolCallValue = ToolCallPart[ContentTypes.TOOL_CALL];
 export type AgentToolCall = Extract<ToolCallValue, { args?: unknown }>;
 
 /** What a part renderer receives. */
-export type PartRenderProps<P extends TMessageContentParts = TMessageContentParts> = {
+export type PartRenderProps<P extends StoredContentPart = StoredContentPart> = {
   part: P;
   /** The part's position in its message, from the message context. */
   partIndex: number | undefined;
@@ -28,7 +28,7 @@ export type PartRenderProps<P extends TMessageContentParts = TMessageContentPart
 };
 
 /** Draws one part; `null` draws nothing. */
-export type PartRenderer<P extends TMessageContentParts = TMessageContentParts> = (
+export type PartRenderer<P extends StoredContentPart = StoredContentPart> = (
   props: PartRenderProps<P>,
 ) => ReactNode;
 
@@ -63,7 +63,7 @@ export type PartRenderers = {
 };
 
 export type PartProps = Omit<PartRenderProps, 'part' | 'partIndex'> & {
-  part?: TMessageContentParts;
+  part?: StoredContentPart;
   /** How to draw each kind of part. Without it, the package's own cards: `partRenderers()`. */
   renderers?: PartRenderers;
 };

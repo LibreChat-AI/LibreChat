@@ -1,5 +1,9 @@
 import { useId, useMemo, useState } from 'react';
-import { AGENT_EVENT_TYPES, subscriptionActors } from 'librechat-data-provider';
+import {
+  SUBSCRIPTION_WINDOW_MAX_MS,
+  subscriptionActors,
+  AGENT_EVENT_TYPES,
+} from 'librechat-data-provider';
 import {
   Alert,
   Input,
@@ -16,6 +20,7 @@ import {
 import type {
   SubscriptionFilters,
   SubscriptionActors,
+  SubscriptionWindow,
   ConnectionChoice,
   AgentEventType,
   Subscription,
@@ -60,8 +65,38 @@ export function filtersFrom(
   return Object.keys(filters).length ? filters : null;
 }
 
-type Fields = Pick<Subscription, 'events' | 'prompt' | 'actors' | 'bots'> & {
+/** A stored window as its field shows it, in seconds: 1500 ms reads `1.5`. */
+export const seconds = (stored?: SubscriptionWindow) =>
+  stored == null ? '' : String(stored.ms / 1000);
+
+/**
+ * The window a seconds field stands for: `null` for an empty field, which leaves the
+ * deployment's setting to apply, and `undefined` for anything that is not a number of seconds
+ * that comes to whole milliseconds, from 0 to the longest a subscription may wait.
+ *
+ * A field the owner left as it was keeps the stored window whatever it holds, so a save that
+ * never touched it neither rewrites the window nor is held up by it.
+ */
+export function windowFrom(
+  text: string,
+  stored?: SubscriptionWindow,
+): SubscriptionWindow | null | undefined {
+  if (text === seconds(stored)) return stored ?? null;
+  const trimmed = text.trim();
+  if (trimmed === '') return null;
+  const match = /^(\d{0,6})(?:\.(\d+))?$/.exec(trimmed);
+  if (match == null) return undefined;
+  const [, whole, decimals = ''] = match;
+  // Trailing zeros say nothing: `1.5000` is 1500 ms, `1.0005` is half a millisecond too many.
+  const fraction = decimals.replace(/0+$/, '');
+  if (fraction.length > 3) return undefined;
+  const ms = Number(whole || '0') * 1000 + Number(fraction.padEnd(3, '0'));
+  return ms <= SUBSCRIPTION_WINDOW_MAX_MS ? { ms } : undefined;
+}
+
+type Fields = Pick<Subscription, 'events' | 'prompt' | 'actors' | 'bots' | 'watch'> & {
   filters: SubscriptionFilters | null;
+  window: SubscriptionWindow | null;
 };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -73,7 +108,9 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   if (current.prompt !== next.prompt) patch.prompt = next.prompt;
   if (current.actors !== next.actors) patch.actors = next.actors;
   if (current.bots !== next.bots) patch.bots = next.bots;
+  if (current.watch !== next.watch) patch.watch = next.watch;
   if (!same(current.filters, next.filters)) patch.filters = next.filters;
+  if (!same(current.window, next.window)) patch.window = next.window;
   return Object.keys(patch).length ? patch : null;
 }
 
@@ -103,6 +140,8 @@ export default function EventDialog({
   const [prompt, setPrompt] = useState(subscription?.prompt ?? '');
   const [actors, setActors] = useState<SubscriptionActors>(subscription?.actors ?? 'write');
   const [bots, setBots] = useState(subscription?.bots ?? false);
+  const [watch, setWatch] = useState(subscription?.watch ?? false);
+  const [wait, setWait] = useState(() => seconds(subscription?.window));
   const [filters, setFilters] = useState<Record<FilterKey, string>>(() => ({
     repositories: shown(subscription?.filters?.repositories),
     branches: shown(subscription?.filters?.branches),
@@ -118,15 +157,18 @@ export default function EventDialog({
     () => connections.map((choice) => ({ label: choice.account, value: choice.id })),
     [connections],
   );
-  const ready = connection !== '' && events.length > 0 && prompt.trim() !== '';
+  const span = windowFrom(wait, subscription?.window);
+  const ready =
+    connection !== '' && events.length > 0 && prompt.trim() !== '' && span !== undefined;
 
   const save = () => {
-    if (!ready || mutation.isLoading) return;
+    if (!ready || span === undefined || mutation.isLoading) return;
     const fields = {
       events,
       prompt: prompt.trim(),
       actors,
       bots,
+      watch,
     };
     const onSuccess = () => onOpenChange(false);
     if (subscription) {
@@ -134,6 +176,7 @@ export default function EventDialog({
       const patch = changes(subscription, {
         ...fields,
         filters: filtersFrom(filters, subscription.filters),
+        window: span,
       });
       if (!patch) {
         onSuccess();
@@ -147,7 +190,13 @@ export default function EventDialog({
     }
     const chosen = filtersFrom(filters);
     create.mutate(
-      { ...fields, connection, agentId, ...(chosen && { filters: chosen }) },
+      {
+        ...fields,
+        connection,
+        agentId,
+        ...(chosen && { filters: chosen }),
+        ...(span && { window: span }),
+      },
       { onSuccess },
     );
   };
@@ -254,6 +303,17 @@ export default function EventDialog({
                   {localize('com_ui_events_bots')}
                 </Label>
               </div>
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id={`${id}-watch`}
+                  checked={watch}
+                  aria-labelledby={`${id}-watch-label`}
+                  onCheckedChange={(checked) => setWatch(checked === true)}
+                />
+                <Label id={`${id}-watch-label`} htmlFor={`${id}-watch`} className="text-sm">
+                  {localize('com_ui_events_allow_watch')}
+                </Label>
+              </div>
             </div>
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium">{localize('com_ui_events_filters')}</legend>
@@ -275,6 +335,29 @@ export default function EventDialog({
                 {localize('com_ui_events_filters_note')}
               </p>
             </fieldset>
+            <div className="space-y-2">
+              <Label htmlFor={`${id}-window`}>{localize('com_ui_events_window')}</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id={`${id}-window`}
+                  // Text, not a number field: that one reports text it cannot read as empty,
+                  // which here would clear the window, and refuses a step it was not given.
+                  type="text"
+                  inputMode="decimal"
+                  value={wait}
+                  className="w-28"
+                  onChange={(event) => setWait(event.target.value)}
+                  aria-invalid={span === undefined}
+                  aria-describedby={`${id}-window-unit ${id}-window-note`}
+                />
+                <span id={`${id}-window-unit`} className="text-text-secondary text-sm">
+                  {localize('com_ui_events_window_unit')}
+                </span>
+              </div>
+              <p id={`${id}-window-note`} className="text-text-secondary text-xs">
+                {localize('com_ui_events_window_note')}
+              </p>
+            </div>
             {subscription && (
               <p className="text-text-secondary text-xs">{localize('com_ui_events_edit_note')}</p>
             )}

@@ -12,6 +12,8 @@ export type EventOrigin = {
   actor: string;
   /** A web address for the review, the comment or the pull request, when there is one. */
   url?: string;
+  /** How many events the turn answers, when a window gathered more than this one. */
+  count?: number;
 };
 
 /** Only a plain web address is linked: anything else is shown as text. */
@@ -38,11 +40,13 @@ export function parseEventOrigin(
   const detail = trigger?.detail;
   if (detail == null || trigger?.subject?.kind !== 'subscription') return null;
   const url = web(detail.url);
+  const more = Array.isArray(detail.more) ? detail.more.length : 0;
   return {
     type: trigger.event.type,
     repo: detail.repo,
     number: detail.number,
     actor: detail.actor,
     ...(url != null && { url }),
+    ...(more > 0 && { count: more + 1 }),
   };
 }

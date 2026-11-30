@@ -151,6 +151,7 @@ jobs:
             runner:
               - 'scripts/i18n*.mts'
               - 'scripts/pre-push*.mts'
+              - 'scripts/staged-checks.test.mts'
               - 'scripts/static-checks.mts'
               - '.husky/pre-push'
               - '.github/workflows/static-checks.yml'
@@ -379,7 +380,7 @@ jobs:
           # execution path this step exists to protect.
           node scripts/static-checks.mts package.json --only json
           # The pre-push hook, driven through real pushes to local bare remotes.
-          node --test scripts/pre-push.test.mts
+          node --test scripts/pre-push.test.mts scripts/staged-checks.test.mts
 
       - name: Validate ESLint config on config changes
         id: eslint_config
@@ -402,6 +403,12 @@ jobs:
           # whether the changed files still owe what they record, and that needs
           # the diff rather than one file name.
           BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          if ! git diff --quiet "$base" HEAD -- eslint.config.mjs package.json package-lock.json scripts/eslint packages/client client/src/components/ui; then
+            export STATIC_CHECKS_BASE_ROOT="$RUNNER_TEMP/design-base"
+            git worktree add --detach "$STATIC_CHECKS_BASE_ROOT" "$base"
+            (cd "$STATIC_CHECKS_BASE_ROOT" && HUSKY=0 npm ci && npm run build:client-package)
+          fi
           node scripts/static-checks.mts --against "$BASE_SHA" --only suppressions
 
       - name: Check CSS colour literals

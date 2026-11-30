@@ -87,7 +87,7 @@ const UsePromptButton = ({
         className="flex-1 sm:min-w-40 sm:flex-none"
         aria-label={localize('com_ui_use_prompt')}
       >
-        <Send className="h-4 w-4" aria-hidden="true" />
+        <Send className="size-theme-icon" aria-hidden="true" />
         {localize('com_ui_use_prompt')}
       </Button>
 

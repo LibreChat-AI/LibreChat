@@ -56,8 +56,14 @@ export interface Settle {
   checkpointNamespace?: string;
   /** The run's conversation was never created; its row should not keep the id it reserved. */
   clearConversationId?: boolean;
-  /** The request the turn ran in. A subject settles only a run that request started. */
+  /** The request the turn ran in. */
   request?: object;
+  /**
+   * When the generation job the turn ran in was created: with the conversation, which
+   * generation the turn was. A subject that keeps its runs by generation settles only the
+   * run that generation is, whichever request or replica the turn ran on.
+   */
+  jobCreatedAt?: number;
 }
 
 /**
@@ -96,4 +102,10 @@ export interface SubjectAdapter<
    * stop. Absent for a subject whose runs are recorded elsewhere.
    */
   settle?(run: Settle): Promise<boolean>;
+  /**
+   * Records how a resumed turn left the run, read from the run's own generation: paused
+   * again, failed or stopped. For the resume host, whose turn ends in more ways than it
+   * reports one by one. A turn that completed says how it ended through `settle`.
+   */
+  close?(run: Omit<Settle, 'status' | 'error'>): Promise<boolean>;
 }

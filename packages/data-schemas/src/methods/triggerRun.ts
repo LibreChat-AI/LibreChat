@@ -25,6 +25,7 @@ import type {
   TriggerRunUnrecorded,
   TriggerRunExpectation,
   TriggerRunReservation,
+  TriggerRunGeneration,
 } from '~/types/triggerRun';
 import type { IScheduleRun, IScheduleRunDocument } from '~/types/schedule';
 
@@ -255,6 +256,19 @@ const unclaimed = (staleBefore?: Date): Record<string, unknown> =>
     : {};
 
 /**
+ * Holds a write to the row of the generation its caller names: the conversation, where it
+ * names one, and when the job that runs the run was created. A caller that names none is not
+ * held, as a schedule's is not.
+ */
+const generated = (generation?: TriggerRunGeneration): Record<string, unknown> =>
+  generation == null
+    ? {}
+    : {
+        jobCreatedAt: generation.jobCreatedAt,
+        ...(generation.conversationId && { conversationId: generation.conversationId }),
+      };
+
+/**
  * The record a triggered run leaves, found by who the run acts for and the delivery that
  * started it. A read takes the fields to return and reads no other column. A write changes
  * the run's own row and nothing else: what a run's outcome means to its subject is not here.
@@ -312,6 +326,14 @@ export type TriggerRuns = {
   /** Undoes a claim while the run still holds the slot it claimed; `false` when it does not. */
   release: (ref: TriggerRunRef, capacitySlot: number) => Promise<boolean>;
   /**
+   * Moves a subscription's paused run back among the started ones, for the generation that
+   * resumes it. A run already started is answered the same, so a resume whose pause never
+   * reached the row goes on. `false` when no active run of that generation is on record: the
+   * run ended, or was never this generation's. A subscription's run holds no capacity slot;
+   * a schedule's is moved by `claim`, and is refused here.
+   */
+  resume: (ref: TriggerRunRef, generation: TriggerRunGeneration) => Promise<boolean>;
+  /**
    * Adds MCP receipts to a live run bound to the conversation given. `true` when they are on
    * the row, including a settled row that already holds every one of them.
    */
@@ -324,7 +346,8 @@ export type TriggerRuns = {
   remove: (ref: TriggerRunRef, expected?: TriggerRunExpectation) => Promise<void>;
   /**
    * Moves an active run to paused and frees its capacity slot. `null` when no active run is
-   * on record, when a receipt on the row refuses the run, or when a resume holds the row.
+   * on record, when a receipt on the row refuses the run, when a resume holds the row, or
+   * when the row is another generation's than the one named.
    */
   pause: (ref: TriggerRunRef, hold: TriggerRunPause) => Promise<TriggerRunOrigin | null>;
   /**
@@ -332,7 +355,7 @@ export type TriggerRuns = {
    * receipt that refuses the run, given here or already on the row, ends it as an error
    * whatever was asked. The row is left marked as not yet settled with its subject: `settled`
    * clears the mark once the subject's own step has landed. `null` when no active run is on
-   * record, or a resume holds the row.
+   * record, a resume holds the row, or the row is another generation's than the one named.
    */
   finish: (ref: TriggerRunRef, outcome: TriggerRunOutcome) => Promise<TriggerRunSettlement | null>;
   /**
@@ -347,6 +370,17 @@ export type TriggerRuns = {
   };
   /** Marks a run as settled with its subject, once the subject's own step has landed. */
   settled: (ref: TriggerRunRef) => Promise<void>;
+  /**
+   * The latest runs of one subscription that belong to one owner, the latest fired first and
+   * at most `limit`: started, ended, skipped and refused alike. Nothing for any other kind.
+   */
+  recent: (scope: TriggerRunScope, limit: number) => Promise<Array<Pick<TriggerRun, RecentField>>>;
+  /**
+   * Whether a subscription's row can be written here: `false` while the collection still
+   * holds an index that would hold the row to a schedule's rule, when every write of one
+   * answers `blocked`. Remembered once it holds.
+   */
+  recorded: () => Promise<boolean>;
   /**
    * Claims the right to count a run into its subject's own tally, once: `true` for the one
    * caller whose write marked the row, `false` for every later one and for a ref no row is
@@ -368,6 +402,10 @@ export type TriggerRuns = {
     limit: number,
   ) => Promise<Array<{ ref: RecordedRunRef; run: Pick<TriggerRun, StrandedField> }>>;
 };
+
+/** What an owner's read is handed of each of a subscription's latest runs. */
+type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId';
+const RECENT: readonly RecentField[] = ['delivery', 'status', 'firedAt', 'error', 'conversationId'];
 
 /** What a sweep is handed of a stranded run. */
 type StrandedField =
@@ -626,6 +664,16 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     return (released.modifiedCount ?? 0) > 0;
   }
 
+  async function resume(ref: TriggerRunRef, generation: TriggerRunGeneration): Promise<boolean> {
+    const at = where(ref);
+    if (at == null || !('kind' in at)) return false;
+    const resumed = await Run().updateOne(
+      { ...at, status: { $in: ACTIVE_RUN_STATUSES }, ...generated(generation) },
+      { $set: { status: 'started' } },
+    );
+    return (resumed.matchedCount ?? 0) > 0;
+  }
+
   async function receipt(
     ref: TriggerRunRef,
     { conversationId, tenantId }: TriggerRunBinding,
@@ -695,6 +743,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         status: { $in: ACTIVE_RUN_STATUSES },
         $nor: refusals(),
         ...unclaimed(hold.resumeClaimStaleBefore),
+        ...generated(hold.generation),
       },
       {
         $set: {
@@ -730,6 +779,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       ...at,
       status: { $in: ACTIVE_RUN_STATUSES },
       ...unclaimed(outcome.resumeClaimStaleBefore),
+      ...generated(outcome.generation),
     };
     const overridable =
       outcome.status === 'success' ||
@@ -831,6 +881,22 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     await Run().updateOne(at, { $set: { bookkept: true } });
   }
 
+  async function recent(
+    scope: TriggerRunScope,
+    limit: number,
+  ): Promise<Array<Pick<TriggerRun, RecentField>>> {
+    const { kind, id } = scope.subject;
+    if (kind !== 'subscription' || limit < 1) return [];
+    const of = { kind, subject: id };
+    const rows = await Run()
+      .find({ ...of, user: scope.owner, tenantId: scope.tenantId })
+      .sort({ firedAt: -1 })
+      .limit(limit)
+      .select(project(RECENT, of))
+      .lean<Row[]>();
+    return rows.map((row) => view(row, RECENT));
+  }
+
   async function stranded(
     kind: 'subscription',
     before: Date,
@@ -903,11 +969,14 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     abortSaved,
     claim,
     release,
+    resume,
     receipt,
     remove,
     pause,
     finish,
     skip,
     settled,
+    recent,
+    recorded: writable,
   };
 }
