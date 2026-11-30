@@ -196,6 +196,27 @@ describe('workspace chats page', () => {
     expect(refetchListing).toHaveBeenCalledTimes(1);
   });
 
+  it('shows a pinned chat the server matched on its messages when searching All', () => {
+    const match = { ...convo('3', 'Quarterly notes'), pinned: true } as TConversation;
+    mockConversations.mockReturnValue(
+      listing({
+        data: { pages: [{ conversations: [match], nextCursor: null }] },
+        hasNextPage: false,
+      }),
+    );
+    mockPins.mockReturnValue({
+      data: { conversations: [match] },
+      isLoading: false,
+      isError: false,
+      refetch: refetchPins,
+    });
+    mount();
+    fireEvent.change(screen.getByRole('textbox', { name: 'com_nav_search_placeholder' }), {
+      target: { value: 'budget' },
+    });
+    expect(screen.getByText('Quarterly notes')).toBeInTheDocument();
+  });
+
   it('keeps pinned chats in the list while the pins request has failed, and Retry asks for them again', () => {
     mockConversations.mockReturnValue(listing({ hasNextPage: false }));
     mockPins.mockReturnValue({

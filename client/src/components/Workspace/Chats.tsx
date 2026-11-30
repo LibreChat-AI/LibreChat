@@ -44,10 +44,14 @@ export default function Chats() {
     },
     { enabled: isAuthenticated && !pinned },
   );
-  /* All leads with the pins under their own heading, unless a filter narrows the list:
-     the pinned query knows nothing of tags, archive or facets, so pins then sort with the rest. */
+  /* All leads with the pins under their own heading, unless a search or filter narrows the
+     list: the pinned query knows nothing of search, tags, archive or facets, so pins then come
+     from the server's own results and sort with the rest. */
   const filtered =
-    archived || tags.length > 0 || Object.values(facets).some((value) => value !== undefined);
+    query !== '' ||
+    archived ||
+    tags.length > 0 ||
+    Object.values(facets).some((value) => value !== undefined);
   const pinsLead = !pinned && !filtered;
   const pins = usePinnedConversationsQuery({ enabled: isAuthenticated && (pinned || pinsLead) });
   const suspended = !pinned && (search.trim() !== query || listing.isPreviousData === true);
@@ -71,15 +75,7 @@ export default function Chats() {
   /** Pins that could not be fetched leave the listing as the only source of them: they then
    *  stay in their date groups, and Retry asks for the pins again too. */
   const pinsFailed = pinsLead && pins.isError;
-  const leadingPins = useMemo(
-    () =>
-      pinsLead && !pinsFailed
-        ? (pins.data?.conversations ?? []).filter((row) =>
-            (row.title ?? '').toLocaleLowerCase().includes(query.toLocaleLowerCase()),
-          )
-        : undefined,
-    [pinsLead, pinsFailed, pins.data, query],
-  );
+  const leadingPins = pinsLead && !pinsFailed ? (pins.data?.conversations ?? []) : undefined;
   const conversations = useMemo(
     () =>
       pinned
