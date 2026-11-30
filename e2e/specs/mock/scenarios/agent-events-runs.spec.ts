@@ -1,0 +1,220 @@
+import { expect, test } from '@playwright/test';
+import type { APIRequestContext } from '@playwright/test';
+import {
+  REPO,
+  stage,
+  checks,
+  review,
+  thread,
+  deliver,
+  subscribe,
+  latestRuns,
+  allowTools,
+  openEvents,
+  EVENT_REPLY,
+  SUBSCRIPTIONS,
+  reviewComment,
+  undoAfterEach,
+  conversationIds,
+  setRuntimeEvents,
+  listSubscriptions,
+  pendingDeliveries,
+  restoreRuntimeEvents,
+} from '../events.helpers';
+import { getAccessToken, sendMessageAndWaitForCompletion } from '../helpers';
+
+/** Every delivery queued for the subscription has fired, run and ended. */
+async function drained(subscriptionId: string) {
+  await expect
+    .poll(() => pendingDeliveries(subscriptionId), {
+      timeout: 90_000,
+      intervals: [250, 500, 1000],
+    })
+    .toBe(0);
+}
+
+async function setEnabled(
+  request: APIRequestContext,
+  token: string,
+  agentId: string,
+  enabled: boolean,
+) {
+  const [current] = (await listSubscriptions(request, token, agentId)).subscriptions;
+  const changed = await request.patch(`${SUBSCRIPTIONS}/${encodeURIComponent(current.id)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { enabled, expectedRevision: current.revision },
+  });
+  expect(changed.status(), await changed.text()).toBe(200);
+}
+
+/**
+ * What an event starts, against the fake GitHub App (`e2e/setup/fake-github-app.js`): the model
+ * is the lane's fake and answers every event with `EVENT_REPLY`; signatures, routing, the trigger
+ * queue, the runs, their records and the browser are real. Each scenario turns events on for
+ * itself, and they are turned off again after it, so the file runs in the serial project.
+ */
+test.describe('agent events that start runs', () => {
+  test.use({ actionTimeout: 15_000 });
+  const undo = undoAfterEach();
+
+  test('a watched pull request sends its review and its checks into the open conversation until the agent stops watching @scenario:watched-pull-request-events-arrive-as-turns', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(240_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events watch');
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      watch: true,
+    });
+    await allowTools(request, token, subscription.id);
+    const item = `${REPO}#60`;
+
+    /** The tools are offered in a saved conversation, so the agent watches on its second turn. */
+    await page.goto(`/c/new?endpoint=agents&agent_id=${encodeURIComponent(staged.agent.id)}`);
+    const first = await sendMessageAndWaitForCompletion(page, 'Hello before watching.');
+    const watching = ((await first.json()) as { conversationId: string }).conversationId;
+    await sendMessageAndWaitForCompletion(page, `Follow this one. E2E_WATCH:${item}`);
+    await expect(page.getByText(`E2E watch called for ${item}`).first()).toBeVisible();
+    const follows = page.getByRole('list', { name: 'Pull requests this conversation follows' });
+    await expect(follows).toContainText(`Watching ${item}`);
+    const conversations = await conversationIds(staged.userId);
+    const replies = page.getByText(EVENT_REPLY, { exact: true });
+    await expect(replies).toHaveCount(0);
+
+    /** A review: one more turn here, drawn in the tab that is already open, and no new chat. */
+    const reviewed = await deliver(request, 'pull_request_review', review(60, 6001));
+    expect(reviewed.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: { watched: 1 } });
+    await expect(
+      page.getByText(`Review submitted on ${item} by example-reviewer`, { exact: true }),
+    ).toBeAttached({ timeout: 60_000 });
+    await expect(replies).toHaveCount(1, { timeout: 60_000 });
+
+    /** The checks finishing: another. */
+    const checked = await deliver(request, 'check_suite', checks(60, 6002));
+    expect(checked.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: { watched: 1 } });
+    await expect(page.getByText(new RegExp(`^Checks finished on ${item} by `))).toBeAttached({
+      timeout: 60_000,
+    });
+    await expect(replies).toHaveCount(2, { timeout: 60_000 });
+    await drained(subscription.id);
+    expect(await conversationIds(staged.userId)).toEqual(conversations);
+    expect(page.url()).toContain(watching);
+
+    /** The agent stops watching: the row goes, and the next review starts a chat of its own. */
+    await sendMessageAndWaitForCompletion(page, `That is enough. E2E_UNWATCH:${item}`);
+    await expect(page.getByText(`E2E unwatch called for ${item}`).first()).toBeVisible();
+    await expect(follows).toHaveCount(0);
+    const before = await thread(watching);
+    const later = await deliver(request, 'pull_request_review', review(60, 6003));
+    expect(later.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: {} });
+    await expect
+      .poll(async () => (await conversationIds(staged.userId)).length, { timeout: 60_000 })
+      .toBe(conversations.length + 1);
+    await drained(subscription.id);
+    expect(await thread(watching)).toEqual(before);
+    await expect(replies).toHaveCount(2);
+  });
+
+  test('a burst of events about one pull request inside the gather window arrives as one turn @scenario:event-burst-gathered-into-one-turn', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events burst');
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      window: { ms: 4000 },
+    });
+    await allowTools(request, token, subscription.id);
+    const conversations = await conversationIds(staged.userId);
+
+    /** A review, a comment on it and the checks, all on #50 and all inside four seconds. */
+    for (const [event, payload] of [
+      ['pull_request_review', review(50, 5001)],
+      ['pull_request_review_comment', reviewComment(50, 5002)],
+      ['check_suite', checks(50, 5003)],
+    ] as const) {
+      const answer = await deliver(request, event, payload);
+      expect(answer.status).toBe(202);
+      expect(answer.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    }
+    await drained(subscription.id);
+
+    /** One conversation, one run on record, one turn that names all three. */
+    const after = await conversationIds(staged.userId);
+    expect(after).toHaveLength(conversations.length + 1);
+    const started = after.filter((id) => !conversations.includes(id))[0];
+    expect(await latestRuns(request, token, subscription.id)).toEqual([
+      expect.objectContaining({ status: 'success' }),
+    ]);
+    await page.goto(`/c/${encodeURIComponent(started)}`);
+    await expect(page.getByText(`3 events on ${REPO}#50`, { exact: true })).toBeAttached();
+    await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(1);
+    expect(await thread(started)).toEqual({ count: 2, settled: true });
+  });
+
+  test('the subscription card shows the last run, and why an event did not start one @scenario:event-card-shows-last-run-and-refusal', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events card');
+    undo.push(staged.cleanup);
+    /** The window holds an event for three seconds, long enough to change things under it. */
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      window: { ms: 3000 },
+    });
+    await allowTools(request, token, subscription.id);
+
+    /** Nothing has arrived, and the deployment can record a run: no notice about an upgrade. */
+    expect((await listSubscriptions(request, token, staged.agent.id)).recorded).not.toBe(false);
+    let region = await openEvents(page, staged.agent.name);
+    await expect(region.getByTestId('event-card')).toHaveCount(1);
+    await expect(region.getByText('No event has arrived yet.')).toBeVisible();
+    await expect(region.getByText('Events cannot start runs on this deployment')).toHaveCount(0);
+
+    /** An event that runs to the end. */
+    const ran = await deliver(request, 'pull_request_review', review(43, 4301));
+    expect(ran.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    await drained(subscription.id);
+    region = await openEvents(page, staged.agent.name);
+    await expect(region.getByTestId('event-last-run')).toContainText('Last run finished');
+
+    /** An event whose subscription is turned off before it fires: refused, with the reason. */
+    const held = await deliver(request, 'pull_request_review', review(44, 4401));
+    expect(held.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    await setEnabled(request, token, staged.agent.id, false);
+    await drained(subscription.id);
+    expect(await latestRuns(request, token, subscription.id)).toEqual([
+      expect.objectContaining({ status: 'refused', reason: 'binding_mismatch' }),
+      expect.objectContaining({ status: 'success' }),
+    ]);
+    region = await openEvents(page, staged.agent.name);
+    const line = region.getByTestId('event-last-run');
+    await expect(line).toContainText('Last event did not start a run');
+    await expect(
+      region.getByText(
+        'The subscription was off or changed, or its tool access no longer matched it.',
+      ),
+    ).toBeVisible();
+  });
+});
