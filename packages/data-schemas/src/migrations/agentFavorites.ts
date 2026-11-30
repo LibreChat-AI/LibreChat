@@ -17,10 +17,14 @@ const STARTUP_PROBE_MAX_TIME_MS = 5_000;
 /** Separates the tenant from the agent id in a key; neither can contain it. */
 const KEY_SEPARATOR = '\u0000';
 
-/** The indexes the popular sort pages through, under the names the schema declares. */
+const RAISED_AT_ONLY = { partialFilterExpression: { favoriteRaisedAt: { $exists: true } } };
+
+/** The indexes the popular sort pages through, with the options the schema declares them with. */
 const COUNT_INDEXES = [
-  { favoriteCount: -1, _id: 1 },
-  { tenantId: 1, favoriteCount: -1, _id: 1 },
+  { key: { favoriteCount: -1, _id: 1 } },
+  { key: { tenantId: 1, favoriteCount: -1, _id: 1 } },
+  { key: { favoriteRaisedAt: 1 }, options: RAISED_AT_ONLY },
+  { key: { tenantId: 1, favoriteRaisedAt: 1 }, options: RAISED_AT_ONLY },
 ] as const;
 
 export interface AgentFavoriteBackfillResult {
@@ -65,10 +69,10 @@ export async function backfillAgentFavoriteCounts(
     /** Deployments running with `MONGO_AUTO_INDEX` off never build schema indexes, and without
      *  these the popular sort would sort in memory. Same specs and default names as the schema
      *  declaration, so this is a no-op where Mongoose already built them. */
-    for (const index of COUNT_INDEXES) {
+    for (const { key, ...rest } of COUNT_INDEXES) {
       await buildIndexWithRetry(
-        () => agents.createIndex(index),
-        `createIndex(agents.${Object.keys(index).join('_')})`,
+        () => agents.createIndex(key, 'options' in rest ? rest.options : {}),
+        `createIndex(agents.${Object.keys(key).join('_')})`,
       );
     }
   }
@@ -155,6 +159,8 @@ async function reconcile(
     if (options.dryRun) {
       continue;
     }
+    /** A raised count is stamped like any other rise, so a walk under way finds the agent. */
+    const raised = expected > (typeof agent.favoriteCount === 'number' ? agent.favoriteCount : 0);
     batch.push({
       updateOne: {
         filter: {
@@ -162,7 +168,9 @@ async function reconcile(
           favoriteCount:
             typeof agent.favoriteCount === 'number' ? agent.favoriteCount : { $exists: false },
         },
-        update: { $set: { favoriteCount: expected } },
+        update: {
+          $set: { favoriteCount: expected, ...(raised ? { favoriteRaisedAt: new Date() } : {}) },
+        },
       },
     });
     if (batch.length >= batchSize) {
@@ -197,7 +205,7 @@ export async function warnOnUnbackfilledAgentFavoriteCounts(connection: Connecti
       return;
     }
     const built = new Set(indexes.map((index) => JSON.stringify(index.key)));
-    const unindexed = COUNT_INDEXES.some((index) => !built.has(JSON.stringify(index)));
+    const unindexed = COUNT_INDEXES.some(({ key }) => !built.has(JSON.stringify(key)));
     const unmigrated =
       unindexed ||
       (await agents.findOne(

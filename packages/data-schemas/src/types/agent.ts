@@ -72,5 +72,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   memory_scope?: MemoryScope;
   /** Internal popularity counter; unselected unless a query asks for it, and never returned. */
   favoriteCount?: number;
+  /** When the counter last rose; unselected, and never returned. */
+  favoriteRaisedAt?: Date;
   tenantId?: string;
 }

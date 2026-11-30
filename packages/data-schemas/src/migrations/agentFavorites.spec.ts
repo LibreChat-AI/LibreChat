@@ -208,6 +208,24 @@ describe('backfillAgentFavoriteCounts', () => {
     ]).toEqual([0, 2, 1, 0]);
   });
 
+  it('stamps a count that rises and not one that falls', async () => {
+    await agents().insertMany([
+      agent('up', { favoriteCount: 0 }),
+      agent('fresh'),
+      agent('down', { favoriteCount: 3 }),
+    ]);
+    await users().insertMany([fan(['up', 'fresh'])]);
+    const before = Date.now();
+
+    await backfill();
+
+    const stamp = async (id: string) =>
+      (await agents().findOne({ id }))?.favoriteRaisedAt as Date | undefined;
+    expect((await stamp('up'))?.getTime()).toBeGreaterThanOrEqual(before);
+    expect((await stamp('fresh'))?.getTime()).toBeGreaterThanOrEqual(before);
+    expect(await stamp('down')).toBeUndefined();
+  });
+
   it('is idempotent: a second run finds nothing to write', async () => {
     await agents().insertMany([agent('a'), agent('b')]);
     await users().insertOne(fan(['a']));
@@ -330,8 +348,12 @@ describe('backfillAgentFavoriteCounts', () => {
       expect.arrayContaining([
         JSON.stringify({ favoriteCount: -1, _id: 1 }),
         JSON.stringify({ tenantId: 1, favoriteCount: -1, _id: 1 }),
+        JSON.stringify({ favoriteRaisedAt: 1 }),
+        JSON.stringify({ tenantId: 1, favoriteRaisedAt: 1 }),
       ]),
     );
+    const raised = (await agents().indexes()).filter((index) => 'favoriteRaisedAt' in index.key);
+    expect(raised.every((index) => index.partialFilterExpression != null)).toBe(true);
   });
 
   it('leaves updatedAt and every other field untouched', async () => {

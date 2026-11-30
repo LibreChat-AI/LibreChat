@@ -6911,8 +6911,16 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
   });
 
   describe('popular', () => {
-    /** Saves the favourites and moves the agents' stored counts the way the write path does. */
-    async function createUserWithFavorites(favoriteAgentIds: string[], tenantId?: string) {
+    /**
+     * Saves the favourites and moves the agents' stored counts the way the write path does. The
+     * rise is stamped as long ago by default, so a walk that follows is calm; `justNow` leaves
+     * the stamp the write path put there, for a rise that lands during a walk.
+     */
+    async function createUserWithFavorites(
+      favoriteAgentIds: string[],
+      tenantId?: string,
+      { justNow = false }: { justNow?: boolean } = {},
+    ) {
       const user = await User.create({
         _id: new mongoose.Types.ObjectId(),
         name: `Fan ${uuidv4().slice(0, 8)}`,
@@ -6925,6 +6933,12 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         before: new Set(),
         after: favoritedAgentIds(user.favorites),
       });
+      if (!justNow) {
+        await Agent.collection.updateMany(
+          { id: { $in: favoriteAgentIds } },
+          { $set: { favoriteRaisedAt: new Date(Date.now() - 60 * 60 * 1000) } },
+        );
+      }
       return user;
     }
 
@@ -7294,6 +7308,235 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         expect(seen).toEqual([agents[1].id, agents[0].id]);
         expect(aggregate).not.toHaveBeenCalled();
         aggregate.mockRestore();
+      });
+
+      describe('while the ranking moves under a walk', () => {
+        const cursorOf = (page: { after: string | null }) =>
+          JSON.parse(Buffer.from(page.after as string, 'base64').toString());
+        const encodeCursor = (cursor: Record<string, unknown>) =>
+          Buffer.from(JSON.stringify(cursor)).toString('base64');
+
+        test('serves an agent that gains favourites after the cursor, ahead of the rows that follow', async () => {
+          const agents = await createFavoriteAgents(4);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id, agents[3].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+          expect(first.data.map((agent) => agent.id)).toEqual([agents[2].id]);
+
+          // agents[0] was not served yet, and its count now ties the cursor's with a lower _id.
+          await createUserWithFavorites([agents[0].id], undefined, { justNow: true });
+          const seen = [...first.data.map((agent) => agent.id)];
+          let after = first.after;
+          for (let guard = 0; after != null && guard < 10; guard++) {
+            const page = await getListAgentsByAccess({
+              accessibleIds,
+              sort: 'popular',
+              limit: 1,
+              after,
+            });
+            seen.push(...page.data.map((agent) => agent.id));
+            after = page.after;
+          }
+
+          expect(new Set(seen)).toEqual(new Set(agents.map((agent) => agent.id)));
+          expect(seen.indexOf(agents[0].id)).toBeLessThan(seen.indexOf(agents[3].id));
+          expect([...new Set(seen)]).toEqual([
+            agents[2].id,
+            agents[0].id,
+            agents[3].id,
+            agents[1].id,
+          ]);
+        });
+
+        test('finds an agent that climbs while the page itself is being read', async () => {
+          const agents = await createFavoriteAgents(4);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id, agents[3].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+
+          // The rise lands right after the page's own query returns, before the climbers are read.
+          const exec = mongoose.Query.prototype.exec;
+          let raised = false;
+          const spy = jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementation(function (
+            this: mongoose.Query<unknown, unknown>,
+            ...args: Parameters<typeof exec>
+          ) {
+            const result = exec.apply(this, args) as Promise<unknown>;
+            if (
+              raised ||
+              this.model !== Agent ||
+              (this as unknown as { op?: string }).op !== 'find'
+            ) {
+              return result;
+            }
+            raised = true;
+            return result.then(async (rows) => {
+              await createUserWithFavorites([agents[0].id], undefined, { justNow: true });
+              return rows;
+            });
+          } as never);
+          let second;
+          try {
+            second = await getListAgentsByAccess({
+              accessibleIds,
+              sort: 'popular',
+              limit: 1,
+              after: first.after,
+            });
+          } finally {
+            spy.mockRestore();
+          }
+
+          expect(raised).toBe(true);
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[0].id, agents[3].id]);
+        });
+
+        test('does not serve again an agent that gained favourites but still ranks after the cursor', async () => {
+          const agents = await createFavoriteAgents(4);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[0].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+
+          await createUserWithFavorites([agents[3].id], undefined, { justNow: true });
+          const second = await getListAgentsByAccess({
+            accessibleIds,
+            sort: 'popular',
+            limit: 1,
+            after: first.after,
+          });
+
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[3].id]);
+        });
+
+        test('leaves out an agent whose count rose long before the cursor was read', async () => {
+          const agents = await createFavoriteAgents(3);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id]);
+          await createUserWithFavorites([agents[0].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+          expect(first.data.map((agent) => agent.id)).toEqual([agents[0].id]);
+
+          const second = await getListAgentsByAccess({
+            accessibleIds,
+            sort: 'popular',
+            limit: 1,
+            after: first.after,
+          });
+
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[2].id]);
+        });
+
+        test('only serves agents the caller can access', async () => {
+          const agents = await createFavoriteAgents(3);
+          const scope = [agents[1]._id, agents[2]._id] as mongoose.Types.ObjectId[];
+          await createUserWithFavorites([agents[2].id]);
+          const first = await getListAgentsByAccess({
+            accessibleIds: scope,
+            sort: 'popular',
+            limit: 1,
+          });
+          await createUserWithFavorites([agents[0].id, agents[1].id], undefined, { justNow: true });
+
+          const second = await getListAgentsByAccess({
+            accessibleIds: scope,
+            sort: 'popular',
+            limit: 1,
+            after: first.after,
+          });
+
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[1].id]);
+        });
+
+        test('gives a cursor that has no read time the walk it always had', async () => {
+          const agents = await createFavoriteAgents(4);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id, agents[3].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+          const { readAt: _readAt, ...older } = cursorOf(first);
+          await createUserWithFavorites([agents[0].id], undefined, { justNow: true });
+
+          const second = await getListAgentsByAccess({
+            accessibleIds,
+            sort: 'popular',
+            limit: 1,
+            after: encodeCursor(older),
+          });
+
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[3].id]);
+        });
+
+        test('hands out a cursor an older reader can still follow', async () => {
+          const agents = await createFavoriteAgents(2);
+          const before = Date.now();
+
+          const page = await getListAgentsByAccess({
+            accessibleIds: agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+            sort: 'popular',
+            limit: 1,
+          });
+
+          const cursor = cursorOf(page);
+          expect(cursor).toMatchObject({ sort: 'popular', version: 1, primary: '0' });
+          expect(cursor.secondary).toBe(String(agents[0]._id));
+          expect(cursor.readAt).toBeGreaterThanOrEqual(before);
+          expect(cursor.readAt).toBeLessThanOrEqual(Date.now());
+        });
+
+        test('ignores a read time that is not a whole number of milliseconds', async () => {
+          const agents = await createFavoriteAgents(3);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+          await createUserWithFavorites([agents[0].id], undefined, { justNow: true });
+
+          for (const readAt of ['soon', 1.5, null, {}]) {
+            const second = await getListAgentsByAccess({
+              accessibleIds,
+              sort: 'popular',
+              limit: 1,
+              after: encodeCursor({ ...cursorOf(first), readAt }),
+            });
+            expect(second.data.map((agent) => agent.id)).toEqual([agents[1].id]);
+          }
+        });
+
+        test('restarts the walk when more agents climbed than a page can carry', async () => {
+          const author = new mongoose.Types.ObjectId();
+          const ids = Array.from({ length: 201 }, () => new mongoose.Types.ObjectId());
+          await Agent.insertMany(
+            ids.map((_id, index) => ({
+              _id,
+              id: `agent_${uuidv4().slice(0, 12)}`,
+              name: `Climber ${index}`,
+              provider: 'openai',
+              model: 'gpt-4',
+              author,
+              favoriteCount: 0,
+            })),
+          );
+          const last = ids.reduce((max, id) => (id > max ? id : max));
+          const readAt = Date.now();
+          await Agent.updateMany(
+            {},
+            { $inc: { favoriteCount: 1 }, $set: { favoriteRaisedAt: new Date() } },
+            { timestamps: false },
+          );
+
+          await expect(
+            getListAgentsByAccess({
+              accessibleIds: ids,
+              sort: 'popular',
+              limit: 5,
+              after: encodeCursor({
+                sort: 'popular',
+                version: 1,
+                primary: '0',
+                secondary: String(last),
+                readAt,
+              }),
+            }),
+          ).rejects.toMatchObject({ code: 'AGENT_SORT_CURSOR_INVALID' });
+        });
       });
 
       test('a walk begun before the backfill finishes on the stored count', async () => {

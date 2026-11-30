@@ -78,6 +78,12 @@ async function editedAt(agent: IAgent): Promise<Date | undefined> {
   return doc?.updatedAt;
 }
 
+/** When the counter last rose, read past its unselected default. */
+async function raisedAt(agent: IAgent): Promise<Date | undefined> {
+  const doc = await Agent.findOne({ _id: agent._id }, { favoriteRaisedAt: 1 }).lean();
+  return doc?.favoriteRaisedAt;
+}
+
 /** What the counter should say: the users whose favourites name the agent. */
 async function holders(agent: IAgent): Promise<number> {
   return User.countDocuments({ tenantId: agent.tenantId ?? null, 'favorites.agentId': agent.id });
@@ -193,6 +199,36 @@ describe('agent favourite counts follow the favourites write paths', () => {
       });
 
       expect(await stored(agent)).toBe(0);
+    });
+
+    it('stamps when a count rises, and leaves the stamp alone when it falls', async () => {
+      const agent = await agentWith();
+      const [one, two] = [await userIn(), await userIn()];
+      expect(await raisedAt(agent)).toBeUndefined();
+
+      const before = Date.now();
+      await users.updateUser(one, { favorites: favorite(agent.id) });
+      const stamp = await raisedAt(agent);
+      expect(stamp?.getTime()).toBeGreaterThanOrEqual(before);
+
+      await users.updateUser(two, { favorites: favorite(agent.id) });
+      const second = await raisedAt(agent);
+      expect(second?.getTime()).toBeGreaterThanOrEqual(stamp!.getTime());
+
+      await users.updateUser(one, { favorites: [] });
+      await users.deleteUserById(two);
+      expect(await stored(agent)).toBe(0);
+      expect(await raisedAt(agent)).toEqual(second);
+    });
+
+    it('stamps nothing on an agent that has no counter', async () => {
+      const agent = await agentWith();
+      await Agent.collection.updateOne({ _id: agent._id }, { $unset: { favoriteCount: '' } });
+      const fan = await userIn();
+
+      await users.updateUser(fan, { favorites: favorite(agent.id) });
+
+      expect(await raisedAt(agent)).toBeUndefined();
     });
 
     it('counts per tenant when agent ids repeat across tenants', async () => {
@@ -435,9 +471,12 @@ describe('agent favourite counts follow the favourites write paths', () => {
       expect(created).not.toHaveProperty('favoriteCount');
       expect(await stored(created)).toBe(0);
 
-      expect(await agents.getAgent({ id: created.id })).not.toHaveProperty('favoriteCount');
+      const read = await agents.getAgent({ id: created.id });
       const updated = await agents.updateAgent({ id: created.id }, { name: 'Renamed' });
-      expect(updated).not.toHaveProperty('favoriteCount');
+      for (const agent of [read, updated]) {
+        expect(agent).not.toHaveProperty('favoriteCount');
+        expect(agent).not.toHaveProperty('favoriteRaisedAt');
+      }
       expect(await stored(created)).toBe(0);
     });
 
@@ -458,6 +497,69 @@ describe('agent favourite counts follow the favourites write paths', () => {
       );
 
       expect(await stored(agent)).toBeUndefined();
+    });
+
+    it('keeps the count and its rise stamp when an update is rolled back after its code environment is lost', async () => {
+      const agent = await agentWith();
+      const fan = await userIn();
+      await users.updateUser(fan, { favorites: favorite(agent.id) });
+      const count = await stored(agent);
+      const stamp = await raisedAt(agent);
+      expect(stamp).toBeDefined();
+      const environmentId = `environment_${uuidv4()}`;
+      const CodeEnvironment = mongoose.models.CodeEnvironment;
+      await CodeEnvironment.create({
+        environmentId,
+        name: 'Rollback environment',
+        type: 'attached',
+        baseURL: 'https://code.example.com',
+        controlPlaneId: 'shared-code-api',
+        createdBy: new mongoose.Types.ObjectId(),
+      });
+      /** Only the lease renewal timer is faked, so the loss is reached without waiting 40 s. */
+      jest.useFakeTimers({
+        doNotFake: [
+          'Date',
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+      const original = Agent.findOneAndUpdate.bind(Agent);
+      const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementationOnce(((
+        ...args: Parameters<typeof original>
+      ) => ({
+        lean: async () => {
+          await CodeEnvironment.updateOne(
+            { environmentId },
+            { $set: { deletionStartedAt: new Date() } },
+          );
+          jest.advanceTimersByTime(60_000);
+          await new Promise((resolve) => setImmediate(resolve));
+          return original(...args).lean();
+        },
+      })) as never);
+
+      try {
+        await expect(
+          agents.updateAgent(
+            { id: agent.id },
+            { name: 'Changed', code_environment_id: environmentId },
+          ),
+        ).rejects.toMatchObject({ name: 'CodeEnvironmentReferenceError' });
+      } finally {
+        write.mockRestore();
+        jest.useRealTimers();
+      }
+
+      expect((await Agent.findOne({ id: agent.id }).lean())?.name).toBe('Counted');
+      expect(await stored(agent)).toBe(count);
+      expect(await raisedAt(agent)).toEqual(stamp);
     });
 
     it('is left out of version snapshots, so reverting an agent never rewinds it', async () => {

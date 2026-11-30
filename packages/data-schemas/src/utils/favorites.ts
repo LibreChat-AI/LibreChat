@@ -67,6 +67,9 @@ function without(from: Set<string>, other: Set<string>): string[] {
  * wrong, not merely stale; the popular sort keeps counting such agents itself until they
  * have been backfilled.
  *
+ * An increase also stamps `favoriteRaisedAt`: the popular walk uses it to find the agents that
+ * climbed past a cursor between two of its pages.
+ *
  * Every change is an unconditional `$inc`, so the changes commute: a user's add and remove
  * that finish out of order still sum to the right total. A counter can therefore dip below
  * zero for the moment between the two, and one left there by a failed update is not ranked
@@ -99,7 +102,7 @@ export async function adjustAgentFavoriteCounts(
       added.length > 0
         ? Agent.updateMany(
             { ...scope, id: { $in: added }, favoriteCount: { $exists: true } },
-            { $inc: { favoriteCount: 1 } },
+            { $inc: { favoriteCount: 1 }, $set: { favoriteRaisedAt: new Date() } },
             { timestamps: false },
           )
         : undefined,
