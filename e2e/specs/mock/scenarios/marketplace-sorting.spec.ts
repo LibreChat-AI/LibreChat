@@ -38,7 +38,7 @@ const INSTRUCTIONS = 'Respond deterministically for marketplace sorting coverage
 let createdAgentIds: string[] = [];
 let originalFavorites: Favorite[] | undefined;
 
-async function createAgent(page: Page, name: string, token: string) {
+async function createAgent(page: Page, name: string, token: string, authorName?: string) {
   const agent = await requestJson<AgentDetail>(page, {
     path: '/api/agents',
     token,
@@ -51,6 +51,7 @@ async function createAgent(page: Page, name: string, token: string) {
       model: MOCK_ENDPOINTS[0].model,
       model_parameters: {},
       category: 'general',
+      ...(authorName ? { support_contact: { name: authorName, email: '' } } : {}),
     },
   });
   createdAgentIds.push(agent.id);
@@ -420,6 +421,88 @@ test.describe('marketplace sorting', () => {
       await expect(card).toBeVisible();
       await expect(card).toContainText(authorName!);
     }
+  });
+
+  test('@scenario:author-sort-walks-every-agent-once-in-author-order author sort pages through every agent once, ordered by author name', async ({
+    page,
+  }) => {
+    const token = await getAccessToken(page);
+    const prefix = uniqueAgentName('E2E marketplace author walk');
+    const authors = ['Zed', 'amy', 'Mia', 'bob', 'Carl'];
+    const agents = [];
+    for (const [index, author] of authors.entries()) {
+      agents.push(await createAgent(page, `${prefix}-${index}`, token, author));
+    }
+    const expected = ['amy', 'bob', 'Carl', 'Mia', 'Zed'].map(
+      (author) => agents[authors.indexOf(author)].id,
+    );
+
+    const pages: MarketplaceResponse[] = [];
+    let cursor: string | undefined;
+    do {
+      const params = new URLSearchParams({ search: prefix, sort: 'author', limit: '2' });
+      if (cursor) {
+        params.set('cursor', cursor);
+      }
+      const result = await getMarketplace(page, `/api/agents?${params.toString()}`, token);
+      expect(result.status).toBe(200);
+      pages.push(result.body);
+      cursor = result.body.has_more ? (result.body.after ?? undefined) : undefined;
+    } while (cursor);
+
+    expect(pages.flatMap((result) => result.data.map((row) => row.id))).toEqual(expected);
+    expect(pages.map((result) => result.data.length)).toEqual([2, 2, 1]);
+    expect(pages.map((result) => result.has_more)).toEqual([true, true, false]);
+    for (const row of pages.flatMap((result) => result.data)) {
+      expect(row).not.toHaveProperty('authorSortKey');
+      expect(row).not.toHaveProperty('authorDisplayName');
+      expect(row).not.toHaveProperty('_ownerContactResolved');
+    }
+  });
+
+  test('@scenario:author-sort-keeps-its-order-for-a-whole-walk renaming an author between two pages neither skips nor repeats an agent', async ({
+    page,
+  }) => {
+    const token = await getAccessToken(page);
+    const prefix = uniqueAgentName('E2E marketplace author rename');
+    const authors = ['Bea', 'Cal', 'Dee', 'Eve', 'Fay'];
+    const agents = [];
+    for (const [index, author] of authors.entries()) {
+      agents.push(await createAgent(page, `${prefix}-${index}`, token, author));
+    }
+    const list = async (after?: string) => {
+      const params = new URLSearchParams({ search: prefix, sort: 'author', limit: '2' });
+      if (after) {
+        params.set('cursor', after);
+      }
+      const result = await getMarketplace(page, `/api/agents?${params.toString()}`, token);
+      expect(result.status).toBe(200);
+      return result.body;
+    };
+
+    const first = await list();
+    expect(first.data.map((row) => row.id)).toEqual([agents[0].id, agents[1].id]);
+
+    // The last agent is renamed so that it now sorts before everything the first page returned.
+    await requestJson(page, {
+      path: `/api/agents/${encodeURIComponent(agents[4].id)}`,
+      token,
+      method: 'PATCH',
+      body: { support_contact: { name: 'Aaa', email: '' } },
+    });
+
+    const seen = first.data.map((row) => row.id);
+    let cursor = first.has_more ? (first.after ?? undefined) : undefined;
+    while (cursor) {
+      const next = await list(cursor);
+      seen.push(...next.data.map((row) => row.id));
+      cursor = next.has_more ? (next.after ?? undefined) : undefined;
+    }
+
+    expect(seen).toEqual(agents.map((agent) => agent.id));
+    // The next walk starts from the database, so it reflects the rename.
+    const fresh = await list();
+    expect(fresh.data[0].id).toBe(agents[4].id);
   });
 
   test('@scenario:unknown-sort-falls-back-to-default-order unknown and repeated sort values fall back to the order the endpoint serves unasked', async ({
