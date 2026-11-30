@@ -499,6 +499,69 @@ describe('agent favourite counts follow the favourites write paths', () => {
       expect(await stored(agent)).toBeUndefined();
     });
 
+    it('keeps the count and its rise stamp when an update is rolled back after its code environment is lost', async () => {
+      const agent = await agentWith();
+      const fan = await userIn();
+      await users.updateUser(fan, { favorites: favorite(agent.id) });
+      const count = await stored(agent);
+      const stamp = await raisedAt(agent);
+      expect(stamp).toBeDefined();
+      const environmentId = `environment_${uuidv4()}`;
+      const CodeEnvironment = mongoose.models.CodeEnvironment;
+      await CodeEnvironment.create({
+        environmentId,
+        name: 'Rollback environment',
+        type: 'attached',
+        baseURL: 'https://code.example.com',
+        controlPlaneId: 'shared-code-api',
+        createdBy: new mongoose.Types.ObjectId(),
+      });
+      /** Only the lease renewal timer is faked, so the loss is reached without waiting 40 s. */
+      jest.useFakeTimers({
+        doNotFake: [
+          'Date',
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+      const original = Agent.findOneAndUpdate.bind(Agent);
+      const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementationOnce(((
+        ...args: Parameters<typeof original>
+      ) => ({
+        lean: async () => {
+          await CodeEnvironment.updateOne(
+            { environmentId },
+            { $set: { deletionStartedAt: new Date() } },
+          );
+          jest.advanceTimersByTime(60_000);
+          await new Promise((resolve) => setImmediate(resolve));
+          return original(...args).lean();
+        },
+      })) as never);
+
+      try {
+        await expect(
+          agents.updateAgent(
+            { id: agent.id },
+            { name: 'Changed', code_environment_id: environmentId },
+          ),
+        ).rejects.toMatchObject({ name: 'CodeEnvironmentReferenceError' });
+      } finally {
+        write.mockRestore();
+        jest.useRealTimers();
+      }
+
+      expect((await Agent.findOne({ id: agent.id }).lean())?.name).toBe('Counted');
+      expect(await stored(agent)).toBe(count);
+      expect(await raisedAt(agent)).toEqual(stamp);
+    });
+
     it('is left out of version snapshots, so reverting an agent never rewinds it', async () => {
       const agent = await agentWith();
       const fan = await userIn();

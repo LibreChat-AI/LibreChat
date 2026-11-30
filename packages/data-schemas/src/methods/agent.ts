@@ -1316,10 +1316,13 @@ export function createAgentMethods(
   ): Promise<void> {
     if (agentAfterWrite == null) return;
     const { updatedAt } = agentAfterWrite as IAgent & { updatedAt: Date };
-    /** A replacement document carries only what the caller read, and the counter is unselected.
-     *  Counter writes keep `updatedAt`, so the counter read here is fenced separately: one that
+    /** A replacement document carries only what the caller read, and the counter and its rise stamp
+     *  are unselected. Counter writes keep `updatedAt`, so both are fenced separately: one that
      *  moved before the replacement lands leaves the guarded write unmatched. */
-    const counter = await Agent.findOne({ _id: agentAfterWrite._id }, { favoriteCount: 1 }).lean();
+    const counter = await Agent.findOne(
+      { _id: agentAfterWrite._id },
+      { favoriteCount: 1, favoriteRaisedAt: 1 },
+    ).lean();
     const restored = await Agent.replaceOne(
       {
         _id: agentAfterWrite._id,
@@ -1329,10 +1332,15 @@ export function createAgentMethods(
         ],
         updatedAt,
         favoriteCount: counter?.favoriteCount ?? { $exists: false },
+        favoriteRaisedAt: counter?.favoriteRaisedAt ?? { $exists: false },
       },
-      counter?.favoriteCount == null
-        ? originalAgent
-        : { ...originalAgent, favoriteCount: counter.favoriteCount },
+      {
+        ...originalAgent,
+        ...(counter?.favoriteCount == null ? {} : { favoriteCount: counter.favoriteCount }),
+        ...(counter?.favoriteRaisedAt == null
+          ? {}
+          : { favoriteRaisedAt: counter.favoriteRaisedAt }),
+      },
       { timestamps: false },
     );
     if (restored.matchedCount === 0) {
