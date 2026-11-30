@@ -7348,6 +7348,49 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
           ]);
         });
 
+        test('finds an agent that climbs while the page itself is being read', async () => {
+          const agents = await createFavoriteAgents(4);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id, agents[3].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+
+          // The rise lands right after the page's own query returns, before the climbers are read.
+          const exec = mongoose.Query.prototype.exec;
+          let raised = false;
+          const spy = jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementation(function (
+            this: mongoose.Query<unknown, unknown>,
+            ...args: Parameters<typeof exec>
+          ) {
+            const result = exec.apply(this, args) as Promise<unknown>;
+            if (
+              raised ||
+              this.model !== Agent ||
+              (this as unknown as { op?: string }).op !== 'find'
+            ) {
+              return result;
+            }
+            raised = true;
+            return result.then(async (rows) => {
+              await createUserWithFavorites([agents[0].id], undefined, { justNow: true });
+              return rows;
+            });
+          } as never);
+          let second;
+          try {
+            second = await getListAgentsByAccess({
+              accessibleIds,
+              sort: 'popular',
+              limit: 1,
+              after: first.after,
+            });
+          } finally {
+            spy.mockRestore();
+          }
+
+          expect(raised).toBe(true);
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[0].id, agents[3].id]);
+        });
+
         test('does not serve again an agent that gained favourites but still ranks after the cursor', async () => {
           const agents = await createFavoriteAgents(4);
           const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);

@@ -2841,10 +2841,12 @@ export function createAgentMethods(
             .lean()
         : null;
 
-    const [agents, climbed] = (await Promise.all([query.lean(), rose])) as [
-      Array<Record<string, unknown>>,
-      Array<Record<string, unknown>> | null,
-    ];
+    /* The page is read first and the climbers after it. A row that climbs while the page is
+       read is then either in the page or, having left the rows after the cursor, found here;
+       read the other way round, one that climbed between the two reads is in neither. A row
+       that climbs and falls back within those few milliseconds can still be missed. */
+    const agents = (await query.lean()) as Array<Record<string, unknown>>;
+    const climbed = rose == null ? null : ((await rose) as Array<Record<string, unknown>>);
     if (climbed != null && climbed.length > FAVORITE_CATCH_UP_LIMIT) {
       throw new AgentSortCursorError('ordering-mismatch');
     }
