@@ -2737,7 +2737,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           sendGenerationStarted();
         }
 
-        title?.begin({ timing: titleTiming, client, ready: convoReady });
+        title?.begin({
+          timing: titleTiming,
+          client,
+          ready: convoReady,
+          signal: job.abortController.signal,
+        });
 
         const response = await sendPromise;
 
@@ -3161,6 +3166,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           }
         }
 
+        // Before the job completes and aborts its signal: a stopped or truncated turn (the same
+        // honest `unfinished` contract) stops a title still generating, and a `final` title
+        // starts from the finished reply. Neither waits for the title.
+        title?.finish({
+          timing: titleTiming,
+          stopped: terminalWasAborted || preemptIncomplete,
+          client,
+          ready: convoReady,
+        });
+
         // Backstop for a turn whose user-message write never reported a conversation
         // (a deferred or skipped write): the row exists by now, so let any title
         // waiting on it persist (saveConvo uses noUpsert).
@@ -3252,14 +3267,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         }
         await finishResumableRequest(req, userId);
 
-        // A stopped or truncated turn (the same honest `unfinished` contract) stops a title
-        // still generating; a `final` title starts from the finished reply.
-        title?.finish({
-          timing: titleTiming,
-          stopped: terminalWasAborted || preemptIncomplete,
-          client,
-          ready: convoReady,
-        });
         disposeBackgroundClient();
       } catch (error) {
         // Any failure (user Stop, or a preflight/quota failure before the run is

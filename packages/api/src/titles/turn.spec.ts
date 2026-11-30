@@ -33,6 +33,7 @@ const firstTurn: Parameters<typeof admitTurnTitle>[2] = {
 };
 const client = { titleConvo: jest.fn() };
 const ready = Promise.resolve();
+const signal = new AbortController().signal;
 
 describe('admitTurnTitle', () => {
   it.each([
@@ -68,7 +69,7 @@ describe('admitTurnTitle', () => {
     const generate = jest.fn(async (_req: TurnTitleRequest, _input: TitleGeneration) => 'Title');
     const title = await admitTurnTitle({ tasks, generate }, request(), firstTurn);
 
-    title?.begin({ timing: 'immediate', client, ready });
+    title?.begin({ timing: 'immediate', client, ready, signal });
     title?.finish({ timing: 'immediate', stopped: false, client, ready });
 
     expect(runs).toHaveLength(1);
@@ -84,12 +85,47 @@ describe('admitTurnTitle', () => {
     const generate = jest.fn(async (_req: TurnTitleRequest, _input: TitleGeneration) => 'Title');
     const title = await admitTurnTitle({ tasks, generate }, request(), firstTurn);
 
-    title?.begin({ timing: 'final', client, ready });
+    title?.begin({ timing: 'final', client, ready, signal });
     expect(runs).toHaveLength(0);
     title?.finish({ timing: 'final', stopped: false, client, ready });
 
     expect(runs).toHaveLength(1);
     expect(generate.mock.calls[0][1]).not.toHaveProperty('immediate');
+    expect(attempt.stop).not.toHaveBeenCalled();
+  });
+
+  it('stops a running title as soon as the user stops the turn', async () => {
+    const { tasks, attempt } = createTasks();
+    const title = await admitTurnTitle({ tasks, generate: jest.fn() }, request(), firstTurn);
+    const job = new AbortController();
+
+    title?.begin({ timing: 'immediate', client, ready, signal: job.signal });
+    expect(attempt.stop).not.toHaveBeenCalled();
+    job.abort();
+
+    expect(attempt.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops at once when the turn was already stopped before the title began', async () => {
+    const { tasks, attempt } = createTasks();
+    const title = await admitTurnTitle({ tasks, generate: jest.fn() }, request(), firstTurn);
+    const job = new AbortController();
+    job.abort();
+
+    title?.begin({ timing: 'immediate', client, ready, signal: job.signal });
+
+    expect(attempt.stop).toHaveBeenCalled();
+  });
+
+  it('keeps the title running when the completed job aborts its signal after finish', async () => {
+    const { tasks, attempt } = createTasks();
+    const title = await admitTurnTitle({ tasks, generate: jest.fn() }, request(), firstTurn);
+    const job = new AbortController();
+
+    title?.begin({ timing: 'immediate', client, ready, signal: job.signal });
+    title?.finish({ timing: 'immediate', stopped: false, client, ready });
+    job.abort();
+
     expect(attempt.stop).not.toHaveBeenCalled();
   });
 
@@ -113,7 +149,7 @@ describe('admitTurnTitle', () => {
       firstTurn,
     );
 
-    title?.begin({ timing: 'immediate', client, ready });
+    title?.begin({ timing: 'immediate', client, ready, signal });
 
     expect(generate.mock.calls[0][1].text).toContain('report.pdf');
   });
@@ -129,7 +165,7 @@ describe('admitTurnTitle', () => {
     (attempt.run as jest.Mock).mockImplementationOnce(
       () => new Promise<void>((resolve) => (settle = resolve)),
     );
-    title?.begin({ timing: 'immediate', client, ready });
+    title?.begin({ timing: 'immediate', client, ready, signal });
     const later = jest.fn();
     title?.afterTitle(later);
     await Promise.resolve();

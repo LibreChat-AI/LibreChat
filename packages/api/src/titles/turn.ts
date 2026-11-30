@@ -20,10 +20,17 @@ export type TurnTitleDependencies<R extends TurnTitleRequest> = {
 
 /** One chat turn's handle on its conversation's title attempt. */
 export type TurnTitle = {
-  /** At turn start: `immediate` timing generates from the user's message alongside the reply. */
-  begin: (input: { timing: string; client: TitleClient; ready: Promise<void> }) => void;
-  /** After the reply: a stopped or truncated turn stops a title still generating; otherwise
-   *  `final` timing generates from the finished reply. */
+  /** At turn start: `immediate` timing generates from the user's message alongside the reply.
+   *  Until `finish`, aborting `signal` (the user's Stop) stops a title still generating. */
+  begin: (input: {
+    timing: string;
+    client: TitleClient;
+    ready: Promise<void>;
+    signal: AbortSignal;
+  }) => void;
+  /** Once the reply is persisted, before the job completes (which also aborts its signal): a
+   *  stopped or truncated turn stops a title still generating; otherwise `final` timing generates
+   *  from the finished reply. Either way the title stops following the job. */
   finish: (input: {
     timing: string;
     stopped: boolean;
@@ -68,6 +75,11 @@ export async function admitTurnTitle<R extends TurnTitleRequest>(
   });
   const text = req.body?.text || getAttachmentTitleText(req.body?.files);
   let running: Promise<void> | undefined;
+  let detach = (): void => undefined;
+  const stop = () => {
+    detach();
+    attempt.stop();
+  };
 
   const start = (client: TitleClient, ready: Promise<void>, immediate: boolean) => {
     running = attempt.run({
@@ -79,18 +91,28 @@ export async function admitTurnTitle<R extends TurnTitleRequest>(
   };
 
   return {
-    begin: ({ timing, client, ready }) => {
+    begin: ({ timing, client, ready, signal }) => {
+      if (signal.aborted) {
+        attempt.stop();
+      } else {
+        signal.addEventListener('abort', stop, { once: true });
+        detach = () => signal.removeEventListener('abort', stop);
+      }
       if (timing === 'immediate') start(client, ready, true);
     },
     finish: ({ timing, stopped, client, ready }) => {
+      detach();
       if (stopped) {
         attempt.stop();
       } else if (timing !== 'immediate') {
         start(client, ready, false);
       }
     },
-    stop: () => attempt.stop(),
-    discard: () => attempt.discard(),
+    stop,
+    discard: () => {
+      detach();
+      attempt.discard();
+    },
     release: () => attempt.release(),
     afterTitle: (dispose) => {
       if (running == null) {
