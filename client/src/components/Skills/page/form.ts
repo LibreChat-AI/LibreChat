@@ -182,6 +182,9 @@ export default function useSkillForm({
     formId: SKILL_FORM_ID,
     isNew,
     readOnly,
+    /** Fields are off while a new skill is created: it reopens as the stored skill once it
+     *  lands, so an edit typed meanwhile would be lost. */
+    locked: readOnly || (isNew && create.isLoading),
     openFile,
     setFile,
     name,

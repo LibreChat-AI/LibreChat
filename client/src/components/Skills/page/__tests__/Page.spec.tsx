@@ -6,6 +6,7 @@ import SkillPage from '../Page';
 
 const mockUpdate = jest.fn();
 const mockCreate = jest.fn();
+let mockCreating = false;
 let mockSkill: TSkill | undefined;
 let mockCanEdit = true;
 
@@ -52,7 +53,7 @@ jest.mock('~/data-provider', () => ({
   }),
   useCreateSkillMutation: () => ({
     mutate: mockCreate,
-    isLoading: false,
+    isLoading: mockCreating,
     isError: false,
     reset: jest.fn(),
   }),
@@ -93,6 +94,15 @@ describe('SkillPage', () => {
     mockCreate.mockClear();
     mockSkill = skill;
     mockCanEdit = true;
+    mockCreating = false;
+  });
+
+  it('locks the fields while a new skill is being created', () => {
+    mockSkill = undefined;
+    mockCreating = true;
+    mount('new');
+    expect(screen.getByLabelText(/com_ui_name/)).toHaveAttribute('readonly');
+    expect(screen.getByLabelText(/com_ui_description/)).toHaveAttribute('readonly');
   });
 
   it('is one editable form for a stored skill, with Save and the side sections', () => {

@@ -208,7 +208,7 @@ function SkillForm({
             <div data-page-main="">
               <Section title={localize('com_ui_skill')} data-page-fill="">
                 <div className="mb-4">
-                  <Fields readOnly={readOnly} />
+                  <Fields readOnly={f.locked} />
                 </div>
                 <div data-page-field="">
                   {/* A file opens in the instructions' place: the same wide, tall box, so
@@ -222,13 +222,13 @@ function SkillForm({
                       onBack={() => f.setFile(null)}
                     />
                   ) : (
-                    <Body skillId={skill?._id ?? ''} readOnly={readOnly} />
+                    <Body skillId={skill?._id ?? ''} readOnly={f.locked} />
                   )}
                 </div>
               </Section>
             </div>
             <div data-page-side="">
-              <Settings skill={skill} readOnly={readOnly} />
+              <Settings skill={skill} readOnly={f.locked} />
               {/* Beside the sidebar its own tree already lists, opens and adds the files, so
                   the page keeps this section for full-page mode only. */}
               {skill != null && workspace && (

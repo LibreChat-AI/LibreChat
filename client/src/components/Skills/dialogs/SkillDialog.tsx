@@ -157,7 +157,7 @@ function SkillDialogForm({
               </Alert>
             )}
             <div className="flex flex-col gap-4">
-              <Fields readOnly={readOnly} />
+              <Fields readOnly={f.locked} />
               {/* A file opens in the instructions' place; its back control returns. */}
               {openFile != null && skill != null ? (
                 <File
@@ -168,10 +168,10 @@ function SkillDialogForm({
                   onBack={() => f.setFile(null)}
                 />
               ) : (
-                <Body skillId={skill?._id ?? ''} readOnly={readOnly} minRows={10} />
+                <Body skillId={skill?._id ?? ''} readOnly={f.locked} minRows={10} />
               )}
             </div>
-            <Settings skill={skill} readOnly={readOnly} portal={false} divided={false} />
+            <Settings skill={skill} readOnly={f.locked} portal={false} divided={false} />
             {skill != null && <Details skill={skill} collapsible={true} />}
           </form>
         </FormProvider>
