@@ -28,8 +28,9 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
   const { showToast } = useToastContext();
   const conversationId = conversation.conversationId;
   const key = [QueryKeys.messages, conversationId];
+  const mutationKey = [MutationKeys.deleteMessage, conversationId];
   const mutation = useMutation<void, unknown, Variables, Undo | undefined>({
-    mutationKey: [MutationKeys.deleteMessage, conversationId],
+    mutationKey,
     mutationFn: dataService.deleteMessage,
     onMutate: async () => {
       await queryClient.cancelQueries({ queryKey: key });
@@ -120,7 +121,10 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
             onClick={() => {
               if (!conversationId || mutation.isLoading) return;
               const jobs = queryClient.getQueryData<ActiveJobsResponse>([QueryKeys.activeJobs]);
-              if (jobs?.activeJobIds.includes(conversationId)) {
+              if (
+                jobs?.activeJobIds.includes(conversationId) ||
+                queryClient.isMutating({ mutationKey })
+              ) {
                 showToast({ message: localize('com_ui_delete_message_busy'), status: 'error' });
                 onClose();
                 return;

@@ -1,6 +1,6 @@
 import React from 'react';
 import { mainTextareaId } from '@librechat/chat';
-import { dataService, QueryKeys } from 'librechat-data-provider';
+import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
@@ -92,4 +92,38 @@ it('refuses confirmation if the conversation became active after the dialog open
   });
   expect(onClose).toHaveBeenCalledTimes(1);
   cache.clear();
+});
+
+it('keeps a second deletion from capturing an optimistic parent while the first is pending', async () => {
+  const cache = new QueryClient();
+  let finish!: () => void;
+  const first = cache.getMutationCache().build(cache, {
+    mutationKey: [MutationKeys.deleteMessage, 'chat'],
+    mutationFn: () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  });
+  const pending = first.execute();
+  const onClose = jest.fn();
+  try {
+    await waitFor(() => expect(finish).toBeDefined());
+    render(
+      <QueryClientProvider client={cache}>
+        <DeleteDialog
+          conversation={{ conversationId: 'chat' } as TConversation}
+          messageId="child"
+          triggerRef={{ current: null }}
+          onClose={onClose}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
+    expect(dataService.deleteMessage).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    finish();
+    await pending;
+    cache.clear();
+  }
 });
