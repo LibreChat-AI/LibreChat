@@ -105,7 +105,8 @@ describe('HoverButtons', () => {
     const action = screen.getByRole('button', { name: 'Delete message' });
     fireEvent.click(action);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    act(() => update([question, { ...answer, summary: 'Saved context' }]));
+    const checkpoint = { ...answer, hasCheckpointSummary: true };
+    act(() => update([question, checkpoint]));
     expect(action).toHaveAttribute('aria-disabled', 'true');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
