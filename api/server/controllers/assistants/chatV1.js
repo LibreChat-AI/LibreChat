@@ -582,7 +582,11 @@ const chatV1 = async (req, res) => {
           body: initThreadBody,
           thread_id,
         },
-        { closed: () => res.destroyed, discard: (id) => openai.beta.threads.delete(id) },
+        {
+          replay: history.replay,
+          closed: () => res.destroyed,
+          discard: (id) => openai.beta.threads.delete(id),
+        },
       );
       thread_id = result.thread_id;
 

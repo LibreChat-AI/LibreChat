@@ -56,6 +56,40 @@ describe('Assistants history after deleting a message', () => {
     expect(deps.getMessages).not.toHaveBeenCalled();
   });
 
+  it('preserves the missing-thread failure on an ordinary existing conversation', async () => {
+    const missing = jest.fn();
+    await expect(
+      prepareAssistantHistory(
+        {
+          user: 'owner',
+          conversationId: 'chat',
+          requestedConversation: 'chat',
+          parentMessageId: 'reply',
+        },
+        jest.fn(),
+        missing,
+      ),
+    ).rejects.toThrow('Missing thread_id');
+    expect(missing).toHaveBeenCalledTimes(1);
+  });
+
+  it('cleans up a new thread if an empty surviving path disconnects during creation', async () => {
+    const init = jest.fn().mockResolvedValue({ thread_id: 'new' });
+    const discard = jest.fn().mockResolvedValue(undefined);
+    const closed = jest.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    await expect(
+      initializeAssistantHistory(
+        init,
+        {
+          openai: {},
+          body: { messages: ['current'], metadata: { user: 'owner', conversationId: 'chat' } },
+        },
+        { replay: 'edited', closed, discard },
+      ),
+    ).rejects.toThrow('Request closed');
+    expect(discard).toHaveBeenCalledWith('new');
+  });
+
   it('appends long rebuilt paths to the same thread in order', async () => {
     const messages = Array.from({ length: 40 }, (_, index) => String(index));
     const init = jest.fn().mockResolvedValue({ thread_id: 'rebuilt' });

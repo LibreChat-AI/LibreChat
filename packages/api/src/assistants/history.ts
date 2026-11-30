@@ -231,10 +231,14 @@ export async function initializeAssistantHistory<
 >(
   init: (params: ThreadInput<Client, Message>) => Promise<Thread>,
   input: ThreadInput<Client, Message>,
-  lifecycle: { closed: () => boolean; discard: (thread: string) => Promise<unknown> },
+  lifecycle: {
+    replay?: string;
+    closed: () => boolean;
+    discard: (thread: string) => Promise<unknown>;
+  },
 ): Promise<Thread> {
   const [first, ...rest] = input.body.messages;
-  if (!rest.length || input.thread_id) return init(input);
+  if (input.thread_id || (!rest.length && !lifecycle.replay)) return init(input);
   const ensureConnected = () => {
     if (lifecycle.closed()) throw new Error('Request closed');
   };
