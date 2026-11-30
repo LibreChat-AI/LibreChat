@@ -127,6 +127,27 @@ describe('MCPServerPage', () => {
     await waitFor(() => expect(onLeave).toHaveBeenCalled());
   });
 
+  it('sends one create when the save shortcut is pressed again while it is pending', async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    mockCreate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderPage();
+    await userEvent.type(screen.getByLabelText(/com_ui_mcp_url/), 'https://docs.example.com');
+    await userEvent.click(screen.getByRole('checkbox', { name: /com_ui_trust_app/ }));
+    await userEvent.keyboard('{Control>}s{/Control}');
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+    await userEvent.keyboard('{Control>}s{/Control}');
+    await userEvent.keyboard('{Control>}s{/Control}');
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish({ serverName: 'docs' });
+    });
+  });
+
   it('does not leave on a later plain save after a save-and-leave failed', async () => {
     mockUpdate.mockRejectedValueOnce(new Error('boom'));
     mockUpdate.mockResolvedValueOnce({ serverName: 'docs' });

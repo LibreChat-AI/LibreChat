@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useCallback, useState } from 'react';
+import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useForm } from 'react-hook-form';
 import { useToastContext } from '@librechat/client';
 import type { MCPServerCreateParams, TokenExchangeMethodEnum } from 'librechat-data-provider';
@@ -73,6 +73,9 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
 
   // State
   const [isSubmitting, setIsSubmitting] = useState(false);
+  /** Set synchronously, so a second submit in the same tick cannot start another request:
+   *  a repeated create would store a second server under a fresh name. */
+  const inFlight = useRef(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -184,6 +187,10 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
 
   // Handle form submission
   const onSubmit = methods.handleSubmit(async (formData: MCPServerFormData) => {
+    if (inFlight.current) {
+      return;
+    }
+    inFlight.current = true;
     setIsSubmitting(true);
     setFailed(false);
     try {
@@ -255,6 +262,7 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
         status: 'error',
       });
     } finally {
+      inFlight.current = false;
       setIsSubmitting(false);
     }
   });

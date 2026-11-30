@@ -1201,7 +1201,7 @@ export default function AgentPanel() {
     saveState = 'new';
   }
 
-  useSaveShortcut(formRef, workspace && canEditAgent);
+  useSaveShortcut(formRef, workspace && canEditAgent, create.isLoading || update.isLoading);
 
   const openChat = useCallback(
     (id: string) => revealChat(() => onSelectAgent(id)),

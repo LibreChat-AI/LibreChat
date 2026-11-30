@@ -2,7 +2,13 @@ import { useEffect } from 'react';
 import type { RefObject } from 'react';
 
 /** Saves the form on Ctrl+S or Cmd+S, the key every editor answers to. */
-export function useSaveShortcut(form: RefObject<HTMLFormElement | null>, enabled: boolean) {
+export function useSaveShortcut(
+  form: RefObject<HTMLFormElement | null>,
+  enabled: boolean,
+  /** A save in flight: the key is still taken from the browser, but submits nothing more,
+   *  since `requestSubmit` would bypass the disabled Save button and send it twice. */
+  busy = false,
+) {
   useEffect(() => {
     if (!enabled) {
       return;
@@ -10,12 +16,14 @@ export function useSaveShortcut(form: RefObject<HTMLFormElement | null>, enabled
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
-        form.current?.requestSubmit();
+        if (!busy) {
+          form.current?.requestSubmit();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enabled, form]);
+  }, [busy, enabled, form]);
 }
 
 /** Lets the browser ask before a reload or a closed tab would drop unsaved edits. */

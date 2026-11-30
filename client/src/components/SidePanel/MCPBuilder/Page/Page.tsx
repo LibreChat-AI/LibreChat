@@ -141,7 +141,7 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
   const formId = 'mcp-server-form';
   const heading = localize(isEditMode ? 'com_ui_edit_mcp_server' : 'com_ui_add_mcp_server');
 
-  useSaveShortcut(formRef, true);
+  useSaveShortcut(formRef, true, isSubmitting);
 
   let state: SaveState = 'saved';
   if (isSubmitting) {

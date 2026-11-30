@@ -125,7 +125,7 @@ function ScheduleEditor({
     [view.agentsMap],
   );
 
-  useSaveShortcut(formRef, !readOnly);
+  useSaveShortcut(formRef, !readOnly, f.isLoading);
 
   let state: SaveState = 'saved';
   if (readOnly) {
