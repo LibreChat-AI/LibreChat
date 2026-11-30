@@ -1,6 +1,7 @@
 import type { TMessageTrigger } from 'librechat-data-provider';
 import type { ScheduledTokenContext } from '~/schedules/context';
 import type { Delivery, RunTrigger } from './trigger';
+import type { ExecutionPrincipal } from './principal';
 import type { AgentRunProtocol } from '../envelope';
 import { readScheduleFireContext } from '~/schedules/trigger';
 import { toDelivery, readRunTrigger } from './trigger';
@@ -12,12 +13,7 @@ import { toDetail } from '../events/turn';
  */
 export const SUBSCRIPTION_SOURCE = 'subscription';
 
-/** The user whose authority a run exercises. */
-export interface ExecutionPrincipal {
-  readonly userId: string;
-  readonly tenantId?: string;
-  readonly role?: string;
-}
+export type { ExecutionPrincipal } from './principal';
 
 /** Why the run exists, as established by the server at its entry point. */
 export type ExecutionSource =
