@@ -1,8 +1,9 @@
 import { Run } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import type { SteerRunContext } from './steering/request';
+import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 type CompactionStore = Pick<IJobStoreV2, 'getJob' | 'updateQueuedCompaction'>;
@@ -112,7 +113,7 @@ export async function queueCompaction({
 }
 
 export async function handleQueuedCompactionRequest(
-  req: Request,
+  req: ServerRequest,
   res: Response,
   store: CompactionStore,
   checkAgentAccess: (run: SteerRunContext) => Promise<boolean>,
