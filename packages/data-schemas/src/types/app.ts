@@ -111,6 +111,7 @@ export interface AppConfig {
   twoFactor?: TCustomConfig['twoFactor'];
   registration?: TCustomConfig['registration'];
   /** Changing the registered email address */
+  nameChange?: TCustomConfig['nameChange'];
   emailChange?: TCustomConfig['emailChange'];
   /** Passkey enrollment configuration */
   passkeys?: TCustomConfig['passkeys'];

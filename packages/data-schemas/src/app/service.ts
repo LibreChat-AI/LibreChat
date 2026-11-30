@@ -237,6 +237,7 @@ export const AppService = async (params?: {
     fileListLimit: config.fileListLimit,
     projects,
     registration,
+    nameChange: config.nameChange,
     emailChange,
     passkeys: config.passkeys,
     twoFactor: config.twoFactor,

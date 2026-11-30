@@ -4399,6 +4399,7 @@ export type TStartupConfig = {
   passwordResetEnabled: boolean;
   twoFactorAuthenticationRequired?: boolean;
   emailEnabled: boolean;
+  allowNameChange?: boolean;
   allowEmailChange: boolean;
   showBirthdayIcon: boolean;
   helpAndFaqURL: string;
@@ -5169,6 +5170,15 @@ export const defaultTwoFactorLifetimes = {
 
 const tokenLifetimeSeconds = z.number().int().positive().safe();
 
+export const nameChangeEnabled = (settings?: { enabled?: boolean }) => settings?.enabled ?? false;
+
+export const displayNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .regex(/^[\p{L}\p{M}\p{N}\p{Zs}.'’ʼ-]+$/u);
+
 export const configSchema = z.object({
   persistence: persistenceConfigSchema,
   version: z.string(),
@@ -5448,6 +5458,7 @@ export const configSchema = z.object({
     .default({ socialLogins: defaultSocialLogins }),
   /** Changing the registered email address. An unset field falls back to its env var, then the
    *  documented default, so an existing deployment keeps the behavior it has today. */
+  nameChange: z.object({ enabled: z.boolean().optional() }).optional(),
   emailChange: z
     .object({
       /** `ALLOW_EMAIL_CHANGE` when unset; enabled when neither is given. */

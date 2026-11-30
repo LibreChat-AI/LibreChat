@@ -31,6 +31,7 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
     name: {
       type: String,
     },
+    nameUserSet: { type: Boolean, select: false },
     username: {
       type: String,
       lowercase: true,
