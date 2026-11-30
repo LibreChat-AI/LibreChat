@@ -226,6 +226,24 @@ describe('Message Operations', () => {
     },
   );
 
+  it('expires temporary deletion journal entries with the conversation', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    const expiredAt = new Date(Date.now() + 86_400_000);
+    await mongoose.models.Conversation.create({
+      ...scope,
+      expiredAt,
+      endpoint: EModelEndpoint.agents,
+    });
+    const messageId = uuidv4();
+    await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
+    const records = mongoose.connection.collection('messageDeletionJournal');
+    expect(await records.findOne({ expiredAt })).toMatchObject({ done: true });
+    expect(await records.indexes()).toContainEqual(
+      expect.objectContaining({ key: { expiredAt: 1 }, expireAfterSeconds: 0 }),
+    );
+  });
+
   it('finishes deletion if a shared link disappears during grant repair', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
@@ -309,14 +327,15 @@ describe('Message Operations', () => {
     expect(await Message.exists({ ...scope, messageId: target.messageId })).toBeNull();
     await saveMessage({ userId: scope.user }, { ...target, endpoint, text: 'late snapshot' });
     expect(await Message.exists({ ...scope, messageId: target.messageId })).toBeNull();
-    const entries = await mongoose.connection
-      .collection('messageDeletionJournal')
-      .find({ parent: Constants.NO_PARENT })
-      .toArray();
-    expect(entries.some((entry) => entry._id.toString().includes(target.messageId))).toBe(true);
-    expect(
-      entries.every((entry) => Object.keys(entry).sort().join(',') === '_id,done,parent,source'),
-    ).toBe(true);
+    const entry = await mongoose.connection
+      .collection<{ _id: string }>('messageDeletionJournal')
+      .findOne({ _id: JSON.stringify([null, scope.user, scope.conversationId, target.messageId]) });
+    expect(entry).toEqual({
+      _id: expect.any(String),
+      done: true,
+      parent: Constants.NO_PARENT,
+      source: expect.anything(),
+    });
   });
 
   it('keeps a previously hidden branch private when promoting a root changes its depth', async () => {

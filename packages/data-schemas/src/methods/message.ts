@@ -4549,6 +4549,8 @@ export function createMessageMethods(
       row.parentMessageId === messageId
         ? Constants.NO_PARENT
         : (row.parentMessageId ?? Constants.NO_PARENT);
+    const expires = stored?.expiredAt ?? conversation?.expiredAt ?? entry?.expiredAt;
+    if (expires) await journal.ensureExpiration();
     // Remove public grants before removing their source. A retry can still find the row.
     await fence?.();
     // Serialize durable publications with the tree edit on the same conversation document.
@@ -4642,12 +4644,7 @@ export function createMessageMethods(
     const edge = await journal.resolve(messageId, parentMessageId);
     const parent = edge.deleted ? parentMessageId : (edge.parent ?? parentMessageId);
     await fence?.();
-    await journal.mark(
-      messageId,
-      parent,
-      row._id,
-      stored?.expiredAt ?? conversation?.expiredAt ?? entry?.expiredAt,
-    );
+    await journal.mark(messageId, parent, row._id, expires);
     await mongoose.models.Conversation.updateOne(
       scope,
       {

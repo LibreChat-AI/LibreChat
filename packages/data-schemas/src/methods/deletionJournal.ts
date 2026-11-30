@@ -12,6 +12,7 @@ type Entry = {
   parent?: string;
 };
 type Journal = {
+  ensureExpiration(): Promise<void>;
   mark(id: string, parent: string, source: Types.ObjectId, expiredAt?: Date | null): Promise<void>;
   read(id: string): Promise<Entry | null>;
   finish(id: string): Promise<void>;
@@ -22,6 +23,7 @@ type Journal = {
   ): Promise<{ deleted: true } | { deleted: false; parent?: string | null }>;
 };
 type Store = typeof import('mongoose');
+const ttlIndexes = new WeakMap<object, Promise<string>>();
 
 /** Only identifiers are persisted. The collection's unique primary key scopes every entry. */
 export function deletionJournal(mongoose: Store, scope: Scope): Journal {
@@ -29,18 +31,29 @@ export function deletionJournal(mongoose: Store, scope: Scope): Journal {
   const partition = [tenantStorage.getStore()?.tenantId ?? null, scope.user, scope.conversationId];
   const key = (id?: string) => JSON.stringify(id == null ? partition : [...partition, id]);
   return {
+    async ensureExpiration() {
+      const database = mongoose.connection.db;
+      if (!database) throw new Error('Message deletion journal unavailable');
+      let ready = ttlIndexes.get(database);
+      if (!ready) {
+        ready = buildIndexWithRetry(
+          () => records.createIndex({ expiredAt: 1 }, { expireAfterSeconds: 0 }),
+          'messageDeletionJournal.expiredAt',
+          { peerBuildDeadlineMs: 2000 },
+        ).catch((error) => {
+          ttlIndexes.delete(database);
+          throw error;
+        });
+        ttlIndexes.set(database, ready);
+      }
+      await ready;
+    },
     async mark(
       id: string,
       parent: string,
       source: Types.ObjectId,
       expiredAt?: Date | null,
     ): Promise<void> {
-      if (expiredAt) {
-        await buildIndexWithRetry(
-          () => records.createIndex({ expiredAt: 1 }, { expireAfterSeconds: 0 }),
-          'messageDeletionJournal.expiredAt',
-        );
-      }
       await records.updateOne(
         { _id: key(id) },
         { $setOnInsert: { parent, source, ...(expiredAt && { expiredAt }) } },

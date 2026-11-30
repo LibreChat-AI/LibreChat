@@ -175,6 +175,7 @@ export async function grantCreationPermissions(
       grantedBy: userId,
       expiredAt: expiredAt ?? undefined,
     });
+    await fence?.();
   } catch (err) {
     logger.error('[grantCreationPermissions] OWNER grant failed, deleting SharedLink', {
       resourceId,
@@ -198,6 +199,7 @@ export async function grantCreationPermissions(
         grantedBy: userId,
         expiredAt: expiredAt ?? undefined,
       });
+      await fence?.();
     } catch (err) {
       logger.error('[grantCreationPermissions] PUBLIC VIEWER grant failed, cleaning up', {
         resourceId,
