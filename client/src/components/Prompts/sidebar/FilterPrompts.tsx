@@ -3,6 +3,7 @@ import { useAtom } from 'jotai';
 import { ListFilter, User, Share2 } from 'lucide-react';
 import { Dropdown, FilterInput } from '@librechat/client';
 import { SystemRoles, SystemCategories } from 'librechat-data-provider';
+import type { AutoSend } from '../buttons/AutoSendPrompt';
 import type { Option } from '~/common';
 import { useLocalize, useCategories, useDebounce, useAuthContext } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -18,9 +19,12 @@ export default function FilterPrompts({
   className = '',
   dropdownClassName = '',
   children,
+  autoSend,
 }: {
   className?: string;
   dropdownClassName?: string;
+  /** The auto-send preference from the host; the toggle is left out without it. */
+  autoSend?: AutoSend;
   /** Panel-specific controls that sit under the search, e.g. the auto-send toggle */
   children?: React.ReactNode;
 }) {
@@ -117,7 +121,7 @@ export default function FilterPrompts({
           <CreatePromptButton />
         ) : (
           <div className="flex shrink-0 items-center gap-2">
-            <AutoSendPrompt />
+            {autoSend && <AutoSendPrompt {...autoSend} />}
             <CreatePromptButton />
           </div>
         )
@@ -125,7 +129,7 @@ export default function FilterPrompts({
       admin={
         workspace ? (
           <>
-            <AutoSendPrompt />
+            {autoSend && <AutoSendPrompt {...autoSend} />}
             {user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />}
           </>
         ) : (

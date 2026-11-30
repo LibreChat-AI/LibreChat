@@ -1,18 +1,20 @@
-import { useRecoilState } from 'recoil';
 import { ExpandingToggle } from '~/components/ui';
 import { useLocalize } from '~/hooks';
-import store from '~/store';
+
+/** The app-wide auto-send preference, supplied by the host that renders the prompts panel. */
+export interface AutoSend {
+  pressed: boolean;
+  onPressedChange: (pressed: boolean) => void;
+}
 
 /** Whether picking a prompt sends it straight away. */
-export default function AutoSendPrompt() {
+export default function AutoSendPrompt({ pressed, onPressedChange }: AutoSend) {
   const localize = useLocalize();
-  const [autoSendPrompts, setAutoSendPrompts] = useRecoilState<boolean>(store.autoSendPrompts);
-
   return (
     <ExpandingToggle
       label={localize('com_nav_auto_send_prompts')}
-      pressed={autoSendPrompts}
-      onPressedChange={setAutoSendPrompts}
+      pressed={pressed}
+      onPressedChange={onPressedChange}
     />
   );
 }

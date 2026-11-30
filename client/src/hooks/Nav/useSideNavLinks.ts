@@ -26,7 +26,7 @@ import {
   useGetAgentsConfig,
   useHasAccess,
 } from '~/hooks';
-import { PromptsAccordion } from '~/components/Prompts';
+import PromptsPanel from '~/components/SidePanel/Prompts/Panel';
 import { SkillsAccordion } from '~/components/Skills';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 
@@ -184,7 +184,7 @@ export default function useSideNavLinks({
         label: '',
         icon: NotebookPen,
         id: 'prompts',
-        Component: PromptsAccordion,
+        Component: PromptsPanel,
       });
     }
 
