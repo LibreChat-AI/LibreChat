@@ -1,13 +1,10 @@
-import { useId, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Eye, ExternalLink } from 'lucide-react';
+import { useMemo } from 'react';
 import { Controller, useFormContext } from 'react-hook-form';
-import { Button, Label, TooltipAnchor, ControlCombobox } from '@librechat/client';
+import { Button, Label, ControlCombobox } from '@librechat/client';
 import type {
   TPromptGroup,
   PromptSelection,
   TPromptGroupSource,
-  TResolvedPromptResponse,
   LangfuseAgentInstructionsPromptSelection,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -19,15 +16,16 @@ import {
   isRestrictedInstructionsPrompt,
   getPreviewDisabledReason,
   getRevisionsLoadErrorKey,
+  getPreviewSelection,
   isLangfuseSelection,
   selectionValue,
   getHttpStatus,
 } from './instructionsPromptUtils';
 import { useGetAllPromptGroups, useGetPromptGroupRevisions } from '~/data-provider';
-import PreviewPrompt from '~/components/Prompts/dialogs/PreviewPrompt';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { PromptSourceBadge } from '~/components/Prompts/display';
 import { useLocalize } from '~/hooks';
+import Preview from './Preview';
 
 export const fieldWrapperClass =
   'flex h-9 items-center rounded-lg border border-border-light bg-surface-secondary px-3 text-sm text-text-secondary';
@@ -88,105 +86,6 @@ function formatDisabledVersionLabel(
   return localize('com_ui_version_var', { 0: String(selection.version) });
 }
 
-/** Read-only preview of the live selection: the raw template, with no Use action. */
-function PreviewButton({
-  group,
-  selection,
-  disabledReason,
-  versionLabel,
-}: {
-  group: TPromptGroup | undefined;
-  selection?: PromptSelection;
-  disabledReason: TranslationKeys | null;
-  versionLabel: string;
-}) {
-  const localize = useLocalize();
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const reasonId = useId();
-  const isDisabled = disabledReason != null || group == null;
-  const label = localize('com_agents_instructions_prompt_preview');
-
-  const getVersionLabel = (resolved: TResolvedPromptResponse | undefined) => {
-    if (selection != null && selection.type !== 'production') {
-      return versionLabel;
-    }
-    // Langfuse Production resolves live, so its version is known only after the read.
-    if (resolved?.source === 'langfuse') {
-      return localize('com_agents_instructions_prompt_production_version', {
-        0: String(resolved.version),
-      });
-    }
-    // Native Production reaches here only when the version list marks no revision as Production.
-    return localize('com_ui_production');
-  };
-
-  return (
-    <>
-      <TooltipAnchor
-        description={disabledReason != null ? localize(disabledReason) : label}
-        side="top"
-        render={
-          <Button
-            ref={triggerRef}
-            type="button"
-            variant="outline"
-            size="icon"
-            className="size-9 shrink-0"
-            aria-label={label}
-            // aria-disabled, not disabled: keeps the button focusable so the tooltip explains why.
-            aria-disabled={isDisabled || undefined}
-            aria-describedby={disabledReason != null ? reasonId : undefined}
-            aria-haspopup="dialog"
-            onClick={() => {
-              if (isDisabled) {
-                return;
-              }
-              setOpen(true);
-            }}
-          >
-            <Eye className="size-4" aria-hidden="true" />
-          </Button>
-        }
-      />
-      {disabledReason != null && (
-        <span id={reasonId} className="sr-only">
-          {localize(disabledReason)}
-        </span>
-      )}
-      {group != null && (
-        <PreviewPrompt
-          group={group}
-          open={open}
-          onOpenChange={setOpen}
-          selection={selection}
-          showActions={false}
-          substituteVariables={false}
-          getVersionLabel={getVersionLabel}
-          onCloseAutoFocus={() => {
-            requestAnimationFrame(() => {
-              triggerRef.current?.focus({ preventScroll: true });
-            });
-          }}
-          footer={
-            <div className="flex justify-end px-1 pb-1 sm:px-2">
-              <Link
-                to={`/prompts/${encodeURIComponent(group._id ?? '')}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-link hover:text-link-hover inline-flex items-center gap-1 text-sm hover:underline"
-              >
-                <ExternalLink className="size-3.5" aria-hidden="true" />
-                {localize('com_agents_instructions_prompt_open')}
-              </Link>
-            </div>
-          }
-        />
-      )}
-    </>
-  );
-}
-
 function VersionSelect({
   groupId,
   source,
@@ -230,18 +129,10 @@ function VersionSelect({
   } else if (revisionsQuery.isError || !revisionsListed) {
     revisionsState = 'error';
   }
-  // The listing's cached Production text can be older than this fresh version list, so the
-  // preview reads the revision the list marks as Production.
-  const productionRevision = revisionsListed
-    ? revisionsData.revisions.find(
-        (revision) => revision.source === 'native' && revision.isProduction,
-      )
-    : undefined;
-  const previewSelection: PromptSelection | undefined =
-    productionRevision?.source === 'native' &&
-    (selection == null || selection.type === 'production')
-      ? { type: 'exact', promptId: productionRevision.promptId }
-      : selection;
+  const previewSelection = getPreviewSelection(
+    revisionsListed ? revisionsData : undefined,
+    selection,
+  );
   const previewDisabledReason = getPreviewDisabledReason({
     groupId,
     restricted,
@@ -309,27 +200,23 @@ function VersionSelect({
   }
 
   return (
-    <div className="flex min-w-0 flex-col">
-      <Label id="instructions-prompt-version-label" variant="section" className="mb-1 block">
-        {localize('com_agents_instructions_prompt_version_label')}
-      </Label>
-      <div className="flex min-w-0 items-start gap-1.5">
+    <>
+      <div className="flex min-w-0 flex-col">
+        <Label id="instructions-prompt-version-label" variant="section" className="mb-1 block">
+          {localize('com_agents_instructions_prompt_version_label')}
+        </Label>
         {/* `aria-labelledby`, not `htmlFor`: no state here renders a labelable control. */}
-        <div
-          role="group"
-          aria-labelledby="instructions-prompt-version-label"
-          className="min-w-0 flex-1"
-        >
+        <div role="group" aria-labelledby="instructions-prompt-version-label" className="min-w-0">
           {content}
         </div>
-        <PreviewButton
-          group={group}
-          selection={previewSelection}
-          disabledReason={previewDisabledReason}
-          versionLabel={selectedOption?.label ?? ''}
-        />
       </div>
-    </div>
+      <Preview
+        reason={previewDisabledReason}
+        group={group}
+        selection={previewSelection}
+        versionLabel={selectedOption?.label ?? ''}
+      />
+    </>
   );
 }
 
@@ -460,7 +347,7 @@ export default function InstructionsPromptFields() {
         }
 
         return (
-          <div className="grid grid-cols-2 gap-2">
+          <div className="flex flex-col gap-2">
             <div className="flex min-w-0 flex-col">
               <Label id="instructions-prompt-group-label" variant="section" className="mb-1 block">
                 {localize('com_ui_prompt')}
@@ -469,22 +356,6 @@ export default function InstructionsPromptFields() {
               <div role="group" aria-labelledby="instructions-prompt-group-label">
                 {groupField}
               </div>
-              {linkedGroupMissing && (
-                <span
-                  className="text-text-secondary mt-1 text-xs transition duration-300 ease-in-out"
-                  role="note"
-                >
-                  {localize('com_agents_instructions_prompt_not_found')}
-                </span>
-              )}
-              {isDisabledLangfuseLink && (
-                <span
-                  className="text-text-secondary mt-1 text-xs transition duration-300 ease-in-out"
-                  role="note"
-                >
-                  {localize('com_agents_instructions_prompt_source_disabled')}
-                </span>
-              )}
               {error && (
                 <span
                   className="text-text-destructive mt-1 text-xs transition duration-300 ease-in-out"

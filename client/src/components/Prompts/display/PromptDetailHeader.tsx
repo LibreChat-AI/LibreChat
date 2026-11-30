@@ -2,6 +2,7 @@ import { format } from 'date-fns';
 import { TooltipAnchor } from '@librechat/client';
 import { User, Calendar, EarthIcon, BarChart3, Cloud } from 'lucide-react';
 import type { TPromptGroup } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import { useLocalize, useAuthContext } from '~/hooks';
 import CategoryIcon from '../utils/CategoryIcon';
 import { isExternalPromptGroup } from '~/utils';
@@ -10,9 +11,11 @@ interface PromptDetailHeaderProps {
   group: TPromptGroup;
   /** Names the shown revision, for example "Production (Version 3)". */
   versionLabel?: string;
+  /** Links shown at the end of the metadata row, for example "Open in Langfuse". */
+  links?: ReactNode;
 }
 
-const PromptDetailHeader = ({ group, versionLabel }: PromptDetailHeaderProps) => {
+const PromptDetailHeader = ({ group, versionLabel, links }: PromptDetailHeaderProps) => {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const formattedDate = group.createdAt ? format(new Date(group.createdAt), 'MMM d, yyyy') : null;
@@ -86,6 +89,9 @@ const PromptDetailHeader = ({ group, versionLabel }: PromptDetailHeaderProps) =>
               <BarChart3 className="h-3 w-3" aria-hidden="true" />
               {localize('com_ui_usage')}: {group.numberOfGenerations}
             </span>
+          )}
+          {links != null && (
+            <span className="ms-auto flex flex-wrap items-center gap-3 text-sm">{links}</span>
           )}
         </div>
       </div>

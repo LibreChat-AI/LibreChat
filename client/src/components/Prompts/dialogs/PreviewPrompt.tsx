@@ -18,7 +18,7 @@ const PreviewPrompt = ({
   showActions,
   substituteVariables,
   getVersionLabel,
-  footer,
+  headerLinks,
 }: {
   group: TPromptGroup;
   /** The chat composer's index, forwarded to `PromptDetails` so its Use
@@ -33,8 +33,8 @@ const PreviewPrompt = ({
   showActions?: boolean;
   substituteVariables?: boolean;
   getVersionLabel?: (resolved: TResolvedPromptResponse | undefined) => string;
-  /** Rendered below the prompt details, for example a link to the prompt. */
-  footer?: ReactNode;
+  /** Links added to the header after the Langfuse link, for example "Open in Prompts". */
+  headerLinks?: ReactNode;
 }) => {
   const localize = useLocalize();
   return (
@@ -51,9 +51,9 @@ const PreviewPrompt = ({
           showActions={showActions}
           substituteVariables={substituteVariables}
           getVersionLabel={getVersionLabel}
+          headerLinks={headerLinks}
           onUsePrompt={() => onOpenChange(false)}
         />
-        {footer}
       </OGDialogContent>
     </OGDialog>
   );

@@ -170,6 +170,22 @@ describe('PromptDetails', () => {
     ).toHaveAttribute('href', 'https://cloud.langfuse.test/project/project-1/prompts/greeting');
   });
 
+  it('puts the Langfuse link in the header, once, and keeps the version line without it', async () => {
+    mockUser = { id: 'admin-1', role: SystemRoles.ADMIN };
+    resolvePromptGroup.mockResolvedValue(langfuseResolved());
+    renderDetails(makeGroup({ source: 'langfuse', productionPrompt: null }));
+
+    const links = await screen.findAllByRole('link', { name: 'com_ui_prompt_open_in_langfuse' });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveTextContent('com_ui_langfuse');
+    expect(links[0]).toHaveAttribute('target', '_blank');
+    // The header's metadata row holds the link, ahead of the prompt text.
+    const text = screen.getByText(/Live Langfuse text/);
+    expect(links[0].compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const versionLine = screen.getByText('com_ui_prompt_version {"0":3} · production, latest');
+    expect(versionLine.parentElement?.querySelector('a')).toBeNull();
+  });
+
   it('hides the Open in Langfuse link for a regular user, for whom the server strips sourceUrl', async () => {
     const resolvedWithoutSourceUrl: TResolvedLangfusePrompt = {
       ...langfuseResolved(),

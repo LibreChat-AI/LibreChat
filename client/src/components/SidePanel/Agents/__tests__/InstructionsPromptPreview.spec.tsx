@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { request } from 'librechat-data-provider';
 import { useForm, FormProvider } from 'react-hook-form';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
+import { render, screen, waitFor, within, fireEvent, act } from '@testing-library/react';
 import type {
   TPrompt,
   TPromptGroup,
@@ -89,8 +89,14 @@ const langfuseResolved = (version: number, text: string): TResolvedLangfusePromp
 /** Routes each GET by URL, so a test can assert on the exact request a preview makes. */
 let getSpy: jest.SpyInstance;
 
-function routeRequests(groups: TPromptGroup[]) {
+type Route = (url: string) => Promise<unknown> | undefined;
+
+function routeRequests(groups: TPromptGroup[], override?: Route) {
   getSpy = jest.spyOn(request, 'get').mockImplementation((url: string) => {
+    const overridden = override?.(url);
+    if (overridden != null) {
+      return overridden;
+    }
     if (url.endsWith('/api/prompts/all')) {
       return Promise.resolve(groups);
     }
@@ -110,7 +116,10 @@ function routeRequests(groups: TPromptGroup[]) {
       return Promise.resolve(langfuseResolved(4, 'Langfuse v4 text'));
     }
     if (url.endsWith('/groups/group2/resolve')) {
-      return Promise.resolve(langfuseResolved(5, 'Langfuse production text'));
+      return Promise.resolve({
+        ...langfuseResolved(5, 'Langfuse production text'),
+        sourceUrl: 'https://langfuse.example/prompts/triage',
+      });
     }
     return Promise.reject(new Error(`unexpected request ${url}`));
   });
@@ -153,12 +162,16 @@ function renderFields(
   );
 }
 
+const previewSlot = () => screen.findByRole('group', { name: 'com_ui_preview' });
+const queryPreviewSlot = () => screen.queryByRole('group', { name: 'com_ui_preview' });
+
 async function openPreview() {
-  const button = await screen.findByRole('button', { name: previewLabel });
-  await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
-  fireEvent.click(button);
+  fireEvent.click(await screen.findByRole('button', { name: previewLabel }));
   return screen.findByRole('dialog');
 }
+
+const nativeLink = (selection: object = { type: 'production' }) =>
+  ({ source: 'native', groupId: 'group1', selection }) as AgentForm['instructionsPrompt'];
 
 beforeEach(() => {
   mockLangfuseEnabled = false;
@@ -168,64 +181,64 @@ afterEach(() => {
   getSpy.mockRestore();
 });
 
-describe('Instructions prompt preview', () => {
-  it('requests no prompt content before the preview opens', async () => {
+describe('Instructions prompt preview slot', () => {
+  it('shows a placeholder with no buttons before a prompt is picked', async () => {
     routeRequests([nativeGroup]);
-    renderFields({
-      source: 'native',
-      groupId: 'group1',
-      selection: { type: 'exact', promptId: 'p1' },
-    });
+    renderFields(null);
 
-    const button = await screen.findByRole('button', { name: previewLabel });
-    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
-
-    expect(requestedUrls().some((url) => url.includes('/api/prompts?groupId'))).toBe(false);
-    expect(requestedUrls().some((url) => url.includes('/resolve'))).toBe(false);
+    const slot = await previewSlot();
+    await waitFor(() =>
+      expect(slot).toHaveTextContent('com_agents_instructions_prompt_preview_no_group'),
+    );
+    expect(within(slot).queryAllByRole('button')).toHaveLength(0);
   });
 
-  it('shows the live unsaved selection as a raw template, read-only, with a link to the prompt', async () => {
+  it('shows a spinner in the card frame while the versions load', async () => {
+    routeRequests([nativeGroup], (url) =>
+      url.endsWith('/revisions') ? new Promise(() => {}) : undefined,
+    );
+    renderFields(nativeLink());
+
+    const slot = await previewSlot();
+    await waitFor(() => expect(slot).toHaveTextContent('com_ui_loading'));
+    expect(within(slot).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('loads the selected revision as a raw template as soon as it is picked', async () => {
+    routeRequests([nativeGroup]);
+    renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
+
+    const slot = await previewSlot();
+    await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+    expect(slot).toHaveTextContent('{{current_user}}');
+    expect(slot).not.toHaveTextContent('Ada');
+    expect(within(slot).getByRole('button', { name: 'com_ui_copy_to_clipboard' })).toBeVisible();
+    expect(within(slot).getByRole('button', { name: previewLabel })).toBeVisible();
+  });
+
+  it('follows an unsaved selection change', async () => {
     routeRequests([nativeGroup]);
     let methods: UseFormReturn<AgentForm> | undefined;
-    renderFields(
-      { source: 'native', groupId: 'group1', selection: { type: 'production' } },
-      (m) => {
-        methods = m;
-      },
-    );
-
-    await screen.findByRole('button', { name: previewLabel });
-    await act(async () => {
-      methods!.setValue('instructionsPrompt', {
-        source: 'native',
-        groupId: 'group1',
-        selection: { type: 'exact', promptId: 'p1' },
-      });
+    renderFields(nativeLink(), (m) => {
+      methods = m;
     });
 
-    const dialog = await openPreview();
+    const slot = await previewSlot();
+    await waitFor(() => expect(slot).toHaveTextContent('Production text for'));
+    await act(async () => {
+      methods!.setValue('instructionsPrompt', nativeLink({ type: 'exact', promptId: 'p1' }));
+    });
 
-    await waitFor(() => expect(dialog).toHaveTextContent('Version one for'));
-    expect(dialog).toHaveTextContent('{{current_user}}');
-    expect(dialog).not.toHaveTextContent('Ada');
-    expect(dialog).toHaveTextContent('com_ui_version_var:{"0":"1"}');
-    expect(screen.queryByRole('button', { name: 'com_ui_use_prompt' })).not.toBeInTheDocument();
-
-    const link = screen.getByRole('link', { name: 'com_agents_instructions_prompt_open' });
-    expect(link).toHaveAttribute('href', '/prompts/group1');
-    expect(link).toHaveAttribute('target', '_blank');
-    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
   });
 
   it('reads native Production from the revision the version list marks, not the cached group', async () => {
     routeRequests([{ ...nativeGroup, productionPrompt: { prompt: 'Stale listing text' } }]);
-    renderFields({ source: 'native', groupId: 'group1', selection: { type: 'production' } });
+    renderFields(nativeLink());
 
-    const dialog = await openPreview();
-
-    await waitFor(() => expect(dialog).toHaveTextContent('Production text for'));
-    expect(dialog).not.toHaveTextContent('Stale listing text');
-    expect(dialog).toHaveTextContent('com_agents_instructions_prompt_production_version:{"0":"2"}');
+    const slot = await previewSlot();
+    await waitFor(() => expect(slot).toHaveTextContent('Production text for'));
+    expect(slot).not.toHaveTextContent('Stale listing text');
     expect(requestedUrls().some((url) => url.includes('/api/prompts?groupId=group1'))).toBe(true);
   });
 
@@ -238,48 +251,146 @@ describe('Instructions prompt preview', () => {
       selection: { type: 'exact', version: 4 },
     });
 
-    const dialog = await openPreview();
-
-    await waitFor(() => expect(dialog).toHaveTextContent('Langfuse v4 text'));
+    const slot = await previewSlot();
+    await waitFor(() => expect(slot).toHaveTextContent('Langfuse v4 text'));
     expect(requestedUrls()).toContain('/api/prompts/groups/group2/resolve?version=4');
   });
 
-  it('labels Langfuse Production with the version it resolved to', async () => {
-    mockLangfuseEnabled = true;
-    routeRequests([langfuseGroup]);
-    renderFields({ source: 'langfuse', groupId: 'group2', selection: { type: 'production' } });
+  it('keeps a text-load error inside the card, with Retry', async () => {
+    routeRequests([nativeGroup], (url) =>
+      url.includes('/api/prompts?groupId=group1') ? Promise.reject(new Error('down')) : undefined,
+    );
+    renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
 
-    const dialog = await openPreview();
-
-    await waitFor(() => expect(dialog).toHaveTextContent('Langfuse production text'));
-    expect(dialog).toHaveTextContent('com_agents_instructions_prompt_production_version:{"0":"5"}');
+    const slot = await previewSlot();
+    expect(await within(slot).findByRole('button', { name: 'com_ui_retry' })).toBeVisible();
+    expect(within(slot).queryByRole('button', { name: previewLabel })).not.toBeInTheDocument();
   });
 
-  it('resolves Langfuse again on each open', async () => {
-    mockLangfuseEnabled = true;
-    routeRequests([langfuseGroup]);
-    renderFields({ source: 'langfuse', groupId: 'group2', selection: { type: 'production' } });
-    const resolveCount = () => requestedUrls().filter((url) => url.endsWith('/resolve')).length;
+  it('offers no Retry for a blocked revision', async () => {
+    routeRequests([nativeGroup], (url) =>
+      url.includes('/api/prompts?groupId=group1')
+        ? Promise.resolve([{ ...prompt('p1', 'Blocked'), contentFilterBlocked: true }])
+        : undefined,
+    );
+    renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
 
-    let dialog = await openPreview();
-    await waitFor(() => expect(dialog).toHaveTextContent('Langfuse production text'));
-    expect(resolveCount()).toBe(1);
-
-    fireEvent.keyDown(dialog, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-
-    dialog = await openPreview();
-    await waitFor(() => expect(dialog).toHaveTextContent('Langfuse production text'));
-    expect(resolveCount()).toBe(2);
+    const slot = await previewSlot();
+    expect(await within(slot).findByRole('alert')).toBeVisible();
+    expect(within(slot).queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 
-  it('returns focus to the preview button when the dialog closes', async () => {
-    routeRequests([nativeGroup]);
-    renderFields({ source: 'native', groupId: 'group1', selection: { type: 'production' } });
+  it('shows the versions load error in the placeholder, leaving Retry to the Version field', async () => {
+    routeRequests([nativeGroup], (url) =>
+      url.endsWith('/groups/group1/revisions') ? Promise.reject(new Error('down')) : undefined,
+    );
+    renderFields(nativeLink());
 
-    const dialog = await openPreview();
-    fireEvent.keyDown(dialog, { key: 'Escape' });
+    const slot = await previewSlot();
+    await waitFor(() =>
+      expect(slot).toHaveTextContent('com_agents_instructions_prompt_preview_load_error'),
+    );
+    expect(within(slot).queryAllByRole('button')).toHaveLength(0);
+    expect(screen.getAllByRole('button', { name: 'com_ui_retry' })).toHaveLength(1);
+  });
 
-    await waitFor(() => expect(screen.getByRole('button', { name: previewLabel })).toHaveFocus());
+  describe('link problems replace the section with a note', () => {
+    it('restricted: a neutral note with the title and description', async () => {
+      routeRequests([nativeGroup]);
+      renderFields({ source: 'native', restricted: true } as AgentForm['instructionsPrompt']);
+
+      const note = await screen.findByRole('note');
+      expect(note).toHaveTextContent('com_agents_instructions_prompt_restricted_title');
+      expect(note).toHaveTextContent('com_agents_instructions_prompt_restricted_description');
+      expect(note.className).toContain('status-neutral');
+      expect(queryPreviewSlot()).not.toBeInTheDocument();
+    });
+
+    it('Langfuse off: a warning with the disabled-source text', async () => {
+      routeRequests([langfuseGroup]);
+      renderFields({ source: 'langfuse', groupId: 'group2', selection: { type: 'production' } });
+
+      const note = await screen.findByRole('note');
+      expect(note).toHaveTextContent('com_agents_instructions_prompt_source_disabled');
+      expect(note.className).toContain('status-warning');
+      expect(screen.getAllByRole('note')).toHaveLength(1);
+      expect(queryPreviewSlot()).not.toBeInTheDocument();
+    });
+
+    it('prompt not found: a warning, and no note under the Prompt field', async () => {
+      routeRequests([{ ...nativeGroup, _id: 'group_other' }]);
+      renderFields(nativeLink());
+
+      const note = await screen.findByRole('note');
+      expect(note).toHaveTextContent('com_agents_instructions_prompt_preview_not_found');
+      expect(screen.getAllByRole('note')).toHaveLength(1);
+      expect(queryPreviewSlot()).not.toBeInTheDocument();
+    });
+
+    it('version missing: a warning', async () => {
+      routeRequests([nativeGroup]);
+      renderFields(nativeLink({ type: 'exact', promptId: 'p_gone' }));
+
+      const note = await screen.findByRole('note');
+      expect(note).toHaveTextContent('com_agents_instructions_prompt_preview_version_missing');
+      expect(note.className).toContain('status-warning');
+      expect(queryPreviewSlot()).not.toBeInTheDocument();
+    });
+  });
+
+  describe('expand', () => {
+    it('opens the dialog with the same selection, read-only, with the Prompts link in the header', async () => {
+      routeRequests([nativeGroup]);
+      renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
+      const slot = await previewSlot();
+      await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+
+      const dialog = await openPreview();
+
+      await waitFor(() => expect(dialog).toHaveTextContent('Version one for'));
+      expect(dialog).toHaveTextContent('com_ui_version_var:{"0":"1"}');
+      expect(screen.queryByRole('button', { name: 'com_ui_use_prompt' })).not.toBeInTheDocument();
+      const link = within(dialog).getByRole('link', {
+        name: 'com_agents_instructions_prompt_open',
+      });
+      expect(link).toHaveTextContent('com_ui_prompts');
+      expect(link).toHaveAttribute('href', '/prompts/group1');
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    });
+
+    it('labels Langfuse Production with its resolved version and shows the Langfuse link once, in the header', async () => {
+      mockLangfuseEnabled = true;
+      routeRequests([langfuseGroup]);
+      renderFields({ source: 'langfuse', groupId: 'group2', selection: { type: 'production' } });
+      const slot = await previewSlot();
+      await waitFor(() => expect(slot).toHaveTextContent('Langfuse production text'));
+
+      const dialog = await openPreview();
+
+      await waitFor(() => expect(dialog).toHaveTextContent('Langfuse production text'));
+      expect(dialog).toHaveTextContent(
+        'com_agents_instructions_prompt_production_version:{"0":"5"}',
+      );
+      const links = within(dialog).getAllByRole('link', {
+        name: 'com_ui_prompt_open_in_langfuse',
+      });
+      expect(links).toHaveLength(1);
+      expect(links[0]).toHaveTextContent('com_ui_langfuse');
+      expect(links[0]).toHaveAttribute('href', 'https://langfuse.example/prompts/triage');
+      expect(dialog).toHaveTextContent('com_ui_prompt_version');
+    });
+
+    it('returns focus to the expand button when the dialog closes', async () => {
+      routeRequests([nativeGroup]);
+      renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
+      const slot = await previewSlot();
+      await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+
+      const dialog = await openPreview();
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+
+      await waitFor(() => expect(screen.getByRole('button', { name: previewLabel })).toHaveFocus());
+    });
   });
 });

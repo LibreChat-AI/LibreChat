@@ -63,6 +63,24 @@ export function isSelectionListed(
   );
 }
 
+/** Maps native Production to the revision the version list marks as Production. The prompt
+ *  listing's cached Production text can be older than this list, so a preview reads that exact
+ *  revision. Any other selection is returned as it is. */
+export function getPreviewSelection(
+  data: TPromptRevisionChoicesResponse | undefined,
+  selection: PromptSelection | undefined,
+): PromptSelection | undefined {
+  if (selection != null && selection.type !== 'production') {
+    return selection;
+  }
+  const production = data?.revisions.find(
+    (revision) => revision.source === 'native' && revision.isProduction,
+  );
+  return production?.source === 'native'
+    ? { type: 'exact', promptId: production.promptId }
+    : selection;
+}
+
 /** Appends the saved selection as "no longer available" if it matches no listed revision. */
 export function buildPromptVersionOptions(
   data: TPromptRevisionChoicesResponse,

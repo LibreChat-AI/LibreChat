@@ -1,4 +1,5 @@
 import { Button, Spinner } from '@librechat/client';
+import type { ReactNode } from 'react';
 import { getPromptResolveErrorMessage } from '~/utils';
 import PromptTextCard from './PromptTextCard';
 import { useLocalize } from '~/hooks';
@@ -11,6 +12,8 @@ interface PromptResolvedBodyProps {
   onRetry?: () => void;
   /** Replaces the Langfuse loading copy, for a native revision read. */
   loadingLabel?: string;
+  /** Passed to the text card once the text loads, for example an expand button. */
+  action?: ReactNode;
 }
 
 /**
@@ -24,6 +27,7 @@ const PromptResolvedBody = ({
   error,
   onRetry,
   loadingLabel,
+  action,
 }: PromptResolvedBodyProps) => {
   const localize = useLocalize();
 
@@ -51,7 +55,7 @@ const PromptResolvedBody = ({
     );
   }
 
-  return <PromptTextCard mainText={mainText} />;
+  return <PromptTextCard mainText={mainText} action={action} />;
 };
 
 export default PromptResolvedBody;

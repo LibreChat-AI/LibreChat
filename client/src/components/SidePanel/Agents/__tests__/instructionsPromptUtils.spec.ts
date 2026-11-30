@@ -6,6 +6,7 @@ import type { PreviewDisabledInput } from '../instructionsPromptUtils';
 import {
   isRestrictedInstructionsPrompt,
   getPreviewDisabledReason,
+  getPreviewSelection,
   isSelectionListed,
   buildPromptVersionOptions,
   getInstructionsPromptErrorCode,
@@ -377,5 +378,48 @@ describe('getPreviewDisabledReason', () => {
     expect(
       getPreviewDisabledReason({ ...ready, selection: { type: 'exact', promptId: 'p_gone' } }),
     ).toBe('com_agents_instructions_prompt_preview_version_missing');
+  });
+});
+
+describe('getPreviewSelection', () => {
+  const native: TPromptRevisionChoicesResponse = {
+    source: 'native',
+    groupId: 'g1',
+    revisions: [
+      { source: 'native', promptId: 'p2', version: 2, isProduction: true },
+      { source: 'native', promptId: 'p1', version: 1, isProduction: false },
+    ],
+  };
+
+  it('maps native Production to the revision the list marks as Production', () => {
+    expect(getPreviewSelection(native, { type: 'production' })).toEqual({
+      type: 'exact',
+      promptId: 'p2',
+    });
+    expect(getPreviewSelection(native, undefined)).toEqual({ type: 'exact', promptId: 'p2' });
+  });
+
+  it('keeps an exact selection as it is', () => {
+    const selection = { type: 'exact' as const, promptId: 'p1' };
+    expect(getPreviewSelection(native, selection)).toBe(selection);
+  });
+
+  it('keeps Production when no list is loaded or no revision is marked', () => {
+    expect(getPreviewSelection(undefined, { type: 'production' })).toEqual({ type: 'production' });
+    expect(
+      getPreviewSelection(
+        { ...native, revisions: [{ ...native.revisions[1] }] },
+        { type: 'production' },
+      ),
+    ).toEqual({ type: 'production' });
+  });
+
+  it('keeps Langfuse Production, which resolves live', () => {
+    const langfuse: TPromptRevisionChoicesResponse = {
+      source: 'langfuse',
+      groupId: 'g2',
+      revisions: [{ source: 'langfuse', version: 5 }],
+    };
+    expect(getPreviewSelection(langfuse, { type: 'production' })).toEqual({ type: 'production' });
   });
 });

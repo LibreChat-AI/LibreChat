@@ -40,24 +40,26 @@ jest.mock('~/Providers/AgentPanelContext', () => ({
   }),
 }));
 
-// The dialog itself is covered by `InstructionsPromptPreview.spec.tsx`; this stub shows what it received.
-jest.mock('~/components/Prompts/dialogs/PreviewPrompt', () => ({
+// The slot itself is covered by `InstructionsPromptPreview.spec.tsx`; this stub shows what it received.
+jest.mock('../Preview', () => ({
   __esModule: true,
   default: ({
-    open,
+    reason,
     group,
     selection,
   }: {
-    open: boolean;
-    group: { _id?: string };
+    reason: string | null;
+    group?: { _id?: string };
     selection?: unknown;
-  }) =>
-    open ? (
-      <div role="dialog" data-testid="prompt-preview">
-        {`${group._id}:${JSON.stringify(selection)}`}
-      </div>
-    ) : null,
+  }) => (
+    <div data-testid="preview-slot" data-reason={reason ?? ''}>
+      {`${group?._id ?? ''}:${JSON.stringify(selection)}`}
+    </div>
+  ),
 }));
+
+/** The reason the Preview slot received, or '' when it shows the prompt text. */
+const previewReason = () => screen.getByTestId('preview-slot').getAttribute('data-reason');
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, vars?: Record<string, unknown>) =>
@@ -422,7 +424,7 @@ describe('InstructionsPromptFields', () => {
       expect(options).toEqual(['group1', 'group2']);
     });
 
-    it('shows a disabled note next to the saved Langfuse link, keeping it and the picker usable', () => {
+    it('sends the Langfuse-off reason to the Preview slot, keeping the link and the picker usable', () => {
       mockGroupsQuery.data = [group({ _id: 'group2', source: 'langfuse', name: 'Langfuse group' })];
       render(
         <Harness
@@ -434,16 +436,15 @@ describe('InstructionsPromptFields', () => {
         />,
       );
 
-      expect(screen.getByRole('note')).toHaveTextContent(
-        'com_agents_instructions_prompt_source_disabled',
-      );
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_langfuse_disabled');
+      expect(screen.queryByRole('note')).not.toBeInTheDocument();
       expect(screen.getByRole('combobox', { name: 'com_ui_prompt' })).toBeInTheDocument();
       expect(screen.getByTestId('instructions-prompt-group-display-value')).toHaveTextContent(
         'Langfuse group',
       );
     });
 
-    it('still shows the disabled note and read-only version when the saved group is missing from the listing', () => {
+    it('still sends the Langfuse-off reason and shows the read-only version when the saved group is missing from the listing', () => {
       // No matching group, so the disabled state must read off the link's own `source`.
       mockGroupsQuery.data = [];
       render(
@@ -456,10 +457,7 @@ describe('InstructionsPromptFields', () => {
         />,
       );
 
-      const notes = screen.getAllByRole('note');
-      expect(
-        notes.some((note) => note.textContent === 'com_agents_instructions_prompt_source_disabled'),
-      ).toBe(true);
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_langfuse_disabled');
       expect(screen.getByText('com_ui_version_var:{"0":"4"}')).toBeInTheDocument();
       expect(mockUseGetPromptGroupRevisions).toHaveBeenLastCalledWith(
         'group2',
@@ -489,7 +487,7 @@ describe('InstructionsPromptFields', () => {
       );
     });
 
-    it('shows no disabled note and no restriction once the switch is on', () => {
+    it('sends no Langfuse-off reason and no restriction once the switch is on', () => {
       mockLangfuseEnabled = true;
       mockGroupsQuery.data = [group({ _id: 'group2', source: 'langfuse' })];
       mockRevisionsQuery.data = langfuseRevisions([4, 3]);
@@ -503,9 +501,7 @@ describe('InstructionsPromptFields', () => {
         />,
       );
 
-      expect(
-        screen.queryByText('com_agents_instructions_prompt_source_disabled'),
-      ).not.toBeInTheDocument();
+      expect(previewReason()).toBe('');
       expect(mockUseGetPromptGroupRevisions).toHaveBeenLastCalledWith(
         'group2',
         expect.objectContaining({ enabled: true }),
@@ -998,18 +994,16 @@ describe('InstructionsPromptFields', () => {
       });
     });
 
-    it('does not show the "Prompt not found" hint for a stub, which carries no groupId', () => {
+    it('sends the restricted reason, not "not found", for a stub, which carries no groupId', () => {
       mockGroupsQuery.data = [group()];
       render(<Harness defaultInstructionsPrompt={stub} />);
 
-      expect(
-        screen.queryByText('com_agents_instructions_prompt_not_found'),
-      ).not.toBeInTheDocument();
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_restricted');
     });
   });
 
   describe('a linked group missing from the listing', () => {
-    it('shows a "Prompt not found" hint instead of a blank Prompt display', () => {
+    it('sends the "not found" reason to the Preview slot, with no note under the Prompt field', () => {
       mockGroupsQuery.data = [group({ _id: 'group_other', name: 'Other prompt' })];
       render(
         <Harness
@@ -1021,7 +1015,8 @@ describe('InstructionsPromptFields', () => {
         />,
       );
 
-      expect(screen.getByText('com_agents_instructions_prompt_not_found')).toBeInTheDocument();
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_not_found');
+      expect(screen.queryByRole('note')).not.toBeInTheDocument();
     });
 
     it('keeps the Version dropdown usable for switching away from the missing group', () => {
@@ -1059,7 +1054,7 @@ describe('InstructionsPromptFields', () => {
         />,
       );
 
-      expect(screen.getByText('com_agents_instructions_prompt_not_found')).toBeInTheDocument();
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_not_found');
       expect(screen.getByRole('combobox', { name: 'com_ui_prompt' })).toBeInTheDocument();
     });
 
@@ -1156,93 +1151,80 @@ describe('InstructionsPromptFields', () => {
       expect(screen.getByRole('combobox', { name: versionLabel })).toBeInTheDocument();
     });
   });
-  describe('preview button', () => {
-    const previewLabel = 'com_agents_instructions_prompt_preview';
-    const previewButton = () => screen.getByRole('button', { name: previewLabel });
-    /** Clicks the button and returns the reason it gives, or how it failed to stay disabled. */
-    const disabledReason = () => {
-      const button = previewButton();
-      fireEvent.click(button);
-      if (screen.queryByTestId('prompt-preview') != null) {
-        return 'opened';
-      }
-      if (button.getAttribute('aria-disabled') !== 'true') {
-        return 'not aria-disabled';
-      }
-      const reasonId = button.getAttribute('aria-describedby') ?? '';
-      return document.getElementById(reasonId)?.textContent ?? 'no reason';
-    };
+  describe('preview slot', () => {
     const nativeLink = (selection: unknown = { type: 'production' }) => ({
       source: 'native',
       groupId: 'group1',
       selection,
     });
 
-    it('renders disabled with a reason before a prompt is selected', () => {
+    it('renders below the Version field, in a single column', () => {
+      mockGroupsQuery.data = [group()];
+      const { container } = render(<Harness />);
+
+      const version = screen.getByText('com_agents_instructions_prompt_version_label');
+      const slot = screen.getByTestId('preview-slot');
+      expect(version.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(container.querySelector('.grid-cols-2')).toBeNull();
+    });
+
+    it('sends the "no group" reason before a prompt is selected', () => {
       mockGroupsQuery.data = [group()];
       render(<Harness />);
 
-      expect(disabledReason()).toBe('com_agents_instructions_prompt_preview_no_group');
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_no_group');
     });
 
-    it('renders disabled for a restricted stub', () => {
+    it('sends the restricted reason for a restricted stub', () => {
       mockGroupsQuery.data = [group()];
       render(<Harness defaultInstructionsPrompt={{ source: 'native', restricted: true }} />);
 
-      expect(disabledReason()).toBe('com_agents_instructions_prompt_preview_restricted');
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_restricted');
     });
 
-    it('renders disabled for a saved Langfuse link while Langfuse linking is off', () => {
-      mockGroupsQuery.data = [group({ _id: 'group2', source: 'langfuse' })];
-      render(
-        <Harness
-          defaultInstructionsPrompt={{
-            source: 'langfuse',
-            groupId: 'group2',
-            selection: { type: 'production' },
-          }}
-        />,
-      );
-
-      expect(disabledReason()).toBe('com_agents_instructions_prompt_preview_langfuse_disabled');
-    });
-
-    it('renders disabled when the linked group is missing from the listing', () => {
-      mockGroupsQuery.data = [group({ _id: 'group_other' })];
-      mockRevisionsQuery.data = nativeRevisions([{ promptId: 'p1', version: 1 }]);
-      render(<Harness defaultInstructionsPrompt={nativeLink()} />);
-
-      expect(disabledReason()).toBe('com_agents_instructions_prompt_preview_not_found');
-    });
-
-    it('renders disabled while the versions load', () => {
+    it('sends the loading reason while the versions load', () => {
       mockGroupsQuery.data = [group()];
       mockRevisionsQuery.isLoading = true;
       render(<Harness defaultInstructionsPrompt={nativeLink()} />);
 
-      expect(disabledReason()).toBe('com_agents_instructions_prompt_preview_loading');
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_loading');
     });
 
-    it('renders disabled when the versions fail to load', () => {
+    it('sends the load-error reason when the versions fail, and Retry stays in the Version field', () => {
       mockGroupsQuery.data = [group()];
       mockRevisionsQuery.isError = true;
       mockRevisionsQuery.error = new Error('network down');
       render(<Harness defaultInstructionsPrompt={nativeLink()} />);
 
-      expect(disabledReason()).toBe('com_agents_instructions_prompt_preview_load_error');
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_load_error');
+      expect(screen.getAllByRole('button', { name: 'com_ui_retry' })).toHaveLength(1);
     });
 
-    it('renders disabled when the pinned version was deleted', () => {
+    it('sends the version-missing reason when the pinned version was deleted', () => {
       mockGroupsQuery.data = [group()];
       mockRevisionsQuery.data = nativeRevisions([{ promptId: 'p1', version: 1 }]);
       render(
         <Harness defaultInstructionsPrompt={nativeLink({ type: 'exact', promptId: 'p_gone' })} />,
       );
 
-      expect(disabledReason()).toBe('com_agents_instructions_prompt_preview_version_missing');
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_version_missing');
     });
 
-    it('opens the preview with the live, unsaved selection', async () => {
+    it('maps native Production to the revision the version list marks as Production', () => {
+      mockGroupsQuery.data = [group()];
+      mockRevisionsQuery.data = nativeRevisions([
+        { promptId: 'p2', version: 2, isProduction: true },
+        { promptId: 'p1', version: 1 },
+      ]);
+      render(<Harness defaultInstructionsPrompt={nativeLink()} />);
+
+      expect(previewReason()).toBe('');
+      expect(screen.getByTestId('preview-slot')).toHaveTextContent(
+        'group1:{"type":"exact","promptId":"p2"}',
+      );
+    });
+
+    it('follows the live, unsaved selection', async () => {
       mockGroupsQuery.data = [group()];
       mockRevisionsQuery.data = nativeRevisions([
         { promptId: 'p2', version: 2, isProduction: true },
@@ -1257,10 +1239,8 @@ describe('InstructionsPromptFields', () => {
           nativeLink({ type: 'exact', promptId: 'p1' }) as AgentForm['instructionsPrompt'],
         );
       });
-      expect(previewButton()).not.toHaveAttribute('aria-disabled');
-      fireEvent.click(previewButton());
 
-      expect(screen.getByTestId('prompt-preview')).toHaveTextContent(
+      expect(screen.getByTestId('preview-slot')).toHaveTextContent(
         'group1:{"type":"exact","promptId":"p1"}',
       );
     });
