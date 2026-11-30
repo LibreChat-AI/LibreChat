@@ -23,6 +23,10 @@ type Ledger = {
   live: () => number;
   /** Answers the request a held microphone is still sitting on. */
   grant: () => void;
+  /** Ends every track of the first capture, the recorder's, as a browser does when it takes
+   *  the device away: the page never asks for it, and the waveform's own capture is left for
+   *  the page to let go of. */
+  endRecorder: () => void;
 };
 
 declare global {
@@ -57,6 +61,7 @@ async function openComposer(page: Page, { holdFirst = false }: { holdFirst?: boo
           .flatMap((stream) => stream.getAudioTracks())
           .filter((track) => track.readyState === 'live').length,
       grant: () => waiting.splice(0).forEach((resolve) => resolve()),
+      endRecorder: () => streams[0]?.getAudioTracks().forEach((track) => track.stop()),
     };
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
       configurable: true,
@@ -174,6 +179,43 @@ test.describe('dictation microphone', () => {
 
     await expect(page.getByTestId('text-input')).toHaveValue(TRANSCRIPT);
     expect(uploads).toHaveLength(1);
+    await expect.poll(() => live(page)).toBe(0);
+  });
+
+  test('a recording the browser ends by itself ends the take and is transcribed @scenario:browser-ended-dictation-ends-the-take-and-is-transcribed', async ({
+    page,
+  }) => {
+    const uploads = await answerUploads(page, TRANSCRIPT);
+    await openComposer(page);
+    await startTake(page);
+
+    await page.evaluate(() => window.microphone.endRecorder());
+
+    await expect(button(page, en.com_ui_use_micrphone)).toBeVisible();
+    await expect(page.getByTestId('text-input')).toHaveValue(TRANSCRIPT);
+    expect(uploads).toHaveLength(1);
+    /* The recorder's capture ended on its own, so what is left to count is the waveform's. */
+    await expect.poll(() => live(page)).toBe(0);
+  });
+
+  test('a take after a browser-ended one starts cleanly and is transcribed @scenario:dictation-after-a-browser-ended-take-starts-cleanly', async ({
+    page,
+  }) => {
+    const uploads = await answerUploads(page, TRANSCRIPT);
+    await openComposer(page);
+    await startTake(page);
+    await page.evaluate(() => window.microphone.endRecorder());
+    await expect(button(page, en.com_ui_use_micrphone)).toBeVisible();
+    await expect(page.getByTestId('text-input')).toHaveValue(TRANSCRIPT);
+    await expect.poll(() => live(page)).toBe(0);
+    /* The waveform stands in for the placeholder, so it only shows over an empty composer. */
+    await page.getByTestId('text-input').fill('');
+
+    await startTake(page);
+    await button(page, en.com_ui_stop).click();
+
+    await expect(page.getByTestId('text-input')).toHaveValue(TRANSCRIPT);
+    expect(uploads).toHaveLength(2);
     await expect.poll(() => live(page)).toBe(0);
   });
 
