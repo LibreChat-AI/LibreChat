@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { useRecoilState } from 'recoil';
+import { useAtom } from 'jotai';
 import { ListFilter, User, Share2 } from 'lucide-react';
 import { Dropdown, FilterInput } from '@librechat/client';
 import { SystemRoles, SystemCategories } from 'librechat-data-provider';
@@ -10,9 +10,9 @@ import CreatePromptButton from '../buttons/CreatePromptButton';
 import AutoSendPrompt from '../buttons/AutoSendPrompt';
 import AdminSettings from '../buttons/AdminSettings';
 import { usePromptGroupsContext } from '~/Providers';
+import { promptsCategoryAtom } from '~/store';
 import { PanelHeader } from '~/components/ui';
 import { cn } from '~/utils';
-import store from '~/store';
 
 export default function FilterPrompts({
   className = '',
@@ -30,7 +30,7 @@ export default function FilterPrompts({
   const { name, setName, hasAccess, promptGroups } = usePromptGroupsContext() ?? {};
   const { categories } = useCategories({ className: 'h-4 w-4', hasAccess });
   const [searchTerm, setSearchTerm] = useState(name || '');
-  const [categoryFilter, setCategory] = useRecoilState(store.promptsCategory);
+  const [categoryFilter, setCategory] = useAtom(promptsCategoryAtom);
   const debouncedSearchTerm = useDebounce(searchTerm, 500);
   const prevNameRef = useRef(name);
 

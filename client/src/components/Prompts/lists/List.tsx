@@ -1,4 +1,4 @@
-import { useRecoilState } from 'recoil';
+import { useAtom } from 'jotai';
 import { FileText } from 'lucide-react';
 import { EarthIcon } from 'lucide-react';
 import { EmptyState } from '@librechat/client';
@@ -9,10 +9,10 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import { TileGrid, Tile } from '~/components/Workspace/Tile';
 import { NoMatches, VirtualGrid } from '~/components/ui';
 import { usePromptGroupsContext } from '~/Providers';
+import { promptsCategoryAtom } from '~/store';
 import { promptHref } from '../utils/links';
 import ChatGroupItem from './ChatGroupItem';
 import { useLocalize } from '~/hooks';
-import store from '~/store';
 
 export default function List({
   groups = [],
@@ -24,7 +24,7 @@ export default function List({
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { name, setName } = usePromptGroupsContext() ?? {};
-  const [category, setCategory] = useRecoilState(store.promptsCategory);
+  const [category, setCategory] = useAtom(promptsCategoryAtom);
   const filtered = (name ?? '') !== '' || (category ?? '') !== '';
   const { data: permissionsMap } = useGetAllEffectivePermissionsQuery(ResourceType.PROMPTGROUP, {
     enabled: groups.length > 0,
