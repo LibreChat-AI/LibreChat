@@ -353,8 +353,8 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
         />
       )}
 
-      {/* Feedback Buttons */}
       {renderDeleteDialog &&
+        !isActiveStreamingMessage &&
         conversation.conversationId &&
         !message.searchResult &&
         (!readOnly || isSubagentThreadReadOnly) && (
