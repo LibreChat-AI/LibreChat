@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useRecoilValue } from 'recoil';
 import { FormProvider } from 'react-hook-form';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { Alert, Button, Radio, Skeleton, Spinner, TrashIcon } from '@librechat/client';
@@ -17,6 +18,7 @@ import { useGetPromptGroup } from '~/data-provider';
 import { useHasAccess, useLocalize } from '~/hooks';
 import Body from '~/components/Prompts/page/Body';
 import { ErrorCard } from '~/components/ui';
+import store from '~/store';
 import DeleteGroup from './DeleteGroup';
 import SharePrompt from './SharePrompt';
 
@@ -175,7 +177,8 @@ function PromptEditForm({
   const [view, setView] = useState<'prompt' | 'versions'>('prompt');
   const viewLabelId = 'prompt-dialog-view';
   const deleteRef = useRef<HTMLButtonElement>(null);
-  const f = usePromptForm({ group, permissions });
+  const alwaysMakeProd = useRecoilValue(store.alwaysMakeProd);
+  const f = usePromptForm({ group, permissions, alwaysMakeProd });
   const { readOnly, prompts, content, saving, failed } = f;
   const showHistory = !readOnly;
   const canDelete = permissions.canDelete && !permissions.isExternal;

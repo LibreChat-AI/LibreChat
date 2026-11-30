@@ -176,6 +176,36 @@ describe('PromptPage', () => {
     expect(mockUpdateGroup).not.toHaveBeenCalled();
   });
 
+  it('retries only the failed deployment, without a second revision', async () => {
+    mockAlwaysMakeProd = true;
+    mockAddPrompt.mockImplementation(async () => {
+      const created = {
+        _id: 'p3',
+        groupId: 'g1',
+        prompt: 'new text',
+        type: 'text',
+        createdAt: '2026-11-03T00:00:00.000Z',
+      } as TPrompt;
+      mockPrompts = [created, ...mockPrompts];
+      return { prompt: created };
+    });
+    mockMakeProduction.mockRejectedValueOnce(new Error('deploy failed'));
+    mount();
+    const text = screen.getByLabelText(/^com_ui_prompt_text\*?$/);
+    await userEvent.clear(text);
+    await userEvent.type(text, 'new text');
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockMakeProduction).toHaveBeenCalledTimes(1));
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(mockMakeProduction).toHaveBeenCalledTimes(2));
+    expect(mockAddPrompt).toHaveBeenCalledTimes(1);
+    expect(mockMakeProduction).toHaveBeenLastCalledWith({
+      id: 'p3',
+      groupId: 'g1',
+      productionPrompt: { prompt: 'new text' },
+    });
+  });
+
   it('loads an older version into the editor when it is picked', async () => {
     mount();
     const pane = screen.getByRole('complementary', { name: 'com_ui_prompt_version_history' });

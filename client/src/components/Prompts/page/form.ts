@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState } from 'react';
-import { useRecoilValue } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useForm, useWatch } from 'react-hook-form';
 import type { TCreatePrompt, TPromptGroup } from 'librechat-data-provider';
@@ -16,7 +15,6 @@ import { extractUniqueVariables, getPromptMutationErrorKey } from '~/utils';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { EMPTY_VALUES, groupChanges, toValues } from './values';
 import { useLocalize, usePromptContent } from '~/hooks';
-import store from '~/store';
 
 export const PROMPT_FORM_ID = 'prompt-form';
 
@@ -25,15 +23,21 @@ export const PROMPT_FORM_ID = 'prompt-form';
 export default function usePromptForm({
   group,
   permissions,
+  alwaysMakeProd,
 }: {
   group: TPromptGroup;
   permissions: ReturnType<typeof usePromptGroupPermissions>;
+  /** Whether a saved revision becomes the production one; the host reads the preference. */
+  alwaysMakeProd: boolean;
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const alwaysMakeProd = useRecoilValue(store.alwaysMakeProd);
   const formRef = useRef<HTMLFormElement>(null);
   const afterSave = useRef<(() => void) | null>(null);
+  /** A revision that was created but not yet made production. A retry finishes this step
+   *  instead of creating another revision, which the form would not offer: the new text is
+   *  already the newest version's. */
+  const pendingDeploy = useRef<{ id: string; prompt: string } | null>(null);
   const [selectionIndex, setSelectionIndex] = useState(0);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -75,7 +79,7 @@ export default function usePromptForm({
     }
     const changes = groupChanges(data, group);
     const textChanged = selected != null && data.prompt !== selected.prompt;
-    if (!textChanged && Object.keys(changes).length === 0) {
+    if (!textChanged && Object.keys(changes).length === 0 && pendingDeploy.current == null) {
       return;
     }
     setSaving(true);
@@ -89,14 +93,15 @@ export default function usePromptForm({
           prompt: { type: selected.type ?? 'text', groupId, prompt: data.prompt },
         };
         const created = await addPrompt.mutateAsync({ ...payload, groupId });
-        if (alwaysMakeProd && created.prompt._id != null) {
-          await makeProduction.mutateAsync({
-            id: created.prompt._id,
-            groupId,
-            productionPrompt: { prompt: created.prompt.prompt },
-          });
-        }
         setSelectionIndex(0);
+        if (alwaysMakeProd && created.prompt._id != null) {
+          pendingDeploy.current = { id: created.prompt._id, prompt: created.prompt.prompt };
+        }
+      }
+      if (pendingDeploy.current != null) {
+        const { id, prompt } = pendingDeploy.current;
+        await makeProduction.mutateAsync({ id, groupId, productionPrompt: { prompt } });
+        pendingDeploy.current = null;
       }
       reset({ ...data, name: data.name.trim() });
       showToast({ status: 'success', message: localize('com_ui_prompt_saved') });

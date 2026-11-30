@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
+import { useRecoilValue } from 'recoil';
 import { FormProvider } from 'react-hook-form';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { LockKeyhole, PanelRightClose, PanelRightOpen } from 'lucide-react';
@@ -25,6 +26,7 @@ import Back from '~/components/Workspace/Page/Back';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { useGetPromptGroup } from '~/data-provider';
 import { ErrorCard } from '~/components/ui';
+import store from '~/store';
 import Variables from './Variables';
 import usePromptForm from './form';
 import Settings from './Settings';
@@ -171,7 +173,8 @@ function PromptForm({
   onLeave: () => void;
 }) {
   const localize = useLocalize();
-  const f = usePromptForm({ group, permissions });
+  const alwaysMakeProd = useRecoilValue(store.alwaysMakeProd);
+  const f = usePromptForm({ group, permissions, alwaysMakeProd });
   const { formId, content, promptsQuery, prompts, selected, saving, failed, loadingText } = f;
   const { methods, isDirty, state } = f;
   const resolving = readOnly && (content.isLoading || content.error != null);
