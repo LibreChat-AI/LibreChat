@@ -18,9 +18,9 @@ import { useGetPromptGroup } from '~/data-provider';
 import { useHasAccess, useLocalize } from '~/hooks';
 import Body from '~/components/Prompts/page/Body';
 import { ErrorCard } from '~/components/ui';
-import store from '~/store';
 import DeleteGroup from './DeleteGroup';
 import SharePrompt from './SharePrompt';
+import store from '~/store';
 
 const SIZE = 'w-11/12 md:max-w-2xl';
 const FOCUS_ID = 'prompt-name';
