@@ -264,7 +264,7 @@ describe('Instructions prompt preview slot', () => {
 
     const slot = await previewSlot();
     expect(await within(slot).findByRole('button', { name: 'com_ui_retry' })).toBeVisible();
-    expect(within(slot).queryByRole('button', { name: previewLabel })).not.toBeInTheDocument();
+    expect(within(slot).getByRole('button', { name: previewLabel })).toBeVisible();
   });
 
   it('offers no Retry for a blocked revision', async () => {
@@ -288,7 +288,7 @@ describe('Instructions prompt preview slot', () => {
 
     const slot = await previewSlot();
     await waitFor(() =>
-      expect(slot).toHaveTextContent('com_agents_instructions_prompt_preview_load_error'),
+      expect(slot).toHaveTextContent('com_agents_instructions_prompt_preview_unavailable'),
     );
     expect(within(slot).queryAllByRole('button')).toHaveLength(0);
     expect(screen.getAllByRole('button', { name: 'com_ui_retry' })).toHaveLength(1);
@@ -379,6 +379,51 @@ describe('Instructions prompt preview slot', () => {
       expect(links[0]).toHaveTextContent('com_ui_langfuse');
       expect(links[0]).toHaveAttribute('href', 'https://langfuse.example/prompts/triage');
       expect(dialog).toHaveTextContent('com_ui_prompt_version');
+    });
+
+    /** Answers the first revision-list read and holds every later one open. */
+    function holdReloads() {
+      let reads = 0;
+      routeRequests([nativeGroup], (url) => {
+        if (!url.includes('/api/prompts?groupId=group1')) {
+          return undefined;
+        }
+        reads += 1;
+        return reads === 1
+          ? Promise.resolve([prompt('p1', 'Version one for {{current_user}}')])
+          : new Promise(() => {});
+      });
+    }
+
+    it('keeps the inline text and the expand button while the dialog reloads the revision', async () => {
+      holdReloads();
+      renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
+      const slot = await previewSlot();
+      await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+
+      const dialog = await openPreview();
+
+      await waitFor(() => expect(dialog).toHaveTextContent('com_ui_loading'));
+      expect(dialog).not.toHaveTextContent('Version one for');
+      expect(slot).toHaveTextContent('Version one for');
+      expect(slot).not.toHaveTextContent('com_ui_loading');
+      // The open modal hides the page behind it from the accessibility tree.
+      expect(
+        within(slot).getByRole('button', { name: previewLabel, hidden: true }),
+      ).toBeInTheDocument();
+    });
+
+    it('returns focus to the expand button when the dialog closes during its reload', async () => {
+      holdReloads();
+      renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
+      const slot = await previewSlot();
+      await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+
+      const dialog = await openPreview();
+      await waitFor(() => expect(dialog).toHaveTextContent('com_ui_loading'));
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+
+      await waitFor(() => expect(screen.getByRole('button', { name: previewLabel })).toHaveFocus());
     });
 
     it('returns focus to the expand button when the dialog closes', async () => {

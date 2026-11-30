@@ -208,7 +208,7 @@ export function getPreviewDisabledReason(input: PreviewDisabledInput): Translati
     return 'com_agents_instructions_prompt_preview_loading';
   }
   if (input.group === 'error' || input.revisionsState === 'error' || input.revisions == null) {
-    return 'com_agents_instructions_prompt_preview_load_error';
+    return 'com_agents_instructions_prompt_preview_unavailable';
   }
   if (!isSelectionListed(input.revisions, input.selection)) {
     return 'com_agents_instructions_prompt_preview_version_missing';

@@ -6,7 +6,7 @@ import InlinePromptsView from '../InlinePromptsView';
 const mockUseHasAccess = jest.fn();
 let mockRoles: Record<string, unknown> | undefined;
 const mockRefetch = jest.fn();
-let mockRoleQuery: { isError: boolean; isFetching: boolean; refetch: jest.Mock };
+let mockRoleQuery: { isError: boolean; isFetching: boolean; error?: unknown; refetch: jest.Mock };
 
 jest.mock('@librechat/client', () => ({
   Spinner: () => <div data-testid="spinner" />,
@@ -58,6 +58,21 @@ describe('InlinePromptsView', () => {
     expect(screen.queryByTestId('new-chat')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('redirects to chat when the role no longer exists', () => {
+    mockUseHasAccess.mockReturnValue(false);
+    mockRoleQuery = {
+      isError: true,
+      isFetching: false,
+      error: { status: 404 },
+      refetch: mockRefetch,
+    };
+
+    renderAt('/prompts/group-1');
+
+    expect(screen.getByTestId('new-chat')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 
   it('waits for roles on a fresh load instead of redirecting to chat', () => {

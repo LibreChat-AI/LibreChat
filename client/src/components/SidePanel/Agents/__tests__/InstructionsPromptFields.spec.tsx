@@ -1196,7 +1196,7 @@ describe('InstructionsPromptFields', () => {
       mockRevisionsQuery.error = new Error('network down');
       render(<Harness defaultInstructionsPrompt={nativeLink()} />);
 
-      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_load_error');
+      expect(previewReason()).toBe('com_agents_instructions_prompt_preview_unavailable');
       expect(screen.getAllByRole('button', { name: 'com_ui_retry' })).toHaveLength(1);
     });
 

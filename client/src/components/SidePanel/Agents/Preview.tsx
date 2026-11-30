@@ -101,6 +101,7 @@ function PreviewText({
     />
   );
 
+  const isPending = isLoading || Boolean(error);
   const body = (
     <PromptResolvedBody
       mainText={text}
@@ -112,9 +113,18 @@ function PreviewText({
     />
   );
 
+  // The card shows the expand button only with the text; while loading or after an error it
+  // sits in the frame's corner, so focus can always return to it when the dialog closes.
   return (
     <>
-      {isLoading || error ? <div className={frameClass}>{body}</div> : body}
+      {isPending ? (
+        <div className={`${frameClass} relative`}>
+          {body}
+          <div className="absolute inset-e-2 bottom-2 z-10">{expand}</div>
+        </div>
+      ) : (
+        body
+      )}
       <PreviewPrompt
         group={group}
         open={open}
@@ -181,7 +191,7 @@ export default function Preview({ reason, group, selection, versionLabel }: Prev
     );
   } else if (reason != null || group == null) {
     content = (
-      <div className="bg-surface-secondary text-text-secondary flex h-full items-center justify-center rounded-xl px-3 text-center text-sm">
+      <div className="border-border-medium bg-surface-secondary text-text-secondary flex h-full items-center justify-center rounded-xl border border-dashed px-3 text-center text-sm">
         {localize(reason ?? 'com_agents_instructions_prompt_preview_no_group')}
       </div>
     );

@@ -70,8 +70,12 @@ export default function usePromptContent(
     const revision = Array.isArray(prompts)
       ? prompts.find((prompt) => prompt._id === exactPromptId)
       : undefined;
-    // Waits for the reload, so cached text never shows for a revision since blocked or deleted.
-    const isLoading = promptsQuery.isInitialLoading || promptsQuery.isFetching;
+    // Waits for this caller's own reload, so cached text never shows for a revision since
+    // blocked or deleted. A later reload, such as one started by another caller's mount,
+    // keeps the text already shown.
+    const isLoading =
+      promptsQuery.isInitialLoading ||
+      (promptsQuery.isFetching && !promptsQuery.isFetchedAfterMount);
     let error: unknown = promptsQuery.error;
     let text = '';
     if (error == null && !isLoading && promptsQuery.isSuccess) {
@@ -96,6 +100,8 @@ export default function usePromptContent(
   }
 
   if (!isExternal) {
+    // `/groups` and `/groups/:id` send a blocked Production with this flag; `/all`, which the
+    // agent builder reads, leaves such groups out instead.
     const blocked = group?.productionPrompt?.contentFilterBlocked === true;
     return {
       text: blocked ? '' : (group?.productionPrompt?.prompt ?? ''),

@@ -4,6 +4,7 @@ import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { useHasAccess, useAuthContext, useLocalize } from '~/hooks';
 import PromptForm from '../forms/PromptForm';
 import { useGetRole } from '~/data-provider';
+import { isNotFoundError } from '~/utils';
 
 export default function InlinePromptsView() {
   const { promptId } = useParams();
@@ -20,6 +21,10 @@ export default function InlinePromptsView() {
 
   // On a fresh page load the roles arrive after the first render; redirect only once they are known.
   const rolesLoaded = user?.role != null && roles?.[user.role] != null;
+  // A role that no longer exists grants nothing, so it redirects as a missing permission does.
+  if (!rolesLoaded && roleQuery.isError && isNotFoundError(roleQuery.error)) {
+    return <Navigate to="/c/new" replace />;
+  }
   if (!rolesLoaded && roleQuery.isError) {
     return (
       <div className="bg-surface-primary-alt text-text-secondary flex h-full w-full flex-col items-center justify-center gap-2 text-sm">

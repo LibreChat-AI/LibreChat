@@ -113,6 +113,14 @@ describe('PromptDetails', () => {
     expect(screen.getByRole('button', { name: 'com_ui_use_prompt' })).toBeEnabled();
   });
 
+  it('shows the blocked message for a native Production the server sends as blocked', () => {
+    renderDetails(makeGroup({ productionPrompt: { prompt: '', contentFilterBlocked: true } }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_prompt_resolve_error_blocked');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    expect(resolvePromptGroup).not.toHaveBeenCalled();
+  });
+
   it('shows the resolving label and disables Use while a Langfuse group is loading', () => {
     resolvePromptGroup.mockReturnValue(new Promise(() => {}));
     const { container } = renderDetails(makeGroup({ source: 'langfuse', productionPrompt: null }));

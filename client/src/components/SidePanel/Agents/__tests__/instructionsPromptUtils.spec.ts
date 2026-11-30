@@ -367,11 +367,11 @@ describe('getPreviewDisabledReason', () => {
 
   it('explains a failed prompts or versions load', () => {
     expect(getPreviewDisabledReason({ ...ready, group: 'error' })).toBe(
-      'com_agents_instructions_prompt_preview_load_error',
+      'com_agents_instructions_prompt_preview_unavailable',
     );
     expect(
       getPreviewDisabledReason({ ...ready, revisionsState: 'error', revisions: undefined }),
-    ).toBe('com_agents_instructions_prompt_preview_load_error');
+    ).toBe('com_agents_instructions_prompt_preview_unavailable');
   });
 
   it('explains a pinned version that is no longer listed', () => {
