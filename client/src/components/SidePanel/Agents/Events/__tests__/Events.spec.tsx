@@ -30,6 +30,8 @@ jest.mock('librechat-data-provider', () => ({
     deleteAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
     getAgentEventSubscriptionRuns: jest.fn(),
+    getAgentEventSetupAccess: jest.fn(),
+    getAgentEventSetupConnections: jest.fn(),
   },
 }));
 
@@ -94,6 +96,12 @@ beforeEach(() => {
   service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [subscription] });
   service.getAgentEventSubscriptionGrant.mockResolvedValue(grant('active'));
   service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [] });
+  service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
+  service.getAgentEventSetupConnections.mockResolvedValue({
+    connections: [],
+    ingress: 'https://chat.example.com/api/agents/events/in/github',
+    configured: true,
+  });
 });
 
 const ran = (overrides: Partial<SubscriptionRun> = {}): SubscriptionRun => ({
@@ -124,6 +132,73 @@ describe('Events', () => {
     expect(await screen.findByText('com_ui_events_no_connection')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_events_add' })).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_events_empty')).not.toBeInTheDocument();
+  });
+
+  it('offers nothing to set up to someone with no events grant', async () => {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [] });
+    renderEvents();
+    expect(await screen.findByText('com_ui_events_no_connection')).toBeInTheDocument();
+    await waitFor(() => expect(service.getAgentEventSetupAccess).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'com_ui_events_connections_manage' })).toBeNull();
+    expect(service.getAgentEventSetupConnections).not.toHaveBeenCalled();
+  });
+
+  it('shows no way into the connections beside a subscription to someone with no events grant', async () => {
+    renderEvents();
+    expect(await screen.findByTestId('event-card')).toBeInTheDocument();
+    await waitFor(() => expect(service.getAgentEventSetupAccess).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'com_ui_events_connections_manage' })).toBeNull();
+  });
+
+  it('offers someone who may manage events a way to connect when nothing is connected', async () => {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [] });
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: true, manage: true });
+    const onAgentSave = jest.fn();
+    renderEvents('agent-1', true, onAgentSave);
+
+    expect(await screen.findByText('com_ui_events_no_connection_manage')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_events_no_connection')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_connections_manage' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('com_ui_events_connections')).toBeInTheDocument();
+    expect(
+      await within(dialog).findByRole('button', { name: 'com_ui_events_connect_github' }),
+    ).toBeEnabled();
+    // Opening the dialog is not a save of the agent around the panel.
+    expect(onAgentSave).not.toHaveBeenCalled();
+  });
+
+  it('lets someone who may only read events open the connections, beside their subscriptions', async () => {
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: true, manage: false });
+    service.getAgentEventSetupConnections.mockResolvedValue({
+      connections: [
+        {
+          id: 'conn_1',
+          provider: 'github',
+          installation: '4400',
+          account: { id: 'acct', name: 'acme' },
+          status: 'active',
+          createdBy: 'user-9',
+        },
+      ],
+      ingress: 'https://chat.example.com/api/agents/events/in/github',
+      configured: true,
+    });
+    renderEvents();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connections_manage' }),
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByTestId('event-connection')).toHaveTextContent('acme');
+    expect(
+      within(dialog).queryByRole('button', { name: 'com_ui_events_connect_github' }),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByRole('button', { name: 'com_ui_events_connection_options: acme' }),
+    ).toBeNull();
   });
 
   it('says when the agent has no subscription yet', async () => {

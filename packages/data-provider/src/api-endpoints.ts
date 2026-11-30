@@ -601,6 +601,13 @@ export const agentEventWatches = (conversationId: string) =>
 export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
   `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
+export const agentEventSetup = () => `${agentEvents()}/setup`;
+export const agentEventSetupAccess = () => `${agentEventSetup()}/access`;
+export const agentEventSetupConnections = () => `${agentEventSetup()}/connections`;
+export const agentEventSetupInstall = () => `${agentEventSetupConnections()}/install`;
+export const agentEventSetupConnection = (id: string) =>
+  `${agentEventSetupConnections()}/${encodeURIComponent(id)}`;
+export const agentEventSetupUsage = (id: string) => `${agentEventSetupConnection(id)}/usage`;
 
 /* Skills */
 export const skills = () => `${BASE_URL}/api/skills`;

@@ -415,6 +415,30 @@ describe('reads and removal', () => {
   });
 });
 
+describe('count', () => {
+  const CONN = { id: 'conn_1', tenantId: TENANT_A };
+
+  it("counts every owner's watches on the connection that have not ended", async () => {
+    await added();
+    await added({ conversationId: 'convo_2' }, other);
+    await added({ connection: 'conn_2', conversationId: 'convo_3' });
+
+    expect(await watches.count(CONN, NOW)).toBe(2);
+    expect(await watches.count({ id: 'conn_2', tenantId: TENANT_A }, NOW)).toBe(1);
+    expect(await watches.count(CONN, new Date(NOW.getTime() + 15 * DAY))).toBe(0);
+  });
+
+  it("reads the connection's tenant, whatever scope the caller is in", async () => {
+    await added();
+    // A user belongs to one tenant: another tenant's watch is another user's.
+    await added({ conversationId: 'convo_4' }, new mongoose.Types.ObjectId().toString(), TENANT_B);
+
+    expect(await watches.count(CONN, NOW)).toBe(1);
+    expect(await as(TENANT_B, async () => watches.count(CONN, NOW))).toBe(1);
+    expect(await watches.count({ id: 'conn_1' }, NOW)).toBe(0);
+  });
+});
+
 describe('following', () => {
   it("finds the connection's watches on the items, in the connection's tenant only", async () => {
     await added();

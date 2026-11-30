@@ -1,12 +1,14 @@
 import { useId, useRef, useState } from 'react';
-import { Info, Plus } from 'lucide-react';
+import { Info, Plug, Plus } from 'lucide-react';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
 import {
   useEventsRecorded,
   useEventActors,
+  useEventSetupAccess,
   useEventConnections,
   useEventSubscriptions,
 } from '~/data-provider/Events';
+import Manage from '~/components/Events/Manage';
 import EventDialog from './EventDialog';
 import { useLocalize } from '~/hooks';
 import EventCard from './EventCard';
@@ -26,7 +28,11 @@ export default function Events({
   const localize = useLocalize();
   const id = useId();
   const addRef = useRef<HTMLButtonElement | null>(null);
+  const manageRef = useRef<HTMLButtonElement | null>(null);
   const [adding, setAdding] = useState(false);
+  const [managing, setManaging] = useState(false);
+  // What the viewer's system grants let them set up. It only decides what is offered here.
+  const access = useEventSetupAccess().data;
   const subscriptions = useEventSubscriptions(agentId);
   const recorded = useEventsRecorded(agentId);
   const decided = useEventActors(agentId);
@@ -50,6 +56,19 @@ export default function Events({
             <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
           </InfoHoverCard>
         </div>
+        {access?.read && !none && (
+          <Button
+            ref={manageRef}
+            type="button"
+            variant="section-add"
+            aria-haspopup="dialog"
+            aria-label={localize('com_ui_events_connections_manage')}
+            title={localize('com_ui_events_connections_manage')}
+            onClick={() => setManaging(true)}
+          >
+            <Plug className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+          </Button>
+        )}
         {!none && canCreate && (
           <Button
             ref={addRef}
@@ -87,8 +106,24 @@ export default function Events({
           </Button>
         </div>
       )}
-      {none && (
+      {none && !access?.manage && (
         <p className="text-text-secondary text-xs">{localize('com_ui_events_no_connection')}</p>
+      )}
+      {none && access?.manage && (
+        <div className="flex flex-col items-start gap-2">
+          <p className="text-text-secondary text-xs">
+            {localize('com_ui_events_no_connection_manage')}
+          </p>
+          <Button
+            ref={manageRef}
+            type="button"
+            variant="outline"
+            aria-haspopup="dialog"
+            onClick={() => setManaging(true)}
+          >
+            {localize('com_ui_events_connections_manage')}
+          </Button>
+        </div>
       )}
       {!recorded && <Alert variant="warning">{localize('com_ui_events_not_recorded')}</Alert>}
       {agentId && subscriptions.data != null && subscriptions.data.length > 0 && (
@@ -114,6 +149,9 @@ export default function Events({
             {localize(canCreate ? 'com_ui_events_empty' : 'com_ui_events_empty_read_only')}
           </p>
         )}
+      {managing && access != null && (
+        <Manage access={access} onOpenChange={setManaging} triggerRef={manageRef} />
+      )}
       {adding && agentId && (
         <EventDialog
           agentId={agentId}

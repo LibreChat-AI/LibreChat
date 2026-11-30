@@ -23,7 +23,9 @@ import type {
   ConnectionInstall,
   AdminConnections,
   ConnectionChoicesResponse,
+  EventSetupAccess,
   AdminConnection,
+  ConnectionUsage,
 } from './types/connections';
 import type {
   SubscriptionCreateInput,
@@ -2464,6 +2466,31 @@ export function getAgentEventSubscriptionRuns(
   limit?: number,
 ): Promise<SubscriptionRunsResponse> {
   return request.get(endpoints.agentEventSubscriptionRuns(id, limit));
+}
+/** The caller's event grants: what the setup surfaces may show them. */
+export function getAgentEventSetupAccess(): Promise<EventSetupAccess> {
+  return request.get(endpoints.agentEventSetupAccess());
+}
+export function getAgentEventSetupConnections(): Promise<AdminConnections> {
+  return request.get(endpoints.agentEventSetupConnections());
+}
+export function startAgentEventInstall(): Promise<ConnectionInstall> {
+  return request.post(endpoints.agentEventSetupInstall());
+}
+export function bindAgentEventConnection(payload: ConnectionBindRequest): Promise<AdminConnection> {
+  return request.post(endpoints.agentEventSetupConnections(), payload);
+}
+export function markAgentEventConnection(
+  id: string,
+  payload: ConnectionMarkRequest,
+): Promise<AdminConnection> {
+  return request.patch(endpoints.agentEventSetupConnection(id), payload);
+}
+export function removeAgentEventConnection(id: string): Promise<ConnectionRemoved> {
+  return request.delete(endpoints.agentEventSetupConnection(id));
+}
+export function getAgentEventConnectionUsage(id: string): Promise<ConnectionUsage> {
+  return request.get(endpoints.agentEventSetupUsage(id));
 }
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));

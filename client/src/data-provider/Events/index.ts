@@ -1,6 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
 import type {
+  ConnectionBindRequest,
+  AdminConnection,
+  ConnectionStatus,
+  EventSetupAccess,
+  AdminConnections,
+  ConnectionUsage,
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
   SubscriptionsResponse,
@@ -174,4 +180,97 @@ export function useStopWatch(conversationId?: string) {
       },
     },
   );
+}
+
+/**
+ * The caller's event grants. They only decide what is shown: every setup request is checked
+ * again where it is served. Kept for the session, as a grant changes rarely.
+ */
+export function useEventSetupAccess(enabled = true) {
+  return useQuery<EventSetupAccess>(
+    [QueryKeys.agentEventSetupAccess],
+    () => dataService.getAgentEventSetupAccess(),
+    { enabled, retry: false, refetchOnWindowFocus: false, staleTime: 5 * 60 * 1000 },
+  );
+}
+
+/** The tenant's connections as whoever sets events up sees them. Needs `read:events`. */
+export function useEventSetupConnections(enabled = true) {
+  return useQuery<AdminConnections>(
+    [QueryKeys.agentEventSetupConnections],
+    () => dataService.getAgentEventSetupConnections(),
+    { enabled, retry: false, refetchOnWindowFocus: true },
+  );
+}
+
+/** What a connection's removal would stop, read when the question is asked. */
+export function useEventConnectionUsage(id: string, enabled = true) {
+  return useQuery<ConnectionUsage>(
+    [QueryKeys.agentEventConnectionUsage, id],
+    () => dataService.getAgentEventConnectionUsage(id),
+    { enabled, retry: false, refetchOnWindowFocus: false, staleTime: 0 },
+  );
+}
+
+/** Everything a change to a connection can make stale. */
+function refreshConnections(queryClient: QueryClient) {
+  void queryClient.invalidateQueries([QueryKeys.agentEventSetupConnections]);
+  // The picker in the Events panel, and what each subscription and watch can still do.
+  void queryClient.invalidateQueries([QueryKeys.agentEventConnections]);
+  void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions]);
+  void queryClient.invalidateQueries([QueryKeys.agentEventWatches]);
+  void queryClient.invalidateQueries([QueryKeys.agentEventConnectionUsage]);
+}
+
+/**
+ * Binds the installation a provider's callback named. The callback carries a code that can be
+ * redeemed once, so the post is held as a query: one request per callback however often its
+ * view mounts, the answer kept for a view that mounts again, and sent again only when asked.
+ * `id` names the callback without holding anything from it.
+ */
+export function useEventBind(payload: ConnectionBindRequest | undefined, id: number) {
+  const queryClient = useQueryClient();
+  return useQuery<AdminConnection>(
+    [QueryKeys.agentEventConnectionBind, id, payload?.installation],
+    async () => {
+      if (payload == null) {
+        throw new Error('no callback to bind');
+      }
+      try {
+        return await dataService.bindAgentEventConnection(payload);
+      } finally {
+        refreshConnections(queryClient);
+      }
+    },
+    {
+      enabled: payload != null,
+      retry: false,
+      retryOnMount: false,
+      staleTime: Infinity,
+      cacheTime: Infinity,
+      refetchOnMount: false,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+    },
+  );
+}
+
+export function useEventSetupMutations() {
+  const queryClient = useQueryClient();
+  const refresh = () => refreshConnections(queryClient);
+  const install = useMutation([MutationKeys.startAgentEventInstall], () =>
+    dataService.startAgentEventInstall(),
+  );
+  const mark = useMutation(
+    [MutationKeys.markAgentEventConnection],
+    ({ id, status }: { id: string; status: ConnectionStatus }) =>
+      dataService.markAgentEventConnection(id, { status }),
+    { onSettled: refresh },
+  );
+  const remove = useMutation(
+    [MutationKeys.removeAgentEventConnection],
+    (id: string) => dataService.removeAgentEventConnection(id),
+    { onSettled: refresh },
+  );
+  return { install, mark, remove };
 }

@@ -94,3 +94,22 @@ export interface ConnectionRemoved {
   id: string;
   removed: true;
 }
+
+/**
+ * What the caller may do with event connections and dead letters, from their system grants.
+ * It only decides what a client shows: every request is checked again where it is served.
+ */
+export interface EventSetupAccess {
+  /** `read:events`: listing connections and dead letters. */
+  read: boolean;
+  /** `manage:events`: connecting, suspending, resuming, removing and requeueing. */
+  manage: boolean;
+}
+
+/** What stops running when a connection is removed or suspended. */
+export interface ConnectionUsage {
+  /** Subscriptions listening to the connection, every owner's. */
+  subscriptions: number;
+  /** Watches following an item through it that have not ended. */
+  watches: number;
+}
