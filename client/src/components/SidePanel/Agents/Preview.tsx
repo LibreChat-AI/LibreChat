@@ -34,7 +34,11 @@ const warningCopy: Partial<Record<TranslationKeys, TranslationKeys>> = {
     'com_agents_instructions_prompt_preview_version_missing',
 };
 
-const loadingReasons: ReadonlySet<TranslationKeys> = new Set<TranslationKeys>([
+/**
+ * Left as the inferred `Set`: relating it to `ReadonlySet<TranslationKeys>` pairs every key with
+ * every other through `intersection<U>`, which overflows tsc's relation cache and crashes it.
+ */
+const loadingReasons = new Set<TranslationKeys>([
   'com_ui_loading',
   'com_agents_instructions_prompt_preview_loading',
 ]);
