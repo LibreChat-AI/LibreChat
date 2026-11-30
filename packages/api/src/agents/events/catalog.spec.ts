@@ -2,6 +2,7 @@ import { AGENT_EVENT_TYPES, isAgentEventType } from 'librechat-data-provider';
 import type { AgentEventType } from 'librechat-data-provider';
 import type { Occurrence, Outcome } from './catalog';
 import type { Payload } from './fixtures.helper';
+import type { PullRequest } from './item';
 import {
   set,
   user,
@@ -36,16 +37,27 @@ function read(type: AgentEventType, body: unknown = fixtures[type]()): Outcome {
   return normalize('github', catalog[type].event, body);
 }
 
+/** An event about a pull request, which every GitHub event in the catalog is. */
+type Pull = Occurrence & { item: PullRequest };
+
+function pulls(occurrences: Occurrence[]): Pull[] {
+  const about = (occurrence: Occurrence): occurrence is Pull => 'number' in occurrence.item;
+  if (!occurrences.every(about)) {
+    throw new Error('expected every event to be about a pull request');
+  }
+  return occurrences;
+}
+
 /** The occurrences of a delivery that must have produced some. */
-function events(type: AgentEventType, body?: Payload): Occurrence[] {
+function events(type: AgentEventType, body?: Payload): Pull[] {
   const outcome = read(type, body);
   if (!outcome.ok) {
     throw new Error(`expected events, got ${JSON.stringify(outcome.error)}`);
   }
-  return outcome.value;
+  return pulls(outcome.value);
 }
 
-function only(type: AgentEventType, body?: Payload): Occurrence {
+function only(type: AgentEventType, body?: Payload): Pull {
   const [first, ...rest] = events(type, body);
   expect(rest).toHaveLength(0);
   return first;
@@ -710,7 +722,7 @@ describe('normalize', () => {
       );
       const numbers = (fanout: number): number[] => {
         const outcome = normalize('github', 'check_suite', body, { ...LIMITS, fanout });
-        return outcome.ok ? outcome.value.map((event) => event.item.number) : [];
+        return outcome.ok ? pulls(outcome.value).map((event) => event.item.number) : [];
       };
       expect(numbers(2)).toEqual([1, 2]);
       expect(numbers(1)).toEqual([1]);

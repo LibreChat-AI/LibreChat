@@ -1,5 +1,5 @@
 import type { AgentEventType } from 'librechat-data-provider';
-import type { EventConfig, Provider, Source, SourceDeps, Env } from './provider';
+import type { EventConfig, Provider, Watching, Source, SourceDeps, Env } from './provider';
 import type { GitHubSettings } from './github/settings';
 import type { Entry } from './occurrence';
 import { github } from './github/provider';
@@ -57,6 +57,19 @@ export interface Providers<M = ProviderSettings> {
   get(name: string, resolved: Resolved<M>): Source | null | undefined;
   /** Every provider these settings configure, in the order they are listed. */
   list(resolved: Resolved<M>): Array<{ provider: Described; source: Source }>;
+  /**
+   * Reads what a person or an agent wrote as an item a conversation can follow, by the first
+   * provider that takes it; `null` when none does. `watch` is absent while that provider is
+   * not configured, so the item reads but nothing can be followed.
+   */
+  refer(input: string, resolved: Resolved<M>): Referred | null;
+}
+
+/** An item a person or an agent named, and the means to follow it when there is one. */
+export interface Referred {
+  /** The item the one way it is shown and matched, such as `owner/name#123`. */
+  reference: string;
+  watch?: Watching;
 }
 
 /**
@@ -83,6 +96,19 @@ export function openProviders<M>(listed: Listed<M>, deps: SourceDeps): Providers
     return source;
   }
 
+  function refer<K extends keyof M>(
+    name: K,
+    input: string,
+    resolved: Resolved<M>,
+  ): Referred | null {
+    const reference = listed[name].reference?.(input, resolved[name]) ?? null;
+    if (reference == null) {
+      return null;
+    }
+    const watch = open(name, resolved)?.watch;
+    return { reference, ...(watch && { watch }) };
+  }
+
   return {
     describe: (name) => (has(listed, name) ? listed[name] : undefined),
     get: (name, resolved) => (has(listed, name) ? open(name, resolved) : undefined),
@@ -94,6 +120,13 @@ export function openProviders<M>(listed: Listed<M>, deps: SourceDeps): Providers
         if (source != null) found.push({ provider: listed[name], source });
       }
       return found;
+    },
+    refer(input, resolved) {
+      for (const name of Object.keys(listed)) {
+        const referred = has(listed, name) ? refer(name, input, resolved) : null;
+        if (referred != null) return referred;
+      }
+      return null;
     },
   };
 }

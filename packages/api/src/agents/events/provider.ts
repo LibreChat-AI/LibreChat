@@ -81,6 +81,33 @@ export interface Lifecycle {
 }
 
 /**
+ * Why a provider could not be asked at all:
+ * - `key`: the deployment's credential for it does not load, or signing with it failed.
+ * - `network`: the request did not complete.
+ * - `timeout`: the request outlasted its limit.
+ * - `upstream`: the provider answered with a server error, a status nothing expects, or a
+ *   reply that does not read; `status` is its HTTP status.
+ */
+export type Outage = 'key' | 'network' | 'timeout' | 'upstream';
+
+/**
+ * An outage, thrown so the request or job that asked sees it. A provider's own error extends
+ * it, so a caller tells an outage from a defect without knowing the provider. Its message is
+ * the provider's to choose and carries no token, key, address or reply.
+ */
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly code: Outage,
+    /** The provider's HTTP status, for `upstream`. */
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = 'ProviderError';
+  }
+}
+
+/**
  * A provider's refusal, as the provider said it. None is an answer, so a caller deciding
  * whether to act treats every one as a refusal and does not remember it as a "no".
  * - `credential`: the provider rejected the deployment's identity or a fresh token of it.
@@ -115,12 +142,6 @@ export type Actors = (
   actor: string,
 ) => Promise<Answer>;
 
-/** What a person or an agent wrote, read as one of a provider's items. Opaque outside it. */
-export interface Reference {
-  /** The item as it is shown and matched, such as `owner/name#123`, before it is looked up. */
-  label: string;
-}
-
 /** An item a conversation can follow, as found through an install. */
 export interface Followed {
   /** The item's stored key, as `itemKey` writes it. */
@@ -134,10 +155,11 @@ export interface Followed {
 /** Following a provider's items from a conversation. */
 export interface Watching {
   /**
-   * Finds what `reference` names through one install. `missing` when that install cannot read
-   * it, which includes it not existing. Throws when the provider cannot be asked.
+   * Finds what `reference` names through one install, where `reference` is what the
+   * provider's own `reference` read. `missing` when that install cannot read it, which
+   * includes it not existing. Throws a `ProviderError` when the provider cannot be asked.
    */
-  find(installation: string, reference: Reference): Promise<Reply<Followed>>;
+  find(installation: string, reference: string): Promise<Reply<Followed>>;
 }
 
 /** One attempt a provider made at delivering an event to the deployment's webhook. */
@@ -308,9 +330,11 @@ export interface Provider<S = unknown> {
   lifecycle?(verified: Verified): Lifecycle | null;
   /**
    * Reads what a person or an agent wrote as one of the provider's items that a conversation
-   * can follow; `null` when it is not one. Absent when nothing of the provider's is followed.
+   * can follow, and writes it the one way the item is shown and matched, such as
+   * `owner/name#123`; `null` when it is not one. `settings` is `null` while the provider is
+   * not configured. Absent when nothing of the provider's is followed.
    */
-  reference?(input: string, settings: S | null): Reference | null;
+  reference?(input: string, settings: S | null): string | null;
   /**
    * Its block of the events config resolved against the environment: `null` when the block is
    * absent or a reference in it does not resolve. Holds credentials; never logged or returned.

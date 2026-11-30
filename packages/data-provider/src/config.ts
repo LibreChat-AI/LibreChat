@@ -3274,6 +3274,8 @@ export const outboundTimeoutsSchema = z.object({
   actionsMs: outboundTimeoutMs,
   /** The OpenAI moderation check that runs before a chat turn. */
   moderationMs: outboundTimeoutMs,
+  /** Generating an Agent conversation title, which runs on its own after the reply. */
+  titleMs: outboundTimeoutMs,
   /** Reading a stored image, by URL or from blob storage, to encode it for a provider. */
   imageFetchMs: outboundTimeoutMs,
   /** Reading a stored document, audio or video file from storage to encode it for a provider. */
@@ -5960,6 +5962,10 @@ export enum CacheKeys {
    */
   GEN_TITLE = 'GEN_TITLE',
   /**
+   * Key for the attempt that owns each conversation's pending title.
+   */
+  TITLE_TASKS = 'TITLE_TASKS',
+  /**
    * Key for the tools cache.
    */
   TOOLS = 'TOOLS',
@@ -6266,6 +6272,15 @@ export enum ErrorTypes {
    * Model reached its output token limit before writing any answer text (e.g. spent it on reasoning)
    */
   OUTPUT_BUDGET_EXHAUSTED = 'output_budget_exhausted',
+  /**
+   * Model stopped without writing any answer text because it could not form a valid tool call
+   * (Gemini's `MALFORMED_FUNCTION_CALL` and related finish reasons)
+   */
+  MODEL_TOOL_CALL_FAILED = 'model_tool_call_failed',
+  /**
+   * Model stopped for an unusual reason without writing any answer text
+   */
+  MODEL_NO_ANSWER = 'model_no_answer',
   /**
    * SSE stream 404 — job completed, expired, or was deleted before the subscriber connected
    */

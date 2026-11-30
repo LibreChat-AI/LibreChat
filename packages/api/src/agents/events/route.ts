@@ -5,17 +5,16 @@ import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
 import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { WindowSettings } from './settings';
-import type { Occurrence } from './catalog';
+import type { Occurrence } from './occurrence';
+import type { Described } from './providers';
 import type { AccessCheck } from './access';
 import type { Verified } from './provider';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
-import { isId, itemKey } from './item';
+import { describe } from './providers';
 import { windowOf } from './settings';
 import { governs } from './controls';
-
-/** A check suite reports on a commit, whoever pushed it, so no actor rule applies to one. */
-const ACTORLESS = new Set<string>(['github.check_suite.completed']);
+import { itemKey } from './item';
 
 /**
  * Why one event did not start a run for one subscription:
@@ -27,8 +26,10 @@ const ACTORLESS = new Set<string>(['github.check_suite.completed']);
  *   filter, does not pass a filter on them.
  * - `bot`: the actor is a bot and the subscription does not let bots in.
  * - `linked`: it lets in only actors linked to a LibreChat account, which nothing records yet.
- * - `actor`: GitHub did not confirm the actor may push to the repository.
- * - `unknown`: GitHub could not be asked whether the actor may push, or there is no app to ask.
+ * - `actor`: the provider did not confirm the actor may write, as GitHub does not for an
+ *   account that may not push to the repository.
+ * - `unknown`: the provider could not be asked whether the actor may write, or has nobody to
+ *   ask.
  * - `installation`: the event came through another installation than the connection's, or the
  *   connection's installation id does not read as one.
  * - `watch`: a watch on the item is no longer allowed: its subscription is gone, off, no longer
@@ -54,7 +55,7 @@ export type Skip =
 
 /** One verified delivery, read into events, and the connection its installation is bound to. */
 export interface Delivery {
-  verified: Pick<Verified, 'digest'>;
+  verified: Pick<Verified, 'digest' | 'key'>;
   occurrences: readonly Occurrence[];
   connection: Pick<Connection, 'id' | 'tenantId' | 'installation'>;
   /**
@@ -85,10 +86,16 @@ export interface RouteDeps {
     options: AgentTriggerEnqueueOptions,
   ) => Promise<AgentTriggerDeliveryReceipt>;
   /**
-   * GitHub's answer on whether an actor may push, for subscriptions that ask for write access.
-   * `null` when no GitHub App is configured; such a subscription then starts nothing.
+   * The provider's answer on whether an actor may write, for subscriptions that ask for write
+   * access. `null` when there is nobody to ask, as when no GitHub App is configured; such a
+   * subscription then starts nothing.
    */
   access: AccessCheck | null;
+  /**
+   * What is known of the provider an event's item names: the events of its that no actor rule
+   * applies to, and how its installs are named. The listed providers when omitted.
+   */
+  describe?: (name: string) => Pick<Described, 'actorless' | 'installs'> | undefined;
   /**
    * Conversations following the items an event is about. Absent, every event goes to
    * subscriptions alone.
@@ -201,9 +208,9 @@ function conflicted(error: unknown): boolean {
  * types and filters are not applied to a watch: the agent asked to follow the item, so every
  * catalog event about it arrives. Other subscriptions still start their own runs.
  *
- * A delivery's identity is the digest of its signed body, never the provider's unsigned
- * delivery id: GitHub's own redelivery, and the same body posted again under a new id, queue
- * nothing new. Each subscription and item gets its own delivery key, so one check suite that
+ * A delivery's identity is the digest of its signed body, or the id the provider signs where
+ * it signs one, and never the provider's unsigned delivery id: GitHub's own redelivery, and
+ * the same body posted again under a new id, queue nothing new. Each subscription and item gets its own delivery key, so one check suite that
  * reports on several pull requests starts one run for each, and one event several subscriptions
  * listen for starts one run for each of them.
  *
@@ -216,14 +223,15 @@ function conflicted(error: unknown): boolean {
  */
 export function createRoute(deps: RouteDeps): Route {
   const now = deps.now ?? Date.now;
+  const known = deps.describe ?? describe;
 
   /** Who may start a run, for a subscription whose static rules the event passed. */
   const admits = async (
     subscription: Subscription,
     occurrence: Occurrence,
-    installation: number,
+    installation: number | string,
   ): Promise<Skip | null> => {
-    if (ACTORLESS.has(occurrence.type)) return null;
+    if (known(occurrence.item.provider)?.actorless?.includes(occurrence.type)) return null;
     if (occurrence.actor.bot) return subscription.bots ? null : 'bot';
     if (subscription.actors === 'any') return null;
     if (subscription.actors === 'linked') return 'linked';
@@ -240,7 +248,7 @@ export function createRoute(deps: RouteDeps): Route {
     ms: number,
   ): Promise<boolean> => {
     const key = itemKey(occurrence.item);
-    const id = `github_${hash([digest, occurrence.type, key])}`;
+    const id = `${occurrence.item.provider}_${hash([digest, occurrence.type, key])}`;
     const envelope = createAgentTriggerEnvelope({
       mode: 'fire',
       requestId: randomUUID(),
@@ -289,7 +297,7 @@ export function createRoute(deps: RouteDeps): Route {
     ms: number,
   ): Promise<boolean> => {
     const key = itemKey(occurrence.item);
-    const id = `github_${hash([digest, occurrence.type, key, watch.id])}`;
+    const id = `${occurrence.item.provider}_${hash([digest, occurrence.type, key, watch.id])}`;
     const envelope = createAgentTriggerEnvelope({
       mode: 'continue',
       requestId: randomUUID(),
@@ -343,8 +351,22 @@ export function createRoute(deps: RouteDeps): Route {
     const skip = (reason: Skip) => {
       routed.skipped[reason] = (routed.skipped[reason] ?? 0) + 1;
     };
-    const installation = Number(connection.installation);
-    const bound = isId(installation);
+    /** What tells this delivery from another: the id its provider signed, or its body's digest. */
+    const identity = verified.key ?? verified.digest;
+    /**
+     * The install an event may be acted on through, or `null` when it is not the connection's.
+     * A provider with installs names each event's, and the connection's stored id must read as
+     * one; a provider without them has only the connection.
+     */
+    const through = (occurrence: Occurrence): number | string | null => {
+      const installs = known(occurrence.item.provider)?.installs;
+      if (installs == null) return connection.installation;
+      const installation = installs.read(connection.installation);
+      if (installation == null) return null;
+      return occurrence.installation == null || occurrence.installation === installation
+        ? installation
+        : null;
+    };
     const types = Array.from(new Set(occurrences.map((occurrence) => occurrence.type)));
     const listening = new Map(
       await Promise.all(
@@ -387,14 +409,13 @@ export function createRoute(deps: RouteDeps): Route {
         },
       );
     for (const occurrence of occurrences) {
-      const own =
-        bound && (occurrence.installation == null || occurrence.installation === installation);
+      const installation = through(occurrence);
       const key = itemKey(occurrence.item);
       /** The subscriptions whose watches on this item continue a conversation instead. */
       const watched = new Set<string>();
       for (const watch of watching) {
         if (watch.item !== key) continue;
-        if (!own) {
+        if (installation == null) {
           skip('installation');
           continue;
         }
@@ -412,7 +433,7 @@ export function createRoute(deps: RouteDeps): Route {
               return;
             }
             await settle(() =>
-              continueWatch(watch, subscription, occurrence, verified.digest, span(subscription)),
+              continueWatch(watch, subscription, occurrence, identity, span(subscription)),
             );
           })(),
         );
@@ -429,7 +450,7 @@ export function createRoute(deps: RouteDeps): Route {
           skip('connection');
           continue;
         }
-        if (!own) {
+        if (installation == null) {
           skip('installation');
           continue;
         }
@@ -447,9 +468,7 @@ export function createRoute(deps: RouteDeps): Route {
               skip(refused);
               return;
             }
-            await settle(() =>
-              enqueue(subscription, occurrence, verified.digest, span(subscription)),
-            );
+            await settle(() => enqueue(subscription, occurrence, identity, span(subscription)));
           })(),
         );
       }
