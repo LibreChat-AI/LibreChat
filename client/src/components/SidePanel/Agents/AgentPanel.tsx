@@ -67,6 +67,7 @@ import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import VersionPanel from './Version/VersionPanel';
 import { hasUnsavedEdits } from './Page/unsaved';
+import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
@@ -728,15 +729,10 @@ export default function AgentPanel() {
   const selectionFailed = !selectionReady && (basicFailed || instructionsPromptStatus === 'error');
   const selectionLoading = !selectionReady && !selectionFailed;
   /** What to do once the next save has landed, such as opening a chat with what was
-   *  just stored. Cleared when that save fails or never starts. */
-  const afterSaveRef = useRef<((agentId: string) => void) | null>(null);
-  const runAfterSave = useCallback((agentId: string | null | undefined) => {
-    const run = afterSaveRef.current;
-    afterSaveRef.current = null;
-    if (run && agentId) {
-      run(agentId);
-    }
-  }, []);
+   *  just stored. Cleared when that save fails or never starts, and skipped when a field
+   *  was edited while it ran. */
+  const afterSave = useQueuedSave(methods.watch);
+  const runAfterSave = afterSave.run;
   const previousVersionRef = useRef<number | undefined>();
   const submittedDirtyRef = useRef(false);
   const submittedRef = useRef<{ payload?: AgentUpdateParams; previous?: Agent }>({});
@@ -892,7 +888,7 @@ export default function AgentPanel() {
       runAfterSave(data.id ?? agent_id);
     },
     onError: (err) => {
-      afterSaveRef.current = null;
+      afterSave.drop();
       const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
       if (instructionsPromptErrorCode) {
         showToast({
@@ -934,7 +930,7 @@ export default function AgentPanel() {
       runAfterSave(data.id);
     },
     onError: (err) => {
-      afterSaveRef.current = null;
+      afterSave.drop();
       const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
       if (instructionsPromptErrorCode) {
         showToast({
@@ -1195,7 +1191,7 @@ export default function AgentPanel() {
    *  only ever runs what is stored, so this is how unsaved edits reach one. */
   const saveThen = useCallback(
     (action: (agentId: string) => void) => {
-      afterSaveRef.current = action;
+      afterSave.queue(action);
       void handleSubmit(
         async (data) => {
           await onSubmit(data);
@@ -1205,11 +1201,11 @@ export default function AgentPanel() {
           }
         },
         () => {
-          afterSaveRef.current = null;
+          afterSave.drop();
         },
       )();
     },
-    [agent_id, handleSubmit, onSubmit, queryClient, runAfterSave],
+    [afterSave, agent_id, handleSubmit, onSubmit, queryClient, runAfterSave],
   );
   const startChat = useCallback(() => {
     const { dirtyFields: dirty, defaultValues } = methods.formState;

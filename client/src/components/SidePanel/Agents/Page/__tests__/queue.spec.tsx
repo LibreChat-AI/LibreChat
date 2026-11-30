@@ -1,0 +1,67 @@
+import { useForm } from 'react-hook-form';
+import { act, renderHook } from '@testing-library/react';
+import useQueuedSave from '../queue';
+
+type Values = { name: string };
+
+const setup = () =>
+  renderHook(() => {
+    const methods = useForm<Values>({ defaultValues: { name: 'Draft' } });
+    const queued = useQueuedSave(methods.watch);
+    return { methods, queued };
+  });
+
+/** What a field's own change handler does, as opposed to a programmatic write. */
+const typeInto = (methods: ReturnType<typeof useForm<Values>>, value: string) => {
+  const field = methods.register('name');
+  return field.onChange({ target: { name: 'name', value }, type: 'change' });
+};
+
+describe('useQueuedSave', () => {
+  it('runs the queued action once the save lands', () => {
+    const { result } = setup();
+    const action = jest.fn();
+    act(() => result.current.queued.queue(action));
+    act(() => result.current.queued.run('agent_1'));
+    expect(action).toHaveBeenCalledWith('agent_1');
+  });
+
+  it('skips the queued action when a field was edited while the save ran', async () => {
+    const { result } = setup();
+    const action = jest.fn();
+    act(() => result.current.queued.queue(action));
+    await act(async () => {
+      await typeInto(result.current.methods, 'Draft 2');
+    });
+    act(() => result.current.queued.run('agent_1'));
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it('does not count values the save writes back as an edit', () => {
+    const { result } = setup();
+    const action = jest.fn();
+    act(() => result.current.queued.queue(action));
+    act(() => {
+      result.current.methods.setValue('name', 'Stored');
+      result.current.methods.reset({ name: 'Stored' }, { keepDirtyValues: true });
+    });
+    act(() => result.current.queued.run('agent_1'));
+    expect(action).toHaveBeenCalledWith('agent_1');
+  });
+
+  it('runs nothing once dropped, and an edit before queuing does not block a later save', async () => {
+    const { result } = setup();
+    const first = jest.fn();
+    act(() => result.current.queued.queue(first));
+    act(() => result.current.queued.drop());
+    act(() => result.current.queued.run('agent_1'));
+    expect(first).not.toHaveBeenCalled();
+    await act(async () => {
+      await typeInto(result.current.methods, 'Draft 3');
+    });
+    const second = jest.fn();
+    act(() => result.current.queued.queue(second));
+    act(() => result.current.queued.run('agent_1'));
+    expect(second).toHaveBeenCalledWith('agent_1');
+  });
+});
