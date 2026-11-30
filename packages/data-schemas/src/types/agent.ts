@@ -70,5 +70,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   subagents?: AgentSubagentsConfig;
   /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */
   memory_scope?: MemoryScope;
+  /** Internal popularity counter; unselected unless a query asks for it, and never returned. */
+  favoriteCount?: number;
   tenantId?: string;
 }
