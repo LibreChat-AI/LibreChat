@@ -48,14 +48,17 @@ import { rotateWeekFrom } from '~/utils/clock';
  * both render this, so they cannot disagree about what may be saved.
  *
  * `onDone` runs after a save has landed, with what the server stored, or at once when
- * nothing was changed.
+ * nothing was changed. `onFailed` runs when a submit is rejected by validation or the
+ * request fails, so a close queued with it is dropped.
  */
 export default function useScheduleForm({
   schedule,
   onDone,
+  onFailed,
 }: {
   schedule?: TSchedule;
   onDone: (saved?: TSchedule) => void;
+  onFailed?: () => void;
 }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
@@ -207,6 +210,7 @@ export default function useScheduleForm({
       onDone(created);
     },
     onError: (error) => {
+      onFailed?.();
       setMCPRecoveryOutcomes(scheduleMCPErrorOutcomes(error));
       // What could be allowed changed under the owner's choice. The form stays open on the
       // new offer, with the ticks that still apply, so the next create is not turned down too.
@@ -227,6 +231,7 @@ export default function useScheduleForm({
     onDone(saved);
   };
   const refused = (error: Error) => {
+    onFailed?.();
     setMCPRecoveryOutcomes(scheduleMCPErrorOutcomes(error));
     const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
     // As on create: the offer the choice was made from is not the one the server holds.
@@ -435,7 +440,7 @@ export default function useScheduleForm({
   return {
     form,
     schedule,
-    submit: handleSubmit(onSubmit),
+    submit: handleSubmit(onSubmit, () => onFailed?.()),
     /** An update made outside the form (the Enabled switch) moves the fence on; the form's
      *  own fields are untouched, so what is typed stays. */
     adoptRevision: (revision?: number) => {

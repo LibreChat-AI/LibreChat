@@ -93,6 +93,11 @@ function ScheduleEditor({
       afterSave.current?.();
       afterSave.current = null;
     },
+    /* A close queued from the leave prompt belongs to that attempt: once it was rejected or
+       failed, a later ordinary save must not leave the page. */
+    onFailed: () => {
+      afterSave.current = null;
+    },
   });
   const {
     form: {
@@ -147,7 +152,7 @@ function ScheduleEditor({
         parent={localize('com_ui_schedules')}
         backLabel={localize('com_ui_schedule_back')}
         name={base?.name || name || localize('com_ui_schedule_new')}
-        unsaved={isDirty && !readOnly}
+        unsaved={pending && !readOnly}
         description={localize('com_ui_schedule_leave_desc')}
         onLeave={onLeave}
         onSaveAndLeave={(leave) => {
@@ -212,8 +217,10 @@ function ScheduleEditor({
           aria-label={heading}
           data-page-form=""
         >
-          {/* A schedule its viewer may not change is the same page with every control off. */}
-          <fieldset disabled={readOnly} className="contents">
+          {/* A schedule its viewer may not change is the same page with every control off, and
+             so is a new one while it is created: the page leaves once it lands, so an edit typed
+             meanwhile would be lost. */}
+          <fieldset disabled={readOnly || (isNew && f.isLoading)} className="contents">
             <div data-page-columns="">
               <div data-page-main="">
                 <Fields f={f} />

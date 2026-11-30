@@ -11,6 +11,10 @@ import SchedulePage from '../SchedulePage';
 const mockMutate = jest.fn();
 const mockStoredSchedule = (): TSchedule => stored;
 let mockCanWrite = true;
+let mockConsent = false;
+let mockCreating = false;
+/** Outcomes for the next field saves, in order: a stored schedule or an error. */
+const mockOutcomes: Array<TSchedule | Error> = [];
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -26,6 +30,17 @@ jest.mock('react-i18next', () => ({
 
 jest.mock('~/Providers', () => ({ useAgentsMapContext: () => ({}) }));
 
+jest.mock('../Authorize', () => ({
+  __esModule: true,
+  default: ({ onChange }: { onChange: (next: unknown) => void }) => (
+    <button
+      type="button"
+      aria-label="authorize"
+      onClick={() => onChange({ value: { mcpServers: ['docs'] }, owed: false, unsaved: true })}
+    />
+  ),
+}));
+
 jest.mock('~/data-provider', () => ({
   useProjectQuery: () => ({ data: undefined }),
   useGetAgentByIdQuery: () => ({ data: undefined }),
@@ -33,7 +48,12 @@ jest.mock('~/data-provider', () => ({
   useSchedulesQuery: () => ({
     data: {
       schedules: [],
-      limits: { maxPerUser: 10, minIntervalMinutes: 0, requireProject: false },
+      limits: {
+        maxPerUser: 10,
+        minIntervalMinutes: 0,
+        requireProject: false,
+        mcpConsent: mockConsent,
+      },
     },
   }),
   useProjectsInfiniteQuery: () => ({
@@ -42,12 +62,26 @@ jest.mock('~/data-provider', () => ({
     isFetchingNextPage: false,
     isLoading: false,
   }),
-  useCreateScheduleMutation: () => ({ mutate: mockMutate, isLoading: false, reset: jest.fn() }),
+  useCreateScheduleMutation: () => ({
+    mutate: mockMutate,
+    isLoading: mockCreating,
+    reset: jest.fn(),
+  }),
   useUpdateScheduleMutation: (options?: {
     onSuccess?: (updated: TSchedule, variables: unknown) => void;
+    onError?: (error: Error) => void;
   }) => ({
     mutate: (variables: { payload: { enabled?: boolean } }) => {
       mockMutate(variables);
+      const outcome = mockOutcomes.shift();
+      if (outcome instanceof Error) {
+        options?.onError?.(outcome);
+        return;
+      }
+      if (outcome != null) {
+        options?.onSuccess?.(outcome, variables);
+        return;
+      }
       if (variables.payload.enabled != null) {
         options?.onSuccess?.(
           { ...mockStoredSchedule(), enabled: variables.payload.enabled, configRevision: 4 },
@@ -60,6 +94,10 @@ jest.mock('~/data-provider', () => ({
   }),
   useDeleteScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useRunScheduleNowMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useScheduleMCPConsentMutations: () => ({
+    confirm: { mutate: jest.fn(), isLoading: false, isError: false, reset: jest.fn() },
+  }),
+  useScheduleMCPOfferRefresh: () => jest.fn(),
 }));
 
 const stored = {
@@ -76,9 +114,9 @@ const stored = {
   failureCount: 0,
 } as TSchedule;
 
-const renderPage = (schedule?: TSchedule) => {
+const renderPage = (schedule?: TSchedule, onLeave = jest.fn()) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<SchedulePage schedule={schedule} consentEnabled={false} onLeave={jest.fn()} />, {
+  return render(<SchedulePage schedule={schedule} consentEnabled={false} onLeave={onLeave} />, {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(
         QueryClientProvider,
@@ -92,6 +130,61 @@ describe('SchedulePage', () => {
   afterEach(() => {
     jest.clearAllMocks();
     mockCanWrite = true;
+    mockConsent = false;
+    mockCreating = false;
+    mockOutcomes.length = 0;
+  });
+
+  it('locks the fields while a new schedule is being created', () => {
+    mockCreating = true;
+    renderPage();
+    expect(screen.getByPlaceholderText('com_ui_schedule_name_placeholder')).toBeDisabled();
+  });
+
+  it('does not leave on a later plain save after a save-and-leave failed', async () => {
+    const user = userEvent.setup();
+    const onLeave = jest.fn();
+    mockOutcomes.push(new Error('boom'), { ...stored, name: 'Digest 23', configRevision: 4 });
+    renderPage(stored, onLeave);
+    const name = screen.getByPlaceholderText('com_ui_schedule_name_placeholder');
+    await user.type(name, ' 2');
+    await user.click(screen.getByRole('button', { name: 'com_ui_schedule_back' }));
+    await user.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+    await waitFor(() => expect(mockMutate).toHaveBeenCalledTimes(1));
+    await user.type(name, '3');
+    await user.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockMutate).toHaveBeenCalledTimes(2));
+    expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it('does not leave on a later plain save after a save-and-leave was rejected', async () => {
+    const user = userEvent.setup();
+    const onLeave = jest.fn();
+    mockOutcomes.push({ ...stored, name: 'Fixed', configRevision: 4 });
+    renderPage(stored, onLeave);
+    const name = screen.getByPlaceholderText('com_ui_schedule_name_placeholder');
+    await user.clear(name);
+    await user.click(screen.getByRole('button', { name: 'com_ui_schedule_back' }));
+    await user.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+    expect(await screen.findAllByText('com_ui_field_required')).not.toHaveLength(0);
+    expect(mockMutate).not.toHaveBeenCalled();
+    await user.type(name, 'Fixed');
+    await user.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockMutate).toHaveBeenCalledTimes(1));
+    expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it('asks before leaving when only the authorization changed', async () => {
+    const user = userEvent.setup();
+    const onLeave = jest.fn();
+    mockConsent = true;
+    renderPage(stored, onLeave);
+    await user.click(screen.getByRole('button', { name: 'authorize' }));
+    await user.click(screen.getByRole('button', { name: 'com_ui_schedule_back' }));
+    expect(
+      await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
+    ).toBeInTheDocument();
+    expect(onLeave).not.toHaveBeenCalled();
   });
 
   it('is a wide page with one form for the fields and the cadence', () => {
