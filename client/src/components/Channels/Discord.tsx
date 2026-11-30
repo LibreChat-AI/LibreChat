@@ -75,7 +75,13 @@ const controls =
 /** Whether the user put focus on a control of their own, which a waiting restore must not take back. */
 function movedOn(trigger: HTMLButtonElement | null): boolean {
   const active = document.activeElement;
-  return active instanceof HTMLElement && active !== trigger && active.matches(controls);
+  /* A control inside a dialog that is closing still holds focus until it unmounts; it is not the user's. */
+  return (
+    active instanceof HTMLElement &&
+    active !== trigger &&
+    active.matches(controls) &&
+    !active.closest('[data-state="closed"]')
+  );
 }
 
 /** A fresh feature store and form belong to exactly one signed-in account. */
