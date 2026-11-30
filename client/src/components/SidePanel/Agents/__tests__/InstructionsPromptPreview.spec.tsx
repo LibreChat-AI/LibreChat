@@ -165,6 +165,17 @@ function renderFields(
 const previewSlot = () => screen.findByRole('group', { name: 'com_ui_preview' });
 const queryPreviewSlot = () => screen.queryByRole('group', { name: 'com_ui_preview' });
 
+/** Waits for the slot to show `text`. The section remounts when the text reader takes over
+ *  from the list-loading state, so the slot is looked up on each try. */
+async function slotWith(text: string): Promise<HTMLElement> {
+  let slot: HTMLElement | null = null;
+  await waitFor(() => {
+    slot = queryPreviewSlot();
+    expect(slot).toHaveTextContent(text);
+  });
+  return slot as unknown as HTMLElement;
+}
+
 async function openPreview() {
   fireEvent.click(await screen.findByRole('button', { name: previewLabel }));
   return screen.findByRole('dialog');
@@ -199,8 +210,7 @@ describe('Instructions prompt preview slot', () => {
     );
     renderFields(nativeLink());
 
-    const slot = await previewSlot();
-    await waitFor(() => expect(slot).toHaveTextContent('com_ui_loading'));
+    const slot = await slotWith('com_ui_loading');
     expect(within(slot).queryAllByRole('button')).toHaveLength(0);
   });
 
@@ -208,8 +218,7 @@ describe('Instructions prompt preview slot', () => {
     routeRequests([nativeGroup]);
     renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
 
-    const slot = await previewSlot();
-    await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+    const slot = await slotWith('Version one for');
     expect(slot).toHaveTextContent('{{current_user}}');
     expect(slot).not.toHaveTextContent('Ada');
     expect(within(slot).getByRole('button', { name: 'com_ui_copy_to_clipboard' })).toBeVisible();
@@ -223,8 +232,7 @@ describe('Instructions prompt preview slot', () => {
       methods = m;
     });
 
-    const slot = await previewSlot();
-    await waitFor(() => expect(slot).toHaveTextContent('Production text for'));
+    const slot = await slotWith('Production text for');
     await act(async () => {
       methods!.setValue('instructionsPrompt', nativeLink({ type: 'exact', promptId: 'p1' }));
     });
@@ -236,8 +244,7 @@ describe('Instructions prompt preview slot', () => {
     routeRequests([{ ...nativeGroup, productionPrompt: { prompt: 'Stale listing text' } }]);
     renderFields(nativeLink());
 
-    const slot = await previewSlot();
-    await waitFor(() => expect(slot).toHaveTextContent('Production text for'));
+    const slot = await slotWith('Production text for');
     expect(slot).not.toHaveTextContent('Stale listing text');
     expect(requestedUrls().some((url) => url.includes('/api/prompts?groupId=group1'))).toBe(true);
   });
@@ -251,23 +258,24 @@ describe('Instructions prompt preview slot', () => {
       selection: { type: 'exact', version: 4 },
     });
 
-    const slot = await previewSlot();
-    await waitFor(() => expect(slot).toHaveTextContent('Langfuse v4 text'));
+    await slotWith('Langfuse v4 text');
     expect(requestedUrls()).toContain('/api/prompts/groups/group2/resolve?version=4');
   });
 
-  it('keeps a text-load error inside the card, with Retry', async () => {
+  it('shows a text-load error Retry can fix in the card, with Retry and no copy or expand', async () => {
     routeRequests([nativeGroup], (url) =>
       url.includes('/api/prompts?groupId=group1') ? Promise.reject(new Error('down')) : undefined,
     );
     renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
 
-    const slot = await previewSlot();
-    expect(await within(slot).findByRole('button', { name: 'com_ui_retry' })).toBeVisible();
-    expect(within(slot).getByRole('button', { name: previewLabel })).toBeVisible();
+    await screen.findByRole('button', { name: 'com_ui_retry' });
+    const slot = queryPreviewSlot()!;
+    expect(within(slot).getAllByRole('button')).toHaveLength(1);
+    expect(within(slot).queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
   });
 
-  it('offers no Retry for a blocked revision', async () => {
+  it('replaces the section with a warning for a blocked revision', async () => {
     routeRequests([nativeGroup], (url) =>
       url.includes('/api/prompts?groupId=group1')
         ? Promise.resolve([{ ...prompt('p1', 'Blocked'), contentFilterBlocked: true }])
@@ -275,9 +283,28 @@ describe('Instructions prompt preview slot', () => {
     );
     renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
 
-    const slot = await previewSlot();
-    expect(await within(slot).findByRole('alert')).toBeVisible();
-    expect(within(slot).queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    const note = await screen.findByRole('note');
+    expect(note).toHaveTextContent('com_ui_prompt_resolve_error_blocked');
+    expect(note.className).toContain('status-warning');
+    expect(queryPreviewSlot()).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+  });
+
+  it('replaces the section with a warning when Langfuse blocks the text', async () => {
+    mockLangfuseEnabled = true;
+    const blocked = Object.assign(new Error('blocked'), {
+      isAxiosError: true,
+      response: { status: 400, data: { error: 'content_filter_block' } },
+    });
+    routeRequests([langfuseGroup], (url) =>
+      url.endsWith('/groups/group2/resolve') ? Promise.reject(blocked) : undefined,
+    );
+    renderFields({ source: 'langfuse', groupId: 'group2', selection: { type: 'production' } });
+
+    const note = await screen.findByRole('note');
+    expect(note).toHaveTextContent('com_ui_prompt_resolve_error_blocked');
+    expect(queryPreviewSlot()).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 
   it('shows the versions load error in the placeholder, leaving Retry to the Version field', async () => {
@@ -342,8 +369,7 @@ describe('Instructions prompt preview slot', () => {
     it('opens the dialog with the same selection, read-only, with the Prompts link in the header', async () => {
       routeRequests([nativeGroup]);
       renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
-      const slot = await previewSlot();
-      await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+      await slotWith('Version one for');
 
       const dialog = await openPreview();
 
@@ -363,8 +389,7 @@ describe('Instructions prompt preview slot', () => {
       mockLangfuseEnabled = true;
       routeRequests([langfuseGroup]);
       renderFields({ source: 'langfuse', groupId: 'group2', selection: { type: 'production' } });
-      const slot = await previewSlot();
-      await waitFor(() => expect(slot).toHaveTextContent('Langfuse production text'));
+      await slotWith('Langfuse production text');
 
       const dialog = await openPreview();
 
@@ -398,8 +423,7 @@ describe('Instructions prompt preview slot', () => {
     it('keeps the inline text and the expand button while the dialog reloads the revision', async () => {
       holdReloads();
       renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
-      const slot = await previewSlot();
-      await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+      const slot = await slotWith('Version one for');
 
       const dialog = await openPreview();
 
@@ -416,8 +440,7 @@ describe('Instructions prompt preview slot', () => {
     it('returns focus to the expand button when the dialog closes during its reload', async () => {
       holdReloads();
       renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
-      const slot = await previewSlot();
-      await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+      await slotWith('Version one for');
 
       const dialog = await openPreview();
       await waitFor(() => expect(dialog).toHaveTextContent('com_ui_loading'));
@@ -426,11 +449,37 @@ describe('Instructions prompt preview slot', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: previewLabel })).toHaveFocus());
     });
 
+    it('keeps focus in the preview when the dialog closes after its reload failed', async () => {
+      let reads = 0;
+      routeRequests([nativeGroup], (url) => {
+        if (!url.includes('/api/prompts?groupId=group1')) {
+          return undefined;
+        }
+        reads += 1;
+        return reads === 1
+          ? Promise.resolve([prompt('p1', 'Version one for {{current_user}}')])
+          : Promise.reject(new Error('down'));
+      });
+      renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
+      await slotWith('Version one for');
+
+      const dialog = await openPreview();
+      await waitFor(() =>
+        expect(within(dialog).getByRole('button', { name: 'com_ui_retry' })).toBeVisible(),
+      );
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      const slot = queryPreviewSlot()!;
+      expect(within(slot).queryByRole('button', { name: previewLabel })).not.toBeInTheDocument();
+      await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+      expect(document.activeElement?.contains(slot)).toBe(true);
+    });
+
     it('returns focus to the expand button when the dialog closes', async () => {
       routeRequests([nativeGroup]);
       renderFields(nativeLink({ type: 'exact', promptId: 'p1' }));
-      const slot = await previewSlot();
-      await waitFor(() => expect(slot).toHaveTextContent('Version one for'));
+      await slotWith('Version one for');
 
       const dialog = await openPreview();
       fireEvent.keyDown(dialog, { key: 'Escape' });

@@ -100,6 +100,17 @@ export class PromptContentBlockedError extends Error {
   }
 }
 
+/** True when retrying the same read cannot succeed: the revision or Langfuse prompt is gone,
+ *  or the content policy blocks the text. */
+export function isFinalPromptContentError(error: unknown): boolean {
+  return (
+    error instanceof PromptRevisionNotFoundError ||
+    error instanceof PromptContentBlockedError ||
+    isContentFilterBlock(error) ||
+    getResponseErrorCode<TPromptResolveErrorCode>(error) === 'not_found'
+  );
+}
+
 /**
  * Maps a failed `GET /api/prompts/groups/:groupId/resolve` call to one short localized
  * line. Checked in order: a content-filter block (`{ error: 'content_filter_block', ... }`,

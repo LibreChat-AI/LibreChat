@@ -11,8 +11,8 @@ import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import {
   isExternalPromptGroup,
-  PromptContentBlockedError,
-  PromptRevisionNotFoundError,
+  isFinalPromptContentError,
+  getPromptResolveErrorMessage,
 } from '~/utils';
 import PromptResolvedBody from '~/components/Prompts/display/PromptResolvedBody';
 import PreviewPrompt from '~/components/Prompts/dialogs/PreviewPrompt';
@@ -21,6 +21,8 @@ import { useLocalize, usePromptContent } from '~/hooks';
 /** Four lines of prompt text, plus the card's padding and the band the expand button sits in. */
 const slotHeightClass = 'h-44';
 const frameClass = 'border-border-medium h-full rounded-xl border';
+const emptyClass =
+  'border-border-medium bg-surface-secondary text-text-secondary flex h-full items-center justify-center rounded-xl border border-dashed px-3 text-center text-sm';
 
 /** Link problems that replace the whole Preview section, label included. */
 const warningCopy: Partial<Record<TranslationKeys, TranslationKeys>> = {
@@ -46,7 +48,36 @@ interface PreviewProps {
   versionLabel: string;
 }
 
-/** Text of the selected revision as a raw template, with copy and an expand to the dialog. */
+/** The labelled, fixed-height Preview section. */
+function Section({ children }: { children: ReactNode }) {
+  const localize = useLocalize();
+  const labelId = useId();
+  return (
+    <div className="flex min-w-0 flex-col">
+      <Label id={labelId} variant="section" className="mb-1 block">
+        {localize('com_ui_preview')}
+      </Label>
+      <div role="group" aria-labelledby={labelId} className={slotHeightClass}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** A spinner in the card frame; `label` omitted shows the Langfuse resolving copy. */
+function LoadingFrame({ label }: { label?: string }) {
+  return (
+    <div className={frameClass}>
+      <PromptResolvedBody mainText="" isLoading={true} error={undefined} loadingLabel={label} />
+    </div>
+  );
+}
+
+/**
+ * Text of the selected revision as a raw template. Copy and expand show only with the text;
+ * while it loads the section shows a spinner, a failure Retry can fix shows Retry, and a
+ * failure it cannot fix replaces the section with a warning.
+ */
 function PreviewText({
   group,
   selection,
@@ -58,12 +89,9 @@ function PreviewText({
 }) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const { text, isLoading, error, refetch } = usePromptContent(group, { selection });
-  // Retrying cannot bring back a deleted revision or unblock a blocked one.
-  const canRetry = !(
-    error instanceof PromptRevisionNotFoundError || error instanceof PromptContentBlockedError
-  );
   const label = localize('com_agents_instructions_prompt_preview');
 
   const getVersionLabel = (resolved: TResolvedPromptResponse | undefined) => {
@@ -101,30 +129,47 @@ function PreviewText({
     />
   );
 
-  const isPending = isLoading || Boolean(error);
-  const body = (
-    <PromptResolvedBody
-      mainText={text}
-      isLoading={isLoading}
-      error={error}
-      onRetry={canRetry ? refetch : undefined}
-      loadingLabel={isExternalPromptGroup(group) ? undefined : localize('com_ui_loading')}
-      action={expand}
-    />
-  );
-
-  // The card shows the expand button only with the text; while loading or after an error it
-  // sits in the frame's corner, so focus can always return to it when the dialog closes.
-  return (
-    <>
-      {isPending ? (
-        <div className={`${frameClass} relative`}>
-          {body}
-          <div className="absolute inset-e-2 bottom-2 z-10">{expand}</div>
+  let content: ReactNode;
+  if (isLoading) {
+    content = (
+      <Section>
+        <LoadingFrame
+          label={isExternalPromptGroup(group) ? undefined : localize('com_ui_loading')}
+        />
+      </Section>
+    );
+  } else if (error != null && isFinalPromptContentError(error)) {
+    content = (
+      <Alert variant="warning" role="note">
+        {getPromptResolveErrorMessage(error, localize)}
+      </Alert>
+    );
+  } else if (error != null) {
+    content = (
+      <Section>
+        <div className={frameClass}>
+          <PromptResolvedBody
+            mainText=""
+            isLoading={false}
+            error={error}
+            onRetry={refetch}
+            quietError
+          />
         </div>
-      ) : (
-        body
-      )}
+      </Section>
+    );
+  } else {
+    content = (
+      <Section>
+        <PromptResolvedBody mainText={text} isLoading={false} error={undefined} action={expand} />
+      </Section>
+    );
+  }
+
+  return (
+    // Takes focus when the dialog closes after its own reload removed the expand button.
+    <div ref={rootRef} tabIndex={-1} className="outline-hidden">
+      {content}
       <PreviewPrompt
         group={group}
         open={open}
@@ -135,7 +180,7 @@ function PreviewText({
         getVersionLabel={getVersionLabel}
         onCloseAutoFocus={() => {
           requestAnimationFrame(() => {
-            triggerRef.current?.focus({ preventScroll: true });
+            (triggerRef.current ?? rootRef.current)?.focus({ preventScroll: true });
           });
         }}
         headerLinks={
@@ -151,14 +196,13 @@ function PreviewText({
           </Link>
         }
       />
-    </>
+    </div>
   );
 }
 
 /** The Preview slot under the Version field. Its state comes from `getPreviewDisabledReason`. */
 export default function Preview({ reason, group, selection, versionLabel }: PreviewProps) {
   const localize = useLocalize();
-  const labelId = useId();
 
   if (reason === 'com_agents_instructions_prompt_preview_restricted') {
     return (
@@ -176,37 +220,21 @@ export default function Preview({ reason, group, selection, versionLabel }: Prev
       </Alert>
     );
   }
-
-  let content: ReactNode;
   if (reason != null && loadingReasons.has(reason)) {
-    content = (
-      <div className={frameClass}>
-        <PromptResolvedBody
-          mainText=""
-          isLoading={true}
-          error={undefined}
-          loadingLabel={localize('com_ui_loading')}
-        />
-      </div>
+    return (
+      <Section>
+        <LoadingFrame label={localize('com_ui_loading')} />
+      </Section>
     );
-  } else if (reason != null || group == null) {
-    content = (
-      <div className="border-border-medium bg-surface-secondary text-text-secondary flex h-full items-center justify-center rounded-xl border border-dashed px-3 text-center text-sm">
-        {localize(reason ?? 'com_agents_instructions_prompt_preview_no_group')}
-      </div>
-    );
-  } else {
-    content = <PreviewText group={group} selection={selection} versionLabel={versionLabel} />;
   }
-
-  return (
-    <div className="flex min-w-0 flex-col">
-      <Label id={labelId} variant="section" className="mb-1 block">
-        {localize('com_ui_preview')}
-      </Label>
-      <div role="group" aria-labelledby={labelId} className={slotHeightClass}>
-        {content}
-      </div>
-    </div>
-  );
+  if (reason != null || group == null) {
+    return (
+      <Section>
+        <div className={emptyClass}>
+          {localize(reason ?? 'com_agents_instructions_prompt_preview_no_group')}
+        </div>
+      </Section>
+    );
+  }
+  return <PreviewText group={group} selection={selection} versionLabel={versionLabel} />;
 }

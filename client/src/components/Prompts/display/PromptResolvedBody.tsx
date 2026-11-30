@@ -14,6 +14,9 @@ interface PromptResolvedBodyProps {
   loadingLabel?: string;
   /** Passed to the text card once the text loads, for example an expand button. */
   action?: ReactNode;
+  /** Shows the error as plain text, not announced as an alert, when a Retry button beside it
+   *  already makes the state clear. */
+  quietError?: boolean;
 }
 
 /**
@@ -28,6 +31,7 @@ const PromptResolvedBody = ({
   onRetry,
   loadingLabel,
   action,
+  quietError = false,
 }: PromptResolvedBodyProps) => {
   const localize = useLocalize();
 
@@ -43,7 +47,7 @@ const PromptResolvedBody = ({
   if (error) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-3 text-sm">
-        <p role="alert" className="text-text-destructive text-center">
+        <p role={quietError ? undefined : 'alert'} className="text-text-destructive text-center">
           {getPromptResolveErrorMessage(error, localize)}
         </p>
         {onRetry && (
