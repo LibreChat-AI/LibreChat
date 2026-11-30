@@ -1,6 +1,4 @@
 import React, { useState, useMemo, useCallback, useContext, memo } from 'react';
-import { Ellipsis } from 'lucide-react';
-import * as Ariakit from '@ariakit/react';
 import { Copy, Check, Trash2 } from 'lucide';
 import {
   getSpeechText,
@@ -11,7 +9,6 @@ import {
 import {
   Button,
   EditIcon,
-  DropdownPopup,
   MorphIcon,
   useLocalize,
   ContinueIcon,
@@ -26,6 +23,7 @@ import { hasEditablePart } from '../../core/parts/editableParts';
 import { ChatContext } from '../../react/chat/context';
 import ActionButton from './ActionButton';
 import Feedback from './Feedback';
+import Options from './Options';
 import Fork from './Fork';
 
 type THoverButtons = {
@@ -155,6 +153,35 @@ function getToolbarIcons(): ToolbarIcons {
 /** What the toolbar takes from the pane's chat contract, beside what its row passes it. */
 type ToolbarProps = THoverButtons & { isSubmitting: boolean; readOnly: boolean };
 
+function ForkAvailable({ menu, fallback }: { menu: ReactNode; fallback: ReactNode }) {
+  const fork = useMessagesHost().useForkConversation();
+  return fork ? menu : fallback;
+}
+
+function OptionalMenu({
+  canFork,
+  forkMenu,
+  message,
+  conversationId,
+  isLast,
+}: {
+  canFork: boolean;
+  forkMenu: ReactNode;
+  message: TMessage;
+  conversationId?: string;
+  isLast: boolean;
+}) {
+  const usage = !message.isCreatedByUser && (
+    <MessageUsageSlot
+      onlyAction
+      message={message}
+      conversationId={conversationId}
+      isLast={isLast}
+    />
+  );
+  return canFork ? <ForkAvailable menu={forkMenu} fallback={usage} /> : usage;
+}
+
 const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   index,
   isEditing,
@@ -183,7 +210,6 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const menuId = React.useId();
   const getMessages = useGetMessages();
   const hasPendingTurn = useHasPendingTurn(conversation?.conversationId ?? '');
 
@@ -304,30 +330,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
     !hasPendingTurn;
 
   const menu = (
-    <DropdownPopup
-      items={[]}
-      menuId={menuId}
-      isOpen={menuOpen}
-      setIsOpen={setMenuOpen}
-      portal
-      focusLoop
-      mountByState
-      finalFocus={triggerRef}
-      trigger={
-        <Ariakit.MenuButton
-          ref={triggerRef}
-          render={
-            <Button
-              data-hover-active={menuOpen || undefined}
-              variant={isLast ? 'message-hover' : 'message-hover-reveal'}
-              aria-label={localize('com_ui_more_options')}
-            />
-          }
-        >
-          <Ellipsis className="size-5" aria-hidden="true" />
-        </Ariakit.MenuButton>
-      }
-    >
+    <Options isLast={isLast} triggerRef={triggerRef} menuOpen={menuOpen} setMenuOpen={setMenuOpen}>
       {canFork && (
         <Fork
           messageId={message.messageId}
@@ -369,7 +372,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           }
         />
       )}
-    </DropdownPopup>
+    </Options>
   );
   const speechText = getSpeechText(message);
 
@@ -448,17 +451,17 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           dataTestId={isLast ? 'continue-generation-button' : undefined}
         />
       )}
-      {canFork || canRate || canDelete
-        ? menu
-        : !isCreatedByUser && (
-            <MessageUsageSlot
-              message={message}
-              conversationId={conversation.conversationId ?? undefined}
-              isLast={isLast}
-            >
-              {menu}
-            </MessageUsageSlot>
-          )}
+      {canRate || canDelete ? (
+        menu
+      ) : (
+        <OptionalMenu
+          canFork={canFork}
+          forkMenu={menu}
+          message={message}
+          conversationId={conversation.conversationId ?? undefined}
+          isLast={isLast}
+        />
+      )}
       {confirmDelete &&
         canDelete &&
         !deleteReason &&

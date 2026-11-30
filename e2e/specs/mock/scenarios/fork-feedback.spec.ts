@@ -128,7 +128,7 @@ test.describe('fork and feedback actions', () => {
     const row = messageRender(page, reply);
     await row.hover();
     await row.getByRole('button', { name: 'More options' }).click();
-    await page.getByRole('menuitem', { name: 'Love this' }).click();
+    await page.getByRole('menuitemcheckbox', { name: 'Love this' }).click();
     const [response] = await Promise.all([
       page.waitForResponse(
         (res) => res.request().method() === 'PUT' && res.url().includes('/feedback'),
@@ -138,15 +138,15 @@ test.describe('fork and feedback actions', () => {
     ]);
     expect(response.ok()).toBeTruthy();
 
-    const rated = page.getByRole('menuitem', { name: 'Love this' });
-    await expect(rated).toHaveAttribute('aria-pressed', 'true');
+    const rated = page.getByRole('menuitemcheckbox', { name: 'Love this' });
+    await expect(rated).toHaveAttribute('aria-checked', 'true');
 
     await page.reload();
     const reloaded = messageRender(page, reply);
     await reloaded.hover();
     await reloaded.getByRole('button', { name: 'More options' }).click();
-    await expect(page.getByRole('menuitem', { name: 'Love this' })).toHaveAttribute(
-      'aria-pressed',
+    await expect(page.getByRole('menuitemcheckbox', { name: 'Love this' })).toHaveAttribute(
+      'aria-checked',
       'true',
     );
   });

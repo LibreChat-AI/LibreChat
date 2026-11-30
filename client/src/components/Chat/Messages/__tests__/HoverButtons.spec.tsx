@@ -682,8 +682,8 @@ describe('HoverButtons feedback affordance', () => {
     renderSettledResponse(jest.fn());
 
     fireEvent.click(screen.getByRole('button', { name: 'More options' }));
-    expect(screen.getByRole('menuitem', { name: 'Love this' })).toBeInTheDocument();
-    expect(screen.getByRole('menuitem', { name: 'Needs improvement' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Love this' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Needs improvement' })).toBeInTheDocument();
   });
 
   /** `useMessageActions` withholds the handler when `interface.feedback` is false, so
@@ -692,8 +692,8 @@ describe('HoverButtons feedback affordance', () => {
     renderSettledResponse();
 
     fireEvent.click(screen.getByRole('button', { name: 'More options' }));
-    expect(screen.queryByRole('menuitem', { name: 'Love this' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: 'Needs improvement' })).toBeNull();
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Love this' })).toBeNull();
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Needs improvement' })).toBeNull();
     expect(screen.getByTestId('copy-response-button')).toBeInTheDocument();
   });
 });

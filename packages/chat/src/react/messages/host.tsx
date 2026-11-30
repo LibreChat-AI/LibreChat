@@ -1,4 +1,4 @@
-import { memo, useRef, createContext, useContext } from 'react';
+import { memo, useRef, useState, createContext, useContext } from 'react';
 import type {
   Agent,
   AgentDisplay,
@@ -23,6 +23,7 @@ import type {
 } from 'react';
 import type { WakeupDisplay } from '../../core/parts/wakeup';
 import type { TAskFunction } from '../../core';
+import Options from '../../components/messages/Options';
 
 /** What a row's text body renders from. */
 export type MessageBodySlotProps = {
@@ -420,9 +421,11 @@ export function MessageAudioSlot(props: MessageAudioProps): ReactNode {
 }
 
 /** Whether two renders of the usage control are for the same response with the same usage. */
-function isSameUsage(prev: MessageUsageProps, next: MessageUsageProps): boolean {
+type UsageSlotProps = Omit<MessageUsageProps, 'children'> & { onlyAction?: boolean };
+
+function isSameUsage(prev: UsageSlotProps, next: UsageSlotProps): boolean {
   return (
-    prev.children === next.children &&
+    prev.onlyAction === next.onlyAction &&
     prev.isLast === next.isLast &&
     prev.conversationId === next.conversationId &&
     prev.message.messageId === next.message.messageId &&
@@ -438,9 +441,21 @@ function isSameUsage(prev: MessageUsageProps, next: MessageUsageProps): boolean 
  * message object. The control shows nothing of the text, so it waits for the response or its
  * usage to change: left to follow the toolbar, it rendered its popover again on every frame.
  */
-export const MessageUsageSlot: NamedExoticComponent<MessageUsageProps> = memo(
-  function MessageUsageSlot(props: MessageUsageProps): ReactNode {
-    return useMessagesHost().renderMessageUsage?.(props) ?? null;
+export const MessageUsageSlot: NamedExoticComponent<UsageSlotProps> = memo(
+  function MessageUsageSlot({ onlyAction, ...usage }: UsageSlotProps): ReactNode {
+    const host = useMessagesHost();
+    const [open, setOpen] = useState(false);
+    if (!onlyAction) return host.renderMessageUsage?.(usage) ?? null;
+    return (
+      host.renderMessageUsage?.({
+        ...usage,
+        children: (
+          <Options isLast={usage.isLast} menuOpen={open} setMenuOpen={setOpen}>
+            <MessageUsageSlot {...usage} />
+          </Options>
+        ),
+      }) ?? null
+    );
   },
   isSameUsage,
 );

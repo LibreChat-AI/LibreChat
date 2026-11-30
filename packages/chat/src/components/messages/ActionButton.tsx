@@ -21,12 +21,15 @@ const ActionButton: ForwardRefExoticComponent<Props & RefAttributes<HTMLButtonEl
     }
     return (
       <Ariakit.MenuItem
+        role={props['aria-pressed'] === undefined ? 'menuitem' : 'menuitemcheckbox'}
+        aria-checked={props['aria-pressed']}
         store={menu}
         hideOnClick={false}
         render={
           <Button
             ref={ref}
             {...props}
+            aria-pressed={undefined}
             variant={props.variant === 'destructive-soft' ? 'destructive-soft' : 'ghost'}
           />
         }
