@@ -183,11 +183,15 @@ describe('author sort over a cached order', () => {
     const cached = await walk(methodsWith(store), idsOf(agents), 3);
     const plainWalk = await walk(plain, idsOf(agents), 3);
 
+    // The cursors resume at the same boundary; the cached ones also name the order that served them.
+    const boundaryOf = (cursor: string | null) =>
+      cursor == null ? null : JSON.parse(Buffer.from(cursor, 'base64').toString('utf8')).boundary;
+
     expect(cached).toHaveLength(4);
     expect(shape(cached)).toEqual(shape(plainWalk));
     expect(cached.flatMap((page) => page.data.map((row) => row.id))).toHaveLength(agents.length);
-    expect(cached.map((page) => [page.first_id, page.last_id, page.after])).toEqual(
-      plainWalk.map((page) => [page.first_id, page.last_id, page.after]),
+    expect(cached.map((page) => [page.first_id, page.last_id, boundaryOf(page.after)])).toEqual(
+      plainWalk.map((page) => [page.first_id, page.last_id, boundaryOf(page.after)]),
     );
   });
 
@@ -270,7 +274,7 @@ describe('author sort over a cached order', () => {
     expect(rest.filter((id) => id === mover.id)).toHaveLength(1);
   });
 
-  it('rebuilds the order when the store has lost it', async () => {
+  it('resumes by the cursor when the store has lost the order, without building another', async () => {
     const agents = await seedMarketplace();
     const store = memoryStore();
     const methods = methodsWith(store);
@@ -295,7 +299,198 @@ describe('author sort over a cached order', () => {
     });
 
     expect(shape([second])).toEqual(shape([expected]));
+    expect(store.entries.size).toBe(0);
+    expect(store.set).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves a boundary agent that was renamed after the order was lost from the cursor', async () => {
+    const agents = await seedMarketplace();
+    const store = memoryStore();
+    const methods = methodsWith(store);
+    const first = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+    const boundary = first.data[first.data.length - 1];
+    // Renamed so that a rebuilt order would place it near the end and resume past everyone else.
+    await Agent.updateOne({ id: boundary.id }, { $set: { support_contact: { name: 'zzz last' } } });
+    store.entries.clear();
+
+    const second = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+    const expected = await plain.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+
+    expect(shape([second])).toEqual(shape([expected]));
+    expect(second.data).toHaveLength(3);
+  });
+
+  it('does not resume by position in an order another walk has built since', async () => {
+    const agents = await seedMarketplace();
+    const store = memoryStore();
+    const methods = methodsWith(store);
+    const first = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+    const boundary = first.data[first.data.length - 1];
+    await Agent.updateOne({ id: boundary.id }, { $set: { support_contact: { name: 'zzz last' } } });
+    // Another viewer starts the same list: it builds a different order and replaces the held one.
+    await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+
+    const second = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+    const expected = await plain.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+
+    expect(shape([second])).toEqual(shape([expected]));
+    expect(second.data).toHaveLength(3);
+    expect(store.set).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps resuming by position while the held order is the one the cursor names', async () => {
+    const agents = await seedMarketplace();
+    const store = memoryStore();
+    const methods = methodsWith(store);
+    const first = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+    // Another walk of the same data builds the same order, so the held one still serves this walk.
+    await methods.getListAgentsByAccess({ accessibleIds: idsOf(agents), sort: 'author', limit: 3 });
+    const aggregate = jest.spyOn(Agent, 'aggregate');
+
+    await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+    const calls = aggregate.mock.calls.length;
+    aggregate.mockRestore();
+
+    expect(calls).toBe(1);
     expect(store.entries.size).toBe(1);
+    expect(store.set).toHaveBeenCalledTimes(2);
+  });
+
+  it('names the order that served a page in its cursor, and only then', async () => {
+    const agents = await seedMarketplace();
+    const store = memoryStore();
+    const methods = methodsWith(store);
+    const decode = (cursor: string | null) =>
+      JSON.parse(Buffer.from(cursor ?? '', 'base64').toString('utf8'));
+
+    const first = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+    const [held] = [...store.entries.values()].map((stored) => JSON.parse(stored));
+    const stateless = await plain.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+    store.entries.clear();
+    const resumed = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+
+    expect(held.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(decode(first.after).order).toBe(held.id);
+    expect(decode(stateless.after).order).toBeUndefined();
+    expect(decode(resumed.after).order).toBeUndefined();
+  });
+
+  it('continues a walk the uncached pipeline began without reading the store', async () => {
+    const agents = await seedMarketplace();
+    const store = memoryStore();
+    const first = await plain.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+
+    const second = await methodsWith(store).getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+    const expected = await plain.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+
+    expect(shape([second])).toEqual(shape([expected]));
+    expect(store.get).not.toHaveBeenCalled();
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an order that is not held', 'f'.repeat(16)],
+    ['a value that is not a fingerprint', 'not-a-fingerprint'],
+    ['a value of another type', 42],
+  ])('serves a cursor naming %s from the cursor itself', async (_label, order) => {
+    const agents = await seedMarketplace();
+    const store = memoryStore();
+    const methods = methodsWith(store);
+    const first = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+    const forged = Buffer.from(
+      JSON.stringify({
+        ...JSON.parse(Buffer.from(first.after ?? '', 'base64').toString('utf8')),
+        order,
+      }),
+    ).toString('base64');
+
+    const second = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: forged,
+    });
+    const expected = await plain.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+
+    expect(shape([second])).toEqual(shape([expected]));
+    expect(store.set).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to resolving authors when the store fails', async () => {
@@ -315,8 +510,10 @@ describe('author sort over a cached order', () => {
   });
 
   it.each([
-    ['a record of another version', { v: 2, ids: '' }],
-    ['ids that are not whole', { v: 1, ids: 'abc' }],
+    ['a record of another version', { v: 2, id: 'a'.repeat(16), ids: '' }],
+    ['ids that are not whole', { v: 1, id: 'a'.repeat(16), ids: 'abc' }],
+    ['an order without a fingerprint', { v: 1, ids: '' }],
+    ['an order with another fingerprint', { v: 1, id: 'f'.repeat(16), ids: '' }],
     ['a value that is not a record', 'oops'],
   ])('treats %s as a miss', async (_label, stored) => {
     const agents = await seedMarketplace();

@@ -18,6 +18,8 @@ import type { AuthorOrderRecord } from '~/utils/authorOrder';
 import {
   AUTHOR_ORDER_MAX_IDS,
   authorOrderScopeKey,
+  isOrderFingerprint,
+  orderFingerprint,
   indexOfPackedId,
   isPackedIds,
   packIds,
@@ -277,6 +279,12 @@ interface AgentSortCursor {
    * Absent from a cursor a server without the catch-up issued, which then gets no catch-up.
    */
   readAt?: number;
+  /**
+   * `author` only: the fingerprint of the held order that served the page that issued the cursor.
+   * The next page resumes by position only in an order with this fingerprint. Absent from a
+   * cursor the uncached pipeline issued, which resumes by the boundary's author key.
+   */
+  order?: string;
 }
 
 export type AgentSortCursorFailure = 'ordering-mismatch' | 'unreadable';
@@ -454,12 +462,15 @@ function decodeAgentSortCursor(
       Number.isSafeInteger(decoded.readAt)
         ? decoded.readAt
         : undefined;
+    const order =
+      sort === 'author' && isOrderFingerprint(decoded.order) ? decoded.order : undefined;
     return {
       kind: 'usable',
       cursor: {
         primary,
         secondary: decoded.secondary,
         ...(readAt === undefined ? {} : { readAt }),
+        ...(order === undefined ? {} : { order }),
       },
     };
   } catch {
@@ -538,6 +549,8 @@ function encodeAgentSortCursor(
   lastAgent: Record<string, unknown>,
   /** `popular`: when the issuing page started reading; see {@link AgentSortCursor.readAt}. */
   readAt?: number,
+  /** `author`: the held order that served the page; see {@link AgentSortCursor.order}. */
+  order?: string,
 ): string {
   const { field, valueType, version } = AGENT_SORT_CONFIG[sort];
   const rawValue = lastAgent[field];
@@ -574,7 +587,12 @@ function encodeAgentSortCursor(
   const secondary = String(lastAgent._id);
   if (version > 1) {
     return Buffer.from(
-      JSON.stringify({ sort, version, boundary: { primary, secondary } }),
+      JSON.stringify({
+        sort,
+        version,
+        boundary: { primary, secondary },
+        ...(order === undefined ? {} : { order }),
+      }),
     ).toString('base64');
   }
 
@@ -2412,19 +2430,26 @@ export function createAgentMethods(
     /**
      * Pages an author-ordered walk from an order held for its length. The order is the agents in
      * author order and nothing else: building it joins every accessible agent to its owner, so
-     * the first page of a walk builds it afresh and stores it, and the pages after it only read
+     * the first page of a walk builds it afresh and holds it, and the pages after it only read
      * it, find the cursor's agent in it, and resolve authors for the one page they return.
      *
-     * The cache is an accelerator and never the authority. A missing, unreadable or failing
-     * store, an order too large to hold, a filter that cannot be keyed, and a cursor whose agent
-     * is no longer in the order all return `null`, and the caller runs the pipeline that resolves
-     * everything from the database as it always did.
+     * A cursor names the order that served its page by fingerprint, and a page resumes by position
+     * only in that order. The first page of another walk of the same scope replaces the held order
+     * whenever it builds a different one, and an order can expire or never reach this process, so
+     * the page is then served by the pipeline that resumes by the cursor's author key, as every
+     * walk was before orders were held. A page never resumes by position in an order its cursor
+     * did not come from, because the agent at that position may since have moved.
      *
-     * Staleness is one walk: a rename or an ownership transfer after the first page does not move
-     * an agent within the walk that was already under way, and the next walk starts from fresh
-     * data. The agents come back through the same filter on every page, so one deleted or no
-     * longer matching since is left out, and the key names the viewer's accessible ids, so a
-     * change in access starts a new order rather than reusing the old one.
+     * The cache is an accelerator and never the authority. A missing, unreadable or failing
+     * store, an order too large to hold, a filter that cannot be keyed, a cursor that names a
+     * different order than the held one, and a cursor whose agent is no longer in the order all
+     * return `null`, and the caller runs the pipeline that resolves everything from the database.
+     *
+     * Staleness is limited to the walk: while its order is held, a rename or an ownership transfer
+     * after the first page does not move an agent within the walk under way, and the next walk
+     * starts from fresh data. The agents come back through the same filter on every page, so one
+     * deleted or no longer matching since is left out, and the key names the viewer's accessible
+     * ids, so a change in access starts a new order rather than reusing the old one.
      */
     const listFromCachedAuthorOrder = async (
       stages: PipelineStage[],
@@ -2432,6 +2457,11 @@ export function createAgentMethods(
     ): Promise<ReturnType<typeof buildEnvelope> | null> => {
       const store = deps.getCache?.(CacheKeys.AGENT_AUTHOR_ORDER);
       if (store == null || !isPaginated || !normalizedLimit) {
+        return null;
+      }
+      if (cursor != null && cursor.order === undefined) {
+        /* The page that issued this cursor was not served from a held order, so there is none
+           to resume in; the cursor's author key says where it was. */
         return null;
       }
       const scope = authorOrderScopeKey({
@@ -2453,7 +2483,9 @@ export function createAgentMethods(
           if ('oversize' in record && record.oversize === true) {
             return { v: 1, oversize: true };
           }
-          return 'ids' in record && isPackedIds(record.ids) ? { v: 1, ids: record.ids } : null;
+          return 'ids' in record && isPackedIds(record.ids) && isOrderFingerprint(record.id)
+            ? { v: 1, id: record.id, ids: record.ids }
+            : null;
         } catch (error) {
           logger.warn('[getListAgentsByAccess] Author order cache read failed', error);
           return null;
@@ -2483,31 +2515,36 @@ export function createAgentMethods(
         /* A scope this size is not retried until the mark expires, rather than at every walk. */
         return null;
       }
-      const boundary = cursor?.secondary.toLowerCase() ?? null;
-      /* A walk's first page always starts from the database; the pages after it read the order. */
-      let order = cursor ? (held?.ids ?? null) : null;
-      let boundaryAt = order != null && boundary != null ? indexOfPackedId(order, boundary) : -1;
-      if (boundary != null && boundaryAt < 0) {
-        order = null;
-      }
-      if (order == null) {
-        order = await buildOrder();
-        if (order == null) {
+      /* A walk's first page always starts from the database and holds what it builds; a later
+         page reads the order its cursor names, and never builds one to resume in. */
+      let order: string;
+      let fingerprint: string;
+      if (cursor == null) {
+        const built = await buildOrder();
+        if (built == null) {
           await writeOrder({ v: 1, oversize: true });
           return null;
         }
-        await writeOrder({ v: 1, ids: order });
-        boundaryAt = boundary != null ? indexOfPackedId(order, boundary) : -1;
-        if (boundary != null && boundaryAt < 0) {
-          /* The cursor's agent left the scope since the page that named it, so there is no
-             place in this order to resume from; the cursor's own key says where it was. */
-          return null;
-        }
+        order = built;
+        fingerprint = orderFingerprint(built);
+        await writeOrder({ v: 1, id: fingerprint, ids: built });
+      } else if (held != null && held.id === cursor.order) {
+        order = held.ids;
+        fingerprint = held.id;
+      } else {
+        return null;
+      }
+      const boundaryAt =
+        cursor == null ? -1 : indexOfPackedId(order, cursor.secondary.toLowerCase());
+      if (cursor != null && boundaryAt < 0) {
+        /* The cursor's agent has left the order's scope since the page that named it, so there
+           is no place to resume from; the cursor's own key says where it was. */
+        return null;
       }
 
       /* A window can come back empty when everything in it was deleted or stopped matching
          since the order was built, so the walk moves on to the next one rather than ending. */
-      let offset = boundary != null ? boundaryAt + 1 : 0;
+      let offset = cursor == null ? 0 : boundaryAt + 1;
       for (let attempt = 0; attempt < 5 && offset < packedCount(order); attempt++) {
         const window = slicePackedIds(order, offset, offset + normalizedLimit + 1);
         const hasMore = window.length > normalizedLimit;
@@ -2546,7 +2583,9 @@ export function createAgentMethods(
           agent[AGENT_OWNER_CONTACT_RESOLVED_FIELD] = true;
           return finalizeAgent(agent);
         });
-        const nextCursor = hasMore ? encodeAgentSortCursor(sort, rows[rows.length - 1]) : null;
+        const nextCursor = hasMore
+          ? encodeAgentSortCursor(sort, rows[rows.length - 1], undefined, fingerprint)
+          : null;
         return buildEnvelope(data, hasMore, nextCursor);
       }
       return offset >= packedCount(order) ? buildEnvelope([], false, null) : null;

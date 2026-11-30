@@ -3,17 +3,25 @@ import { createHash } from 'node:crypto';
 /** Hex characters in one ObjectId. */
 const ID_LENGTH = 24;
 
+/** Hex characters in an order's fingerprint. */
+const FINGERPRINT_LENGTH = 16;
+
 /**
  * The most agents whose author order one scope will hold. Beyond it the order is not cached and
  * the walk keeps resolving authors on every page: a cached order is memory per walker, and a
  * marketplace this large is better served by the stored author key this cache stands in for.
+ * It is a constant rather than a `librechat.yaml` key because it only bounds what one walker may
+ * hold, which an operator has no basis to choose; `AgentDeps.authorOrder` overrides it in tests.
  */
 export const AUTHOR_ORDER_MAX_IDS = 20_000;
 
 /** What the author-order cache holds for one scope. */
 export type AuthorOrderRecord =
-  /** The agents in author order, as concatenated 24 character ObjectId hex strings. */
-  | { v: 1; ids: string }
+  /**
+   * The agents in author order, as concatenated 24 character ObjectId hex strings, and the
+   * fingerprint of that order, which the cursors of the walk it served carry.
+   */
+  | { v: 1; id: string; ids: string }
   /** The scope was too large to hold, so later pages go straight to the uncached path. */
   | { v: 1; oversize: true };
 
@@ -102,6 +110,20 @@ export function authorOrderScopeKey(scope: {
 /** Concatenates ObjectId hex strings into one value the cache stores compactly. */
 export function packIds(ids: readonly string[]): string {
   return ids.join('');
+}
+
+/**
+ * Names an order by what it holds. A cursor carries the fingerprint of the order that served its
+ * page, so a later page resumes by position only in that same order, never in whichever order
+ * another walk of the scope has built since.
+ */
+export function orderFingerprint(packed: string): string {
+  return createHash('sha256').update(packed).digest('hex').slice(0, FINGERPRINT_LENGTH);
+}
+
+/** Whether a value has the shape of {@link orderFingerprint}'s result. */
+export function isOrderFingerprint(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
 }
 
 /** Whether a stored order is well formed: whole ids and nothing else. */

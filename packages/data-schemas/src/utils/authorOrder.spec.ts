@@ -2,7 +2,9 @@ import { Types } from 'mongoose';
 import {
   authorOrderScopeKey,
   indexOfPackedId,
+  isOrderFingerprint,
   isPackedIds,
+  orderFingerprint,
   packedCount,
   packIds,
   slicePackedIds,
@@ -138,5 +140,25 @@ describe('packed author orders', () => {
     expect(isPackedIds(`${order.slice(0, 23)}z`)).toBe(false);
     expect(isPackedIds(['a'])).toBe(false);
     expect(isPackedIds(undefined)).toBe(false);
+  });
+
+  it('fingerprints an order by what it holds and by the order of its agents', () => {
+    const same = packIds([hex(1), hex(2), hex(3), hex(4)]);
+    const moved = packIds([hex(1), hex(3), hex(2), hex(4)]);
+
+    expect(orderFingerprint(order)).toBe(orderFingerprint(same));
+    expect(orderFingerprint(order)).not.toBe(orderFingerprint(moved));
+    expect(orderFingerprint(order)).not.toBe(orderFingerprint(packIds([hex(1), hex(2)])));
+    expect(orderFingerprint(order)).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it('only accepts values shaped like a fingerprint', () => {
+    expect(isOrderFingerprint(orderFingerprint(order))).toBe(true);
+    expect(isOrderFingerprint(orderFingerprint(''))).toBe(true);
+    expect(isOrderFingerprint(orderFingerprint(order).toUpperCase())).toBe(false);
+    expect(isOrderFingerprint(orderFingerprint(order).slice(1))).toBe(false);
+    expect(isOrderFingerprint(`${orderFingerprint(order)}0`)).toBe(false);
+    expect(isOrderFingerprint(1234567890123456)).toBe(false);
+    expect(isOrderFingerprint(undefined)).toBe(false);
   });
 });
