@@ -80,13 +80,17 @@ export function createDiscordManagementHandlers(deps: {
   publicBaseUrl: string;
   clientBaseUrl: string;
   interactionBaseUrl?: string;
+  /** Defaults to true; only cleanup handlers that never start OAuth may skip it. */
+  requireTrustedUrls?: boolean;
   logError: (metadata: SafeErrorMetadata) => void;
 }): DiscordManagementHandlers {
   if (!deps.sessionSecret) throw new TypeError('Discord OAuth requires a session signing secret');
   const cookiePath = new URL(getOAuthCallbackUrl(deps.publicBaseUrl, DISCORD_MANAGEMENT_PATH))
     .pathname;
-  slackPublicURL(deps.publicBaseUrl);
-  slackPublicURL(deps.clientBaseUrl);
+  if (deps.requireTrustedUrls !== false) {
+    slackPublicURL(deps.publicBaseUrl);
+    slackPublicURL(deps.clientBaseUrl);
+  }
   function claims(req: Request): z.infer<typeof claimsSchema> | null {
     const token = req.cookies?.[DISCORD_FLOW_COOKIE];
     if (typeof token !== 'string') return null;
