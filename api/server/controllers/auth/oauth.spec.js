@@ -8,11 +8,9 @@ const mockSendOpenIDAuthResponse = jest.fn();
 const mockGetLogStores = jest.fn();
 const mockCheckBan = jest.fn();
 const mockGenerateToken = jest.fn();
-const mockMath = jest.fn();
 const mockEstablishOAuthProviderSession = jest.fn();
+const mockPersistOAuthAdminBinding = jest.fn();
 const mockResolveAuthMethod = jest.fn();
-const mockGetProviderSessionAuthorizer = jest.fn();
-const mockGetProviderSessionClient = jest.fn();
 const mockLogger = { info: jest.fn(), error: jest.fn(), warn: jest.fn() };
 
 jest.mock('librechat-data-provider', () => ({
@@ -22,7 +20,6 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('@librechat/data-schemas', () => ({
   logger: mockLogger,
   DEFAULT_SESSION_EXPIRY: 60000,
-  DEFAULT_REFRESH_TOKEN_EXPIRY: 86400000,
 }));
 
 jest.mock('@librechat/api', () => ({
@@ -30,8 +27,6 @@ jest.mock('@librechat/api', () => ({
   getAdminPanelUrl: (...args) => mockGetAdminPanelUrl(...args),
   isAdminPanelRedirect: (...args) => mockIsAdminPanelRedirect(...args),
   generateAdminExchangeCode: (...args) => mockGenerateAdminExchangeCode(...args),
-  math: (...args) => mockMath(...args),
-  establishOAuthProviderSession: (...args) => mockEstablishOAuthProviderSession(...args),
   resolveAuthMethod: (...args) => mockResolveAuthMethod(...args),
 }));
 
@@ -48,8 +43,8 @@ jest.mock('~/server/services/OpenIDRefreshRecovery', () => ({
 }));
 
 jest.mock('~/server/services/ProviderSession', () => ({
-  getProviderSessionAuthorizer: (...args) => mockGetProviderSessionAuthorizer(...args),
-  getProviderSessionClient: (...args) => mockGetProviderSessionClient(...args),
+  establishOAuthProviderSession: (...args) => mockEstablishOAuthProviderSession(...args),
+  persistOAuthAdminBinding: (...args) => mockPersistOAuthAdminBinding(...args),
 }));
 
 jest.mock(
@@ -100,8 +95,6 @@ function buildRes() {
 }
 
 describe('createOAuthHandler', () => {
-  const authorizerHandle = { getMode: jest.fn().mockResolvedValue('enforce') };
-
   beforeEach(() => {
     jest.clearAllMocks();
     process.env = {
@@ -118,24 +111,18 @@ describe('createOAuthHandler', () => {
     mockGenerateToken.mockResolvedValue('jwt-token');
     mockGenerateAdminExchangeCode.mockResolvedValue('exchange-code');
     mockSendOpenIDAuthResponse.mockResolvedValue('app-token');
-    mockMath.mockReturnValue(86400000);
     mockResolveAuthMethod.mockImplementation((provider) =>
       provider === 'openid' ? 'openid' : 'social',
     );
-    authorizerHandle.getMode.mockResolvedValue('enforce');
-    mockGetProviderSessionAuthorizer.mockReturnValue(authorizerHandle);
-    mockGetProviderSessionClient.mockReturnValue({
-      issuer: 'https://issuer.example.com',
-      clientId: 'client-1',
-    });
     mockEstablishOAuthProviderSession.mockResolvedValue(null);
+    mockPersistOAuthAdminBinding.mockResolvedValue(undefined);
   });
 
   afterAll(() => {
     process.env = ORIGINAL_ENV;
   });
 
-  it('delegates the provider-session check with the authorizer, client resolver, refresh-token lifetime, and request', async () => {
+  it('delegates the provider-session check with the request and response', async () => {
     mockIsAdminPanelRedirect.mockReturnValue(false);
     const handler = createOAuthHandler('http://localhost:3080');
     const req = buildReq();
@@ -144,13 +131,7 @@ describe('createOAuthHandler', () => {
 
     await handler(req, res, next);
 
-    expect(mockGetProviderSessionAuthorizer).toHaveBeenCalled();
     expect(mockEstablishOAuthProviderSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        authorizer: authorizerHandle,
-        getProviderSessionClient: expect.any(Function),
-        refreshTokenExpiryMs: 86400000,
-      }),
       expect.objectContaining({ req, res }),
     );
   });
@@ -290,16 +271,24 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      null,
     );
     expect(res.redirect).toHaveBeenCalledWith(
       'http://admin.example.com/auth/openid/callback?code=exchange-code',
     );
+    expect(mockPersistOAuthAdminBinding).toHaveBeenCalledWith({
+      provider: 'openid',
+      refreshToken: undefined,
+      userId: 'user-123',
+      tenantId: undefined,
+      providerSession: null,
+    });
     expect(mockSendOpenIDAuthResponse).not.toHaveBeenCalled();
     expect(mockSetAuthTokens).not.toHaveBeenCalled();
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('includes refresh token in admin exchange when OPENID_REUSE_TOKENS is enabled', async () => {
+  it('includes refresh token in admin exchange when OPENID_REUSE_TOKENS is enabled, and delegates binding persistence', async () => {
     process.env.OPENID_REUSE_TOKENS = 'true';
     const ref = { issuer: 'https://issuer.example.com', clientId: 'client-1', sid: 'sid-123' };
     mockEstablishOAuthProviderSession.mockResolvedValue(ref);
@@ -318,7 +307,15 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      ref,
     );
+    expect(mockPersistOAuthAdminBinding).toHaveBeenCalledWith({
+      provider: 'openid',
+      refreshToken: 'openid-refresh-token',
+      userId: 'user-123',
+      tenantId: undefined,
+      providerSession: ref,
+    });
     expect(res.redirect).toHaveBeenCalledWith(
       'http://admin.example.com/auth/openid/callback?code=exchange-code',
     );
@@ -338,6 +335,7 @@ describe('createOAuthHandler', () => {
     await handler(req, res, next);
 
     expect(mockGenerateAdminExchangeCode).not.toHaveBeenCalled();
+    expect(mockPersistOAuthAdminBinding).not.toHaveBeenCalled();
     expect(res.redirect).not.toHaveBeenCalled();
   });
 
@@ -360,6 +358,10 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      null,
+    );
+    expect(mockPersistOAuthAdminBinding).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'google', refreshToken: 'google-refresh-token' }),
     );
   });
 
@@ -381,6 +383,7 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      null,
     );
   });
 
@@ -403,6 +406,7 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      null,
     );
   });
 });

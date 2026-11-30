@@ -89,6 +89,10 @@ jest.mock('~/models', () => ({
   upsertBalanceFields: jest.fn(),
 }));
 
+jest.mock('~/server/services/ProviderSession', () => ({
+  getProviderSessionAuthorizer: jest.fn(),
+}));
+
 jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn(),
 }));
@@ -126,9 +130,11 @@ const {
   applyGoogleAdminRefresh,
   storeAndStripChallenge,
   buildOpenIDRefreshParams,
+  exchangeAdminCode,
 } = require('@librechat/api');
 const { getOpenIdConfig } = require('~/strategies');
 const middleware = require('~/server/middleware');
+const { getProviderSessionAuthorizer } = require('~/server/services/ProviderSession');
 const adminAuthRouter = require('./auth');
 
 const ORIGINAL_OPENID_SCOPE = process.env.OPENID_SCOPE;
@@ -360,6 +366,55 @@ describe('admin auth OpenID refresh route', () => {
     expect(debugOutput).not.toContain('new-admin-id');
     expect(debugOutput).not.toContain('new-admin-refresh');
     expect(debugOutput).not.toContain('https://api.example.com');
+  });
+});
+
+describe('admin auth OpenID exchange route', () => {
+  const validCode = 'a'.repeat(64);
+
+  let app;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+
+    app = express();
+    app.use(express.json());
+    app.use('/api/admin', adminAuthRouter);
+
+    getProviderSessionAuthorizer.mockReturnValue({
+      getMode: jest.fn().mockResolvedValue('off'),
+      authorize: jest.fn(),
+      preCheck: jest.fn(),
+      establish: jest.fn(),
+    });
+  });
+
+  it('maps an AdminExchangeError to its status and code', async () => {
+    const { AdminExchangeError } = require('@librechat/api');
+    exchangeAdminCode.mockRejectedValue(
+      new AdminExchangeError('OPENID_SESSION_ENDED', 401, 'Provider session has ended'),
+    );
+
+    const response = await request(app).post('/api/admin/oauth/exchange').send({ code: validCode });
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({
+      error: 'Provider session has ended',
+      error_code: 'OPENID_SESSION_ENDED',
+    });
+  });
+
+  it('maps a ProviderSessionUnavailableError to 503', async () => {
+    const { ProviderSessionUnavailableError } = require('@librechat/api');
+    exchangeAdminCode.mockRejectedValue(new ProviderSessionUnavailableError('db down'));
+
+    const response = await request(app).post('/api/admin/oauth/exchange').send({ code: validCode });
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      error: 'Provider session check unavailable',
+      error_code: 'AUTH_SESSION_CHECK_UNAVAILABLE',
+    });
   });
 });
 

@@ -2,7 +2,7 @@ import type { Response } from 'express';
 import type { ProviderSessionAuthorizer } from './authorize';
 import {
   establishOpenIDCallbackProviderSession,
-  establishOAuthProviderSession,
+  persistOpenIDAdminProviderSessionBinding,
   markOpenIDLoginIssued,
   type OpenIDCallbackProviderSessionDeps,
 } from './callback';
@@ -323,62 +323,6 @@ describe('establishOpenIDCallbackProviderSession', () => {
   });
 });
 
-describe('establishOAuthProviderSession', () => {
-  it('returns null for a non-OpenID login without calling the authorizer', async () => {
-    const deps = createDeps();
-    const res = createResponse();
-
-    const result = await establishOAuthProviderSession(deps, {
-      req: { user: { provider: 'google' } },
-      res,
-    });
-
-    expect(result).toBeNull();
-    expect(deps.authorizer.getMode).not.toHaveBeenCalled();
-  });
-
-  it('establishes using claims from the user tokenset and the session login timestamp', async () => {
-    const deps = createDeps();
-    const res = createResponse();
-    const claims = jest.fn().mockReturnValue({ sub: 'sub-1', sid: 'sid-1' });
-
-    const result = await establishOAuthProviderSession(deps, {
-      req: {
-        user: { provider: 'openid', tokenset: { claims } },
-        session: { openidLoginIssuedAt: new Date('2024-01-01T00:00:00.000Z').getTime() },
-      },
-      res,
-    });
-
-    expect(claims).toHaveBeenCalled();
-    expect(result).toEqual({
-      issuer: 'https://issuer.example.com',
-      clientId: 'client-1',
-      sid: 'sid-1',
-    });
-    expect(deps.authorizer.establish).toHaveBeenCalledWith(
-      expect.objectContaining({ callbackIssuedAt: new Date('2024-01-01T00:00:00.000Z') }),
-    );
-  });
-
-  it('returns undefined once a denial has redirected', async () => {
-    const authorizer = createAuthorizer({
-      establish: jest.fn().mockResolvedValue({ ok: false, code: 'OPENID_SESSION_ENDED' }),
-    });
-    const deps = createDeps({ authorizer });
-    const res = createResponse();
-
-    const result = await establishOAuthProviderSession(deps, {
-      req: { user: { provider: 'openid', tokenset: { claims: () => ({ sub: 'sub-1' }) } } },
-      res,
-      clientDomain: 'http://client.test',
-    });
-
-    expect(result).toBeUndefined();
-    expect(res.redirect).toHaveBeenCalled();
-  });
-});
-
 describe('markOpenIDLoginIssued', () => {
   it('stamps the session with the given timestamp', () => {
     const session: { openidLoginIssuedAt?: number } = {};
@@ -402,5 +346,121 @@ describe('markOpenIDLoginIssued', () => {
   it('is a no-op when there is no session', () => {
     expect(() => markOpenIDLoginIssued(undefined)).not.toThrow();
     expect(() => markOpenIDLoginIssued(null)).not.toThrow();
+  });
+});
+
+describe('persistOpenIDAdminProviderSessionBinding', () => {
+  function makeAuthorizer(mode: 'off' | 'record' | 'enforce' = 'enforce') {
+    return { getMode: jest.fn().mockResolvedValue(mode) } as unknown as ProviderSessionAuthorizer;
+  }
+
+  function makeLogger() {
+    return { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  }
+
+  it('does nothing when there is no refresh token to bind', async () => {
+    const storeOpenIDSession = jest.fn();
+    await persistOpenIDAdminProviderSessionBinding(
+      { authorizer: makeAuthorizer(), storeOpenIDSession, logger: makeLogger() },
+      { provider: 'openid', userId: 'user-1', tenantId: 'tenant-1', providerSession: null },
+    );
+    expect(storeOpenIDSession).not.toHaveBeenCalled();
+  });
+
+  it('does nothing for a non-OpenID login even with a refresh token', async () => {
+    const storeOpenIDSession = jest.fn();
+    await persistOpenIDAdminProviderSessionBinding(
+      { authorizer: makeAuthorizer(), storeOpenIDSession, logger: makeLogger() },
+      {
+        provider: 'google',
+        refreshToken: 'refresh-token',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        providerSession: null,
+      },
+    );
+    expect(storeOpenIDSession).not.toHaveBeenCalled();
+  });
+
+  it('does nothing in mode off', async () => {
+    const storeOpenIDSession = jest.fn();
+    await persistOpenIDAdminProviderSessionBinding(
+      { authorizer: makeAuthorizer('off'), storeOpenIDSession, logger: makeLogger() },
+      {
+        provider: 'openid',
+        refreshToken: 'refresh-token',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        providerSession: null,
+      },
+    );
+    expect(storeOpenIDSession).not.toHaveBeenCalled();
+  });
+
+  it('stores the binding outside mode off for an OpenID login with a refresh token', async () => {
+    const storeOpenIDSession = jest.fn().mockResolvedValue(undefined);
+    const ref = { issuer: 'https://issuer.example.com', clientId: 'client-1', sid: 'sid-1' };
+
+    await persistOpenIDAdminProviderSessionBinding(
+      { authorizer: makeAuthorizer('record'), storeOpenIDSession, logger: makeLogger() },
+      {
+        provider: 'openid',
+        refreshToken: 'refresh-token',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        providerSession: ref,
+      },
+    );
+
+    expect(storeOpenIDSession).toHaveBeenCalledWith(
+      'user-1',
+      'refresh-token',
+      'tenant-1',
+      undefined,
+      { providerSession: ref },
+    );
+  });
+
+  it('warns and resolves when mode record and the store rejects', async () => {
+    const storeOpenIDSession = jest.fn().mockRejectedValue(new Error('store unavailable'));
+    const logger = makeLogger();
+    const ref = { issuer: 'https://issuer.example.com', clientId: 'client-1', sid: 'sid-1' };
+
+    await expect(
+      persistOpenIDAdminProviderSessionBinding(
+        { authorizer: makeAuthorizer('record'), storeOpenIDSession, logger },
+        {
+          provider: 'openid',
+          refreshToken: 'refresh-token',
+          userId: 'user-1',
+          tenantId: 'tenant-1',
+          providerSession: ref,
+        },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(logger.warn).toHaveBeenCalled();
+  });
+
+  it('propagates the error when mode enforce and the store rejects', async () => {
+    const error = new Error('store unavailable');
+    const storeOpenIDSession = jest.fn().mockRejectedValue(error);
+    const logger = makeLogger();
+    const ref = { issuer: 'https://issuer.example.com', clientId: 'client-1', sid: 'sid-1' };
+
+    await expect(
+      persistOpenIDAdminProviderSessionBinding(
+        { authorizer: makeAuthorizer('enforce'), storeOpenIDSession, logger },
+        {
+          provider: 'openid',
+          refreshToken: 'refresh-token',
+          userId: 'user-1',
+          tenantId: 'tenant-1',
+          providerSession: ref,
+        },
+      ),
+    ).rejects.toThrow(error);
+
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });
