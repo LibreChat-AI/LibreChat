@@ -502,11 +502,12 @@ export function createUserMethods(
     if (before == null) {
       return null;
     }
+    /* The write has landed, so cached copies of the user are stale whatever happens to the counts. */
+    await invalidateAuthUserDocCache(userId);
     await adjustAgentFavoriteCounts(mongoose.models.Agent, before.tenantId, {
       before: favoritedAgentIds(before.favorites),
       after,
     });
-    await invalidateAuthUserDocCache(userId);
     return User.findById(userId).lean<IUser>();
   }
 
@@ -713,9 +714,7 @@ export function createUserMethods(
     }
     try {
       const User = mongoose.models.User;
-      const owner = await User.findById(userId)
-        .select('tenantId favorites')
-        .lean<Pick<IUser, 'tenantId' | 'favorites'>>();
+      const owner = await User.findById(userId).select('tenantId').lean<Pick<IUser, 'tenantId'>>();
       if (owner) {
         const channelConfig = resolveChannelErasureConfig(
           (await deps.getChannelStorageConfig?.()) ?? {},
@@ -731,25 +730,28 @@ export function createUserMethods(
         );
       }
       await mongoose.models.ToolApprovalGrant?.deleteMany({ user: userId });
-      const result = await User.deleteOne({
-        _id: userId,
-        ...(fence === undefined
-          ? {}
-          : {
-              agentTriggerDeletionStartedAt: fence.startedAt,
-              agentTriggerDeletionAttemptId: fence.attemptId,
-            }),
-      });
-      if (result.deletedCount === 0) {
+      /** The deleted document says which favourites each agent loses, however they changed during cleanup. */
+      const deleted = await User.findOneAndDelete(
+        {
+          _id: userId,
+          ...(fence === undefined
+            ? {}
+            : {
+                agentTriggerDeletionStartedAt: fence.startedAt,
+                agentTriggerDeletionAttemptId: fence.attemptId,
+              }),
+        },
+        { projection: { favorites: 1, tenantId: 1 } },
+      ).lean<Pick<IUser, 'favorites' | 'tenantId'>>();
+      if (deleted == null) {
         return { deletedCount: 0, message: 'No user found with that ID.' };
       }
-      /** The favourites the account held, as read before its erasure began, are what each agent loses. */
-      await adjustAgentFavoriteCounts(mongoose.models.Agent, owner?.tenantId, {
-        before: favoritedAgentIds(owner?.favorites),
+      await invalidateAuthUserDocCache(userId);
+      await adjustAgentFavoriteCounts(mongoose.models.Agent, deleted.tenantId, {
+        before: favoritedAgentIds(deleted.favorites),
         after: new Set(),
       });
-      await invalidateAuthUserDocCache(userId);
-      return { deletedCount: result.deletedCount, message: 'User was deleted successfully.' };
+      return { deletedCount: 1, message: 'User was deleted successfully.' };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       throw new Error('Error deleting user: ' + errorMessage);

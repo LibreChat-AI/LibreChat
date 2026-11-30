@@ -286,6 +286,58 @@ describe('agent favourite counts follow the favourites write paths', () => {
     });
   });
 
+  describe('when a counter update fails', () => {
+    it('takes the agents out of the stored ranking so the sort counts from the users', async () => {
+      const [a, b] = [await agentWith(), await agentWith()];
+      const fan = await userIn();
+      const failure = jest
+        .spyOn(Agent, 'updateMany')
+        .mockRejectedValueOnce(new Error('counter write failed'));
+
+      await expect(users.updateUser(fan, { favorites: favorite(a.id) })).resolves.toMatchObject({
+        favorites: favorite(a.id),
+      });
+      failure.mockRestore();
+
+      expect(await stored(a)).toBeUndefined();
+      expect(await stored(b)).toBe(0);
+      const aggregate = jest.spyOn(User, 'aggregate');
+      const page = await agents.getListAgentsByAccess({
+        accessibleIds: [a._id, b._id] as mongoose.Types.ObjectId[],
+        sort: 'popular',
+      });
+      expect(page.data.map((agent) => agent.id)).toEqual([a.id, b.id]);
+      expect(aggregate).toHaveBeenCalled();
+      aggregate.mockRestore();
+    });
+
+    it('fails the request when the counters cannot be taken out of the ranking either', async () => {
+      const agent = await agentWith();
+      const fan = await userIn();
+      const failure = new Error('database unavailable');
+      const spy = jest.spyOn(Agent, 'updateMany').mockRejectedValue(failure);
+
+      await expect(users.updateUser(fan, { favorites: favorite(agent.id) })).rejects.toBe(failure);
+      spy.mockRestore();
+
+      expect((await User.findById(fan).lean())?.favorites).toEqual(favorite(agent.id));
+    });
+
+    it('recovers the revoke path the same way', async () => {
+      const agent = await agentWith();
+      const fan = await userIn();
+      await users.updateUser(fan, { favorites: favorite(agent.id) });
+      const failure = jest
+        .spyOn(Agent, 'updateOne')
+        .mockRejectedValueOnce(new Error('counter write failed'));
+
+      await agents.removeAgentFromUserFavorites(String(agent._id), [fan]);
+      failure.mockRestore();
+
+      expect(await stored(agent)).toBeUndefined();
+    });
+  });
+
   describe('deleteUserById', () => {
     it('takes the deleted account off every agent it favourited', async () => {
       const [a, b] = [await agentWith(), await agentWith()];
@@ -297,6 +349,25 @@ describe('agent favourite counts follow the favourites write paths', () => {
       await users.deleteUserById(leaver);
 
       expect([await stored(a), await stored(b)]).toEqual([1, 0]);
+    });
+
+    it('subtracts what the account held when it was deleted, not when cleanup began', async () => {
+      const [a, b] = [await agentWith(), await agentWith()];
+      const fan = await userIn();
+      await users.updateUser(fan, { favorites: favorite(a.id) });
+      const grants = mongoose.models.ToolApprovalGrant;
+      const original = grants.deleteMany.bind(grants);
+      const cleanup = jest
+        .spyOn(grants, 'deleteMany')
+        .mockImplementationOnce(((...args: Parameters<typeof original>) =>
+          users
+            .updateUser(fan, { favorites: favorite(b.id) })
+            .then(() => original(...args))) as unknown as typeof grants.deleteMany);
+
+      await users.deleteUserById(fan);
+      cleanup.mockRestore();
+
+      expect([await stored(a), await stored(b)]).toEqual([0, 0]);
     });
 
     it('moves nothing for an account that does not exist', async () => {

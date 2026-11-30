@@ -2992,8 +2992,8 @@ export function createAgentMethods(
       },
       { $pull: { favorites: { agentId: agent.id } } },
     );
-    await releaseAgentFavorites(Agent, resourceId, pulled.modifiedCount);
     await evictAuthUserDocsForUsers(deps.getCache, userIds);
+    await releaseAgentFavorites(Agent, resourceId, pulled.modifiedCount);
   }
 
   async function findAgentIdentity(agentId: string): Promise<{ _id: string } | null> {

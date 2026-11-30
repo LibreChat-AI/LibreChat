@@ -1,4 +1,4 @@
-import type { Model, Types } from 'mongoose';
+import type { FilterQuery, Model, Types } from 'mongoose';
 import type { IAgent } from '~/types';
 import logger from '~/config/winston';
 
@@ -28,6 +28,30 @@ function tenantScope(tenantId: string | null | undefined): Record<string, unknow
     : { tenantId: { $in: [null, ''] } };
 }
 
+/**
+ * A failed counter update leaves the stored ranking trusting a total that is wrong, and a retry
+ * cannot repair it because the favourites it would compare are already saved. The agents the
+ * update would have moved lose their counter instead: that takes them out of the stored
+ * ranking, so the sort counts from the users until `backfillAgentFavoriteCounts` restores them,
+ * and startup warns that it is due. That is the recovery. When even this write fails nothing
+ * can vouch for those counters, and the original failure reaches the caller.
+ */
+async function invalidateCounts(
+  Agent: Model<IAgent>,
+  filter: FilterQuery<IAgent>,
+  failure: unknown,
+): Promise<void> {
+  try {
+    await Agent.updateMany(filter, { $unset: { favoriteCount: '' } }, { timestamps: false });
+  } catch {
+    throw failure;
+  }
+  logger.error(
+    '[agentFavorites] Could not update agent favourite counts; the agents involved are counted from the users until `npm run migrate:agent-favorite-counts` repairs them',
+    failure,
+  );
+}
+
 /** Ids in `from` that `other` lacks. */
 function without(from: Set<string>, other: Set<string>): string[] {
   return [...from].filter((id) => !other.has(id));
@@ -51,8 +75,9 @@ function without(from: Set<string>, other: Set<string>): string[] {
  *
  * `updatedAt` stays put: it orders the "recent" list and is not a favourites concern.
  *
- * The user's write has already succeeded when this runs, so a failure here is logged and left
- * for the backfill to repair rather than failing a request that did what it was asked.
+ * The user's write has already succeeded when this runs. A failed update is recovered by taking
+ * the agents out of the stored ranking (see `invalidateCounts`) and only fails the caller when
+ * that is not possible either.
  */
 export async function adjustAgentFavoriteCounts(
   Agent: Model<IAgent> | undefined,
@@ -87,10 +112,7 @@ export async function adjustAgentFavoriteCounts(
         : undefined,
     ]);
   } catch (error) {
-    logger.error(
-      '[agentFavorites] Could not update agent favourite counts; run `npm run migrate:agent-favorite-counts` to repair them',
-      error,
-    );
+    await invalidateCounts(Agent, { ...scope, id: { $in: [...added, ...removed] } }, error);
   }
 }
 
@@ -98,7 +120,7 @@ export async function adjustAgentFavoriteCounts(
  * Takes `holders` off an agent's counter after a cleanup unpinned it from that many users
  * without touching the agent itself. Same rules as `adjustAgentFavoriteCounts`: an agent
  * without a counter stays that way, the change is an unconditional `$inc`, and a failure is
- * logged.
+ * recovered the same way.
  */
 export async function releaseAgentFavorites(
   Agent: Model<IAgent> | undefined,
@@ -115,9 +137,6 @@ export async function releaseAgentFavorites(
       { timestamps: false },
     );
   } catch (error) {
-    logger.error(
-      '[agentFavorites] Could not release agent favourite counts; run `npm run migrate:agent-favorite-counts` to repair them',
-      error,
-    );
+    await invalidateCounts(Agent, { _id: agentId }, error);
   }
 }
