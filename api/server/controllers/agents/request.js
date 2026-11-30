@@ -85,8 +85,10 @@ const {
 } = require('~/server/services/MCPRequestContext');
 const { logViolation } = require('~/cache');
 const { recordScheduleOutcome, isScheduleLive } = require('~/server/services/Schedules');
+const settleTriggeredRun = require('~/server/services/Events/settle');
 const {
   saveMessage,
+  settleCompactionSnapshot,
   saveConvo,
   getMessages,
   getConvo,
@@ -503,7 +505,7 @@ async function saveErrorTurn(
         ),
     });
     if (settlement.covered) {
-      return;
+      return settlement.conversation;
     }
     /** The settlement names the error row's id, so an anchor-shaped
      *  collision can never overwrite the anchor. */
@@ -605,7 +607,7 @@ async function saveErrorTurn(
     );
     /* A failed run still persisted an assistant message, and a user on another device has no
        other way to learn the turn ended. */
-    await announceErrorTurn(
+    return await announceErrorTurn(
       { stampConvoLastResponse },
       {
         userId,
@@ -1606,7 +1608,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
   let scheduleTerminalOutcomeRecorded = false;
   const settleScheduledRun = async ({ status, error, clearConversationId = false }) => {
     if (!scheduleId) {
-      return true;
+      return settleTriggeredRun(req, {
+        status,
+        error,
+        conversationId,
+        jobCreatedAt,
+        clearConversationId,
+        checkpointNamespace: client?.checkpointNamespace,
+      });
     }
     if (status !== 'requires_action' && scheduleTerminalOutcomeRecorded) {
       return true;
@@ -1679,7 +1688,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     const endpointIconURL = getEndpointIconURL(req, endpointOption);
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
-    req._messageTrigger = toMessageTrigger(executionContext);
+    req._messageTrigger = toMessageTrigger(executionContext, req);
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
       : stampMessageTrigger(
@@ -1913,9 +1922,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     // The response closes normally after res.json(), which is not an abort condition.
     // Abort handling is done through GenerationJobManager via the SSE stream connection.
 
-    // Track if partial response was already saved to avoid duplicates
-    let partialResponseSaved = false;
-
     /**
      * Listen for all subscribers leaving to save partial response.
      * This ensures the response is saved to DB even if all clients disconnect
@@ -1957,7 +1963,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           conversationId: responseConversationId,
           anchorMessageId: resumeState.userMessage.messageId,
           responseMessageId,
-          liveSaved: partialResponseSaved,
           getMessages,
           onReadError: (error) =>
             logger.error('[ResumableAgentController] Error planning partial response:', error),
@@ -1970,7 +1975,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         return;
       }
 
-      partialResponseSaved = true;
       /** The run publishes its calibration and fading tiers onto the job; a
        * partial response saved on disconnect must carry them like the Stop and
        * pause paths do, or a turn continued from it re-derives its provider
@@ -2005,7 +2009,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           req?.resolvedConversation?.isTemporary ??
           req?.body?.isTemporary;
         const savePartialMessage = () =>
-          saveMessage(
+          disconnectSnapshots.save(
+            saveMessage,
             {
               userId,
               isTemporary,
@@ -2014,16 +2019,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               interfaceConfig: req?.config?.interfaceConfig,
             },
             partialMessage,
-            {
-              context: 'api/server/controllers/agents/request.js - partial response on disconnect',
-            },
           );
 
         const savedPartialMessage = tenantId
           ? await tenantStorage.run({ tenantId, userId }, savePartialMessage)
           : await savePartialMessage();
         if (!savedPartialMessage) {
-          throw new Error('Partial response could not be persisted after disconnect');
+          return;
         }
 
         const announcePromotion = () =>
@@ -2043,11 +2045,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         );
       } catch (error) {
         logger.error('[ResumableAgentController] Error saving partial response:', error);
-        // Reset flag so we can try again if subscribers reconnect and leave again
-        partialResponseSaved = false;
       }
     };
     const disconnectSnapshots = createDisconnectSnapshotQueue({
+      owner: {
+        streamId,
+        createdAt: jobCreatedAt,
+        tenantId,
+        readJob: () => GenerationJobManager.getJobStore().getJob(streamId),
+        settle: settleCompactionSnapshot,
+      },
       isCompaction,
       persist: persistDisconnectSnapshot,
       readContent: async () =>
@@ -2769,6 +2776,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             clientRequestId,
             generationId: streamId,
             generationCreatedAt: jobCreatedAt,
+            userMessageId: preallocatedUserMessageId,
+            responseMessageId: preallocatedResponseMessageId,
           });
           sendGenerationStarted();
         }

@@ -78,6 +78,8 @@ const mockCreateShareContentPreflight = jest.fn((filters, options = {}) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  createSharedFileResolver: jest.requireActual('../../../../packages/api/src/shared-links/files')
+    .createSharedFileResolver,
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),
   resolveDownloadPath: (file) => file.storageKey || file.filepath,
   assertModelBoundContent: (...args) => mockAssertModelBoundContent(...args),
@@ -1878,6 +1880,7 @@ describe('share-scoped file routes', () => {
     getSharedLinkFile.mockResolvedValue({
       file: { file_id: 'file-1', source: 'local' },
       hasSnapshots: true,
+      owner: 'share-owner',
     });
     getFiles.mockResolvedValue([{ status: 'ready', text: 'extracted text', textFormat: 'text' }]);
 
@@ -1890,7 +1893,7 @@ describe('share-scoped file routes', () => {
       text: 'extracted text',
       textFormat: 'text',
     });
-    expect(getFiles).toHaveBeenCalledWith({ file_id: 'file-1' }, null, {});
+    expect(getFiles).toHaveBeenCalledWith({ file_id: 'file-1', user: 'share-owner' }, null, {});
   });
 
   it('404s for a file not in the snapshot without rebuilding it', async () => {

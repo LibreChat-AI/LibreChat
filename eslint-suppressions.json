@@ -70,29 +70,6 @@
       "count": 1
     }
   },
-  "client/src/components/Chat/Input/Files/MyFilesModal.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/Chat/Input/Files/Table/ColumnVisibilityDropdown.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Input/Files/Table/Columns.tsx": {
-    "shadcn/no-restyle": {
-      "count": 18
-    }
-  },
-  "client/src/components/Chat/Input/Files/Table/DataTable.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 13
-    }
-  },
   "client/src/components/Chat/Input/MCPConfigDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 15
@@ -145,11 +122,6 @@
       "count": 9
     }
   },
-  "client/src/components/Chat/Messages/Content/MessageContent.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/Chat/Messages/Content/Parts/ArtifactRow.tsx": {
     "shadcn/no-restyle": {
       "count": 7
@@ -161,16 +133,6 @@
     },
     "shadcn/no-restyle": {
       "count": 5
-    }
-  },
-  "client/src/components/Chat/Messages/Content/SiblingHeader.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/ToolApproval.tsx": {
-    "shadcn/no-restyle": {
-      "count": 26
     }
   },
   "client/src/components/Chat/Messages/Content/UIResourceCarousel.tsx": {
@@ -267,11 +229,6 @@
       "count": 1
     }
   },
-  "client/src/components/Endpoints/MessageEndpointIcon.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
   "client/src/components/Endpoints/MinimalIcon.tsx": {
     "shadcn/require-static-classes": {
       "count": 1
@@ -290,11 +247,6 @@
   "client/src/components/Endpoints/Settings/Examples.tsx": {
     "shadcn/no-restyle": {
       "count": 20
-    }
-  },
-  "client/src/components/Endpoints/URLIcon.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 4
     }
   },
   "client/src/components/Input/Generations/Regenerate.tsx": {
@@ -351,17 +303,6 @@
     },
     "shadcn/require-static-classes": {
       "count": 3
-    }
-  },
-  "client/src/components/Messages/Content/Error/parts.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "client/src/components/Messages/Content/Mermaid/Export.tsx": {

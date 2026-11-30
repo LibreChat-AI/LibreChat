@@ -72,8 +72,9 @@ export interface StreamHost {
    * latest render; it changes only when they do.
    */
   useResumableServices(params: ResumableStreamParams): () => ResumableServices;
-  /** The transport, balance refresh and terms check the Assistants stream posts its turn with. */
-  useLegacyServices(): LegacyStreamServices;
+  /** The transport, balance refresh and terms check the Assistants stream of pane `runIndex`
+   *  posts its turn with. */
+  useLegacyServices(runIndex: number): LegacyStreamServices;
   /**
    * The signed-in user's stream transport, or `null` before sign-in, for feeds outside a chat
    * turn such as a subagent's activity. Changes when the token does.
@@ -91,8 +92,19 @@ export interface StreamHost {
   ): ResumeQuery<{ activeJobIds: string[] }>;
   /** Restarts the active-job list's handover window after a run was seen live another way. */
   extendActiveJobsGrace(): void;
+  /**
+   * Whether the server may start a run in this conversation that no client asked for, as it
+   * does for a conversation that follows events. While it holds, the pane keeps asking for the
+   * conversation's status, so such a run is attached to while it streams and drawn from history
+   * when it ended between two reads. A host without one expects none.
+   */
+  useExpectedRuns?(conversationId: string): boolean;
   /** A conversation's generation status, read only while `enabled`. */
-  useStreamStatus(conversationId: string | undefined, enabled: boolean): ResumeStatusQuery;
+  useStreamStatus(
+    conversationId: string | undefined,
+    enabled: boolean,
+    visit?: string,
+  ): ResumeStatusQuery;
   /** The settings a pane's resume check reads. */
   useResumeSettings(runIndex: number): ResumeSettings;
   /**

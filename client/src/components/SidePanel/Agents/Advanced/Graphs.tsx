@@ -313,7 +313,7 @@ export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
               setInvalid(false);
             }}
           >
-            <Plus className="h-4 w-4" aria-hidden="true" />
+            <Plus className="size-theme-icon" aria-hidden="true" />
             {localize('com_ui_agent_graphs_add')}
           </Button>
         </>

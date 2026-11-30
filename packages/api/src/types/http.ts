@@ -52,6 +52,7 @@ export type ServerRequest = Request<unknown, unknown, RequestBody> & {
   productTracking?: Readonly<TProductTrackingPolicy>;
   user?: IUser;
   config?: AppConfig;
+  auditFailClosed?: boolean;
   /** Server-captured generation start time used to anchor dynamic prompt variables. */
   turnStartedAt?: number;
   /** Server-captured original conversation creation timestamp. */

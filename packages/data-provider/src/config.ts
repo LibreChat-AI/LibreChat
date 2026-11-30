@@ -192,8 +192,10 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'telemetry.productTracking': 'operator',
   clientLimits: 'operator',
   rateLimits: 'operator',
+  twoFactor: 'operator',
   cloudfront: 'operator',
   permissions: 'operator',
+  audit: 'operator',
   openapi: 'operator',
   conversationList: 'operator',
   skillDeletion: 'startup',
@@ -794,6 +796,15 @@ export function getSchemaDefaults<Schema extends z.ZodObject>(
   return Object.fromEntries(entries) as ExtractDefaults<SchemaShape<Schema>>;
 }
 
+/**
+ * Declares whether an agent's model reads images. `false` makes an agent on that model get a
+ * short text note in place of each image (other agents in a chain or handoff still get the
+ * image); `true` overrides a less specific `false`. Precedence, first declaration wins: the
+ * agent builder's "Text-only model" switch, the agent's model spec, the model's entry in its
+ * endpoint's models list, then the endpoint. Nothing declared sends images as before.
+ */
+const visionSchema = z.boolean().optional();
+
 export const modelConfigSchema = z
   .object({
     deploymentName: z.string().optional(),
@@ -804,6 +815,7 @@ export const modelConfigSchema = z
      * its model, so the composer offers an effort control only for a deployment declaring these.
      */
     reasoningEfforts: z.array(eReasoningEffortSchema).min(1).optional(),
+    vision: visionSchema,
   })
   .or(z.boolean());
 
@@ -1018,6 +1030,15 @@ export const baseEndpointSchema = z.object({
 
 export type TBaseEndpoint = z.infer<typeof baseEndpointSchema>;
 
+const modelItemSchema = z.union([
+  z.string(),
+  z.object({
+    name: z.string(),
+    description: z.string().optional(),
+    vision: visionSchema,
+  }),
+]);
+
 export const bedrockGuardrailConfigSchema = z.object({
   guardrailIdentifier: z.string(),
   guardrailVersion: z.string(),
@@ -1028,19 +1049,12 @@ export const bedrockGuardrailConfigSchema = z.object({
 export const bedrockEndpointSchema = baseEndpointSchema.merge(
   z.object({
     availableRegions: z.array(z.string()).optional(),
-    models: z.array(z.string()).optional(),
+    models: z.array(modelItemSchema).optional(),
+    vision: visionSchema,
     guardrailConfig: bedrockGuardrailConfigSchema.optional(),
     inferenceProfiles: z.record(z.string(), z.string()).optional(),
   }),
 );
-
-const modelItemSchema = z.union([
-  z.string(),
-  z.object({
-    name: z.string(),
-    description: z.string().optional(),
-  }),
-]);
 
 export const assistantEndpointSchema = baseEndpointSchema.merge(
   z.object({
@@ -1931,6 +1945,9 @@ export const subagentActivityConfigSchema = z.object({
 
 export type TSubagentActivityConfig = z.infer<typeof subagentActivityConfigSchema>;
 
+/** The longest `endpoints.agents.eventDriven.idlePolling.maxIntervalMs` may ask a loop to wait: one hour. */
+export const MAX_IDLE_POLLING_INTERVAL_MS = 60 * 60_000;
+
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
   .merge(
@@ -2434,6 +2451,21 @@ export const agentsEndpointSchema = baseEndpointSchema
                 .max(300_000)
                 .optional()
                 .default(60_000),
+              /** One deployment-wide ceiling for the idle back-off of every recovery loop: agent
+               * delivery claims, maintenance and queued-turn recovery (while set it replaces
+               * `deliveryMaxIntervalMs`, `maintenanceMaxIntervalMs` and `queuedTurnMaxIntervalMs`),
+               * the code-environment reconciler, the MCP authorization retry and the scheduled-chat
+               * erasure sweep. The background completion wait keeps `completionWaitMaxIntervalMs`.
+               * A loop never waits less than its own interval, so a low value keeps it at its base
+               * cadence. Unset keeps each loop's default. A quiet single-instance deployment can set
+               * 900000 to trade slower pickup of work another process left behind for fewer idle
+               * database reads. Read once at startup. */
+              maxIntervalMs: z
+                .number()
+                .int()
+                .min(1000)
+                .max(MAX_IDLE_POLLING_INTERVAL_MS)
+                .optional(),
             })
             .optional(),
         })
@@ -2447,6 +2479,11 @@ export const agentsEndpointSchema = baseEndpointSchema
           /** Turn on only once every replica runs a version that knows event subscriptions: an
            *  older replica would run a subscription's delivery without its grant. */
           enabled: z.boolean().optional().default(false),
+          /** Largest webhook body accepted at `POST /api/agents/events/in/:provider`, in bytes;
+           *  a longer one is refused with 413 before it is read further or parsed. Default
+           *  1048576 (1 MiB), about four times the largest catalog delivery. GitHub sends
+           *  nothing over 25 MB. */
+          maxBodyBytes: z.number().int().min(65_536).max(26_214_400).optional(),
           /** Bounds on what one delivery becomes; each default is used when the field is unset. */
           limits: z
             .object({
@@ -2455,6 +2492,51 @@ export const agentsEndpointSchema = baseEndpointSchema
               excerpt: z.number().int().min(16).max(65_536).optional(),
               /** Most pull requests one finished check suite becomes events for. Default 10. */
               fanout: z.number().int().min(1).max(100).optional(),
+            })
+            .optional(),
+          /** How a subscription's runs are bounded and kept. Each default is used when unset. */
+          runs: z
+            .object({
+              /** Runs one subscription may start in a clock hour when its owner set no cap.
+               *  Default 20. */
+              perHour: z.number().int().min(1).max(1000).optional(),
+              /** The most runs per hour any subscription may start; an owner's higher cap is held
+               *  to it. Default 100. */
+              maxPerHour: z.number().int().min(1).max(1000).optional(),
+              /** Runs in a row that may fail before the subscription is turned off; 0 never turns
+               *  it off. Default 5. */
+              failures: z.number().int().min(0).max(100).optional(),
+              /** Minutes a run may stay active with no live generation before it is ended as
+               *  interrupted. Default 30. */
+              staleMinutes: z.number().int().min(5).max(1440).optional(),
+              /** The most of a subscription's runs one request for its history may ask for; a
+               *  request for more is refused. Default 20. */
+              listed: z.number().int().min(1).max(100).optional(),
+            })
+            .optional(),
+          /** How agents may follow a pull request from a conversation. Each default is used when
+           *  unset. */
+          watch: z
+            .object({
+              /** Most pull requests one conversation may follow at once. Default 5. */
+              maxPerConversation: z.number().int().min(1).max(50).optional(),
+              /** Days a watch lasts before it ends on its own. Default 14. */
+              ttlDays: z.number().int().min(1).max(90).optional(),
+            })
+            .optional(),
+          /** How long events about one pull request are gathered into a single turn. The window
+           *  opens with the first event and is not extended by later ones; a turn answers at most
+           *  eight events, and a ninth inside the window opens the next turn. Set a window only
+           *  once every replica runs a version that knows it: an older replica refuses a gathered
+           *  delivery, which then waits as a dead letter. */
+          window: z
+            .object({
+              /** Milliseconds a subscription gathers for when its owner set none. Default 0:
+               *  every event starts its own turn at once. */
+              defaultMs: z.number().int().min(0).max(3_600_000).optional(),
+              /** The longest window any subscription may use; an owner's longer one is held to
+               *  it, and 0 turns gathering off for the deployment. Default 300000 (5 minutes). */
+              maxMs: z.number().int().min(0).max(3_600_000).optional(),
             })
             .optional(),
           /** The GitHub App the operator registered for events: one app, one webhook secret and
@@ -2468,13 +2550,50 @@ export const agentsEndpointSchema = baseEndpointSchema
               appId: agentEventReferenceSchema,
               privateKey: agentEventReferenceSchema,
               webhookSecret: agentEventReferenceSchema,
+              /** The app's OAuth client ID and client secret, as environment variable references.
+               *  Binding an installation to a tenant asks GitHub, with the installing admin's
+               *  authorization, whether that admin can access the installation; without both,
+               *  installations cannot be bound. Deliveries do not need them. */
+              clientId: agentEventReferenceSchema.optional(),
+              clientSecret: agentEventReferenceSchema.optional(),
               /** The host the app is registered on: `github.com` by default, a GitHub Enterprise
                *  Server host or a `*.ghe.com` tenant otherwise. */
               host: pullRequestHostSchema.optional(),
               /** Longest one request to GitHub may take, in seconds. Default 10. */
               requestTimeoutSeconds: z.number().int().min(1).max(60).optional(),
+              /** How long GitHub's answer that an account may or may not write to a repository
+               *  is reused before it is asked again, in seconds; 0 asks for every event. A
+               *  collaborator removed meanwhile can still start runs until it lapses. A failed
+               *  question is never reused. Default 300. */
+              accessTtlSeconds: z.number().int().min(0).max(3600).optional(),
             })
             .optional(),
+          /** Asks GitHub to send again the deliveries the webhook failed to take, since GitHub
+           *  never retries one on its own. Runs only while events are on and `github` is
+           *  configured, on one replica at a time. A redelivery arrives at the webhook signed,
+           *  like any other. Each default is used when unset. */
+          redeliver: z
+            .object({
+              /** On unless set to `false`. */
+              enabled: z.boolean().optional(),
+              /** Minutes between passes; each pass lists the app's recent deliveries once.
+               *  Default 15. */
+              intervalMinutes: z.number().int().min(5).max(1440).optional(),
+              /** How old an event may be and still be asked for again, in hours. GitHub keeps
+               *  deliveries three days, seven on Enterprise Server. Default 72. */
+              lookbackHours: z.number().int().min(1).max(168).optional(),
+              /** Most deliveries asked for again in one pass, oldest event first. Default 100. */
+              maxPerPass: z.number().int().min(1).max(1000).optional(),
+              /** Most times one event is asked for again; each failed redelivery doubles the
+               *  wait before the next. Default 3. */
+              maxAttempts: z.number().int().min(1).max(10).optional(),
+            })
+            .optional(),
+          /** How long a subscription's check that an MCP server is ready is reused for the same
+           *  owner, server and server settings, in seconds; 0 checks on every delivery. A failed
+           *  check is never reused, and a call that finds the owner's sign-in rejected drops it.
+           *  Default 300. */
+          readyTtlSeconds: z.number().int().min(0).max(3600).optional(),
         })
         .optional(),
       /** Header pull request chip: finds the pull request for the branch a conversation's code
@@ -2714,6 +2833,7 @@ export const endpointSchema = baseEndpointSchema.merge(
       fetch: z.boolean().optional(),
       userIdQuery: z.boolean().optional(),
     }),
+    vision: visionSchema,
     iconURL: z.string().optional(),
     modelDisplayLabel: z.string().optional(),
     /**
@@ -2823,6 +2943,7 @@ export const azureEndpointSchema = z
         reasoningLabelUpdateChars: true,
         reasoningLabelUpdateIntervalMs: true,
         reasoningLabelMaxPerRun: true,
+        vision: true,
       })
       .partial(),
   );
@@ -2940,7 +3061,8 @@ export type TVertexAIConfig = TVertexAISchema & {
  */
 export const modelListEndpointSchema = baseEndpointSchema.merge(
   z.object({
-    models: z.array(z.string()).optional(),
+    models: z.array(modelItemSchema).optional(),
+    vision: visionSchema,
   }),
 );
 
@@ -2966,7 +3088,8 @@ export const anthropicEndpointSchema = baseEndpointSchema.merge(
     /** Vertex AI configuration for running Anthropic models on Google Cloud */
     vertex: vertexAISchema.optional(),
     /** Optional: List of available models */
-    models: z.array(z.string()).optional(),
+    models: z.array(modelItemSchema).optional(),
+    vision: visionSchema,
   }),
 );
 
@@ -3024,6 +3147,7 @@ const ttsSchema = z.object({
   allowedAddresses: allowedAddressesSchema,
   /** Longest text one request may synthesize; each 1,000 characters is a separate paid call. */
   maxInputChars: z.number().int().positive().optional(),
+  cacheMaxEntries: z.number().int().nonnegative().safe().optional(),
   openai: ttsOpenaiSchema.optional(),
   azureOpenAI: ttsAzureOpenAISchema.optional(),
   elevenlabs: ttsElevenLabsSchema.optional(),
@@ -4408,8 +4532,7 @@ export enum SafeSearchTypes {
 /**
  * Normalizes a SearXNG engine list into the comma-separated form the API expects.
  * Accepts the YAML list or comma-separated string an operator may write, and is
- * applied both at the schema boundary and when loading the runtime config, since
- * `loadCustomConfig` returns the raw YAML object rather than the parsed result.
+ * shared by schema validation and callers that load web search directly from raw input.
  */
 export function normalizeSearxngEngines(engines?: string | string[]): string | undefined {
   if (engines == null) {
@@ -4954,6 +5077,7 @@ export type TChatProjectsConfig = z.infer<typeof chatProjectsConfigSchema>;
 export const permissionWriteAttemptsSchema = z.number().int().min(1).max(100).default(3);
 
 /** How long a holder keeps the per-resource permission lease without renewing it. */
+export const DEFAULT_ROLE_RENAME_LEASE_TTL_MS = 60_000;
 export const permissionLeaseTtlSchema = z.number().int().min(1000).max(600000).default(30000);
 
 /** How long a permission update waits for a contended per-resource lease before answering 409. */
@@ -5036,16 +5160,45 @@ export const persistenceConfigSchema = z
 export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
+export const defaultTwoFactorLifetimes = {
+  setupTtlSeconds: 600,
+  acknowledgementTtlSeconds: 300,
+  finalizationTtlSeconds: 300,
+  loginChallengeTtlSeconds: 300,
+} as const;
+
+const tokenLifetimeSeconds = z.number().int().positive().safe();
+
 export const configSchema = z.object({
   persistence: persistenceConfigSchema,
   version: z.string(),
   telemetry: telemetrySchema.optional(),
   clientLimits: clientLimitsSchema.optional(),
+  twoFactor: z
+    .object({
+      setupTtlSeconds: tokenLifetimeSeconds.default(defaultTwoFactorLifetimes.setupTtlSeconds),
+      acknowledgementTtlSeconds: tokenLifetimeSeconds.default(
+        defaultTwoFactorLifetimes.acknowledgementTtlSeconds,
+      ),
+      finalizationTtlSeconds: tokenLifetimeSeconds.default(
+        defaultTwoFactorLifetimes.finalizationTtlSeconds,
+      ),
+      loginChallengeTtlSeconds: tokenLifetimeSeconds.default(
+        defaultTwoFactorLifetimes.loginChallengeTtlSeconds,
+      ),
+    })
+    .default(defaultTwoFactorLifetimes),
+  audit: z.object({ failClosed: z.boolean().optional() }).optional(),
   permissions: z
     .object({
       maxWriteAttempts: permissionWriteAttemptsSchema,
       leaseTtlMs: permissionLeaseTtlSchema,
+      roleRenameLeaseTtlMs: permissionLeaseTtlSchema
+        .removeDefault()
+        .default(DEFAULT_ROLE_RENAME_LEASE_TTL_MS),
       leaseWaitMs: permissionLeaseWaitSchema,
+      leasePollMs: z.number().int().min(1).max(60000).default(50),
+      leaseIndexBuildWaitMs: z.number().int().min(1).max(60000).default(2000),
     })
     .optional(),
   cache: z.boolean().default(true),
@@ -5266,6 +5419,12 @@ export const configSchema = z.object({
     .optional(),
   interface: interfaceSchema,
   turnstile: turnstileSchema.optional(),
+  /** Maximum days a file may be restored from Trash. Earlier file expiry takes precedence. */
+  fileTrashWriteConcurrency: z.number().int().min(1).max(1000).default(4),
+  fileTrashPurgeLeaseHours: z.number().int().min(1).max(24).default(24),
+  fileTrashPurgeIntervalHours: z.number().int().min(1).max(24).default(24),
+  fileTrashBatchSize: z.number().int().min(1).max(1000).default(100),
+  fileTrashRetentionDays: z.number().int().min(1).max(3650).default(30),
   /** Maximum rows an explicitly limited GET /files request may return. */
   fileListLimit: z.number().int().positive().default(100),
   fileStrategy: fileStorageSchema.default(FileSources.local),
@@ -5403,8 +5562,7 @@ export type TCustomConfig = DeepPartial<z.infer<typeof configSchema>>;
 /**
  * Shape of the `webSearch` block as written in `librechat.yaml`, where
  * `searxngSearchOptions.engines` may still be the YAML list or untrimmed string an
- * operator wrote. `loadCustomConfig` returns the raw YAML object rather than the
- * parsed result, so the runtime loader receives this shape, not the parsed one.
+ * operator wrote. Direct callers of the web search loader also accept this form.
  */
 export type TWebSearchConfigInput = Omit<
   NonNullable<TCustomConfig['webSearch']>,
@@ -5621,6 +5779,7 @@ export const defaultModels = {
   ],
   [EModelEndpoint.google]: [
     // Gemini 4 Models
+    'gemini-4-neon',
     'gemini-4-hydrogen',
     'gemini-4-argon',
     // Gemini 3.8 Models
@@ -6054,6 +6213,14 @@ export enum ErrorTypes {
    * Invalid Agent Provider (excluded by Admin)
    */
   INVALID_AGENT_PROVIDER = 'invalid_agent_provider',
+  /**
+   * The requester lacks permission on the selected agent
+   */
+  AGENT_ACCESS = 'agent_access',
+  /**
+   * The selected agent no longer exists
+   */
+  AGENT_NOT_FOUND = 'agent_not_found',
   /**
    * Missing model selection
    */

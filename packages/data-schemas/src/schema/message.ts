@@ -70,6 +70,7 @@ const messageSchema: Schema<IMessage> = new Schema(
     isUserSubmitted: {
       type: Boolean,
     },
+    artifactRevisions: { type: Object, default: undefined },
     userSubmittedPaths: {
       type: [String],
       default: undefined,
@@ -91,6 +92,10 @@ const messageSchema: Schema<IMessage> = new Schema(
     isTemporary: {
       type: Boolean,
       default: false,
+    },
+    snapshotOwner: {
+      type: new Schema({ streamId: String, createdAt: Number, version: Number }, { _id: false }),
+      select: false,
     },
     unfinished: {
       type: Boolean,
@@ -205,6 +210,44 @@ const messageSchema: Schema<IMessage> = new Schema(
             event: {
               type: { type: String, required: true },
               occurredAt: { type: Date, required: true },
+            },
+          },
+          _id: false,
+          default: undefined,
+        },
+        /** What an outside event was about, on a turn an event subscription started. */
+        detail: {
+          type: {
+            repo: { type: String, required: true },
+            number: { type: Number, required: true },
+            actor: { type: String, required: true },
+            bot: Boolean,
+            url: String,
+            title: String,
+            state: String,
+            text: String,
+            sha: String,
+            branch: String,
+            labels: { type: [String], default: undefined },
+            /** The other events a turn answers at once, each about the same pull request. */
+            more: {
+              type: [
+                {
+                  _id: false,
+                  type: { type: String, required: true },
+                  occurredAt: { type: Date, required: true },
+                  actor: { type: String, required: true },
+                  bot: Boolean,
+                  url: String,
+                  title: String,
+                  state: String,
+                  text: String,
+                  sha: String,
+                  branch: String,
+                  labels: { type: [String], default: undefined },
+                },
+              ],
+              default: undefined,
             },
           },
           _id: false,

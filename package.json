@@ -263,11 +263,6 @@
     "rehype-katex": {
       "katex": "^0.18.2"
     },
-    "remark-math": {
-      "micromark-extension-math": {
-        "katex": "^0.18.2"
-      }
-    },
     "eslint": {
       "ajv": "6.14.0"
     },

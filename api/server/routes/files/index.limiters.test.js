@@ -111,6 +111,16 @@ describe('file route limiter wiring', () => {
     expect(hits.uploadUser).toBe(0);
   });
 
+  it.each(['/trash', '/trash/actions/restore/', '/trash/owned-file', '/trash/owned-file/restore'])(
+    'uses the metadata quota for POST %s',
+    async (path) => {
+      await request(app)
+        .post('/api/files' + path)
+        .send({});
+      expect(hits).toEqual({ usage: 1, uploadIp: 0, uploadUser: 0 });
+    },
+  );
+
   it('still applies the upload limiters to real uploads', async () => {
     await request(app).post('/api/files').send({});
 

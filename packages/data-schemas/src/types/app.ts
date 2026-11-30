@@ -96,6 +96,11 @@ export interface AppConfig {
   fileStrategy: FileStorage;
   /** File strategies configuration */
   fileStrategies?: TCustomConfig['fileStrategies'];
+  fileTrashRetentionDays?: TCustomConfig['fileTrashRetentionDays'];
+  fileTrashWriteConcurrency?: TCustomConfig['fileTrashWriteConcurrency'];
+  fileTrashPurgeLeaseHours?: TCustomConfig['fileTrashPurgeLeaseHours'];
+  fileTrashPurgeIntervalHours?: TCustomConfig['fileTrashPurgeIntervalHours'];
+  fileTrashBatchSize?: TCustomConfig['fileTrashBatchSize'];
   /** Maximum rows an explicitly limited GET /files request may return */
   fileListLimit?: TCustomConfig['fileListLimit'];
   /** CloudFront CDN configuration */
@@ -103,6 +108,7 @@ export interface AppConfig {
   /** Chat Projects limits resolved from the deployment configuration */
   projects?: TChatProjectsConfig;
   /** Registration configurations */
+  twoFactor?: TCustomConfig['twoFactor'];
   registration?: TCustomConfig['registration'];
   /** Changing the registered email address */
   emailChange?: TCustomConfig['emailChange'];

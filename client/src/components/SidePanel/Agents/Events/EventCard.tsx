@@ -1,14 +1,23 @@
 import { useRef, useState, useMemo } from 'react';
 import * as Ariakit from '@ariakit/react';
+import { useTranslation } from 'react-i18next';
 import { Ellipsis, Pencil, ShieldCheck, Trash } from 'lucide-react';
-import { Chip, Label, Switch, OGDialog, DropdownPopup, OGDialogTemplate } from '@librechat/client';
+import {
+  Chip,
+  Label,
+  Button,
+  Switch,
+  OGDialog,
+  DropdownPopup,
+  OGDialogTemplate,
+} from '@librechat/client';
 import type { ConnectionChoice, AgentEventType, Subscription } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
-import { useEventGrant, useEventSubscriptionMutations } from '~/data-provider/Events';
-import { eventErrorLabel, eventLabels, grantLabels } from './labels';
-import { rowActionClasses } from '~/utils';
+import { useEventGrant, useEventRuns, useEventSubscriptionMutations } from '~/data-provider/Events';
+import { eventErrorLabel, eventLabels, grantLabels, reasonLabels, runLabels } from './labels';
+import { getMessageTimestamp, rowActionClasses } from '~/utils';
+import { useClockFormat, useLocalize } from '~/hooks';
 import EventDialog from './EventDialog';
-import { useLocalize } from '~/hooks';
 import EventGrant from './EventGrant';
 
 /** One subscription: what it listens for, whether it is on, and what its runs may use. */
@@ -128,6 +137,14 @@ export default function EventCard({
           <Chip tone="warning">{localize(grantState)}</Chip>
         </div>
       )}
+      <LastRun id={subscription.id} />
+      {subscription.suspended != null && (
+        <p className="text-text-secondary mt-1 text-xs">
+          {localize('com_ui_events_suspended_failures', {
+            0: subscription.suspended.failures,
+          })}
+        </p>
+      )}
       {failure != null && (
         <p role="alert" className="text-text-destructive mt-1 text-xs">
           {localize(eventErrorLabel(failure))}
@@ -159,6 +176,69 @@ export default function EventCard({
         triggerRef={deleteRef}
       />
     </li>
+  );
+}
+
+/**
+ * What the latest event did for a subscription: started a run, waits for the owner, was
+ * skipped, or was refused before a run began, with when and, where the server kept one, why.
+ */
+function LastRun({ id }: { id: string }) {
+  const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const hour12 = useClockFormat();
+  const runs = useEventRuns(id);
+  const line = 'text-text-secondary mt-1 text-xs';
+  if (runs.isLoading) {
+    return (
+      <p role="status" className={line}>
+        {localize('com_ui_events_run_loading')}
+      </p>
+    );
+  }
+  if (runs.isError) {
+    // Announced like the card's other failures, with a way to read the runs again.
+    return (
+      <p role="alert" className="text-text-destructive mt-1 flex items-center gap-2 text-xs">
+        <span>{localize('com_ui_events_run_load_error')}</span>
+        <Button
+          type="button"
+          variant="link"
+          size="xs"
+          disabled={runs.isFetching}
+          onClick={() => void runs.refetch()}
+        >
+          {localize('com_ui_retry')}
+        </Button>
+      </p>
+    );
+  }
+  const run = runs.data?.[0];
+  if (!run) {
+    return <p className={line}>{localize('com_ui_events_run_none')}</p>;
+  }
+  const reason = run.reason != null ? reasonLabels[run.reason] : undefined;
+  // The short form the Schedules panel shows a run's time in, so the line fits the side panel;
+  // the full date and time are in the title.
+  const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
+  const status = localize(runLabels[run.status]);
+  // Laid out as the Schedules card lays out a title and its trailing state: the time keeps
+  // its own width and never breaks inside its phrase, and the status gives way by truncating,
+  // with all of it in its title. The line holds for any status, time or panel width.
+  return (
+    <div data-testid="event-last-run" className={line}>
+      <p className="flex items-baseline gap-1.5">
+        <span className="text-text-primary min-w-0 flex-1 truncate font-medium" title={status}>
+          {status}
+        </span>
+        {fired != null && (
+          <time dateTime={fired.iso} title={fired.absolute} className="shrink-0 whitespace-nowrap">
+            {fired.relative}
+          </time>
+        )}
+      </p>
+      {reason != null && <p>{localize(reason)}</p>}
+    </div>
   );
 }
 

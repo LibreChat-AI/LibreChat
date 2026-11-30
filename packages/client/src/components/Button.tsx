@@ -83,7 +83,7 @@ type ButtonVariantOptions =
         | 'tile'
         | null
         | undefined;
-      shape?: 'default' | 'soft' | 'auth-action' | 'theme' | 'round' | null | undefined;
+      shape?: 'default' | 'soft' | 'auth-action' | 'theme' | 'round' | 'nested' | null | undefined;
     } & ClassProp)
   | undefined;
 
@@ -373,8 +373,9 @@ const buttonVariantRecipe = cva(
          * every button in the composer's action row, for a control that has to
          * line up with them.
          */
-        'icon-theme': 'size-theme-control p-0',
-        theme: 'h-theme-control gap-theme-control-gap px-theme-control-x',
+        'icon-theme': 'min-h-theme-target min-w-theme-target size-theme-control p-0',
+        theme:
+          'min-h-theme-target min-w-theme-target h-theme-control gap-theme-control-gap px-theme-control-x',
         /** The padding of a list row that is itself the click target. */
         row: 'h-auto gap-3 px-3.5 py-3',
         /** The padding of a tile that reserves a corner for an overflow menu. */
@@ -388,6 +389,9 @@ const buttonVariantRecipe = cva(
         'auth-action': 'rounded-theme-auth-action',
         theme: 'rounded-theme-control',
         round: 'rounded-theme-control-round',
+        /** One step tighter than the default, for a control set inside a card whose own corner is
+         *  the default's, such as the action under a failed reply. */
+        nested: 'rounded-md',
         unset: '',
       },
     },
