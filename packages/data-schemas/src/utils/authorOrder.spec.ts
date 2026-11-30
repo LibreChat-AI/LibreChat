@@ -1,7 +1,11 @@
 import { Types } from 'mongoose';
 import {
   authorOrderScopeKey,
+  authorOversizeKey,
+  findAuthorOrder,
+  holdAuthorOrder,
   indexOfPackedId,
+  isAuthorOversize,
   isOrderFingerprint,
   isPackedIds,
   orderFingerprint,
@@ -160,5 +164,95 @@ describe('packed author orders', () => {
     expect(isOrderFingerprint(`${orderFingerprint(order)}0`)).toBe(false);
     expect(isOrderFingerprint(1234567890123456)).toBe(false);
     expect(isOrderFingerprint(undefined)).toBe(false);
+  });
+});
+
+describe('held author orders', () => {
+  const hex = (n: number) => n.toString(16).padStart(24, '0');
+  const held = (...numbers: number[]) => {
+    const ids = packIds(numbers.map(hex));
+    return { id: orderFingerprint(ids), ids };
+  };
+
+  it('holds the newest order first and keeps the ones other walks may still be reading', () => {
+    const [a, b, c] = [held(1, 2), held(2, 1), held(1, 3)];
+
+    const record = holdAuthorOrder(holdAuthorOrder(holdAuthorOrder(undefined, a), b), c);
+
+    expect(record).toEqual({ v: 1, orders: [c, b, a] });
+  });
+
+  it('drops the oldest order once more than the kept number are held', () => {
+    const [a, b, c, d] = [held(1, 2), held(2, 1), held(1, 3), held(3, 1)];
+
+    const record = holdAuthorOrder(
+      holdAuthorOrder(holdAuthorOrder(holdAuthorOrder(undefined, a), b), c),
+      d,
+    );
+
+    expect(record.orders).toEqual([d, c, b]);
+    expect(holdAuthorOrder(record, a, 2).orders).toEqual([a, d]);
+  });
+
+  it('gives an order built again from the same data one place', () => {
+    const [a, b] = [held(1, 2), held(2, 1)];
+
+    const record = holdAuthorOrder(holdAuthorOrder(holdAuthorOrder(undefined, a), b), a);
+
+    expect(record.orders).toEqual([a, b]);
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['another version', { v: 2, orders: [held(1)] }],
+    ['no orders', { v: 1 }],
+    ['orders that are not a list', { v: 1, orders: 'oops' }],
+  ])('starts a record over from %s', (_label, stored) => {
+    const fresh = held(1, 2);
+
+    expect(holdAuthorOrder(stored, fresh)).toEqual({ v: 1, orders: [fresh] });
+  });
+
+  it('leaves out held orders that are malformed', () => {
+    const fresh = held(1, 2);
+    const stored = {
+      v: 1,
+      orders: [
+        null,
+        { id: 'nope', ids: held(2).ids },
+        { id: held(3).id, ids: 'abc' },
+        { id: held(4).id },
+        held(5),
+      ],
+    };
+
+    expect(holdAuthorOrder(stored, fresh).orders).toEqual([fresh, held(5)]);
+  });
+
+  it('finds the order a fingerprint names, and only that one', () => {
+    const [a, b] = [held(1, 2), held(2, 1)];
+    const record = holdAuthorOrder(holdAuthorOrder(undefined, a), b);
+
+    expect(findAuthorOrder(record, a.id)).toBe(a.ids);
+    expect(findAuthorOrder(record, b.id)).toBe(b.ids);
+    expect(findAuthorOrder(record, held(9).id)).toBeNull();
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['another version', { v: 2, orders: [held(1, 2)] }],
+    ['orders that are not a list', { v: 1, orders: 'oops' }],
+    ['the order malformed', { v: 1, orders: [{ id: held(1, 2).id, ids: 'abc' }] }],
+  ])('does not find an order in %s', (_label, stored) => {
+    expect(findAuthorOrder(stored, held(1, 2).id)).toBeNull();
+  });
+
+  it('marks a scope too large to hold under a key of its own', () => {
+    expect(isAuthorOversize({ v: 1, oversize: true })).toBe(true);
+    expect(isAuthorOversize({ v: 1, oversize: false })).toBe(false);
+    expect(isAuthorOversize({ v: 2, oversize: true })).toBe(false);
+    expect(isAuthorOversize(undefined)).toBe(false);
+    expect(authorOversizeKey('abc')).toBe('abc:oversize');
+    expect(authorOversizeKey('abc')).not.toBe('abc');
   });
 });

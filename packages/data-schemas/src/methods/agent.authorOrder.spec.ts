@@ -334,7 +334,64 @@ describe('author sort over a cached order', () => {
     expect(second.data).toHaveLength(3);
   });
 
-  it('does not resume by position in an order another walk has built since', async () => {
+  it('keeps a walk in its own order while another walk builds a different one', async () => {
+    const agents = await seedMarketplace();
+    const store = memoryStore();
+    const methods = methodsWith(store);
+    const original = (await walk(plain, idsOf(agents), 3)).flatMap((page) =>
+      page.data.map((row) => row.id as string),
+    );
+    const first = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+    // Renamed so that it now sorts before everyone, though the walk has not served it yet.
+    await Agent.updateOne(
+      { _id: agents[0]._id },
+      { $set: { support_contact: { name: '0 first' } } },
+    );
+    const second = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+      after: first.after,
+    });
+    // Another viewer starts the same list from the renamed data, which builds a different order.
+    const other = await methods.getListAgentsByAccess({
+      accessibleIds: idsOf(agents),
+      sort: 'author',
+      limit: 3,
+    });
+
+    const aggregate = jest.spyOn(Agent, 'aggregate');
+    const rest: string[] = [];
+    let pages = 0;
+    let after = second.has_more ? second.after : null;
+    while (after) {
+      const page: Page = await methods.getListAgentsByAccess({
+        accessibleIds: idsOf(agents),
+        sort: 'author',
+        limit: 3,
+        after,
+      });
+      pages++;
+      rest.push(...page.data.map((row) => row.id as string));
+      after = page.has_more ? page.after : null;
+    }
+    const calls = aggregate.mock.calls.length;
+    aggregate.mockRestore();
+
+    const served = [...first.data, ...second.data].map((row) => row.id as string);
+    // Each agent once and in the order the walk began with, none served again.
+    expect([...served, ...rest]).toEqual(original);
+    expect(other.data[0].id).toBe(agents[0].id);
+    expect(calls).toBe(pages);
+    const [stored] = [...store.entries.values()].map((raw) => JSON.parse(raw));
+    expect(stored.orders).toHaveLength(2);
+  });
+
+  it('resumes by the cursor once newer orders have pushed its own out', async () => {
     const agents = await seedMarketplace();
     const store = memoryStore();
     const methods = methodsWith(store);
@@ -343,14 +400,16 @@ describe('author sort over a cached order', () => {
       sort: 'author',
       limit: 3,
     });
-    const boundary = first.data[first.data.length - 1];
-    await Agent.updateOne({ id: boundary.id }, { $set: { support_contact: { name: 'zzz last' } } });
-    // Another viewer starts the same list: it builds a different order and replaces the held one.
-    await methods.getListAgentsByAccess({
-      accessibleIds: idsOf(agents),
-      sort: 'author',
-      limit: 3,
-    });
+    // Three walks that each begin from different data hold three newer orders than the first.
+    for (const name of ['0 first', 'b0', 'dz']) {
+      await Agent.updateOne({ _id: agents[0]._id }, { $set: { support_contact: { name } } });
+      await methods.getListAgentsByAccess({
+        accessibleIds: idsOf(agents),
+        sort: 'author',
+        limit: 3,
+      });
+    }
+    const [stored] = [...store.entries.values()].map((raw) => JSON.parse(raw));
 
     const second = await methods.getListAgentsByAccess({
       accessibleIds: idsOf(agents),
@@ -365,12 +424,12 @@ describe('author sort over a cached order', () => {
       after: first.after,
     });
 
+    expect(stored.orders).toHaveLength(3);
     expect(shape([second])).toEqual(shape([expected]));
     expect(second.data).toHaveLength(3);
-    expect(store.set).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps resuming by position while the held order is the one the cursor names', async () => {
+  it('holds one order for walks that read the same data', async () => {
     const agents = await seedMarketplace();
     const store = memoryStore();
     const methods = methodsWith(store);
@@ -379,7 +438,6 @@ describe('author sort over a cached order', () => {
       sort: 'author',
       limit: 3,
     });
-    // Another walk of the same data builds the same order, so the held one still serves this walk.
     await methods.getListAgentsByAccess({ accessibleIds: idsOf(agents), sort: 'author', limit: 3 });
     const aggregate = jest.spyOn(Agent, 'aggregate');
 
@@ -392,8 +450,10 @@ describe('author sort over a cached order', () => {
     const calls = aggregate.mock.calls.length;
     aggregate.mockRestore();
 
+    const [stored] = [...store.entries.values()].map((raw) => JSON.parse(raw));
     expect(calls).toBe(1);
     expect(store.entries.size).toBe(1);
+    expect(stored.orders).toHaveLength(1);
     expect(store.set).toHaveBeenCalledTimes(2);
   });
 
@@ -409,7 +469,7 @@ describe('author sort over a cached order', () => {
       sort: 'author',
       limit: 3,
     });
-    const [held] = [...store.entries.values()].map((stored) => JSON.parse(stored));
+    const [held] = [...store.entries.values()].map((stored) => JSON.parse(stored).orders[0]);
     const stateless = await plain.getListAgentsByAccess({
       accessibleIds: idsOf(agents),
       sort: 'author',
@@ -510,11 +570,15 @@ describe('author sort over a cached order', () => {
   });
 
   it.each([
-    ['a record of another version', { v: 2, id: 'a'.repeat(16), ids: '' }],
-    ['ids that are not whole', { v: 1, id: 'a'.repeat(16), ids: 'abc' }],
-    ['an order without a fingerprint', { v: 1, ids: '' }],
-    ['an order with another fingerprint', { v: 1, id: 'f'.repeat(16), ids: '' }],
-    ['a value that is not a record', 'oops'],
+    ['a record of another version', (id: string) => ({ v: 2, orders: [{ id, ids: '' }] })],
+    ['ids that are not whole', (id: string) => ({ v: 1, orders: [{ id, ids: 'abc' }] })],
+    ['an order without a fingerprint', () => ({ v: 1, orders: [{ ids: '' }] })],
+    [
+      'an order with another fingerprint',
+      () => ({ v: 1, orders: [{ id: 'f'.repeat(16), ids: '' }] }),
+    ],
+    ['orders that are not a list', () => ({ v: 1, orders: 'oops' })],
+    ['a value that is not a record', () => 'oops'],
   ])('treats %s as a miss', async (_label, stored) => {
     const agents = await seedMarketplace();
     const store = memoryStore();
@@ -525,7 +589,8 @@ describe('author sort over a cached order', () => {
       limit: 3,
     });
     const [key] = [...store.entries.keys()];
-    store.entries.set(key, JSON.stringify(stored));
+    const { orders } = JSON.parse(store.entries.get(key) ?? '{}');
+    store.entries.set(key, JSON.stringify(stored(orders[0].id)));
 
     const second = await methods.getListAgentsByAccess({
       accessibleIds: idsOf(agents),
@@ -663,8 +728,9 @@ describe('author sort over a cached order', () => {
     // Two scopes, and the same accessible ids in another order share one.
     expect(store.entries.size).toBe(2);
     for (const stored of store.entries.values()) {
-      const { ids } = JSON.parse(stored);
-      expect(ids.length / 24).toBeLessThanOrEqual(6);
+      const { orders } = JSON.parse(stored);
+      expect(orders).toHaveLength(1);
+      expect(orders[0].ids.length / 24).toBeLessThanOrEqual(6);
     }
   });
 

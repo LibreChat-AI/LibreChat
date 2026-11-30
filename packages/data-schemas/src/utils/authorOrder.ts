@@ -15,15 +15,33 @@ const FINGERPRINT_LENGTH = 16;
  */
 export const AUTHOR_ORDER_MAX_IDS = 20_000;
 
-/** What the author-order cache holds for one scope. */
-export type AuthorOrderRecord =
-  /**
-   * The agents in author order, as concatenated 24 character ObjectId hex strings, and the
-   * fingerprint of that order, which the cursors of the walk it served carry.
-   */
-  | { v: 1; id: string; ids: string }
-  /** The scope was too large to hold, so later pages go straight to the uncached path. */
-  | { v: 1; oversize: true };
+/**
+ * How many distinct orders of one scope are held at once. Walks of a scope that began from
+ * different data each keep resuming in their own order while others build theirs; past this the
+ * oldest is dropped, and its walk resumes by the author key in its cursor. A constant for the
+ * reason the cap above is: it only bounds what one scope may hold.
+ */
+export const AUTHOR_ORDER_KEPT = 3;
+
+/** One held order: the agents in author order, and the fingerprint its walk's cursors carry. */
+export interface AuthorOrder {
+  /** See {@link orderFingerprint}. */
+  id: string;
+  /** The agents in author order, as concatenated 24 character ObjectId hex strings. */
+  ids: string;
+}
+
+/** What the author-order cache holds for one scope, the most recently built order first. */
+export interface AuthorOrderRecord {
+  v: 1;
+  orders: AuthorOrder[];
+}
+
+/** What it holds, under its own key, for a scope too large to hold an order. */
+export interface AuthorOversizeRecord {
+  v: 1;
+  oversize: true;
+}
 
 /**
  * Serializes a query value the same way for the same meaning, or returns `undefined` when it
@@ -162,4 +180,58 @@ export function slicePackedIds(packed: string, start: number, end: number): stri
     ids.push(packed.slice(index * ID_LENGTH, (index + 1) * ID_LENGTH));
   }
   return ids;
+}
+
+/** The key a scope's too-large mark is held under, apart from the scope's orders. */
+export function authorOversizeKey(scope: string): string {
+  return `${scope}:oversize`;
+}
+
+/** Whether a stored value marks its scope as too large to hold an order. */
+export function isAuthorOversize(record: unknown): boolean {
+  const stored = record as { v?: unknown; oversize?: unknown } | null | undefined;
+  return stored?.v === 1 && stored.oversize === true;
+}
+
+/**
+ * The agents of the held order with this fingerprint, or `null` when the record does not hold it
+ * (another order displaced it, it expired, or it never reached this process) or holds it
+ * malformed. Only the order asked for is checked, because every page reads it.
+ */
+export function findAuthorOrder(record: unknown, fingerprint: string): string | null {
+  const stored = record as { v?: unknown; orders?: unknown } | null | undefined;
+  if (stored?.v !== 1 || !Array.isArray(stored.orders)) {
+    return null;
+  }
+  for (const order of stored.orders as Array<Partial<AuthorOrder> | null>) {
+    if (order?.id === fingerprint) {
+      return isPackedIds(order.ids) ? order.ids : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * The record to hold once `fresh` has been built: it first, then the orders held before it that
+ * are well formed, up to {@link AUTHOR_ORDER_KEPT}. An order built again from the same data
+ * keeps one place, so walkers that agree on the data do not push each other's order out.
+ */
+export function holdAuthorOrder(
+  record: unknown,
+  fresh: AuthorOrder,
+  kept: number = AUTHOR_ORDER_KEPT,
+): AuthorOrderRecord {
+  const stored = record as { v?: unknown; orders?: unknown } | null | undefined;
+  const held =
+    stored?.v === 1 && Array.isArray(stored.orders)
+      ? (stored.orders as Array<Partial<AuthorOrder> | null>)
+      : [];
+  const others = held.filter(
+    (order): order is AuthorOrder =>
+      order != null &&
+      order.id !== fresh.id &&
+      isOrderFingerprint(order.id) &&
+      isPackedIds(order.ids),
+  );
+  return { v: 1, orders: [fresh, ...others].slice(0, kept) };
 }

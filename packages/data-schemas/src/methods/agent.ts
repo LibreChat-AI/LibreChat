@@ -14,14 +14,17 @@ import {
 import type { FilterQuery, Model, PipelineStage, ProjectionType, Types } from 'mongoose';
 import type { AgentSortOption, AgentToolResources } from 'librechat-data-provider';
 import type { IAgent, IAclEntry, IMongoFile, IUser, ActionQuery, CacheStore } from '~/types';
-import type { AuthorOrderRecord } from '~/utils/authorOrder';
+import type { AuthorOrderRecord, AuthorOversizeRecord } from '~/utils/authorOrder';
 import {
   AUTHOR_ORDER_MAX_IDS,
   authorOrderScopeKey,
+  authorOversizeKey,
   isOrderFingerprint,
   orderFingerprint,
+  holdAuthorOrder,
+  findAuthorOrder,
+  isAuthorOversize,
   indexOfPackedId,
-  isPackedIds,
   packIds,
   packedCount,
   slicePackedIds,
@@ -2434,16 +2437,17 @@ export function createAgentMethods(
      * it, find the cursor's agent in it, and resolve authors for the one page they return.
      *
      * A cursor names the order that served its page by fingerprint, and a page resumes by position
-     * only in that order. The first page of another walk of the same scope replaces the held order
-     * whenever it builds a different one, and an order can expire or never reach this process, so
-     * the page is then served by the pipeline that resumes by the cursor's author key, as every
-     * walk was before orders were held. A page never resumes by position in an order its cursor
-     * did not come from, because the agent at that position may since have moved.
+     * only in that order. A scope holds the few most recent distinct orders its walks built, so a
+     * walk keeps its own while another walk of the scope starts from changed data. Once its order
+     * has been pushed out, has expired, or never reached this process, the page is served by the
+     * pipeline that resumes by the cursor's author key, as every walk was before orders were held.
+     * A page never resumes by position in an order its cursor did not come from, because the
+     * agent at that position may since have moved.
      *
      * The cache is an accelerator and never the authority. A missing, unreadable or failing
-     * store, an order too large to hold, a filter that cannot be keyed, a cursor that names a
-     * different order than the held one, and a cursor whose agent is no longer in the order all
-     * return `null`, and the caller runs the pipeline that resolves everything from the database.
+     * store, an order too large to hold, a filter that cannot be keyed, a cursor that names an
+     * order that is not held, and a cursor whose agent is no longer in its order all return
+     * `null`, and the caller runs the pipeline that resolves everything from the database.
      *
      * Staleness is limited to the walk: while its order is held, a rename or an ownership transfer
      * after the first page does not move an agent within the walk under way, and the next walk
@@ -2459,7 +2463,8 @@ export function createAgentMethods(
       if (store == null || !isPaginated || !normalizedLimit) {
         return null;
       }
-      if (cursor != null && cursor.order === undefined) {
+      const named = cursor?.order;
+      if (cursor != null && named === undefined) {
         /* The page that issued this cursor was not served from a held order, so there is none
            to resume in; the cursor's author key says where it was. */
         return null;
@@ -2474,26 +2479,20 @@ export function createAgentMethods(
       }
       const maxIds = deps.authorOrder?.maxIds ?? AUTHOR_ORDER_MAX_IDS;
 
-      const readOrder = async (): Promise<AuthorOrderRecord | null> => {
+      const readRecord = async (key: string): Promise<unknown> => {
         try {
-          const record = (await store.get(scope)) as Partial<AuthorOrderRecord> | undefined;
-          if (record?.v !== 1) {
-            return null;
-          }
-          if ('oversize' in record && record.oversize === true) {
-            return { v: 1, oversize: true };
-          }
-          return 'ids' in record && isPackedIds(record.ids) && isOrderFingerprint(record.id)
-            ? { v: 1, id: record.id, ids: record.ids }
-            : null;
+          return await store.get(key);
         } catch (error) {
           logger.warn('[getListAgentsByAccess] Author order cache read failed', error);
-          return null;
+          return undefined;
         }
       };
-      const writeOrder = async (record: AuthorOrderRecord): Promise<void> => {
+      const writeRecord = async (
+        key: string,
+        record: AuthorOrderRecord | AuthorOversizeRecord,
+      ): Promise<void> => {
         try {
-          await store.set(scope, record);
+          await store.set(key, record);
         } catch (error) {
           logger.warn('[getListAgentsByAccess] Author order cache write failed', error);
         }
@@ -2510,29 +2509,34 @@ export function createAgentMethods(
         return rows.length > maxIds ? null : packIds(rows.map((row) => String(row._id)));
       };
 
-      const held = await readOrder();
-      if (held != null && 'oversize' in held) {
-        /* A scope this size is not retried until the mark expires, rather than at every walk. */
-        return null;
-      }
       /* A walk's first page always starts from the database and holds what it builds; a later
          page reads the order its cursor names, and never builds one to resume in. */
       let order: string;
       let fingerprint: string;
-      if (cursor == null) {
+      if (named === undefined) {
+        if (isAuthorOversize(await readRecord(authorOversizeKey(scope)))) {
+          /* A scope this size is not retried until the mark expires, rather than at every walk. */
+          return null;
+        }
         const built = await buildOrder();
         if (built == null) {
-          await writeOrder({ v: 1, oversize: true });
+          await writeRecord(authorOversizeKey(scope), { v: 1, oversize: true });
           return null;
         }
         order = built;
         fingerprint = orderFingerprint(built);
-        await writeOrder({ v: 1, id: fingerprint, ids: built });
-      } else if (held != null && held.id === cursor.order) {
-        order = held.ids;
-        fingerprint = held.id;
+        /* The orders other walks of this scope are still reading stay beside the new one. */
+        await writeRecord(
+          scope,
+          holdAuthorOrder(await readRecord(scope), { id: fingerprint, ids: built }),
+        );
       } else {
-        return null;
+        const held = findAuthorOrder(await readRecord(scope), named);
+        if (held == null) {
+          return null;
+        }
+        order = held;
+        fingerprint = named;
       }
       const boundaryAt =
         cursor == null ? -1 : indexOfPackedId(order, cursor.secondary.toLowerCase());
