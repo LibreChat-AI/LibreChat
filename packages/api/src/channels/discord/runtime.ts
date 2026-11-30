@@ -11,6 +11,7 @@ import type { SlackWorkspaceAdminDependencies } from '../workspaceRuntime';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { DiscordManagementHandlers } from './http';
 import type { SafeErrorMetadata } from '~/utils/errors';
+import type { DiscordProviderClient } from './client';
 import {
   createDiscordManagementHandlers,
   clearDiscordOAuthCookies,
@@ -58,6 +59,16 @@ export function createDiscordManagementSettingsReader(deps: {
   };
 }
 
+const refused = { ok: false, error: { code: 'provider_refused' } } as const;
+/** Stands in for the provider while Discord is disabled; every OAuth operation is refused. */
+const disabledProvider: DiscordProviderClient = {
+  registerCommands: async () => refused,
+  verifyApplication: async () => refused,
+  authorizationURL: () => refused,
+  exchangeGuild: async () => refused,
+  inspectChannel: async () => refused,
+};
+
 export function createDiscordManagementRuntime(
   deps: SlackWorkspaceAdminDependencies & {
     installations: DiscordInstallationStorage;
@@ -90,15 +101,25 @@ export function createDiscordManagementRuntime(
           } else res.sendStatus(404);
           return;
         }
-        slackPublicURL(publicBaseUrl);
-        slackPublicURL(clientBaseUrl);
-        const provider = createDiscordProviderClient({
-          fetch: deps.fetch,
-          config: {
-            ...config,
-            redirectUri: getOAuthCallbackUrl(publicBaseUrl, DISCORD_CALLBACK_PATH),
-          },
-        });
+        /**
+         * While disabled only cleanup reaches this point. Those service methods read or
+         * update stored installations and never call Discord, so a plain-HTTP host must not
+         * fail them. Every path that can start or complete OAuth needs the enabled branch,
+         * which keeps the trusted URL and redirect checks and fails closed.
+         */
+        if (config.enabled) {
+          slackPublicURL(publicBaseUrl);
+          slackPublicURL(clientBaseUrl);
+        }
+        const provider = config.enabled
+          ? createDiscordProviderClient({
+              fetch: deps.fetch,
+              config: {
+                ...config,
+                redirectUri: getOAuthCallbackUrl(publicBaseUrl, DISCORD_CALLBACK_PATH),
+              },
+            })
+          : disabledProvider;
         const service = createDiscordManagementService({
           ...deps,
           provider,
@@ -118,6 +139,7 @@ export function createDiscordManagementRuntime(
           service,
           publicBaseUrl,
           clientBaseUrl,
+          requireTrustedUrls: config.enabled,
           interactionBaseUrl: config.publicUrl
             ? getOAuthCallbackUrl(config.publicUrl, '/discord/')
             : undefined,

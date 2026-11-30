@@ -434,11 +434,30 @@ it('constructs the runtime for a LAN HTTP host and rejects it only once Discord 
     });
   const handlers = make(false);
   const disabled = express();
+  disabled.use(express.json());
   disabled.get('/apps', handlers.applications);
-  expect((await request(disabled).get('/apps')).status).toBe(404);
+  disabled.get('/guilds', handlers.guilds);
+  disabled.post('/cancel', handlers.cancel);
+  disabled.delete('/guilds/:installationId', handlers.disconnect);
+  disabled.post('/connect', handlers.connect);
+  disabled.get('/callback', handlers.callback);
+  for (const response of [
+    await request(disabled).get('/apps'),
+    await request(disabled).get('/guilds'),
+    await request(disabled).post('/cancel').send({}),
+    await request(disabled).delete('/guilds/abc'),
+  ])
+    expect([response.status, response.body?.error?.code]).not.toEqual([503, 'unavailable']);
+  expect((await request(disabled).get('/apps')).status).toBe(401);
+  expect((await request(disabled).post('/connect').send({ applicationId })).status).toBe(404);
+  const callbackResponse = await request(disabled).get('/callback');
+  expect(callbackResponse.status).toBe(302);
+  expect(callbackResponse.headers.location).toContain('discord_not_configured');
   const failing = express();
   failing.get('/apps', make(true).applications);
-  expect((await request(failing).get('/apps')).status).toBe(503);
+  const enabled = await request(failing).get('/apps');
+  expect(enabled.status).toBe(503);
+  expect(enabled.body).toEqual({ ok: false, error: { code: 'unavailable' } });
 });
 
 it.each(['local', 'openid'])(
