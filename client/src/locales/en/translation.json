@@ -1950,7 +1950,7 @@
   "com_ui_delete": "Delete",
   "com_ui_delete_message": "Delete message",
   "com_ui_delete_message_confirm": "Delete this message? Later messages will stay in the conversation.",
-  "com_ui_delete_message_assistant": "Delete this message from LibreChat? Later messages will stay. Your provider retains the original thread.",
+  "com_ui_delete_message_assistants_unavailable": "Individual messages cannot be deleted in Assistants conversations.",
   "com_ui_delete_message_failed": "Could not delete the message. Try again.",
   "com_ui_delete_message_busy": "Wait for the response to finish before deleting a message.",
   "com_ui_delete_message_compacted": "A saved summary includes this message. Messages after the summary can still be deleted.",

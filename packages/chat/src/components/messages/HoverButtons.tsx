@@ -1,12 +1,6 @@
 import React, { useState, useMemo, useCallback, useContext, memo } from 'react';
 import { Copy, Check, Trash2 } from 'lucide';
 import {
-  coveredByCompaction,
-  getSpeechText,
-  findMessageById,
-  isUserInitiatedCompaction,
-} from 'librechat-data-provider';
-import {
   Button,
   EditIcon,
   MorphIcon,
@@ -15,6 +9,13 @@ import {
   TooltipAnchor,
   RegenerateIcon,
 } from '@librechat/client';
+import {
+  coveredByCompaction,
+  getSpeechText,
+  findMessageById,
+  isUserInitiatedCompaction,
+  isAssistantsEndpoint,
+} from 'librechat-data-provider';
 import type { TConversation, TMessage, TFeedback } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode } from 'react';
 import { MessageAudioSlot, MessageUsageSlot, useMessagesHost } from '../../react/messages/host';
@@ -285,6 +286,11 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   let deleteReason: string | undefined;
   if (isSubagentThreadReadOnly || conversation.messageDeletionLocked)
     deleteReason = localize('com_ui_delete_message_agent_thread');
+  else if (
+    isAssistantsEndpoint(conversation.endpointType ?? conversation.endpoint) ||
+    isAssistantsEndpoint(message.endpoint)
+  )
+    deleteReason = localize('com_ui_delete_message_assistants_unavailable');
   else if (covered) deleteReason = localize('com_ui_delete_message_compacted');
   const icons = getToolbarIcons();
   const speechText = getSpeechText(message);

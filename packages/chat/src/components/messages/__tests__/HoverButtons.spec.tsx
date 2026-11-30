@@ -94,6 +94,22 @@ describe('HoverButtons', () => {
     );
   });
 
+  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
+    'explains why deletion is unavailable on %s',
+    (endpoint) => {
+      const renderDeleteDialog = jest.fn(() => null);
+      renderButtons({ renderDeleteDialog }, false, false, answer, { ...conversation, endpoint });
+      const action = screen.getByRole('button', { name: 'Delete message' });
+      expect(action).toHaveAttribute('aria-disabled', 'true');
+      expect(action).toHaveAttribute(
+        'aria-description',
+        'Individual messages cannot be deleted in Assistants conversations.',
+      );
+      fireEvent.click(action);
+      expect(renderDeleteDialog).not.toHaveBeenCalled();
+    },
+  );
+
   it('exposes the server-provided durable-history lock without exposing private state', () => {
     const renderDeleteDialog = jest.fn(() => null);
     renderButtons({ renderDeleteDialog }, false, false, answer, {

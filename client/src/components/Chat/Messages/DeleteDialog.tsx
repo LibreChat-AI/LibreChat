@@ -1,5 +1,6 @@
 import { mainTextareaId } from '@librechat/chat';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Constants, dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   OGDialog,
   OGDialogTemplate,
@@ -7,13 +8,6 @@ import {
   useLocalize,
   useToastContext,
 } from '@librechat/client';
-import {
-  Constants,
-  dataService,
-  isAssistantsEndpoint,
-  MutationKeys,
-  QueryKeys,
-} from 'librechat-data-provider';
 import type { MessagesHost } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ActiveJobsResponse } from '~/data-provider';
@@ -74,12 +68,16 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
         });
       }
       const reasons = new Map([
+        ['assistants_history_locked', 'com_ui_delete_message_assistants_unavailable'],
         ['agent_history_locked', 'com_ui_delete_message_agent_thread'],
         ['compaction_history_locked', 'com_ui_delete_message_compacted'],
         ['conversation_busy', 'com_ui_delete_message_busy'],
       ] as const);
       const code = getResponseErrorCode<
-        'agent_history_locked' | 'compaction_history_locked' | 'conversation_busy'
+        | 'agent_history_locked'
+        | 'assistants_history_locked'
+        | 'compaction_history_locked'
+        | 'conversation_busy'
       >(_error);
       const reason = (code && reasons.get(code)) ?? 'com_ui_delete_message_failed';
       showToast({ message: localize(reason), status: 'error' });
@@ -114,11 +112,7 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
       <OGDialogTemplate
         className="max-w-md"
         title={localize('com_ui_delete_message')}
-        description={localize(
-          isAssistantsEndpoint(conversation.endpointType ?? conversation.endpoint)
-            ? 'com_ui_delete_message_assistant'
-            : 'com_ui_delete_message_confirm',
-        )}
+        description={localize('com_ui_delete_message_confirm')}
         selection={
           <Button
             variant="destructive"
