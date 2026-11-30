@@ -42,7 +42,6 @@ const {
   buildRecoveredSteerPayload,
   getSteerRecoveryFailure,
   deleteAgentCheckpoint,
-  getAttachmentTitleText,
   createMCPRuntimeRequestBody,
   resolveRunCodeWorkspaces,
   logGenerationStartFailure,
@@ -77,8 +76,8 @@ const {
   isTemporaryTurn,
   getPreliminaryResponseMessageId,
   describeCreatedTurn,
-  getOutboundTimeoutMs,
-  getConversationWriteContext,
+
+  admitTurnTitle,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -1098,9 +1097,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
    *  `final` defers it until the full response completes (legacy behavior).
    *  Resolved from the agent's actual endpoint once the client is initialized. */
   let titleTiming = 'immediate';
-  /** The conversation's title attempt, admitted before the browser can ask about it. Every
-   *  path that does not hand it a generation releases it. */
-  let titleAttempt = null;
+  /** The first turn's handle on its conversation title, admitted before the browser can ask
+   *  about it. Every path that does not start it releases it. */
+  let title = null;
 
   // Generate conversationId upfront if not provided - streamId === conversationId always
   // Treat "new" as a placeholder that needs a real UUID (frontend may send "new" for new convos)
@@ -1916,19 +1915,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
      * source instead keeps its local loopback response open until the provider
      * invocation exists, so an accepted HTTP result can never retire text that
      * died between job creation and provider startup. */
-    if (
-      generateTitle &&
-      parentMessageId === Constants.NO_PARENT &&
-      isNewConvo &&
-      !req.body?.isTemporary
-    ) {
-      titleAttempt = await titleTasks.admit({
-        userId,
-        tenantId: tenantId || undefined,
-        conversationId,
-        ctx: getConversationWriteContext(req),
-      });
-    }
+    title = await admitTurnTitle(
+      generateTitle && { tasks: titleTasks, generate: generateTitle },
+      req,
+      { conversationId, parentMessageId, isNewConvo },
+    );
     if (!hasQueuedTurnAdmissionSource) {
       sendGenerationStarted();
     }
@@ -2267,7 +2258,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       // conversationId is pre-generated, no need to update from callback
     };
 
-    let titleRun = null;
     let backgroundClientCleanupScheduled = false;
     let terminalClaim = null;
     let terminalClaimFinished = false;
@@ -2326,14 +2316,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       }
       backgroundClientCleanupScheduled = true;
 
-      if (titleRun) {
-        titleRun.finally(() => {
-          if (client) {
-            disposeClient(client);
-          }
-        });
-      } else if (client) {
-        disposeClient(client);
+      const dispose = () => client && disposeClient(client);
+      // The title runs on this client's agent run, so disposal follows its generation.
+      if (title) {
+        title.afterTitle(dispose);
+      } else {
+        dispose();
       }
     };
 
@@ -2358,24 +2346,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             context,
           },
         );
-      /** Hands the admitted attempt its generation. The title task owns the deadline, the
-       *  save and delivery, so nothing after this waits for the title. */
-      const runTitle = (options) => {
-        if (titleAttempt == null) {
-          return;
-        }
-        titleRun = titleAttempt.run({
-          ready: convoReady,
-          timeoutMs: getOutboundTimeoutMs(req.config, 'titleMs'),
-          generate: (signal) =>
-            generateTitle(req, {
-              text: text || getAttachmentTitleText(req.body.files),
-              client,
-              signal,
-              ...options,
-            }),
-        });
-      };
       const eventActorTenantId = req._agentEventBindingTenantId;
       let appliedEventActor;
       let eventActorPersistenceComplete = false;
@@ -2767,9 +2737,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           sendGenerationStarted();
         }
 
-        if (titleTiming === 'immediate') {
-          runTitle({ immediate: true });
-        }
+        title?.begin({ timing: titleTiming, client, ready: convoReady });
 
         const response = await sendPromise;
 
@@ -2968,7 +2936,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
               `[ResumableAgentController] Skipping stale pause persistence — ${streamId} no longer owns its barrier`,
             );
           }
-          titleAttempt?.stop();
+          title?.stop();
           resolveConvoReady();
           // handleRunInterrupt already released the concurrency slot the moment it paused
           // (so a fast /resume isn't 429'd); only release here if that didn't happen.
@@ -3013,7 +2981,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
            * BaseClient contract skipped its completed response write; stop a
            * title still generating and leave terminal publication/persistence
            * to the actual winner. */
-          titleAttempt?.stop();
+          title?.stop();
           resolveConvoReady();
           try {
             await recordEventActorPersistenceFailure(
@@ -3193,15 +3161,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           }
         }
 
-        // If the user stopped this turn — or an empty preempt boundary truncated
-        // it, which persists under the same honest `unfinished` contract — cancel
-        // the title still being generated, which never reaches its save. A title
-        // that finished generating is kept, and is normally already persisted: the
-        // gate opened when the user-message write created its row.
-        if (terminalWasAborted || preemptIncomplete) {
-          titleAttempt?.stop();
-        }
-
         // Backstop for a turn whose user-message write never reported a conversation
         // (a deferred or skipped write): the row exists by now, so let any title
         // waiting on it persist (saveConvo uses noUpsert).
@@ -3293,18 +3252,21 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         }
         await finishResumableRequest(req, userId);
 
-        // A `final` title starts from the finished reply; a stopped or truncated turn gets none.
-        if (titleTiming !== 'immediate' && !terminalWasAborted && !preemptIncomplete) {
-          runTitle();
-        }
-        // The title runs on this client's agent run, so disposal follows its generation.
+        // A stopped or truncated turn (the same honest `unfinished` contract) stops a title
+        // still generating; a `final` title starts from the finished reply.
+        title?.finish({
+          timing: titleTiming,
+          stopped: terminalWasAborted || preemptIncomplete,
+          client,
+          ready: convoReady,
+        });
         disposeBackgroundClient();
       } catch (error) {
         // Any failure (user Stop, or a preflight/quota failure before the run is
         // even created) discards the title and unblocks its waits: the title's
         // `_waitForRun` would otherwise wait out the title deadline, deferring client
         // disposal, and no title should persist for a failed turn.
-        titleAttempt?.discard();
+        title?.discard();
         resolveConvoReady();
         if (!res.headersSent) {
           sendGenerationJson(
@@ -3485,7 +3447,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       .finally(async () => {
         /** The title is the conversation's own task now: follow-up turns waiting on this
          *  provider's drain never wait for it. */
-        await titleAttempt?.release();
+        await title?.release();
         await finalization.drain(releaseEventChildLease);
       })
       .catch((drainError) => {
@@ -3495,7 +3457,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         );
       });
   } catch (error) {
-    void titleAttempt?.release();
+    void title?.release();
     logGenerationStartFailure(error, {
       streamId,
       conversationId,

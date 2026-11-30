@@ -55,10 +55,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').buildGenerationStartedResponse(...args),
   describeCreatedTurn: (...args) =>
     jest.requireActual('@librechat/api').describeCreatedTurn(...args),
-  getOutboundTimeoutMs: (...args) =>
-    jest.requireActual('@librechat/api').getOutboundTimeoutMs(...args),
-  getConversationWriteContext: (...args) =>
-    jest.requireActual('@librechat/api').getConversationWriteContext(...args),
+  admitTurnTitle: (...args) => jest.requireActual('@librechat/api').admitTurnTitle(...args),
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
