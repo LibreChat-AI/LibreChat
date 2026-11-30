@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef } from 'react';
 import { Plus } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { atom, Provider, useAtom } from 'jotai';
@@ -67,6 +67,10 @@ const settingsAtom = atom<string | null>(null);
 const reasonAtom = atom<DiscordOAuthErrorCode | null>(null);
 /** Set when a dismissal removes the control the user was on; focus returns to `trigger` once the reads settle. */
 const restoreAtom = atom<{ trigger: HTMLButtonElement | null; servers?: boolean } | null>(null);
+/** Application cards the person collapsed, by application ID. */
+const collapsedAtom = atom<Record<string, boolean>>({});
+/** Held from the first-run save until the person finishes, so the new application does not replace it. */
+const wizardAtom = atom<{ step: WizardStep; applicationId?: string } | null>(null);
 type Attempt = { popup: Window; flowId?: string; cancelling: boolean };
 
 const controls =
@@ -194,10 +198,9 @@ function Setup({
   const [flow, setFlow] = useAtom(flowAtom);
   const [reason, setReason] = useAtom(reasonAtom);
   const [settings, setSettings] = useAtom(settingsAtom);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [collapsed, setCollapsed] = useAtom(collapsedAtom);
   const [restore, setRestore] = useAtom(restoreAtom);
-  /** Held from the first-run save until the person finishes, so the new application does not replace it. */
-  const [wizard, setWizard] = useState<{ step: WizardStep; applicationId?: string } | null>(null);
+  const [wizard, setWizard] = useAtom(wizardAtom);
   const attempt = useRef<Attempt | null>(null);
   const submission = useRef<ConfigureDiscordApplication | null>(null);
   const mounted = useRef(true);
@@ -474,7 +477,7 @@ function Setup({
   /** An application that exists while the wizard still awaits its first save was saved by an uncertain response. */
   useEffect(() => {
     if (listed && applications.length > 0 && wizardUnsaved) setWizard(null);
-  }, [listed, applications.length, wizardUnsaved]);
+  }, [listed, applications.length, wizardUnsaved, setWizard]);
   const setup = apps.data?.pages[0].setup;
   const settingsApp = settings
     ? applications.find((app) => app.applicationId === settings)
