@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react';
-import { formatDistanceToNow } from 'date-fns';
+import { useTranslation } from 'react-i18next';
 import { Check, Circle, Rocket, Trash2 } from 'lucide-react';
 import { Button, Skeleton, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
+import { cn, formatTimeAgo, getPromptMutationErrorKey } from '~/utils';
 import DeletePrompt from '~/components/Prompts/dialogs/DeletePrompt';
 import { Section } from '~/components/Workspace/Page/Section';
 import { useMakePromptProduction } from '~/data-provider';
-import { cn, getPromptMutationErrorKey } from '~/utils';
 import { useLocalize, useClockFormat } from '~/hooks';
 
 interface HistoryProps {
@@ -35,6 +35,7 @@ export default function History({
   onDeleted,
 }: HistoryProps) {
   const localize = useLocalize();
+  const { i18n } = useTranslation();
   const hour12 = useClockFormat();
   const { showToast } = useToastContext();
   const makeProduction = useMakePromptProduction({
@@ -180,7 +181,7 @@ export default function History({
                       dateTime={prompt.createdAt}
                       title={date.toLocaleString(undefined, { hour12 })}
                     >
-                      {formatDistanceToNow(date, { addSuffix: true })}
+                      {formatTimeAgo(date, Date.now(), i18n.language)}
                     </time>
                   </div>
                   <div className="relative flex shrink-0 items-center gap-1">
