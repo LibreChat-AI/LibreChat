@@ -311,6 +311,25 @@ describe('Connections', () => {
     await waitFor(() => expect(service.getAgentEventSetupConnections).toHaveBeenCalledTimes(2));
   });
 
+  it('offers an operator hold when the provider has suspended the connection', async () => {
+    listed([connection({ status: 'suspended', operatorSuspended: false })]);
+    service.markAgentEventConnection.mockResolvedValue(
+      connection({ status: 'suspended', operatorSuspended: true }),
+    );
+    renderConnections();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connection_options: acme' }),
+    );
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_events_connection_suspend' }),
+    );
+    await waitFor(() =>
+      expect(service.markAgentEventConnection).toHaveBeenCalledWith('conn_1', {
+        status: 'suspended',
+      }),
+    );
+  });
+
   it('offers resume for a suspended connection', async () => {
     listed([connection({ status: 'suspended' })]);
     service.markAgentEventConnection.mockResolvedValue(connection());

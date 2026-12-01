@@ -159,7 +159,10 @@ export const ConnectionError = {
 export type ConnectionErrorCode = (typeof ConnectionError)[keyof typeof ConnectionError];
 
 /** A connection as the admin API describes it: everything but the tenant, which is the caller's. */
-export type AdminConnection = Omit<Connection, 'tenantId'> & { access?: ConnectionAccess };
+export type AdminConnection = Omit<Connection, 'tenantId'> & {
+  access?: ConnectionAccess;
+  operatorSuspended?: boolean;
+};
 
 /** One provider a connection can be made to by installing the deployment's app. */
 export interface ConnectionSetup {
