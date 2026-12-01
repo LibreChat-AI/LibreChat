@@ -4730,7 +4730,6 @@
   "com_ui_events_reply_unavailable": "This connection’s events have nowhere to reply to.",
   "com_ui_events_reply_session_note": "Linear agent sessions are always answered in the session.",
   "com_ui_events_reply_summary": "Replies where the event came from",
-  "com_ui_events_step_after_none": "Nothing after the run",
   "com_ui_events_reply_sent": "The answer was posted back.",
   "com_ui_events_reply_stopped": "Stopped when asked to.",
   "com_ui_events_reply_sending": "Posting the answer back…",

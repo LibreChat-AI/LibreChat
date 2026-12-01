@@ -52,7 +52,8 @@ export function summarize(
   const fields = placeholders(subscription.prompt).length;
   const grouping = groupWords(subscription.group?.by ?? 'event', connection?.provider ?? 'github');
   const grantLabel = grant != null ? grantLabels[grant] : undefined;
-  return [
+  const replies = subscription.after?.some((action) => action.kind === 'reply') === true;
+  const chips: StepSummary[] = [
     {
       step: 'source',
       key: 'com_ui_events_step_events',
@@ -86,11 +87,8 @@ export function summarize(
               ? 'com_ui_events_step_tools_allowed'
               : 'com_ui_events_step_tools_agent',
         },
-    {
-      step: 'after',
-      key: subscription.after?.some((action) => action.kind === 'reply')
-        ? 'com_ui_events_reply_summary'
-        : 'com_ui_events_step_after_none',
-    },
   ];
+  // After the run is drawn only when something follows it: a card that posts nothing back is
+  // the pipeline it was before replies existed.
+  return replies ? [...chips, { step: 'after', key: 'com_ui_events_reply_summary' }] : chips;
 }

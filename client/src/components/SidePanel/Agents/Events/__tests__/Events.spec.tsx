@@ -865,7 +865,7 @@ describe('the last run on a subscription card', () => {
     });
     renderEvents();
     const card = await screen.findByTestId('event-card');
-    expect(within(card).getByTestId('event-reply-summary')).toHaveTextContent(
+    expect(card.querySelector('[data-step="after"]')).toHaveTextContent(
       'com_ui_events_reply_summary',
     );
     expect(await within(card).findByTestId('event-last-reply')).toHaveTextContent(
