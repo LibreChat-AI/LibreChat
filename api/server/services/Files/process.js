@@ -1209,6 +1209,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   }
 
   /* Extracted before storage, which may move the temporary upload the extractors read. */
+  let fallbackWarning;
   const fallbackText = await resolveUploadFallbackText({
     req,
     file,
@@ -1218,6 +1219,9 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     isMessageAttachment: messageAttachment,
     endpointConfig,
     filters: appConfig?.filters,
+    onWarning: (warning) => {
+      fallbackWarning = warning;
+    },
   });
 
   // Dual storage pattern for RAG files: Storage + Vector DB
@@ -1433,6 +1437,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
          * it later. Conversion changes `type`, so without this the second answer is drawn
          * from a format the administrator never configured a route for. */
         ...(storedType !== file.mimetype ? { routingMimeType: file.mimetype } : {}),
+        ...(fallbackWarning ? { textExtractionWarning: fallbackWarning } : {}),
       },
       type: storedType,
       embedded,
@@ -1454,7 +1459,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     createRecord: () => db.createFile(fileInfo, true),
   });
 
-  sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
+  const responseResult = fallbackWarning ? { ...result, warning: fallbackWarning } : result;
+  sendUploadSuccess(
+    res,
+    sseStream,
+    'Agent file uploaded and processed successfully',
+    responseResult,
+  );
 };
 
 /**

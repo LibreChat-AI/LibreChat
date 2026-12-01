@@ -448,6 +448,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           cachePreview(data.file_id, cachedBlob);
           removePreviewEntry(fileId);
         }
+        const extractionWarning = data.warning ?? data.metadata?.textExtractionWarning;
         updateFileById(
           fileId,
           {
@@ -463,10 +464,18 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
             embedded: data.embedded,
             llmDeliveryPath: data.llmDeliveryPath,
             text: data.text,
+            ...(data.metadata ? { metadata: data.metadata } : {}),
+            ...(extractionWarning ? { warning: extractionWarning } : {}),
           },
           assistant_id ? true : false,
           recovery.isCurrent,
         );
+        if (extractionWarning) {
+          showToast({
+            message: extractionWarning,
+            status: 'warning',
+          });
+        }
       },
       onError: (_error, body) => {
         const error = _error as TError | undefined;

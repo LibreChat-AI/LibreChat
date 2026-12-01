@@ -24,6 +24,8 @@ type MockUploadMutationOptions = {
       llmDeliveryPath?: string;
       height?: number;
       width?: number;
+      warning?: string;
+      metadata?: Record<string, unknown>;
     },
     body: FormData,
   ) => void;
@@ -3101,6 +3103,55 @@ describe('useFileHandling', () => {
       expect(uploadBody.get('tool_resource')).toBe('execute_code');
       expect(uploadBody.get('width')).toBeNull();
       expect(uploadBody.get('height')).toBeNull();
+    });
+
+    it('surfaces upload extraction warnings via toast and stored file warning', async () => {
+      const useFileHandling = await loadHook();
+      const { result } = renderHook(() => useFileHandling());
+      const warningMessage =
+        'No readable text could be extracted from this file. It may be scanned or image-only.';
+
+      await act(async () => {
+        await result.current.handleFiles([
+          new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' }),
+        ]);
+      });
+
+      const uploadBody = mockMutate.mock.calls[0][0] as FormData;
+      const fileId = uploadBody.get('file_id') as string;
+
+      act(() => {
+        mockUploadOptions.onSuccess?.(
+          {
+            temp_file_id: fileId,
+            file_id: 'saved-scan-id',
+            filepath: '/files/scan.pdf',
+            type: 'application/pdf',
+            filename: 'scan.pdf',
+            source: 'local',
+            embedded: false,
+            llmDeliveryPath: 'none',
+            warning: warningMessage,
+            metadata: { textExtractionWarning: warningMessage },
+          },
+          uploadBody,
+        );
+      });
+
+      expect(mockUpdateFileById).toHaveBeenCalledWith(
+        fileId,
+        expect.objectContaining({
+          file_id: 'saved-scan-id',
+          warning: warningMessage,
+          metadata: { textExtractionWarning: warningMessage },
+        }),
+        false,
+        expect.any(Function),
+      );
+      expect(mockShowToast).toHaveBeenCalledWith({
+        message: warningMessage,
+        status: 'warning',
+      });
     });
   });
 });
