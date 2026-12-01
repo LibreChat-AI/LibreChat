@@ -17,8 +17,11 @@ test.describe('files surfaces after the tree removal', () => {
     await page.goto('/c/new', { timeout: 15000 });
 
     await page.getByTestId('nav-user').click();
-    await page.getByRole('menu').getByRole('menuitem', { name: 'My Files', exact: true }).click();
-    const fileManager = page.getByRole('dialog', { name: 'My Files', exact: true });
+    await page
+      .getByRole('menu')
+      .getByRole('menuitem', { name: 'File library', exact: true })
+      .click();
+    const fileManager = page.getByRole('dialog', { name: 'File library', exact: true });
     await expect(fileManager).toBeVisible({ timeout: 15000 });
     const filter = fileManager.locator('#files-filter');
     await expect(filter).toBeVisible();

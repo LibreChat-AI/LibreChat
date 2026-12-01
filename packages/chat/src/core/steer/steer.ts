@@ -4,6 +4,7 @@ import type {
   TPendingSteer,
   TSteerAppliedEvent,
   TMessageContentParts,
+  StoredContentPart,
 } from 'librechat-data-provider';
 import type { PendingSteer, QueuedMessage, QueuedMessageOrigin } from './types';
 
@@ -18,7 +19,7 @@ export function isLegacyDeliveryUncertain(
 }
 
 /** Returns the steer content part when `part` is one, else undefined. */
-export function getSteerPart(part: TMessageContentParts | undefined): SteerPart | undefined {
+export function getSteerPart(part: StoredContentPart | undefined): SteerPart | undefined {
   return part?.type === ContentTypes.STEER ? (part as SteerPart) : undefined;
 }
 
@@ -257,6 +258,20 @@ export function carriedSteerContext(source?: SteerCarriedContext): SteerCarriedC
     ...(manualSkills && manualSkills.length > 0 && { manualSkills }),
     ...(reasoningOverride != null && { reasoningOverride }),
   };
+}
+
+/** Whether a steer may become a durable server queued turn if its run ends without
+ *  applying it. Only when nothing about it lives solely in this tab: skill picks and
+ *  reasoning overrides never ride the POST, and a queued-origin steer must restore to
+ *  its exact queue row. */
+export function canPromoteLeftover(
+  source: SteerCarriedContext & { queuedOrigin?: QueuedMessageOrigin },
+): boolean {
+  return (
+    source.queuedOrigin == null &&
+    (source.manualSkills == null || source.manualSkills.length === 0) &&
+    source.reasoningOverride == null
+  );
 }
 
 /** Restore a temporarily removed queue item using surviving original

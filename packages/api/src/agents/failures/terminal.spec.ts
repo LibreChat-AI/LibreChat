@@ -1,5 +1,12 @@
 import { errors } from 'undici';
-import { createTerminalRunErrorObserver, getUpstreamModelErrorMetadata } from './terminal';
+import { ProviderTextProtectionError } from '@librechat/agents';
+import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
+import {
+  getUpstreamModelErrorMetadata,
+  getUserFacingGenerationError,
+  createTerminalRunErrorObserver,
+} from './terminal';
+import { ContentFilterError } from '../../middleware/contentFilter';
 
 describe('terminal agent-run error logging', () => {
   it('logs stable upstream metadata and deterministic trace correlation', () => {
@@ -279,6 +286,161 @@ describe('terminal agent-run error logging', () => {
     );
   });
 
+  /** A parser reading `parts` off a Vertex candidate that omitted them, as in #18910. */
+  const parserFault = () => new TypeError("Cannot read properties of undefined (reading 'length')");
+
+  it('logs our own runtime fault as a host failure with its call sites and no message', () => {
+    const logger = { error: jest.fn() };
+    const observer = createTerminalRunErrorObserver({
+      logger,
+      responseMessageId: '78847296-b174-4127-a342-78efa427d4a5',
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    const fault = parserFault();
+    observer.modelCallback.handleLLMError(fault);
+
+    observer.log(new Error('graph failed', { cause: fault }));
+
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    const [message, metadata] = logger.error.mock.calls[0];
+    expect(message).toBe('[Agent API] Model call failed in host code');
+    expect(metadata).toEqual({
+      type: 'Error',
+      errorCode: 'MODEL_CALL_INTERNAL_ERROR',
+      errorOrigin: 'host',
+      errorType: 'TypeError',
+      frames: expect.any(Array),
+      traceId: expect.any(String),
+    });
+    expect(metadata.frames.length).toBeGreaterThan(0);
+    expect(metadata.frames.every((frame: string) => frame.startsWith('at '))).toBe(true);
+    expect(metadata.frames[0]).toContain('terminal.spec.ts');
+    expect(JSON.stringify(metadata)).not.toContain('reading');
+  });
+
+  it('keeps a value the fault message quotes out of its logged frames', () => {
+    const logger = { error: jest.fn() };
+    const observer = createTerminalRunErrorObserver({
+      logger,
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    const fault = new TypeError(
+      "Cannot create property 'x' on string 'PRIVATE-VALUE\n    at forged (private.js:1:1)'",
+    );
+    observer.modelCallback.handleLLMError(fault);
+
+    observer.log(fault);
+
+    const [, metadata] = logger.error.mock.calls[0];
+    expect(metadata.errorCode).toBe('MODEL_CALL_INTERNAL_ERROR');
+    expect(JSON.stringify(metadata)).not.toMatch(/PRIVATE-VALUE|forged/);
+    expect(metadata.frames[0]).toContain('terminal.spec.ts');
+  });
+
+  it('logs no frames from a stack that was rewritten', () => {
+    const logger = { error: jest.fn() };
+    const observer = createTerminalRunErrorObserver({
+      logger,
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    const fault = parserFault();
+    fault.stack = 'PRIVATE-VALUE\n    at forged (private.js:1:1)';
+    observer.modelCallback.handleLLMError(fault);
+
+    observer.log(fault);
+
+    const [, metadata] = logger.error.mock.calls[0];
+    expect(metadata).toMatchObject({ errorCode: 'MODEL_CALL_INTERNAL_ERROR', frames: [] });
+  });
+
+  it.each([
+    ['a runtime fault with a status', () => Object.assign(parserFault(), { status: 500 }), '500'],
+    [
+      'a transport failure',
+      () => new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }),
+      '_OTHER',
+    ],
+  ])('still logs %s as an upstream model error', (_label, make, errorType) => {
+    const logger = { error: jest.fn() };
+    const observer = createTerminalRunErrorObserver({
+      logger,
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    const failure = make();
+    observer.modelCallback.handleLLMError(failure);
+
+    observer.log(failure);
+
+    expect(logger.error).toHaveBeenCalledWith(
+      '[Agent API] Upstream model error',
+      expect.objectContaining({ errorCode: 'UPSTREAM_MODEL_ERROR', errorType }),
+    );
+  });
+
+  it.each([
+    [true, { type: 'upstream_model_error', internal: true }],
+    [
+      false,
+      {
+        type: 'upstream_model_error',
+        internal: true,
+        message: "Cannot read properties of undefined (reading 'length')",
+      },
+    ],
+  ])('marks our own runtime fault internal with protection=%s', (protectionEnabled, payload) => {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled,
+    });
+    const fault = parserFault();
+    observer.modelCallback.handleLLMError(fault);
+
+    expect(observer.getUserFacingError(fault, () => 'fallback')).toBe(
+      'The model provider could not complete this request.\n' + JSON.stringify(payload),
+    );
+  });
+
+  it.each([
+    ['a RangeError', new RangeError('Invalid array length'), { internal: true }],
+    [
+      'a runtime fault with a status',
+      Object.assign(parserFault(), { status: 500 }),
+      { status: 500 },
+    ],
+    ['a bare terminated TypeError', new TypeError('terminated'), {}],
+    [
+      'a connect failure coded in its cause',
+      new TypeError('connect failed', { cause: { code: 'ECONNREFUSED' } }),
+      {},
+    ],
+    [
+      'an AWS SDK rejection without a status',
+      Object.assign(new Error('Duplicate document names'), {
+        name: 'ValidationException',
+        $metadata: { httpStatusCode: 400 },
+      }),
+      {},
+    ],
+    ['a plain provider error', new Error('Something failed upstream'), {}],
+  ])('classifies %s', (_label, failure, fields) => {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    observer.modelCallback.handleLLMError(failure);
+
+    expect(observer.getUserFacingError(failure, () => 'fallback')).toBe(
+      'The model provider could not complete this request.\n' +
+        JSON.stringify({ type: 'upstream_model_error', ...fields }),
+    );
+  });
+
   it.each([
     [200, 'stream_stalled', 'model_stream_stalled'],
     [502, '502', 'upstream_model_error'],
@@ -329,6 +491,22 @@ describe('terminal agent-run error logging', () => {
     observer.modelCallback.handleLLMError(providerError);
 
     expect(observer.getUserFacingError(terminalError, () => 'fallback')).toBe(
+      JSON.stringify({ type: 'model_rate_limit', info: 'rate limited' }),
+    );
+  });
+
+  it('withholds the provider message of a classified failure under protection', () => {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    const providerError = Object.assign(new Error('429 PRIVATE-DETAIL'), {
+      lc_error_code: 'MODEL_RATE_LIMIT',
+    });
+    observer.modelCallback.handleLLMError(providerError);
+
+    expect(observer.getUserFacingError(providerError, () => 'fallback')).toBe(
       JSON.stringify({ type: 'model_rate_limit' }),
     );
   });
@@ -372,4 +550,185 @@ describe('terminal agent-run error logging', () => {
       errorType: '_OTHER',
     });
   });
+});
+
+describe('getUserFacingGenerationError', () => {
+  const protectedConfig = {
+    filters: {
+      messages: {
+        pii: {
+          starterPatterns: [],
+          customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE' }],
+        },
+      },
+    },
+  };
+
+  it('replaces a raw exception message with the fallback while a content policy is active', () => {
+    const error = new Error('400 Bad Request: prompt "PRIVATE-PROMPT" was rejected');
+    expect(getUserFacingGenerationError(error, protectedConfig, 'Generation failed')).toBe(
+      'Generation failed',
+    );
+  });
+
+  it('keeps the message with URLs redacted when no content policy is active', () => {
+    const error = new Error('request to https://api.example.test/?api_key=secret-key failed');
+    expect(getUserFacingGenerationError(error, {}, 'Generation failed')).toBe(
+      'request to https://api.example.test/[redacted] failed',
+    );
+    expect(getUserFacingGenerationError(new Error('  '), undefined, 'Generation failed')).toBe(
+      'Generation failed',
+    );
+    expect(getUserFacingGenerationError('PRIVATE-STRING', undefined, 'Generation failed')).toBe(
+      'Generation failed',
+    );
+  });
+
+  it.each([
+    ['an sk- key', 'Incorrect API key provided: sk-proj-PRIVATEKEY123', 'PRIVATEKEY123'],
+    ['an x-api-key header', 'upstream rejected x-api-key: PRIVATEHEADER123', 'PRIVATEHEADER123'],
+    [
+      'a JWT',
+      'token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJQUklWQVRFIn0.PRIVATESIG123 expired',
+      'PRIVATESIG123',
+    ],
+    ['an Authorization header', 'sent Authorization: Basic PRIVATEAUTH123', 'PRIVATEAUTH123'],
+    ['an email address', 'no account for private.user@example.com', 'private.user@example.com'],
+  ])('never returns %s without a content policy', (_label, message, secret) => {
+    const text = getUserFacingGenerationError(new Error(message), {}, 'Generation failed');
+    expect(text).not.toContain(secret);
+    expect(text).not.toBe('Generation failed');
+  });
+
+  it('keeps a typed payload the client maps to localized copy under protection', () => {
+    const typed = JSON.stringify({ type: ErrorTypes.NO_USER_KEY });
+    const violation = JSON.stringify({ type: ViolationTypes.TOKEN_BALANCE, balance: 0 });
+    expect(getUserFacingGenerationError(new Error(typed), protectedConfig, 'x')).toBe(typed);
+    expect(getUserFacingGenerationError(new Error(violation), protectedConfig, 'x')).toBe(
+      violation,
+    );
+  });
+
+  it('keeps only the code and numeric fields of a typed payload under a content policy', () => {
+    const typed = JSON.stringify({
+      type: ViolationTypes.TOKEN_BALANCE,
+      balance: 0,
+      tokenCost: 120,
+      message: 'PRIVATE-PROMPT',
+      prompt: 'PRIVATE-FIELD',
+      nested: { value: 'PRIVATE-NESTED' },
+    });
+    const text = getUserFacingGenerationError(new Error(typed), protectedConfig, 'x');
+    expect(JSON.parse(text)).toEqual({
+      type: ViolationTypes.TOKEN_BALANCE,
+      balance: 0,
+      tokenCost: 120,
+    });
+  });
+
+  it('redacts credentials in a typed payload without a content policy', () => {
+    const typed = JSON.stringify({ type: ErrorTypes.INVALID_REQUEST, info: 'key sk-PRIVATEKEY99' });
+    const text = getUserFacingGenerationError(new Error(typed), {}, 'x');
+    expect(JSON.parse(text).type).toBe(ErrorTypes.INVALID_REQUEST);
+    expect(text).not.toContain('PRIVATEKEY99');
+  });
+
+  it('treats JSON with an unknown type as an ordinary message', () => {
+    const untyped = JSON.stringify({ type: 'PRIVATE-TYPE', prompt: 'PRIVATE-PROMPT' });
+    expect(getUserFacingGenerationError(new Error(untyped), protectedConfig, 'fallback')).toBe(
+      'fallback',
+    );
+    expect(getUserFacingGenerationError(new Error('[1,2]'), protectedConfig, 'fallback')).toBe(
+      'fallback',
+    );
+    expect(getUserFacingGenerationError(new Error('{not json'), protectedConfig, 'fallback')).toBe(
+      'fallback',
+    );
+  });
+
+  it('classifies a LangChain-coded provider failure under protection', () => {
+    const error = Object.assign(new Error('rate limited PRIVATE-DETAIL'), {
+      lc_error_code: 'MODEL_RATE_LIMIT',
+    });
+    expect(getUserFacingGenerationError(error, protectedConfig, 'Generation failed')).toBe(
+      JSON.stringify({ type: ErrorTypes.MODEL_RATE_LIMIT }),
+    );
+  });
+
+  it('keeps the redacted provider message of a classified failure without protection', () => {
+    const error = Object.assign(
+      new Error('429 Budget exhausted for user@example.com, ask the service desk'),
+      { lc_error_code: 'MODEL_RATE_LIMIT' },
+    );
+    const payload = JSON.parse(getUserFacingGenerationError(error, {}, 'Generation failed'));
+    expect(payload.type).toBe(ErrorTypes.MODEL_RATE_LIMIT);
+    expect(payload.info).toContain('Budget exhausted for');
+    expect(payload.info).not.toContain('user@example.com');
+
+    const limited = JSON.parse(
+      getUserFacingGenerationError(
+        error,
+        { endpoints: { agents: { maxProviderErrorChars: 12 } } },
+        'Generation failed',
+      ),
+    );
+    expect(limited.info).toBe('Budget exhau');
+
+    const address = Object.assign(new Error('429 Budget exhausted for alice.secret@example.com'), {
+      lc_error_code: 'MODEL_RATE_LIMIT',
+    });
+    const cut = JSON.parse(
+      getUserFacingGenerationError(
+        address,
+        { endpoints: { agents: { maxProviderErrorChars: 33 } } },
+        'Generation failed',
+      ),
+    );
+    expect(cut.info).not.toContain('alice');
+    expect(cut.info).toMatch(/^Budget exhausted for/);
+
+    expect(
+      getUserFacingGenerationError(
+        error,
+        { endpoints: { agents: { maxProviderErrorChars: 0 } } },
+        'Generation failed',
+      ),
+    ).toBe(JSON.stringify({ type: ErrorTypes.MODEL_RATE_LIMIT }));
+  });
+
+  it('keeps the host-authored message of a content policy block under protection', () => {
+    const error = new ContentFilterError({
+      detectorId: 'pii-pattern',
+      ruleId: 'bearer_header',
+      label: 'Bearer token',
+      source: 'file',
+      field: 'content',
+      provenance: 'tool',
+      fragmentId: 'generated-file',
+      fragmentPath: '/content',
+    });
+    expect(
+      getUserFacingGenerationError(new Error('wrapped', { cause: error }), protectedConfig, 'x'),
+    ).toBe('Submitted content contains a Bearer token. Remove it and try again.');
+  });
+});
+
+it('preserves the assistant policy decision when the model boundary observed it', () => {
+  const logger = { error: jest.fn() };
+  const observer = createTerminalRunErrorObserver({
+    logger,
+    source: 'test',
+    protectionEnabled: true,
+  });
+  const failure = new ProviderTextProtectionError('blocked');
+  observer.modelCallback.handleLLMError(failure);
+  const error = new Error('test wrapper', { cause: failure });
+  expect(observer.getUserFacingError(error, () => 'fallback')).toBe(
+    '{"type":"assistant_output_withheld"}',
+  );
+  observer.log(error);
+  expect(logger.error).not.toHaveBeenCalledWith(
+    expect.stringContaining('Upstream model error'),
+    expect.anything(),
+  );
 });

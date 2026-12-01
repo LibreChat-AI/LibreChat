@@ -98,10 +98,7 @@ export type DeleteAssistantBody = {
   endpoint: types.AssistantsEndpoint;
 };
 
-export type DeleteAssistantMutationOptions = MutationOptions<
-  void,
-  Pick<DeleteAssistantBody, 'assistant_id'>
->;
+export type DeleteAssistantMutationOptions = MutationOptions<void, DeleteAssistantBody>;
 
 export type UpdateActionResponse = [AssistantDocument, Assistant, Action];
 export type UpdateActionOptions = MutationOptions<UpdateActionResponse, UpdateActionVariables>;
@@ -459,13 +456,17 @@ export type TDeleteSharedLinkResponse = {
 };
 
 export type TEditArtifactRequest = {
+  revision?: number;
   index: number;
   messageId: string;
   original: string;
   updated: string;
 };
 
-export type TEditArtifactResponse = Pick<types.TMessage, 'content' | 'text' | 'conversationId'>;
+export type TEditArtifactResponse = Pick<
+  types.TMessage,
+  'content' | 'text' | 'conversationId' | 'artifactRevisions'
+>;
 
 export type EditArtifactOptions = MutationOptions<
   TEditArtifactResponse,

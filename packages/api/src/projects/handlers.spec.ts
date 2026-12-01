@@ -131,6 +131,36 @@ describe('ChatProject handlers', () => {
     expect(deps.updateChatProject).not.toHaveBeenCalled();
   });
 
+  it('rejects attachments before persistence when RAG is disabled @scenario:rag-disabled', async () => {
+    const { handlers, deps } = setup({
+      isRagEnabled: () => false,
+      addChatProjectFile: jest.fn().mockResolvedValue({ _id: projectId }),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(
+      request({ params: { projectId }, body: { file_id: 'file-1' } }),
+      res,
+    );
+    expect(result.statusCode).toBe(409);
+    expect(result.body).toEqual({ error: 'Project file search is disabled' });
+    expect(deps.addChatProjectFile).not.toHaveBeenCalled();
+  });
+
+  it('attaches a file when RAG is configured @scenario:rag-enabled', async () => {
+    const project = { _id: projectId, file_ids: ['file-1'] };
+    const { handlers } = setup({
+      isRagEnabled: () => true,
+      addChatProjectFile: jest.fn().mockResolvedValue(project),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(
+      request({ params: { projectId }, body: { file_id: 'file-1' } }),
+      res,
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.body).toEqual(project);
+  });
+
   it('surfaces atomic resource errors without pretending the attach succeeded', async () => {
     const { handlers } = setup({
       addChatProjectFile: jest.fn().mockRejectedValue(new Error('Project file limit reached')),
@@ -226,6 +256,49 @@ describe('ChatProject handlers', () => {
     expect(result.statusCode).toBe(200);
     expect(result.body).toMatchObject({ files: [{ file_id: 'candidate' }] });
     expect(result.body).not.toHaveProperty('files.0.text');
+  });
+
+  it('returns available-file timestamps the picker card dates itself by', async () => {
+    const createdAt = new Date('2026-03-01T12:00:00.000Z');
+    const updatedAt = new Date('2026-03-14T12:00:00.000Z');
+    const base = {
+      filepath: '/uploads/candidate.txt',
+      object: 'file' as const,
+      type: 'text/plain',
+      bytes: 10,
+      usage: 0,
+      embedded: true,
+      context: 'message_attachment',
+      user: 'owner',
+      tenantId: 'tenant-a',
+    };
+    const { handlers } = setup({
+      getChatProject: jest.fn().mockResolvedValue({
+        _id: projectId,
+        tenantId: 'tenant-a',
+        file_ids: [],
+      }),
+      getAvailableProjectFiles: jest.fn().mockResolvedValue({
+        files: [
+          { ...base, _id: 'a', file_id: 'dated', filename: 'dated.txt', createdAt, updatedAt },
+          { ...base, _id: 'b', file_id: 'legacy', filename: 'legacy.txt' },
+        ],
+        nextCursor: null,
+      }),
+    });
+    const { res, result } = response();
+
+    await handlers.listAvailableProjectFiles(request({ params: { projectId } }), res);
+
+    expect(result.statusCode).toBe(200);
+    const body = JSON.parse(JSON.stringify(result.body));
+    expect(body.files[0]).toMatchObject({
+      file_id: 'dated',
+      createdAt: createdAt.toISOString(),
+      updatedAt: updatedAt.toISOString(),
+    });
+    expect(body.files[1]).not.toHaveProperty('createdAt');
+    expect(body.files[1]).not.toHaveProperty('updatedAt');
   });
 
   it.each([{ limit: '0' }, { limit: '51' }, { limit: '1.5' }, { limit: 'nope' }])(

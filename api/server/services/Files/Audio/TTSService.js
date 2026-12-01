@@ -7,8 +7,11 @@ const {
   resolveConfigSecret,
   applySSRFSafeAgentIfDirect,
   pipeSegment,
+  abortOnClose,
   pipeToResponse,
+  streamSpeech,
   capSpeechInput,
+  createSpeechBudget,
 } = require('@librechat/api');
 const {
   TTSProviders,
@@ -262,10 +265,17 @@ class TTSService {
    * @param {string} options.voice - The voice to use.
    * @param {boolean} [options.stream=true] - Whether to use streaming.
    * @param {string[]} [allowedAddresses] - Section-level SSRF exemption list of host:port pairs.
+   * @param {import('axios').AxiosRequestConfig} [requestOptions] - Timeout and abort options for the request.
    * @returns {Promise<Object>} The axios response object.
    * @throws {Error} If the provider is invalid or the request fails.
    */
-  async ttsRequest(provider, ttsSchema, { input, voice, stream = true }, allowedAddresses) {
+  async ttsRequest(
+    provider,
+    ttsSchema,
+    { input, voice, stream = true },
+    allowedAddresses,
+    requestOptions,
+  ) {
     const strategy = this.providerStrategies[provider];
     if (!strategy) {
       throw new Error('Invalid provider');
@@ -275,7 +285,7 @@ class TTSService {
 
     [data, headers].forEach(this.removeUndefined.bind(this));
 
-    const options = { headers, responseType: stream ? 'stream' : 'arraybuffer' };
+    const options = { headers, responseType: stream ? 'stream' : 'arraybuffer', ...requestOptions };
 
     applyAxiosProxyConfig(options, url);
     applySSRFSafeAgentIfDirect(options, url, allowedAddresses);
@@ -315,6 +325,7 @@ class TTSService {
       const ttsSchema = appConfig?.speech?.tts?.[provider];
       const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
       const voice = await this.getVoice(ttsSchema, requestVoice);
+      const nextBudget = createSpeechBudget(appConfig, abortOnClose(res));
 
       if (text.length < 4096) {
         const response = await this.ttsRequest(
@@ -322,6 +333,7 @@ class TTSService {
           ttsSchema,
           { input: text, voice },
           allowedAddresses,
+          nextBudget(),
         );
         pipeToResponse(response.data, res, (error) =>
           logAxiosError({ message: '[TTS] Audio stream failed:', error }),
@@ -342,6 +354,7 @@ class TTSService {
               stream: true,
             },
             allowedAddresses,
+            nextBudget(),
           );
 
           logger.debug(`[textToSpeech] user: ${req?.user?.id} | writing audio stream`);
@@ -358,6 +371,7 @@ class TTSService {
           if (!res.headersSent) {
             return res.status(500).end();
           }
+          res.destroy();
           return;
         }
       }
@@ -393,83 +407,27 @@ class TTSService {
     const ttsSchema = appConfig?.speech?.tts?.[provider];
     const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
     const voice = await this.getVoice(ttsSchema, req.body.voice);
-
-    let shouldContinue = true;
-
-    req.on('close', () => {
-      logger.warn('[streamAudio] Audio Stream Request closed by client');
-      shouldContinue = false;
-    });
-
-    const processChunks = createChunkProcessor(
+    const signal = abortOnClose(res);
+    const nextBudget = createSpeechBudget(appConfig, signal);
+    const poll = createChunkProcessor(
       req.user.id,
       req.body.messageId,
       appConfig?.speech?.tts?.maxInputChars,
     );
 
-    try {
-      while (shouldContinue) {
-        const updates = await processChunks();
-        if (typeof updates === 'string') {
-          logger.error(`Error processing audio stream updates: ${updates}`);
-          return res.status(500).end();
-        }
-
-        if (updates.length === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 1250));
-          continue;
-        }
-
-        for (const update of updates) {
-          try {
-            const response = await this.ttsRequest(
-              provider,
-              ttsSchema,
-              {
-                voice,
-                input: update.text,
-                stream: true,
-              },
-              allowedAddresses,
-            );
-
-            if (!shouldContinue) {
-              break;
-            }
-
-            logger.debug(`[streamAudio] user: ${req?.user?.id} | writing audio stream`);
-            await pipeSegment(response.data, res, { end: update.isFinished });
-
-            if (update.isFinished) {
-              shouldContinue = false;
-              break;
-            }
-          } catch (innerError) {
-            logAxiosError({
-              message: `[TTS] Error processing audio stream update: ${update?.text?.substring(0, 50)}...`,
-              error: innerError,
-            });
-            if (!res.headersSent) {
-              return res.status(500).end();
-            }
-            return;
-          }
-        }
-
-        if (!shouldContinue) {
-          break;
-        }
-      }
-
-      if (!res.headersSent) {
-        res.end();
-      }
-    } catch (error) {
-      logAxiosError({ message: '[TTS] Failed to fetch audio:', error });
-      if (!res.headersSent) {
-        res.status(500).end();
-      }
-    }
+    await streamSpeech({
+      res,
+      poll,
+      signal,
+      synthesize: (input) =>
+        this.ttsRequest(
+          provider,
+          ttsSchema,
+          { voice, input, stream: true },
+          allowedAddresses,
+          nextBudget(),
+        ).then((response) => response.data),
+    });
   }
 }
 
