@@ -118,9 +118,7 @@ function ScheduleEditor({
   /** The page reads its state from the stored schedule, which the list keeps current. */
   const current = live ?? base;
   const view = useScheduleView(current ?? PLACEHOLDER);
-  const actions = useScheduleActions(current ?? PLACEHOLDER, (updated) =>
-    f.adoptRevision(updated.configRevision),
-  );
+  const actions = useScheduleActions(current ?? PLACEHOLDER, (updated) => f.adopt(updated));
   const agentNames = useMemo(
     () =>
       Object.fromEntries(

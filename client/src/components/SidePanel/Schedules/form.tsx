@@ -441,10 +441,14 @@ export default function useScheduleForm({
     form,
     schedule,
     submit: handleSubmit(onSubmit, () => onFailed?.()),
-    /** An update made outside the form (the Enabled switch) moves the fence on; the form's
-     *  own fields are untouched, so what is typed stays. */
-    adoptRevision: (revision?: number) => {
-      if (revision != null) openedConfigRevision.current = revision;
+    /** An update made outside the form (the Enabled switch) is a newer stored schedule: the
+     *  fields not edited here take its values before the fence moves on, so the next save
+     *  never sends a value from before that update under its newer revision. */
+    adopt: (updated: TSchedule) => {
+      form.reset(getDefaultValues(updated), { keepDirtyValues: true });
+      if (updated.configRevision != null) {
+        openedConfigRevision.current = updated.configRevision;
+      }
     },
     control,
     locale,

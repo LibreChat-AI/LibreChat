@@ -15,6 +15,8 @@ const mockConfirm = jest.fn();
 const mockFetchProjects = jest.fn();
 let mockProjectsFailed = false;
 let mockCreateLands = false;
+/** What another tab stored, which the Enabled switch's response carries back. */
+let mockToggleChanges: Partial<TSchedule> = {};
 const mockStoredSchedule = (): TSchedule => stored;
 let mockCanWrite = true;
 let mockConsent = false;
@@ -97,7 +99,12 @@ jest.mock('~/data-provider', () => ({
       }
       if (variables.payload.enabled != null) {
         options?.onSuccess?.(
-          { ...mockStoredSchedule(), enabled: variables.payload.enabled, configRevision: 4 },
+          {
+            ...mockStoredSchedule(),
+            ...mockToggleChanges,
+            enabled: variables.payload.enabled,
+            configRevision: 4,
+          },
           variables,
         );
       }
@@ -165,6 +172,7 @@ describe('SchedulePage', () => {
     mockUpdating = false;
     mockProjectsFailed = false;
     mockCreateLands = false;
+    mockToggleChanges = {};
     mockOutcomes.length = 0;
   });
 
@@ -321,6 +329,21 @@ describe('SchedulePage', () => {
       id: 'sched-1',
       payload: { name: 'Digest 2', expectedConfigRevision: 4 },
     });
+  });
+
+  it('takes what the switch response stored for the fields not edited here', async () => {
+    const user = userEvent.setup();
+    mockToggleChanges = { prompt: 'Changed in another tab' };
+    renderPage(stored);
+    const name = screen.getByPlaceholderText('com_ui_schedule_name_placeholder');
+    await user.type(name, ' 2');
+    await user.click(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' }));
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText('com_ui_schedule_prompt_placeholder')).toHaveValue(
+        'Changed in another tab',
+      ),
+    );
+    expect(name).toHaveValue('Digest 2');
   });
 
   it('offers Delete beside Save and the switch for a stored schedule only', () => {
