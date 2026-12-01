@@ -122,7 +122,8 @@ export function createDiscordManagementRuntime(
             if (!agent) return null;
             const principals = await deps.access.getUserPrincipals({
               userId: principal.id,
-              role: user.role ?? undefined,
+              role: user.role ?? null,
+              idOnTheSource: user.idOnTheSource ?? null,
             });
             const permissions = await deps.access.getEffectivePermissions(
               principals,
