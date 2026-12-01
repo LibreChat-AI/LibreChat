@@ -153,6 +153,64 @@ describe('expired file sweep helpers', () => {
     expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1 });
   });
 
+  it('releases the files a departed permanent holder kept before it selects the expired ones', async () => {
+    const order: string[] = [];
+    const releaseHeldFiles = jest.fn().mockImplementation(async () => {
+      order.push('release');
+      return { examined: 3, released: 2 };
+    });
+    const getExpiredFiles = jest.fn().mockImplementation(async () => {
+      order.push('select');
+      return [];
+    });
+
+    const result = await sweepExpiredFiles(
+      { appConfig: {} as AppConfig, limit: 7 },
+      {
+        getExpiredFiles,
+        processDeleteRequest: jest.fn(),
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        releaseHeldFiles,
+        logger,
+      },
+    );
+
+    expect(releaseHeldFiles).toHaveBeenCalledWith(7);
+    expect(getExpiredFiles).toHaveBeenCalledWith(7);
+    expect(order).toEqual(['release', 'select']);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Released 2 files'));
+    expect(result).toEqual({ scanned: 0, deleted: 0, failed: 0 });
+  });
+
+  it('keeps deleting expired files when releasing the held ones fails', async () => {
+    const failure = new Error('database unreachable');
+    const releaseHeldFiles = jest.fn().mockRejectedValue(failure);
+    const getExpiredFiles = jest.fn().mockResolvedValue([{ file_id: 'due-file', user: 'user-1' }]);
+    const processDeleteRequest = jest
+      .fn()
+      .mockResolvedValue({ deletedFileIds: ['due-file'], failedFileIds: [] });
+
+    const result = await sweepExpiredFiles(
+      { appConfig: {} as AppConfig, limit: 1 },
+      {
+        getExpiredFiles,
+        processDeleteRequest,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        releaseHeldFiles,
+        logger,
+      },
+    );
+
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('releasing files kept by a permanent holder'),
+      failure,
+    );
+    expect(processDeleteRequest).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ scanned: 1, deleted: 1, failed: 0 });
+  });
+
   it('reports parking once the file reaches the attempt cap', async () => {
     process.env.FILE_RETENTION_SWEEP_MAX_ATTEMPTS = '3';
     attemptCount = 2;
