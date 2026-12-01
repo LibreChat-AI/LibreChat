@@ -50,6 +50,9 @@ let mockSchedulesOn = true;
 let mockConnectionsFail = false;
 let mockSchedulesFail = false;
 let mockRecorded = true;
+let mockScheduleUse = true;
+let mockMaxPerUser: number | undefined;
+let mockAccessFail = false;
 const mockRunSync = jest.fn();
 /** Edited after the first ran, so the schedules list (sorted by update) puts it first. */
 const mockLaterSchedule = {
@@ -72,6 +75,7 @@ jest.mock('~/hooks', () => ({
     permissionType: string;
     permission: string;
   }) => {
+    if (permissionType === 'SCHEDULES') return permission === 'USE' ? mockScheduleUse : true;
     if (permissionType !== 'AGENT_EVENTS') return true;
     return permission === 'CREATE' ? mockCanEvents && mockCanChange : mockCanEvents;
   },
@@ -88,7 +92,10 @@ jest.mock('~/data-provider', () => ({
     data:
       mockSchedulesFail || enabled === false
         ? undefined
-        : { schedules: [mockLaterSchedule, mockSchedule], limits: { mcpConsent: false } },
+        : {
+            schedules: [mockLaterSchedule, mockSchedule],
+            limits: { mcpConsent: false, maxPerUser: mockMaxPerUser },
+          },
     dataUpdatedAt: 1,
     isLoading: false,
     isError: mockSchedulesFail,
@@ -116,8 +123,11 @@ jest.mock('~/data-provider/Events', () => ({
     refetch: jest.fn(),
   }),
   useEventSetupAccess: () => ({
-    data: { read: mockRead, manage: mockManage, use: mockCanEvents },
+    data: mockAccessFail ? undefined : { read: mockRead, manage: mockManage, use: mockCanEvents },
     isLoading: false,
+    isError: mockAccessFail,
+    isFetching: false,
+    refetch: jest.fn(),
   }),
   useEventActivity: () => ({ isLoading: false, isError: false, data: { pages: [] } }),
   useEventActivityFeed: () => ({
@@ -187,6 +197,9 @@ beforeEach(() => {
   mockSchedulesFail = false;
   mockRefetchSchedules.mockClear();
   mockRecorded = true;
+  mockScheduleUse = true;
+  mockMaxPerUser = undefined;
+  mockAccessFail = false;
   mockRunSync.mockClear();
 });
 
@@ -291,6 +304,34 @@ describe('Automations', () => {
   it('puts the chat of a run that fires while it is open in the sidebar', () => {
     renderPage();
     expect(mockRunSync).toHaveBeenCalledWith([mockLaterSchedule, mockSchedule], 1);
+  });
+
+  it('shows a failed access read on Connections with its retry, for a caller without events', async () => {
+    mockCanEvents = false;
+    mockRead = false;
+    mockAccessFail = true;
+    renderPage();
+    await userEvent.click(screen.getByRole('tab', { name: 'com_ui_events_connections' }));
+    expect(await screen.findByText('com_ui_automations_error')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+  });
+
+  it('does not offer a schedule to a caller who cannot use schedules', async () => {
+    mockScheduleUse = false;
+    renderPage();
+    await userEvent.click(screen.getByTestId('automations-new'));
+    await screen.findByRole('menuitem', { name: 'com_ui_events_provider_github' });
+    expect(
+      screen.queryByRole('menuitem', { name: 'com_ui_automations_trigger_schedule' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("holds back a new schedule at the owner's limit, and says why", async () => {
+    mockMaxPerUser = 2;
+    renderPage();
+    await userEvent.click(screen.getByTestId('automations-new'));
+    const item = await screen.findByRole('menuitem', { name: 'com_ui_automations_schedule_limit' });
+    expect(item).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('says when the deployment cannot start event runs', () => {

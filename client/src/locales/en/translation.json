@@ -4618,6 +4618,7 @@
   "com_ui_automations_all_activity": "All activity",
   "com_ui_automations_all_activity_note": "What the latest events did for every owner's subscriptions in this workspace.",
   "com_ui_automations_trigger_schedule": "Schedule",
+  "com_ui_automations_schedule_limit": "Schedule (at your schedule limit)",
   "com_ui_automations_schedule_new_chat": "A new chat each run",
   "com_ui_automations_schedule_ran": "Scheduled run",
   "com_ui_automations_new": "New automation",

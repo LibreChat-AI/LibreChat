@@ -15,7 +15,7 @@ import ScheduleDialog from '~/components/SidePanel/Schedules/ScheduleDialog';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import EventDialog from '~/components/SidePanel/Agents/Events/EventDialog';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
-import { useGetStartupConfig } from '~/data-provider';
+import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useHasAccess, useLocalize } from '~/hooks';
 
 type Trigger = 'schedule' | ConnectionProvider;
@@ -38,12 +38,22 @@ export default function Create({
 }) {
   const localize = useLocalize();
   const { data: startupConfig } = useGetStartupConfig();
+  const mayUseSchedules = useHasAccess({
+    permissionType: PermissionTypes.SCHEDULES,
+    permission: Permissions.USE,
+  });
   const mayCreateSchedules = useHasAccess({
     permissionType: PermissionTypes.SCHEDULES,
     permission: Permissions.CREATE,
   });
-  // The permission defaults to granted; whether the deployment runs schedules is its own switch.
-  const canSchedule = mayCreateSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
+  // Creating needs both bits, as the route does; whether the deployment runs schedules is its
+  // own switch, since the permissions default to granted.
+  const canSchedule =
+    mayUseSchedules && mayCreateSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
+  const schedules = useSchedulesQuery({ enabled: canSchedule });
+  const maxPerUser = schedules.data?.limits.maxPerUser;
+  /** At the owner's limit a new schedule cannot be saved, so it is not offered, as in the panel. */
+  const atLimit = maxPerUser !== undefined && (schedules.data?.schedules.length ?? 0) >= maxPerUser;
   const canSubscribe = useHasAccess({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.CREATE,
@@ -69,17 +79,19 @@ export default function Create({
     setAgentId('');
     setAgentChosen(false);
   };
+  const scheduleLabel = localize(
+    atLimit ? 'com_ui_automations_schedule_limit' : 'com_ui_automations_trigger_schedule',
+  );
   const items = triggers.map((trigger) => ({
-    label:
-      trigger === 'schedule'
-        ? localize('com_ui_automations_trigger_schedule')
-        : localize(sourceLabels[trigger]),
+    label: trigger === 'schedule' ? scheduleLabel : localize(sourceLabels[trigger]),
     icon:
       trigger === 'schedule' ? (
         <Clock className="icon-sm text-text-primary me-2" aria-hidden="true" />
       ) : (
         <ProviderIcon provider={trigger} className="text-text-primary me-2" />
       ),
+    // At the limit the schedule entry stays visible but cannot be chosen, and says why.
+    disabled: trigger === 'schedule' && atLimit,
     ariaHasPopup: 'dialog' as const,
     hideOnClick: false,
     render: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,

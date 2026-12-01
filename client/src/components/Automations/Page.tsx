@@ -356,7 +356,8 @@ export default function AutomationsBody() {
   const asked = params.get('tab');
   const manage = access.data?.manage === true;
   // Connections are set up by whoever holds the events grants, with or without using events.
-  const setup = canEvents || access.data?.read === true || manage;
+  // An access read that failed is shown with its retry rather than hiding the tab outright.
+  const setup = canEvents || access.isError || access.data?.read === true || manage;
   const tab: Tab = isTab(asked) && (asked !== 'all' || manage) ? asked : 'automations';
   const focus = params.get('subscription') ?? undefined;
   const scheduleRuns = useMemo(
