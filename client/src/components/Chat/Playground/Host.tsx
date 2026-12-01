@@ -31,9 +31,13 @@ export default function Host({
   const { conversation } = useChatContext();
   const selection = useMemo(() => {
     if (!active || !conversation?.endpoint) return undefined;
-    const model = isAgentsEndpoint(conversation.endpoint) ? conversation.agent_id : conversation.model;
-    return model ? {endpoint:conversation.endpoint, model, spec:conversation.spec ?? undefined} : undefined;
-  }, [active,conversation]);
+    const model = isAgentsEndpoint(conversation.endpoint)
+      ? conversation.agent_id
+      : conversation.model;
+    return model
+      ? { endpoint: conversation.endpoint, model, spec: conversation.spec ?? undefined }
+      : undefined;
+  }, [active, conversation]);
   const render = useMemo(() => {
     if (!active || active !== conversationId) return undefined;
     return (message: TMessage) =>

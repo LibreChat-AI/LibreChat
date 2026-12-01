@@ -332,7 +332,10 @@ type Props = {
   action?: ReactNode;
   fieldRef: Ref<HTMLTextAreaElement>;
   saveButtonRef?: Ref<HTMLButtonElement>;
-  textarea: Omit<ComponentPropsWithoutRef<typeof TextareaAutosize>, 'aria-label' | 'aria-labelledby'>;
+  textarea: Omit<
+    ComponentPropsWithoutRef<typeof TextareaAutosize>,
+    'aria-label' | 'aria-labelledby'
+  >;
   saving: boolean;
   saveDisabled: boolean;
   onCancel: () => void;

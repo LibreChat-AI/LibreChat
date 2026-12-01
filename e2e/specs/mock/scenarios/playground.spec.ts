@@ -216,10 +216,21 @@ test('inserting an assistant turn submits the selected gap without a generation 
     text: 'Keep the route under five miles.',
   });
   await expect(editor).toHaveCount(0);
+  const rows = messagesView(page).locator('.message-render');
+  for (const [row, text] of [
+    [rows.filter({ hasText: 'Keep the route under five miles.' }).last(), 'Edited inserted turn'],
+    [rows.first(), 'Edited original turn'],
+  ] as const) {
+    await row.hover();
+    await row.getByRole('button', { name: 'Edit', exact: true }).click();
+    await row.getByTestId('message-text-editor').fill(text);
+    await row.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(messagesView(page).getByText(text, { exact: true })).toBeVisible();
+  }
+
   await page.getByRole('button', { name: 'Exit playground' }).click();
   await page.reload();
-  await expect(
-    messagesView(page).getByText('Keep the route under five miles.', { exact: true }),
-  ).toBeVisible();
+  await expect(messagesView(page).getByText('Edited inserted turn', { exact: true })).toBeVisible();
+  await expect(messagesView(page).getByText('Edited original turn', { exact: true })).toBeVisible();
   expect(generations).toEqual([]);
 });

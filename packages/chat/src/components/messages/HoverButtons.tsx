@@ -468,17 +468,18 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           dataTestId={isLast ? 'continue-generation-button' : undefined}
         />
       )}
-      {!renderPlaygroundGap && (canRate || canDelete ? (
-        menu
-      ) : (
-        <OptionalMenu
-          canFork={canFork}
-          forkMenu={menu}
-          message={message}
-          conversationId={conversation.conversationId ?? undefined}
-          isLast={isLast}
-        />
-      ))}
+      {!renderPlaygroundGap &&
+        (canRate || canDelete ? (
+          menu
+        ) : (
+          <OptionalMenu
+            canFork={canFork}
+            forkMenu={menu}
+            message={message}
+            conversationId={conversation.conversationId ?? undefined}
+            isLast={isLast}
+          />
+        ))}
       {!renderPlaygroundGap &&
         confirmDelete &&
         canDelete &&
