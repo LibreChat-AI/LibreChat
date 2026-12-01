@@ -40,4 +40,6 @@ export interface MenuItemProps {
   /** Options rendered together under a non-interactive, accessible section label. */
   groupItems?: MenuItemProps[];
   subItems?: MenuItemProps[];
+  /** Submenu gutter in pixels at the default UI scale. */
+  subMenuGutter?: number;
 }
