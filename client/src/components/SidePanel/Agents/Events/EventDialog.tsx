@@ -94,6 +94,25 @@ export function windowFrom(
   return ms <= SUBSCRIPTION_WINDOW_MAX_MS ? { ms } : undefined;
 }
 
+/**
+ * The actor rules the dialog offers: those the deployment can decide, in their usual order,
+ * and the one the subscription stores even where it cannot. Every rule while the deployment
+ * has not said which it decides.
+ */
+export function offeredRules(
+  decided: readonly SubscriptionActors[] | undefined,
+  stored?: SubscriptionActors,
+): SubscriptionActors[] {
+  return subscriptionActors.filter(
+    (rule) => decided == null || decided.includes(rule) || rule === stored,
+  );
+}
+
+/** The rule a new subscription starts on: write access, or the first the deployment decides. */
+function firstRule(decided: readonly SubscriptionActors[] | undefined): SubscriptionActors {
+  return decided == null || decided.includes('write') ? 'write' : (decided[0] ?? 'write');
+}
+
 type Fields = Pick<Subscription, 'events' | 'prompt' | 'actors' | 'bots' | 'watch'> & {
   filters: SubscriptionFilters | null;
   window: SubscriptionWindow | null;
@@ -119,6 +138,7 @@ export default function EventDialog({
   agentId,
   subscription,
   connections,
+  decided,
   onOpenChange,
   triggerRef,
 }: {
@@ -126,6 +146,8 @@ export default function EventDialog({
   /** Absent, a new one is made. */
   subscription?: Subscription;
   connections: ConnectionChoice[];
+  /** The actor rules this deployment can hold an event to; every rule where it does not say. */
+  decided?: readonly SubscriptionActors[];
   onOpenChange: (open: boolean) => void;
   triggerRef: MutableRefObject<HTMLButtonElement | null>;
 }) {
@@ -138,7 +160,14 @@ export default function EventDialog({
   );
   const [events, setEvents] = useState<string[]>(subscription?.events ?? []);
   const [prompt, setPrompt] = useState(subscription?.prompt ?? '');
-  const [actors, setActors] = useState<SubscriptionActors>(subscription?.actors ?? 'write');
+  const [actors, setActors] = useState<SubscriptionActors>(
+    () => subscription?.actors ?? firstRule(decided),
+  );
+  // A rule the deployment cannot decide starts no run, so it is not offered as a choice. One a
+  // subscription already stores stays, selected, with a note: the owner sees what is stored
+  // and can move off it, and saving another field does not change it behind their back.
+  const rules = offeredRules(decided, subscription?.actors);
+  const undecided = decided != null && !decided.includes(actors);
   const [bots, setBots] = useState(subscription?.bots ?? false);
   const [watch, setWatch] = useState(subscription?.watch ?? false);
   const [wait, setWait] = useState(() => seconds(subscription?.window));
@@ -286,12 +315,19 @@ export default function EventDialog({
                 aria-labelledby={`${id}-actors`}
                 value={actors}
                 onChange={(value) => setActors(value as SubscriptionActors)}
-                options={subscriptionActors.map((value) => ({
+                options={rules.map((value) => ({
                   value,
                   label: localize(actorLabels[value]),
                 }))}
                 wrap
               />
+              {undecided && (
+                <p data-testid="event-actors-note" className="text-text-secondary text-xs">
+                  {localize('com_ui_events_actors_undecided', {
+                    0: localize(actorLabels[actors]),
+                  })}
+                </p>
+              )}
               <div className="flex items-center gap-2">
                 <Checkbox
                   id={`${id}-bots`}

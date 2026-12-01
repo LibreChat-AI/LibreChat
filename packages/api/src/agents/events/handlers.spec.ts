@@ -14,6 +14,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { AgentAccess } from '~/schedules/access';
 import { createSubscriptionHandlers } from './handlers';
+import { ACTOR_RULES } from './controls';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const OWNER = new mongoose.Types.ObjectId().toString();
@@ -134,6 +135,18 @@ describe('creating a subscription', () => {
   it('keeps an actor rule the owner chose', async () => {
     const res = await create(await bind(), { actors: 'linked', bots: true });
     expect(res.body).toMatchObject({ actors: 'linked', bots: true });
+  });
+
+  it('says beside the list which actor rules an event can be held to here', async () => {
+    // With nothing stored, and with a subscription stored under a rule that is not decided:
+    // the answer is the deployment's, and the stored rule stays what the owner chose.
+    const empty = await request(app).get('/subscriptions').query({ agentId: AGENT });
+    expect(empty.body.actors).toEqual([...ACTOR_RULES]);
+    await create(await bind(), { actors: 'linked' });
+    const listed = await request(app).get('/subscriptions').query({ agentId: AGENT });
+    expect(listed.body.actors).toEqual(['write', 'any']);
+    expect(listed.body.actors).not.toContain('linked');
+    expect(listed.body.subscriptions.map((s: Subscription) => s.actors)).toEqual(['linked']);
   });
 
   it.each([

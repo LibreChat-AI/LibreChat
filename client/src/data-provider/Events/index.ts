@@ -4,6 +4,7 @@ import type {
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
   SubscriptionsResponse,
+  SubscriptionActors,
   ConnectionChoice,
   ConfirmRunGrant,
   SubscriptionRun,
@@ -43,6 +44,25 @@ export function useEventsRecorded(agentId?: string): boolean {
     },
   );
   return data !== false;
+}
+
+/**
+ * The rules for who may start a run that this deployment can hold an event to, read from the
+ * same answer as the list. Undefined until that answer is in, and from a server that does not
+ * say: every rule is then taken as decided, as it was before the server said.
+ */
+export function useEventActors(agentId?: string): readonly SubscriptionActors[] | undefined {
+  const { data } = useQuery<SubscriptionsResponse, unknown, SubscriptionActors[] | undefined>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.actors,
+    },
+  );
+  return data;
 }
 
 /**

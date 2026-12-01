@@ -214,8 +214,10 @@ function conflicted(error: unknown): boolean {
  * reports on several pull requests starts one run for each, and one event several subscriptions
  * listen for starts one run for each of them.
  *
- * Nothing here caps how many runs a subscription starts. The per-subscription hourly cap is a
- * separate change, and ingress must not be turned on before it exists.
+ * Nothing here caps how many runs a subscription starts: an event over the cap is routed and
+ * queued like any other. The per-subscription hourly cap is applied where a run is put on
+ * record, by the subscription's host, which refuses the turn as `capped` and leaves a
+ * `skipped_cap` row.
  *
  * An enqueue that fails for any reason but a duplicate is thrown once every other enqueue of
  * the delivery has settled, so the caller answers with an error and the provider delivers

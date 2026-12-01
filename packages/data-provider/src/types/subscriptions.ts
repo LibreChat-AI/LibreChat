@@ -157,6 +157,12 @@ export interface SubscriptionsResponse {
    * delivery starts a run and none leaves a trace. Absent from a server that does not say.
    */
   recorded?: boolean;
+  /**
+   * The rules for who may start a run that this deployment can hold an event to. A
+   * subscription stored with any other rule starts no run until the deployment can decide
+   * it. Absent from a server that does not say: every rule is then taken as decided.
+   */
+  actors?: SubscriptionActors[];
 }
 
 /** One run of a subscription as its owner is shown it: codes and times, never an error's text. */

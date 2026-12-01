@@ -1,4 +1,12 @@
-import type { Subscription, Watch, WatchPause } from 'librechat-data-provider';
+import type { SubscriptionActors, Subscription, WatchPause, Watch } from 'librechat-data-provider';
+
+/**
+ * The rules for who may start a run that an event can be held to today. `linked`, accounts
+ * linked to a user here, is a rule a subscription may store, but nothing records such links
+ * yet, so the router skips every event under it. An owner is told which rules are decided
+ * with their subscriptions, so the rule is not offered as if it started runs.
+ */
+export const ACTOR_RULES: readonly SubscriptionActors[] = ['write', 'any'];
 
 /** The tool that has the conversation follow a pull request. */
 export const WATCH_TOOL = 'watch';

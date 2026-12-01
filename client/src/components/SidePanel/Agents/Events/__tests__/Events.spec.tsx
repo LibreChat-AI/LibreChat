@@ -10,7 +10,7 @@ import type {
   Subscription,
   RunGrantView,
 } from 'librechat-data-provider';
-import { changes, filtersFrom, seconds, windowFrom } from '../EventDialog';
+import { changes, filtersFrom, offeredRules, seconds, windowFrom } from '../EventDialog';
 import { runLabels } from '../labels';
 import Events from '../Events';
 
@@ -364,6 +364,121 @@ describe('Events', () => {
         expectedRevision: 3,
       }),
     );
+  });
+});
+
+describe('who can start a run', () => {
+  const rule = (dialog: HTMLElement, name: string) => within(dialog).queryByRole('radio', { name });
+  const DECIDED: Subscription['actors'][] = ['write', 'any'];
+
+  async function adding(answer: { actors?: Subscription['actors'][] }) {
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [], ...answer });
+    service.createAgentEventSubscription.mockResolvedValue(subscription);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    return screen.findByRole('dialog');
+  }
+
+  async function editing(stored: Subscription['actors'], actors: Subscription['actors'][]) {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [{ ...subscription, actors: stored }],
+      actors,
+    });
+    service.updateAgentEventSubscription.mockResolvedValue(subscription);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
+    return screen.findByRole('dialog');
+  }
+
+  it('offers a new subscription only the rules the server says it can check', async () => {
+    const dialog = await adding({ actors: DECIDED });
+    expect(rule(dialog, 'com_ui_events_actors_write')).toBeChecked();
+    expect(rule(dialog, 'com_ui_events_actors_any')).toBeInTheDocument();
+    expect(rule(dialog, 'com_ui_events_actors_linked')).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId('event-actors-note')).not.toBeInTheDocument();
+  });
+
+  it('offers every rule where the server does not say which it can check', async () => {
+    const dialog = await adding({});
+    for (const name of ['linked', 'write', 'any']) {
+      expect(rule(dialog, `com_ui_events_actors_${name}`)).toBeInTheDocument();
+    }
+    expect(within(dialog).queryByTestId('event-actors-note')).not.toBeInTheDocument();
+  });
+
+  it('starts a new subscription on the first rule the server can check when that is not write access', async () => {
+    const dialog = await adding({ actors: ['any'] });
+    expect(rule(dialog, 'com_ui_events_actors_any')).toBeChecked();
+    expect(rule(dialog, 'com_ui_events_actors_write')).not.toBeInTheDocument();
+  });
+
+  it('keeps a stored rule the server cannot check, selected and said to start nothing', async () => {
+    const dialog = await editing('linked', DECIDED);
+    expect(rule(dialog, 'com_ui_events_actors_linked')).toBeChecked();
+    expect(within(dialog).getByTestId('event-actors-note')).toHaveTextContent(
+      'com_ui_events_actors_undecided:com_ui_events_actors_linked',
+    );
+
+    // Another field is saved without the rule being rewritten behind the owner's back.
+    await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), ' Then reply.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        prompt: 'Review the feedback. Then reply.',
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('drops the note once the owner moves to a rule the server can check, and saves that rule', async () => {
+    const dialog = await editing('linked', DECIDED);
+    await userEvent.click(
+      within(dialog).getByRole('radio', { name: 'com_ui_events_actors_write' }),
+    );
+    expect(within(dialog).queryByTestId('event-actors-note')).not.toBeInTheDocument();
+    // The stored rule is still there to go back to while the dialog is open.
+    expect(rule(dialog, 'com_ui_events_actors_linked')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        actors: 'write',
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('says on the card that a subscription under such a rule starts no run', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [{ ...subscription, actors: 'linked' }],
+      actors: DECIDED,
+    });
+    renderEvents();
+    const card = await screen.findByTestId('event-card');
+    expect(await within(card).findByTestId('event-actors-undecided')).toHaveTextContent(
+      'com_ui_events_actors_undecided:com_ui_events_actors_linked',
+    );
+  });
+
+  it.each([
+    ['a rule the server can check', 'write', { actors: DECIDED }],
+    ['a server that does not say what it can check', 'linked', {}],
+  ] as const)('says nothing of the kind on the card for %s', async (_case, stored, answer) => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [{ ...subscription, actors: stored }],
+      ...answer,
+    });
+    renderEvents();
+    const card = await screen.findByTestId('event-card');
+    await within(card).findByText('com_ui_events_run_none');
+    expect(within(card).queryByTestId('event-actors-undecided')).not.toBeInTheDocument();
+  });
+
+  it('lists the rules to offer in their usual order, the stored one among them', () => {
+    expect(offeredRules(undefined)).toEqual(['linked', 'write', 'any']);
+    expect(offeredRules(['any', 'write'])).toEqual(['write', 'any']);
+    expect(offeredRules(['write', 'any'], 'linked')).toEqual(['linked', 'write', 'any']);
+    expect(offeredRules([], 'any')).toEqual(['any']);
   });
 });
 

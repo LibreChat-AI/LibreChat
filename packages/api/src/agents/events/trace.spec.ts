@@ -236,8 +236,10 @@ describe("a subscription's latest runs", () => {
     await ran(subscription, 'd0', 1);
     app = build(undefined);
     expect((await read(subscription)).body).toEqual({ runs: [] });
+    // No `recorded` at all: only what the list always says.
     expect((await request(app).get('/subscriptions').set('x-user', OWNER)).body).toEqual({
       subscriptions: [expect.objectContaining({ id: subscription.id })],
+      actors: ['write', 'any'],
     });
   });
 });
@@ -259,7 +261,7 @@ describe('whether a run can be put on record here', () => {
       // A record built anew, as at startup: nothing is remembered from before.
       app = build(createTriggerRuns(mongoose));
       const res = await request(app).get('/subscriptions').set('x-user', OWNER);
-      expect(res.body).toEqual({ subscriptions: [], recorded: false });
+      expect(res.body).toEqual({ subscriptions: [], recorded: false, actors: ['write', 'any'] });
     } finally {
       await collection.dropIndex(LEGACY[0]);
     }
