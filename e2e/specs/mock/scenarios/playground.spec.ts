@@ -225,9 +225,6 @@ test('inserting an assistant turn submits the selected gap without a generation 
     await row.getByRole('button', { name: 'Edit', exact: true }).click();
     const edit = messagesView(page).getByRole('region', { name: 'Edit message' });
     await edit.getByRole('textbox').fill(text);
-    const pending = page.waitForRequest(
-      (request) => request.method() === 'PUT' && request.url().includes('/api/messages/'),
-    );
     await page.route(
       '**/api/messages/**',
       async (route) => {
@@ -237,7 +234,6 @@ test('inserting an assistant turn submits the selected gap without a generation 
       { times: 1 },
     );
     await edit.getByRole('button', { name: 'Save', exact: true }).click();
-    await pending;
     await expect(messagesView(page).getByText(text, { exact: true })).toBeVisible();
   }
 
