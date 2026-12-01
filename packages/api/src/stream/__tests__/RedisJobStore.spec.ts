@@ -379,6 +379,7 @@ describe('RedisJobStore', () => {
       authoredSkills: [
         { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
       ],
+      invokedSkills: ['earlier-skill', 'another-skill'],
       contextMeta: {
         calibrationRatio: 1.25,
         encoding: 'claude',
@@ -422,6 +423,8 @@ describe('RedisJobStore', () => {
      * degrading to ordinary steering in every Redis deployment.
      */
     expect(job.preemptCapable).toBe(true);
+    /** A resume primes these again; dropped on read, the branch's earlier skills lose their files. */
+    expect(job.invokedSkills).toEqual(['earlier-skill', 'another-skill']);
     /** The abort paths read this flag from a reloaded job, so it has to
      *  survive the Redis round trip for a stopped compaction to be stamped. */
     expect(job.compact).toBe(true);

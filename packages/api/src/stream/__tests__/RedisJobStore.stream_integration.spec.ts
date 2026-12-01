@@ -2134,6 +2134,7 @@ describe('RedisJobStore Integration Tests', () => {
         authoredSkills: [
           { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
         ],
+        invokedSkills: ['earlier-skill'],
         userSubmittedPaths: ['/content/0/tool_call/args'],
         userSubmittedMessageFieldPaths: [{ path: '/content/0/tool_call/output', field: 'answer' }],
       });
@@ -2154,6 +2155,7 @@ describe('RedisJobStore Integration Tests', () => {
       expect(turn1?.agentEventLegacyTurnToken).toBe('legacy-hitl-token');
       expect(turn1?.discoveredTools).toEqual(['deep_tool']);
       expect(turn1?.authoredSkills).toHaveLength(1);
+      expect(turn1?.invokedSkills).toEqual(['earlier-skill']);
       expect(turn1?.userSubmittedPaths).toEqual(['/content/0/tool_call/args']);
       expect(turn1?.userSubmittedMessageFieldPaths).toEqual([
         { path: '/content/0/tool_call/output', field: 'answer' },
@@ -2175,6 +2177,8 @@ describe('RedisJobStore Integration Tests', () => {
       expect(turn2?.agentEventLegacyTurnToken).toBeUndefined();
       expect(turn2?.discoveredTools).toBeUndefined();
       expect(turn2?.authoredSkills).toBeUndefined();
+      /** A later turn's resume must not prime the skills of an earlier turn's branch. */
+      expect(turn2?.invokedSkills).toBeUndefined();
       expect(turn2?.userSubmittedPaths).toBeUndefined();
       expect(turn2?.userSubmittedMessageFieldPaths).toBeUndefined();
 
