@@ -120,6 +120,36 @@ test.describe('fork and feedback actions', () => {
     }
   });
 
+  test('Escape returns focus to the negative rating that opened the feedback dialog', async ({
+    page,
+  }) => {
+    const reply = await replyInNewChat(page, uniqueLabel('actions-negative-feedback'));
+    const row = messageRender(page, reply);
+    await row.hover();
+    await row.getByRole('button', { name: 'More options' }).click();
+    const item = page.getByRole('menuitemcheckbox', { name: 'Needs improvement' });
+    await item.click();
+    await Promise.all([
+      page.waitForResponse(
+        (response) => response.request().method() === 'PUT' && response.url().includes('/feedback'),
+      ),
+      page.getByRole('dialog').getByRole('button').first().click(),
+    ]);
+    await expect(item).toHaveAttribute('aria-checked', 'true');
+    await item.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Provide additional feedback' });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(item).toBeFocused();
+    await item.press('Enter');
+    await dialog.getByRole('button', { name: 'Delete' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(item).toHaveAttribute('aria-checked', 'false');
+    await expect(item).toBeFocused();
+  });
+
   test('a positive rating is saved and survives a reload @scenario:feedback-rating-persists', async ({
     page,
   }) => {

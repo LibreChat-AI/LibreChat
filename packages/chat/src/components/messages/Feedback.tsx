@@ -1,4 +1,4 @@
-import React, { memo, useState, useCallback, useMemo, useEffect } from 'react';
+import React, { memo, useRef, useState, useCallback, useMemo, useEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { getTagsForRating } from 'librechat-data-provider';
 import {
@@ -72,11 +72,15 @@ function FeedbackButtons({
   feedback,
   onFeedback,
   onOther,
+  triggerRef,
+  returnRating,
 }: {
   isLast: boolean;
   feedback?: TFeedback;
   onFeedback: (fb: TFeedback | undefined) => void;
   onOther?: () => void;
+  triggerRef: React.RefObject<HTMLButtonElement>;
+  returnRating?: TFeedback['rating'];
 }) {
   const localize = useLocalize();
   const upStore = Ariakit.usePopoverStore({ placement: 'bottom' });
@@ -146,6 +150,7 @@ function FeedbackButtons({
             description={localize('com_ui_feedback_positive')}
             render={
               <ActionButton
+                ref={returnRating === 'thumbsUp' ? triggerRef : undefined}
                 variant={isLast ? 'message-hover' : 'message-hover-reveal'}
                 data-hover-active={feedback?.rating === 'thumbsUp' || undefined}
                 onClick={handleThumbsUpClick}
@@ -185,6 +190,7 @@ function FeedbackButtons({
             description={localize('com_ui_feedback_negative')}
             render={
               <ActionButton
+                ref={returnRating === 'thumbsDown' ? triggerRef : undefined}
                 variant={isLast ? 'message-hover' : 'message-hover-reveal'}
                 data-hover-active={feedback?.rating === 'thumbsDown' || undefined}
                 onClick={handleThumbsDownClick}
@@ -222,6 +228,8 @@ function FeedbackButtons({
 
 function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }: FeedbackProps) {
   const localize = useLocalize();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
   const [feedback, setFeedback] = useState<TFeedback | undefined>(initialFeedback);
 
@@ -258,13 +266,16 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
     }
     propagateMinimal(feedback);
     setOpenDialog(false);
+    requestAnimationFrame(() => triggerRef.current?.focus());
   }, [feedback, propagateMinimal]);
 
   const handleDialogClear = useCallback(() => {
+    previousRating.current = feedback?.rating;
     setFeedback(undefined);
     handleFeedback({ feedback: undefined });
     setOpenDialog(false);
-  }, [handleFeedback]);
+    requestAnimationFrame(() => triggerRef.current?.focus());
+  }, [feedback?.rating, handleFeedback]);
 
   const renderSingleFeedbackButton = () => {
     if (!feedback) return null;
@@ -278,6 +289,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
         description={label}
         render={
           <ActionButton
+            ref={triggerRef}
             variant={isLast ? 'message-hover' : 'message-hover-reveal'}
             data-hover-active
             onClick={() => {
@@ -306,10 +318,12 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
           isLast={isLast}
           feedback={feedback}
           onFeedback={handleButtonFeedback}
+          triggerRef={triggerRef}
+          returnRating={previousRating.current}
           onOther={handleOtherOpen}
         />
       )}
-      <OGDialog open={openDialog} onOpenChange={setOpenDialog}>
+      <OGDialog open={openDialog} onOpenChange={setOpenDialog} triggerRef={triggerRef}>
         <OGDialogContent className="w-11/12 max-w-lg">
           <OGDialogTitle className="text-lg leading-6 font-semibold">
             {localize('com_ui_feedback_more_information')}
