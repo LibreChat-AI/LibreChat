@@ -18,9 +18,9 @@ export default function HeaderChip({
   onClose: () => void;
 }) {
   return (
-    <div className="flex items-start gap-4 py-2.5 ps-3 pe-1.5 text-sm">
-      <span className="flex h-6 w-6 shrink-0 items-center justify-center">{icon}</span>
-      <span className="text-text-secondary line-clamp-3 flex-1 py-0.5 font-semibold">{label}</span>
+    <div className="flex items-center gap-2 px-2 py-2 text-sm">
+      <span className="flex size-5 shrink-0 items-center justify-center">{icon}</span>
+      <span className="text-text-secondary line-clamp-3 flex-1 font-semibold">{label}</span>
       <Button
         ref={closeRef}
         type="button"
