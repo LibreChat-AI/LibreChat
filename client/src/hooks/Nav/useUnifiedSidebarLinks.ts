@@ -13,6 +13,7 @@ import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSecti
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import { toWorkspaceLinks } from './workspaceLinks';
 import { getRoutePanelLinks } from './routePanels';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
@@ -138,27 +139,16 @@ export default function useUnifiedSidebarLinks() {
     if (presentation !== 'workspace') {
       return links;
     }
-    return links.map((link) =>
-      link.Component
-        ? {
-            ...link,
-            title: workspaceTitles[link.id] ?? link.title,
-            Component: link.id === 'agents' ? WorkspaceAgents : link.Component,
-            onClick: () => {
-              const target = `/workspace/${encodeURIComponent(link.id)}`;
-              if (location.pathname === target && !location.search) {
-                return;
-              }
-              const go = () => navigate(target);
-              /* An editor with unsaved edits asks first; leaving it here would drop them. */
-              if (guard) {
-                guard(go);
-              } else {
-                go();
-              }
-            },
-          }
-        : link,
-    );
+    return toWorkspaceLinks(links, {
+      guard,
+      pathname: location.pathname,
+      search: location.search,
+      navigate,
+      section: (link) => ({
+        ...link,
+        title: workspaceTitles[link.id] ?? link.title,
+        Component: link.id === 'agents' ? WorkspaceAgents : link.Component,
+      }),
+    });
   }, [guard, links, presentation, location.pathname, location.search, navigate]);
 }
