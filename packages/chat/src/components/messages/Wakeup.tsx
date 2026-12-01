@@ -1,27 +1,21 @@
 import { memo, useCallback, useMemo, useState } from 'react';
-import { Button } from '@librechat/client';
-import { getToolDisplayLabel } from '@librechat/chat';
-import {
-  useSubagentTaskPanel,
-  subagentStatusIcon,
-  subagentStatusLabelKey,
-  useLazyCollapseBody,
-} from '@librechat/chat/react';
-import {
-  SystemEventHeader,
-  SystemEventIcon,
-  BackgroundTaskCard,
-  systemEventHeaderClasses,
-  useExpandCollapse,
-} from '@librechat/chat/components';
-import type { WakeupDisplay, WakeupTask } from '@librechat/chat';
-import type { TranslationKeys } from '~/hooks';
-import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
-import { useMCPIconMap, useMCPServerNames } from '~/hooks/MCP';
-import { StackedToolIcons } from './ToolOutput';
-import MarkdownLite from './MarkdownLite';
-import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
+import { ArrowUpRight } from 'lucide-react';
+import { Button, cn, useLocalize } from '@librechat/client';
+import type { CSSProperties, NamedExoticComponent, ReactElement, ReactNode } from 'react';
+import type { TranslationKeys } from '@librechat/client';
+import type { WakeupSlotProps } from '../../react/messages/host';
+import type { WakeupTask } from '../../core/parts/wakeup';
+import { subagentStatusIcon, subagentStatusLabelKey } from '../../react/subagents/status';
+import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
+import { renderMarkdown as defaultRenderMarkdown } from '../renderers';
+import SystemEventHeader, { SystemEventIcon } from './SystemEvent';
+import { useSubagentTaskPanel } from '../../react/subagents/task';
+import { getToolDisplayLabel } from '../../core/parts/toolLabels';
+import BackgroundTaskCard from '../parts/BackgroundTaskCard';
+import useExpandCollapse from '../parts/useExpandCollapse';
+import StackedToolIcons from '../parts/StackedToolIcons';
+import { useMessagePartsHost } from '../../react/host';
+import useServerIcons from '../../react/parts/icons';
 
 const SUBAGENT_HEADER_KEYS = {
   completed: 'com_ui_wakeup_subagent_completed',
@@ -29,12 +23,16 @@ const SUBAGENT_HEADER_KEYS = {
   cancelled: 'com_ui_wakeup_subagent_cancelled',
 } as const satisfies Record<WakeupTask['status'], TranslationKeys>;
 
-const threadStatus = (status: WakeupTask['status']) =>
+const threadStatus = (status: WakeupTask['status']): 'completed' | 'failed' | 'cancelled' =>
   status === 'error' ? ('failed' as const) : status;
 
 /** The outcome glyph, colored for success only: a failure already paints the
  *  header label with the warning role. */
-function SubagentOutcomeIcon({ status }: { status: ReturnType<typeof threadStatus> }) {
+function SubagentOutcomeIcon({
+  status,
+}: {
+  status: ReturnType<typeof threadStatus>;
+}): ReactElement {
   const StatusIcon = subagentStatusIcon(status);
   return (
     <SystemEventIcon>
@@ -49,8 +47,9 @@ function WakeupTaskCard({
 }: {
   task: WakeupTask;
   conversationId?: string | null;
-}) {
+}): ReactElement {
   const localize = useLocalize();
+  const { renderMarkdown = defaultRenderMarkdown } = useMessagePartsHost();
   const durableTask = useMemo(
     () => ({
       threadId: task.threadId,
@@ -79,21 +78,27 @@ function WakeupTaskCard({
            *  return keyboard focus to this button. */
           <Button
             type="button"
-            variant="ghost"
-            size="sm"
+            variant="quiet"
+            size="xs"
+            className="ms-auto shrink-0"
             onClick={openActivity}
             data-subagent-tool-call={selection.toolCallId}
             data-subagent-parent-message={selection.parentMessageId}
             data-subagent-part-index={selection.partIndex}
-            className="ms-auto h-6 shrink-0 px-2 text-xs"
           >
             {localize('com_ui_wakeup_view_activity')}
+            <ArrowUpRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
           </Button>
         )}
       </div>
       {hasResult && (
         <div className="markdown prose prose-sm message-content light text-text-primary mt-2 max-h-96 w-full max-w-none overflow-y-auto pe-1 break-words">
-          <MarkdownLite content={task.result} codeExecution={false} />
+          {renderMarkdown({
+            content: task.result,
+            variant: 'lite',
+            isLatestMessage: false,
+            codeExecution: false,
+          })}
         </div>
       )}
     </div>
@@ -105,16 +110,12 @@ function WakeupTaskCard({
  * result that woke this agent, rendered in the tool-call visual family instead
  * of the raw model-facing prompt.
  */
-const Wakeup = memo(function Wakeup({
+const Wakeup: NamedExoticComponent<WakeupSlotProps> = memo(function Wakeup({
   display,
   conversationId,
-}: {
-  display: WakeupDisplay;
-  conversationId?: string | null;
-}) {
+}: WakeupSlotProps): ReactElement {
   const localize = useLocalize();
-  const mcpIconMap = useMCPIconMap();
-  const mcpServerNames = useMCPServerNames();
+  const { names: mcpServerNames, icons: mcpIconMap } = useServerIcons();
   const autoExpand = useMessagePartsHost().useAutoExpandTools();
   const [isExpanded, setIsExpanded] = useState(autoExpand);
   const { style: expandStyle, ref: expandRef } = useExpandCollapse(isExpanded);
@@ -171,31 +172,48 @@ const Wakeup = memo(function Wakeup({
 
   return (
     <div className={cn('max-w-full', shouldRenderBody && 'w-[36rem]')}>
-      <Button
-        variant="disclosure"
-        type="button"
-        className={systemEventHeaderClasses}
-        onClick={handleToggle}
-        aria-expanded={isExpanded}
-        aria-label={headerLabel}
-      >
-        <SystemEventHeader
-          live
-          icon={
-            display.kind === 'subagent' ? (
-              <SubagentOutcomeIcon status={threadStatus(display.tasks[0]?.status ?? 'completed')} />
-            ) : (
-              <StackedToolIcons toolNames={toolIconNames} mcpIconMap={mcpIconMap} maxIcons={4} />
-            )
-          }
-          label={headerLabel}
-          detail={nameSummary}
-          expanded={isExpanded}
-          warning={anyFailed}
-        />
-      </Button>
+      {/** The header line's ink and spacing; the button itself takes no fill or padding. */}
+      <div className="text-text-secondary py-1">
+        <Button
+          variant="disclosure"
+          size="bare"
+          type="button"
+          onClick={handleToggle}
+          aria-expanded={isExpanded}
+          aria-label={headerLabel}
+        >
+          <SystemEventHeader
+            live
+            icon={
+              display.kind === 'subagent' ? (
+                <SubagentOutcomeIcon
+                  status={threadStatus(display.tasks[0]?.status ?? 'completed')}
+                />
+              ) : (
+                <StackedToolIcons
+                  toolNames={toolIconNames}
+                  mcpIconMap={mcpIconMap}
+                  mcpServerNames={mcpServerNames}
+                  maxIcons={4}
+                />
+              )
+            }
+            label={headerLabel}
+            detail={nameSummary}
+            expanded={isExpanded}
+            warning={anyFailed}
+          />
+        </Button>
+      </div>
       <div
-        style={expandStyle}
+        className="tool-call-expand"
+        style={
+          {
+            '--tool-expand-rows': expandStyle.gridTemplateRows,
+            '--tool-expand-opacity': expandStyle.opacity,
+            '--tool-expand-transition': expandStyle.transition,
+          } as CSSProperties
+        }
         onTransitionEnd={handleTransitionEnd}
         aria-hidden={!isExpanded}
         data-testid="wakeup-panel"
@@ -234,4 +252,11 @@ const Wakeup = memo(function Wakeup({
   );
 });
 
+Wakeup.displayName = 'Wakeup';
+
 export default Wakeup;
+
+/** How a row draws a wake-up when its host names no renderer: the package's `Wakeup`. */
+export function renderWakeup(props: WakeupSlotProps): ReactNode {
+  return <Wakeup {...props} />;
+}

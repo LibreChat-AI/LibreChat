@@ -147,6 +147,15 @@ export interface RouteDeps {
     options: AgentTriggerEnqueueOptions,
   ) => Promise<AgentTriggerDeliveryReceipt>;
   /**
+   * The trigger service's join-only enqueue: puts a windowed delivery into the open batch at
+   * the tail of its lane, or nowhere. Absent, an event after a group's start inside its window
+   * continues the conversation in a turn of its own.
+   */
+  join?: (
+    envelope: AgentTriggerEnvelope,
+    options: AgentTriggerEnqueueOptions,
+  ) => Promise<{ joined: false } | { joined: true; replayed: boolean; deliveryKey: string }>;
+  /**
    * The provider's answer on whether an actor may write, for subscriptions that ask for write
    * access. `null` when there is nobody to ask, as when no GitHub App is configured; such a
    * subscription then starts nothing.
@@ -405,6 +414,41 @@ export function createRoute(deps: RouteDeps): Route {
   };
 
   /**
+   * The delivery that starts a conversation with one event under a subscription, as `id`.
+   * Every delivery a group's start gathers is built here, so they share its destination: the
+   * same principal, agent, source, prompt and run.
+   */
+  const fire = (
+    subscription: Subscription,
+    occurrence: Occurrence,
+    id: string,
+    into?: string,
+  ): AgentTriggerEnvelope =>
+    createAgentTriggerEnvelope({
+      mode: 'fire',
+      requestId: randomUUID(),
+      deliveryId: id,
+      receivedAt: now(),
+      principal: {
+        id: subscription.user,
+        ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
+      },
+      target: { agentId: subscription.agentId },
+      event: {
+        id,
+        type: occurrence.type,
+        occurredAt: occurrence.occurredAt,
+        source: { type: SUBSCRIPTION_SOURCE, id: subscription.id },
+        payload: payload(occurrence, itemKey(occurrence.item)),
+      },
+      input: subscription.prompt,
+      run: {
+        metadata: { revision: subscription.revision },
+        ...(into != null && { conversationId: into }),
+      },
+    });
+
+  /**
    * Starts a new conversation with one event under a subscription. `into` is the id reserved
    * for that conversation by the subscription's claim on the event's group: the run then runs on
    * the start lane of that conversation, apart from the turns that continue it, which wait for
@@ -436,40 +480,19 @@ export function createRoute(deps: RouteDeps): Route {
     digest: string,
     ms: number,
     into?: string,
+    group?: string,
   ): Promise<{ state: 'fresh' | 'again' | 'other'; delivery?: string }> => {
     const key = itemKey(occurrence.item);
-    const id = fireId(occurrence, digest);
-    const envelope = createAgentTriggerEnvelope({
-      mode: 'fire',
-      requestId: randomUUID(),
-      deliveryId: id,
-      receivedAt: now(),
-      principal: {
-        id: subscription.user,
-        ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
-      },
-      target: { agentId: subscription.agentId },
-      event: {
-        id,
-        type: occurrence.type,
-        occurredAt: occurrence.occurredAt,
-        source: { type: SUBSCRIPTION_SOURCE, id: subscription.id },
-        payload: payload(occurrence, key),
-      },
-      input: subscription.prompt,
-      run: {
-        metadata: { revision: subscription.revision },
-        ...(into != null && { conversationId: into }),
-      },
-    });
+    const envelope = fire(subscription, occurrence, fireId(occurrence, digest), into);
     try {
-      // One lane per subscription and item: runs about one pull request start in order.
+      // One lane per subscription and item: runs about one pull request start in order. A
+      // group's start gathers by the group, so the events after it in the window can join it.
       const receipt = await deps.enqueue(envelope, {
         orderingKey:
           into == null
             ? `event_${hash([subscription.id, key])}`
             : startLane(subscription.user, into),
-        ...gathered([key, subscription.revision], ms),
+        ...gathered([group ?? key, subscription.revision], ms),
       });
       return { state: receipt.replayed ? 'again' : 'fresh', delivery: receipt.deliveryKey };
     } catch (error) {
@@ -547,7 +570,14 @@ export function createRoute(deps: RouteDeps): Route {
     digest: string,
     ms: number,
   ): Promise<Queued> => {
-    const queued = await queue(subscription, occurrence, digest, ms, claim.conversationId);
+    const queued = await queue(
+      subscription,
+      occurrence,
+      digest,
+      ms,
+      claim.conversationId,
+      claim.item,
+    );
     if (queued.state === 'other') {
       if (claim.pending) await deps.watches?.release?.(claim.id);
       return { fresh: false, mode: 'start' };
@@ -555,6 +585,47 @@ export function createRoute(deps: RouteDeps): Route {
     if (claim.pending) await deps.watches?.publish?.(claim.id);
     return { fresh: queued.state === 'fresh', delivery: queued.delivery, mode: 'start' };
   };
+
+  /**
+   * Puts an event about a group into the batch its start is gathering, while that start has not
+   * run and its window is open: the conversation then begins with every event of its first burst
+   * in one turn. `null` when there is nothing to join; the event then continues the
+   * conversation instead. Only a group of one item gathers into its start, since a turn's
+   * gathered events are told as events about the start's item.
+   *
+   * Joining is the subscription's own route for the event, as continuing is, so the event log
+   * keys both by the event and subscription alone: an event joined or continued before is not
+   * routed again, whichever way it went and whatever changed since.
+   */
+  const join = async (
+    claim: Watch,
+    subscription: Subscription,
+    occurrence: Occurrence,
+    digest: string,
+    ms: number,
+  ): Promise<Queued | null> => {
+    if (deps.join == null || ms <= 0 || subscription.group?.by !== 'item') return null;
+    const key = itemKey(occurrence.item);
+    const id = `${occurrence.item.provider}_${hash([digest, occurrence.type, key, 'join', claim.id])}`;
+    // The store settles a key held with other content itself, by whether that row joined.
+    const result = await deps.join(fire(subscription, occurrence, id, claim.conversationId), {
+      orderingKey: startLane(subscription.user, claim.conversationId),
+      ...gathered([claim.item, subscription.revision], ms),
+    });
+    if (!result.joined) return null;
+    return { fresh: !result.replayed, delivery: result.deliveryKey, mode: 'start' };
+  };
+
+  /** An event about a group its claim holds: into the start's first burst, or after it. */
+  const proceed = async (
+    claim: Watch,
+    subscription: Subscription,
+    occurrence: Occurrence,
+    digest: string,
+    ms: number,
+  ): Promise<Queued> =>
+    (await join(claim, subscription, occurrence, digest, ms)) ??
+    continueWatch(claim, subscription, occurrence, digest, ms);
 
   /** True when a watch may still continue its conversation under this subscription here. */
   const binds = (
@@ -785,7 +856,7 @@ export function createRoute(deps: RouteDeps): Route {
               plan(about, () =>
                 held.origin === origin
                   ? start(held, subscription, occurrence, identity, ms)
-                  : continueWatch(held, subscription, occurrence, identity, ms),
+                  : proceed(held, subscription, occurrence, identity, ms),
               );
               return;
             }
@@ -817,7 +888,7 @@ export function createRoute(deps: RouteDeps): Route {
               // the conversation. Any other continues the one the claim started.
               return claim.won || first.origin === origin
                 ? start(first, subscription, occurrence, identity, ms)
-                : continueWatch(first, subscription, occurrence, identity, ms);
+                : proceed(first, subscription, occurrence, identity, ms);
             });
           })(),
         );

@@ -69,6 +69,8 @@ export interface ReceiveDeps {
   match: RouteDeps['match'];
   /** The trigger service's in-process enqueue. */
   enqueue: RouteDeps['enqueue'];
+  /** The trigger service's join-only enqueue, for a group's first burst. */
+  join?: RouteDeps['join'];
   /**
    * The conversations following the items an event is about, and the read of the subscription
    * each follows under. Absent, every event goes to subscriptions alone.
@@ -153,6 +155,7 @@ export function createReceive(deps: ReceiveDeps) {
       route = createRoute({
         match: deps.match,
         enqueue: deps.enqueue,
+        ...(deps.join && { join: deps.join }),
         access: source.actors ?? null,
         describe: deps.providers.describe,
         ...(source.own && { own: source.own }),

@@ -4,7 +4,6 @@ import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
 import { Ellipsis, FlaskConical, History, Pencil, ShieldCheck, Trash } from 'lucide-react';
 import {
-  Chip,
   Label,
   Button,
   Switch,
@@ -19,14 +18,13 @@ import type {
   Subscription,
 } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
+import type { Step } from './steps';
 import {
   CHAT_RUNS,
   eventErrorLabel,
   reasonLabels,
   actorLabels,
   eventLabels,
-  grantLabels,
-  groupWords,
   runLabels,
 } from './labels';
 import { useEventGrant, useEventRuns, useEventSubscriptionMutations } from '~/data-provider/Events';
@@ -36,6 +34,8 @@ import { useClockFormat, useLocalize } from '~/hooks';
 import EventDialog from './EventDialog';
 import ActivityDialog from './Activity';
 import EventGrant from './EventGrant';
+import { summarize } from './steps';
+import Pipeline from './Pipeline';
 import TestDialog from './Test';
 
 /** One subscription: what it listens for, whether it is on, and what its runs may use. */
@@ -64,6 +64,8 @@ export default function EventCard({
   const [dialog, setDialog] = useState<'edit' | 'grant' | 'delete' | 'activity' | 'test' | null>(
     null,
   );
+  /** The step the edit dialog opens on, when a chip opened it. */
+  const [section, setSection] = useState<Step | undefined>();
   const activityRef = useRef<HTMLButtonElement | null>(null);
   const testRef = useRef<HTMLButtonElement | null>(null);
   const editRef = useRef<HTMLButtonElement | null>(null);
@@ -74,10 +76,25 @@ export default function EventCard({
   const name = subscription.events
     .map((type) => (type in eventLabels ? localize(eventLabels[type as AgentEventType]) : type))
     .join(', ');
-  const grantState = grant.data ? grantLabels[grant.data.state] : undefined;
   const failure = [update, remove].find((mutation) => mutation.isError)?.error;
   // A rule the deployment cannot decide lets no event through, so the card says it stands idle.
   const undecided = decided != null && !decided.includes(subscription.actors);
+  const steps = summarize(subscription, connection, grant.data?.state, undecided);
+  /**
+   * The chip a dialog was opened from, for focus to return to. A dialog opened from the menu
+   * returns to the menu's item instead, which stays while the dialog is open.
+   */
+  const chipRef = useRef<HTMLButtonElement | null>(null);
+  const openStep = (step: Step, chip: HTMLButtonElement) => {
+    chipRef.current = chip;
+    if (step === 'tools') {
+      setDialog('grant');
+      return;
+    }
+    setSection(step);
+    setDialog('edit');
+  };
+  const fromChip = chipRef.current != null;
 
   const items = useMemo(
     () => [
@@ -101,7 +118,10 @@ export default function EventCard({
       },
       {
         label: localize('com_ui_events_grant_title'),
-        onClick: () => setDialog('grant'),
+        onClick: () => {
+          chipRef.current = null;
+          setDialog('grant');
+        },
         icon: <ShieldCheck className="icon-sm text-text-primary me-2" aria-hidden="true" />,
         ariaHasPopup: 'dialog' as const,
         hideOnClick: false,
@@ -112,7 +132,10 @@ export default function EventCard({
         ? [
             {
               label: localize('com_ui_edit'),
-              onClick: () => setDialog('edit'),
+              onClick: () => {
+                chipRef.current = null;
+                setDialog('edit');
+              },
               icon: <Pencil className="icon-sm text-text-primary me-2" aria-hidden="true" />,
               ariaHasPopup: 'dialog' as const,
               hideOnClick: false,
@@ -148,7 +171,6 @@ export default function EventCard({
           <span className="text-text-primary truncate text-sm font-medium" title={name}>
             {name}
           </span>
-          <ConnectionLabel connection={connection} className="text-text-secondary text-xs" />
         </div>
         <Switch
           checked={subscription.enabled}
@@ -180,37 +202,18 @@ export default function EventCard({
           items={items}
         />
       </div>
-      <p data-testid="event-group-summary" className="text-text-secondary mt-1 text-xs">
-        {localize(
-          groupWords(subscription.group?.by ?? 'event', connection?.provider ?? 'github').summary,
-        )}
-        {subscription.group?.only === true && (
-          <>
-            <span aria-hidden="true"> · </span>
-            {localize('com_ui_events_group_only_summary')}
-          </>
-        )}
-      </p>
-      {grantState && (
-        <div className="mt-1">
-          <Chip tone="warning">{localize(grantState)}</Chip>
-        </div>
-      )}
+      <Pipeline
+        name={name}
+        steps={steps}
+        source={<ConnectionLabel connection={connection} />}
+        // Every step but the tools one opens the dialog that edits it, which needs write access.
+        onStep={canWrite ? openStep : undefined}
+      />
       {undecided && (
         <p data-testid="event-actors-undecided" className="text-text-secondary mt-1 text-xs">
           {localize('com_ui_events_actors_undecided', {
             0: localize(actorLabels[subscription.actors]),
           })}
-        </p>
-      )}
-      {subscription.when != null && (
-        <p data-testid="event-conditions" className="text-text-secondary mt-1 text-xs">
-          {localize(
-            subscription.when.match === 'any'
-              ? 'com_ui_events_conditions_any'
-              : 'com_ui_events_conditions_all',
-            { count: subscription.when.rules.length },
-          )}
         </p>
       )}
       <LastRun id={subscription.id} />
@@ -233,8 +236,13 @@ export default function EventCard({
           connections={connections}
           decided={decided}
           placeholders={placeholders}
-          onOpenChange={(open) => !open && setDialog(null)}
-          triggerRef={editRef}
+          section={section}
+          onOpenChange={(open) => {
+            if (open) return;
+            setDialog(null);
+            setSection(undefined);
+          }}
+          triggerRef={fromChip ? chipRef : editRef}
         />
       )}
       {dialog === 'grant' && (
@@ -243,7 +251,7 @@ export default function EventCard({
           id={subscription.id}
           name={name}
           onOpenChange={(open) => !open && setDialog(null)}
-          triggerRef={grantRef}
+          triggerRef={fromChip ? chipRef : grantRef}
         />
       )}
       <ActivityDialog

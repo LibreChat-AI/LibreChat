@@ -13,6 +13,7 @@ import { Search, ChevronDown } from 'lucide-react';
 import { SelectRenderer } from '@ariakit/react-components/select/select-renderer';
 import type { OptionWithIcon } from '~/common';
 import { usePopoverZIndex } from './OriginalDialog';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import useRemScale from '~/hooks/useRemScale';
 import { fieldControl } from './Field';
 import './AnimatePopover.css';
@@ -145,6 +146,8 @@ function ControlCombobox({
     setOpen: onOpenChange,
     placement: resolvedPlacement,
   });
+  /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
+  useHeldEscape(select);
 
   const selectOpen = select.useState('open');
   const selectAnchor = select.useState('anchorElement');

@@ -3,9 +3,11 @@ import * as Ariakit from '@ariakit/react';
 import { Link, useNavigate } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Chip, Switch, Spinner, DropdownPopup } from '@librechat/client';
-import { Play, Trash, Pencil, Ellipsis, TriangleAlert } from 'lucide-react';
+import { Play, Clock, Trash, Pencil, Ellipsis, TriangleAlert } from 'lucide-react';
 import type { TSchedule } from 'librechat-data-provider';
+import type { StepSummary } from '~/components/SidePanel/Agents/Events/steps';
 import type { ScheduleRowTone } from './state';
+import Pipeline from '~/components/SidePanel/Agents/Events/Pipeline';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { cn, rowActionClasses } from '~/utils';
@@ -20,6 +22,39 @@ interface ScheduleCardProps {
   schedule: TSchedule;
   /** Resolved by the panel, which holds ONE project-name lookup for the whole list. */
   projectName?: string | null;
+  /**
+   * Draws the schedule as its pipeline, the way Automations lists every kind of automation:
+   * the trigger (its cadence), what it asks, where it goes, and what its runs may use. Each
+   * step opens the dialog that changes it.
+   */
+  pipeline?: boolean;
+}
+
+/**
+ * A schedule's pipeline: its cadence is the trigger, its prompt the input, its project (or a
+ * new chat each time) the conversation, and its authorization what its runs may use.
+ */
+export function scheduleSteps(
+  schedule: Pick<TSchedule, 'hasMCPConsent'>,
+  cadence: string,
+  projectName: string | null | undefined,
+  consentEnabled: boolean,
+): StepSummary[] {
+  let tools: StepSummary = { step: 'tools', key: 'com_ui_events_step_tools_agent' };
+  if (consentEnabled) {
+    tools =
+      schedule.hasMCPConsent === true
+        ? { step: 'tools', key: 'com_ui_events_step_tools_allowed' }
+        : { step: 'tools', key: 'com_ui_events_needs_grant', warning: true };
+  }
+  return [
+    { step: 'source', text: cadence },
+    { step: 'input', key: 'com_ui_events_step_input_plain' },
+    projectName
+      ? { step: 'conversation', text: projectName }
+      : { step: 'conversation', key: 'com_ui_automations_schedule_new_chat' },
+    tools,
+  ];
 }
 
 const TRAILING_TONE: Record<ScheduleRowTone, string> = {
@@ -115,7 +150,12 @@ function TrailingState({
   );
 }
 
-export default function ScheduleCard({ schedule, projectName, consentEnabled }: ScheduleCardProps) {
+export default function ScheduleCard({
+  schedule,
+  projectName,
+  consentEnabled,
+  pipeline = false,
+}: ScheduleCardProps) {
   const localize = useLocalize();
   const navigate = useNavigate();
   const { agentName, cadenceText, nextRun, rowState, agentsMap } = useScheduleView(schedule);
@@ -142,6 +182,8 @@ export default function ScheduleCard({ schedule, projectName, consentEnabled }: 
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const editButtonRef = useRef<HTMLButtonElement>(null);
+  /** The pipeline chip a dialog was opened from, for focus to return to; null from the menu. */
+  const chipRef = useRef<HTMLButtonElement | null>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
 
   const canInspectConsent = consentEnabled || schedule.hasMCPConsent === true;
@@ -152,7 +194,10 @@ export default function ScheduleCard({ schedule, projectName, consentEnabled }: 
         ? [
             {
               label: localize('com_ui_schedule_consent_title'),
-              onClick: () => setConsentOpen(true),
+              onClick: () => {
+                chipRef.current = null;
+                setConsentOpen(true);
+              },
               ariaHasPopup: 'dialog' as const,
               hideOnClick: false,
               ref: consentButtonRef,
@@ -177,7 +222,10 @@ export default function ScheduleCard({ schedule, projectName, consentEnabled }: 
             },
             {
               label: localize('com_ui_edit'),
-              onClick: () => setEditOpen(true),
+              onClick: () => {
+                chipRef.current = null;
+                setEditOpen(true);
+              },
               icon: <Pencil className="icon-sm text-text-primary me-2" aria-hidden="true" />,
               ariaHasPopup: 'dialog' as const,
               hideOnClick: false,
@@ -280,6 +328,27 @@ export default function ScheduleCard({ schedule, projectName, consentEnabled }: 
             )}
             {rowActions}
           </div>
+          {pipeline && (
+            <Pipeline
+              name={schedule.name}
+              steps={scheduleSteps(schedule, cadenceText, projectName, consentEnabled === true)}
+              source={
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="size-3 shrink-0" aria-hidden="true" />
+                  {localize('com_ui_automations_trigger_schedule')}
+                </span>
+              }
+              onStep={
+                canWrite || canInspectConsent
+                  ? (step, chip) => {
+                      chipRef.current = chip;
+                      if (step === 'tools' && canInspectConsent) setConsentOpen(true);
+                      else if (canWrite) setEditOpen(true);
+                    }
+                  : undefined
+              }
+            />
+          )}
           {/* Only what the two lines above cannot say: why the clock stopped, and how to get
               an MCP server back. A healthy schedule shows neither. */}
           {disabledLabel != null && (
@@ -301,7 +370,7 @@ export default function ScheduleCard({ schedule, projectName, consentEnabled }: 
           id={schedule.id}
           name={schedule.name}
           onOpenChange={setConsentOpen}
-          triggerRef={consentButtonRef}
+          triggerRef={chipRef.current != null ? chipRef : consentButtonRef}
         />
       )}
       {editOpen && (
@@ -309,7 +378,11 @@ export default function ScheduleCard({ schedule, projectName, consentEnabled }: 
           open={editOpen}
           onOpenChange={setEditOpen}
           schedule={schedule}
-          triggerRef={editButtonRef as React.MutableRefObject<HTMLButtonElement | null>}
+          triggerRef={
+            chipRef.current != null
+              ? chipRef
+              : (editButtonRef as React.MutableRefObject<HTMLButtonElement | null>)
+          }
         />
       )}
       <DeleteSchedule

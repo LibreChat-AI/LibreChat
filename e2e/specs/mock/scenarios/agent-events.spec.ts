@@ -102,7 +102,9 @@ test.describe('agent events', () => {
       watch: false,
       group: { by: 'item' },
     });
-    await expect(card.getByTestId('event-group-summary')).toHaveText('One chat per pull request');
+    await expect(card.locator('[data-step="conversation"]')).toContainText(
+      'One chat per pull request',
+    );
 
     /**
      * The card's menu stays open behind a dialog it opened and closes a moment after a click

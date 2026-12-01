@@ -5,10 +5,11 @@ import {
   createModels,
   createMethods,
   createWatches,
+  createEventLogs,
   createConnections,
   createSubscriptions,
 } from '@librechat/data-schemas';
-import type { Connections, Subscriptions, Watches } from '@librechat/data-schemas';
+import type { Connections, EventLogs, Subscriptions, Watches } from '@librechat/data-schemas';
 import type { Connection, Subscription } from 'librechat-data-provider';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { Payload } from './fixtures.helper';
@@ -503,5 +504,110 @@ describe('a subscription that starts no conversation of its own', () => {
     const [envelope] = await queued();
     expect(envelope).toMatchObject({ mode: 'continue' });
     expect(conversationOf(envelope)).toBe('convo_watching');
+  });
+});
+
+describe('the first burst of a grouped conversation, gathered by a window', () => {
+  /** The trigger store's own join-only enqueue. */
+  const join: NonNullable<RouteDeps['join']> = async (envelope, options) => {
+    const prepared = prepareAgentTriggerDelivery(envelope, options);
+    const result = await runAsSystem(() => methods.joinAgentTriggerBatch(prepared));
+    return result.joined
+      ? { joined: true, replayed: result.replayed, deliveryKey: result.delivery.deliveryKey }
+      : { joined: false };
+  };
+  let log: EventLogs;
+  /** The router as ingress wires it: claims, the join-only enqueue and the event log. */
+  const routed = (overrides: Partial<RouteDeps> = {}) => route({ join, log, ...overrides });
+  const windowed = (connection: Connection, occurrences: Occurrence[], digest: string) => ({
+    ...delivery(connection, occurrences, digest),
+    window: { defaultMs: 4_000, maxMs: 60_000 },
+  });
+  const modes = async () => (await queued()).map((envelope) => envelope.mode);
+  const DUPLICATE = { enqueued: 0, duplicates: 1, skipped: {} };
+
+  beforeEach(async () => {
+    log = createEventLogs(mongoose);
+    await mongoose.models.AgentEventLog?.deleteMany({});
+  });
+
+  /** A review that starts the conversation and the checks that join its start. */
+  async function burst(connection: Connection) {
+    await routed()(windowed(connection, review(), 'a'));
+    const joined = await routed()(windowed(connection, suite(), 'b'));
+    expect(joined).toEqual({ enqueued: 1, duplicates: 0, skipped: {} });
+    const rows = await mongoose.models.AgentTriggerDelivery.find({})
+      .sort({ _id: 1 })
+      .lean<Array<{ status: string }>>();
+    expect(rows.map((row) => row.status)).toEqual(['pending', 'batched']);
+  }
+
+  it('joins the start, and counts the same event delivered again as a duplicate', async () => {
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+    await burst(connection);
+    expect(await routed()(windowed(connection, suite(), 'b'))).toEqual(DUPLICATE);
+    expect(await modes()).toEqual(['fire', 'fire']);
+  });
+
+  it('counts it as a duplicate once its batch has run and settled', async () => {
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+    await burst(connection);
+    await mongoose.models.AgentTriggerDelivery.updateMany({}, { $set: { status: 'succeeded' } });
+    expect(await routed()(windowed(connection, suite(), 'b'))).toEqual(DUPLICATE);
+    expect(await modes()).toEqual(['fire', 'fire']);
+  });
+
+  it('counts it as a duplicate after the instructions were edited', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { group: { by: 'item' } });
+    await burst(connection);
+    const edited = await subscriptions.update(subscription.id, OWNER, { prompt: 'Summarise.' });
+    expect(edited.ok).toBe(true);
+    expect(await routed()(windowed(connection, suite(), 'b'))).toEqual(DUPLICATE);
+    expect(await modes()).toEqual(['fire', 'fire']);
+  });
+
+  it('counts it as a duplicate once gathering is turned off', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { group: { by: 'item' } });
+    await burst(connection);
+    const edited = await subscriptions.update(subscription.id, OWNER, { window: { ms: 0 } });
+    expect(edited.ok).toBe(true);
+    expect(await routed()(windowed(connection, suite(), 'b'))).toEqual(DUPLICATE);
+    expect(await modes()).toEqual(['fire', 'fire']);
+  });
+
+  it('counts it as a duplicate once the subscription stops grouping', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { group: { by: 'item' }, watch: true });
+    await burst(connection);
+    const edited = await subscriptions.update(subscription.id, OWNER, { group: null });
+    expect(edited.ok).toBe(true);
+    // The chat it started now follows the pull request as any watching chat does.
+    const again = await routed()(windowed(connection, suite(), 'b'));
+    expect(again).toMatchObject({ enqueued: 0, duplicates: 1 });
+    expect(await modes()).toEqual(['fire', 'fire']);
+  });
+
+  it('does not join an event it continued already, when that event is delivered again', async () => {
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+    await routed()(windowed(connection, review(), 'a'));
+    // The checks came where nothing could be joined, and continued the conversation.
+    await routed({ join: undefined })(windowed(connection, suite(), 'b'));
+    expect(await routed()(windowed(connection, suite(), 'b'))).toEqual(DUPLICATE);
+    expect(await modes()).toEqual(['fire', 'continue']);
+  });
+
+  it('gathers no event about another item into the start of a wider group', async () => {
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'single' } });
+    await routed()(windowed(connection, review(42), 'a'));
+    // A review on another pull request is its own turn, told as about that pull request.
+    const other = await routed()(windowed(connection, review(7, REPOSITORY_ID + 1), 'b'));
+    expect(other).toEqual({ enqueued: 1, duplicates: 0, skipped: {} });
+    expect(await modes()).toEqual(['fire', 'continue']);
   });
 });

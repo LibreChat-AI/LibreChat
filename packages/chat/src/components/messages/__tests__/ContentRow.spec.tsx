@@ -3,10 +3,12 @@
  */
 import { render, screen, within } from '@testing-library/react';
 import { ContentTypes, EModelEndpoint } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Agent, TConversation, TMessage } from 'librechat-data-provider';
 import type { ContentPartsSlotProps, MessagePartsHost } from '../../../react/host';
 import type { MessagesHost } from '../../../react/messages/host';
 import type { ContentRowProps } from '../ContentRow';
+import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { MessagesHostProvider } from '../../../react/messages/host';
 import { useAuthorContext } from '../../../react/messages/author';
@@ -16,6 +18,12 @@ import { renderContentParts } from '../../contentRenderer';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { MessageContext } from '../../../react/message';
 import ContentRow from '../ContentRow';
+
+/** A subagent's wake-up row looks its child up in the parent's index; this one lists none. */
+jest.mock('../../../react/subagents/parents', () => ({
+  ...jest.requireActual('../../../react/subagents/parents'),
+  useParentSubagents: () => ({ byThreadId: new Map() }),
+}));
 
 jest.mock('../../contentRenderer', () => ({
   renderContentParts: jest.fn(() => <span data-testid="package-content" />),
@@ -43,6 +51,12 @@ const reply = {
     { type: ContentTypes.ERROR, error: 'boom', agentId: 'agent_lane' },
   ],
 } as TMessage;
+
+/** Every parts-host member a wake-up card reads, with the row's own content-parts spy kept. */
+function fullParts(): Partial<MessagePartsHost> {
+  const { renderContentParts: _unused, ...members } = createMessagePartsHost();
+  return members;
+}
 
 /** What a part rendered inside the row reads from the row's contexts. */
 function PartProbe() {
@@ -76,27 +90,29 @@ function renderRow(
     ...messages,
   });
   render(
-    <MessagesHostProvider host={messagesHost}>
-      <MessagePartsHostProvider host={partsHost}>
-        <ContentRow
-          message={reply}
-          conversation={conversation}
-          index={0}
-          label="Research Agent"
-          iconData={{ endpoint: EModelEndpoint.agents, model: 'gpt-x' }}
-          hasConfiguredSender={false}
-          isLast={true}
-          isLatestMessage={true}
-          isSubmitting={false}
-          edit={false}
-          enterEdit={jest.fn()}
-          hasParallelContent={false}
-          fullWidth={false}
-          toolbar={<button type="button">Copy to clipboard</button>}
-          {...props}
-        />
-      </MessagePartsHostProvider>
-    </MessagesHostProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MessagesHostProvider host={messagesHost}>
+        <MessagePartsHostProvider host={partsHost}>
+          <ContentRow
+            message={reply}
+            conversation={conversation}
+            index={0}
+            label="Research Agent"
+            iconData={{ endpoint: EModelEndpoint.agents, model: 'gpt-x' }}
+            hasConfiguredSender={false}
+            isLast={true}
+            isLatestMessage={true}
+            isSubmitting={false}
+            edit={false}
+            enterEdit={jest.fn()}
+            hasParallelContent={false}
+            fullWidth={false}
+            toolbar={<button type="button">Copy to clipboard</button>}
+            {...props}
+          />
+        </MessagePartsHostProvider>
+      </MessagesHostProvider>
+    </QueryClientProvider>,
   );
   return renderContentParts;
 }
@@ -148,6 +164,63 @@ describe('ContentRow', () => {
     const body = document.querySelector('.message-content');
     expect(body?.textContent).toBe('Line one\nLine two');
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('draws a background task’s wake-up as a system turn with the package’s card', () => {
+    jest.mocked(renderContentParts).mockClear();
+    const payload = [
+      {
+        background_task_id: 'bg-1',
+        tool_call_id: 'call-1',
+        tool: 'bash_tool',
+        status: 'completed',
+        result: 'done',
+      },
+    ];
+    const wakeup = {
+      ...reply,
+      messageId: 'wake-1',
+      isCreatedByUser: true,
+      content: undefined,
+      text: `A background tool task has finished. Continue using its durable result below.\n${JSON.stringify(payload)}`,
+    };
+    const hostRenderer = renderRow({ message: wakeup as TMessage }, fullParts(), undefined, {
+      renderWakeup: undefined,
+    });
+
+    expect(hostRenderer).not.toHaveBeenCalled();
+    expect(jest.mocked(renderContentParts)).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { level: 2, name: 'System' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Background task finished' })).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('durable result');
+    expect(document.querySelector('.message-content')).toBeNull();
+  });
+
+  it('draws a subagent’s wake-up in its outlined row with the host’s card when it names one', () => {
+    const payload = {
+      background_task_id: 'task-1',
+      subagent_thread_id: 'thread-1',
+      subagent_type: 'self',
+      status: 'completed',
+      result: 'All clear.',
+    };
+    const wakeup = {
+      ...reply,
+      messageId: 'wake-2',
+      isCreatedByUser: true,
+      content: undefined,
+      text: `A detached subagent task has completed. Continue the parent task using its durable result below.\n${JSON.stringify(payload)}`,
+    };
+    const renderWakeup = jest.fn(() => <span data-testid="host-wakeup" />);
+    renderRow({ message: wakeup as TMessage }, fullParts(), undefined, { renderWakeup });
+
+    expect(screen.getByTestId('host-wakeup')).toBeInTheDocument();
+    expect(renderWakeup).toHaveBeenCalledWith({
+      display: expect.objectContaining({ kind: 'subagent' }),
+      conversationId: 'convo-1',
+    });
+    expect(screen.queryByRole('heading', { level: 2, name: 'System' })).not.toBeInTheDocument();
+    expect(document.querySelector('.message-content')).toBeNull();
   });
 
   it('leaves the package renderer alone when the host names its own', () => {

@@ -1,6 +1,6 @@
 import { useState, type ReactNode, useId } from 'react';
-import { CalendarClock, Plus } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { CalendarClock, LayoutList, Plus } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Button, EmptyState, FilterInput, Spinner, TooltipAnchor } from '@librechat/client';
 import { PanelContent, PanelHeader, UsageRing, VirtualGrid } from '~/components/ui';
@@ -203,6 +203,19 @@ export default function SchedulePanel() {
              spreading them across the row. */
           <div className="flex shrink-0 items-center gap-2">
             {usage}
+            <TooltipAnchor
+              description={localize('com_ui_automations_open')}
+              side="bottom"
+              render={
+                <Link
+                  to="/automations"
+                  aria-label={localize('com_ui_automations_open')}
+                  className="text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-text-primary inline-flex size-8 shrink-0 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-hidden"
+                >
+                  <LayoutList className="size-4" aria-hidden="true" />
+                </Link>
+              }
+            />
             {hasCreateAccess && (
               <TooltipAnchor
                 description={localize('com_ui_schedule_new')}

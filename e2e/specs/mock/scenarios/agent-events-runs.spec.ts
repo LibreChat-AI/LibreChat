@@ -202,6 +202,50 @@ test.describe('agent events that start runs', () => {
     await expect(events.getByTestId('event-card')).toBeFocused();
   });
 
+  test('a grouped conversation begins with its whole first burst in one turn @scenario:event-group-first-burst-one-turn', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events group burst');
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      window: { ms: 4000 },
+      group: { by: 'item' },
+    });
+    await allowTools(request, token, subscription.id);
+    const conversations = await conversationIds(staged.userId);
+
+    /** The review starts the pull request's conversation; the comment and the checks arrive
+     *  before the window closes and join that start instead of waiting to continue it. */
+    for (const [event, payload] of [
+      ['pull_request_review', review(52, 5201)],
+      ['pull_request_review_comment', reviewComment(52, 5202)],
+      ['check_suite', checks(52, 5203)],
+    ] as const) {
+      const answer = await deliver(request, event, payload);
+      expect(answer.status).toBe(202);
+      expect(answer.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    }
+    await drained(subscription.id);
+
+    /** One conversation, one run, and its one turn names all three events. */
+    const after = await conversationIds(staged.userId);
+    expect(after).toHaveLength(conversations.length + 1);
+    const started = after.filter((id) => !conversations.includes(id))[0];
+    await settled(request, token, subscription.id, ['success']);
+    await page.goto(`/c/${encodeURIComponent(started)}`);
+    await expect(page.getByText(`3 events on ${REPO}#52`, { exact: true })).toBeAttached();
+    await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(1);
+    expect(await thread(started)).toEqual({ count: 2, settled: true });
+  });
+
   test("the instructions' placeholders are filled in with the event's values, and a name nothing fills is left as written @scenario:event-placeholders-filled-in", async ({
     page,
     request,
@@ -283,7 +327,7 @@ test.describe('agent events that start runs', () => {
     await settled(request, token, subscription.id, ['success']);
     expect(await conversationIds(staged.userId)).toHaveLength(before.length + 1);
     const region = await openEvents(page, staged.agent.name);
-    await expect(region.getByTestId('event-conditions')).toHaveText(
+    await expect(region.locator('[data-step="conditions"]')).toContainText(
       'Runs only when its condition holds',
     );
   });

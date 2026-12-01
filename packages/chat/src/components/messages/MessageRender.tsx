@@ -19,6 +19,7 @@ import { renderMessageBody } from './MessageBody';
 import MessageFooter from './MessageFooter';
 import HoverButtons from './HoverButtons';
 import EventOrigin from './EventOrigin';
+import { renderWakeup } from './Wakeup';
 import MessageRow from './MessageRow';
 import WakeupRow from './WakeupRow';
 
@@ -248,7 +249,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
         {!event &&
           !showOwnerText &&
           (wakeupDisplay != null && !edit
-            ? host.renderWakeup({
+            ? (host.renderWakeup ?? renderWakeup)({
                 display: wakeupDisplay,
                 conversationId: conversation?.conversationId,
               })
