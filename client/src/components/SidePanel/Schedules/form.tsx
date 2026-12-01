@@ -143,7 +143,7 @@ export default function useScheduleForm({
     fetchNextPage: fetchMoreProjects,
     isFetchingNextPage: isFetchingMoreProjects,
     isError: isProjectsError,
-    refetch: refetchProjects,
+    retry: retryProjects,
   } = useChatProjectPicker(true);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   useDrainPages({
@@ -501,7 +501,7 @@ export default function useScheduleForm({
       /** A page failed, the first or a later one: the picker stops draining, so it needs a
        *  way to ask again, for the page that failed. */
       failed: isProjectsError,
-      retry: () => void (hasMoreProjects === true ? fetchMoreProjects() : refetchProjects()),
+      retry: retryProjects,
       retrying: isFetchingMoreProjects,
     },
     frequencyOptions,

@@ -186,6 +186,7 @@ const renderPage = (schedule?: TSchedule, onLeave = jest.fn(), extra?: ReactNode
 describe('SchedulePage', () => {
   afterEach(() => {
     jest.clearAllMocks();
+    jest.restoreAllMocks();
     mockCanWrite = true;
     mockConsent = false;
     mockCreating = false;
@@ -234,10 +235,23 @@ describe('SchedulePage', () => {
   it('offers to ask again for projects when a later page of them failed', async () => {
     const user = userEvent.setup();
     mockProjectsFailed = true;
+    /* The failed request was the next page, as the query state records it. */
+    jest
+      .spyOn(QueryClient.prototype, 'getQueryState')
+      .mockReturnValue({ fetchMeta: { fetchMore: { direction: 'forward' } } } as never);
     renderPage(stored);
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_projects_load_error');
     await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(mockFetchProjects).toHaveBeenCalled();
+  });
+
+  it('asks again for the whole list when a refresh failed while a later page remains', async () => {
+    const user = userEvent.setup();
+    mockProjectsFailed = true;
+    renderPage(stored);
+    await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(mockRefetchProjects).toHaveBeenCalled();
+    expect(mockFetchProjects).not.toHaveBeenCalled();
   });
 
   it('locks the fields while a new schedule is being created', () => {

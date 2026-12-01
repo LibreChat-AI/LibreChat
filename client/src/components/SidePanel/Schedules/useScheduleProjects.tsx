@@ -1,5 +1,7 @@
 import { useMemo } from 'react';
 import { Folder } from 'lucide-react';
+import { QueryKeys } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
 import type { TChatProject } from 'librechat-data-provider';
 import type { OptionWithIcon } from '~/common';
 import { useProjectsInfiniteQuery } from '~/data-provider';
@@ -20,7 +22,26 @@ function useLoadedProjects(enabled: boolean) {
     [data?.pages],
   );
   const hasNextPage = data?.pages[data.pages.length - 1]?.nextCursor != null;
-  return { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch };
+  const queryClient = useQueryClient();
+  /** Asks again for what failed: the next page, or the pages already shown when it was a
+   *  refresh of them that failed. */
+  const retry = () => {
+    const meta: { fetchMore?: { direction?: string } } | undefined = queryClient.getQueryState([
+      QueryKeys.projects,
+      PROJECT_LIST_PARAMS,
+    ])?.fetchMeta;
+    void (meta?.fetchMore?.direction === 'forward' ? fetchNextPage() : refetch());
+  };
+  return {
+    projects,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoading,
+    isError,
+    refetch,
+    retry,
+  };
 }
 
 /**
@@ -52,13 +73,13 @@ export interface ChatProjectPicker {
   isFetchingNextPage: boolean;
   isLoading: boolean;
   isError: boolean;
-  /** Asks for the first page again, when it is the one that failed. */
-  refetch: () => void;
+  /** Asks again for the request that failed, a refresh or the next page. */
+  retry: () => void;
 }
 
 /** Picker-shaped projects for the schedule dialog's single combobox. */
 export function useChatProjectPicker(enabled = true): ChatProjectPicker {
-  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch } =
+  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError, retry } =
     useLoadedProjects(enabled);
 
   /** One pass builds both the option list and the name lookup the display value reads. */
@@ -84,6 +105,6 @@ export function useChatProjectPicker(enabled = true): ChatProjectPicker {
     isFetchingNextPage,
     isLoading,
     isError,
-    refetch,
+    retry,
   };
 }
