@@ -402,6 +402,63 @@ test('the keyboard adds a turn from the gap and deletes it from the row @scenari
   await expect(messagesView(page).getByText('Typed with the keyboard')).toHaveCount(0);
 });
 
+test('the add control hides again after Cancel once the pointer leaves @scenario:playground-ui-insertion', async ({
+  page,
+}) => {
+  await open(page);
+  await enterPlayground(page);
+  const add = messagesView(page).locator('[id^="playground-add-"]').first();
+  const wrapper = add.locator('xpath=..');
+  await add.hover();
+  await expect(wrapper).toHaveCSS('opacity', '1');
+  await add.click();
+  const editor = page.getByRole('form', { name: 'Add message' });
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await page.mouse.move(2, 2);
+  await expect(wrapper).toHaveCSS('opacity', '0');
+});
+
+test('the add control hides again after Save once the pointer leaves @scenario:playground-ui-insertion', async ({
+  page,
+}) => {
+  await open(page);
+  await enterPlayground(page);
+  const add = messagesView(page).locator('[id^="playground-add-"]').first();
+  await add.click();
+  const editor = page.getByRole('form', { name: 'Add message' });
+  await editor.getByRole('textbox').fill('Pointer note');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(messagesView(page).getByText('Pointer note', { exact: true })).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await page.mouse.move(2, 2);
+  for (const control of await messagesView(page).locator('[id^="playground-add-"]').all()) {
+    await expect(control.locator('xpath=..')).toHaveCSS('opacity', '0');
+  }
+});
+
+test('the keyboard gets the add control back after Escape and sees it @scenario:playground-ui-keyboard', async ({
+  page,
+}) => {
+  await open(page);
+  await enterPlayground(page);
+  await page.mouse.move(2, 2);
+  const row = messagesView(page).locator('.message-render').first();
+  await row.getByRole('button', { name: 'Delete message' }).focus();
+  await page.keyboard.press('Tab');
+  const add = messagesView(page).locator('[id^="playground-add-"]').first();
+  await expect(add).toBeFocused();
+  await expect(add.locator('xpath=..')).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Enter');
+  const editor = page.getByRole('form', { name: 'Add message' });
+  await expect(editor.getByRole('textbox')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await expect(add.locator('xpath=..')).toHaveCSS('opacity', '1');
+});
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 

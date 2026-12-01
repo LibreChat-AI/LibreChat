@@ -152,14 +152,14 @@ export default function Gap({
           className={cn(
             'bg-border-light absolute inset-x-0 top-1/2 h-px opacity-0',
             'transition-opacity duration-150 motion-reduce:transition-none',
-            'group-focus-within/gap:opacity-100 group-hover/gap:opacity-100',
+            'group-hover/gap:opacity-100 group-has-[:focus-visible]/gap:opacity-100',
             '[@media(hover:none)]:opacity-0',
           )}
         />
         <div
           className={cn(
             'relative opacity-0 transition-opacity duration-150 motion-reduce:transition-none',
-            'group-focus-within/gap:opacity-100 group-hover/gap:opacity-100',
+            'group-hover/gap:opacity-100 group-has-[:focus-visible]/gap:opacity-100',
             '[@media(hover:none)]:opacity-70',
             editor && shown,
           )}
