@@ -364,6 +364,18 @@ describe('PromptDialog', () => {
       expect(mockAddPrompt.mock.calls[0][0].prompt.prompt).toBe('Older text plus');
     });
 
+    it('asks before a picked version replaces unsaved text', async () => {
+      mount('g1');
+      const text = () => screen.getByLabelText(/^com_ui_prompt_text\*?$/);
+      await userEvent.type(text(), ' draft');
+      await userEvent.click(screen.getByRole('radio', { name: /^com_ui_versions$/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_version_var:1' }));
+      expect(await screen.findByText('com_ui_prompt_replace_title')).toBeInTheDocument();
+      expect(text()).toHaveValue('Summarize {{topic}} draft');
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_prompt_replace_confirm' }));
+      expect(text()).toHaveValue('Older text');
+    });
+
     it('keeps edits behind the leave prompt when closed', async () => {
       const { onClose } = mount('g1');
       await userEvent.type(screen.getByLabelText(/com_ui_name/), '-x');

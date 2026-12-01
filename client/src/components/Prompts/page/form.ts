@@ -132,12 +132,24 @@ export default function usePromptForm({
 
   useSaveShortcut(formRef, !readOnly);
 
-  const onSelect = (index: number) => {
+  const open = (index: number) => {
     setSelectionIndex(index);
     const version = prompts[index];
     if (version != null) {
       resetField('prompt', { defaultValue: version.prompt });
     }
+  };
+  /** A version picked while the text holds unsaved edits, waiting for the person to agree
+   *  to replace them. */
+  const [replacing, setReplacing] = useState<number | null>(null);
+  const onSelect = (index: number) => {
+    const version = prompts[index];
+    const unsaved = methods.getFieldState('prompt').isDirty;
+    if (unsaved && version != null && version.prompt !== methods.getValues('prompt')) {
+      setReplacing(index);
+      return;
+    }
+    open(index);
   };
 
   let state: SaveState = 'saved';
@@ -186,6 +198,17 @@ export default function usePromptForm({
     }),
     saveThen,
     onSelect,
+    /** Asks before a picked version replaces unsaved text. */
+    replace: {
+      open: replacing != null,
+      confirm: () => {
+        if (replacing != null) {
+          open(replacing);
+        }
+        setReplacing(null);
+      },
+      cancel: () => setReplacing(null),
+    },
     setSelectionIndex,
     reset: () => reset(values),
     dismissFailed: () => setFailed(false),

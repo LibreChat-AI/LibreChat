@@ -31,6 +31,7 @@ import usePromptForm from './form';
 import Settings from './Settings';
 import Loading from './Loading';
 import History from './History';
+import Replace from './Replace';
 import Fields from './Fields';
 import Menu from './Menu';
 import Body from './Body';
@@ -361,6 +362,7 @@ function PromptForm({
           />
         </SaveBar>
       )}
+      <Replace open={f.replace.open} onConfirm={f.replace.confirm} onCancel={f.replace.cancel} />
     </FormProvider>
   );
 }

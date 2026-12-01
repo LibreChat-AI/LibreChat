@@ -13,6 +13,7 @@ import Variables from '~/components/Prompts/page/Variables';
 import { usePromptsHost } from '~/components/Prompts/host';
 import Settings from '~/components/Prompts/page/Settings';
 import History from '~/components/Prompts/page/History';
+import Replace from '~/components/Prompts/page/Replace';
 import Fields from '~/components/Prompts/page/Fields';
 import { useGetPromptGroup } from '~/data-provider';
 import { useHasAccess, useLocalize } from '~/hooks';
@@ -297,6 +298,11 @@ function PromptEditForm({
               />
             )}
           </form>
+          <Replace
+            open={f.replace.open}
+            onConfirm={f.replace.confirm}
+            onCancel={f.replace.cancel}
+          />
         </FormProvider>
       }
       leftButtons={
