@@ -39,6 +39,7 @@ describe('Discord deployment policy', () => {
       flowLifetimeMs: 600_000,
       botPermissions: '0',
       applicationClaimTtlMs: 60_000,
+      commandRecreationTtlMs: 60_000,
       gateway: { enabled: gateway },
       nativeReviews,
     });
