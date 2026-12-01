@@ -24,6 +24,8 @@ export * from './events/subject';
 export * from './events/reconcile';
 export { createRedeliverer } from './events/redeliver';
 export type { Redeliverer, RedeliverDeps } from './events/redeliver';
+export { createRenewer } from './events/renew';
+export type { Renewer, RenewerDeps, RenewPass } from './events/renew';
 export * from './events/handlers';
 export * from './events/setup';
 export * from './events/sources';
