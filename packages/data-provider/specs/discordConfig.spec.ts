@@ -20,7 +20,7 @@ describe('Discord deployment policy', () => {
     expect(channelConfigSchema.parse({ discord }).discord).toEqual({
       enabled,
       requestTimeoutMs: 10_000,
-      maxResponseBytes: 65_536,
+      maxResponseBytes: 4_194_304,
       applicationClaimTtlMs: 60_000,
       gateway: { enabled: gateway },
       nativeReviews,

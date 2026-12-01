@@ -1431,7 +1431,7 @@ export const discordChannelConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
     requestTimeoutMs: z.number().int().min(1000).max(30_000).default(10_000),
-    maxResponseBytes: z.number().int().min(1024).max(262_144).default(65_536),
+    maxResponseBytes: z.number().int().min(1024).max(16_777_216).default(4_194_304),
     applicationClaimTtlMs: z.number().int().min(1000).max(3_600_000).default(60_000),
     gateway: z
       .object({ enabled: z.boolean().default(false) })
