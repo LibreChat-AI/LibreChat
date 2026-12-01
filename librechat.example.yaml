@@ -1157,7 +1157,9 @@ endpoints:
   #   events:
   #     enabled: true # default false
   #     # The GitHub App registered for this deployment: one app, one webhook secret, one webhook
-  #     # URL (<DOMAIN_SERVER>/api/agents/events/in/github). Every credential is an environment
+  #     # URL (<DOMAIN_SERVER>/api/agents/events/in/github). Read access to pull requests, issues,
+  #     # checks and metadata receives events; a subscription that replies where the event came
+  #     # from also needs write access to issues and pull requests. Every credential is an environment
   #     # variable reference like ${NAME}, never the value; anything else fails validation.
   #     github:
   #       appId: "${GITHUB_EVENTS_APP_ID}" # the app's ID or its client ID

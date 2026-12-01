@@ -1356,3 +1356,98 @@ describe('createApp repository', () => {
     expect(JSON.stringify(error)).not.toContain(MARKER);
   });
 });
+
+describe('createApp comment', () => {
+  /** GitHub answering a comment with `answer`; every request it took, body and all. */
+  function poster(answer: (attempt: number) => Response) {
+    const posts: Array<{ url: string; body: unknown; auth: string }> = [];
+    let issued = 0;
+    const fetch: PullRequestFetch = async (input, init) => {
+      if (init?.method === 'POST' && input.endsWith('/access_tokens')) {
+        issued += 1;
+        return json(
+          { token: `ghs_token${issued}`, expires_at: new Date(START + HOUR).toISOString() },
+          201,
+        );
+      }
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      posts.push({ url: input, body: JSON.parse(String(init?.body)), auth });
+      return answer(posts.length);
+    };
+    const app = createApp(
+      { id: 'Iv1.example', key: KEY, host: 'github.com', timeoutMs: 10_000 },
+      { fetch, now: () => START },
+    );
+    return { app, posts };
+  }
+
+  it("posts on the pull request's conversation by the repository's id, as the installation", async () => {
+    const { app, posts } = poster(() => json({ id: 1 }, 201));
+    const posted = await app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'Looks right.');
+    expect(posted).toEqual({ ok: true, value: true });
+    expect(posts).toEqual([
+      {
+        url: 'https://api.github.com/repositories/7001/issues/42/comments',
+        body: { body: 'Looks right.' },
+        auth: 'Bearer ghs_token1',
+      },
+    ]);
+  });
+
+  it("posts under a review comment's thread when the event was one", async () => {
+    const { app, posts } = poster(() => json({ id: 2 }, 201));
+    await app.comment(INSTALLATION, { repo: 7001, number: 42, thread: 3200 }, 'Fixed.');
+    expect(posts[0].url).toBe(
+      'https://api.github.com/repositories/7001/pulls/42/comments/3200/replies',
+    );
+  });
+
+  it('is refused without write access, and finds nothing for an item that is gone', async () => {
+    const forbidden = poster(() => json({ message: MARKER }, 403));
+    expect(await forbidden.app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x')).toEqual({
+      ok: false,
+      error: { code: 'forbidden' },
+    });
+    const missing = poster(() => json({ message: MARKER }, 404));
+    expect(await missing.app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x')).toEqual({
+      ok: false,
+      error: { code: 'missing' },
+    });
+  });
+
+  it('exchanges a fresh token once when GitHub no longer takes the held one', async () => {
+    const { app, posts } = poster((attempt) =>
+      attempt === 1 ? json({}, 401) : json({ id: 3 }, 201),
+    );
+    expect(await app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x')).toEqual({
+      ok: true,
+      value: true,
+    });
+    expect(posts.map(({ auth }) => auth)).toEqual(['Bearer ghs_token1', 'Bearer ghs_token2']);
+  });
+
+  it('pauses the installation when GitHub limits it, and asks nothing until the wait is over', async () => {
+    const { app, posts } = poster(() => json({}, 429, { 'retry-after': '30' }));
+    const posted = await app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x');
+    expect(posted).toMatchObject({ ok: false, error: { code: 'limited' } });
+    const again = await app.comment(INSTALLATION, { repo: 7001, number: 43 }, 'y');
+    expect(again).toMatchObject({ ok: false, error: { code: 'limited' } });
+    expect(posts).toHaveLength(1);
+  });
+
+  it('asks nothing for a target that does not read as ids', async () => {
+    const { app, posts } = poster(() => json({ id: 4 }, 201));
+    expect(await app.comment(INSTALLATION, { repo: 0, number: 42 }, 'x')).toEqual({
+      ok: false,
+      error: { code: 'missing' },
+    });
+    expect(posts).toEqual([]);
+  });
+
+  it('rejects with the status alone when GitHub answers an error it does not explain', async () => {
+    const { app } = poster(() => json({ message: MARKER }, 500));
+    const error = await app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x').catch((e) => e);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect(JSON.stringify(error)).not.toContain(MARKER);
+  });
+});

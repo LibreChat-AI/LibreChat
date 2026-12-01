@@ -252,6 +252,23 @@ export interface AgentQueuedTurnMethods {
       availableAt: Date;
     },
   ) => Promise<boolean>;
+  /**
+   * Ends an admission that stayed indeterminate past `startedBefore` (no late
+   * receipt can still arrive for it). The row becomes an ordinary dead row,
+   * failure `ADMISSION_UNCONFIRMED`: it no longer fences the lane, it is never
+   * re-sent, and its owner can dismiss it. Only the reconciliation claim holder
+   * may expire it. `true` when this call expired the row.
+   */
+  expireAgentQueuedTurnAdmission: (
+    input: AgentQueuedTurnConversationScope & {
+      queuedTurnId: string;
+      deliveryKey: string;
+      claimId: string;
+      claimBy: string;
+      startedBefore: Date;
+      settledAt: Date;
+    },
+  ) => Promise<boolean>;
   reserveAgentQueuedTurnDelivery: (
     input: AgentQueuedTurnConversationScope & {
       queuedTurnId: string;
@@ -1697,6 +1714,66 @@ export function createAgentQueuedTurnMethods(
           reconciliationClaimId: 1,
           reconciliationClaimBy: 1,
           reconciliationClaimUntil: 1,
+        },
+      },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async function expireAgentQueuedTurnAdmission(
+    input: AgentQueuedTurnConversationScope & {
+      queuedTurnId: string;
+      deliveryKey: string;
+      claimId: string;
+      claimBy: string;
+      startedBefore: Date;
+      settledAt: Date;
+    },
+  ): Promise<boolean> {
+    if (
+      !Number.isFinite(input.startedBefore.getTime()) ||
+      !Number.isFinite(input.settledAt.getTime())
+    ) {
+      throw new TypeError('Agent queued turn admission expiry is invalid');
+    }
+    const result = await Turn().updateOne(
+      {
+        ...conversationScope(input),
+        _id: input.queuedTurnId,
+        deliveryKey: requireBoundedString(input.deliveryKey, 128),
+        status: { $in: ['claimed', 'dead'] },
+        'terminalReceipt.failure.code': 'ADMISSION_INDETERMINATE',
+        admissionStartedAt: { $lte: input.startedBefore },
+        reconciliationClaimId: requireBoundedString(input.claimId, 128),
+        reconciliationClaimBy: requireBoundedString(input.claimBy, 256),
+      },
+      {
+        $set: {
+          status: 'dead',
+          terminalReceipt: {
+            outcome: 'dead',
+            settledAt: input.settledAt,
+            failure: {
+              code: 'ADMISSION_UNCONFIRMED',
+              message: 'The queued turn could not be confirmed as delivered',
+            },
+          },
+        },
+        $unset: {
+          activeSlot: 1,
+          admissionSlot: 1,
+          claimId: 1,
+          claimBy: 1,
+          claimUntil: 1,
+          admissionId: 1,
+          admissionStartedAt: 1,
+          admissionEffectivePredecessorCreatedAt: 1,
+          admissionLineagePredecessorId: 1,
+          admissionProtocolVersion: 1,
+          reconciliationAvailableAt: 1,
+          reconciliationClaimId: 1,
+          reconciliationClaimBy: 1,
+          reconciliationAttempts: 1,
         },
       },
     );
@@ -3187,6 +3264,7 @@ export function createAgentQueuedTurnMethods(
     findQueuedTurnsNeedingDelivery,
     claimQueuedTurnsForAdmissionReconciliation,
     deferAgentQueuedTurnAdmissionReconciliation,
+    expireAgentQueuedTurnAdmission,
     reserveAgentQueuedTurnDelivery,
     markQueuedTurnScheduled,
     confirmAgentQueuedTurnSourceHandoff,

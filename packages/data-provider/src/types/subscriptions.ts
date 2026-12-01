@@ -136,6 +136,12 @@ export interface SubscriptionShape {
    * know them, which refuses a subscription that sets any.
    */
   conditions?: boolean;
+  /**
+   * Whether a subscription may ask for its run's answer to be posted back where the event came
+   * from (`after: [{ kind: 'reply' }]`). Absent from a server that does not post replies, which
+   * refuses a subscription that asks for one.
+   */
+  reply?: boolean;
 }
 
 /**
@@ -153,6 +159,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     window: true,
     watch: true,
     conditions: true,
+    reply: true,
   },
   webhook: {
     filters: ['types'],
@@ -162,6 +169,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     window: false,
     watch: false,
     conditions: true,
+    reply: false,
   },
   // An issue tracker's events name a team, labels and a workflow state, and the member or app
   // that caused them. `write` is a full member of the workspace, as Linear answers it. Its
@@ -174,6 +182,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     window: false,
     watch: false,
     conditions: true,
+    reply: true,
   },
 };
 
@@ -225,6 +234,26 @@ export const subscriptionWindowSchema = z
   .strict();
 export type SubscriptionWindow = z.infer<typeof subscriptionWindowSchema>;
 
+/**
+ * What happens once a run has ended, in order. `reply` posts the run's answer back where the
+ * event came from: a comment on the pull request or issue, or the answer in a Linear agent
+ * session. A later `handoff` starts another subscription's agent with the answer
+ * (`{ kind: 'handoff'; subscription: string }`); nothing else about the stored shape changes.
+ */
+export const subscriptionActionKinds = ['reply'] as const;
+export type SubscriptionActionKind = (typeof subscriptionActionKinds)[number];
+
+export const subscriptionActionSchema = z
+  .object({ kind: z.enum(subscriptionActionKinds) })
+  .strict();
+export type SubscriptionAction = z.infer<typeof subscriptionActionSchema>;
+
+/** At most one of each kind. */
+export const subscriptionAfterSchema = z
+  .array(subscriptionActionSchema)
+  .max(subscriptionActionKinds.length)
+  .refine((actions) => new Set(actions.map((action) => action.kind)).size === actions.length);
+
 export const subscriptionCreateSchema = z
   .object({
     connection: z.string().trim().min(1).max(SUBSCRIPTION_ID_MAX_LENGTH),
@@ -241,6 +270,8 @@ export const subscriptionCreateSchema = z
      * A server that offers none stores none.
      */
     group: subscriptionGroupSchema.optional(),
+    /** Left out, nothing happens after a run beyond its conversation. */
+    after: subscriptionAfterSchema.optional(),
     prompt: z.string().trim().min(1).max(SUBSCRIPTION_PROMPT_MAX_LENGTH),
     /** Left out, the deployment's rule is stored with the subscription. */
     actors: z.enum(subscriptionActors).optional(),
@@ -269,6 +300,8 @@ export const subscriptionUpdateSchema = partialWithoutDefaults(
     when: subscriptionWhenSchema.nullable().optional(),
     /** `null` clears it: every event then starts a conversation of its own. */
     group: subscriptionGroupSchema.nullable().optional(),
+    /** `null` clears it: nothing happens after a run. */
+    after: subscriptionAfterSchema.nullable().optional(),
     cap: subscriptionCapSchema.nullable().optional(),
     window: subscriptionWindowSchema.nullable().optional(),
     /** The revision the edit was made from. A newer one on the server refuses the edit. */
@@ -309,6 +342,8 @@ export interface Subscription {
   target: SubscriptionTarget;
   /** Absent, as on every subscription stored before grouping: each event its own conversation. */
   group?: SubscriptionGroup;
+  /** Absent, as on every subscription stored before it: nothing happens after a run. */
+  after?: SubscriptionAction[];
   prompt: string;
   actors: SubscriptionActors;
   bots: boolean;
@@ -347,6 +382,23 @@ export interface SubscriptionsResponse {
    * that does not say.
    */
   rules?: number;
+  /**
+   * Whether this deployment posts a run's answer back where the event came from. Absent from a
+   * server that does not: an editor offers no reply.
+   */
+  reply?: boolean;
+}
+
+/**
+ * How posting a run's answer back went. `sending` while it is under way; `sent` once the
+ * provider took it; `failed` with a code otherwise: `reply_forbidden` (the install may not
+ * write there), `reply_missing` (the item is gone), `reply_limited`, `reply_unavailable` (the
+ * provider could not be asked), `reply_empty` (the run left no answer), `run_failed` (the run
+ * did not succeed, so there was nothing to post), or `reply_unconfigured`.
+ */
+export interface SubscriptionRunReply {
+  status: 'sending' | 'sent' | 'failed';
+  code?: string;
 }
 
 /** One run of a subscription as its owner is shown it: codes and times, never an error's text. */
@@ -360,6 +412,8 @@ export interface SubscriptionRun {
   reason?: string;
   /** The conversation it ran in, when one was created. */
   conversationId?: string;
+  /** How posting its answer back went, for a run whose subscription replies. */
+  reply?: SubscriptionRunReply;
 }
 
 export interface SubscriptionRunsResponse {
@@ -400,7 +454,7 @@ export interface EventActivity {
   /** For an event a condition turned away: the index of the rule it failed. */
   rule?: number;
   /** The run it started, once one is on record. */
-  run?: Pick<SubscriptionRun, 'status' | 'reason' | 'conversationId'>;
+  run?: Pick<SubscriptionRun, 'status' | 'reason' | 'conversationId' | 'reply'>;
   /** In a list across subscriptions: the subscription the event was for. */
   subscription?: string;
   /** In a list across subscriptions: that subscription's agent. */

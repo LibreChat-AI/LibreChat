@@ -70,6 +70,8 @@ const setup = createSetupHandlers({
   connections: createConnections(mongoose),
   subscriptions: createSubscriptions(mongoose),
   watches: createWatches(mongoose),
+  usable: (connection, user) =>
+    require('~/server/services/Events/sharing').usable(connection, user),
 });
 
 // The dead letters of the agent trigger queue, for the caller's tenant. Requeueing one runs an

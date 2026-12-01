@@ -85,6 +85,16 @@ export interface Occurrence {
    * Used to recognise the deployment's own app; never shown.
    */
   author?: string;
+  /**
+   * The comment thread an event happened in, by the provider's id, where a reply goes under it
+   * rather than on the item: a review comment's own id on GitHub. Never shown.
+   */
+  thread?: string;
+  /**
+   * A person asked the agent working on the item to stop, such as with Stop in a Linear agent
+   * session. Such an event starts no run: it ends the item's running turn.
+   */
+  stop?: boolean;
   /** Unix time in milliseconds, from the payload. */
   occurredAt: number;
   /** The pull request's title, at most 256 characters. */

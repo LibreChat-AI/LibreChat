@@ -974,6 +974,16 @@ export interface MessageMethods {
     limitPerThread: number;
   }): Promise<ParentSubagentTaskRecord[]>;
   getMessage(params: { user: string; messageId: string }): Promise<IMessage | null>;
+  /**
+   * The latest message the agent wrote in an owner's conversation, within a span when one is
+   * given: what a triggered run answered. Its text and content only; `null` when there is none.
+   */
+  getRunAnswer(params: {
+    user: string;
+    conversationId: string;
+    from?: Date;
+    to?: Date;
+  }): Promise<Pick<IMessage, 'text' | 'content'> | null>;
   getBranchLinks(params: { user: string; conversationId: string }): Promise<BranchLinkRow[]>;
   getMessagesByCursor(
     filter: FilterQuery<IMessage>,
@@ -4507,6 +4517,35 @@ export function createMessageMethods(
     }
   }
 
+  async function getRunAnswer({
+    user,
+    conversationId,
+    from,
+    to,
+  }: {
+    user: string;
+    conversationId: string;
+    from?: Date;
+    to?: Date;
+  }): Promise<Pick<IMessage, 'text' | 'content'> | null> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const createdAt = {
+      ...(from != null && { $gte: from }),
+      ...(to != null && { $lte: to }),
+    };
+    return Message.findOne(
+      {
+        conversationId,
+        user,
+        isCreatedByUser: false,
+        ...(Object.keys(createdAt).length > 0 && { createdAt }),
+      },
+      { text: 1, content: 1 },
+    )
+      .sort({ createdAt: -1 })
+      .lean<Pick<IMessage, 'text' | 'content'>>();
+  }
+
   /** Promote immediate children and revoke only the grants belonging to this message. */
   async function deleteMessage(
     input: { user: string; conversationId: string; messageId: string },
@@ -4991,6 +5030,7 @@ export function createMessageMethods(
     getMessagesForSubagentThreadView,
     listSubagentTasksForThreads,
     getMessage,
+    getRunAnswer,
     getBranchLinks,
     getMessagesByCursor,
     searchMessages,

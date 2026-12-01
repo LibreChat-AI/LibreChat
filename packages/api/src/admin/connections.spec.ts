@@ -280,7 +280,7 @@ describe('binding an installation', () => {
       .post('/connections')
       .send({ installation: INSTALLATION, state, code: CODE });
     expect(res.status).toBe(201);
-    expect(res.body.status).toBe('suspended');
+    expect(res.body).toMatchObject({ status: 'suspended', operatorSuspended: false });
     expect((await stored())[0].status).toBe('suspended');
   });
 

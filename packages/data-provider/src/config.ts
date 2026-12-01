@@ -187,6 +187,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   persistence: 'operator',
   roleCache: 'startup',
   configCache: 'operator',
+  authorOrderCache: 'operator',
   'telemetry.stackTraceLimit': 'operator',
   'telemetry.rum': 'operator',
   'telemetry.productTracking': 'operator',
@@ -2418,6 +2419,12 @@ export const agentsEndpointSchema = baseEndpointSchema
            * requeue before it is removed with its event payload. Unset keeps dead letters until
            * an operator acts. */
           deadLetterRetentionDays: z.number().int().min(1).max(3650).optional(),
+          /** Minutes after a queued turn's admission started before an admission that was
+           * never confirmed is given up. The turn is then shown as not confirmed delivered,
+           * stops holding its conversation's queue, is never sent again on its own, and its
+           * owner can remove it. It must outlast a generation's running-job lifetime (20
+           * minutes), so a late confirmation can no longer arrive. Default 30. */
+          queuedTurnUnconfirmedAfterMinutes: z.number().int().min(25).max(10080).optional(),
           /** Every replica keeps polling Mongo as a crash-recovery fallback. Wakes
            * keep local delivery prompt; these caps bound work missed across replicas. */
           idlePolling: z
@@ -5261,6 +5268,23 @@ export const persistenceConfigSchema = z
 export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
+const localCacheLimits = z
+  .object({
+    maxBytes: z
+      .number()
+      .int()
+      .min(1)
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(DEFAULT_CONFIG_CACHE_MAX_BYTES),
+    maxEntries: z
+      .number()
+      .int()
+      .min(1)
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(DEFAULT_CONFIG_CACHE_MAX_ENTRIES),
+  })
+  .strict();
+
 export const defaultTwoFactorLifetimes = {
   setupTtlSeconds: 600,
   acknowledgementTtlSeconds: 300,
@@ -5313,23 +5337,8 @@ export const configSchema = z.object({
     .optional(),
   cache: z.boolean().default(true),
   roleCache: roleCacheConfigSchema.optional(),
-  configCache: z
-    .object({
-      maxBytes: z
-        .number()
-        .int()
-        .min(1)
-        .max(Number.MAX_SAFE_INTEGER)
-        .default(DEFAULT_CONFIG_CACHE_MAX_BYTES),
-      maxEntries: z
-        .number()
-        .int()
-        .min(1)
-        .max(Number.MAX_SAFE_INTEGER)
-        .default(DEFAULT_CONFIG_CACHE_MAX_ENTRIES),
-    })
-    .strict()
-    .optional(),
+  configCache: localCacheLimits.optional(),
+  authorOrderCache: localCacheLimits.optional(),
   projects: chatProjectsConfigSchema,
   ocr: ocrSchema.optional(),
   webSearch: webSearchSchema.optional(),

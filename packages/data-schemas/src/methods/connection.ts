@@ -26,6 +26,7 @@ const DUPLICATE_KEY = 11000;
 export type ConnectionBinding = Pick<Connection, 'installation' | 'account' | 'createdBy'> & {
   provider: Exclude<Connection['provider'], 'webhook'>;
   credentials?: HeldCredentials;
+  providerState?: { status: ConnectionStatus; at: Date };
 };
 
 /** A webhook source to add: its display name, its first secret, and the user adding it. */
@@ -66,7 +67,7 @@ export interface Held {
 
 /** `taken`: the install is already bound somewhere the caller cannot see. */
 export type ConnectionBound =
-  | { ok: true; value: Connection }
+  | { ok: true; value: ConnectionView }
   | { ok: false; error: { code: 'taken' } };
 
 /** An install's state as the provider reports it: held, released, or gone. */
@@ -127,9 +128,9 @@ export type Connections = {
    */
   bind: (binding: ConnectionBinding) => Promise<ConnectionBound>;
   /** One of the caller's connections, or `null` when it has none by that id. */
-  get: (id: string) => Promise<Connection | null>;
+  get: (id: string) => Promise<ConnectionView | null>;
   /** The caller's connections, newest first. */
-  list: () => Promise<Connection[]>;
+  list: () => Promise<ConnectionView[]>;
   /**
    * Every tenant's connections never given an owner yet, with who made each: those bound
    * before connections were shared credentials, or by a replica on an earlier release. It
@@ -158,7 +159,7 @@ export type Connections = {
    */
   resolve: (ref: ConnectionRef) => Promise<Connection | null>;
   /** Records an operator holding or restoring an install. `null` when there is none by that id. */
-  mark: (id: string, status: ConnectionStatus) => Promise<Connection | null>;
+  mark: (id: string, status: ConnectionStatus) => Promise<ConnectionView | null>;
   /** Unbinds an install. Its record is deleted; `false` when there was none by that id. */
   remove: (id: string) => Promise<boolean>;
   /**
@@ -270,7 +271,10 @@ function opened(stored: StoredCredentials): HeldCredentials {
   };
 }
 
-function view(row: ConnectionRecord): Connection {
+/** A connection may report the operator hold separately when the provider is paused. */
+export type ConnectionView = Connection & { operatorSuspended?: boolean };
+
+function view(row: ConnectionRecord): ConnectionView {
   return {
     id: row.id,
     ...(row.tenantId != null && { tenantId: row.tenantId }),
@@ -278,13 +282,17 @@ function view(row: ConnectionRecord): Connection {
     installation: row.installation,
     account: { id: row.account.id, name: row.account.name },
     ...(row.name != null && { name: row.name }),
-    status: row.status,
+    status: row.operatorSuspended || row.providerStatus === 'suspended' ? 'suspended' : row.status,
+    ...(row.providerStatus === 'suspended' && {
+      operatorSuspended: row.operatorSuspended === true,
+    }),
     createdBy: row.createdBy,
     resourceId: String((row as ConnectionRecord & { _id: unknown })._id),
   };
 }
 
-const found = (row: ConnectionRecord | null): Connection | null => (row == null ? null : view(row));
+const found = (row: ConnectionRecord | null): ConnectionView | null =>
+  row == null ? null : view(row);
 
 /** How long a replica's claim on adopting a connection holds before another may take it. */
 const ADOPTION_LEASE_MS = 5 * 60 * 1000;
@@ -313,7 +321,11 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
         ...held,
         account,
         id: `conn_${randomUUID()}`,
-        status: 'active',
+        status: binding.providerState?.status ?? 'active',
+        ...(binding.providerState != null && {
+          providerStatus: binding.providerState.status,
+          stateAt: binding.providerState.at,
+        }),
         createdBy: binding.createdBy,
       });
       return { ok: true, value: view(doc.toObject()) };
@@ -327,14 +339,26 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       { $set: { account, ...held } },
       { new: true, runValidators: true },
     ).lean<ConnectionRecord>();
-    return row == null ? { ok: false, error: { code: 'taken' } } : { ok: true, value: view(row) };
+    if (row == null) {
+      return { ok: false, error: { code: 'taken' } };
+    }
+    if (binding.providerState != null) {
+      const { status, at } = binding.providerState;
+      await record(row.id, status, at);
+      const current = await get(row.id);
+      if (current == null) {
+        return { ok: false, error: { code: 'taken' } };
+      }
+      return { ok: true, value: current };
+    }
+    return { ok: true, value: view(row) };
   }
 
-  async function get(id: string): Promise<Connection | null> {
+  async function get(id: string): Promise<ConnectionView | null> {
     return found(await Model.findOne({ id, ...mine() }).lean<ConnectionRecord>());
   }
 
-  async function list(): Promise<Connection[]> {
+  async function list(): Promise<ConnectionView[]> {
     const rows = await Model.find(mine()).sort({ createdAt: -1 }).lean<ConnectionRecord[]>();
     return rows.map(view);
   }
@@ -428,14 +452,35 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return runAsSystem(async () => found(await Model.findOne(filter).lean<ConnectionRecord>()));
   }
 
-  async function mark(id: string, status: ConnectionStatus): Promise<Connection | null> {
-    return found(
-      await Model.findOneAndUpdate(
-        { id, ...mine() },
-        { $set: { status } },
-        { new: true, runValidators: true },
-      ).lean<ConnectionRecord>(),
-    );
+  async function mark(id: string, status: ConnectionStatus): Promise<ConnectionView | null> {
+    const filter = { id, ...mine() };
+    if (status !== 'active') {
+      return found(
+        await Model.findOneAndUpdate(
+          filter,
+          { $set: { status, operatorSuspended: status === 'suspended' } },
+          { new: true, runValidators: true },
+        ).lean<ConnectionRecord>(),
+      );
+    }
+    // Match the provider state in the write, so a concurrent provider pause cannot be lost.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      for (const providerStatus of ['suspended', 'active'] as const) {
+        const row = await Model.findOneAndUpdate(
+          {
+            ...filter,
+            providerStatus: providerStatus === 'active' ? { $ne: 'suspended' } : 'suspended',
+          },
+          { $set: { status: providerStatus, operatorSuspended: false } },
+          { new: true, runValidators: true },
+        ).lean<ConnectionRecord>();
+        if (row != null) return view(row);
+      }
+    }
+    if (await Model.exists(filter)) {
+      throw new Error('Connection provider state changed concurrently');
+    }
+    return null;
   }
 
   async function remove(id: string): Promise<boolean> {
@@ -448,22 +493,47 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     const older = {
       $and: [{ id }, mine(), { $or: [{ stateAt: { $exists: false } }, { stateAt: { $lt: at } }] }],
     };
+    // Older rows did not distinguish provider and operator suspensions. Preserve any
+    // ambiguous hold until an operator explicitly resumes it.
+    const hold = {
+      $or: [
+        { operatorSuspended: true },
+        {
+          operatorSuspended: { $exists: false },
+          providerStatus: { $exists: false },
+          status: 'suspended',
+        },
+      ],
+    };
+    const provider = { providerStatus: state, stateAt: at };
     const applied =
       state === 'removed'
         ? (await Model.deleteOne(older)).deletedCount === 1
-        : (await Model.findOneAndUpdate(
-            older,
-            { $set: { status: state, stateAt: at } },
-            { new: true, runValidators: true },
-          ).lean<ConnectionRecord>()) != null;
+        : (
+            await Model.updateOne(
+              { $and: [older, { $nor: [hold] }] },
+              { $set: { ...provider, status: state } },
+              { runValidators: true },
+            )
+          ).matchedCount === 1 ||
+          (
+            await Model.updateOne(
+              { $and: [older, hold] },
+              { $set: { ...provider, status: 'suspended', operatorSuspended: true } },
+              { runValidators: true },
+            )
+          ).matchedCount === 1;
     if (applied) {
       return { ok: true };
     }
     // Refused: read what is recorded, which only a refusal needs.
-    const row = await Model.findOne({ id, ...mine() }, { status: 1 }).lean<ConnectionRecord>();
+    const row = await Model.findOne(
+      { id, ...mine() },
+      { status: 1, providerStatus: 1 },
+    ).lean<ConnectionRecord>();
     return row == null
       ? { ok: false, error: { code: 'missing' } }
-      : { ok: false, error: { code: 'newer', status: row.status } };
+      : { ok: false, error: { code: 'newer', status: row.providerStatus ?? row.status } };
   }
 
   /** A secret as stored. One that is not a `whsec_` secret is the caller's error. */

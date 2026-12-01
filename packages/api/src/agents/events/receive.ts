@@ -11,6 +11,7 @@ import type { EventLog } from './log';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { eventSettings } from './settings';
 import { createRoute } from './route';
+import { itemKey } from './item';
 
 /**
  * Why a delivery was answered as it was. Every code is safe to send back: none echoes the
@@ -29,6 +30,8 @@ import { createRoute } from './route';
  * - `installation`: the provider reported a change to the install itself; the connection now
  *   holds the install's state as the provider reports it at this moment.
  * - `routed`: matched against the connection's subscriptions.
+ * - `stopped`: a person asked the agent working on an item to stop; its running turn is ended
+ *   and no run starts.
  * - `unavailable`: the store, the queue or the provider failed; the provider marks the
  *   delivery failed, and a later redelivery is absorbed by the body's digest (or, for an
  *   install change, applies the install's state as it then is).
@@ -44,6 +47,7 @@ export type ReceiveCode =
   | 'suspended'
   | 'installation'
   | 'routed'
+  | 'stopped'
   | 'unavailable';
 
 export interface Received {
@@ -65,6 +69,11 @@ export interface Received {
 
 export interface ReceiveDeps {
   connections: Pick<Connections, 'resolve' | 'record'>;
+  /**
+   * Ends the running turns of an item a person asked to stop (`createCancel`). Absent, such an
+   * event is acknowledged and starts nothing.
+   */
+  cancel?: (connection: Connection, occurrence: Occurrence, source: Source) => Promise<unknown>;
   /** The enabled subscriptions on a connection that listen for an event type. */
   match: RouteDeps['match'];
   /** The trigger service's in-process enqueue. */
@@ -285,14 +294,36 @@ export function createReceive(deps: ReceiveDeps) {
         logger.info(`[events] ${label} dropped: ${connection.id} is suspended`);
         return reply(accepted, { code: 'suspended' });
       }
+      // A person asking an item to stop starts no run: its running turn is ended, without
+      // holding up the answer to the sender.
+      const stops = outcome.value.filter((occurrence) => occurrence.stop === true);
+      const cancel = deps.cancel;
+      for (const occurrence of cancel != null ? stops : []) {
+        void cancel?.(connection, occurrence, source).catch((error: unknown) =>
+          logger.warn(`[events] ${label} stop could not be done`, getSafeErrorMetadata(error)),
+        );
+      }
+      const occurrences = outcome.value.filter((occurrence) => occurrence.stop !== true);
+      if (occurrences.length === 0) {
+        return reply(accepted, { code: 'stopped' });
+      }
       const routed = await routeFor(source)({
         verified: delivery,
-        occurrences: outcome.value,
+        occurrences,
         connection,
         window: settings.window,
         watch: settings.watch,
         ...(settings.keepMs != null && { keepMs: settings.keepMs }),
       });
+      // An item that expects a sign that an agent took it up is shown one once a run is queued,
+      // without holding up the answer to the sender.
+      const acknowledge = source.reply?.acknowledge;
+      if (routed.enqueued > 0 && acknowledge != null) {
+        for (const occurrence of occurrences) {
+          const key = `${itemKey(occurrence.item)}@${occurrence.occurredAt}`;
+          void acknowledge(connection.installation, occurrence, key).catch(() => undefined);
+        }
+      }
       return reply(accepted, { code: 'routed', ...routed });
     } catch (error) {
       logger.error(`[events] ${label} could not be received`, getSafeErrorMetadata(error));

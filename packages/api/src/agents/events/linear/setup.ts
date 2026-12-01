@@ -1,8 +1,8 @@
 import { logger } from '@librechat/data-schemas';
 import type { Callback, Claim, Install, Refusal, Reply } from '../provider';
 import type { AppFailure, LinearApp } from './app';
+import { LinearError, LINEAR_EVENT_SCOPES } from './app';
 import { ProviderError } from '../provider';
-import { LinearError } from './app';
 
 /** An authorization code as Linear issues one. */
 const CODE = /^[A-Za-z0-9._~-]{1,512}$/;
@@ -60,7 +60,7 @@ async function asked<T>(run: () => Promise<T>): Promise<T> {
  * app (`actor=app`). The one link is Linear's authorization screen; Linear asks which
  * workspace every time. The callback's code is the proof: redeemed, it yields the workspace's
  * tokens, and those tokens name the workspace and the app's own user in it. Only an admin of a
- * workspace can approve an app actor, so a code that redeems is that admin's approval.
+ * workspace can approve an app actor. Verify the scopes and the actor Linear returns.
  */
 export function linearSetup(
   app: Pick<LinearApp, 'authorize' | 'redeem' | 'identify'>,
@@ -90,6 +90,9 @@ export function linearSetup(
         };
       }
       const tokens = redeemed.value;
+      if (!LINEAR_EVENT_SCOPES.every((scope) => tokens.scopes.includes(scope))) {
+        return { ok: false, error: { code: 'code' } };
+      }
       /**
        * The code is spent once redeemed, so nothing after this point can be sent again: an
        * outage or a refusal naming the workspace is answered as a used code, which a client

@@ -91,6 +91,17 @@ export interface Access {
 export interface About {
   /** The app's page on its host, such as `https://github.com/apps/<slug>`; installs start there. */
   url: string;
+  /** The app's numeric id, which a comment it posted names as the app it was written through. */
+  id?: number;
+}
+
+/** Where a comment goes: a pull request's conversation, or under a review comment's thread. */
+export interface CommentTarget {
+  /** GitHub's numeric id of the repository. */
+  repo: number;
+  number: number;
+  /** A review comment's id: the comment goes under it, in its thread. */
+  thread?: number;
 }
 
 /** One installation of this app, as GitHub reports it. */
@@ -120,6 +131,13 @@ export interface App {
   access(installation: number, repo: string, login: string): Promise<Reply<Access>>;
   /** The app itself. Rejects with a `GitHubError` when GitHub cannot be asked. */
   about(): Promise<Reply<About>>;
+  /**
+   * Posts `body` as a comment, as the installation. Needs the app's write access to issues
+   * (a pull request's conversation) or pull requests (a review thread): `forbidden` without
+   * it, `missing` when the item is gone or the installation does not hold it. Rejects with a
+   * `GitHubError` when GitHub cannot be asked.
+   */
+  comment(installation: number, target: CommentTarget, body: string): Promise<Reply<true>>;
   /**
    * One installation of this app by id. `missing` when it is not one of this app's: GitHub
    * answers only for the app whose token asks. Rejects with a `GitHubError` when GitHub
@@ -280,7 +298,12 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
     return `${head}.${claims}.${signature.toString('base64url')}`;
   }
 
-  async function request(path: string, bearer: string, method: 'GET' | 'POST'): Promise<Response> {
+  async function request(
+    path: string,
+    bearer: string,
+    method: 'GET' | 'POST',
+    json?: object,
+  ): Promise<Response> {
     const signal = AbortSignal.timeout(config.timeoutMs);
     try {
       return await deps.fetch(`${api}${path}`, {
@@ -290,7 +313,9 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
           Authorization: `Bearer ${bearer}`,
           'X-GitHub-Api-Version': '2022-11-28',
           'User-Agent': 'LibreChat-Agent-Events',
+          ...(json != null && { 'Content-Type': 'application/json' }),
         },
+        ...(json != null && { body: JSON.stringify(json) }),
         signal,
       });
     } catch {
@@ -639,7 +664,10 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
     if (url.protocol !== 'https:' || url.host !== config.host || url.search || url.hash) {
       return null;
     }
-    return { url: `${url.origin}${url.pathname.replace(/\/+$/, '')}` };
+    return {
+      url: `${url.origin}${url.pathname.replace(/\/+$/, '')}`,
+      ...(isId(body.id) && { id: body.id }),
+    };
   }
 
   function installed(body: unknown): Installation | null {
@@ -661,6 +689,69 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
   }
 
   const about = (): Promise<Reply<About>> => asApp('/app', page);
+
+  /**
+   * One attempt at posting a comment. `null` means GitHub no longer accepts the installation's
+   * token, which is dropped so the next attempt exchanges a fresh one.
+   */
+  async function post1(
+    installation: number,
+    path: string,
+    body: string,
+  ): Promise<Reply<true> | null> {
+    const bearer = await token(installation);
+    if (!bearer.ok) {
+      return bearer;
+    }
+    const response = await request(path, bearer.value, 'POST', { body });
+    await response.body?.cancel().catch(() => undefined);
+    if (response.ok) {
+      return { ok: true, value: true };
+    }
+    const pause = await limited(installation, response);
+    if (pause != null) {
+      return pause;
+    }
+    if (response.status === 401) {
+      if (tokens.get(installation)?.token === bearer.value) {
+        tokens.delete(installation);
+      }
+      return null;
+    }
+    if (response.status === 403) {
+      return fail('forbidden');
+    }
+    if (response.status === 404 || response.status === 410) {
+      return fail('missing');
+    }
+    throw new GitHubError('upstream', response.status);
+  }
+
+  async function comment(
+    installation: number,
+    target: CommentTarget,
+    body: string,
+  ): Promise<Reply<true>> {
+    const { repo, number, thread } = target;
+    if (!isId(installation) || !isId(repo) || !isId(number) || (thread != null && !isId(thread))) {
+      return fail('missing');
+    }
+    // An installation GitHub asked to wait is not asked again until the wait is over.
+    const resume = cooldowns.get(installation);
+    if (resume != null && resume - now() > 0) {
+      return fail('limited', resume - now());
+    }
+    // By the repository's id, which a rename or a transfer does not change.
+    const path =
+      thread != null
+        ? `/repositories/${repo}/pulls/${number}/comments/${thread}/replies`
+        : `/repositories/${repo}/issues/${number}/comments`;
+    return (
+      (await post1(installation, path, body)) ??
+      (await post1(installation, path, body)) ??
+      fail('credential')
+    );
+  }
 
   async function installation(id: number): Promise<Reply<Installation>> {
     if (!isId(id)) {
@@ -823,5 +914,5 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
     return { ok: true, value: false };
   }
 
-  return { access, about, installation, owns, repository, deliveries, redeliver };
+  return { access, about, comment, installation, owns, repository, deliveries, redeliver };
 }

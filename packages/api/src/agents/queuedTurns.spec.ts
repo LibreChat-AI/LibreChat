@@ -1253,7 +1253,8 @@ describe('Agent queued-turn delivery scheduling', () => {
       deliveryKey: 'delivery-source-fenced',
       deliveryState: 'published' as const,
       admissionId: 'delivery-source-fenced',
-      admissionStartedAt: new Date(NOW - 1_000),
+      /* Inside the window a late receipt can still arrive in. */
+      admissionStartedAt: new Date(Date.now() - 1_000),
       admissionProtocolVersion: 2 as const,
       terminalReceipt: {
         outcome: 'dead' as const,
@@ -1293,6 +1294,116 @@ describe('Agent queued-turn delivery scheduling', () => {
         deliveryKey: 'delivery-source-fenced',
       }),
     );
+  });
+
+  describe('an admission that is never confirmed', () => {
+    const indeterminate = (id: string, startedAgoMs: number, version?: 2) => ({
+      ...queuedTurn(id, 1),
+      status: 'dead' as const,
+      deliveryKey: `delivery-${id}`,
+      deliveryState: 'published' as const,
+      admissionId: `delivery-${id}`,
+      admissionStartedAt: new Date(Date.now() - startedAgoMs),
+      ...(version != null && { admissionProtocolVersion: version }),
+      terminalReceipt: {
+        outcome: 'dead' as const,
+        settledAt: new Date(),
+        failure: { code: 'ADMISSION_INDETERMINATE', message: 'owner disappeared' },
+      },
+    });
+    const build = (
+      turn: ReturnType<typeof indeterminate>,
+      evidence: { generationId: string; generationCreatedAt: number } | null = null,
+    ) => {
+      const deferAgentQueuedTurnAdmissionReconciliation = jest.fn(async () => true);
+      const expireAgentQueuedTurnAdmission = jest.fn(async () => true);
+      const getGenerationAdmissionEvidence = jest.fn(async () => evidence);
+      const scheduler = createAgentQueuedTurnScheduler({
+        methods: {
+          ensureAgentQueuedTurnIndexes: jest.fn(async () => undefined),
+          findQueuedTurnsNeedingDelivery: jest.fn(async () => []),
+          claimQueuedTurnsForAdmissionReconciliation: jest.fn(async (input) => [
+            { ...turn, reconciliationClaimId: input.claimId, reconciliationClaimBy: input.claimBy },
+          ]),
+          deferAgentQueuedTurnAdmissionReconciliation,
+          expireAgentQueuedTurnAdmission,
+          deadLetterAgentQueuedTurn: jest.fn(async () => ({
+            outcome: 'admission_reconciled' as const,
+            turn: { ...turn, status: 'admitted' as const },
+          })),
+        } as unknown as AgentQueuedTurnMethods,
+        enqueue: jest.fn(),
+        getGenerationAdmissionEvidence,
+      });
+      return {
+        scheduler,
+        deferAgentQueuedTurnAdmissionReconciliation,
+        expireAgentQueuedTurnAdmission,
+      };
+    };
+    const MINUTE = 60_000;
+
+    it('keeps waiting for a late receipt inside the window', async () => {
+      const turn = indeterminate('fresh', 29 * MINUTE, 2);
+      const {
+        scheduler,
+        deferAgentQueuedTurnAdmissionReconciliation,
+        expireAgentQueuedTurnAdmission,
+      } = build(turn);
+      await expect(scheduler.recover()).resolves.toBe(0);
+      expect(deferAgentQueuedTurnAdmissionReconciliation).toHaveBeenCalledTimes(1);
+      expect(expireAgentQueuedTurnAdmission).not.toHaveBeenCalled();
+    });
+
+    it('gives up a source-fenced admission once no receipt can still arrive', async () => {
+      const turn = indeterminate('stuck', 31 * MINUTE, 2);
+      const {
+        scheduler,
+        deferAgentQueuedTurnAdmissionReconciliation,
+        expireAgentQueuedTurnAdmission,
+      } = build(turn);
+      const before = Date.now();
+      await expect(scheduler.recover()).resolves.toBe(1);
+      expect(deferAgentQueuedTurnAdmissionReconciliation).not.toHaveBeenCalled();
+      expect(expireAgentQueuedTurnAdmission).toHaveBeenCalledWith(
+        expect.objectContaining({
+          queuedTurnId: 'stuck',
+          deliveryKey: 'delivery-stuck',
+          conversationId: 'conversation-1',
+        }),
+      );
+      const [[input]] = expireAgentQueuedTurnAdmission.mock.calls as unknown as [
+        [{ startedBefore: Date; claimId: string; claimBy: string }],
+      ];
+      expect(input.startedBefore.getTime()).toBeLessThanOrEqual(before - 30 * MINUTE + 1_000);
+      expect(input.claimId).toEqual(expect.any(String));
+    });
+
+    it('gives up a legacy admission that has no evidence, but reconciles one that has', async () => {
+      const lost = build(indeterminate('legacy-lost', 31 * MINUTE));
+      await expect(lost.scheduler.recover()).resolves.toBe(1);
+      expect(lost.expireAgentQueuedTurnAdmission).toHaveBeenCalledTimes(1);
+
+      const found = build(indeterminate('legacy-found', 31 * MINUTE), {
+        generationId: 'conversation-1',
+        generationCreatedAt: Date.now(),
+      });
+      await expect(found.scheduler.recover()).resolves.toBe(1);
+      expect(found.expireAgentQueuedTurnAdmission).not.toHaveBeenCalled();
+    });
+
+    it('takes the window from the deployment setting', async () => {
+      const turn = indeterminate('configured', 45 * MINUTE, 2);
+      const {
+        scheduler,
+        deferAgentQueuedTurnAdmissionReconciliation,
+        expireAgentQueuedTurnAdmission,
+      } = build(turn);
+      await scheduler.initialize({ admissionUnconfirmedAfterMinutes: 60 });
+      expect(deferAgentQueuedTurnAdmissionReconciliation).toHaveBeenCalled();
+      expect(expireAgentQueuedTurnAdmission).not.toHaveBeenCalled();
+      await scheduler.stop();
+    });
   });
 
   it('quarantines an expired provider-admission owner before any replay', async () => {

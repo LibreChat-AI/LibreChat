@@ -9,6 +9,7 @@ import type {
   SubscriptionActors,
   AgentEventType,
   RunGrantView,
+  SubscriptionRunReply,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 
@@ -70,6 +71,8 @@ export const eventLabels: Record<AgentEventType, TranslationKeys> = {
   'linear.issue.create': 'com_ui_events_type_issue_created',
   'linear.issue.update': 'com_ui_events_type_issue_updated',
   'linear.comment.create': 'com_ui_events_type_issue_comment',
+  'linear.agent_session.created': 'com_ui_events_type_session_created',
+  'linear.agent_session.prompted': 'com_ui_events_type_session_prompted',
 };
 
 /** Each filter dimension's field, as an owner reads it. */
@@ -279,4 +282,27 @@ const errorLabels: Record<string, TranslationKeys> = {
 export function eventErrorLabel(error: unknown): TranslationKeys {
   const code = isAxiosError<{ code?: unknown }>(error) ? error.response?.data?.code : undefined;
   return (typeof code === 'string' && errorLabels[code]) || 'com_ui_events_error';
+}
+
+/** How posting a run's answer back went, as its owner reads it. An unknown code reads plainly. */
+export function replyLabel(reply: SubscriptionRunReply): TranslationKeys {
+  if (reply.code === 'stopped') return 'com_ui_events_reply_stopped';
+  if (reply.status === 'sent') return 'com_ui_events_reply_sent';
+  if (reply.status === 'sending') return 'com_ui_events_reply_sending';
+  switch (reply.code) {
+    case 'reply_forbidden':
+      return 'com_ui_events_reply_failed_forbidden';
+    case 'reply_missing':
+      return 'com_ui_events_reply_failed_missing';
+    case 'reply_limited':
+      return 'com_ui_events_reply_failed_limited';
+    case 'reply_unavailable':
+      return 'com_ui_events_reply_failed_unavailable';
+    case 'reply_empty':
+      return 'com_ui_events_reply_failed_empty';
+    case 'run_failed':
+      return 'com_ui_events_reply_failed_run';
+    default:
+      return 'com_ui_events_reply_failed_generic';
+  }
 }

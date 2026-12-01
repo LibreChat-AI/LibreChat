@@ -45,10 +45,29 @@ type Body = Record<string, unknown>;
 /** What one reader takes from a payload; the rest of an occurrence is common to all of them. */
 type Part = Pick<
   Occurrence,
-  'actor' | 'occurredAt' | 'title' | 'state' | 'url' | 'text' | 'sha' | 'branch' | 'labels'
+  | 'actor'
+  | 'occurredAt'
+  | 'title'
+  | 'state'
+  | 'url'
+  | 'text'
+  | 'sha'
+  | 'branch'
+  | 'labels'
+  | 'thread'
+  | 'author'
 > & {
   number: number;
 };
+
+/**
+ * The app a comment was written through, as `app:<id>`, so the deployment's own app's
+ * replies are told apart from people's. GitHub names it on a comment an app posted.
+ */
+function via(comment: Body): string | undefined {
+  const app = isRecord(comment.performed_via_github_app) ? comment.performed_via_github_app : null;
+  return app != null && isId(app.id) ? `app:${app.id}` : undefined;
+}
 
 /** Raised and caught inside this module; it carries a field path and never payload text. */
 class Malformed extends Error {
@@ -184,6 +203,11 @@ function reviewComment(body: Body, limits: Limits): Part[] {
       sha: sha(comment.commit_id),
       branch: branch(pull),
       labels: labels(pull.labels),
+      // A reply goes under the thread's first comment: GitHub takes no reply to a reply.
+      thread: String(
+        isId(comment.in_reply_to_id) ? comment.in_reply_to_id : id(comment, 'id', 'comment.id'),
+      ),
+      author: via(comment),
     },
   ];
 }
@@ -204,6 +228,7 @@ function issueComment(body: Body, limits: Limits): Part[] {
       url: link(comment.html_url),
       text: excerpt(comment.body, limits.excerpt),
       labels: labels(issue.labels),
+      author: via(comment),
     },
   ];
 }
@@ -330,6 +355,8 @@ function occurrence(type: Listed, from: Origin, part: Part): Occurrence {
     sha: commit,
     branch: into,
     labels: tags,
+    thread,
+    author,
   } = part;
   return {
     type,
@@ -344,6 +371,8 @@ function occurrence(type: Listed, from: Origin, part: Part): Occurrence {
     ...(commit != null && { sha: commit }),
     ...(into != null && { branch: into }),
     ...(tags != null && { labels: tags }),
+    ...(thread != null && { thread }),
+    ...(author != null && { author }),
   };
 }
 

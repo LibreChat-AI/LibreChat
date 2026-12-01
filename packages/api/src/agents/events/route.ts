@@ -176,7 +176,10 @@ export interface RouteDeps {
    * event is told apart from one already handled by its queue key alone.
    */
   log?: EventLog;
-  /** Whether an event is the deployment's own app acting. Absent, none is. */
+  /**
+   * Whether an event is the deployment's own app acting. Absent, none is. A throw fails the
+   * whole delivery before anything of it is queued, so it is delivered again.
+   */
   own?: (installation: string, occurrence: Occurrence) => Promise<boolean>;
   /**
    * Conversations following the items an event is about. Absent, every event goes to
@@ -278,7 +281,7 @@ function asked(occurrence: Occurrence, actor: Actor): { scope: string; actor: st
 /** What a queued event carries of its occurrence: the same for a real event and a test sample. */
 export function payload(occurrence: Occurrence, key: string): { [key: string]: JsonValue } {
   const { type, item, actor, repo, label, team, occurredAt } = occurrence;
-  const { title, state, url, text, sha, branch, labels, kind, bytes } = occurrence;
+  const { title, state, url, text, sha, branch, labels, kind, bytes, thread } = occurrence;
   return {
     provider: item.provider,
     type,
@@ -296,6 +299,8 @@ export function payload(occurrence: Occurrence, key: string): { [key: string]: J
     ...(labels != null && { labels: [...labels] }),
     ...(kind != null && { kind }),
     ...(bytes != null && { bytes }),
+    // Where a reply goes; read by the run's host, never shown.
+    ...(thread != null && { thread }),
   };
 }
 

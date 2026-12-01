@@ -4,9 +4,31 @@ const {
   createWatches,
   createEventLogs,
   createConnections,
+  createTriggerRuns,
   createSubscriptions,
 } = require('@librechat/data-schemas');
-const { createProviders, createIngressHandler, createProxyAwareFetch } = require('@librechat/api');
+const {
+  createCancel,
+  createProviders,
+  GenerationJobManager,
+  deleteAgentCheckpoint,
+  createIngressHandler,
+  createProxyAwareFetch,
+  captureAgentCheckpointGeneration,
+} = require('@librechat/api');
+const {
+  getMessages,
+  saveMessage,
+  saveConvo,
+  getPersistedPrivateTextId,
+  getPrivateMessageTexts,
+  listAgentEventItemDeliveries,
+} = require('~/models');
+const {
+  recordScheduleOutcome,
+  beginScheduledStop,
+  acknowledgeScheduledStopPersistence,
+} = require('~/server/services/Schedules');
 const { enqueueAgentTrigger, joinAgentTriggerBatch } = require('~/server/services/Agents/triggers');
 const { getAppConfig } = require('~/server/services/Config/app');
 
@@ -37,6 +59,19 @@ const receive = createIngressHandler({
     fetch: createProxyAwareFetch(),
     secrets: connections.secrets,
     credentials: connections,
+  }),
+  // A person asking an item to stop ends its running turn, as the owner's Stop in the chat does.
+  cancel: createCancel({
+    runs: createTriggerRuns(mongoose),
+    queued: listAgentEventItemDeliveries,
+    jobs: GenerationJobManager,
+    getAppConfig,
+    stop: {
+      messages: { getMessages, saveMessage, getPersistedPrivateTextId, getPrivateMessageTexts },
+      saveConvo,
+      checkpoints: { capture: captureAgentCheckpointGeneration, remove: deleteAgentCheckpoint },
+      schedules: { beginScheduledStop, acknowledgeScheduledStopPersistence, recordScheduleOutcome },
+    },
   }),
 });
 

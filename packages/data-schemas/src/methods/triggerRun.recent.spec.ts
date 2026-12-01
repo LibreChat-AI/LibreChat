@@ -194,3 +194,89 @@ describe('whether a subscription row can be written', () => {
     }
   });
 });
+
+describe("posting a subscription run's answer back", () => {
+  const target = { item: 'github:pr:7001#42', thread: '3200' };
+
+  it('is claimed once, only after the run ended, and records how it went', async () => {
+    await runs.reserve(ref('r1'), fired(1, { conversationId: 'c-1', reply: target }));
+    // A run still under way has nothing to post yet.
+    expect(await runs.answering(ref('r1'))).toBeNull();
+    await runs.finish(ref('r1'), { status: 'success' });
+    const claims = await Promise.all([runs.answering(ref('r1')), runs.answering(ref('r1'))]);
+    const won = claims.filter((claim) => claim != null);
+    expect(won).toEqual([
+      {
+        reply: expect.objectContaining({ ...target, state: 'sending' }),
+        status: 'success',
+        conversationId: 'c-1',
+        settledAt: expect.any(Date),
+      },
+    ]);
+    await runs.answered(ref('r1'), { state: 'sent' });
+    // Sent once, never claimed again, and an outcome written after it is not taken.
+    expect(await runs.answering(ref('r1'))).toBeNull();
+    await runs.answered(ref('r1'), { state: 'failed', code: 'reply_unavailable' });
+    const [shown] = await runs.recent(scope(), 1);
+    expect(shown.reply).toEqual({ state: 'sent' });
+  });
+
+  it('shows the owner how it went, never where it went', async () => {
+    await runs.reserve(ref('r2'), fired(1, { reply: target }));
+    await runs.finish(ref('r2'), { status: 'success' });
+    await runs.answering(ref('r2'));
+    await runs.answered(ref('r2'), { state: 'failed', code: 'reply_forbidden' });
+    const [shown] = await runs.recent(scope(), 1);
+    expect(shown.reply).toEqual({ state: 'failed', code: 'reply_forbidden' });
+    expect(JSON.stringify(shown)).not.toContain('github:pr');
+  });
+
+  it('claims nothing for a run whose subscription does not reply', async () => {
+    await runs.reserve(ref('r3'), fired(1));
+    await runs.finish(ref('r3'), { status: 'success' });
+    expect(await runs.answering(ref('r3'))).toBeNull();
+    const [shown] = await runs.recent(scope(), 1);
+    expect(shown.reply).toBeUndefined();
+  });
+});
+
+describe('a person asking an item to stop', () => {
+  const session = { item: 'linear:session:s-1' };
+
+  it("flags the item's running turns in one update, and its own end then says it stopped", async () => {
+    await runs.reserve(
+      ref('s1'),
+      fired(1, { conversationId: 'c-1', jobCreatedAt: at, reply: session }),
+    );
+    await runs.reserve(ref('s2'), fired(2, { reply: { item: 'linear:session:other' } }));
+    const { running, answered } = await runs.requestStop(session.item);
+    expect(answered).toBe(false);
+    expect(running).toEqual([
+      {
+        ref: {
+          subject: { kind: 'subscription', id: 'sub_a' },
+          delivery: { key: 's1', event: { occurredAt: at.getTime() } },
+        },
+        owner: String(owner),
+        conversationId: 'c-1',
+        jobCreatedAt: at,
+      },
+    ]);
+    // The reply is not held: the run's end claims it once, and learns it was asked to stop.
+    await runs.finish(ref('s1'), { status: 'interrupted' });
+    expect(await runs.answering(ref('s1'))).toMatchObject({ stopRequested: true });
+    expect(await runs.answering(ref('s1'))).toBeNull();
+    // Another item's run is untouched.
+    await runs.finish(ref('s2'), { status: 'success' });
+    expect(await runs.answering(ref('s2'))).not.toHaveProperty('stopRequested');
+  });
+
+  it('says when nothing is running whether the item was already answered', async () => {
+    expect(await runs.requestStop('linear:session:none')).toEqual({ running: [], answered: false });
+    await runs.reserve(ref('d1'), fired(1, { reply: session }));
+    await runs.finish(ref('d1'), { status: 'success' });
+    await runs.answering(ref('d1'));
+    await runs.answered(ref('d1'), { state: 'sent' });
+    expect(await runs.requestStop(session.item)).toEqual({ running: [], answered: true });
+  });
+});

@@ -60,6 +60,17 @@ describe('local configuration cache limits', () => {
     },
   );
 
+  it('reads author-order limits from deployment config independently', () => {
+    const config = configSchema.parse({
+      version: '1.3.18',
+      authorOrderCache: { maxBytes: 4096, maxEntries: 2 },
+      configCache: {},
+    });
+    expect(config.authorOrderCache).toEqual({ maxBytes: 4096, maxEntries: 2 });
+    expect(config.configCache?.maxEntries).toBe(1000);
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS.authorOrderCache).toBe('operator');
+  });
+
   it('accepts explicit positive bounds and rejects unknown settings', () => {
     expect(
       configSchema.parse({ version: '1.3.18', configCache: { maxBytes: 4096, maxEntries: 2 } })

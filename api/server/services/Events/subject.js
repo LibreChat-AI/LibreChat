@@ -6,8 +6,12 @@ const {
   createSubscriptionGrantStorage,
 } = require('@librechat/data-schemas');
 const {
+  createProviders,
+  createReplySources,
+  createAnswerReader,
   getAgentCheckpointer,
   GenerationJobManager,
+  createProxyAwareFetch,
   createSubscriptionHost,
   createScheduledPauseCheck,
 } = require('@librechat/api');
@@ -55,4 +59,13 @@ module.exports = createSubscriptionHost({
       getMCPServersRegistry().getAllServerConfigs(user.id, config, user.role),
   },
   readiness: readinessDeps,
+  // Posting a run's answer back where its event came from, in the install's name.
+  reply: {
+    answer: createAnswerReader(methods.getRunAnswer),
+    source: createReplySources({
+      getAppConfig,
+      env: process.env,
+      providers: createProviders({ fetch: createProxyAwareFetch(), credentials: connections }),
+    }),
+  },
 });

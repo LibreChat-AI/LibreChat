@@ -5,7 +5,7 @@ import {
   WEBHOOK_SECRETS_MAX,
   CONNECTION_NAME_MAX_LENGTH,
 } from 'librechat-data-provider';
-import type { Connection } from 'librechat-data-provider';
+import type { Connection, ConnectionStatus } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
@@ -28,6 +28,8 @@ export interface SealedSecret {
  */
 export type ConnectionRecord = Connection & {
   stateAt?: Date;
+  providerStatus?: ConnectionStatus;
+  operatorSuspended?: boolean;
   secrets?: SealedSecret[];
   /**
    * A webhook source's numbered place among its tenant's sources. A unique index refuses a
@@ -93,6 +95,8 @@ export function createAgentEventConnectionModel(
       name: { type: String, maxlength: CONNECTION_NAME_MAX_LENGTH },
       status: { type: String, enum: connectionStatuses, required: true },
       stateAt: Date,
+      providerStatus: { type: String, enum: connectionStatuses },
+      operatorSuspended: Boolean,
       secrets: {
         type: [
           new Schema<SealedSecret>(

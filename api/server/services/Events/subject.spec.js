@@ -7,6 +7,7 @@ jest.mock('~/models', () => ({
   getRoleByName: jest.fn(),
   resolveAgentGraphAccess: jest.fn(),
   getAgentGraphNodes: jest.fn(),
+  getRunAnswer: jest.fn(),
 }));
 jest.mock('~/config', () => ({ getMCPServersRegistry: jest.fn() }));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));

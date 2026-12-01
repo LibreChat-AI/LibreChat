@@ -9,6 +9,7 @@ import {
   skipLabels,
   eventLabels,
   reasonLabels,
+  replyLabel,
   outcomeLabels,
   activityRunLabels,
 } from './labels';
@@ -130,6 +131,11 @@ function Entry({ entry, source }: { entry: EventActivity; source?: string }) {
       {reason != null && <p className="text-text-secondary mt-1 text-xs">{reason}</p>}
       {runReason != null && (
         <p className="text-text-secondary mt-1 text-xs">{localize(runReason)}</p>
+      )}
+      {run?.reply != null && (
+        <p data-testid="event-activity-reply" className="text-text-secondary mt-1 text-xs">
+          {localize(replyLabel(run.reply))}
+        </p>
       )}
     </li>
   );

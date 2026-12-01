@@ -199,6 +199,15 @@ export interface LinearApp {
    * answered, which a new session needs within ten seconds.
    */
   link(workspace: string, session: string, urls: ExternalUrl[]): Promise<Reply<true>>;
+  /**
+   * Posts a Markdown comment on an issue as the app; the value is the comment's id. `id` is the
+   * comment's own UUID, chosen by the caller, so a comment sent again after a lost answer names
+   * the same one and Linear refuses the copy.
+   */
+  comment(
+    workspace: string,
+    input: { issue: string; body: string; id?: string },
+  ): Promise<Reply<string>>;
 }
 
 const AUTHORIZE = 'https://linear.app/oauth/authorize';
@@ -208,7 +217,7 @@ const GRAPHQL = 'https://api.linear.app/graphql';
  * What an agent needs: read and write as the app, and to be assigned and mentioned. `admin`
  * cannot be asked for by an app actor.
  */
-const SCOPES = ['read', 'write', 'app:assignable', 'app:mentionable'];
+export const LINEAR_EVENT_SCOPES = ['read', 'write', 'app:assignable', 'app:mentionable'];
 /** Linear asks for at least this when it limits without naming a wait. */
 const LIMIT_WAIT_MS = 60_000;
 /** Linear's limits are hourly, so a longer wait is a header that did not read. */
@@ -234,6 +243,9 @@ const SAY = `mutation Say($input: AgentActivityCreateInput!) {
 const LINK = `mutation Link($id: String!, $input: AgentSessionUpdateInput!) {
   agentSessionUpdate(id: $id, input: $input) { success }
 }`;
+const COMMENT = `mutation Comment($input: CommentCreateInput!) {
+  commentCreate(input: $input) { success comment { id } }
+}`;
 const SESSION = `query Session($id: String!) {
   agentSession(id: $id) { id status appUser { id } issue { id } }
 }`;
@@ -241,7 +253,7 @@ const MEMBER = `query Member($id: String!) {
   user(id: $id) { id active guest app }
 }`;
 const IDENTIFY = `query Identify {
-  viewer { id organization { id name } }
+  viewer { id app organization { id name } }
 }`;
 
 type Failure = Extract<Reply<never>, { ok: false }>;
@@ -397,7 +409,7 @@ export function createLinearApp(config: AppConfig, deps: AppDeps): LinearApp {
       response_type: 'code',
       client_id: config.id,
       redirect_uri: callback(),
-      scope: SCOPES.join(','),
+      scope: LINEAR_EVENT_SCOPES.join(','),
       state,
       actor: 'app',
       /** Linear then asks which workspace every time, so a second one can be connected. */
@@ -488,6 +500,12 @@ export function createLinearApp(config: AppConfig, deps: AppDeps): LinearApp {
     const organization = isRecord(viewer.organization) ? viewer.organization : {};
     if (!isUuid(viewer.id) || !isUuid(organization.id) || typeof organization.name !== 'string') {
       throw new LinearError('upstream', 200);
+    }
+    if (typeof viewer.app !== 'boolean') {
+      throw new LinearError('upstream', 200);
+    }
+    if (!viewer.app) {
+      return fail('forbidden');
     }
     return {
       ok: true,
@@ -599,5 +617,30 @@ export function createLinearApp(config: AppConfig, deps: AppDeps): LinearApp {
     return { ok: true, value: true };
   }
 
-  return { authorize, redeem, refresh, identify, member, session, say, link };
+  async function comment(
+    workspace: string,
+    input: { issue: string; body: string; id?: string },
+  ): Promise<Reply<string>> {
+    if (!isUuid(input.issue) || (input.id != null && !isUuid(input.id))) {
+      return fail('invalid');
+    }
+    const reply = await within(workspace, COMMENT, {
+      input: {
+        issueId: input.issue.toLowerCase(),
+        body: input.body,
+        ...(input.id != null && { id: input.id.toLowerCase() }),
+      },
+    });
+    if (!reply.ok) {
+      return reply;
+    }
+    const made = isRecord(reply.value.commentCreate) ? reply.value.commentCreate : {};
+    const id = isRecord(made.comment) ? made.comment.id : undefined;
+    if (made.success !== true || !isUuid(id)) {
+      throw new LinearError('upstream', 200);
+    }
+    return { ok: true, value: id.toLowerCase() };
+  }
+
+  return { authorize, redeem, refresh, identify, member, session, say, link, comment };
 }
