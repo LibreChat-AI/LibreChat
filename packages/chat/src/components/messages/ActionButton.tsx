@@ -1,6 +1,6 @@
 import { forwardRef } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Button, cn } from '@librechat/client';
+import { Button, cn, dropdownItemSpacing } from '@librechat/client';
 import type { ComponentPropsWithoutRef, ForwardRefExoticComponent, RefAttributes } from 'react';
 
 type Props = ComponentPropsWithoutRef<typeof Button>;
@@ -33,7 +33,7 @@ const ActionButton: ForwardRefExoticComponent<Props & RefAttributes<HTMLButtonEl
             variant={props.variant === 'destructive-soft' ? 'destructive-soft' : 'ghost'}
           />
         }
-        className={cn('w-full justify-start gap-2 text-start', className)}
+        className={cn('h-auto w-full justify-start text-start', dropdownItemSpacing, className)}
       >
         {children}
         {props['aria-label']}
