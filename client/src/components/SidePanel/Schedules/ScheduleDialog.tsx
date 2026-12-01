@@ -67,6 +67,7 @@ import { VariableEditor } from '~/components/Variables';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
 import { rotateWeekFrom } from '~/utils/clock';
 import Authorize from './Authorize';
+import Fields from './Fields';
 import { cn } from '~/utils';
 
 interface ScheduleDialogProps {
@@ -74,6 +75,8 @@ interface ScheduleDialogProps {
   onOpenChange: (open: boolean) => void;
   schedule?: TSchedule;
   triggerRef?: React.MutableRefObject<HTMLButtonElement | null>;
+  /** A new schedule's agent to start from, as when made from that agent's builder. */
+  agentId?: string;
 }
 
 type ScheduleFormValues = {
@@ -117,13 +120,13 @@ const PREVIEW_RUN_COUNT = 3;
 
 const FORM_ID = 'schedule-form';
 
-const getDefaultValues = (schedule?: TSchedule): ScheduleFormValues => {
+const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFormValues => {
   const localTimezone = resolveLocalTimezone();
   if (!schedule) {
     return {
       name: '',
       prompt: '',
-      agent_id: '',
+      agent_id: agentId,
       chatProjectId: '',
       frequency: 'daily',
       hour: 9,
@@ -200,6 +203,7 @@ export default function ScheduleDialog({
   onOpenChange,
   schedule,
   triggerRef,
+  agentId,
 }: ScheduleDialogProps) {
   const navigate = useNavigate();
   const localize = useLocalize();
@@ -218,7 +222,7 @@ export default function ScheduleDialog({
     handleSubmit,
     formState: { dirtyFields, errors },
   } = useForm<ScheduleFormValues>({
-    defaultValues: getDefaultValues(schedule),
+    defaultValues: getDefaultValues(schedule, agentId),
     mode: 'onChange',
   });
   /** The revision the form defaults were built from, captured at the same instant.
@@ -268,6 +272,9 @@ export default function ScheduleDialog({
    * again in the same step that edits it: an edit ends the grant it had.
    */
   const authorizes = schedulesData?.limits.mcpConsent === true;
+  /** An older server sends the braces as written, so fields are offered only where it fills them. */
+  const fillsFields = schedulesData?.limits.placeholders === true;
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const [authorization, setAuthorization] = useState<Authorization>({
     value: null,
     owed: false,
@@ -814,7 +821,10 @@ export default function ScheduleDialog({
                     value={field.value}
                     onChange={field.onChange}
                     onBlur={field.onBlur}
-                    inputRef={field.ref}
+                    inputRef={(element: HTMLTextAreaElement | null) => {
+                      field.ref(element);
+                      promptRef.current = element;
+                    }}
                     placeholder={localize('com_ui_schedule_prompt_placeholder')}
                     className="min-h-[120px] resize-none bg-transparent"
                     labelClassName="text-sm font-medium text-text-primary"
@@ -826,6 +836,22 @@ export default function ScheduleDialog({
                     portal={false}
                   />
                   <FieldMessage id="schedule-prompt-message" message={errors.prompt?.message} />
+                  {fillsFields && (
+                    <Fields
+                      onInsert={(placeholder) => {
+                        const element = promptRef.current;
+                        const value = field.value ?? '';
+                        const start = element?.selectionStart ?? value.length;
+                        const end = element?.selectionEnd ?? value.length;
+                        field.onChange(value.slice(0, start) + placeholder + value.slice(end));
+                        requestAnimationFrame(() => {
+                          element?.focus();
+                          const at = start + placeholder.length;
+                          element?.setSelectionRange(at, at);
+                        });
+                      }}
+                    />
+                  )}
                 </div>
               )}
             />

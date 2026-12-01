@@ -36,6 +36,7 @@ let mockLimits: {
   requireProject: boolean;
   projectId?: string;
   mcpConsent?: boolean;
+  placeholders?: boolean;
 } = {
   maxPerUser: 10,
   minIntervalMinutes: 0,
@@ -187,6 +188,23 @@ describe('ScheduleDialog', () => {
    * outside Radix's focus trap, where it cannot be clicked, tabbed into, or typed
    * in — and the trap fighting Ariakit for focus locks the page up.
    */
+  it('inserts a field into the prompt where the server fills them in', async () => {
+    mockLimits = { ...mockLimits, placeholders: true };
+    renderDialog();
+    const prompt = screen.getByRole('textbox', { name: /com_ui_prompt/ }) as HTMLTextAreaElement;
+    await userEvent.type(prompt, 'Digest for ');
+    await userEvent.click(screen.getByTestId('schedule-fields'));
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_schedule_field_weekday {{weekday}}' }),
+    );
+    expect(prompt).toHaveValue('Digest for {{weekday}}');
+  });
+
+  it('offers no fields where the server sends the braces as written', () => {
+    renderDialog();
+    expect(screen.queryByTestId('schedule-fields')).not.toBeInTheDocument();
+  });
+
   it('opens the agent list inside the dialog rather than portaling it away', async () => {
     const user = userEvent.setup();
     renderDialog();

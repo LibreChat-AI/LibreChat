@@ -7,6 +7,7 @@ import {
   subscribe,
   latestRuns,
   allowTools,
+  openEvents,
   undoAfterEach,
   setRuntimeEvents,
   pendingDeliveries,
@@ -68,22 +69,36 @@ test.describe('automations', () => {
       await api(client, token, 'DELETE', `/api/schedules/${encodeURIComponent(schedule.id)}`);
     });
 
-    /** One scheduled run and one event, so both show up in Activity. */
+    /**
+     * Two scheduled runs and one event: Activity lists every run a schedule made, not only its
+     * latest. A second Run now waits until the first has settled, so it is its own occurrence.
+     */
+    const lastFired = async () =>
+      (
+        await api<Schedule>(
+          request,
+          token,
+          'GET',
+          `/api/schedules/${encodeURIComponent(schedule.id)}`,
+        )
+      ).lastRun?.firedAt;
     await api(request, token, 'POST', `/api/schedules/${encodeURIComponent(schedule.id)}/run`, {});
+    await expect.poll(lastFired, { timeout: 90_000 }).not.toBeUndefined();
+    const first = await lastFired();
     await expect
       .poll(
         async () =>
           (
-            await api<Schedule>(
-              request,
-              token,
-              'GET',
-              `/api/schedules/${encodeURIComponent(schedule.id)}`,
-            )
-          ).lastRun?.firedAt != null,
-        { timeout: 90_000 },
+            await request.fetch(`/api/schedules/${encodeURIComponent(schedule.id)}/run`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}` },
+              data: {},
+            })
+          ).ok(),
+        { timeout: 60_000, intervals: [1_000, 2_000] },
       )
       .toBe(true);
+    await expect.poll(lastFired, { timeout: 90_000 }).not.toBe(first);
     const ran = await deliver(request, 'pull_request_review', review(81, 8101));
     expect(ran.body).toMatchObject({ code: 'routed', enqueued: 1 });
     await expect.poll(() => pendingDeliveries(subscription.id), { timeout: 90_000 }).toBe(0);
@@ -117,14 +132,26 @@ test.describe('automations', () => {
     await page.keyboard.press('Escape');
     await expect(create).toBeHidden();
 
-    /** Activity lists the scheduled run among the events, each naming its agent. */
+    /** Activity lists every scheduled run among the events, each naming its agent. */
     await page.getByRole('tab', { name: 'Activity', exact: true }).click();
     const entries = page.getByTestId('event-activity-entry').filter({ hasText: staged.agent.name });
-    await expect(entries.filter({ hasText: 'Scheduled run' })).toHaveCount(1);
+    await expect(entries.filter({ hasText: 'Scheduled run' })).toHaveCount(2);
     await expect(entries.filter({ hasText: 'A pull request review is submitted' })).toHaveCount(1);
 
     /** The old Events address still lands here. */
     await page.goto('/events?tab=activity');
     await expect(page).toHaveURL(/\/automations\?tab=activity$/);
+
+    /**
+     * The agent builder holds both kinds in one Automations section: the schedule as its
+     * pipeline, and the subscription in its Events part.
+     */
+    await page.goto('/c/new');
+    const events = await openEvents(page, staged.agent.name);
+    const section = page.getByTestId('agent-automations');
+    await expect(section.getByRole('heading', { name: 'Automations' })).toBeVisible();
+    await expect(section.locator(`[data-schedule="${schedule.id}"]`)).toBeVisible();
+    await expect(events.locator(`[data-subscription="${subscription.id}"]`)).toBeVisible();
+    await expect(section.getByTestId('automations-new')).toBeVisible();
   });
 });
