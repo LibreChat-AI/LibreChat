@@ -1,5 +1,6 @@
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
+import type { DiscordApplicationAuthority } from './admission';
 import { createApplicationModel } from '~/models/discord/application';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createChannelIndexGate } from '../channelIndexes';
@@ -250,9 +251,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
 export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
   const model = createApplicationModel(db);
   const apps = createDiscordApplicationStorage(db);
-  return async (
-    id: string,
-  ): Promise<{ tenantId?: string; publicKey: string; revision: string } | null> => {
+  return async (id: string): Promise<DiscordApplicationAuthority | null> => {
     const row = await runAsSystem(() =>
       model
         .findOne({ _id: channelSnowflakeSchema.parse(id), pendingUntil: { $exists: false } })
@@ -264,7 +263,12 @@ export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
     if (!row) return null;
     const app = await tenantStorage.run({ tenantId: row.tenantId }, () => apps.read(id));
     return app
-      ? { tenantId: row.tenantId, publicKey: app.publicKey, revision: app.revision }
+      ? {
+          tenantId: row.tenantId,
+          publicKey: app.publicKey,
+          revision: app.revision,
+          generation: app.generation,
+        }
       : null;
   };
 }

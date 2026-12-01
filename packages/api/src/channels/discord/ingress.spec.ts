@@ -12,6 +12,7 @@ import {
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   createDiscordInboxStorage,
+  createDiscordAdmissionLookup,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
 import { createDiscordIngressRuntime } from './ingress';
@@ -37,6 +38,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     .toString('hex');
   let mongo: MongoMemoryReplSet | MongoMemoryServer;
   let enabled = true;
+  let delayReads = false;
   const revision = randomUUID();
   const event = (type: number, eventTime = Date.now()) => ({
     application_id: applicationId,
@@ -71,6 +73,11 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         ? await MongoMemoryServer.create()
         : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
     await db.connect(mongo.getUri(), { autoIndex: false });
+    db.plugin((schema) => {
+      schema.pre(/^(find|count|distinct|update|save)/, async () => {
+        if (delayReads) await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+    });
     createModels(db);
     const applications = createDiscordApplicationStorage(db);
     const guilds = createDiscordGuildStorage(db);
@@ -106,9 +113,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       slackToken: () => slack,
       security: createDiscordApplicationLookup(db),
       inbox: createDiscordInboxStorage.bind(null, db),
-      applications,
-      guilds,
-      bindings: createDiscordBindingStorage(db),
+      admission: createDiscordAdmissionLookup(db),
       credentialKey: () => process.env.CREDS_KEY,
     });
     app.use(express.json());
@@ -136,6 +141,42 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       enabled = true;
     }
   });
+
+  it.each([false, true])(
+    'acknowledges within the warm 200 ms Mongo latency budget (bound: %s)',
+    async (bound) => {
+      const channelId = bound ? '679' : '678';
+      if (bound) {
+        await tenantStorage.run({ tenantId }, async () => {
+          const guild = await createDiscordGuildStorage(db).read(applicationId, '456');
+          if (!guild) throw new Error('test installation missing');
+          const result = await createDiscordBindingStorage(db).assign({
+            applicationId,
+            installationId: guild.installationId,
+            guildId: '456',
+            externalChannelId: channelId,
+            agentId: 'agent',
+            actorId: String(actor),
+            operationId: randomUUID(),
+            applicationRevision: revision,
+            installationRevision: guild.revision,
+          });
+          expect(result.ok).toBe(true);
+        });
+      }
+      const send = () => submit(envelope({ ...event(2), channel_id: channelId }));
+      await send().expect(200);
+      delayReads = true;
+      try {
+        const start = Date.now();
+        await send().expect(200);
+        expect(Date.now() - start).toBeLessThan(2200);
+      } finally {
+        delayReads = false;
+        await db.models.DiscordInbox.collection.deleteMany({});
+      }
+    },
+  );
 
   it('persists only verified guild interactions before an ephemeral acknowledgement and converges on replay', async () => {
     const command = event(2, Date.now() + 1000);
