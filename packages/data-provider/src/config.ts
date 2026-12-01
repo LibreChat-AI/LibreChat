@@ -1836,6 +1836,8 @@ export const codeEnvironmentUserConfigSchema = z
         /** Permit explicit per-conversation checkout choices after every API replica supports
          * them. Omission preserves automatic worker isolation and hides the selector. */
         allowCheckoutSelection: z.boolean().optional().default(false),
+        /** Permit a conversation to attach additional roots on this worker. */
+        allowAdditionalWorkspaces: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -2514,6 +2516,14 @@ export const agentsEndpointSchema = baseEndpointSchema
               listed: z.number().int().min(1).max(100).optional(),
             })
             .optional(),
+          /** Conditions a subscription may set on the events it acts on. Each default is used
+           *  when unset. */
+          conditions: z
+            .object({
+              /** The most conditions one subscription may hold; at most 50. Default 20. */
+              maxRules: z.number().int().min(1).max(50).optional(),
+            })
+            .optional(),
           /** How agents may follow a pull request from a conversation. Each default is used when
            *  unset. */
           watch: z
@@ -2552,8 +2562,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               webhookSecret: agentEventReferenceSchema,
               /** The app's OAuth client ID and client secret, as environment variable references.
                *  Binding an installation to a tenant asks GitHub, with the installing admin's
-               *  authorization, whether that admin can access the installation; without both,
-               *  installations cannot be bound. Deliveries do not need them. */
+               *  authorization, to verify account ownership or active organization administration.
+               *  Organization binding requires Members (read) on the GitHub App. Deliveries
+               *  do not need these OAuth credentials. */
               clientId: agentEventReferenceSchema.optional(),
               clientSecret: agentEventReferenceSchema.optional(),
               /** The host the app is registered on: `github.com` by default, a GitHub Enterprise
@@ -2577,7 +2588,9 @@ export const agentsEndpointSchema = baseEndpointSchema
                *  signing secret on the application's page; deliveries are checked with it. */
               webhookSecret: agentEventReferenceSchema,
               /** The application's client ID and client secret, as environment variable
-               *  references. Connecting a workspace needs both; deliveries do not. */
+               *  references. Connecting a workspace needs both; deliveries do not. The
+               *  application's callback URL is `<DOMAIN_CLIENT>/events/connect/linear`, which
+               *  the Event connections dialog shows. */
               clientId: agentEventReferenceSchema.optional(),
               clientSecret: agentEventReferenceSchema.optional(),
               /** How far the time Linear signed into a delivery may be from this server's

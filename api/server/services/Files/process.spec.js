@@ -239,6 +239,7 @@ jest.mock('~/models', () => ({
   findFileById: jest.fn(),
   getConvo: jest.fn(),
   getExpiredFiles: jest.fn(),
+  releaseHeldFiles: jest.fn(),
   getAgent: jest.fn().mockResolvedValue(null),
   incrementFileDeletionAttempts: jest.fn(),
   deferExpiredFile: jest.fn(),
@@ -3323,6 +3324,7 @@ describe('sweepExpiredFiles', () => {
       options,
       expect.objectContaining({
         getExpiredFiles: db.getExpiredFiles,
+        releaseHeldFiles: db.releaseHeldFiles,
         processDeleteRequest: expect.any(Function),
         incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
         deferExpiredFile: db.deferExpiredFile,

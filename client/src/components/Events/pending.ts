@@ -1,8 +1,15 @@
 import { apiBaseUrl } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 
 /** The providers this app has a connect flow for, by the segment of the callback path. */
-export const providers = ['github'] as const;
+export const providers = ['github', 'linear'] as const;
 export type SetupProvider = (typeof providers)[number];
+
+/** Each provider's name, as copy that speaks of it says it. */
+export const providerLabels: Record<SetupProvider, TranslationKeys> = {
+  github: 'com_ui_events_provider_github',
+  linear: 'com_ui_events_provider_linear',
+};
 
 export const isProvider = (value: string | undefined): value is SetupProvider =>
   (providers as readonly string[]).includes(value ?? '');

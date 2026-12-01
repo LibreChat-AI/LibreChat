@@ -4,6 +4,7 @@ import type {
   EventSourceCreateRequest,
   ConnectionBindRequest,
   DeadLetterParams,
+  InstallProvider,
   EventSources,
   AdminConnection,
   DeadLetterPage,
@@ -70,6 +71,43 @@ export function useEventActors(agentId?: string): readonly SubscriptionActors[] 
       retry: false,
       refetchOnWindowFocus: false,
       select: (res) => res.actors,
+    },
+  );
+  return data;
+}
+
+/**
+ * Whether this deployment fills in `{{field}}` placeholders in a subscription's instructions,
+ * read from the same answer as the list. False until that answer is in, and from a server that
+ * does not say: it keeps the braces as written.
+ */
+export function useEventPlaceholders(agentId?: string): boolean {
+  const { data } = useQuery<SubscriptionsResponse, unknown, boolean>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.placeholders === true,
+    },
+  );
+  return data === true;
+}
+
+/**
+ * The most conditions one subscription may hold on this deployment, read from the same answer
+ * as the list. Undefined until that answer is in, and from a server that does not say.
+ */
+export function useEventRuleLimit(agentId?: string): number | undefined {
+  const { data } = useQuery<SubscriptionsResponse, unknown, number | undefined>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.rules,
     },
   );
   return data;
@@ -236,7 +274,7 @@ function refreshConnections(queryClient: QueryClient) {
 export function useEventBind(payload: ConnectionBindRequest | undefined, id: number) {
   const queryClient = useQueryClient();
   return useQuery<AdminConnection>(
-    [QueryKeys.agentEventConnectionBind, id, payload?.installation],
+    [QueryKeys.agentEventConnectionBind, id, payload?.provider, payload?.installation],
     async () => {
       if (payload == null) {
         throw new Error('no callback to bind');
@@ -263,8 +301,8 @@ export function useEventBind(payload: ConnectionBindRequest | undefined, id: num
 export function useEventSetupMutations() {
   const queryClient = useQueryClient();
   const refresh = () => refreshConnections(queryClient);
-  const install = useMutation([MutationKeys.startAgentEventInstall], () =>
-    dataService.startAgentEventInstall(),
+  const install = useMutation([MutationKeys.startAgentEventInstall], (provider: InstallProvider) =>
+    dataService.startAgentEventInstall({ provider }),
   );
   const mark = useMutation(
     [MutationKeys.markAgentEventConnection],

@@ -76,7 +76,11 @@ function json(body: unknown, status = 200): globalThis.Response {
  * redeems the admin's code, and the installations that admin can access (`mine`), a hundred to
  * a page.
  */
-function gitHub(installations: Record<number, unknown> = {}, mine: number[] = [INSTALLATION]) {
+function gitHub(
+  installations: Record<number, unknown> = {},
+  mine: number[] = [INSTALLATION],
+  role = 'admin',
+) {
   return (url: string): globalThis.Response => {
     const parsed = new URL(url);
     const path = parsed.pathname;
@@ -84,10 +88,19 @@ function gitHub(installations: Record<number, unknown> = {}, mine: number[] = [I
     if (path === '/login/oauth/access_token') {
       return json({ access_token: USER_TOKEN, token_type: 'bearer' });
     }
+    if (path === '/user/memberships/orgs/example-org') {
+      return json({ state: 'active', role, organization: { id: 9001 } });
+    }
     if (path === '/user/installations') {
       const page = Number(parsed.searchParams.get('page'));
       const ids = mine.slice((page - 1) * 100, page * 100);
-      return json({ total_count: mine.length, installations: ids.map((id) => ({ id })) });
+      return json({
+        total_count: mine.length,
+        installations: ids.map((id) => ({
+          id,
+          account: { id: 9001, type: 'Organization', login: 'example-org' },
+        })),
+      });
     }
     const found = /^\/app\/installations\/(\d+)$/.exec(path);
     const installation = found ? installations[Number(found[1])] : undefined;
@@ -433,6 +446,18 @@ describe('listing, suspending and removing', () => {
       connections: [],
       ingress: `https://chat.example.com${INGRESS_PATH}`,
       configured: true,
+      providers: [
+        {
+          provider: 'github',
+          configured: true,
+          ingress: `https://chat.example.com${INGRESS_PATH}`,
+        },
+        {
+          provider: 'linear',
+          configured: false,
+          ingress: 'https://chat.example.com/api/agents/events/in/linear',
+        },
+      ],
     });
     res = await request(build()).get('/connections').set('x-tenant', STRANGER);
     expect(res.body.connections).toEqual([
@@ -523,6 +548,14 @@ describe("GitHub's proof that the admin can access the installation", () => {
     expect(await stored()).toHaveLength(0);
     expect(audit).not.toHaveBeenCalled();
     expect(calls).not.toContain(`https://api.github.com/app/installations/${INSTALLATION}`);
+  });
+
+  it('denies binding when the GitHub account is only an organization member', async () => {
+    github.mockImplementation(gitHub({ [INSTALLATION]: installed() }, [INSTALLATION], 'member'));
+    const res = await bindWith(build());
+    expect(res.status).toBe(403);
+    expect(await stored()).toHaveLength(0);
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it('redeems the code on the app host and asks as that account, page by page', async () => {

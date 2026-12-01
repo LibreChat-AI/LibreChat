@@ -26,6 +26,7 @@ import {
   actorLabels,
   eventLabels,
   grantLabels,
+  groupWords,
   runLabels,
 } from './labels';
 import { useEventGrant, useEventRuns, useEventSubscriptionMutations } from '~/data-provider/Events';
@@ -41,6 +42,7 @@ export default function EventCard({
   connections,
   canWrite,
   decided,
+  placeholders,
 }: {
   agentId: string;
   subscription: Subscription;
@@ -49,6 +51,8 @@ export default function EventCard({
   canWrite: boolean;
   /** The actor rules this deployment can hold an event to; every rule where it does not say. */
   decided?: readonly SubscriptionActors[];
+  /** Whether the server fills in `{{field}}` placeholders in the instructions. */
+  placeholders?: boolean;
 }) {
   const localize = useLocalize();
   const { update, remove } = useEventSubscriptionMutations(agentId);
@@ -110,7 +114,9 @@ export default function EventCard({
   return (
     <li
       data-testid="event-card"
-      className="group hover:bg-surface-secondary rounded-lg px-2 py-1.5"
+      data-subscription={subscription.id}
+      tabIndex={-1}
+      className="group hover:bg-surface-secondary focus:ring-focus-subtle rounded-lg px-2 py-1.5 outline-hidden focus:ring-2"
     >
       <div className="flex items-center gap-2">
         <div className="flex min-w-0 flex-1 flex-col">
@@ -151,6 +157,17 @@ export default function EventCard({
           items={items}
         />
       </div>
+      <p data-testid="event-group-summary" className="text-text-secondary mt-1 text-xs">
+        {localize(
+          groupWords(subscription.group?.by ?? 'event', connection?.provider ?? 'github').summary,
+        )}
+        {subscription.group?.only === true && (
+          <>
+            <span aria-hidden="true"> · </span>
+            {localize('com_ui_events_group_only_summary')}
+          </>
+        )}
+      </p>
       {grantState && (
         <div className="mt-1">
           <Chip tone="warning">{localize(grantState)}</Chip>
@@ -161,6 +178,16 @@ export default function EventCard({
           {localize('com_ui_events_actors_undecided', {
             0: localize(actorLabels[subscription.actors]),
           })}
+        </p>
+      )}
+      {subscription.when != null && (
+        <p data-testid="event-conditions" className="text-text-secondary mt-1 text-xs">
+          {localize(
+            subscription.when.match === 'any'
+              ? 'com_ui_events_conditions_any'
+              : 'com_ui_events_conditions_all',
+            { count: subscription.when.rules.length },
+          )}
         </p>
       )}
       <LastRun id={subscription.id} />
@@ -182,6 +209,7 @@ export default function EventCard({
           subscription={subscription}
           connections={connections}
           decided={decided}
+          placeholders={placeholders}
           onOpenChange={(open) => !open && setDialog(null)}
           triggerRef={editRef}
         />

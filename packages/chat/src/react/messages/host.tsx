@@ -46,6 +46,14 @@ export type WakeupSlotProps = {
   conversationId?: string | null;
 };
 
+/** What the subscription line of an event turn renders from. */
+export type EventSubscriptionSlotProps = {
+  /** The subscription the turn ran under. */
+  subscription: string;
+  /** The conversation's agent, whose Events section holds the subscription. */
+  agentId?: string | null;
+};
+
 /** The message a row hands a slot that draws one piece of it. */
 export type MessageSlotProps = {
   message: TMessage;
@@ -193,6 +201,7 @@ export type MessageAudioProps = {
  * object may be a frame behind.
  */
 export type MessageUsageProps = {
+  children?: ReactNode;
   message: TMessage;
   conversationId?: string;
   isLast?: boolean;
@@ -207,6 +216,12 @@ export type MessageUsageProps = {
  * yet, by augmenting `@librechat/chat/react`.
  */
 export interface MessagesHost {
+  renderDeleteDialog?: (props: {
+    conversation: TConversation;
+    messageId: string;
+    onClose: () => void;
+    triggerRef: RefObject<HTMLButtonElement | null>;
+  }) => ReactNode;
   /** The viewer's clock preference as `hour12`; `undefined` follows the locale's convention. */
   useHour12: () => boolean | undefined;
   /** Renders the files attached to a user message, above its text. */
@@ -231,6 +246,10 @@ export interface MessagesHost {
   /** The read-state storage the list marks a conversation seen through. */
   useSeenSource: () => ConversationSeenSource;
   /** The conversation's cached messages, refreshed as they stream when isStreaming is set; undefined until loaded or without a conversation. */
+  useIsCompactionCovered?: (
+    conversationId: string | null | undefined,
+    messageId: string,
+  ) => boolean;
   useConversationMessages: (
     conversationId: string | null | undefined,
     isStreaming: boolean,
@@ -290,6 +309,11 @@ export interface MessagesHost {
   renderWakeup: (props: WakeupSlotProps) => ReactNode;
   /** Renders the owner's original text of a message stored with a privacy revision. */
   renderPrivateText: (props: MessageSlotProps) => ReactNode;
+  /**
+   * Renders the way to the subscription an event turn ran under, such as a button that opens
+   * it. A host without one shows the event alone.
+   */
+  renderEventSubscription?: (props: EventSubscriptionSlotProps) => ReactNode;
   /** Renders the background activity (subagent runs) launched from a row. */
   renderActivity: (props: ActivitySlotProps) => ReactNode;
   /** The conversation's files by id, which hydrate the files of a thread row. */
@@ -338,6 +362,7 @@ const fallbackHost: MessagesHost = {
   useScreenshotTarget: () => useRef<HTMLDivElement>(null),
   useAutoScroll: () => false,
   useSeenSource: () => inertSeenSource,
+  useIsCompactionCovered: () => false,
   useConversationMessages: () => undefined,
   useAssistant: () => undefined,
   useGetAddedConvo: () => noAddedConvo,
@@ -408,8 +433,9 @@ export function MessageAudioSlot(props: MessageAudioProps): ReactNode {
 }
 
 /** Whether two renders of the usage control are for the same response with the same usage. */
-function isSameUsage(prev: MessageUsageProps, next: MessageUsageProps): boolean {
+export function isSameUsage(prev: MessageUsageProps, next: MessageUsageProps): boolean {
   return (
+    prev.children === next.children &&
     prev.isLast === next.isLast &&
     prev.conversationId === next.conversationId &&
     prev.message.messageId === next.message.messageId &&

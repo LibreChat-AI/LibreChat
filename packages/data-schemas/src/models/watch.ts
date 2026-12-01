@@ -19,6 +19,8 @@ export interface WatchRecord extends Omit<Watch, 'user' | 'createdAt' | 'expires
 export const WATCH_LABEL_MAX_LENGTH = 256;
 /** Longest stored page address of a watched item. */
 export const WATCH_URL_MAX_LENGTH = 2048;
+/** Longest stored id of the delivery that started a claimed conversation. */
+export const WATCH_ORIGIN_MAX_LENGTH = 256;
 
 export function createAgentEventWatchModel(
   mongoose: typeof import('mongoose'),
@@ -38,6 +40,8 @@ export function createAgentEventWatchModel(
       slot: { type: Number, required: true, min: 0 },
       label: { type: String, required: true, maxlength: WATCH_LABEL_MAX_LENGTH },
       url: { type: String, maxlength: WATCH_URL_MAX_LENGTH },
+      origin: { type: String, maxlength: WATCH_ORIGIN_MAX_LENGTH },
+      pending: Boolean,
       expiresAt: { type: Date, required: true },
     },
     { timestamps: { createdAt: true, updatedAt: false } },
@@ -51,6 +55,13 @@ export function createAgentEventWatchModel(
   schema.index({ user: 1, conversationId: 1, slot: 1 }, { unique: true });
   // A subscription's watches, removed with it.
   schema.index({ subscription: 1 });
+  // One conversation per group key for a subscription that groups its runs: the watch its
+  // first event with a key made is the claim, and a second event with the key cannot claim it
+  // again. Watches the agent made from a chat hold no origin and are not held to it.
+  schema.index(
+    { subscription: 1, item: 1 },
+    { unique: true, partialFilterExpression: { origin: { $type: 'string' } } },
+  );
   schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   applyTenantIsolation(schema);
   return mongoose.model<WatchRecord>('AgentEventWatch', schema, 'agenteventwatches');

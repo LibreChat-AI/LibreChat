@@ -105,10 +105,15 @@ const settings = (): EventSettings => ({
     timeoutMs: 10_000,
     paused: 10_000,
     accessTtlMs: 300_000,
-    client: { id: CLIENT, secret: 'client-secret-for-specs' },
+    client: {
+      id: CLIENT,
+      secret: 'client-secret-for-specs',
+      redirect: 'https://chat.example.com/events/connect/linear',
+    },
   },
   webhook: null,
   window: { defaultMs: 0, maxMs: 300_000 },
+  watch: { max: 5, ttlMs: 14 * 24 * 60 * 60 * 1000 },
 });
 
 const subscription = (overrides: Partial<Subscription> = {}): Subscription => ({

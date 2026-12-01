@@ -720,7 +720,7 @@ describe('persistent Project context', () => {
   it('reuses one canonical reference across Projects and conversations without copying or deleting it', async () => {
     const first = await methods.createChatProject(owner, { name: 'First' });
     const second = await methods.createChatProject(owner, { name: 'Second' });
-    const deadline = new Date(Date.now() + 86_400_000);
+    const deadline = new Date(Date.now() + 3 * 86_400_000);
     const original = await createReference('shared-reference', {
       expiresAt: new Date(Date.now() + 3_600_000),
       expiredAt: deadline,
@@ -742,7 +742,12 @@ describe('persistent Project context', () => {
     const canonical = await File.findOne({ file_id: original.file_id }).lean();
     expect(canonical?._id.toString()).toBe(original._id.toString());
     expect(canonical?.filepath).toBe(original.filepath);
-    expect(canonical?.expiredAt).toEqual(deadline);
+    // The Project keeps the reference for as long as it lives, so the deadline waits in the mark.
+    expect(canonical?.expiredAt ?? null).toBeNull();
+    expect(
+      (await File.findOne({ file_id: original.file_id }).select('+retentionHold').lean())
+        ?.retentionHold,
+    ).toEqual(deadline);
     expect(canonical).not.toHaveProperty('temp_file_id');
     expect(canonical).not.toHaveProperty('expiresAt');
     expect(await File.countDocuments({})).toBe(1);

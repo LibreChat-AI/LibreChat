@@ -3,6 +3,7 @@ import {
   RetentionMode,
   isForcedTemporaryRetention,
   UNSEEN_REPLY_WATERMARK,
+  canonicalizeCodeWorkspaceSelections,
 } from 'librechat-data-provider';
 import type {
   AnyBulkWriteOperation,
@@ -65,6 +66,7 @@ import { isCompactionSemanticIndexProjection } from '~/types/compaction';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
 import { runAfterTransaction } from '~/utils/postCommit';
 import { isValidObjectIdString } from '~/utils/objectId';
@@ -2648,6 +2650,13 @@ export function createConversationMethods(
 
       const responseDeadline =
         update.expiredAt instanceof Date ? update.expiredAt : retentionOnInsert?.expiredAt;
+      /** Files the conversation lists are made safe before it is saved, as for a message. */
+      await holdFiles(
+        mongoose,
+        Array.isArray(update.files) ? (update.files as string[]) : [],
+        holdScope(userId),
+        { expiredAt: responseDeadline },
+      );
       if (forcedTemporary && responseDeadline) {
         // Only the insert may set a deadline directly. Existing parents select a single
         // deadline through stampForcedRetention, even when two cached turns race.
@@ -3571,6 +3580,16 @@ export function createConversationMethods(
   )) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
+      const primary = (selections: NonNullable<IConversation['codeWorkspaces']>): string =>
+        JSON.stringify(
+          canonicalizeCodeWorkspaceSelections(selections).map(
+            ({ additionalWorkspaceIds: _additionalWorkspaceIds, ...selection }) => selection,
+          ),
+        );
+      const preserveLane =
+        codeEnvironmentMode === 'attached' &&
+        expected.codeWorkspaces?.length &&
+        primary(expected.codeWorkspaces) === primary(codeWorkspaces);
       return await Conversation.findOneAndUpdate(
         {
           conversationId,
@@ -3583,7 +3602,7 @@ export function createConversationMethods(
         codeEnvironmentMode === 'attached'
           ? {
               $set: { codeEnvironmentMode, codeWorkspaces },
-              $unset: { laneGit: 1 },
+              ...(preserveLane ? {} : { $unset: { laneGit: 1 } }),
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             }
           : {
@@ -3606,6 +3625,14 @@ export function createConversationMethods(
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+      await holdRows(
+        mongoose,
+        conversations.map((convo) => ({
+          user: convo.user,
+          expiredAt: convo.expiredAt,
+          ids: Array.isArray(convo.files) ? (convo.files as string[]) : [],
+        })),
+      );
 
       /**
        * Validate project ownership before persisting (mirrors saveConvo). Bulk

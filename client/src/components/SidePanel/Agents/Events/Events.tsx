@@ -1,7 +1,9 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { useAtom } from 'jotai';
 import { Info, Plug, Plus } from 'lucide-react';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
 import {
+  useEventPlaceholders,
   useEventsRecorded,
   useEventActors,
   useEventSetupAccess,
@@ -10,6 +12,7 @@ import {
 } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
 import Manage from '~/components/Events/Manage';
+import { eventsFocusAtom } from './focus';
 import EventDialog from './EventDialog';
 import EventCard from './EventCard';
 
@@ -37,14 +40,70 @@ export default function Events({
   const subscriptions = useEventSubscriptions(agentId);
   const recorded = useEventsRecorded(agentId);
   const decided = useEventActors(agentId);
+  const placeholders = useEventPlaceholders(agentId);
   const connections = useEventConnections(Boolean(agentId));
   const choices = connections.data ?? [];
   const failed = subscriptions.isError || connections.isError;
   const loading = Boolean(agentId) && (subscriptions.isLoading || connections.isLoading);
   const none = connections.isSuccess && choices.length === 0;
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const [focus, setFocus] = useAtom(eventsFocusAtom);
+  const listed = subscriptions.data;
+
+  /**
+   * A turn an event started asked to see its subscription: bring it into view once listed. On a
+   * phone the drawer it sits in is still inert while it slides open, and opening moves focus to
+   * the drawer's close button, so the request waits for the drawer to take input and then a
+   * frame more, and is spent only when the card or the section actually takes focus.
+   */
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (focus == null || agentId == null || focus.agentId !== agentId || listed == null) {
+      return;
+    }
+    if (section == null) {
+      return;
+    }
+    let frame = 0;
+    const bring = () => {
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          const card = Array.from(
+            section.querySelectorAll<HTMLElement>('[data-subscription]'),
+          ).find((node) => node.dataset.subscription === focus.subscription);
+          const target = card ?? section;
+          target.scrollIntoView({ block: 'center' });
+          target.focus({ preventScroll: true });
+          setFocus(null);
+        });
+      });
+    };
+    const blocker = section.closest<HTMLElement>('[inert]');
+    if (blocker == null) {
+      bring();
+      return () => cancelAnimationFrame(frame);
+    }
+    const observer = new MutationObserver(() => {
+      if (blocker.hasAttribute('inert')) {
+        return;
+      }
+      observer.disconnect();
+      bring();
+    });
+    observer.observe(blocker, { attributes: true, attributeFilter: ['inert'] });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [focus, agentId, listed, setFocus]);
 
   return (
-    <section aria-labelledby={`${id}-heading`} className="mb-3 flex flex-col gap-2">
+    <section
+      ref={sectionRef}
+      tabIndex={-1}
+      aria-labelledby={`${id}-heading`}
+      className="mb-3 flex flex-col gap-2 outline-hidden"
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <h3
@@ -137,6 +196,7 @@ export default function Events({
               connections={choices}
               canWrite={canCreate}
               decided={decided}
+              placeholders={placeholders}
             />
           ))}
         </ul>
@@ -158,6 +218,7 @@ export default function Events({
           agentId={agentId}
           connections={choices}
           decided={decided}
+          placeholders={placeholders}
           onOpenChange={setAdding}
           triggerRef={addRef}
         />

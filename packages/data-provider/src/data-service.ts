@@ -17,6 +17,7 @@ import type {
   SetSlackWorkspaceRoute,
 } from './types/channels';
 import type {
+  ConnectionInstallRequest,
   ConnectionBindRequest,
   ConnectionMarkRequest,
   ConnectionRemoved,
@@ -1554,6 +1555,18 @@ export const branchMessage = async (
   return request.post(withToolCallPreviews(endpoints.messagesBranch()), payload);
 };
 
+export function deleteMessage(payload: {
+  conversationId: string;
+  messageId: string;
+}): Promise<void> {
+  return request.delete(
+    endpoints.messages({
+      conversationId: encodeURIComponent(payload.conversationId),
+      messageId: encodeURIComponent(payload.messageId),
+    }),
+  );
+}
+
 export interface OwnerMessageText {
   canonicalText: string;
   messageId: string;
@@ -2485,8 +2498,10 @@ export function getAgentEventSetupAccess(): Promise<EventSetupAccess> {
 export function getAgentEventSetupConnections(): Promise<AdminConnections> {
   return request.get(endpoints.agentEventSetupConnections());
 }
-export function startAgentEventInstall(): Promise<ConnectionInstall> {
-  return request.post(endpoints.agentEventSetupInstall());
+export function startAgentEventInstall(
+  payload: ConnectionInstallRequest = {},
+): Promise<ConnectionInstall> {
+  return request.post(endpoints.agentEventSetupInstall(), payload);
 }
 export function bindAgentEventConnection(payload: ConnectionBindRequest): Promise<AdminConnection> {
   return request.post(endpoints.agentEventSetupConnections(), payload);

@@ -219,7 +219,11 @@ describe('createRoute', () => {
         'labels',
       ].sort(),
     );
-    expect(JSON.stringify(envelope)).not.toContain(String(INSTALLATION_ID));
+    /** Ids and digests are random hex, so the number may occur inside one; only a standalone
+     *  value would mean the installation leaked. */
+    const serialized = JSON.stringify(envelope);
+    expect(serialized).not.toMatch(new RegExp(`(?<![\\w-])${INSTALLATION_ID}(?![\\w-])`));
+    expect(serialized).not.toContain('installation');
   });
 
   describe('a delivery seen again', () => {
@@ -885,6 +889,109 @@ describe('match', () => {
     expect(match(filtered({ types: ['invoice.paid'] }), { ...event, kind: 'invoice.void' })).toBe(
       'type',
     );
+  });
+});
+
+describe('conditions', () => {
+  const base: Subscription = {
+    id: 'sub_1',
+    user: OWNER,
+    connection: 'conn_1',
+    agentId: AGENT,
+    events: [REVIEW, COMMENT, SUITE],
+    target: 'new',
+    prompt: 'Act.',
+    actors: 'any',
+    bots: false,
+    enabled: true,
+    watch: false,
+    revision: 0,
+  };
+  const [event] = review();
+  const [check] = suite();
+  const when = (
+    rules: NonNullable<Subscription['when']>['rules'],
+    joined: 'all' | 'any' = 'all',
+  ): Subscription => ({ ...base, when: { match: joined, rules } });
+
+  it('passes an event whose conditions hold, and skips one whose do not as `condition`', () => {
+    expect(match(when([{ field: 'labels', op: 'contains', value: 'Backend' }]), event)).toBeNull();
+    expect(match(when([{ field: 'labels', op: 'contains', value: 'frontend' }]), event)).toBe(
+      'condition',
+    );
+    expect(match(when([{ field: 'review.state', op: 'is', value: 'approved' }]), event)).toBe(
+      'condition',
+    );
+    expect(
+      match(when([{ field: 'review.state', op: 'in', value: ['changes_requested'] }]), event),
+    ).toBeNull();
+  });
+
+  it('reads each field from the event as the catalog normalized it', () => {
+    expect(
+      match(
+        when([
+          { field: 'repo', op: 'is', value: 'Example-Org/Widgets' },
+          { field: 'number', op: 'is', value: 42 },
+          { field: 'actor', op: 'is', value: 'example-reviewer' },
+          { field: 'bot', op: 'is', value: false },
+          { field: 'base', op: 'like', value: 'ma*' },
+          { field: 'title', op: 'contains', value: 'retry' },
+          { field: 'body', op: 'contains', value: 'config' },
+        ]),
+        event,
+      ),
+    ).toBeNull();
+  });
+
+  it('applies a rule only to the event types that carry its field', () => {
+    const passing = when([{ field: 'check.conclusion', op: 'is', value: 'success' }]);
+    expect(check.state).toBe('failure');
+    expect(match(passing, event)).toBeNull();
+    expect(match(passing, check)).toBe('condition');
+    expect(
+      match(when([{ field: 'check.conclusion', op: 'is', value: 'failure' }]), check),
+    ).toBeNull();
+  });
+
+  it('needs one rule to hold with `any`', () => {
+    const rules = [
+      { field: 'labels', op: 'contains', value: 'frontend' },
+      { field: 'actor', op: 'is', value: 'example-reviewer' },
+    ] as const;
+    expect(match(when([...rules], 'any'), event)).toBeNull();
+    expect(match(when([...rules], 'all'), event)).toBe('condition');
+  });
+
+  it('holds an event to its filters before its conditions', () => {
+    const both: Subscription = {
+      ...when([{ field: 'labels', op: 'contains', value: 'frontend' }]),
+      filters: { branches: ['dev'] },
+    };
+    expect(match(both, event)).toBe('branch');
+  });
+});
+
+describe('a delivery held to conditions', () => {
+  it('starts a run for the subscription whose conditions hold and counts the other as skipped', async () => {
+    const connection = await bind();
+    const kept = await subscribe(connection, {
+      events: [REVIEW],
+      when: { match: 'all', rules: [{ field: 'labels', op: 'contains', value: 'backend' }] },
+    });
+    const dropped = await subscribe(connection, {
+      events: [REVIEW],
+      when: { match: 'all', rules: [{ field: 'labels', op: 'contains', value: 'frontend' }] },
+    });
+    expect(dropped.when?.rules).toHaveLength(1);
+    const routed = await route()({
+      verified: { digest: DIGEST },
+      occurrences: review(),
+      connection,
+    });
+    expect(routed).toEqual({ enqueued: 1, duplicates: 0, skipped: { condition: 1 } });
+    const [stored] = await queued();
+    expect(stored.envelope.event.source).toEqual({ type: SUBSCRIPTION_SOURCE, id: kept.id });
   });
 });
 

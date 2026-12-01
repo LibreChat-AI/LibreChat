@@ -9,6 +9,7 @@ import {
   CODE_WORKSPACE_ID_PATTERN,
   CODE_WORKSPACE_CHECKOUT_MODES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
 } from './code/workspace';
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
@@ -1328,6 +1329,11 @@ export const tConversationSchema = z.object({
           environmentId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           workspaceId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           checkout: z.enum(CODE_WORKSPACE_CHECKOUT_MODES).optional(),
+          additionalWorkspaceIds: z
+            .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+            .min(1)
+            .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+            .optional(),
           agentIds: z
             .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
             .min(1)

@@ -1,13 +1,24 @@
 import type {
+  SubscriptionGroupBy,
   AgentEventProvider,
   ConnectionInstall,
   AgentEventType,
   TAgentsEndpoint,
   Connection,
 } from 'librechat-data-provider';
-import type { InstallState, Connections, Held } from '@librechat/data-schemas';
+import type { HeldCredentials, InstallState, Connections, Held } from '@librechat/data-schemas';
 import type { Entry, Limits, Occurrence, Outcome } from './occurrence';
 import type { PullRequestFetch } from '~/pulls/shared';
+
+/**
+ * A key events are grouped into one conversation by, and how it reads to people. The key is
+ * stored as the followed item of the conversation's claim, so it has the shape of an item key,
+ * `<provider>:<kind>:<id>`, and never names anything by a name that can change.
+ */
+export interface Group {
+  key: string;
+  label: string;
+}
 
 /** `endpoints.agents.events` as librechat.yaml holds it; each provider reads its own block. */
 export type EventConfig = NonNullable<TAgentsEndpoint['events']>;
@@ -169,16 +180,20 @@ export interface Followed {
 export interface Watching {
   /**
    * Finds what `reference` names through one install, where `reference` is what the
-   * provider's own `reference` read. `missing` when that install cannot read it, which
-   * includes it not existing. Throws a `ProviderError` when the provider cannot be asked.
+   * provider's own `reference` read. `missing` unless that install would receive the item's
+   * events (being able to read it is not enough), which includes it not existing. Throws a
+   * `ProviderError` when the provider cannot be asked.
    */
   find(installation: string, reference: string): Promise<Reply<Followed>>;
 }
 
 /** One attempt a provider made at delivering an event to the deployment's webhook. */
 export interface Attempt {
-  /** The attempt's own id, by which the provider is asked to make another. */
-  id: number;
+  /**
+   * The attempt's own id, by which the provider is asked to make another, as its decimal digits:
+   * GitHub's exceed `Number.MAX_SAFE_INTEGER`, so a number would name a different attempt.
+   */
+  id: string;
   /** The event's id, which every attempt at delivering it shares. */
   guid: string;
   /** When the attempt was made, in Unix milliseconds. */
@@ -200,13 +215,16 @@ export interface Redelivery {
   /** One page of the attempts the provider made at the webhook, newest first. */
   deliveries(cursor?: string): Promise<Reply<Attempts>>;
   /** Asks for attempt `id` again; `false` when the provider will not, as for one it no longer keeps. */
-  redeliver(id: number): Promise<Reply<boolean>>;
+  redeliver(id: string): Promise<Reply<boolean>>;
 }
 
 /** What a setup's callback handed back, once it reads. Opaque outside the provider. */
 export interface Callback {
-  /** The install the callback names, as it is stored on a connection. */
-  installation: string;
+  /**
+   * The install the callback names, as it is stored on a connection. Absent where the provider
+   * names it only once the callback's code is redeemed, as Linear names its workspace.
+   */
+  installation?: string;
 }
 
 /** An install a caller proved they may bind, as the provider reports it now. */
@@ -216,6 +234,11 @@ export interface Claim {
   account: { id: string; name: string };
   /** True while the provider holds the install suspended. */
   suspended: boolean;
+  /**
+   * The install's tokens, for a provider whose installs act as an app with tokens of their own
+   * (Linear). They are saved with the connection in the same write. Never logged or returned.
+   */
+  credentials?: HeldCredentials;
 }
 
 /**
@@ -227,6 +250,12 @@ export interface Claim {
  */
 export interface Install {
   kind: 'install';
+  /**
+   * The address the provider returns the admin to, when the deployment sends it with the link
+   * and the provider requires it registered on the app (Linear). Absent when only the app's
+   * own registration names it (GitHub).
+   */
+  callback?: string;
   /** The links an install starts from, each carrying `state` back to the callback. */
   start(state: string): Promise<Reply<ConnectionInstall>>;
   /**
@@ -405,6 +434,14 @@ export interface Provider<S = unknown> {
    * event's repository by name and its actor's login are asked about, as GitHub's are.
    */
   subject?(occurrence: Occurrence): { scope: string; actor: string } | null;
+  /**
+   * The key an event is grouped into one conversation by, for a grouping only the provider can
+   * name, such as `repository`: a repository for a repository host, a team for an issue
+   * tracker. `null` when the event names none, or the provider has no such key: it then starts
+   * a conversation of its own. `item`, `event` and `single` are the same for every provider and
+   * never asked of it; see `groupOf`. A later `custom` grouping derives its key here as well.
+   */
+  group?(occurrence: Occurrence, by: SubscriptionGroupBy): Group | null;
   /**
    * How the provider's installs are named. Absent for a provider with none, whose connection
    * is found by the delivery's address.

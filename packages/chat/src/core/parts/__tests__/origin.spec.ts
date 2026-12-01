@@ -34,6 +34,8 @@ describe('parseEventOrigin', () => {
       item: 'acme/widgets#17',
       pull: true,
       actor: 'octocat',
+      at: '2025-11-24T16:00:00.000Z',
+      subscription: 'sub_1',
       url: 'https://github.com/acme/widgets/pull/17#pullrequestreview-1',
     });
   });
@@ -53,6 +55,8 @@ describe('parseEventOrigin', () => {
       item: 'ENG-123',
       pull: false,
       actor: 'Example Member',
+      at: '2026-11-30T10:00:00.000Z',
+      subscription: 'sub_1',
       url: 'https://linear.app/x/issue/ENG-123',
     });
   });
@@ -125,8 +129,14 @@ describe('parsePostedOrigin', () => {
     expect(parsePostedOrigin(posted({ kind: 'invoice.paid', text: 'BODY', bytes: 4 }))).toEqual({
       type: 'webhook.received',
       kind: 'invoice.paid',
+      at: '2026-11-30T10:00:00.000Z',
+      subscription: 'sub_1',
     });
-    expect(parsePostedOrigin(posted({ bytes: 4 }))).toEqual({ type: 'webhook.received' });
+    expect(parsePostedOrigin(posted({ bytes: 4 }))).toEqual({
+      type: 'webhook.received',
+      at: '2026-11-30T10:00:00.000Z',
+      subscription: 'sub_1',
+    });
   });
 
   it('has none for a message a subscription did not start, or one about a pull request', () => {
@@ -147,8 +157,21 @@ describe('hasEventOrigin', () => {
   it('holds for a turn about a pull request or about no item, and for nothing else', () => {
     expect(hasEventOrigin(row())).toBe(true);
     const event = { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' };
-    expect(hasEventOrigin({ trigger: { event, notice: { bytes: 0 } } })).toBe(true);
-    expect(hasEventOrigin({ trigger: { event } })).toBe(false);
-    expect(hasEventOrigin({})).toBe(false);
+    const subject = { kind: 'subscription', id: 'sub_1' };
+    expect(
+      hasEventOrigin({ isCreatedByUser: true, trigger: { event, subject, notice: { bytes: 0 } } }),
+    ).toBe(true);
+    expect(hasEventOrigin({ isCreatedByUser: true, trigger: { event, subject } })).toBe(false);
+    expect(hasEventOrigin({ isCreatedByUser: true })).toBe(false);
+  });
+
+  it('agrees with the card, so a row never hides its body for a card that draws nothing', () => {
+    expect(hasEventOrigin(row({}, 'schedule'))).toBe(false);
+    expect(hasEventOrigin(row({ isUserSubmitted: true }))).toBe(false);
+    expect(hasEventOrigin(row({ isCreatedByUser: false }))).toBe(false);
+    const event = { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' };
+    expect(
+      hasEventOrigin({ isCreatedByUser: true, trigger: { event, notice: { bytes: 0 } } }),
+    ).toBe(false);
   });
 });

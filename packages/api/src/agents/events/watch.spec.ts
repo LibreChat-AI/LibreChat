@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { generateKeyPairSync } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createWatches } from '@librechat/data-schemas';
 import type { ListedWatch, Subscription, Watch } from 'librechat-data-provider';
@@ -6,6 +7,7 @@ import type { Watches, IUser } from '@librechat/data-schemas';
 import type { AgentContinueTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { AgentTriggerDispatchContext } from '~/agents/triggers/dispatch';
 import type { App, Repository, Reply } from './github/app';
+import type { PullRequestFetch } from '~/pulls/shared';
 import type { ServerRequest } from '~/types';
 import type { WatchToolDeps } from './watch';
 import {
@@ -16,11 +18,12 @@ import {
   createWatchHandlers,
   createWatchToolHost,
   createWatchContinueResolver,
+  CLAIM_PENDING_MS,
 } from './watch';
 import { gitHubWatching, parsePullRequest, pullRequestLabel } from './github/watch';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { GitHubError, createApp } from './github/app';
 import { createProviders } from './providers';
-import { GitHubError } from './github/app';
 import { itemKey } from './item';
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -158,7 +161,7 @@ describe('allowsWatching', () => {
 });
 
 describe('watchPullRequest', () => {
-  it("stores a watch keyed by the repository's id, under the first subscription that can read it", async () => {
+  it("stores a watch keyed by the repository's id, under the first subscription whose connection holds it", async () => {
     const answer = await watchPullRequest(deps(), 'example-org/widgets#42');
     expect(answer).toMatchObject({
       status: 'watching',
@@ -182,7 +185,7 @@ describe('watchPullRequest', () => {
     expect(await watches.list(OWNER, CONVO)).toHaveLength(1);
   });
 
-  it('tries the next connection when one cannot read the repository', async () => {
+  it('tries the next connection when one does not hold the repository', async () => {
     const blind = app({});
     const seeing = app({ 'example-org/widgets': found() });
     const answer = await watchPullRequest(
@@ -212,7 +215,7 @@ describe('watchPullRequest', () => {
 
   it.each([
     ['an unreadable reference', 'widgets', {}, 'invalid'],
-    ['a repository no connection can read', 'example-org/secret#1', {}, 'not_accessible'],
+    ['a repository no connection holds', 'example-org/secret#1', {}, 'not_accessible'],
   ])('refuses %s', async (_label, input, _overrides, reason) => {
     expect(await watchPullRequest(deps(), input)).toEqual({ status: 'refused', reason });
     expect(await watches.list(OWNER, CONVO)).toEqual([]);
@@ -262,6 +265,82 @@ describe('watchPullRequest', () => {
       'example-org/widgets#2',
     );
     expect(answer).toEqual({ status: 'refused', reason: 'limit' });
+  });
+});
+
+describe('watchPullRequest through GitHub', () => {
+  const KEY = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    .privateKey.export({ type: 'pkcs1', format: 'pem' })
+    .toString();
+  const reply = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+  /** GitHub's answer to `GET /repos/{owner}/{repo}/installation` naming an installation. */
+  const holder = (id: number, selection: 'all' | 'selected') => () =>
+    reply({
+      id,
+      account: { id: 9001, login: 'example-org', type: 'Organization' },
+      repository_selection: selection,
+      suspended_at: null,
+    });
+  const notFound = () => reply({ message: 'Not Found' }, 404);
+
+  /**
+   * The registry's reader over a real app client. The repository is public: every installation
+   * token reads it, and only `lookup` says which installation holds it.
+   */
+  function github(lookup: () => Response): WatchToolDeps['refer'] {
+    const fetch: PullRequestFetch = async (url, init) => {
+      if (init?.method === 'POST') {
+        const expires = new Date(Date.now() + 3_600_000).toISOString();
+        return reply({ token: 'ghs_watch', expires_at: expires }, 201);
+      }
+      if (url.endsWith('/repos/example-org/widgets/installation')) return lookup();
+      if (url.endsWith('/repos/example-org/widgets')) {
+        return reply({
+          id: REPO_ID,
+          full_name: 'Example-Org/Widgets',
+          private: false,
+          html_url: 'https://github.com/Example-Org/Widgets',
+        });
+      }
+      return notFound();
+    };
+    const config = { id: 'Iv1.example', key: KEY, host: 'github.com', timeoutMs: 10_000 };
+    return refer(createApp(config, { fetch }));
+  }
+
+  it("follows a pull request in a repository the connection's installation holds", async () => {
+    const answer = await watchPullRequest(
+      deps({ refer: github(holder(4400, 'all')) }),
+      'example-org/widgets#42',
+    );
+    expect(answer).toMatchObject({ status: 'watching', pullRequest: 'Example-Org/Widgets#42' });
+    expect(await watches.list(OWNER, CONVO)).toHaveLength(1);
+  });
+
+  it.each([
+    ['a public repository no installation of the app holds', notFound],
+    ['a repository the installation was not given among its chosen ones', notFound],
+    ['a repository another installation of the app holds', holder(5500, 'selected')],
+  ])('refuses %s as not accessible, and stores nothing', async (_name, lookup) => {
+    const answer = await watchPullRequest(
+      deps({ refer: github(lookup) }),
+      'example-org/widgets#42',
+    );
+    expect(answer).toEqual({ status: 'refused', reason: 'not_accessible' });
+    expect(await watches.list(OWNER, CONVO)).toEqual([]);
+  });
+
+  it('answers unavailable when GitHub cannot say which installation holds it', async () => {
+    const answer = await watchPullRequest(
+      deps({ refer: github(() => reply({ message: 'Server Error' }, 502)) }),
+      'example-org/widgets#42',
+    );
+    expect(answer).toEqual({ status: 'refused', reason: 'unavailable' });
+    expect(await watches.list(OWNER, CONVO)).toEqual([]);
   });
 });
 
@@ -500,6 +579,73 @@ describe('createWatchContinueResolver', () => {
         },
       })(envelope(watch), context),
     ).rejects.toMatchObject({ code: 'WATCH_UNAVAILABLE', retryable: true });
+  });
+
+  describe("a group's conversation, which its subscription's first event starts", () => {
+    const grouped = { get: jest.fn(async () => subscription({ group: { by: 'item' } })) };
+
+    async function claimed() {
+      const claim = await watches.claim(
+        {
+          user: OWNER,
+          conversationId: CONVO,
+          agentId: AGENT,
+          subscription: 'sub_1',
+          connection: 'conn_1',
+          item: 'github:pr:700100#42',
+          label: 'example-org/widgets#42',
+          origin: 'github_first',
+        },
+        60_000,
+      );
+      return claim.value;
+    }
+
+    it('continues it under the grouping, whether or not the agent may follow from a chat', async () => {
+      const watch = await claimed();
+      const get = jest.fn(async () => subscription({ group: { by: 'item' }, watch: false }));
+      expect(await resolver({ subscriptions: { get } })(envelope(watch), context)).toMatchObject({
+        status: 'ready',
+        parentMessageId: 'reply_9',
+      });
+    });
+
+    it('holds it to the ordinary rule once the subscription no longer groups its runs', async () => {
+      const watch = await claimed();
+      const off = jest.fn(async () => subscription({ watch: false }));
+      await expect(
+        resolver({ subscriptions: { get: off } })(envelope(watch), context),
+      ).rejects.toMatchObject({ code: 'WATCH_NOT_ALLOWED', retryable: false });
+      // Where the agent may follow from a chat, the chat goes on following the item.
+      const on = jest.fn(async () => subscription({ watch: true }));
+      expect(
+        await resolver({ subscriptions: { get: on } })(envelope(watch), context),
+      ).toMatchObject({ status: 'ready' });
+    });
+
+    it('waits without spending an attempt while the turn that starts it has not answered', async () => {
+      const watch = await claimed();
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [] })(envelope(watch), context),
+      ).rejects.toMatchObject({
+        code: 'WATCH_CONVERSATION_PENDING',
+        retryable: true,
+        deferWithoutAttempt: true,
+      });
+      expect(await watches.get(watch.id, OWNER)).not.toBeNull();
+    });
+
+    it('gives the claim up once that turn ended without starting it, so the next event starts one', async () => {
+      const watch = await claimed();
+      const later = () => Date.parse(watch.createdAt) + CLAIM_PENDING_MS;
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [], now: later })(
+          envelope(watch),
+          context,
+        ),
+      ).rejects.toMatchObject({ code: 'WATCH_GONE', retryable: false });
+      expect(await watches.get(watch.id, OWNER)).toBeNull();
+    });
   });
 });
 

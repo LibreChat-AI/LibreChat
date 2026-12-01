@@ -1,4 +1,4 @@
-import React, { memo, useState, useCallback, useMemo, useEffect } from 'react';
+import React, { memo, useRef, useState, useCallback, useMemo, useEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { getTagsForRating } from 'librechat-data-provider';
 import {
@@ -24,6 +24,8 @@ import {
 } from '@librechat/client';
 import type { TFeedback, TFeedbackTag } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
+
+import ActionButton from './ActionButton';
 
 interface FeedbackProps {
   handleFeedback: ({ feedback }: { feedback: TFeedback | undefined }) => void;
@@ -70,11 +72,15 @@ function FeedbackButtons({
   feedback,
   onFeedback,
   onOther,
+  triggerRef,
+  returnRating,
 }: {
   isLast: boolean;
   feedback?: TFeedback;
   onFeedback: (fb: TFeedback | undefined) => void;
   onOther?: () => void;
+  triggerRef: React.RefObject<HTMLButtonElement>;
+  returnRating?: TFeedback['rating'];
 }) {
   const localize = useLocalize();
   const upStore = Ariakit.usePopoverStore({ placement: 'bottom' });
@@ -143,7 +149,8 @@ function FeedbackButtons({
           <TooltipAnchor
             description={localize('com_ui_feedback_positive')}
             render={
-              <Button
+              <ActionButton
+                ref={returnRating === 'thumbsUp' ? triggerRef : undefined}
                 variant={isLast ? 'message-hover' : 'message-hover-reveal'}
                 data-hover-active={feedback?.rating === 'thumbsUp' || undefined}
                 onClick={handleThumbsUpClick}
@@ -152,7 +159,7 @@ function FeedbackButtons({
                 aria-haspopup="menu"
               >
                 <ThumbUpIcon size="1.1875rem" bold={feedback?.rating === 'thumbsUp'} />
-              </Button>
+              </ActionButton>
             }
           />
         }
@@ -162,7 +169,7 @@ function FeedbackButtons({
         gutter={8}
         portal
         unmountOnHide
-        className="animate-composer-popover border-border-medium bg-surface-secondary rounded-theme-popover flex w-auto flex-col gap-1.5 overflow-hidden border p-1.5 shadow-lg motion-reduce:transition-none"
+        className="animate-composer-popover border-border-medium bg-surface-secondary rounded-theme-popover z-50 flex w-auto flex-col gap-1.5 overflow-hidden border p-1.5 shadow-lg motion-reduce:transition-none"
       >
         <div className="flex flex-col items-stretch justify-center">
           {positiveTags.map((tag) => (
@@ -182,7 +189,8 @@ function FeedbackButtons({
           <TooltipAnchor
             description={localize('com_ui_feedback_negative')}
             render={
-              <Button
+              <ActionButton
+                ref={returnRating === 'thumbsDown' ? triggerRef : undefined}
                 variant={isLast ? 'message-hover' : 'message-hover-reveal'}
                 data-hover-active={feedback?.rating === 'thumbsDown' || undefined}
                 onClick={handleThumbsDownClick}
@@ -191,7 +199,7 @@ function FeedbackButtons({
                 aria-haspopup="menu"
               >
                 <ThumbDownIcon size="1.1875rem" bold={feedback?.rating === 'thumbsDown'} />
-              </Button>
+              </ActionButton>
             }
           />
         }
@@ -201,7 +209,7 @@ function FeedbackButtons({
         gutter={8}
         portal
         unmountOnHide
-        className="animate-composer-popover border-border-medium bg-surface-secondary rounded-theme-popover flex w-auto flex-col gap-1.5 overflow-hidden border p-1.5 shadow-lg motion-reduce:transition-none"
+        className="animate-composer-popover border-border-medium bg-surface-secondary rounded-theme-popover z-50 flex w-auto flex-col gap-1.5 overflow-hidden border p-1.5 shadow-lg motion-reduce:transition-none"
       >
         <div className="flex flex-col items-stretch justify-center">
           {negativeTags.map((tag) => (
@@ -220,6 +228,8 @@ function FeedbackButtons({
 
 function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }: FeedbackProps) {
   const localize = useLocalize();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
   const [feedback, setFeedback] = useState<TFeedback | undefined>(initialFeedback);
 
@@ -256,13 +266,16 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
     }
     propagateMinimal(feedback);
     setOpenDialog(false);
+    requestAnimationFrame(() => triggerRef.current?.focus());
   }, [feedback, propagateMinimal]);
 
   const handleDialogClear = useCallback(() => {
+    previousRating.current = feedback?.rating;
     setFeedback(undefined);
     handleFeedback({ feedback: undefined });
     setOpenDialog(false);
-  }, [handleFeedback]);
+    requestAnimationFrame(() => triggerRef.current?.focus());
+  }, [feedback?.rating, handleFeedback]);
 
   const renderSingleFeedbackButton = () => {
     if (!feedback) return null;
@@ -275,7 +288,8 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
       <TooltipAnchor
         description={label}
         render={
-          <Button
+          <ActionButton
+            ref={triggerRef}
             variant={isLast ? 'message-hover' : 'message-hover-reveal'}
             data-hover-active
             onClick={() => {
@@ -289,7 +303,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
             aria-pressed="true"
           >
             <Icon size="1.1875rem" bold />
-          </Button>
+          </ActionButton>
         }
       />
     );
@@ -304,10 +318,12 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
           isLast={isLast}
           feedback={feedback}
           onFeedback={handleButtonFeedback}
+          triggerRef={triggerRef}
+          returnRating={previousRating.current}
           onOther={handleOtherOpen}
         />
       )}
-      <OGDialog open={openDialog} onOpenChange={setOpenDialog}>
+      <OGDialog open={openDialog} onOpenChange={setOpenDialog} triggerRef={triggerRef}>
         <OGDialogContent className="w-11/12 max-w-lg">
           <OGDialogTitle className="text-lg leading-6 font-semibold">
             {localize('com_ui_feedback_more_information')}

@@ -54,6 +54,7 @@ const {
   createLaneGitRecorder,
   resolvePullRequestRecording,
   createAttachedWorkspaceBashTool,
+  resolveBashWorkspaceCapabilities,
   createRepositoryInstructionSource,
   createRepositoryInstructionLoader,
   resolveAttachedWorkspaceCommandTimeoutMax,
@@ -2326,12 +2327,12 @@ async function loadToolsForExecution({
     }
   }
 
+  const bash = resolveBashWorkspaceCapabilities(codeExecutionContext);
   const isBashTool =
     isBashToolRequested &&
     codeExecutionEnabled &&
     toolRegistry?.has(AgentConstants.BASH_TOOL) === true &&
-    (codeExecutionContext.environmentType !== 'attached' ||
-      codeExecutionContext.codeWorkspace?.operations.includes('execute_command') === true);
+    bash.available;
   if (isBashToolRequested && !isBashTool) {
     logger.warn(
       `[loadToolsForExecution] Skipping unregistered or unauthorized ${AgentConstants.BASH_TOOL}. ` +
@@ -2351,6 +2352,8 @@ async function loadToolsForExecution({
               authHeaders,
               baseUrl: codeExecutionContext.baseUrl,
               workspaceId: codeExecutionContext.codeWorkspace.workspaceId,
+              defaultCanExecute: bash.defaultCanExecute,
+              additionalWorkspaces: codeExecutionContext.additionalCodeWorkspaces,
               workspaceInstanceId: codeExecutionContext.codeWorkspace.workspaceInstanceId,
               onLaneGit: await createLaneGitRecorder({
                 ...resolvePullRequestRecording(

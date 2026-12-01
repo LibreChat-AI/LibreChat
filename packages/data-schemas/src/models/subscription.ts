@@ -6,7 +6,9 @@ import {
   subscriptionCapSchema,
   subscriptionEventsSchema,
   subscriptionWindowSchema,
+  subscriptionGroupSchema,
   subscriptionFiltersSchema,
+  subscriptionWhenSchema,
   subscriptionEnrollmentSchema,
   SUBSCRIPTION_PROMPT_MAX_LENGTH,
 } from 'librechat-data-provider';
@@ -63,7 +65,19 @@ export function createAgentEventSubscriptionModel(
         default: undefined,
         validate: within(subscriptionFiltersSchema),
       },
+      /** Absent on a subscription with no conditions, and on one stored before they existed. */
+      when: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionWhenSchema),
+      },
       target: { type: String, enum: subscriptionTargets, required: true },
+      /** Absent on a subscription stored before grouping, which starts one per event. */
+      group: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionGroupSchema),
+      },
       prompt: { type: String, required: true, maxlength: SUBSCRIPTION_PROMPT_MAX_LENGTH },
       actors: { type: String, enum: subscriptionActors, required: true },
       bots: { type: Boolean, required: true },

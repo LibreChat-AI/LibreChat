@@ -12,6 +12,7 @@ import {
 import {
   logger,
   createModels,
+  createMethods,
   tenantStorage,
   createTriggerRuns,
   createConnections,
@@ -206,10 +207,9 @@ beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
   createModels(mongoose);
+  // The indexes the schema declares: neither of the two earlier releases held every row by, so
+  // a subscription's runs can be put on record. The tests of a collection that has them build them.
   await mongoose.models.ScheduleRun.init();
-  // As the release that drops the two indexes covering every row leaves the collection, so a
-  // subscription's runs can be put on record. The tests of the time before put them back.
-  await legacy(false);
 }, DB_SETUP_TIMEOUT_MS);
 
 const LEGACY = [
@@ -229,6 +229,16 @@ async function legacy(present: boolean): Promise<void> {
     if (present && !names.has(options.name)) await collection.createIndex(key, options);
     if (!present && names.has(options.name)) await collection.dropIndex(options.name);
   }
+}
+
+/**
+ * Leaves the record able to hold a subscription's row, or not: a subscription's write waits for
+ * the schedule-only index `active`, and drops nothing while it is unbuilt.
+ */
+async function ready(yes: boolean): Promise<void> {
+  const ScheduleRun = mongoose.models.ScheduleRun;
+  if (yes) await ScheduleRun.createIndexes();
+  else await ScheduleRun.collection.dropIndex('active');
 }
 
 afterAll(async () => {
@@ -1255,29 +1265,31 @@ describe("a subscription's runs on record", () => {
   });
 
   it('refuses every run while the record cannot hold its row, and writes nothing', async () => {
-    await legacy(true);
+    await ready(false);
     try {
       const subscription = await made();
       const req = delivery(subscription.id);
       expect(await refusal(inputFor(req))).toBe('blocked');
       expect(await row(subscription, req)).toBeNull();
     } finally {
-      await legacy(false);
+      await ready(true);
     }
   });
 
-  it('refuses every delivery against the indexes this release builds at startup', async () => {
+  it('runs a delivery on a collection an earlier release built, dropping the indexes it left', async () => {
     const ScheduleRun = mongoose.models.ScheduleRun;
     await ScheduleRun.collection.dropIndexes();
-    // What the server builds: every index the schema declares, the two legacy ones included.
-    await ScheduleRun.createIndexes();
-    host = build();
+    await legacy(true);
     try {
+      // What the server does before its scheduler starts: the earlier pair is left standing.
+      await createMethods(mongoose).ensureScheduleIndexes();
+      host = build();
       const subscription = await made();
-      const req = delivery(subscription.id);
-      expect(await refusal(inputFor(req))).toBe('blocked');
-      expect(await row(subscription, req)).toBeNull();
-      expect(await ScheduleRun.countDocuments({ kind: 'subscription' })).toBe(0);
+      const { req } = await started(subscription);
+      expect(await row(subscription, req)).toMatchObject({ status: 'started' });
+      expect(await ScheduleRun.countDocuments({ kind: 'subscription' })).toBe(1);
+      const names = (await ScheduleRun.collection.indexes()).map((index) => index.name);
+      for (const { name } of LEGACY) expect(names).not.toContain(name);
     } finally {
       await legacy(false);
     }
@@ -1611,7 +1623,7 @@ describe("a subscription's runs on record", () => {
     });
 
     it('writes nothing while the record cannot hold a row, and refuses the same', async () => {
-      await legacy(true);
+      await ready(false);
       try {
         host = build();
         const subscription = await made();
@@ -1619,7 +1631,7 @@ describe("a subscription's runs on record", () => {
         expect(await refusal(inputFor(delivery(subscription.id)))).toBe('binding_mismatch');
         expect(await mongoose.models.ScheduleRun.countDocuments({})).toBe(0);
       } finally {
-        await legacy(false);
+        await ready(true);
       }
     });
 
@@ -1672,7 +1684,7 @@ describe("a subscription's runs on record", () => {
     });
 
     it('names a refusal by the record in its own words, not as an MCP outage', async () => {
-      await legacy(true);
+      await ready(false);
       try {
         host = build();
         const subscription = await made();
@@ -1686,7 +1698,7 @@ describe("a subscription's runs on record", () => {
         // Stored, it is the same code and nothing else.
         expect(runReason((thrown as Error).message)).toBe('blocked');
       } finally {
-        await legacy(false);
+        await ready(true);
       }
     });
   });
@@ -1807,7 +1819,7 @@ describe("a subscription's runs on record", () => {
     });
 
     it('says a delivery refused while the record cannot hold a row once', async () => {
-      await legacy(true);
+      await ready(false);
       try {
         host = build();
         const subscription = await made();
@@ -1818,7 +1830,7 @@ describe("a subscription's runs on record", () => {
         );
         expect(error).not.toHaveBeenCalled();
       } finally {
-        await legacy(false);
+        await ready(true);
       }
     });
 

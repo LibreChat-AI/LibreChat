@@ -1,5 +1,5 @@
 import { isAxiosError } from 'axios';
-import type { TranslationKeys } from '~/hooks';
+import type { TranslationKeys, useLocalize } from '~/hooks';
 
 /** Copy for each stable code a setup request can fail with; the server's own text is not shown. */
 const labels: Record<string, TranslationKeys> = {
@@ -35,6 +35,24 @@ export function setupErrorCode(error: unknown): string | undefined {
 export function setupErrorLabel(error: unknown): TranslationKeys {
   const code = setupErrorCode(error);
   return (code != null && labels[code]) || 'com_ui_events_error';
+}
+
+/** Copy that says which provider refused or could not be reached, as `{{0}}`. */
+const naming: readonly string[] = [
+  'com_ui_events_connect_error_code',
+  'com_ui_events_connect_error_inaccessible',
+  'com_ui_events_connect_error_refused',
+  'com_ui_events_connect_error_unavailable',
+];
+
+/** A failed setup request in words, naming `provider` where the copy speaks of it. */
+export function setupErrorText(
+  localize: ReturnType<typeof useLocalize>,
+  error: unknown,
+  provider: string,
+): string {
+  const label = setupErrorLabel(error);
+  return naming.includes(label) ? localize(label, { 0: provider }) : localize(label);
 }
 
 /**

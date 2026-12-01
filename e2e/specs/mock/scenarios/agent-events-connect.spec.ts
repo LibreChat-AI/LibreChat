@@ -16,6 +16,7 @@ const CODE = 'e2e-events-code';
 const SETUP = '/api/agents/events/setup';
 
 type Listed = { connections: Array<{ id: string; installation: string }> };
+type Failed = { letters: Array<{ id: string }> };
 
 async function connections(request: APIRequestContext, token: string): Promise<Listed> {
   const response = await request.get(`${SETUP}/connections`, {
@@ -24,6 +25,26 @@ async function connections(request: APIRequestContext, token: string): Promise<L
   const body = (await response.json()) as Listed;
   await response.dispose();
   return body;
+}
+
+/**
+ * Failed deliveries belong to the tenant, not to the spec whose run failed, and they outlive it:
+ * a queued turn another spec left dead would otherwise decide what the dialog lists here. This
+ * spec starts from none, dismissing them through the route the dialog dismisses them with.
+ */
+async function dismissFailedDeliveries(request: APIRequestContext, token: string): Promise<void> {
+  const headers = { Authorization: `Bearer ${token}` };
+  const failed = async (): Promise<Failed> => {
+    const response = await request.get(`${SETUP}/dead?limit=200`, { headers });
+    const body = (await response.json()) as Failed;
+    await response.dispose();
+    return body;
+  };
+  for (const { id } of (await failed()).letters) {
+    const response = await request.delete(`${SETUP}/dead/${encodeURIComponent(id)}`, { headers });
+    await response.dispose();
+  }
+  expect((await failed()).letters, 'failed deliveries that could not be dismissed').toEqual([]);
 }
 
 /**
@@ -64,6 +85,7 @@ test.describe('connecting an account for agent events from the app', () => {
       await api.delete(`/api/agents/${encodeURIComponent(agent.id)}`, { headers });
     });
     expect((await connections(request, token)).connections).toEqual([]);
+    await dismissFailedDeliveries(request, token);
 
     /** GitHub's side of an install: back to the Callback URL with what it was handed. */
     const left: string[] = [];

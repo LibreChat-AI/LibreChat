@@ -19,6 +19,7 @@ import {
 } from './detachedAction';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { readRunTrigger } from '~/agents/authority/trigger';
+import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
 
 const DEFAULT_FIRE_TIMEOUT_MS = 30_000;
@@ -603,6 +604,19 @@ function canReleasePreparedResult(error: AgentTriggerExecutionError): boolean {
   return error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 409;
 }
 
+/**
+ * A turn's input as the run is given it: a subscription's instructions with the placeholders
+ * its event fills in (`fill`), any other input as it is. Filled in here, as the turn is sent,
+ * and not where the router queued it, so every delivery a window gathers keeps one input.
+ */
+function placed(
+  envelope: AgentContinueTriggerEnvelope | AgentFireTriggerEnvelope,
+  input: string,
+): string {
+  if (envelope.event.source.type !== SUBSCRIPTION_SOURCE) return input;
+  return fill(input, envelope.event.type, envelope.event.occurredAt, envelope.event.payload);
+}
+
 function startRun(
   envelope: AgentFireTriggerEnvelope,
   context: AgentTriggerDispatchContext,
@@ -662,7 +676,7 @@ async function startRun(
       };
     }
     const readyPreparation = preparation?.status === 'ready' ? preparation : undefined;
-    const input = readyPreparation?.input ?? envelope.input;
+    const input = placed(envelope, readyPreparation?.input ?? envelope.input);
     const parentMessageId = resolveParentMessageId(preparation, envelope);
     const [token, resolvedTimezone, baseUrl] = await Promise.all([
       setupValue(

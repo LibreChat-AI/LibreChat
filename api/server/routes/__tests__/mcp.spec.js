@@ -3170,6 +3170,7 @@ describe('MCP Routes', () => {
     it('should return 404 when server is not found in configuration', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockResolvedValue(null);
@@ -3188,6 +3189,7 @@ describe('MCP Routes', () => {
     it('should handle OAuth requirement during reinitialize', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         mcpConfigs: {},
         getUserConnection: jest.fn().mockImplementation(async ({ oauthStart }) => {
           if (oauthStart) {
@@ -3230,6 +3232,7 @@ describe('MCP Routes', () => {
       const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockResolvedValue({ customUserVars: {} });
@@ -3253,6 +3256,7 @@ describe('MCP Routes', () => {
     it('should return structured reinitialization failure details', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockResolvedValue({});
@@ -3284,6 +3288,7 @@ describe('MCP Routes', () => {
     it('should return 500 when reinitialize fails with non-OAuth error', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         mcpConfigs: {},
         getUserConnection: jest.fn().mockRejectedValue(new Error('Connection failed')),
       };
@@ -3312,6 +3317,7 @@ describe('MCP Routes', () => {
     it('forwards an upstream-token closure (not req) into reinitMCPServer for OBO session access', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
       mockRegistryInstance.getServerConfig.mockResolvedValue({});
       require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
@@ -3337,6 +3343,7 @@ describe('MCP Routes', () => {
     it('should return 500 when unexpected error occurs', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockImplementation(() => {
@@ -3378,6 +3385,7 @@ describe('MCP Routes', () => {
 
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         getUserConnection: jest.fn().mockResolvedValue(mockUserConnection),
       };
 
@@ -3432,6 +3440,7 @@ describe('MCP Routes', () => {
 
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         getUserConnection: jest.fn().mockResolvedValue(mockUserConnection),
       };
 
