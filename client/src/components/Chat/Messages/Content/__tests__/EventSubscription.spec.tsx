@@ -91,10 +91,10 @@ describe('EventSubscription', () => {
     store.set(playgroundSession, { conversationId: 'event-chat', saving: true });
     const request = { conversationId: 'event-chat', messageId: 'event-turn' };
     const callbacks = { onSuccess: jest.fn(), onError: jest.fn() };
-    fork.result.current(request, callbacks);
+    fork.result.current?.(request, callbacks);
     expect(mockFork).not.toHaveBeenCalled();
     store.set(playgroundSession, null);
-    fork.result.current(request, callbacks);
+    fork.result.current?.(request, callbacks);
     expect(mockFork).toHaveBeenCalledWith(request);
     await userEvent.click(button);
     expect(store.get(eventsFocusAtom)).toEqual({ agentId: 'agent_1', subscription: 'sub_1' });

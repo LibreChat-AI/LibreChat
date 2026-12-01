@@ -170,7 +170,6 @@ export default function Gap({
                 ...editor.draft,
                 revision: editor.revision,
                 requestId: editor.requestId,
-
                 action: 'insert',
                 parentMessageId: message.messageId,
                 ...(editor.draft.role === 'assistant' && selection && { selection }),
