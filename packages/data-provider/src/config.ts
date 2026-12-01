@@ -1439,6 +1439,15 @@ export const sharedSlackGatewayWirePolicySchema = sharedSlackGatewayPolicySchema
 /** Operator opt-ins for signed interactions, native event ingestion and private approval buttons. */
 export const discordChannelConfigSchema = z
   .object({
+    ingress: z
+      .object({
+        maxBodyBytes: z.number().int().min(1024).max(262144).default(65536),
+        signatureToleranceSeconds: z.number().int().min(1).max(300).default(300),
+        interactionTimeoutMs: z.number().int().min(100).max(2900).default(2200),
+        ingressConcurrency: z.number().int().min(1).max(128).default(32),
+      })
+      .strict()
+      .prefault({}),
     inbox: z
       .object({
         leaseMs: z.number().int().min(5000).max(120_000).default(30_000),

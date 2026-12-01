@@ -30,11 +30,14 @@ import { createDiscordProviderClient } from './client';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 
-export type DiscordHttpConfig = Omit<DiscordChannelConfig, 'gateway' | 'nativeReviews' | 'inbox'>;
+export type DiscordHttpConfig = Omit<
+  DiscordChannelConfig,
+  'gateway' | 'nativeReviews' | 'inbox' | 'ingress'
+>;
 
 export function createDiscordManagementSettingsReader(deps: {
   readAppConfig: (options?: GetAppConfigOptions) => Promise<Pick<AppConfig, 'endpoints'>>;
-}): () => Promise<DiscordHttpConfig | undefined> {
+}): () => Promise<DiscordChannelConfig> {
   return async () => {
     const config = await deps.readAppConfig({ baseOnly: true, failClosed: true });
     const channels = channelConfigSchema.parse(config.endpoints?.agents?.channels ?? {});
