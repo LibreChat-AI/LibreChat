@@ -291,11 +291,11 @@ describe('a subscription that groups its runs into conversations', () => {
     const [early, start] = await lanes();
     expect([early.mode, start.mode]).toEqual(['continue', 'fire']);
     expect(early.lane).not.toBe(start.lane);
-    // Once the start is queued, a later turn is queued behind it on the conversation's lane.
     expect(await mongoose.models.AgentEventWatch.countDocuments({ pending: true })).toBe(0);
+    // A later turn is queued behind the early one, on the same lane, so it cannot overtake it.
     await route()(delivery(connection, comment(), 'c'));
     const [, , later] = await lanes();
-    expect(later).toEqual({ mode: 'continue', lane: start.lane });
+    expect(later).toEqual({ mode: 'continue', lane: early.lane });
   });
 
   it('gives up a new claim when the event already started a chat whose claim is gone', async () => {

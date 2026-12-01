@@ -285,13 +285,15 @@ function lane(user: string, conversationId: string): string {
 }
 
 /**
- * The lane of turns continuing a group's conversation whose start is not queued yet. A lane
- * runs its deliveries in the order they were queued, so a turn queued on the conversation's
- * own lane before its start would come first and hold the start back, waiting for a
- * conversation only the start can make. Apart, it waits without holding anything.
+ * The lane of every turn continuing a group's conversation, apart from the lane its start runs
+ * in. A lane runs its deliveries in the order they were queued, so a continuation that reached
+ * the conversation's own lane before its start, as one routed while the start was still being
+ * queued can, would hold the start back, waiting for a conversation only the start can make.
+ * On one lane of their own, the continuations run in the order they came, each waiting for the
+ * conversation without holding its start.
  */
-function early(user: string, conversationId: string): string {
-  return `start_${hash([user, conversationId])}`;
+function claimLane(user: string, conversationId: string): string {
+  return `group_${hash([user, conversationId])}`;
 }
 
 /** Longest page address a claim stores, as the watch store bounds it. */
@@ -441,8 +443,8 @@ export function createRoute(deps: RouteDeps): Route {
    * Continues a watching conversation with one event, under the watch's subscription. The turn
    * is appended below the conversation's latest reply when it runs, so the parent here is only
    * a placeholder the continuation resolver replaces. One lane per conversation keeps its
-   * turns in order however many items it follows; a group's conversation whose start is not
-   * queued yet is continued on a lane of its own, so it cannot come before that start.
+   * turns in order however many items it follows; a group's conversation is continued on a lane
+   * apart from its start, so no continuation can come before that start.
    */
   const continueWatch = async (
     watch: Watch,
@@ -478,9 +480,10 @@ export function createRoute(deps: RouteDeps): Route {
     });
     try {
       const receipt = await deps.enqueue(envelope, {
-        orderingKey: watch.pending
-          ? early(watch.user, watch.conversationId)
-          : lane(watch.user, watch.conversationId),
+        orderingKey:
+          watch.origin != null
+            ? claimLane(watch.user, watch.conversationId)
+            : lane(watch.user, watch.conversationId),
         ...gathered([key, subscription.revision, watch.id], ms),
       });
       return !receipt.replayed;
@@ -492,9 +495,9 @@ export function createRoute(deps: RouteDeps): Route {
 
   /**
    * Queues the start of a group's conversation under the id its claim reserved, then marks the
-   * claim published, so turns continuing the conversation from then on are queued behind the
-   * start on its own lane. A start queued but not published leaves the claim pending, which only
-   * keeps those turns on a lane apart; the same event delivered again publishes it.
+   * claim published: a published claim's start is queued, so the claim is kept even when the
+   * same event, delivered again, finds its delivery queued with other content. A start queued
+   * but not published leaves the claim pending; the same event delivered again publishes it.
    *
    * The event may have started another conversation before, under a claim since removed, as
    * when the owner stopped its watch or deleted its chat: its delivery is then queued already
