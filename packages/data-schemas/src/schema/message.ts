@@ -253,6 +253,12 @@ const messageSchema: Schema<IMessage> = new Schema(
           _id: false,
           default: undefined,
         },
+        /** What a sender posted, on a turn an event about no item started. */
+        notice: {
+          type: { kind: String, text: String, bytes: Number },
+          _id: false,
+          default: undefined,
+        },
       },
       _id: false,
       select: false,

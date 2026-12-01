@@ -1,8 +1,8 @@
-import { GitPullRequest } from 'lucide-react';
 import { useLocalize } from '@librechat/client';
+import { GitPullRequest, Webhook } from 'lucide-react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
-import { parseEventOrigin } from '../../core/parts/origin';
+import { parseEventOrigin, parsePostedOrigin } from '../../core/parts/origin';
 
 /** The label of each event type the catalog lists. Any other type reads as a GitHub event. */
 const LABELS: Readonly<Record<string, string>> = {
@@ -29,7 +29,7 @@ export default function EventOrigin({
 }): ReactElement | null {
   const localize = useLocalize();
   const origin = parseEventOrigin(message);
-  if (origin == null) return null;
+  if (origin == null) return <PostedRow message={message} />;
   const several = origin.count != null;
   const event = several
     ? localize('com_ui_events_origin_batch', { count: origin.count })
@@ -65,6 +65,41 @@ export default function EventOrigin({
           <span aria-hidden="true">·</span>
           <span aria-hidden="true" className="min-w-0 truncate">
             {origin.actor}
+          </span>
+        </>
+      )}
+    </p>
+  );
+}
+
+/**
+ * The origin of a turn an event about no item started, such as a delivery a webhook source
+ * posted: the source's kind and the sender's own name for the event. The body goes to the
+ * model as labelled data and is not shown here.
+ */
+function PostedRow({
+  message,
+}: {
+  message: Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'>;
+}): ReactElement | null {
+  const localize = useLocalize();
+  const origin = parsePostedOrigin(message);
+  if (origin == null) return null;
+  const source = localize('com_ui_events_origin_webhook');
+  return (
+    <p className="text-text-secondary mb-1 flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs">
+      <span className="sr-only">
+        {origin.kind != null
+          ? localize('com_ui_events_origin_posted', { 0: origin.kind, 1: source })
+          : source}
+      </span>
+      <Webhook aria-hidden="true" className="size-3.5 shrink-0" />
+      <span aria-hidden="true">{source}</span>
+      {origin.kind != null && (
+        <>
+          <span aria-hidden="true">·</span>
+          <span aria-hidden="true" className="text-text-primary min-w-0 truncate">
+            {origin.kind}
           </span>
         </>
       )}

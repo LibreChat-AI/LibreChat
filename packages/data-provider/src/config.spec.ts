@@ -1577,6 +1577,12 @@ describe('agent events config', () => {
     ['no redelivery attempts', { redeliver: { maxAttempts: 0 } }],
     ['over ten redelivery attempts', { redeliver: { maxAttempts: 11 } }],
     ['a fractional redelivery interval', { redeliver: { intervalMinutes: 7.5 } }],
+    ['no webhook tolerance', { webhook: { toleranceSeconds: 0 } }],
+    ['a webhook tolerance over an hour', { webhook: { toleranceSeconds: 3601 } }],
+    ['a webhook body under 1 KiB', { webhook: { maxBodyBytes: 1023 } }],
+    ['a webhook body over 25 MiB', { webhook: { maxBodyBytes: 26_214_401 } }],
+    ['a negative number of webhook sources', { webhook: { maxSources: -1 } }],
+    ['over 1000 webhook sources', { webhook: { maxSources: 1001 } }],
   ])('rejects %s', (_name, events) => {
     expect(parse(events).success).toBe(false);
   });
@@ -1602,6 +1608,12 @@ describe('agent events config', () => {
         redeliver: { intervalMinutes: 1440, lookbackHours: 168, maxPerPass: 1000, maxAttempts: 10 },
       },
     ],
+    ['the smallest webhook bounds', { webhook: { toleranceSeconds: 1, maxBodyBytes: 1024 } }],
+    [
+      'the largest webhook bounds',
+      { webhook: { toleranceSeconds: 3600, maxBodyBytes: 26_214_400, maxSources: 1000 } },
+    ],
+    ['no webhook sources at all', { webhook: { maxSources: 0 } }],
   ])('accepts %s', (_name, events) => {
     expect(parse(events).success).toBe(true);
   });
@@ -1620,6 +1632,20 @@ describe('agent events config', () => {
     expect(set.success && set.data.endpoints?.agents?.events?.redeliver).toEqual({
       lookbackHours: 24,
     });
+  });
+
+  it('leaves the webhook bounds unset, for the reader to default, unless the operator sets them', () => {
+    const unset = parse({ enabled: true });
+    expect(unset.success && unset.data.endpoints?.agents?.events?.webhook).toBeUndefined();
+    const set = parse({ enabled: true, webhook: { toleranceSeconds: 60 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.webhook).toEqual({
+      toleranceSeconds: 60,
+    });
+  });
+
+  it('keeps no secret under the webhook block: a source holds its own', () => {
+    const set = parse({ enabled: true, webhook: { secret: 'whsec_abc', maxSources: 2 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.webhook).toEqual({ maxSources: 2 });
   });
 
   it('is set in librechat.yaml only', () => {

@@ -39,7 +39,11 @@ export { createTriggerRuns } from './methods/triggerRun';
 export type { TriggerRuns } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
 export type {
+  Held,
+  Rotated,
+  Retired,
   Recorded,
+  SourceDraft,
   Connections,
   InstallState,
   ConnectionRef,

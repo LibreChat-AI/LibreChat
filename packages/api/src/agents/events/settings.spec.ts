@@ -68,8 +68,20 @@ describe('eventSettings', () => {
       limits: LIMITS,
       maxBodyBytes: MAX_BODY_BYTES,
       github: null,
+      // Webhook sources hold their own secrets, so their block resolves with events on.
+      webhook: { toleranceMs: 300_000, maxBodyBytes: 262_144, maxSources: 50 },
       window: { defaultMs: 0, maxMs: 300_000 },
     });
+  });
+
+  it('takes the webhook bounds that are set and keeps the default for the others', () => {
+    expect(
+      eventSettings({ enabled: true, webhook: { toleranceSeconds: 60, maxSources: 3 } }, env)
+        ?.webhook,
+    ).toEqual({ toleranceMs: 60_000, maxBodyBytes: 262_144, maxSources: 3 });
+    expect(
+      eventSettings({ enabled: true, webhook: { maxBodyBytes: 4096 } }, env)?.webhook?.maxBodyBytes,
+    ).toBe(4096);
   });
 
   it('takes the body limit that is set', () => {

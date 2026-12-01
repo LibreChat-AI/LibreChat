@@ -7,7 +7,9 @@ import {
 } from 'librechat-data-provider';
 import type {
   SubscriptionIdentity,
+  SubscriptionFilters,
   SubscriptionActors,
+  SubscriptionWindow,
   ConnectionChoice,
   SubscriptionRun,
   Subscription,
@@ -128,6 +130,48 @@ function events(types: readonly string[], connection: Connection): void {
     throw new Refusal('subscription_invalid');
 }
 
+/** The settings whose meaning depends on the connection's provider, as a request sets them. */
+interface Shaped {
+  filters?: SubscriptionFilters | null;
+  actors?: SubscriptionActors;
+  bots?: boolean;
+  window?: SubscriptionWindow | null;
+  watch?: boolean;
+}
+
+/** What a webhook source's subscription is let in by: holding the source's secret. */
+const SOURCE_ACTORS: SubscriptionActors = 'any';
+
+/**
+ * What a subscription may set depends on what its connection's provider sends. A webhook
+ * source's events are about no item and name nobody, so its subscription narrows on the
+ * sender's types alone, follows and gathers nothing, and lets anyone in: holding the source's
+ * secret is the trust. A repository host's subscription may not narrow on types, which its
+ * events do not have. A setting the provider's events cannot use is refused, not stored.
+ */
+function fits(shaped: Shaped, connection: Connection): void {
+  const set = Object.keys(shaped.filters ?? {});
+  if (connection.provider === 'webhook') {
+    if (
+      set.some((key) => key !== 'types') ||
+      shaped.watch === true ||
+      shaped.window != null ||
+      shaped.bots === true ||
+      (shaped.actors != null && shaped.actors !== SOURCE_ACTORS)
+    ) {
+      throw new Refusal('subscription_invalid');
+    }
+    return;
+  }
+  if (set.includes('types')) throw new Refusal('subscription_invalid');
+}
+
+/** Whether an edit changes anything whose meaning depends on the connection's provider. */
+const shapes = (patch: Shaped & { events?: unknown }): boolean =>
+  ['events', 'filters', 'actors', 'bots', 'window', 'watch'].some(
+    (key) => patch[key as keyof typeof patch] !== undefined,
+  );
+
 /**
  * The REST surface an owner manages their event subscriptions through. Every subscription it
  * reads or writes is the caller's own, in the caller's tenant; anyone else's answers as if it
@@ -230,10 +274,12 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         agent(input.agentId, req.user),
       ]);
       events(input.events, target);
-      const subscription = await deps.subscriptions.create(req.user.id, {
-        ...input,
-        actors: input.actors ?? deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS,
-      });
+      fits(input, target);
+      const actors =
+        target.provider === 'webhook'
+          ? SOURCE_ACTORS
+          : (input.actors ?? deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
+      const subscription = await deps.subscriptions.create(req.user.id, { ...input, actors });
       res.status(201).json(subscription);
     }),
 
@@ -243,7 +289,12 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const current = await mine(req);
       if (!current) throw new Refusal('subscription_not_found');
       const { expectedRevision, ...patch } = parsed.data;
-      if (patch.events) events(patch.events, await connection(current.connection));
+      // Read only for an edit whose meaning depends on the provider.
+      if (shapes(patch)) {
+        const target = await connection(current.connection);
+        if (patch.events) events(patch.events, target);
+        fits(patch, target);
+      }
       // Turning it off needs no access to the agent: an owner who lost it can still stop it.
       if (patch.enabled !== false || Object.keys(patch).some((key) => key !== 'enabled'))
         await agent(current.agentId, req.user);

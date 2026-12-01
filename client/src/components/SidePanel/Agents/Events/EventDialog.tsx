@@ -30,7 +30,8 @@ import { useEventSubscriptionMutations } from '~/data-provider/Events';
 import { actorLabels, eventErrorLabel, eventLabels } from './labels';
 import { useLocalize } from '~/hooks';
 
-type FilterKey = keyof SubscriptionFilters;
+/** A repository host's filter fields; a webhook source's `types` is not edited here yet. */
+type FilterKey = Exclude<keyof SubscriptionFilters, 'types'>;
 const filterKeys: FilterKey[] = ['repositories', 'branches', 'labels'];
 const filterLabels = {
   repositories: 'com_ui_events_filter_repositories',

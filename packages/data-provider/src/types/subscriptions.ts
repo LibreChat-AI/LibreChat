@@ -35,19 +35,6 @@ const subscriptionFilterSchema = z
   .transform(unique);
 
 /**
- * Narrows the events a subscription acts on. A dimension left out does not narrow; one that
- * is given matches an event whose value is any of its entries.
- */
-export const subscriptionFiltersSchema = z
-  .object({
-    repositories: subscriptionFilterSchema.optional(),
-    branches: subscriptionFilterSchema.optional(),
-    labels: subscriptionFilterSchema.optional(),
-  })
-  .strict();
-export type SubscriptionFilters = z.infer<typeof subscriptionFiltersSchema>;
-
-/**
  * A webhook sender's own name for an event, such as `invoice.paid`: a short plain token. The
  * same shape is what a delivery's type must have to be matched at all.
  */
@@ -64,8 +51,7 @@ export function isSubscriptionType(value: unknown): value is string {
 /**
  * The `types` dimension of a webhook subscription's filters: the sender's event names it acts
  * on. An entry is an exact name, or a name's beginning followed by `*` for every name that
- * starts so (`invoice.*`). The key is `types` in `filters`; it is added to that object
- * together with the rule that only a webhook connection's subscription may carry it.
+ * starts so (`invoice.*`).
  */
 export const subscriptionTypesSchema = z
   .array(
@@ -94,6 +80,22 @@ export function typeHolds(types: readonly string[] | undefined, kind: string | u
     entry.endsWith('*') ? kind.startsWith(entry.slice(0, -1)) : kind === entry,
   );
 }
+
+/**
+ * Narrows the events a subscription acts on. A dimension left out does not narrow; one that
+ * is given matches an event whose value is any of its entries. Which dimensions a subscription
+ * may set depends on its connection's provider: the first three are a repository host's, and
+ * `types` is a webhook source's. The server refuses one the provider's events do not have.
+ */
+export const subscriptionFiltersSchema = z
+  .object({
+    repositories: subscriptionFilterSchema.optional(),
+    branches: subscriptionFilterSchema.optional(),
+    labels: subscriptionFilterSchema.optional(),
+    types: subscriptionTypesSchema.optional(),
+  })
+  .strict();
+export type SubscriptionFilters = z.infer<typeof subscriptionFiltersSchema>;
 
 /** Event types, as the provider's catalog names them. */
 export const subscriptionEventsSchema = z

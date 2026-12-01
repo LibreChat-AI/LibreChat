@@ -15,12 +15,13 @@ describe('agent event types', () => {
       'github.issue_comment.created',
       'github.check_suite.completed',
       'github.pull_request.closed',
+      'webhook.received',
     ]);
   });
 
-  it('names each id provider, event and action', () => {
+  it('names each id provider, event and action, and a webhook source by its one id', () => {
     for (const type of AGENT_EVENT_TYPES) {
-      expect(type).toMatch(/^github\.[a-z_]+\.[a-z_]+$/);
+      expect(type).toMatch(/^(github\.[a-z_]+\.[a-z_]+|webhook\.received)$/);
     }
   });
 
@@ -51,7 +52,8 @@ describe('the webhook source', () => {
     expect(subscriptionEventsSchema.parse([WEBHOOK_EVENT_TYPE])).toEqual(['webhook.received']);
   });
 
-  it('is not a catalog id until the catalog reads it', () => {
-    expect(isAgentEventType(WEBHOOK_EVENT_TYPE)).toBe(false);
+  it('is a stored id a subscription can list, now the catalog reads it', () => {
+    expect(isAgentEventType(WEBHOOK_EVENT_TYPE)).toBe(true);
+    expect(agentEventTypeSchema.parse(WEBHOOK_EVENT_TYPE)).toBe('webhook.received');
   });
 });
