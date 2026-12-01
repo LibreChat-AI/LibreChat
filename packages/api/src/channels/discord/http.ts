@@ -92,6 +92,9 @@ function clearDiscordOAuthCookies(res: Response, publicBaseUrl: string, id: stri
 export interface DiscordManagementHandlers {
   applications: RequestHandler;
   guilds: RequestHandler;
+  binding: RequestHandler;
+  bind: RequestHandler;
+  unbind: RequestHandler;
   disconnect: RequestHandler;
   configure: RequestHandler;
   connect: RequestHandler;
@@ -153,6 +156,17 @@ export function createDiscordManagementHandlers(deps: {
       timeout: 503,
       rate_limited: 429,
     };
+    if (code === 'outgoing_share_required') {
+      res.status(403).json({
+        ok: false,
+        error: {
+          code,
+          message:
+            'Ask the current agent’s owner to unbind this destination, or unbind it from that agent first.',
+        },
+      });
+      return;
+    }
     const status = statuses[code] ?? 409;
     res.status(status).json(result);
   }
@@ -179,7 +193,37 @@ export function createDiscordManagementHandlers(deps: {
         res.status(503).json({ ok: false, error: { code: 'unavailable' } });
       }
     };
+  const target = z
+    .object({ installationId: z.uuid(), externalChannelId: channelSnowflakeSchema })
+    .strict();
+  const change = target.extend({
+    applicationRevision: z.uuid(),
+    installationRevision: z.uuid(),
+    expectedRevision: z.uuid().optional(),
+  });
+  const agent = z.string().regex(/^[\w-]{1,128}$/);
+  function binding(action: 'binding' | 'bind' | 'unbind') {
+    return browser(async (req, res, principal) => {
+      const id = agent.safeParse(req.params.agentId);
+      if (!id.success) return void res.sendStatus(400);
+      if (action === 'binding') {
+        const input = target.safeParse(req.query);
+        if (!input.success) return void res.sendStatus(400);
+        return send(res, await deps.service.binding(principal, id.data, input.data));
+      }
+      const input = change.safeParse(req.body);
+      if (!input.success || (action === 'unbind' && !input.data.expectedRevision))
+        return void res.sendStatus(400);
+      send(
+        res,
+        await deps.service.changeBinding(principal, id.data, input.data, action === 'unbind'),
+      );
+    });
+  }
   return {
+    binding: binding('binding'),
+    bind: binding('bind'),
+    unbind: binding('unbind'),
     applications: browser(async (req, res, principal) => {
       const query = z
         .object({ cursor: channelSnowflakeSchema.optional() })
