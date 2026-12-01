@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor } from '@testing-library/react';
+import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '../Collapsible';
 import { OGDialog, OGDialogTitle, OGDialogContent } from '../OriginalDialog';
 import { InputCombobox } from '../InputCombobox';
 import ControlCombobox from '../ControlCombobox';
@@ -219,4 +220,24 @@ describe('Ariakit popovers inside a dialog', () => {
       await expectDialogClosesNext(user);
     },
   );
+
+  it('leaves Escape to the dialog while focus is inside an expanded collapsible section', async () => {
+    const user = userEvent.setup();
+    render(
+      <InDialog>
+        <Collapsible defaultOpen={true}>
+          <CollapsibleTrigger>Workspace</CollapsibleTrigger>
+          <CollapsibleContent>
+            <button type="button">Connect</button>
+          </CollapsibleContent>
+        </Collapsible>
+      </InDialog>,
+    );
+    expect(screen.getByRole('button', { name: 'Workspace' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    act(() => screen.getByRole('button', { name: 'Connect' }).focus());
+    await expectDialogClosesNext(user);
+  });
 });

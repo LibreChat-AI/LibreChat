@@ -73,9 +73,12 @@ const escapeBelongsToPopup = (ownerDocument: Document): boolean => {
     return true;
   }
   /** A popup with a plain field in it, such as a multi-select's filter, is neither a listbox
-   *  nor a combobox; its open trigger names it. A Radix trigger names its dialog the same way,
-   *  and that layer closes on Escape itself. */
-  const triggers = ownerDocument.querySelectorAll('[aria-expanded="true"][aria-controls]');
+   *  nor a combobox; its open trigger names it. Only a trigger that declares a popup counts: an
+   *  expanded disclosure (a collapsible section) is part of the dialog. A Radix trigger names its
+   *  dialog the same way, and that layer closes on Escape itself. */
+  const triggers = ownerDocument.querySelectorAll(
+    '[aria-expanded="true"][aria-haspopup]:not([aria-haspopup="false"])[aria-controls]',
+  );
   for (const trigger of triggers) {
     const ids = trigger.getAttribute('aria-controls')?.split(/\s+/) ?? [];
     for (const id of ids) {
