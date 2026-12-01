@@ -468,6 +468,10 @@ export default function useScheduleForm({
       required: requireProject,
       displayName: projectDisplayName,
       onOpenChange: setProjectPickerOpen,
+      /** A later page failed: the picker stops draining, so it needs a way to ask again. */
+      failed: isProjectsError && hasMoreProjects === true,
+      retry: () => void fetchMoreProjects(),
+      retrying: isFetchingMoreProjects,
     },
     frequencyOptions,
     timezoneItems,

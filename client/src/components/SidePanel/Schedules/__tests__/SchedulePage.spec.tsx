@@ -10,6 +10,8 @@ import SchedulePage from '../SchedulePage';
 
 const mockMutate = jest.fn();
 const mockConfirm = jest.fn();
+const mockFetchProjects = jest.fn();
+let mockProjectsFailed = false;
 const mockStoredSchedule = (): TSchedule => stored;
 let mockCanWrite = true;
 let mockConsent = false;
@@ -59,10 +61,11 @@ jest.mock('~/data-provider', () => ({
     },
   }),
   useProjectsInfiniteQuery: () => ({
-    data: { pages: [{ projects: [], nextCursor: null }] },
-    fetchNextPage: jest.fn(),
+    data: { pages: [{ projects: [], nextCursor: mockProjectsFailed ? 'cursor-2' : null }] },
+    fetchNextPage: mockFetchProjects,
     isFetchingNextPage: false,
     isLoading: false,
+    isError: mockProjectsFailed,
   }),
   useCreateScheduleMutation: () => ({
     mutate: mockMutate,
@@ -146,7 +149,17 @@ describe('SchedulePage', () => {
     mockConsent = false;
     mockCreating = false;
     mockUpdating = false;
+    mockProjectsFailed = false;
     mockOutcomes.length = 0;
+  });
+
+  it('offers to ask again for projects when a later page of them failed', async () => {
+    const user = userEvent.setup();
+    mockProjectsFailed = true;
+    renderPage(stored);
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_projects_load_error');
+    await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(mockFetchProjects).toHaveBeenCalled();
   });
 
   it('locks the fields while a new schedule is being created', () => {

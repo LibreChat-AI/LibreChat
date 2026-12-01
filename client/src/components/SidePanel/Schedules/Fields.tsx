@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Folder } from 'lucide-react';
 import { Controller } from 'react-hook-form';
-import { ControlCombobox, Input } from '@librechat/client';
+import { Button, ControlCombobox, Input } from '@librechat/client';
 import type { ScheduleForm } from './form';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import { Section } from '~/components/Workspace/Page/Section';
@@ -151,6 +151,20 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
                   />
                 )}
               />
+            )}
+            {projects.pinnedId == null && projects.failed && (
+              <p role="alert" className="text-text-secondary flex items-center gap-2 text-xs">
+                {localize('com_ui_projects_load_error')}
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  onClick={projects.retry}
+                  disabled={projects.retrying}
+                >
+                  {localize('com_ui_retry')}
+                </Button>
+              </p>
             )}
           </div>
         </div>
