@@ -1,13 +1,14 @@
 import { useMemo, useRef, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { Alert } from '@librechat/client';
 import { LockKeyhole } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { TSchedule } from 'librechat-data-provider';
 import type { SaveState } from '~/components/Workspace/Page/Status';
+import { leaveGuardAtom, useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
-import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
@@ -71,6 +72,7 @@ function ScheduleEditor({
 }) {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const guard = useAtomValue(leaveGuardAtom);
   const formRef = useRef<HTMLFormElement>(null);
   const afterSave = useRef<(() => void) | null>(null);
   const canWrite = useHasAccess({
@@ -201,9 +203,15 @@ function ScheduleEditor({
               outcomes={f.mcpRecoveryOutcomes}
               fallbackAgentId={base?.agent_id ?? f.values.selectedAgentId}
               agentNames={f.agents.names}
-              onOpenAgent={(ownerId) =>
-                navigate(`/workspace/agents?agent=${encodeURIComponent(ownerId)}`)
-              }
+              onOpenAgent={(ownerId) => {
+                /* The failed save left its edits in the form: leaving for the agent asks first. */
+                const go = () => navigate(`/workspace/agents?agent=${encodeURIComponent(ownerId)}`);
+                if (guard) {
+                  guard(go);
+                } else {
+                  go();
+                }
+              }}
             />
           </Alert>
         </div>

@@ -80,6 +80,9 @@ export default function useScheduleForm({
    *  revision onto a cadence rebuilt from this stale snapshot, exactly the overwrite
    *  the fence exists to refuse. */
   const openedConfigRevision = useRef(schedule?.configRevision);
+  /** The stored schedule as this editor last knew it: what it opened with, or what an update
+   *  made outside the form (the Enabled switch) returned since. */
+  const latest = useRef(schedule);
   const frequency = watch('frequency');
   const hour = watch('hour');
   const minute = watch('minute');
@@ -305,13 +308,16 @@ export default function useScheduleForm({
       // leaves the schedule's revision alone. Otherwise there is nothing to save.
       if (Object.keys(payload).length === 0) {
         if (!(authorizes && authorization.value && authorization.unsaved)) {
-          onDone(schedule);
+          onDone(latest.current);
           return;
         }
         const { expectedRevision, ...choice } = authorization.value;
         authorize.mutate(
           { ...choice, expectedRevision: expectedRevision ?? null },
-          { onSuccess: () => updated(schedule), onError: (error) => refused(error as Error) },
+          {
+            onSuccess: () => updated(latest.current),
+            onError: (error) => refused(error as Error),
+          },
         );
         return;
       }
@@ -445,6 +451,7 @@ export default function useScheduleForm({
      *  fields not edited here take its values before the fence moves on, so the next save
      *  never sends a value from before that update under its newer revision. */
     adopt: (updated: TSchedule) => {
+      latest.current = updated;
       form.reset(getDefaultValues(updated), { keepDirtyValues: true });
       if (updated.configRevision != null) {
         openedConfigRevision.current = updated.configRevision;

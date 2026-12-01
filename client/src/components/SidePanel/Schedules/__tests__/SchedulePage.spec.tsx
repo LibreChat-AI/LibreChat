@@ -39,6 +39,19 @@ jest.mock('react-i18next', () => ({
 
 jest.mock('~/Providers', () => ({ useAgentsMapContext: () => ({}) }));
 
+jest.mock('../errors', () => ({
+  ...jest.requireActual('../errors'),
+  scheduleMCPErrorOutcomes: (error: unknown) =>
+    (error as Error | undefined)?.message === 'mcp' ? [{ kind: 'stub' }] : [],
+}));
+
+jest.mock('../ScheduleMCPRecovery', () => ({
+  __esModule: true,
+  default: ({ onOpenAgent }: { onOpenAgent: (id: string) => void }) => (
+    <button type="button" aria-label="open-agent" onClick={() => onOpenAgent('agent-1')} />
+  ),
+}));
+
 jest.mock('../Authorize', () => ({
   __esModule: true,
   default: ({ onChange }: { onChange: (next: unknown) => void }) => (
@@ -344,6 +357,36 @@ describe('SchedulePage', () => {
       ),
     );
     expect(name).toHaveValue('Digest 2');
+  });
+
+  it('keeps the switch revision through a save that only changed the authorization', async () => {
+    const user = userEvent.setup();
+    mockConsent = true;
+    renderPage(stored);
+    await user.click(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' }));
+    await user.click(screen.getByRole('button', { name: 'authorize' }));
+    await user.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
+    await user.type(screen.getByPlaceholderText('com_ui_schedule_name_placeholder'), ' 2');
+    await user.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() =>
+      expect(mockMutate).toHaveBeenLastCalledWith({
+        id: 'sched-1',
+        payload: { name: 'Digest 2', expectedConfigRevision: 4 },
+      }),
+    );
+  });
+
+  it('asks before the MCP recovery link leaves a failed save', async () => {
+    const user = userEvent.setup();
+    mockOutcomes.push(new Error('mcp'));
+    renderPage(stored);
+    await user.type(screen.getByPlaceholderText('com_ui_schedule_name_placeholder'), ' 2');
+    await user.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await user.click((await screen.findAllByRole('button', { name: 'open-agent' }))[0]);
+    expect(
+      await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
+    ).toBeInTheDocument();
   });
 
   it('offers Delete beside Save and the switch for a stored schedule only', () => {
