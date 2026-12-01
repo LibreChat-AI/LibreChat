@@ -593,10 +593,11 @@ export function createSubscriptionHost(deps: {
     const bounds = await settings();
     const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
     if (!(await deps.usage.take(subscription.id, owner.id, perHour))) {
-      await deps.runs.skip(ref, { ...row, status: 'skipped_cap' });
+      const capped = await deps.runs.skip(ref, { ...row, status: 'skipped_cap' });
       // An item that waits on an answer, such as a Linear session already told an agent is on
-      // it, is told no run will come.
-      answer(ref, owner.id, 'skipped_cap');
+      // it, is told no run will come: only when this skip is what the row now holds, never for
+      // a replay of a run that already ran.
+      if (capped != null && !('conflict' in capped)) answer(ref, owner.id, 'skipped_cap');
       throw refusal('capped', identityOf(subscription));
     }
     const reserved = await deps.runs.reserve(ref, row);

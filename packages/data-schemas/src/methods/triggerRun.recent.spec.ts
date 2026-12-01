@@ -208,6 +208,7 @@ describe("posting a subscription run's answer back", () => {
     expect(won).toEqual([
       {
         reply: expect.objectContaining({ ...target, state: 'sending' }),
+        status: 'success',
         conversationId: 'c-1',
         settledAt: expect.any(Date),
       },

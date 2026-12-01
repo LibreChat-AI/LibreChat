@@ -151,7 +151,9 @@ export async function deliverReply(
       await deps.runs.answered(input.ref, { state: 'failed', code: 'reply_unconfigured' });
       return;
     }
-    const succeeded = input.status === 'success';
+    // The row's own outcome decides what is posted, not the caller's: a replayed delivery
+    // never posts a run's answer as a failure, or the other way.
+    const succeeded = (claimed.status ?? input.status) === 'success';
     if (!succeeded && source.reply.awaits?.(target) !== true) {
       await deps.runs.answered(input.ref, { state: 'failed', code: 'run_failed' });
       return;

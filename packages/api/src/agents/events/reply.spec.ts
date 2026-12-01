@@ -29,6 +29,8 @@ const connection = {
 
 function setup(options: {
   claim?: { item: string; thread?: string } | null;
+  /** How the claimed run ended, as its row holds it. */
+  status?: string;
   conversationId?: string;
   answer?: string;
   post?: Replying['post'];
@@ -53,6 +55,7 @@ function setup(options: {
         const conversationId = options.conversationId ?? 'convo-1';
         return {
           reply: options.claim ?? { item: 'github:pr:7#3' },
+          ...(options.status != null && { status: options.status as never }),
           ...(conversationId !== '' && { conversationId }),
         };
       }),
@@ -190,6 +193,14 @@ describe('posting an ended run back', () => {
       await run(deps);
       expect(answered).toEqual([{ state: 'failed', code: recorded }]);
     }
+  });
+
+  it("posts what the run's own row says it ended as, not what a replay says", async () => {
+    const { deps, posts } = setup({ status: 'success' });
+    await run(deps, 'skipped_cap');
+    expect(posts).toEqual([
+      ['42', { item: 'github:pr:7#3' }, 'The fix looks right.', 'delivery-1', 'answer'],
+    ]);
   });
 
   it('posts nothing for a run that did not succeed, to an item that waits on no answer', async () => {

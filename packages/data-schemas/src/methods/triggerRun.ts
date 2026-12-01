@@ -469,6 +469,8 @@ export type TriggerRuns = {
 /** A claimed reply: where it goes, and the run's conversation and generation to read it from. */
 export type TriggerRunAnswering = {
   reply: IScheduleRunReply;
+  /** How the run ended, as its row holds it: what a reply is posted for, whoever claimed it. */
+  status?: ScheduleRunStatus;
   conversationId?: string;
   /** When the run's generation was created, and when the run ended: its answer is between. */
   jobCreatedAt?: Date;
@@ -1235,13 +1237,16 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         {
           new: true,
           timestamps: false,
-          projection: { reply: 1, conversationId: 1, jobCreatedAt: 1, settledAt: 1 },
+          projection: { reply: 1, status: 1, conversationId: 1, jobCreatedAt: 1, settledAt: 1 },
         },
       )
-      .lean<Pick<IScheduleRun, 'reply' | 'conversationId' | 'jobCreatedAt' | 'settledAt'>>();
+      .lean<
+        Pick<IScheduleRun, 'reply' | 'status' | 'conversationId' | 'jobCreatedAt' | 'settledAt'>
+      >();
     if (row?.reply == null) return null;
     return {
       reply: row.reply,
+      status: row.status,
       ...(row.conversationId != null && { conversationId: row.conversationId }),
       ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
       ...(row.settledAt != null && { settledAt: row.settledAt }),
