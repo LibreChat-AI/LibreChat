@@ -537,27 +537,33 @@ describe('placeholders in the instructions', () => {
     expect(await stored()).toBe(2);
   });
 
-  it('refuses an edit that places a text field, and reads the connection only for one with fields', async () => {
+  it('refuses an edit that places a text field, reading the connection once per edit', async () => {
     const made = await create(await bind());
     const get = jest.spyOn(connections, 'get');
     const plain = await request(app)
       .patch(`/subscriptions/${made.body.id}`)
       .send({ prompt: 'Just look at it.' });
     expect(plain.status).toBe(200);
-    expect(get).not.toHaveBeenCalled();
+    // Every edit but turning it off reads the connection once, to check it is still shared;
+    // the placeholder check reuses that read.
+    expect(get).toHaveBeenCalledTimes(1);
 
     const refused = await request(app)
       .patch(`/subscriptions/${made.body.id}`)
       .send({ prompt: 'Title: {{title}}' });
     expect(refused.status).toBe(400);
     expect(refused.body).toEqual({ code: 'subscription_placeholder' });
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(2);
 
     const placed = await request(app)
       .patch(`/subscriptions/${made.body.id}`)
       .send({ prompt: 'Look at {{repo}}.' });
     expect(placed.status).toBe(200);
     expect(placed.body.prompt).toBe('Look at {{repo}}.');
+    expect(get).toHaveBeenCalledTimes(3);
+    const off = await request(app).patch(`/subscriptions/${made.body.id}`).send({ enabled: false });
+    expect(off.status).toBe(200);
+    expect(get).toHaveBeenCalledTimes(3);
     get.mockRestore();
   });
 });

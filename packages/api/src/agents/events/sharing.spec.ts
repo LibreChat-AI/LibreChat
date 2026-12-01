@@ -134,6 +134,19 @@ describe('connection sharing', () => {
     expect(h.entries.some((e) => e.type === PrincipalType.PUBLIC)).toBe(false);
   });
 
+  it('keeps a connection its tenant shares working once its owner is deleted', async () => {
+    const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
+    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    h.deleteUser(OWNER);
+    expect(h.entries.some((e) => e.id === OWNER)).toBe(false);
+    expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(true);
+    const [entry] = await h.sharing.describe(
+      [{ resourceId: RESOURCE, createdBy: OWNER }],
+      user(OTHER),
+    );
+    expect(entry).toEqual({ resourceId: RESOURCE, permissions: 1 });
+  });
+
   it('never shares a narrowed connection out again once its owner is deleted', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
     await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
