@@ -80,11 +80,11 @@ test.describe('agent events', () => {
     const region = await openEvents(page, staged.agent.name);
     await expect(region.getByText('This agent is not subscribed to any events.')).toBeVisible();
 
-    /** Add: the bound install is offered by its account, one event, instructions. */
+    /** Add: the bound install is offered by its provider and account, one event, instructions. */
     await region.getByRole('button', { name: 'Add event subscription' }).click();
     const adding = page.getByRole('dialog', { name: 'Add event subscription' });
     await adding.getByRole('combobox', { name: 'Connection' }).click();
-    await adding.getByRole('option', { name: ACCOUNT }).click();
+    await adding.getByRole('option', { name: `GitHub · ${ACCOUNT}` }).click();
     await adding.getByRole('checkbox', { name: reviews }).check();
     await adding.getByLabel('Instructions').fill('Say what changed on this pull request.');
     await adding.getByRole('button', { name: 'Save' }).click();
@@ -93,7 +93,7 @@ test.describe('agent events', () => {
     const card = region.getByTestId('event-card');
     await expect(card).toHaveCount(1);
     await expect(card).toContainText(reviews);
-    await expect(card).toContainText(ACCOUNT);
+    await expect(card).toContainText(`GitHub · ${ACCOUNT}`);
     await expect(card.getByText('Runs without tools')).toBeVisible();
     await expect.poll(async () => (await stored()).length).toBe(1);
     // A new subscription shares one chat per pull request unless the owner picks otherwise.

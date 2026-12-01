@@ -287,7 +287,11 @@ describe('Events', () => {
     renderEvents();
     const card = await screen.findByTestId('event-card');
     expect(within(card).getByText('com_ui_events_type_review')).toBeInTheDocument();
-    expect(within(card).getByText('acme')).toBeInTheDocument();
+    // The connection is named with its provider, so a GitHub account and a webhook source of
+    // the same name are told apart.
+    expect(
+      within(card).getByText('com_ui_events_connection_label:com_ui_events_provider_github,acme'),
+    ).toBeInTheDocument();
     expect(within(card).queryByText('com_ui_events_needs_regrant')).not.toBeInTheDocument();
   });
 
@@ -1299,7 +1303,10 @@ describe('a subscription on a connection whose provider says what it may set', (
     const picker = () => within(dialog).getByRole('combobox', { name: 'com_ui_events_connection' });
     const pick = async (account: string) => {
       await userEvent.click(picker());
-      await userEvent.click(await within(dialog).findByRole('option', { name: account }));
+      // Each option names its provider and its account.
+      await userEvent.click(
+        await within(dialog).findByRole('option', { name: (name) => name.endsWith(`,${account}`) }),
+      );
       await waitFor(() => expect(picker()).toHaveTextContent(account));
     };
     await pick('acme');
