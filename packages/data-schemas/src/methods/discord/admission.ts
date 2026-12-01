@@ -1,0 +1,94 @@
+import { createApplicationModel } from '~/models/discord/application';
+import { createBindingModel } from '~/models/discord/binding';
+import { createGuildModel } from '~/models/discord/guild';
+import { active, tenant } from './authority';
+
+export interface DiscordApplicationAuthority {
+  tenantId?: string;
+  publicKey: string;
+  revision: string;
+  generation: string;
+}
+
+export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
+  const applications = createApplicationModel(db);
+  const guilds = createGuildModel(db);
+  const bindings = createBindingModel(db);
+  return async (
+    app: DiscordApplicationAuthority,
+    event: { applicationId: string; guildId: string; channelId: string },
+  ): Promise<{
+    installationId: string;
+    installationRevision: string;
+    bindingRevision: string | null;
+  } | null> => {
+    const tenantId = tenant();
+    if (tenantId !== app.tenantId) return null;
+    const scope = { tenantId: tenantId ?? null, generation: app.generation };
+    const [current, guild] = await Promise.all([
+      applications
+        .exists({
+          ...scope,
+          _id: event.applicationId,
+          revision: app.revision,
+          pendingUntil: { $exists: false },
+        })
+        .read('primary'),
+      guilds
+        .findOne({
+          ...scope,
+          applicationId: event.applicationId,
+          guildId: event.guildId,
+          state: 'active',
+        })
+        .select('revision createdBy applicationOwner')
+        .read('primary')
+        .lean(),
+    ]);
+    if (!current || !guild) return null;
+    const key = {
+      tenantId: tenantId ?? null,
+      applicationId: event.applicationId,
+      guildId: event.guildId,
+      installationId: guild._id,
+      externalChannelId: event.channelId,
+    };
+    const [grant, appOwner, guildOwner] = await Promise.all([
+      bindings.findOne(key).select('current revision').read('primary').lean(),
+      active(db, guild.applicationOwner, tenantId),
+      guild.applicationOwner === guild.createdBy ? true : active(db, guild.createdBy, tenantId),
+    ]);
+    if (!appOwner || !guildOwner) return null;
+    const result = {
+      installationId: guild._id,
+      installationRevision: guild.revision,
+      bindingRevision: null,
+    };
+    if (
+      !grant?.current ||
+      grant.current.installationRevision !== guild.revision ||
+      grant.revision !== grant.current.token
+    )
+      return result;
+    const owner = grant.current.createdBy;
+    if (
+      owner !== guild.createdBy &&
+      owner !== guild.applicationOwner &&
+      !(await active(db, owner, tenantId))
+    )
+      return result;
+    const [live, installation, application] = await Promise.all([
+      bindings
+        .exists({ ...key, revision: grant.current.token, 'current.token': grant.current.token })
+        .read('primary'),
+      guilds
+        .exists({ ...scope, _id: guild._id, revision: guild.revision, state: 'active' })
+        .read('primary'),
+      applications
+        .exists({ ...scope, _id: event.applicationId, revision: app.revision })
+        .read('primary'),
+    ]);
+    if (!installation || !application) return null;
+    return live ? { ...result, bindingRevision: grant.current.token } : result;
+  };
+}

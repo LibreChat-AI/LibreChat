@@ -338,3 +338,6 @@ export type {
   RestoreRunGrant,
   RestoreRunRequest,
 } from './methods/restoreBinding';
+
+export { createDiscordAdmissionLookup } from './methods/discord/admission';
+export type { DiscordApplicationAuthority } from './methods/discord/admission';

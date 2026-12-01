@@ -1,9 +1,7 @@
 import { tenantStorage } from '@librechat/data-schemas';
 import type {
+  createDiscordAdmissionLookup,
   createDiscordApplicationLookup,
-  createDiscordApplicationStorage,
-  createDiscordBindingStorage,
-  createDiscordGuildStorage,
   createDiscordInboxStorage,
 } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
@@ -15,9 +13,7 @@ export function createDiscordIngressRuntime(deps: {
   serviceToken: () => string | undefined;
   slackToken: () => string | undefined;
   security: ReturnType<typeof createDiscordApplicationLookup>;
-  applications: ReturnType<typeof createDiscordApplicationStorage>;
-  guilds: ReturnType<typeof createDiscordGuildStorage>;
-  bindings: ReturnType<typeof createDiscordBindingStorage>;
+  admission: ReturnType<typeof createDiscordAdmissionLookup>;
   inbox: (
     key: Buffer,
     readPolicy: () => Promise<DiscordChannelConfig['inbox']>,
@@ -41,18 +37,8 @@ export function createDiscordIngressRuntime(deps: {
             900000,
         );
         if (expiresAt <= now) return 'conflict';
-        const [app, guild] = await Promise.all([
-          deps.applications.read(event.applicationId),
-          deps.guilds.read(event.applicationId, event.guildId),
-        ]);
-        if (!app || app.revision !== security.revision || !guild || guild.state !== 'active')
-          return 'conflict';
-        const binding = await deps.bindings.read({
-          applicationId: event.applicationId,
-          guildId: event.guildId,
-          installationId: guild.installationId,
-          externalChannelId: event.channelId,
-        });
+        const admission = await deps.admission(security, event);
+        if (!admission) return 'conflict';
         if (!inbox) {
           const key = deps.credentialKey();
           if (!key || !/^[a-f0-9]{64}$/i.test(key))
@@ -74,10 +60,8 @@ export function createDiscordIngressRuntime(deps: {
             encryptedPayload: await encryptCredential(
               JSON.stringify({
                 ...event,
-                applicationRevision: app.revision,
-                installationRevision: guild.revision,
-                installationId: guild.installationId,
-                bindingRevision: binding?.token ?? null,
+                applicationRevision: security.revision,
+                ...admission,
               }),
             ),
           },
