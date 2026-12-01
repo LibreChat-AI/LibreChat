@@ -111,7 +111,13 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       } catch (error) {
         if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
       }
-      const row = await model.findOne(key).read('primary').lean();
+      const row = await model
+        .findOne({
+          ...key,
+          $or: [{ issuedBy: { $ne: fence.eventId } }, { $expr: { $and: [live, lease(fence)] } }],
+        })
+        .read('primary')
+        .lean();
       if (!row || BigInt(row.issuedBy) > BigInt(fence.eventId)) return null;
       const [applicationOwner, installationOwner] = await Promise.all([
         active(db, value.applicationOwner, tenant()),
@@ -194,25 +200,32 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         .lean();
       if (!stage) return null;
       const staged = { ...key, state: 'staged', userId: input.userId };
-      let allowed = false;
+      const release = () =>
+        model.updateOne(
+          staged,
+          { $set: { state: 'pending' }, $unset: { userId: '' } },
+          { writeConcern: majority },
+        );
       try {
-        allowed = (await active(db, input.userId, tenant())) && (await permitted(stage));
-      } finally {
-        if (!allowed)
-          await model.updateOne(
-            staged,
-            { $set: { state: 'pending' }, $unset: { userId: '' } },
-            { writeConcern: majority },
-          );
+        if ((await active(db, input.userId, tenant())) && (await permitted(stage))) {
+          return await model
+            .findOneAndUpdate(
+              { ...staged, $expr: live },
+              { $set: { state: 'accepted', label, confirmationHash, revision: randomUUID() } },
+              { returnDocument: 'after', writeConcern: majority },
+            )
+            .lean();
+        }
+      } catch (error) {
+        try {
+          await release();
+        } catch {
+          // A retry by the same browser user can recover the staged ticket.
+        }
+        throw error;
       }
-      if (!allowed) return null;
-      return model
-        .findOneAndUpdate(
-          { ...staged, $expr: live },
-          { $set: { state: 'accepted', label, confirmationHash, revision: randomUUID() } },
-          { returnDocument: 'after', writeConcern: majority },
-        )
-        .lean();
+      await release();
+      return null;
     },
     async confirm(
       value: DiscordConsentDestination,
