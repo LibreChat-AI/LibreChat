@@ -2,6 +2,7 @@ import type { Admission, Source, SourceDeps } from '../provider';
 import type { GitHubSettings } from './settings';
 import { gitHubWatching } from './watch';
 import { gitHubAccess } from './access';
+import { gitHubSetup } from './setup';
 import { createApp } from './app';
 
 /**
@@ -16,6 +17,7 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
     ...(deps.now && { now: deps.now }),
   });
   const admission: Admission = { secrets: [settings.secret] };
+  const { host, client } = settings.app;
   return {
     admit: () => admission,
     async install(installation) {
@@ -30,5 +32,11 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
     },
     actors: check,
     watch: gitHubWatching(app),
+    redelivery: {
+      deliveries: (cursor) => app.deliveries(cursor),
+      redeliver: (id) => app.redeliver(id),
+    },
+    // An install is bound with the app's OAuth client, so without one nothing can be set up.
+    ...(client && { setup: gitHubSetup(app, { host, client }) }),
   };
 }

@@ -208,16 +208,14 @@ export interface Claim {
 /**
  * Connecting by installing the deployment's app: an admin follows a link, approves the app at
  * the provider, and is sent back with proof. The provider supplies its half as one unit: the
- * links, how the callback reads, and the proofs that the caller can access the install and
- * that the install is this app's. That the state names this admin and tenant is the
- * deployment's own proof and stays with the caller.
+ * links, how the callback reads (`Provider.callback`, which needs no configuration), and the
+ * proofs that the caller can access the install and that the install is this app's. That the
+ * state names this admin and tenant is the deployment's own proof and stays with the caller.
  */
 export interface Install {
   kind: 'install';
   /** The links an install starts from, each carrying `state` back to the callback. */
   start(state: string): Promise<Reply<ConnectionInstall>>;
-  /** The callback's parameters as a request body carries them, or `null` when they do not read. */
-  read(body: Readonly<Record<string, unknown>>): Callback | null;
   /**
    * Proves the callback's install to the caller: `inaccessible` when the provider says the
    * caller's account cannot access it. Throws when the provider cannot be asked.
@@ -328,6 +326,13 @@ export interface Provider<S = unknown> {
    * contains. Absent for a provider with no installs.
    */
   lifecycle?(verified: Verified): Lifecycle | null;
+  /**
+   * What the provider hands back to its setup's callback, as a request body carries it: for
+   * an app install, the install and the proof that came with it. `null` when it does not
+   * read. It needs no configuration, so a body is judged before anything else is. Absent for
+   * a provider whose connections are not made by a callback.
+   */
+  callback?(body: Readonly<Record<string, unknown>>): Callback | null;
   /**
    * Reads what a person or an agent wrote as one of the provider's items that a conversation
    * can follow, and writes it the one way the item is shown and matched, such as

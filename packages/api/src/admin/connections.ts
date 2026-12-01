@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
+import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import { createHash, randomUUID } from 'node:crypto';
 import { ConnectionError, connectionStatuses } from 'librechat-data-provider';
 import type {
   ConnectionErrorCode,
@@ -13,12 +13,14 @@ import type {
 } from 'librechat-data-provider';
 import type { Connections } from '@librechat/data-schemas';
 import type { Response } from 'express';
-import type { App, AppConfig, Reply } from '~/agents/events/github/app';
 import type { EventsConfigSource } from '~/agents/events/settings';
 import type { AdminAuditEvent, RecordAuditEntry } from './audit';
+import type { Install, Reply } from '~/agents/events/provider';
+import type { Providers } from '~/agents/events/providers';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { ServerRequest } from '~/types/http';
-import { createApp, GitHubError } from '~/agents/events/github/app';
+import { createProviders } from '~/agents/events/providers';
+import { ProviderError } from '~/agents/events/provider';
 import { eventSettings } from '~/agents/events/settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAdminAuditEmitter } from './audit';
@@ -37,6 +39,11 @@ export interface AdminConnectionDeps {
   env: Env;
   /** The deployment's HTTP client, so proxying is the caller's choice. */
   fetch: PullRequestFetch;
+  /**
+   * The providers a connection can be made to, opened for these handlers. When omitted, the
+   * listed providers are opened over `fetch`.
+   */
+  providers?: Pick<Providers, 'all' | 'get'>;
   /** Audit emission for every write; fail-open unless `auditFailClosed`. */
   recordAuditEntry?: RecordAuditEntry;
   auditFailClosed?: boolean;
@@ -51,7 +58,6 @@ const AUDIENCE = 'agent-events-install';
 /** How long an install link stays good: enough to pick an account and approve the app. */
 const STATE_LIFETIME_S = 600;
 const STATE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
-const INSTALLATION = /^[1-9][0-9]{0,15}$/;
 const CONNECTION = /^conn_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What an install state carries: who started the install, in which tenant. */
@@ -97,18 +103,12 @@ function isStatus(value: unknown): value is ConnectionStatus {
   return (connectionStatuses as readonly unknown[]).includes(value);
 }
 
-/** The installation id GitHub sent the Setup URL, as a string or a number. */
-function installationOf(value: unknown): number | null {
-  const text = typeof value === 'number' ? String(value) : value;
-  if (typeof text !== 'string' || !INSTALLATION.test(text)) {
-    return null;
-  }
-  const id = Number(text);
-  return Number.isSafeInteger(id) ? id : null;
-}
-
-/** A refusal GitHub gave, as the admin API words it. */
-function refused(res: Response, reply: Extract<Reply<never>, { ok: false }>): Response {
+/** A refusal the provider gave, as the admin API words it; `title` is the provider's name. */
+function refused(
+  res: Response,
+  reply: Extract<Reply<never>, { ok: false }>,
+  title: string,
+): Response {
   const { code, retryAfterMs } = reply.error;
   if (code === 'missing') {
     return refuse(res, 404, ConnectionError.installation, 'Installation not found for this app');
@@ -118,18 +118,19 @@ function refused(res: Response, reply: Extract<Reply<never>, { ok: false }>): Re
       res,
       503,
       ConnectionError.unavailable,
-      'GitHub is limiting requests',
+      `${title} is limiting requests`,
       retryAfterMs,
     );
   }
   if (code === 'code') {
     return refuse(res, 400, ConnectionError.code, 'Authorization code is not valid');
   }
-  return refuse(res, 502, ConnectionError.refused, 'GitHub refused the app');
+  return refuse(res, 502, ConnectionError.refused, `${title} refused the app`);
 }
 
 /**
- * Admin routes for the installs of the operator's GitHub App: start an install, bind the
+ * Admin routes for the installs of the operator's app at a provider, which today is the
+ * GitHub App: start an install, bind the
  * install GitHub reports back to the caller's tenant, list, suspend or resume, and remove.
  *
  * Binding is a two-step flow. Starting an install signs a short-lived state for the calling
@@ -140,6 +141,10 @@ function refused(res: Response, reply: Extract<Reply<never>, { ok: false }>): Re
  * code, redeemed for the admin's GitHub token, shows the admin can access the installation,
  * since the id alone could be anyone's installation of the app; and the app's own token shows
  * the installation is this app's.
+ *
+ * The first proof is checked here. The links, how the callback reads and the other two proofs
+ * are the provider's, through `Provider.callback` and its `Install` setup, so the handlers
+ * name no provider: they serve the listed one whose connections are made by a callback.
  */
 export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
   list: (req: ServerRequest, res: Response) => Promise<Response>;
@@ -163,36 +168,23 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
   const secret = (): string | null => env.JWT_SECRET || null;
   const ingress = `${(env.DOMAIN_SERVER || 'http://localhost:3080').replace(/\/+$/, '')}${INGRESS_PATH}`;
 
-  /** One client per app configuration, so its tokens are reused until the config changes. */
-  let held: { key: string; app: App } | null = null;
-  function appFor(config: AppConfig): App {
-    const key = createHash('sha256')
-      .update(
-        JSON.stringify([
-          config.id,
-          config.host,
-          config.timeoutMs,
-          config.key,
-          config.client?.id ?? null,
-          config.client?.secret ?? null,
-        ]),
-      )
-      .digest('hex');
-    if (held?.key !== key) {
-      held = { key, app: createApp(config, { fetch: deps.fetch, now }) };
-    }
-    return held.app;
-  }
+  const registry = deps.providers ?? createProviders({ fetch: deps.fetch, now });
+  /** The provider whose connections are made by an install and its callback. */
+  const flow = registry.all.find((provider) => provider.callback != null);
+  const title = flow?.title ?? 'The provider';
 
   /**
-   * The app, when an install can be bound: events on, the app's settings resolving, its OAuth
-   * client configured, and a secret to sign states with. `null` otherwise.
+   * The provider's setup, when an install can be bound: events on, the provider's settings
+   * resolving with what binding needs (for GitHub, the app's OAuth client), and a secret to
+   * sign states with. `null` otherwise.
    */
-  async function settings(): Promise<{ app: AppConfig; key: string } | null> {
+  async function settings(): Promise<{ setup: Install; key: string } | null> {
     const config = await deps.getAppConfig();
-    const app = eventSettings(config?.endpoints?.agents?.events, env)?.github?.app;
+    const resolved = eventSettings(config?.endpoints?.agents?.events, env);
+    const setup =
+      flow == null || resolved == null ? undefined : registry.get(flow.name, resolved)?.setup;
     const key = secret();
-    return app?.client != null && key != null ? { app, key } : null;
+    return setup != null && key != null ? { setup, key } : null;
   }
 
   function verify(state: string, key: string, req: ServerRequest): boolean {
@@ -264,12 +256,12 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
       try {
         return await handler(req, res);
       } catch (error) {
-        if (error instanceof GitHubError) {
-          logger.warn(`[adminConnections] ${name}: GitHub unavailable`, {
+        if (error instanceof ProviderError) {
+          logger.warn(`[adminConnections] ${name}: ${title} unavailable`, {
             code: error.code,
             status: error.status,
           });
-          return refuse(res, 503, ConnectionError.unavailable, 'GitHub is not reachable');
+          return refuse(res, 503, ConnectionError.unavailable, `${title} is not reachable`);
         }
         logger.error(`[adminConnections] ${name} error:`, getSafeErrorMetadata(error));
         return res.status(500).json({ error: failed });
@@ -292,11 +284,7 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     if (ready == null) {
       return refuse(res, 409, ConnectionError.unconfigured, 'Agent events are not configured');
     }
-    const { app: config, key } = ready;
-    const about = await appFor(config).about();
-    if (!about.ok) {
-      return refused(res, about);
-    }
+    const { setup, key } = ready;
     const claims: InstallState = {
       sub: req.user!.id,
       tenant: req.user!.tenantId ?? null,
@@ -308,71 +296,57 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
       algorithm: 'HS256',
       expiresIn: STATE_LIFETIME_S,
     });
-    const query = encodeURIComponent(state);
-    const body: ConnectionInstall = {
-      url: `${about.value.url}/installations/new?state=${query}`,
-      authorize: `https://${config.host}/login/oauth/authorize?client_id=${encodeURIComponent(
-        config.client!.id,
-      )}&state=${query}`,
-    };
+    const links = await setup.start(state);
+    if (!links.ok) {
+      return refused(res, links, title);
+    }
+    const body: ConnectionInstall = links.value;
     return res.status(200).json(body);
   });
 
   const bind = guard('bind', 'Failed to bind the installation', async (req, res) => {
-    const {
-      installation: raw,
-      state,
-      code,
-    } = (req.body ?? {}) as {
-      installation?: unknown;
-      state?: unknown;
-      code?: unknown;
-    };
-    const id = installationOf(raw);
-    if (id == null || typeof state !== 'string' || typeof code !== 'string') {
+    const sent = (req.body ?? {}) as Readonly<Record<string, unknown>>;
+    const { state } = sent;
+    const callback = flow?.callback?.(sent) ?? null;
+    if (flow == null || callback == null || typeof state !== 'string') {
       return refuse(res, 400, ConnectionError.invalid, 'Invalid installation, state or code');
     }
     const ready = await settings();
     if (ready == null) {
       return refuse(res, 409, ConnectionError.unconfigured, 'Agent events are not configured');
     }
-    const { app: config, key } = ready;
+    const { setup, key } = ready;
     if (!verify(state, key, req)) {
       return refuse(res, 403, ConnectionError.state, 'Install state is not valid for this admin');
     }
-    const app = appFor(config);
-    // GitHub's proof that this admin can access the installation: the id alone could be
-    // anyone's installation of the app.
-    const owned = await app.owns(code, id);
-    if (!owned.ok) {
-      return refused(res, owned);
+    // The provider's proofs that this admin can access the install, since the id alone could
+    // be anyone's install of the app, and that the install is this app's.
+    const claimed = await setup.claim(callback);
+    if (!claimed.ok) {
+      return claimed.error.code === 'inaccessible'
+        ? refuse(
+            res,
+            403,
+            ConnectionError.inaccessible,
+            `Installation is not accessible to this ${title} account`,
+          )
+        : refused(res, { ok: false, error: claimed.error }, title);
     }
-    if (!owned.value) {
-      return refuse(
-        res,
-        403,
-        ConnectionError.inaccessible,
-        'Installation is not accessible to this GitHub account',
-      );
-    }
-    const reported = await app.installation(id);
-    if (!reported.ok) {
-      return refused(res, reported);
-    }
-    const { account, suspended } = reported.value;
+    const { installation, account, suspended } = claimed.value;
+    const provider = flow.name;
     const done = await audited(
       req,
       res,
       {
         action: 'event_connection.bound',
         severity: 'warning',
-        target: { type: 'event_connection', id: String(id), name: account.name },
-        metadata: { provider: 'github', account: account.name },
+        target: { type: 'event_connection', id: installation, name: account.name },
+        metadata: { provider, account: account.name },
       },
       async (): Promise<Result<Connection>> => {
         const bound = await connections.bind({
-          provider: 'github',
-          installation: String(id),
+          provider,
+          installation,
           account,
           createdBy: req.user!.id,
         });
@@ -383,7 +357,7 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
         if (bound.value.status === status) {
           return bound;
         }
-        // GitHub's own hold wins when the install is bound: the record follows what GitHub says.
+        // The provider's own hold wins when the install is bound: the record follows what it says.
         const marked = await connections.mark(bound.value.id, status);
         return marked == null ? { ok: false, reason: 'missing' } : { ok: true, value: marked };
       },

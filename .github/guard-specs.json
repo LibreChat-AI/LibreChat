@@ -69,6 +69,10 @@
       "packages/api/src/langfuse/utils.ts",
       "packages/api/src/web/web.ts"
     ],
+    "packages/api/src/agents/events/boundary.spec.ts": [
+      "packages/api/src/admin/connections.ts",
+      "packages/api/src/agents/events/"
+    ],
     "packages/api/src/agents/tools.spec.ts": ["e2e/setup/fake-model.js"],
     "packages/api/src/channels/deployment.spec.ts": [".env.example"],
     "packages/api/src/code/agent.spec.ts": ["api/", "packages/api/src/"],
