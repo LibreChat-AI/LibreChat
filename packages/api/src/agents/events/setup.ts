@@ -1,11 +1,13 @@
-import { ConnectionError } from 'librechat-data-provider';
 import { logger, SystemCapabilities } from '@librechat/data-schemas';
+import { Permissions, PermissionTypes, ConnectionError } from 'librechat-data-provider';
 import type { Connections, Subscriptions, Watches } from '@librechat/data-schemas';
 import type { ConnectionUsage, EventSetupAccess } from 'librechat-data-provider';
-import type { Response } from 'express';
+import type { NextFunction, Response } from 'express';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
+import type { CheckAccessParams } from '~/middleware/access';
 import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { checkAccess } from '~/middleware/access';
 import { CONNECTION } from '~/admin/connections';
 
 /**
@@ -25,6 +27,11 @@ export interface SetupDeps {
   connections: Pick<Connections, 'get'>;
   subscriptions: Pick<Subscriptions, 'count'>;
   watches: Pick<Watches, 'count'>;
+  /**
+   * A role's permissions, for the agent events permission: whoever holds it lists the
+   * connections and sources shared with them. Absent, only the grants list them.
+   */
+  getRoleByName?: CheckAccessParams['getRoleByName'];
   /** Unix time in milliseconds; the system clock when omitted. */
   now?: () => number;
 }
@@ -53,8 +60,40 @@ function caller(req: ServerRequest): CapabilityUser | null {
 export function createSetupHandlers(deps: SetupDeps): {
   access: (req: ServerRequest, res: Response) => Promise<Response>;
   usage: (req: ServerRequest, res: Response) => Promise<Response>;
+  /**
+   * Lets a caller list connections and sources: a holder of `read:events`, or of the agent
+   * events permission, who then sees only what is shared with them.
+   */
+  listable: (req: ServerRequest, res: Response, next: NextFunction) => Promise<unknown>;
 } {
   const now = deps.now ?? Date.now;
+
+  /** Whether the caller's role holds the agent events permission. */
+  const uses = (req: ServerRequest): Promise<boolean> =>
+    deps.getRoleByName
+      ? checkAccess({
+          user: req.user as NonNullable<ServerRequest['user']>,
+          getRoleByName: deps.getRoleByName,
+          permissionType: PermissionTypes.AGENT_EVENTS,
+          permissions: [Permissions.USE],
+        })
+      : Promise.resolve(false);
+
+  async function listable(req: ServerRequest, res: Response, next: NextFunction) {
+    const user = caller(req);
+    if (user == null) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    try {
+      if ((await deps.has(user, SystemCapabilities.READ_EVENTS)) || (await uses(req))) {
+        return next();
+      }
+      return res.status(403).json({ error: 'Forbidden' });
+    } catch (error) {
+      logger.error('[eventSetup] list access error:', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Failed to read event access' });
+    }
+  }
 
   async function access(req: ServerRequest, res: Response): Promise<Response> {
     const user = caller(req);
@@ -62,11 +101,12 @@ export function createSetupHandlers(deps: SetupDeps): {
       return res.status(401).json({ error: 'Authentication required' });
     }
     try {
-      const [read, manage] = await Promise.all([
+      const [read, manage, use] = await Promise.all([
         deps.has(user, SystemCapabilities.READ_EVENTS),
         deps.has(user, SystemCapabilities.MANAGE_EVENTS),
+        uses(req),
       ]);
-      const body: EventSetupAccess = { read, manage };
+      const body: EventSetupAccess = { read, manage, use };
       return res.status(200).json(body);
     } catch (error) {
       logger.error('[eventSetup] access error:', getSafeErrorMetadata(error));
@@ -103,5 +143,5 @@ export function createSetupHandlers(deps: SetupDeps): {
     }
   }
 
-  return { access, usage };
+  return { access, usage, listable };
 }

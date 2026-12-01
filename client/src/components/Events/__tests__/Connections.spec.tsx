@@ -164,6 +164,16 @@ describe('Connections', () => {
     ).toBeInTheDocument();
   });
 
+  it('lists what is shared with someone who holds only the events permission', async () => {
+    listed([connection({ access: { resourceId: 'r1', permissions: 15 } })]);
+    renderConnections({ read: false, manage: false, use: true });
+    const row = await screen.findByTestId('event-connection');
+    expect(within(row).getByTestId('share-dialog')).toHaveAttribute('data-public', 'false');
+    expect(
+      within(row).queryByRole('button', { name: /com_ui_events_connection_options/ }),
+    ).toBeNull();
+  });
+
   it('lets a manager share any connection, with everyone too', async () => {
     listed([connection({ access: { resourceId: 'r1', permissions: 1 } })]);
     renderConnections(MANAGE);

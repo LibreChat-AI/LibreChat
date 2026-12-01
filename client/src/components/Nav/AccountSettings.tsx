@@ -117,7 +117,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const events = useEventSetupAccess(opened && startupConfig?.agentEventsEnabled === true);
   const setsUpEvents =
     startupConfig?.agentEventsEnabled === true &&
-    (events.data?.read === true || events.data?.manage === true);
+    (events.data?.read === true || events.data?.manage === true || events.data?.use === true);
   const accountSettingsButtonRef = useRef<HTMLButtonElement>(null);
   /** The collapsed rail opens the menu beside it, toward the content. */
   const railSide = inlineSide(useDirection(), 'end');

@@ -57,7 +57,8 @@ export default function Connections({
   go?: (url: string) => void;
 }) {
   const localize = useLocalize();
-  const list = useEventSetupConnections(access.read);
+  const lists = access.read || access.use === true;
+  const list = useEventSetupConnections(lists);
   const { install, mark, remove } = useEventSetupMutations();
   const [blocked, setBlocked] = useState(false);
   // Webhook sources are connections too; they are listed and made in their own section.
@@ -78,7 +79,7 @@ export default function Connections({
     });
   };
 
-  if (!access.read) {
+  if (!lists) {
     return (
       <p className="text-text-secondary text-sm">{localize('com_ui_events_connect_no_grant')}</p>
     );

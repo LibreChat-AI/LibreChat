@@ -237,6 +237,11 @@ export interface EventSetupAccess {
   read: boolean;
   /** `manage:events`: connecting, suspending, resuming, removing and requeueing. */
   manage: boolean;
+  /**
+   * The agent events permission: listing the connections and sources shared with the caller,
+   * and sharing the ones they own. Absent from an older server.
+   */
+  use?: boolean;
 }
 
 /** A webhook source as its manager sees it. No secret is ever part of it. */

@@ -33,7 +33,8 @@ import Remove from './Remove';
 export default function Sources({ access }: { access: EventSetupAccess }) {
   const localize = useLocalize();
   const id = useId();
-  const list = useEventSources(access.read);
+  const lists = access.read || access.use === true;
+  const list = useEventSources(lists);
   const { create, rotate, retire, remove, forget } = useEventSourceMutations();
   const [name, setName] = useState('');
   const sources = list.data?.sources ?? [];
@@ -56,7 +57,7 @@ export default function Sources({ access }: { access: EventSetupAccess }) {
     create.mutate({ name: trimmed }, { onSuccess: () => setName('') });
   };
 
-  if (!access.read) {
+  if (!lists) {
     return null;
   }
   return (
