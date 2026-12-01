@@ -110,7 +110,9 @@ export default function EventCard({
   return (
     <li
       data-testid="event-card"
-      className="group hover:bg-surface-secondary rounded-lg px-2 py-1.5"
+      data-subscription={subscription.id}
+      tabIndex={-1}
+      className="group hover:bg-surface-secondary focus:ring-focus-subtle rounded-lg px-2 py-1.5 outline-hidden focus:ring-2"
     >
       <div className="flex items-center gap-2">
         <div className="flex min-w-0 flex-1 flex-col">

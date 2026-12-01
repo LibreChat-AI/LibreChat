@@ -28,6 +28,7 @@ import {
 } from '~/hooks';
 import { useSelectedSender, useHideSelectedAuthor } from '~/components/Chat/Menus/Endpoints/shown';
 import { useForkConvoMutation, useCachedMessages, useGetEndpointsQuery } from '~/data-provider';
+import EventSubscription from '~/components/Chat/Messages/Content/EventSubscription';
 import EditMessage from '~/components/Chat/Messages/Content/EditMessage';
 import useConversationSeenSource from '~/hooks/Conversations/seenSource';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
@@ -193,6 +194,7 @@ export const appMessagesHost: MessagesHost = {
   renderMessageEditor: (props) => <EditMessage {...props} />,
   renderWakeup: (props) => <Wakeup {...props} />,
   renderPrivateText: (props) => <PrivateText {...props} />,
+  renderEventSubscription: (props) => <EventSubscription {...props} />,
   renderActivity: (props) => <EventSubagentActivityGroup {...props} />,
   useFileMap: useFileMapContext,
 };

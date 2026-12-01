@@ -46,6 +46,14 @@ export type WakeupSlotProps = {
   conversationId?: string | null;
 };
 
+/** What the subscription line of an event turn renders from. */
+export type EventSubscriptionSlotProps = {
+  /** The subscription the turn ran under. */
+  subscription: string;
+  /** The conversation's agent, whose Events section holds the subscription. */
+  agentId?: string | null;
+};
+
 /** The message a row hands a slot that draws one piece of it. */
 export type MessageSlotProps = {
   message: TMessage;
@@ -301,6 +309,11 @@ export interface MessagesHost {
   renderWakeup: (props: WakeupSlotProps) => ReactNode;
   /** Renders the owner's original text of a message stored with a privacy revision. */
   renderPrivateText: (props: MessageSlotProps) => ReactNode;
+  /**
+   * Renders the way to the subscription an event turn ran under, such as a button that opens
+   * it. A host without one shows the event alone.
+   */
+  renderEventSubscription?: (props: EventSubscriptionSlotProps) => ReactNode;
   /** Renders the background activity (subagent runs) launched from a row. */
   renderActivity: (props: ActivitySlotProps) => ReactNode;
   /** The conversation's files by id, which hydrate the files of a thread row. */
