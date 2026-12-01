@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { mainTextareaId } from '@librechat/chat';
 import { useRecoilTransaction_UNSTABLE } from 'recoil';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -37,6 +38,8 @@ export function useDeleteMessage(
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const key = [QueryKeys.messages, conversationId];
+  /** Set from the click, which the mutation's own loading flag trails by a render. */
+  const inflight = useRef(false);
   const removeArtifacts = useRecoilTransaction_UNSTABLE(
     ({ get, set, reset }) =>
       () => {
@@ -122,6 +125,7 @@ export function useDeleteMessage(
       }
     },
     onSettled: async () => {
+      inflight.current = false;
       callbacks?.onSettled?.();
       if (document.activeElement === document.body)
         document.getElementById(mainTextareaId)?.focus();
@@ -138,7 +142,7 @@ export function useDeleteMessage(
     },
   });
   const remove = () => {
-    if (!conversationId || mutation.isLoading) return false;
+    if (!conversationId || inflight.current || mutation.isLoading) return false;
     const jobs = queryClient.getQueryData<ActiveJobsResponse>([QueryKeys.activeJobs]);
     const deleting = queryClient.isMutating({ mutationKey }) > 0;
     if (deleting || jobs?.activeJobIds.includes(conversationId)) {
@@ -150,6 +154,7 @@ export function useDeleteMessage(
       });
       return false;
     }
+    inflight.current = true;
     mutation.mutate({ conversationId, messageId });
     return true;
   };

@@ -3,7 +3,7 @@ import { v4 as uuid } from 'uuid';
 import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { Button, useLocalize, useToastContext } from '@librechat/client';
+import { Button, TooltipAnchor, useLocalize, useToastContext } from '@librechat/client';
 import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import type {
   TMessage,
@@ -173,19 +173,24 @@ export default function Gap({
             editor && shown,
           )}
         >
-          <Button
-            id={`playground-insert-${message.messageId}`}
-            ref={trigger}
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={editing}
-            aria-label={localize('com_ui_playground_insert')}
-            onClick={start}
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            {localize('com_ui_insert')}
-          </Button>
+          <TooltipAnchor
+            description={localize('com_ui_playground_add')}
+            render={
+              <Button
+                id={`playground-add-${message.messageId}`}
+                ref={trigger}
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                disabled={editing}
+                aria-label={localize('com_ui_playground_add')}
+                aria-describedby={message.messageId}
+                onClick={start}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+              </Button>
+            }
+          />
           <Remove message={message} conversation={conversation} disabled={editing} />
         </div>
       </div>

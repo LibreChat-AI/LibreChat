@@ -52,11 +52,11 @@ test('playground preserves the editor and composer drafts after a write conflict
   await expect(composer).toBeDisabled();
   await expect(page.getByTestId('regenerate-generation-button')).toHaveCount(0);
   await expect(page.getByTestId('continue-generation-button')).toHaveCount(0);
-  await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
-  const editor = page.getByRole('form', { name: 'Insert message' });
+  await messagesView(page).getByRole('button', { name: 'Add message' }).first().click();
+  const editor = page.getByRole('form', { name: 'Add message' });
   await editor.getByRole('radio', { name: 'Assistant' }).click();
   await editor.getByRole('textbox').fill('Manually added text');
-  const save = editor.getByRole('button', { name: 'Insert', exact: true });
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
   const conflict = page.waitForResponse(
     (response) => response.url().includes('/api/messages/playground/') && response.status() === 409,
   );
@@ -87,9 +87,9 @@ test('playground preserves the editor and composer drafts after a write conflict
   await page.getByRole('button', { name: 'Exit playground' }).click();
   await expect(composer).toBeEnabled();
   await expect(composer).toHaveValue('Draft for the next send');
-  await expect(messagesView(page).getByRole('button', { name: 'Insert message' })).toHaveCount(0);
+  await expect(messagesView(page).getByRole('button', { name: 'Add message' })).toHaveCount(0);
   await enterPlayground(page);
-  await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
+  await messagesView(page).getByRole('button', { name: 'Add message' }).first().click();
   await editor.getByRole('textbox').fill('Discard this edit');
   await page.getByRole('link', { name: 'New chat', exact: true }).click();
   await navigation.getByRole('button', { name: 'Discard and exit' }).click();
@@ -145,8 +145,8 @@ for (const [action, endpoint] of [
     await open(page);
     const address = page.url();
     await enterPlayground(page);
-    await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
-    const draft = page.getByRole('form', { name: 'Insert message' }).getByRole('textbox');
+    await messagesView(page).getByRole('button', { name: 'Add message' }).first().click();
+    const draft = page.getByRole('form', { name: 'Add message' }).getByRole('textbox');
     await draft.fill('Keep this draft');
     const bulk = action === 'Delete all chats' || action === 'Archive all chats';
     if (bulk) {
@@ -232,14 +232,14 @@ test('reduced-motion toggling leaves the visible message anchored @scenario:play
   const initial = await top();
   await enterPlayground(page);
   await expect(
-    messagesView(page).getByRole('button', { name: 'Insert message' }).first(),
+    messagesView(page).getByRole('button', { name: 'Add message' }).first(),
   ).toBeVisible();
   expect(Math.abs((await top()) - initial)).toBeLessThanOrEqual(1);
   await page.getByRole('button', { name: 'Exit playground' }).click();
   expect(Math.abs((await top()) - initial)).toBeLessThanOrEqual(1);
 });
 
-test('inserting an assistant turn submits the selected gap without a generation request @scenario:playground-ui-insertion', async ({
+test('adding an assistant turn submits the selected gap without a generation request @scenario:playground-ui-insertion', async ({
   page,
 }) => {
   await open(page);
@@ -252,16 +252,16 @@ test('inserting an assistant turn submits the selected gap without a generation 
       generations.push(request.url());
   });
   await enterPlayground(page);
-  const gap = messagesView(page).getByRole('button', { name: 'Insert message' }).first();
-  const parent = (await gap.getAttribute('id'))?.replace('playground-insert-', '');
+  const gap = messagesView(page).getByRole('button', { name: 'Add message' }).first();
+  const parent = (await gap.getAttribute('id'))?.replace('playground-add-', '');
   await gap.click();
-  const editor = page.getByRole('form', { name: 'Insert message' });
+  const editor = page.getByRole('form', { name: 'Add message' });
   await editor.getByRole('radio', { name: 'Assistant' }).click();
   await editor.getByRole('textbox').fill('Keep the route under five miles.');
   const request = page.waitForRequest(
     (request) => request.method() === 'POST' && request.url().includes('/api/messages/playground/'),
   );
-  await editor.getByRole('button', { name: 'Insert', exact: true }).click();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
   expect((await request).postDataJSON()).toEqual({
     requestId: expect.any(String),
     revision: null,
@@ -300,15 +300,15 @@ test('inserting an assistant turn submits the selected gap without a generation 
   expect(generations).toEqual([]);
 });
 
-/** The insert and remove controls under the nth turn. */
+/** The add and remove controls under the nth turn. */
 const controls = (page: Page, turn: number) =>
-  messagesView(page).locator('[id^="playground-insert-"]').nth(turn).locator('xpath=..');
+  messagesView(page).locator('[id^="playground-add-"]').nth(turn).locator('xpath=..');
 
 async function twoTurns(page: Page) {
   await open(page);
   expect((await sendMessageAndWaitForCompletion(page, replyPrompt('second'))).ok()).toBeTruthy();
   await enterPlayground(page);
-  await expect(messagesView(page).locator('[id^="playground-insert-"]')).toHaveCount(4);
+  await expect(messagesView(page).locator('[id^="playground-add-"]')).toHaveCount(4);
 }
 
 test('removing an original turn confirms, keeps later replies and reconnects the thread @scenario:playground-ui-remove', async ({
@@ -343,11 +343,11 @@ test('removing an inserted turn nothing depends on needs no confirmation @scenar
 }) => {
   await open(page);
   await enterPlayground(page);
-  const last = messagesView(page).locator('[id^="playground-insert-"]').last();
+  const last = messagesView(page).locator('[id^="playground-add-"]').last();
   await last.click();
-  const editor = page.getByRole('form', { name: 'Insert message' });
+  const editor = page.getByRole('form', { name: 'Add message' });
   await editor.getByRole('textbox').fill('A scratch note');
-  await editor.getByRole('button', { name: 'Insert', exact: true }).click();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(messagesView(page).getByText('A scratch note', { exact: true })).toBeVisible();
   const deleted = page.waitForRequest(
     (request) => request.method() === 'DELETE' && request.url().includes('/api/messages/'),
@@ -359,27 +359,27 @@ test('removing an inserted turn nothing depends on needs no confirmation @scenar
   await expect(messagesView(page).getByText(replyText('playground'))).toBeVisible();
 });
 
-test('the keyboard reaches insert and remove and returns focus to the neighbouring turn @scenario:playground-ui-keyboard', async ({
+test('the keyboard reaches add and remove and returns focus to the neighbouring turn @scenario:playground-ui-keyboard', async ({
   page,
 }) => {
   await open(page);
   await enterPlayground(page);
-  const insert = messagesView(page).locator('[id^="playground-insert-"]').last();
+  const insert = messagesView(page).locator('[id^="playground-add-"]').last();
   await insert.focus();
   await expect(insert.locator('xpath=..')).toHaveCSS('opacity', '1');
   await page.keyboard.press('Enter');
-  const editor = page.getByRole('form', { name: 'Insert message' });
+  const editor = page.getByRole('form', { name: 'Add message' });
   await expect(editor.getByRole('textbox')).toBeFocused();
   await page.keyboard.type('Typed with the keyboard');
   await page.keyboard.press('Control+Enter');
   await expect(messagesView(page).getByText('Typed with the keyboard')).toBeVisible();
-  const added = messagesView(page).locator('[id^="playground-insert-"]').nth(2);
+  const added = messagesView(page).locator('[id^="playground-add-"]').nth(2);
   await expect(added).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Remove message' }).nth(2)).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(messagesView(page).getByText('Typed with the keyboard')).toHaveCount(0);
-  await expect(messagesView(page).locator('[id^="playground-insert-"]').nth(1)).toBeFocused();
+  await expect(messagesView(page).locator('[id^="playground-add-"]').nth(1)).toBeFocused();
 });
 
 test.describe('on a phone', () => {
@@ -390,11 +390,11 @@ test.describe('on a phone', () => {
   }) => {
     await open(page);
     await enterPlayground(page);
-    const insert = messagesView(page).locator('[id^="playground-insert-"]').first();
+    const insert = messagesView(page).locator('[id^="playground-add-"]').first();
     await expect(insert).toBeVisible();
     await expect(insert.locator('xpath=..')).not.toHaveCSS('opacity', '0');
     await insert.tap();
-    const editor = page.getByRole('form', { name: 'Insert message' });
+    const editor = page.getByRole('form', { name: 'Add message' });
     await expect(editor).toBeVisible();
     const box = await editor.boundingBox();
     expect(box!.x).toBeGreaterThanOrEqual(0);
