@@ -590,7 +590,11 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     payloads[permissions] = { permissions: '0' };
     expect((await change(input).expect(409)).body.error.code).toBe('missing_permissions');
     payloads[permissions] = { permissions: '1024' };
+    const fallbackReads = jest.spyOn(models.User, 'findById');
     const bound = await change(input).expect(200);
+    const fallbackCount = fallbackReads.mock.calls.length;
+    fallbackReads.mockRestore();
+    expect(fallbackCount).toBe(0);
     expect((await get(path).query(target).expect(200)).body).toMatchObject({
       assignedToThisAgent: true,
       revision: bound.body.revision,
