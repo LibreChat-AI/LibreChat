@@ -295,6 +295,20 @@ describe('MCPServerPage', () => {
       expect(screen.getAllByRole('button', { name: 'com_ui_save' })[0]).toBeEnabled();
     });
 
+    it('keeps an authentication change made while the save runs unsaved', async () => {
+      const finish = pendingSave();
+      renderPage({ serverName: 'docs' });
+      await userEvent.type(screen.getByLabelText(/com_ui_description/), 'first');
+      await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+      await userEvent.click(screen.getByRole('radio', { name: 'com_ui_api_key' }));
+      await act(async () => {
+        finish();
+      });
+      expect(screen.getByRole('radio', { name: 'com_ui_api_key' })).toBeChecked();
+      expect(screen.getAllByRole('button', { name: 'com_ui_save' })[0]).toBeEnabled();
+    });
+
     it('keeps the page open after save-and-leave', async () => {
       const finish = pendingSave();
       const onLeave = renderPage({ serverName: 'docs' });

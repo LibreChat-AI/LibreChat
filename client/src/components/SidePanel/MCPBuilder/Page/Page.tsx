@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import cloneDeep from 'lodash/cloneDeep';
 import { FormProvider } from 'react-hook-form';
 import type { MCPServerFormData } from '../MCPServerDialog/hooks/useMCPServerForm';
 import type { SaveState } from '~/components/Workspace/Page/Status';
@@ -215,7 +216,9 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
               event.preventDefault();
               return;
             }
-            submitted.current = methods.getValues();
+            /* A deep copy: `getValues` shares nested objects such as `auth` with the live
+               form, so an auth edit made while this save runs would read as already sent. */
+            submitted.current = cloneDeep(methods.getValues());
             await onSubmit(event);
             /* A queued close belongs to this attempt: once it failed or was rejected, a later
                plain Save must not leave the page. */
