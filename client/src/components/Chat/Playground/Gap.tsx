@@ -12,6 +12,8 @@ import { playgroundSession, playgroundEditing } from './state';
 import Reveal from './Reveal';
 import Editor from './Editor';
 
+type Insert = Extract<PlaygroundChange, { action: 'insert' }>;
+
 export default function Gap({
   message,
   conversationId,
@@ -21,7 +23,7 @@ export default function Gap({
   message: TMessage;
   conversationId: string;
   state: PlaygroundState;
-  selection?: Extract<PlaygroundChange, { action: 'insert' }>['selection'];
+  selection?: Insert['selection'];
 }) {
   const setSession = useSetAtom(playgroundSession);
   const store = useStore();
@@ -54,13 +56,11 @@ export default function Gap({
   const reason = state?.reason;
   const refusalCode = reason ?? (covered ? 'compaction_history_locked' : undefined);
   const refusal = refusalCode && localize(playgroundReason(refusalCode));
-  const { mutate } = useMutation<{ messageId: string }, unknown, PlaygroundChange>({
+  const { mutate } = useMutation<{ messageId: string }, unknown, Insert>({
     mutationKey: [MutationKeys.changePlayground, conversationId],
     mutationFn: (change) => dataService.changePlayground(conversationId, change),
     onSuccess: async ({ messageId }, change) => {
-      if (change.action === 'insert') {
-        store.set(siblingIdxFamily(messageId), store.get(siblingIdxFamily(change.parentMessageId)));
-      }
+      store.set(siblingIdxFamily(messageId), store.get(siblingIdxFamily(change.parentMessageId)));
       await Promise.all([
         client.invalidateQueries([QueryKeys.messages, conversationId]),
         client.invalidateQueries(key),

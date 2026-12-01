@@ -37,21 +37,15 @@ export function usePlayground(conversationId: string, offered: boolean, open: bo
   };
 }
 
-export function playgroundReason(code?: string): TranslationKeys {
-  switch (code) {
-    case 'playground_shared':
-      return 'com_ui_playground_shared';
-    case 'playground_stale':
-      return 'com_ui_playground_stale';
-    case 'conversation_busy':
-      return 'com_ui_playground_busy';
-    case 'compaction_history_locked':
-      return 'com_ui_playground_compacted';
-    case 'assistants_history_locked':
-      return 'com_ui_playground_assistants';
-    case 'agent_history_locked':
-      return 'com_ui_delete_message_agent_thread';
-    default:
-      return 'com_ui_save_message_error';
-  }
+const reasons = new Map<string, TranslationKeys>([
+  ['playground_shared', 'com_ui_playground_shared'],
+  ['playground_stale', 'com_ui_playground_stale'],
+  ['conversation_busy', 'com_ui_playground_busy'],
+  ['compaction_history_locked', 'com_ui_playground_compacted'],
+  ['assistants_history_locked', 'com_ui_playground_assistants'],
+  ['agent_history_locked', 'com_ui_delete_message_agent_thread'],
+]);
+
+export function playgroundReason(code = ''): TranslationKeys {
+  return reasons.get(code) ?? 'com_ui_save_message_error';
 }

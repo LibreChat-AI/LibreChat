@@ -29,15 +29,15 @@ export default function Host({
   const editing = useAtomValue(playgroundEditing);
   const { data } = usePlaygroundState(conversationId, active === conversationId);
   const { conversation } = useChatContext();
-  const selection = useMemo(() => {
-    if (!active || !conversation?.endpoint) return undefined;
-    const model = isAgentsEndpoint(conversation.endpoint)
-      ? conversation.agent_id
-      : conversation.model;
-    return model
-      ? { endpoint: conversation.endpoint, model, spec: conversation.spec ?? undefined }
-      : undefined;
-  }, [active, conversation]);
+  const { endpoint, agent_id, model, spec } = conversation ?? {};
+  const selected = isAgentsEndpoint(endpoint) ? agent_id : model;
+  const selection = useMemo(
+    () =>
+      active && endpoint && selected
+        ? { endpoint, model: selected, spec: spec ?? undefined }
+        : undefined,
+    [active, endpoint, selected, spec],
+  );
   const render = useMemo(() => {
     if (!active || active !== conversationId) return undefined;
     return (message: TMessage) =>
