@@ -25,10 +25,11 @@ import {
 import { useChatProjectNames } from '~/components/SidePanel/Schedules/useScheduleProjects';
 import { ActivityFeed, ActivityList } from '~/components/SidePanel/Agents/Events/Activity';
 import { useClockFormat, useHasAccess, useLocalize, useAuthContext } from '~/hooks';
+import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import ScheduleCard from '~/components/SidePanel/Schedules/ScheduleCard';
 import { useSchedulesQuery, useGetStartupConfig } from '~/data-provider';
 import EventCard from '~/components/SidePanel/Agents/Events/EventCard';
-import { schedulesEnabled } from '~/hooks/Nav/useSideNavLinks';
+import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { sourceLabels } from '~/components/Events/Provider';
 import Connections from '~/components/Events/Connections';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
@@ -205,6 +206,9 @@ function Automations({
           ]}
         />
       </div>
+      {canEvents && listed.data?.recorded === false && (
+        <Alert variant="warning">{localize('com_ui_events_not_recorded')}</Alert>
+      )}
       {failed && (
         <Failed
           busy={schedules.isFetching || listed.isFetching || connections.isFetching}
@@ -341,6 +345,8 @@ export default function AutomationsBody() {
   });
   const access = useEventSetupAccess(isAuthenticated);
   const schedules = useSchedulesQuery({ enabled: canSchedules });
+  // A run that fires while this page is open has its chat put in the sidebar, as the panel does.
+  useRunSync(schedules.data?.schedules, schedules.dataUpdatedAt);
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
   const nameOf = (agentId: string) => agents?.[agentId]?.name ?? undefined;
   const pickable = useMemo(

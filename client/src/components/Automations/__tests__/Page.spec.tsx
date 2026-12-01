@@ -49,6 +49,15 @@ let mockCanChange = true;
 let mockSchedulesOn = true;
 let mockConnectionsFail = false;
 let mockSchedulesFail = false;
+let mockRecorded = true;
+const mockRunSync = jest.fn();
+/** Edited after the first ran, so the schedules list (sorted by update) puts it first. */
+const mockLaterSchedule = {
+  ...mockSchedule,
+  id: 'sch_2',
+  name: 'Evening digest',
+  lastRun: { status: 'success', firedAt: '2026-12-01T08:00:00.000Z' },
+} as unknown as TSchedule;
 const mockRefetchSchedules = jest.fn();
 
 jest.mock('~/hooks', () => ({
@@ -74,10 +83,13 @@ jest.mock('~/hooks/Agents/useAgentsMap', () => () => ({
 }));
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: { interface: { schedules: mockSchedulesOn } } }),
-  useSchedulesQuery: () => ({
-    data: mockSchedulesFail
-      ? undefined
-      : { schedules: [mockSchedule], limits: { mcpConsent: false } },
+  // As the real query: a disabled one reads nothing.
+  useSchedulesQuery: ({ enabled }: { enabled?: boolean } = {}) => ({
+    data:
+      mockSchedulesFail || enabled === false
+        ? undefined
+        : { schedules: [mockLaterSchedule, mockSchedule], limits: { mcpConsent: false } },
+    dataUpdatedAt: 1,
     isLoading: false,
     isError: mockSchedulesFail,
     isFetching: false,
@@ -86,7 +98,12 @@ jest.mock('~/data-provider', () => ({
 }));
 jest.mock('~/data-provider/Events', () => ({
   useAllEventSubscriptions: () => ({
-    data: { subscriptions: [mockSubscription], actors: ['write'], placeholders: true },
+    data: {
+      subscriptions: [mockSubscription],
+      actors: ['write'],
+      placeholders: true,
+      recorded: mockRecorded,
+    },
     isLoading: false,
     isError: false,
   }),
@@ -108,6 +125,10 @@ jest.mock('~/data-provider/Events', () => ({
     isError: false,
     data: { pages: [{ activity: [mockEvent] }] },
   }),
+}));
+jest.mock('~/components/SidePanel/Schedules/useRunSync', () => ({
+  __esModule: true,
+  default: (...args: unknown[]) => mockRunSync(...args),
 }));
 jest.mock('~/components/SidePanel/Schedules/useScheduleProjects', () => ({
   useChatProjectNames: () => new Map(),
@@ -165,13 +186,18 @@ beforeEach(() => {
   mockConnectionsFail = false;
   mockSchedulesFail = false;
   mockRefetchSchedules.mockClear();
+  mockRecorded = true;
+  mockRunSync.mockClear();
 });
 
 describe('Automations', () => {
   it('lists schedules and event subscriptions together, under their agents, as pipelines', () => {
     renderPage();
     const digest = screen.getByRole('region', { name: 'Digest agent' });
-    expect(within(digest).getByTestId('schedule-row')).toHaveAttribute('data-pipeline', 'true');
+    expect(within(digest).getAllByTestId('schedule-row')[0]).toHaveAttribute(
+      'data-pipeline',
+      'true',
+    );
     const review = screen.getByRole('region', { name: 'Review agent' });
     expect(within(review).getByTestId('subscription-row')).toHaveTextContent('sub_1');
   });
@@ -182,14 +208,14 @@ describe('Automations', () => {
     await userEvent.click(
       await screen.findByRole('option', { name: 'com_ui_automations_trigger_schedule' }),
     );
-    expect(screen.getByTestId('schedule-row')).toBeInTheDocument();
+    expect(screen.getAllByTestId('schedule-row')).toHaveLength(2);
     expect(screen.queryByTestId('subscription-row')).not.toBeInTheDocument();
   });
 
   it('lists a schedule run among the events, the latest first, each naming its agent', async () => {
     renderPage('/automations?tab=activity');
     const entries = await screen.findAllByTestId('event-activity-entry');
-    expect(entries).toHaveLength(2);
+    expect(entries).toHaveLength(3);
     expect(entries[0]).toHaveTextContent('com_ui_events_activity_for:Review agent');
     expect(entries[1]).toHaveTextContent('com_ui_automations_schedule_ran');
     expect(entries[1]).toHaveTextContent('com_ui_events_activity_for:Digest agent');
@@ -252,6 +278,25 @@ describe('Automations', () => {
     expect(
       screen.queryByRole('menuitem', { name: 'com_ui_automations_trigger_schedule' }),
     ).not.toBeInTheDocument();
+  });
+
+  it('lists schedule runs by when they ran, also for a caller without events', async () => {
+    mockCanEvents = false;
+    renderPage('/automations?tab=activity');
+    const entries = await screen.findAllByTestId('event-activity-entry');
+    expect(entries[0]).toHaveTextContent('Morning digest');
+    expect(entries[1]).toHaveTextContent('Evening digest');
+  });
+
+  it('puts the chat of a run that fires while it is open in the sidebar', () => {
+    renderPage();
+    expect(mockRunSync).toHaveBeenCalledWith([mockLaterSchedule, mockSchedule], 1);
+  });
+
+  it('says when the deployment cannot start event runs', () => {
+    mockRecorded = false;
+    renderPage();
+    expect(screen.getByText('com_ui_events_not_recorded')).toBeInTheDocument();
   });
 
   it('says Activity could not be loaded when the schedules could not, and reads them again', async () => {

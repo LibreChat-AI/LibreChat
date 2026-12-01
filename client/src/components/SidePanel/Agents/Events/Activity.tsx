@@ -215,7 +215,8 @@ function Listing({
   const localize = useLocalize();
   const line = 'text-text-secondary text-sm';
   if (!enabled) {
-    return <Entries entries={[...(extra ?? [])]} nameOf={nameOf} />;
+    const sorted = [...(extra ?? [])].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+    return <Entries entries={sorted} nameOf={nameOf} />;
   }
   if (activity.isLoading) {
     return (

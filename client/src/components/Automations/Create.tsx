@@ -12,9 +12,9 @@ import {
 import type { ConnectionChoice, ConnectionProvider } from 'librechat-data-provider';
 import { useEventConnections, useAllEventSubscriptions } from '~/data-provider/Events';
 import ScheduleDialog from '~/components/SidePanel/Schedules/ScheduleDialog';
+import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import EventDialog from '~/components/SidePanel/Agents/Events/EventDialog';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
-import { schedulesEnabled } from '~/hooks/Nav/useSideNavLinks';
 import { useGetStartupConfig } from '~/data-provider';
 import { useHasAccess, useLocalize } from '~/hooks';
 

@@ -26,6 +26,7 @@ import {
   useGetAgentsConfig,
   useHasAccess,
 } from '~/hooks';
+import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { PromptsAccordion } from '~/components/Prompts';
 import { SkillsAccordion } from '~/components/Skills';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
@@ -46,17 +47,6 @@ const SchedulePanel = lazyWithRecovery(
 );
 const Parameters = lazyWithRecovery(() => import('~/components/SidePanel/Parameters/Panel'));
 const MemoryPanel = lazyWithRecovery(() => import('~/components/SidePanel/Memories/MemoryPanel'));
-
-/**
- * Whether the deployment runs schedules at all, as `getLimits` decides: absent, null and
- * `false` are off, `true` is on, and the object form is on unless it sets `use: false`. An
- * entry offered where this is false leads to a create or run the backend rejects.
- */
-export function schedulesEnabled(config: Partial<TInterfaceConfig>['schedules']): boolean {
-  return (
-    config != null && config !== false && !(typeof config === 'object' && config.use === false)
-  );
-}
 
 export default function useSideNavLinks({
   hidePanel,
