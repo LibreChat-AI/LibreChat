@@ -57,6 +57,8 @@ export interface ISharedLink {
   snapshotFiles?: boolean;
   /** Per-share file snapshot referenced by the share-scoped file routes. */
   fileSnapshots?: SharedFileSnapshot[];
+  /** Original file IDs explicitly revoked from this share after it was created. */
+  revokedFileIds?: string[];
   /** The key the link was created for, cleared once it no longer holds it; never selected. */
   claim?: string;
 }

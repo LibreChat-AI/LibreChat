@@ -142,6 +142,11 @@ export const getSharedLinks = (
 ) => `${shareRoot}${buildQuery({ pageSize, sortBy, sortDirection, search, cursor })}`;
 export const createSharedLink = (conversationId: string) => `${shareRoot}/${conversationId}`;
 export const updateSharedLink = (shareId: string) => `${shareRoot}/${shareId}`;
+/** Owner-side view across all shares: list/revoke embedded images without deleting the share. */
+export const sharedImages = (pageSize: number, cursor?: string) =>
+  `${shareRoot}/images?pageSize=${pageSize}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const revokeSharedImage = (shareId: string, fileId: string) =>
+  `${shareRoot}/images/${shareId}/${encodeURIComponent(fileId)}`;
 /** Share-scoped file routes: serve snapshotted files via shared-link permission. */
 export const sharedFile = (shareId: string, fileId: string) =>
   `${shareRoot}/${shareId}/files/${encodeURIComponent(fileId)}`;

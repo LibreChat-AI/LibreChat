@@ -50,6 +50,7 @@ import ChangeEmail from '../SettingsTabs/Account/ChangeEmail';
 import { RevokeKeys } from '../SettingsTabs/Data/RevokeKeys';
 import { ClearChats } from '../SettingsTabs/Data/ClearChats';
 import { TokenCredits, AutoRefill } from './BillingControls';
+import SharedImages from '../SettingsTabs/Data/SharedImages';
 import AdminPanel from '../SettingsTabs/General/AdminPanel';
 import SharedLinks from '../SettingsTabs/Data/SharedLinks';
 import ImageResize from '../SettingsTabs/Chat/ImageResize';
@@ -714,6 +715,13 @@ export const registry: SettingEntry[] = [
     section: 'data',
     labelKey: 'com_ui_settings_label_shared_links',
     Component: SharedLinks,
+  },
+  {
+    id: 'sharedImages',
+    tab: DATA,
+    section: 'data',
+    labelKey: 'com_ui_settings_label_shared_images',
+    Component: SharedImages,
   },
   {
     id: 'manageFiles',

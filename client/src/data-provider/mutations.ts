@@ -1030,6 +1030,7 @@ export const useCreateSharedLinkMutation = (
     {
       onSuccess: (_data: t.TSharedLinkResponse, vars, context) => {
         syncSharedLinkQueries(queryClient, _data, vars.snapshotFiles);
+        queryClient.invalidateQueries({ queryKey: [QueryKeys.sharedImages], exact: false });
 
         onSuccess?.(_data, vars, context);
       },
@@ -1062,6 +1063,7 @@ export const useUpdateSharedLinkMutation = (
     {
       onSuccess: (_data: t.TSharedLinkResponse, vars, context) => {
         syncSharedLinkQueries(queryClient, _data, vars.snapshotFiles);
+        queryClient.invalidateQueries({ queryKey: [QueryKeys.sharedImages], exact: false });
 
         onSuccess?.(_data, vars, context);
       },
@@ -1157,6 +1159,10 @@ export const useDeleteSharedLinkMutation = (
         queryKey: [QueryKeys.sharedLinks],
         exact: false,
       });
+      queryClient.invalidateQueries({
+        queryKey: [QueryKeys.sharedImages],
+        exact: false,
+      });
       /* Shared state is derived on every list response; an archived row needs the
        * same refresh as the active and pinned sections. */
       queryClient.invalidateQueries({ queryKey: [QueryKeys.allConversations] });
@@ -1174,6 +1180,24 @@ export const useDeleteSharedLinkMutation = (
         queryKey: [QueryKeys.sharedLinks],
         exact: true,
       });
+    },
+  });
+};
+
+export const useRevokeSharedImageMutation = (
+  options?: t.MutationOptions<t.TRevokeSharedImageResponse, { shareId: string; file_id: string }>,
+): UseMutationResult<
+  t.TRevokeSharedImageResponse,
+  unknown,
+  { shareId: string; file_id: string },
+  unknown
+> => {
+  const queryClient = useQueryClient();
+  return useMutation((vars) => dataService.revokeSharedImage(vars.shareId, vars.file_id), {
+    ...(options || {}),
+    onSuccess: (...args) => {
+      queryClient.invalidateQueries({ queryKey: [QueryKeys.sharedImages] });
+      options?.onSuccess?.(...args);
     },
   });
 };

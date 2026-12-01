@@ -260,3 +260,5 @@ export type {
   ConversationMetadataMethods,
   ConversationMetadataScope,
 } from './methods/conversationMetadata';
+
+export { encodeSharedLinksCursor, sharedImagesCursorFilter } from './methods/share';
