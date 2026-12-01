@@ -1,6 +1,7 @@
 import { useAtomValue } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { leaveGuardAtom } from '../guard';
 import Back from '../Back';
 
@@ -75,5 +76,51 @@ describe('Back leave guard', () => {
       await screen.findByRole('button', { name: 'com_agents_editor_leave_discard' }),
     );
     expect(onLeave).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Back history guard', () => {
+  function routerAt(unsaved: boolean) {
+    return createMemoryRouter(
+      [
+        { path: '/', element: <p aria-label="list" /> },
+        {
+          path: '/edit',
+          element: (
+            <Back
+              parent="Schedules"
+              backLabel="Back to schedules"
+              name="Digest"
+              unsaved={unsaved}
+              onLeave={jest.fn()}
+              onSaveAndLeave={jest.fn()}
+            />
+          ),
+        },
+      ],
+      { initialEntries: ['/', '/edit'], initialIndex: 1 },
+    );
+  }
+
+  it('asks before browser Back leaves unsaved edits, and goes once discarded', async () => {
+    const router = routerAt(true);
+    render(<RouterProvider router={router} />);
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    expect(router.state.location.pathname).toBe('/edit');
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_agents_editor_leave_discard' }),
+    );
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+  });
+
+  it('lets browser Back through when nothing is unsaved', async () => {
+    const router = routerAt(false);
+    render(<RouterProvider router={router} />);
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
   });
 });

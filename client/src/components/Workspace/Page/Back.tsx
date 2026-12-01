@@ -1,10 +1,32 @@
-import { useRef, useState, useEffect } from 'react';
+import { useRef, useState, useEffect, useContext, useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { Button } from '@librechat/client';
 import { ChevronLeft } from 'lucide-react';
+import { useBlocker, UNSAFE_DataRouterContext } from 'react-router-dom';
 import { WorkspaceSearch } from '~/components/Workspace/presentation';
 import { leaveGuardAtom, useUnloadGuard } from './guard';
 import Leave from './Leave';
+
+/** Holds a browser Back or Forward out of an editor with unsaved edits until the person
+ *  chooses. Only history moves: the app's own navigation asks through the leave guard. */
+function HistoryGuard({
+  active,
+  onBlocked,
+}: {
+  active: boolean;
+  onBlocked: (proceed: () => void, reset: () => void) => void;
+}) {
+  const blocker = useBlocker(({ historyAction }) => active && historyAction === 'POP');
+  useEffect(() => {
+    if (blocker.state === 'blocked') {
+      onBlocked(
+        () => blocker.proceed(),
+        () => blocker.reset(),
+      );
+    }
+  }, [blocker, onBlocked]);
+  return null;
+}
 
 /** The way back to the list, naming the item being edited. It asks before dropping
  *  unsaved edits. */
@@ -48,6 +70,20 @@ export default function Back({
     return () => setGuard((current) => (current === guard ? null : current));
   }, [setGuard, unsaved]);
   const leave = target?.go ?? onLeave;
+  /* A blocker exists only under a data router; tests and embeds without one skip it. */
+  const dataRouter = useContext(UNSAFE_DataRouterContext);
+  /** A held browser history move: Keep editing undoes it. */
+  const held = useRef<(() => void) | null>(null);
+  const onBlocked = useCallback((proceed: () => void, reset: () => void) => {
+    held.current = reset;
+    setTarget({
+      go: () => {
+        held.current = null;
+        proceed();
+      },
+    });
+    setAsking(true);
+  }, []);
   const backRef = useRef<HTMLButtonElement>(null);
   return (
     <>
@@ -83,9 +119,16 @@ export default function Back({
           </span>
         </nav>
       </WorkspaceSearch>
+      {dataRouter != null && <HistoryGuard active={unsaved} onBlocked={onBlocked} />}
       <Leave
         open={asking}
-        onOpenChange={setAsking}
+        onOpenChange={(open) => {
+          setAsking(open);
+          if (!open && held.current) {
+            held.current();
+            held.current = null;
+          }
+        }}
         triggerRef={backRef}
         description={description}
         onDiscard={() => {
