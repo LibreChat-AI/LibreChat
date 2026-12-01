@@ -223,8 +223,9 @@ test('inserting an assistant turn submits the selected gap without a generation 
   ] as const) {
     await row.hover();
     await row.getByRole('button', { name: 'Edit', exact: true }).click();
-    await row.getByTestId('message-text-editor').fill(text);
-    await row.getByRole('button', { name: 'Save', exact: true }).click();
+    const edit = messagesView(page).getByRole('region', { name: 'Edit message' });
+    await edit.getByRole('textbox').fill(text);
+    await edit.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(messagesView(page).getByText(text, { exact: true })).toBeVisible();
   }
 

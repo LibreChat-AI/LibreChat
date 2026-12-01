@@ -39,7 +39,7 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
           </Alert>
         ) : null}
       </Reveal>
-      {open && (session.saving || hasUnsavedChanges(session.editor)) && <Discard />}
+      {open && (session.saving || hasUnsavedChanges(session)) && <Discard />}
     </>
   );
 }
@@ -53,7 +53,7 @@ function Discard() {
     return (
       (currentLocation.pathname !== nextLocation.pathname ||
         currentLocation.search !== nextLocation.search) &&
-      (!!current?.saving || hasUnsavedChanges(current?.editor))
+      (!!current?.saving || hasUnsavedChanges(current))
     );
   });
   useBeforeUnload(

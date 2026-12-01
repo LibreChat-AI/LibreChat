@@ -12,7 +12,9 @@ import { playgroundSession } from './state';
 import Reveal from './Reveal';
 import Editor from './Editor';
 
-const editorOpen = atom((get) => !!get(playgroundSession)?.editor);
+const editorOpen = atom(
+  (get) => !!(get(playgroundSession)?.editor || get(playgroundSession)?.messageEdit),
+);
 
 export default function Gap({
   message,

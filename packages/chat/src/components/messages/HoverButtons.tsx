@@ -430,7 +430,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
       {!isSubagentThreadReadOnly && isEditableEndpoint && !hideEditButton && (
         <HoverButton
           id={`edit-${message.messageId}`}
-          disabled={editingPlayground}
+          disabledReason={editingPlayground ? localize('com_ui_unsaved_changes') : undefined}
           onClick={onEdit}
           title={localize('com_ui_edit')}
           icon={icons.edit}

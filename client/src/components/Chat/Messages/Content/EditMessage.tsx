@@ -1,6 +1,5 @@
 import type { ComponentPropsWithoutRef, ReactNode, Ref } from 'react';
 import { useRef, useEffect, useCallback, useState } from 'react';
-import { useAtomValue } from 'jotai';
 import { useForm } from 'react-hook-form';
 import { findRerunParent } from '@librechat/chat';
 import { Alert, Button, TextareaAutosize } from '@librechat/client';
@@ -8,7 +7,7 @@ import { Container, NAV_CLEARANCE } from '@librechat/chat/components';
 import { useUpdateMessageMutation } from 'librechat-data-provider/react-query';
 import type { TEditProps } from '~/common';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
-import { activePlayground } from '~/components/Chat/Playground/state';
+import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { cn, isSubmittableMessage } from '~/utils';
 import { useLocalize } from '~/hooks';
@@ -39,9 +38,6 @@ const EditMessage = ({
    *  user turn behind it — chained onto another model turn, or left at the root by an
    *  import — has none. The action is withheld rather than offered and silently
    *  refused, the footer says why, and Save still applies. */
-  const playground = useAtomValue(activePlayground) === conversationId;
-  const canRerun =
-    !playground && (isUserTurn || findRerunParent(getMessages(), parentMessageId) != null);
   /** The files the rerun will carry. Removing one only shapes the new version of the turn: the
    *  message as it was keeps its files on its own branch, and nothing is deleted. */
   const [keptFiles, setKeptFiles] = useState(message.files);
@@ -66,6 +62,9 @@ const EditMessage = ({
     },
   });
 
+  const playground = usePlaygroundMessageEdit(conversationId, isDirty || filesRemoved, enterEdit);
+  const canRerun =
+    !playground && (isUserTurn || findRerunParent(getMessages(), parentMessageId) != null);
   useEffect(() => {
     const textArea = textAreaRef.current;
     if (textArea) {

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue } from 'jotai';
 import { NAV_CLEARANCE } from '@librechat/chat/components';
 import { Alert, Button, TextareaAutosize } from '@librechat/client';
 import { useUpdateMessageContentMutation } from 'librechat-data-provider/react-query';
@@ -12,7 +11,7 @@ import {
 import type { StoredContentPart, TMessageContentParts } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
-import { activePlayground } from '~/components/Chat/Playground/state';
+import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -105,7 +104,11 @@ export default function EditContentParts({
    *  user turn behind it — chained onto another model turn, or left at the root by an
    *  import — has none. The action is withheld rather than offered and silently
    *  refused, the footer says why, and Save still applies. */
-  const playground = useAtomValue(activePlayground) === editedMessage?.conversationId;
+  const playground = usePlaygroundMessageEdit(
+    editedMessage?.conversationId,
+    !!changedParts.length,
+    enterEdit,
+  );
   const canRerun =
     !playground &&
     (editedMessage?.isCreatedByUser === true ||

@@ -1,4 +1,5 @@
-import { atom } from 'jotai';
+import { useLayoutEffect, useRef } from 'react';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
 import type { Draft } from './Editor';
 
 export type PlaygroundSession = {
@@ -11,6 +12,7 @@ export type PlaygroundSession = {
     requestId: string;
     revision: string | null;
   };
+  messageEdit?: { dirty: boolean };
   focusId?: string;
   leaving?: boolean;
   navigate?: () => void;
@@ -20,7 +22,9 @@ export type PlaygroundSession = {
 /** In-memory only. Route and account transitions release this conversation's editor. */
 export const playgroundSession = atom<PlaygroundSession | null>(null);
 
-export function hasUnsavedChanges(editor: PlaygroundSession['editor']): boolean {
+export function hasUnsavedChanges(session?: PlaygroundSession | null): boolean {
+  if (session?.messageEdit?.dirty) return true;
+  const editor = session?.editor;
   return (
     !!editor &&
     (editor.original.role !== editor.draft.role || editor.original.text !== editor.draft.text)
@@ -30,8 +34,7 @@ export function hasUnsavedChanges(editor: PlaygroundSession['editor']): boolean 
 export const exitPlayground = atom(null, (get, set) => {
   const session = get(playgroundSession);
   if (!session || session.saving) return;
-  const editor = session.editor;
-  if (hasUnsavedChanges(editor)) {
+  if (hasUnsavedChanges(session)) {
     set(playgroundSession, { ...session, leaving: true });
     return;
   }
@@ -46,7 +49,7 @@ export const guardPlaygroundNavigation = atom(
     const session = get(playgroundSession);
     if (!session || session.conversationId === destination) return false;
     if (session.saving) return true;
-    if (!hasUnsavedChanges(session.editor)) return false;
+    if (!hasUnsavedChanges(session)) return false;
     set(playgroundSession, { ...session, leaving: true, navigate });
     return true;
   },
@@ -69,3 +72,22 @@ export const runPlaygroundAction = atom(
 );
 
 export const playgroundEditing = atom((get) => !!get(playgroundSession)?.editor);
+
+export function usePlaygroundMessageEdit(
+  id: string | null | undefined,
+  dirty: boolean,
+  close: (cancel: boolean) => void,
+) {
+  const active = useAtomValue(activePlayground);
+  const set = useSetAtom(playgroundSession);
+  const editing = !!id && active === id;
+  const previous = useRef(editing);
+  useLayoutEffect(() => {
+    if (previous.current && !editing) close(true);
+    previous.current = editing;
+    if (!editing) return;
+    set((s) => s && { ...s, messageEdit: { dirty } });
+    return () => set((s) => (s?.conversationId === id ? { ...s, messageEdit: undefined } : s));
+  }, [editing, id, dirty, set, close]);
+  return editing;
+}
