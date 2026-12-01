@@ -67,6 +67,10 @@ describe('useQueuedSave', () => {
     const action = jest.fn();
     act(() => result.current.queued.queue(action));
     act(() => result.current.queued.land());
+    /* The tick the save lands in ends before anyone types or opens a dialog. */
+    await act(async () => {
+      await Promise.resolve();
+    });
     await act(async () => {
       await typeInto(result.current.methods, 'Typed during the upload');
     });
@@ -94,11 +98,27 @@ describe('useQueuedSave', () => {
     const later = jest.fn();
     act(() => result.current.queued.queue(later));
     act(() => result.current.queued.land());
+    /* The tick the save lands in ends before anyone types or opens a dialog. */
+    await act(async () => {
+      await Promise.resolve();
+    });
     act(() => {
       result.current.methods.setValue('name', 'Tool removed', { shouldDirty: true });
     });
     act(() => result.current.queued.run('agent_1'));
     expect(later).not.toHaveBeenCalled();
+  });
+
+  it('does not count what the save writes back in the tick it lands', () => {
+    const { result } = setup();
+    const action = jest.fn();
+    act(() => result.current.queued.queue(action));
+    act(() => {
+      result.current.queued.land();
+      result.current.methods.setValue('name', 'Stored starters', { shouldDirty: false });
+    });
+    act(() => result.current.queued.run('agent_1'));
+    expect(action).toHaveBeenCalledWith('agent_1');
   });
 
   it('runs nothing once dropped, and an edit before queuing does not block a later save', async () => {

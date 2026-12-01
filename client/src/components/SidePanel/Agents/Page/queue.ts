@@ -13,9 +13,16 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
   /** Set once the save's own response arrives, after which it clears the avatar fields. */
   const landed = useRef(false);
 
-  /** True for the rest of the tick a reset runs in: the merge that follows a reset writes
-   *  the stored tools back with `setValue`, and that is the save's write, not an edit. */
-  const resetting = useRef(false);
+  /** True for the rest of the tick a reset or a landed save runs in: the save writes what it
+   *  stored back with `setValue` right then, and those writes are the save's, not edits. */
+  const quiet = useRef(false);
+  /** Ignores writes until the current tick ends. */
+  const hush = useCallback(() => {
+    quiet.current = true;
+    queueMicrotask(() => {
+      quiet.current = false;
+    });
+  }, []);
 
   /* Every update to a named field counts until the action runs, typed or written by a dialog
      that adds or removes a tool or skill. The save writes back too, and only in two ways: a
@@ -26,19 +33,16 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
         return;
       }
       if (name == null) {
-        resetting.current = true;
-        queueMicrotask(() => {
-          resetting.current = false;
-        });
+        hush();
         return;
       }
-      if (resetting.current || (landed.current && name.startsWith('avatar_'))) {
+      if (quiet.current || (landed.current && name.startsWith('avatar_'))) {
         return;
       }
       edited.current = true;
     });
     return () => subscription.unsubscribe();
-  }, [watch]);
+  }, [hush, watch]);
 
   const queue = useCallback((next: (agentId: string) => void) => {
     action.current = next;
@@ -49,7 +53,9 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
   /** Called first when the save's response arrives, before it writes anything back. */
   const land = useCallback(() => {
     landed.current = true;
-  }, []);
+    /* The save writes what it stored back in the same tick, before it waits on anything. */
+    hush();
+  }, [hush]);
 
   const drop = useCallback(() => {
     action.current = null;
