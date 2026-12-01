@@ -29,6 +29,7 @@ import {
   PermissionTypes,
   isAgentsEndpoint,
   isAssistantsEndpoint,
+  getAgentToolSwitches,
 } from 'librechat-data-provider';
 import type { TChatProject, TMessage, TConversation } from 'librechat-data-provider';
 import type { QueuedMessageContext } from '@librechat/chat';
@@ -44,6 +45,7 @@ import {
   useSubmitMessage,
   useFocusChatEffect,
   useCodeWorkspace,
+  useApplyAgentToolSwitches,
 } from '~/hooks';
 import {
   cn,
@@ -66,7 +68,11 @@ import {
   PendingToolApprovalPanel,
 } from '~/components/Chat/approval/Review';
 import { onGreetingSettled, canClaimWelcomeFocus, isTouchFirst } from '../welcome';
-import { useFileExclusionPending, useGetStartupConfig } from '~/data-provider';
+import {
+  useFileExclusionPending,
+  useGetAgentByIdQuery,
+  useGetStartupConfig,
+} from '~/data-provider';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
@@ -242,6 +248,18 @@ const ChatForm = memo(function ChatForm({
   const conversationId = useMemo(
     () => conversation?.conversationId ?? Constants.NEW_CONVO,
     [conversation?.conversationId],
+  );
+  /** A saved agent's chat offers the tools its creator made switchable, in the
+   *  same palette and bar the ephemeral tools use. */
+  const toolSwitchAgentId =
+    isAgentsEndpoint(endpoint) && modelSpec?.hideBadgeRow !== true
+      ? conversation?.agent_id
+      : undefined;
+  const { data: switchAgent } = useGetAgentByIdQuery(toolSwitchAgentId);
+  useApplyAgentToolSwitches({ agent: switchAgent, conversationId });
+  const agentToolSwitches = useMemo(
+    () => (toolSwitchAgentId && switchAgent ? getAgentToolSwitches(switchAgent) : undefined),
+    [toolSwitchAgentId, switchAgent],
   );
   const isNewConversation = conversationId === '' || conversationId === Constants.NEW_CONVO;
   /** A file switched off in the session rail is left out once that is saved, and a turn sent
@@ -919,6 +937,7 @@ const ChatForm = memo(function ChatForm({
         specName={conversation?.spec}
         isSubmitting={isSubmitting}
         observeToolAuthorization={showTools}
+        agentToolSwitches={agentToolSwitches}
       >
         <Bar
           index={index}
@@ -940,7 +959,7 @@ const ChatForm = memo(function ChatForm({
           setFilesLoading={setFilesLoading}
           canAttach={attachTarget.canAttach}
           anchorRef={composerBoxRef}
-          showTools={showTools}
+          showTools={showTools || agentToolSwitches != null}
           isSubmitting={isSubmitting}
           showSpeech={SpeechToText}
           speechDisabled={speechDisabled}

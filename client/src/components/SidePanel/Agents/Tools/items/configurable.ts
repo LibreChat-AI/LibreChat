@@ -19,7 +19,7 @@ export function hasConfigurableSettings(item: AgentItem): boolean {
         item.id === 'subagents' ||
         item.id === 'subagent_graphs' ||
         item.id === 'handoffs' ||
-        (item.id === 'web_search' && item.userProvidedAuth === true)
+        item.id === 'web_search'
       );
     case 'tool':
       return pluginNeedsAuth(item.plugin);
