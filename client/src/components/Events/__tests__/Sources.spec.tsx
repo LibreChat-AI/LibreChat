@@ -1,8 +1,8 @@
 import React from 'react';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
+import { CONNECTION_NAME_MAX_LENGTH, dataService } from 'librechat-data-provider';
 import type { EventSetupAccess, EventSource, EventSources } from 'librechat-data-provider';
 import Sources from '../Sources';
 
@@ -222,6 +222,36 @@ describe('Sources', () => {
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_source_secret_done' }));
     expect(screen.queryByText(NEXT)).not.toBeInTheDocument();
     await waitFor(() => expect(cached(client, NEXT)).toBe(false), { timeout: 200 });
+  });
+
+  it('adds nothing while a new secret is on its way, so that secret is still shown once', async () => {
+    let finish: (value: { source: EventSource; secret: string }) => void = () => {};
+    service.rotateAgentEventSource.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    renderSources();
+    await options('Billing alerts');
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_events_source_rotate' }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'com_ui_events_source_rotate' }),
+    );
+    await userEvent.type(screen.getByLabelText('com_ui_events_source_name'), 'Second');
+    expect(screen.getByRole('button', { name: 'com_ui_events_source_add' })).toBeDisabled();
+
+    finish({ source: source({ rotating: true }), secret: NEXT });
+    expect(await screen.findByText(NEXT)).toBeInTheDocument();
+    expect(service.createAgentEventSource).not.toHaveBeenCalled();
+  });
+
+  it('holds a name to the length the server accepts', async () => {
+    renderSources();
+    const field = await screen.findByLabelText('com_ui_events_source_name');
+    expect(field).toHaveAttribute('maxLength', String(CONNECTION_NAME_MAX_LENGTH));
   });
 
   it('offers to retire the old secret only while a source holds two, and asks first', async () => {

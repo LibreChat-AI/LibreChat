@@ -1,6 +1,7 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import copy from 'copy-to-clipboard';
 import * as Ariakit from '@ariakit/react';
+import { CONNECTION_NAME_MAX_LENGTH } from 'librechat-data-provider';
 import { Check, Copy, Ellipsis, KeyRound, Trash, Undo2 } from 'lucide-react';
 import {
   Chip,
@@ -39,11 +40,16 @@ export default function Sources({ access }: { access: EventSetupAccess }) {
   /** Whether another source can be added now: events are on and the workspace has room. */
   const addable = list.data?.configured === true && !full;
   const shown: EventSourceSecret | undefined = create.data ?? rotate.data;
+  /**
+   * Creating and rotating each return a secret that is shown once. Only one may be in flight, so
+   * starting one never drops the other's answer before it has been shown.
+   */
+  const minting = create.isLoading || rotate.isLoading;
   const failure: unknown = create.error ?? rotate.error ?? retire.error ?? remove.error;
 
   const add = () => {
     const trimmed = name.trim();
-    if (trimmed === '' || create.isLoading) return;
+    if (trimmed === '' || minting) return;
     // One secret is on the page at a time: a new one replaces whatever was shown.
     forget();
     create.mutate({ name: trimmed }, { onSuccess: () => setName('') });
@@ -93,7 +99,7 @@ export default function Sources({ access }: { access: EventSetupAccess }) {
               key={source.id}
               source={source}
               canManage={access.manage}
-              busy={rotate.isLoading || retire.isLoading || remove.isLoading}
+              busy={minting || retire.isLoading || remove.isLoading}
               onRotate={(done) => {
                 forget();
                 rotate.mutate(source.id, { onSettled: done });
@@ -123,12 +129,12 @@ export default function Sources({ access }: { access: EventSetupAccess }) {
             <Input
               id={`${id}-name`}
               value={name}
-              maxLength={100}
+              maxLength={CONNECTION_NAME_MAX_LENGTH}
               className="min-w-0 flex-1"
               disabled={!addable}
               onChange={(event) => setName(event.target.value)}
             />
-            <Button type="submit" disabled={!addable || name.trim() === '' || create.isLoading}>
+            <Button type="submit" disabled={!addable || name.trim() === '' || minting}>
               {create.isLoading ? (
                 <Spinner className="size-4" />
               ) : (
