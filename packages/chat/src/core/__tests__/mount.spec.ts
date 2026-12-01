@@ -1,7 +1,12 @@
 import { Constants } from 'librechat-data-provider';
 import type { TMessage, TSubmission, TConversation } from 'librechat-data-provider';
 import type { ResumableHost, StreamStatusResponse } from '../resumable';
-import { ResumableRun, mountSubmission, releaseSubmission } from '../resumable';
+import {
+  ResumableRun,
+  mountSubmission,
+  releaseSubmission,
+  hydrateSubmissionMessages,
+} from '../resumable';
 import { createHost, createScheduler } from '../__fixtures__/resumable';
 
 const submission = {
@@ -45,6 +50,42 @@ describe('mountSubmission', () => {
       expect.objectContaining({ url: expect.stringContaining('resume=true') }),
       expect.anything(),
     );
+  });
+
+  it.each([
+    ['an untitled chat', { title: 'New Chat' }, true],
+    ['a chat with no title yet', { title: null }, true],
+    ['a titled chat', { title: 'Saved title' }, false],
+    ['a chat the user renamed', { title: 'New Chat', titleSetByUser: true }, false],
+  ])('asks again for a pending title when re-attaching %s', (_case, cached, queued) => {
+    const { host, run } = setup();
+    (host.cache.getConversation as jest.Mock).mockReturnValue({
+      conversationId: 'c-1',
+      ...cached,
+    });
+    mountSubmission(run, host, {
+      ...submission,
+      resumeStreamId: 'c-1',
+      resumeGenerationCreatedAt: 2000,
+      resumeGenerationProtocolVersion: 2,
+    } as TSubmission);
+    if (queued) {
+      expect(host.cache.queueTitleGeneration).toHaveBeenCalledWith('c-1', { restored: true });
+    } else {
+      expect(host.cache.queueTitleGeneration).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not ask for a title when re-attaching a temporary chat', () => {
+    const { host, run } = setup();
+    mountSubmission(run, host, {
+      ...submission,
+      isTemporary: true,
+      resumeStreamId: 'c-1',
+      resumeGenerationCreatedAt: 2000,
+      resumeGenerationProtocolVersion: 2,
+    } as TSubmission);
+    expect(host.cache.queueTitleGeneration).not.toHaveBeenCalled();
   });
 
   it('starts a new chat, creates its optimistic records and attaches', async () => {
@@ -135,6 +176,115 @@ describe('mountSubmission', () => {
     });
     expect(run.stream).toBeNull();
     expect(host.pane.setIsSubmitting).toHaveBeenLastCalledWith(false);
+  });
+
+  describe('a new chat whose first turn the pane leaves', () => {
+    /** Streams a new chat's first turn the way the app's cache names it: under the started id. */
+    const startFirstTurn = async () => {
+      const { host, run } = setup();
+      (host.start as jest.Mock).mockResolvedValue({ streamId: 'c-9', generationCreatedAt: 5 });
+      (host.cache.addOptimisticConversation as jest.Mock).mockImplementation(
+        (conversationId: string, started: TSubmission) =>
+          hydrateSubmissionMessages(started, conversationId),
+      );
+      const cleanup = mountSubmission(run, host, newChat);
+      await flush();
+      expect(run.stream).not.toBeNull();
+      return { host, run, cleanup };
+    };
+    const callOrder = (mock: unknown) => (mock as jest.Mock).mock.invocationCallOrder[0];
+
+    it('takes the first turn queue out of the shared composer on detach', async () => {
+      const { host, cleanup } = await startFirstTurn();
+      const detachFirstQueue = jest.fn();
+      Object.assign(host.queue, { detachFirstQueue });
+      cleanup();
+      expect(detachFirstQueue).toHaveBeenCalledWith(expect.anything(), 'c-9');
+    });
+
+    it('keeps queued rows available for manual send when the first start is refused before cleanup', async () => {
+      const { host, run } = setup();
+      (host.start as jest.Mock).mockRejectedValue({ response: { status: 403 } });
+      const detachFirstQueue = jest.fn(() => true);
+      const settleFirstQueue = jest.fn();
+      Object.assign(host.queue, { detachFirstQueue, settleFirstQueue });
+      const cleanup = mountSubmission(run, host, newChat);
+      await flush();
+      expect(host.pane.setSubmission).toHaveBeenCalledWith(null);
+      expect(settleFirstQueue).toHaveBeenCalledWith(newChat, null);
+      cleanup();
+      expect(settleFirstQueue).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['started', 'refused', 'uncertain'] as const)(
+      'settles a detached first POST that is %s',
+      async (result) => {
+        const { run, host } = setup();
+        let finish!: () => void;
+        (host.start as jest.Mock).mockReturnValue(
+          new Promise((resolve, reject) => {
+            finish = () =>
+              result === 'started'
+                ? resolve({
+                    streamId: 'late-conversation',
+                    generationCreatedAt: 1234,
+                    responseMessageId: 'reply',
+                  })
+                : reject({ response: { status: result === 'refused' ? 400 : 503 } });
+          }),
+        );
+        const detachFirstQueue = jest.fn(() => true);
+        const settleFirstQueue = jest.fn();
+        Object.assign(host.queue, { detachFirstQueue, settleFirstQueue });
+        const cleanup = mountSubmission(run, host, newChat);
+        cleanup();
+        expect(detachFirstQueue).toHaveBeenCalledWith(newChat, undefined);
+        finish();
+        await flush();
+        if (result === 'uncertain') expect(settleFirstQueue).not.toHaveBeenCalled();
+        else if (result === 'started')
+          expect(settleFirstQueue).toHaveBeenCalledWith(
+            newChat,
+            'late-conversation',
+            1234,
+            'reply',
+          );
+        else expect(settleFirstQueue).toHaveBeenCalledWith(newChat, null);
+        expect(host.pane.replaceNewConversationUrl).not.toHaveBeenCalled();
+        expect(host.start).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('is taken out of the new chat once its stream is closed', async () => {
+      const { host, run, cleanup } = await startFirstTurn();
+      cleanup();
+      expect(host.cache.releaseNewConversation).toHaveBeenCalledTimes(1);
+      expect(host.cache.releaseNewConversation).toHaveBeenCalledWith('c-9');
+      expect(run.stream).toBeNull();
+      /** Its last queued frame is dropped first, so nothing of the turn can write it back. */
+      expect(callOrder(host.events.clearStepMaps)).toBeLessThan(
+        callOrder(host.cache.releaseNewConversation),
+      );
+    });
+
+    it('stays in the new chat after it published its end', async () => {
+      const { host, run, cleanup } = await startFirstTurn();
+      run.runEndPublished = true;
+      cleanup();
+      expect(host.cache.releaseNewConversation).not.toHaveBeenCalled();
+    });
+
+    it('is not a turn of a saved conversation', () => {
+      const { host, run } = setup();
+      const cleanup = mountSubmission(run, host, {
+        ...submission,
+        resumeStreamId: 'c-1',
+        resumeGenerationCreatedAt: 2000,
+      } as TSubmission);
+      expect(run.stream).not.toBeNull();
+      cleanup();
+      expect(host.cache.releaseNewConversation).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps the pane busy through a generation handoff', () => {

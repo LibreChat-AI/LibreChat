@@ -22,7 +22,7 @@ jest.mock('@librechat/api', () => ({
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
   createUserIfAbsent: jest.fn(),
-  updateUser: jest.fn(),
+  updateProviderUser: jest.fn(),
   countUsers: jest.fn(),
   findBalanceByUser: jest.fn(),
 }));
@@ -42,7 +42,12 @@ jest.mock('passport-ldapauth', () => {
 
 const { ErrorTypes } = require('librechat-data-provider');
 const { isEmailDomainAllowed, resolveAppConfigForUser } = require('@librechat/api');
-const { findUser, updateUser, countUsers, createUserIfAbsent } = require('~/models');
+const {
+  findUser,
+  updateProviderUser: updateUser,
+  countUsers,
+  createUserIfAbsent,
+} = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 
 // Helper to call the verify callback and wrap in a Promise for convenience

@@ -6,10 +6,12 @@ const {
   reportLocatorTraversalFailure,
   generateCheckAccess,
   skipAgentCheck,
-  applyResumeRequest,
+  createChatResumeContext,
   GenerationJobManager,
   getSafeErrorMetadata,
   validateChatMessageIds,
+  admitAssistantRequest,
+  createOpenIDTokenRefresh,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
@@ -19,12 +21,13 @@ const {
   buildEndpointOption,
   canAccessAgentFromBody,
 } = require('~/server/middleware');
+const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { initializeClient } = require('~/server/services/Endpoints/agents');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
 const addTitle = require('~/server/services/Endpoints/agents/title');
-const { getFiles, getRoleByName } = require('~/models');
+const { getFiles, getRoleByName, getAgentWithVersionCount } = require('~/models');
 
 const router = express.Router();
 
@@ -38,30 +41,13 @@ const checkAgentResourceAccess = canAccessAgentFromBody({
   requiredPermission: PermissionBits.VIEW,
 });
 
-/**
- * Replay the paused turn's graph-determining config onto a resume request BEFORE the
- * rest of the chain (PII filter, agent-access, buildEndpointOption) reads it. The client
- * can't reliably re-send the ephemeral-agent config after a reload/cross-session, so the
- * server restores it from the pending action — the resume then rebuilds the SAME
- * agent/graph the run paused on (and a crafted resume can't swap the tool set). No-op for
- * every non-resume route.
- */
-const restoreResumeContext = async (req, res, next) => {
-  if (req.path !== '/resume') {
-    return next();
-  }
-  try {
-    const streamId = req.body?.conversationId;
-    if (streamId) {
-      const job = await GenerationJobManager.getJob(streamId);
-      applyResumeRequest(req, job?.metadata?.pendingAction?.resumeContext);
-    }
-  } catch (err) {
-    logger.warn('[agents/chat] Failed to restore resume context', getSafeErrorMetadata(err));
-  }
-  next();
-};
+const restoreResumeContext = createChatResumeContext({
+  jobs: GenerationJobManager,
+  onError: (error) =>
+    logger.warn('[agents/chat] Failed to restore resume context', getSafeErrorMetadata(error)),
+});
 
+router.use(admitAssistantRequest);
 router.use(validateChatMessageIds);
 router.use(restoreResumeContext);
 router.use(
@@ -79,9 +65,15 @@ router.use(checkAgentResourceAccess);
 router.use(validateConvoAccess);
 router.use(guardSubagentThreadTurn);
 router.use(buildEndpointOption);
+router.use(
+  createOpenIDTokenRefresh({
+    createOpenIDSessionTokenProvider,
+    getAgent: getAgentWithVersionCount,
+  }),
+);
 
 const controller = async (req, res, next) => {
-  await AgentController(req, res, next, initializeClient, addTitle);
+  await AgentController(req, res, next, initializeClient, addTitle.generateTitle);
 };
 
 const resumeController = async (req, res, next) => {

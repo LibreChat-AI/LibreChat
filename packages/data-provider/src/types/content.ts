@@ -131,6 +131,8 @@ export type PartMetadata = {
   /** Host-resolved execution identity for a saved subagent invocation. */
   subagentIdentity?: SubagentIdentity;
   progress?: number;
+  /** The Responses run handed this call to its client, rather than a server executor. */
+  clientToolCall?: true;
   asset_pointer?: string;
   status?: string;
   action?: boolean;
@@ -330,6 +332,30 @@ export type TMessageContentParts =
   | (Agents.MessageContentImageUrl & ContentMetadata)
   | (Agents.MessageContentVideoUrl & ContentMetadata)
   | (Agents.MessageContentInputAudio & ContentMetadata);
+
+/** The content part type of an `ask_user_question` pause, which `ContentTypes` does not list. */
+export const ASK_USER_QUESTION = 'ask_user_question' as const;
+
+/** The pending question an `ask_user_question` pause shows inline with the message content. */
+export type AskUserQuestionData = {
+  actionId: string;
+  question: Agents.AskUserQuestionRequest;
+  questions?: Agents.AskUserQuestionBatchItem[];
+  /** The ask tool call that raised the pause, when the server reported it. */
+  tool_call_id?: string;
+};
+
+/**
+ * Client-written content part for an `ask_user_question` pause. It rides in the content array
+ * under a type outside `ContentTypes`, so it occupies a slot like any other part.
+ */
+export type AskUserQuestionContentPart = ContentMetadata & {
+  type: typeof ASK_USER_QUESTION;
+  [ASK_USER_QUESTION]: AskUserQuestionData;
+};
+
+/** Content carried by a message, including client-written pause parts. */
+export type StoredContentPart = TMessageContentParts | AskUserQuestionContentPart;
 
 export type StreamContentData = TMessageContentParts & {
   /** The index of the current content part */

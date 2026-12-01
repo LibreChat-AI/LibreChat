@@ -1,10 +1,12 @@
 const express = require('express');
 const {
+  isAuditFailClosed,
   rejectUnsafeConfigKeys,
   createAdminConfigHandlers,
   allowBeforeTermsAcceptance,
   createAdminConfigReadHandlers,
   createAdminConfigCatalogHandlers,
+  isLangfusePromptSyncAvailable,
 } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
 const {
@@ -38,7 +40,7 @@ const handlers = createAdminConfigHandlers({
   listAllConfigs: db.listAllConfigs,
   findConfigByPrincipal: db.findConfigByPrincipal,
   writeConfigDocument: db.writeConfigDocument,
-  unsetConfigField: db.unsetConfigField,
+  unsetConfigFieldTracked: db.unsetConfigFieldTracked,
   deleteConfig: db.deleteConfig,
   toggleConfigActiveTracked: db.toggleConfigActiveTracked,
   setConfigPriority: db.setConfigPriority,
@@ -51,10 +53,11 @@ const handlers = createAdminConfigHandlers({
   invalidateConfigCaches,
   reloadConfigCaches,
   recordAuditEntry: db.recordAuditEntry,
-  auditFailClosed: process.env.AUDIT_LOG_FAIL_CLOSED === 'true',
+  auditFailClosed: isAuditFailClosed(process.env, false),
   overrideCacheTtlMs: overrideCacheTtl,
   overrideEnvAllowlist: process.env.CONFIG_OVERRIDE_ENV_ALLOWLIST,
   rederiveEndpoints,
+  isLangfusePromptSyncAvailable,
 });
 
 const readHandlers = createAdminConfigReadHandlers({

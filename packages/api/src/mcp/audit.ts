@@ -95,7 +95,11 @@ export function createMCPServerAuditor(options: {
   event: MCPServerAuditEvent,
   afterCommit?: () => Promise<void>,
 ) => Promise<void> {
-  const emit = createAdminAuditEmitter({ ...options, logPrefix: '[mcpServers]' });
+  const emit = createAdminAuditEmitter({
+    recordAuditEntry: options.recordAuditEntry,
+    failClosed: options.failClosed,
+    logPrefix: '[mcpServers]',
+  });
   async function record(
     req: Parameters<AdminAuditEmitter>[0],
     event: MCPServerAuditEvent,

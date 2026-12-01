@@ -120,10 +120,15 @@ jest.mock('@librechat/api', () => {
       return UPLOAD_EXTRACTED_TEXT_PLANS.documentParser;
     },
   );
+  const { withStoredUploadCleanup, recordAgentUpload } = jest.requireActual(
+    '../../../../packages/api/src/files/orphan',
+  );
   return {
     ...jest.requireActual('../../../../packages/api/src/files/storage'),
     ...jest.requireActual('../../../../packages/api/src/files/operations'),
     ...jest.requireActual('../../../../packages/api/src/files/finalize'),
+    ...jest.requireActual('../../../../packages/api/src/storage/discard'),
+    ...jest.requireActual('../../../../packages/api/src/files/ocr'),
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),
@@ -173,26 +178,8 @@ jest.mock('@librechat/api', () => {
         if (file.metadata?.codeEnvRef != null) deleters.push(getDeleteFile('execute_code'));
         await Promise.all(deleters.map((deleteFile) => deleteFile?.(req, file)));
       },
-    withStoredUploadCleanup: async (
-      { stored, resolveDeleteFile, recordExists, req, trackWrite },
-      next,
-    ) => {
-      let writeBegun = trackWrite !== true;
-      try {
-        return await next(() => {
-          writeBegun = true;
-        });
-      } catch (error) {
-        try {
-          if (!writeBegun || !(await recordExists(stored))) {
-            await resolveDeleteFile()?.(req, stored);
-          }
-        } catch {
-          /* the helper logs cleanup failures; the original error wins */
-        }
-        throw error;
-      }
-    },
+    withStoredUploadCleanup,
+    recordAgentUpload,
     resolveStoredUploadTarget: ({ isAssistantUpload, stored, convertedImage, storageMetadata }) => {
       if (!isAssistantUpload) {
         return { source: stored.source, stored: { ...stored, ...storageMetadata } };
@@ -217,7 +204,7 @@ jest.mock('@librechat/api', () => {
       return getRetentionExpiry(req);
     }),
     sweepExpiredFiles: jest.fn().mockResolvedValue({ scanned: 0, deleted: 0, failed: 0 }),
-    startExpiredFileSweep: jest.fn().mockReturnValue('sweep-interval'),
+    startFileSweeps: jest.fn().mockReturnValue('sweep-interval'),
     isLeader: jest.fn().mockResolvedValue(true),
   };
 });
@@ -302,7 +289,7 @@ const {
   getRetentionExpiry,
   getAgentFileRetentionExpiry,
   sweepExpiredFiles: sweepExpiredFilesWithDeps,
-  startExpiredFileSweep: startExpiredFileSweepWithDeps,
+  startFileSweeps,
 } = require('@librechat/api');
 const {
   EModelEndpoint,
@@ -398,6 +385,7 @@ const makeMetadata = () => ({
 });
 
 const mockRes = {
+  once: jest.fn(),
   status: jest.fn().mockReturnThis(),
   json: jest.fn().mockReturnValue({}),
 };
@@ -931,6 +919,41 @@ describe('processAgentFileUpload', () => {
       expect(db.createFile).not.toHaveBeenCalled();
     });
 
+    test.each(['resolve', 'reject'])(
+      '@scenario:disconnect skips fallback and persistence when disconnected OCR providers %s',
+      async (outcome) => {
+        const { EventEmitter } = require('node:events');
+        const res = Object.assign(new EventEmitter(), {
+          status: mockRes.status,
+          json: mockRes.json,
+        });
+        mergeFileConfig.mockReturnValue(makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME] }));
+        const req = makeReq({
+          mimetype: PDF_MIME,
+          ocrConfig: { strategy: FileSources.mistral_ocr },
+        });
+        let observedSignal;
+        getStrategyFunctions.mockReturnValueOnce({
+          handleFileUpload: async ({ signal }) => {
+            res.emit('close');
+            observedSignal = signal;
+            if (outcome === 'reject') {
+              throw new Error('provider cancelled');
+            }
+            return { text: 'late OCR' };
+          },
+        });
+
+        await expect(
+          processAgentFileUpload({ req, res, metadata: makeMetadata() }),
+        ).rejects.toThrow();
+        expect(observedSignal?.aborted).toBe(true);
+        expect(getStrategyFunctions).not.toHaveBeenCalledWith(FileSources.document_parser);
+        expect(db.createFile).not.toHaveBeenCalled();
+        expect(db.addAgentResourceFile).not.toHaveBeenCalled();
+      },
+    );
+
     test('falls back to document_parser when configured OCR fails for a document MIME type', async () => {
       mergeFileConfig.mockReturnValue(makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME] }));
       const failingUpload = jest.fn().mockRejectedValue(new Error('OCR API returned 500'));
@@ -1101,6 +1124,11 @@ describe('processAgentFileUpload', () => {
 
       // The persistence failure must not trigger a second extraction via the built-in parser.
       expect(getStrategyFunctions).not.toHaveBeenCalledWith(FileSources.document_parser);
+      // @scenario:unlink-text-record-failure
+      expect(db.removeAgentResourceFiles).toHaveBeenCalledWith({
+        agent_id: 'agent-abc',
+        files: [{ tool_resource: EToolResources.context, file_id: 'file-uuid-123' }],
+      });
     });
   });
 
@@ -1426,6 +1454,11 @@ describe('processAgentFileUpload', () => {
           metadata: expect.objectContaining({ codeEnvRef: expect.anything() }),
         }),
       );
+      // @scenario:unlink-stored-record-failure
+      expect(db.removeAgentResourceFiles).toHaveBeenCalledWith({
+        agent_id: 'agent-abc',
+        files: [{ tool_resource: EToolResources.execute_code, file_id: 'file-orphan' }],
+      });
     });
 
     it('leaves a promoted code destination for deferred provisioning', async () => {
@@ -2425,6 +2458,50 @@ describe('processFileURL', () => {
     jest.clearAllMocks();
   });
 
+  it('deletes the stored object and throws when no file URL can be resolved', async () => {
+    const saveURL = jest.fn().mockResolvedValue({ bytes: 10, type: 'image/png' });
+    const getFileURL = jest.fn().mockResolvedValue(null);
+    const deleteByPath = jest.fn().mockResolvedValue(undefined);
+    getStrategyFunctions.mockReturnValue({ saveURL, getFileURL, deleteByPath });
+
+    await expect(
+      processFileURL({
+        fileStrategy: FileSources.firebase,
+        userId: 'user-123',
+        URL: 'https://example.com/image.png',
+        fileName: 'image.png',
+        basePath: 'images',
+        context: FileContext.image_generation,
+      }),
+    ).rejects.toThrow('Strategy "firebase" did not return a file URL for "image.png"');
+
+    expect(deleteByPath).toHaveBeenCalledWith({
+      userId: 'user-123',
+      fileName: 'image.png',
+      basePath: 'images',
+    });
+    expect(db.createFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the missing URL error when deleting the stored object fails', async () => {
+    const saveURL = jest.fn().mockResolvedValue({ bytes: 10, type: 'image/png' });
+    const getFileURL = jest.fn().mockResolvedValue(null);
+    const deleteByPath = jest.fn().mockRejectedValue(new Error('delete denied'));
+    getStrategyFunctions.mockReturnValue({ saveURL, getFileURL, deleteByPath });
+
+    await expect(
+      processFileURL({
+        fileStrategy: FileSources.firebase,
+        userId: 'user-123',
+        URL: 'https://example.com/image.png',
+        fileName: 'image.png',
+        basePath: 'images',
+        context: FileContext.image_generation,
+      }),
+    ).rejects.toThrow('Strategy "firebase" did not return a file URL for "image.png"');
+    expect(deleteByPath).toHaveBeenCalledTimes(1);
+  });
+
   it('throws and skips DB persistence when saveURL returns null', async () => {
     const saveURL = jest.fn().mockResolvedValue(null);
     const getFileURL = jest.fn();
@@ -2700,6 +2777,63 @@ describe('processDeleteRequest', () => {
       expect.objectContaining({ userId: req.user.id }),
     );
     expect(result).toEqual({ deletedFileIds: ['expired-file'], failedFileIds: [] });
+  });
+
+  it('removes eight stale uploads after local ENOENT and an unknown Code API user session', async () => {
+    const { createCodeFileDeleter } = jest.requireActual(
+      '../../../../packages/api/src/files/code/delete',
+    );
+    const httpClient = jest.fn().mockRejectedValue({ response: { status: 403 } });
+    const clearFileCodeEnvRefs = jest.fn().mockResolvedValue(true);
+    const deleteCodeFile = createCodeFileDeleter({
+      httpClient,
+      clearFileCodeEnvRefs,
+      getAuthHeaders: async () => ({}),
+      getBaseUrl: () => 'https://code.example',
+      routeKey: () => 'default',
+      profileHeaders: () => ({}),
+      downloadQuery: () => '?kind=user&id=user-123',
+      logger,
+    });
+    const deleteLocalFile = jest
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('no such file'), { code: 'ENOENT' }));
+    getStrategyFunctions.mockImplementation((source) => ({
+      deleteFile: source === FileSources.execute_code ? deleteCodeFile : deleteLocalFile,
+    }));
+    const files = Array.from({ length: 8 }, (_, index) => ({
+      file_id: `expired-file-${index}`,
+      source: FileSources.local,
+      user: 'user-123',
+      filepath: `/uploads/user-123/expired-${index}.txt`,
+      metadata: {
+        codeEnvRef: {
+          kind: 'user',
+          id: 'user-123',
+          file_id: `remote-${index}`,
+          storage_session_id: 'expired-session',
+          provisionedAt: 1,
+        },
+      },
+    }));
+    const result = await processDeleteRequest({
+      req: {
+        body: {},
+        config: { fileConfig: { retainedFileCleanup: true } },
+        user: { id: 'user-123' },
+      },
+      files,
+    });
+    const ids = files.map((file) => file.file_id);
+    expect(result).toEqual({ deletedFileIds: ids, failedFileIds: [] });
+    expect(httpClient).toHaveBeenCalledTimes(8);
+    expect(deleteLocalFile).toHaveBeenCalledTimes(8);
+    expect(clearFileCodeEnvRefs).toHaveBeenCalledTimes(8);
+    expect(db.deleteFiles).toHaveBeenCalledWith(
+      ids,
+      undefined,
+      expect.objectContaining({ userId: 'user-123' }),
+    );
   });
 
   it('does not treat unrelated not found messages as missing storage', async () => {
@@ -3215,7 +3349,7 @@ describe('startExpiredFileSweep', () => {
 
     const interval = startExpiredFileSweep(options);
 
-    expect(startExpiredFileSweepWithDeps).toHaveBeenCalledWith(
+    expect(startFileSweeps).toHaveBeenCalledWith(
       options,
       expect.objectContaining({
         sweepExpiredFiles: expect.any(Function),
@@ -3706,6 +3840,7 @@ describe('fallback text for uploads left to tools', () => {
 
     expect(resolveUploadFallbackText).toHaveBeenCalledWith(
       expect.objectContaining({
+        req,
         file: req.file,
         fileId: 'file-uuid-csv',
         deliveryPath: 'none',
