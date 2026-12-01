@@ -75,6 +75,8 @@ describe('eventSettings', () => {
       window: { defaultMs: 0, maxMs: 300_000 },
       // How long a group's conversation holds its claim, as a watch from a chat lasts.
       watch: { max: 5, ttlMs: 14 * 24 * 60 * 60 * 1000 },
+      // How long the log keeps what each event did: 30 days.
+      keepMs: 30 * 24 * 60 * 60 * 1000,
     });
   });
 

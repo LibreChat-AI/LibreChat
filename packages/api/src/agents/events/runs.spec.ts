@@ -21,6 +21,7 @@ describe('runSettings', () => {
       staleMs: 600_000,
       listed: 50,
       rules: 7,
+      activity: 20,
     });
   });
 
