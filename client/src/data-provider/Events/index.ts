@@ -4,6 +4,7 @@ import type {
   EventSourceCreateRequest,
   ConnectionBindRequest,
   DeadLetterParams,
+  InstallProvider,
   EventSources,
   AdminConnection,
   DeadLetterPage,
@@ -236,7 +237,7 @@ function refreshConnections(queryClient: QueryClient) {
 export function useEventBind(payload: ConnectionBindRequest | undefined, id: number) {
   const queryClient = useQueryClient();
   return useQuery<AdminConnection>(
-    [QueryKeys.agentEventConnectionBind, id, payload?.installation],
+    [QueryKeys.agentEventConnectionBind, id, payload?.provider, payload?.installation],
     async () => {
       if (payload == null) {
         throw new Error('no callback to bind');
@@ -263,8 +264,8 @@ export function useEventBind(payload: ConnectionBindRequest | undefined, id: num
 export function useEventSetupMutations() {
   const queryClient = useQueryClient();
   const refresh = () => refreshConnections(queryClient);
-  const install = useMutation([MutationKeys.startAgentEventInstall], () =>
-    dataService.startAgentEventInstall(),
+  const install = useMutation([MutationKeys.startAgentEventInstall], (provider: InstallProvider) =>
+    dataService.startAgentEventInstall({ provider }),
   );
   const mark = useMutation(
     [MutationKeys.markAgentEventConnection],

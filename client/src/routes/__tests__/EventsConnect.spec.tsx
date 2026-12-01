@@ -103,6 +103,19 @@ describe('EventsConnect', () => {
     });
   });
 
+  it("takes Linear's callback off the address and connects the workspace its code names", async () => {
+    renderAt(`/events/connect/linear?code=${CODE}&state=${STATE}`);
+
+    expect(window.location.search).toBe('');
+    expect(await screen.findByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_events_connect_unknown')).toBeNull();
+    expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
+      provider: 'linear',
+      state: STATE,
+      code: CODE,
+    });
+  });
+
   it('sends a signed-out arrival to sign-in with the bare path, and connects on the way back', async () => {
     mockAuth.isAuthenticated = false;
     const first = renderAt(CALLBACK);

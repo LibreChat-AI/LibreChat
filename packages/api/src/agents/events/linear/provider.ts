@@ -5,6 +5,7 @@ import type { LinearSettings } from './settings';
 import { entries, normalize, offer } from './catalog';
 export { TOLERANCE_MS } from './settings';
 import { linearKey, resolveLinear, TOLERANCE_MS } from './settings';
+import { linearCallback } from './setup';
 import { openLinear } from './source';
 import { isUuid } from './item';
 
@@ -193,6 +194,7 @@ export const linear: Linear = {
   read,
   parse,
   lifecycle,
+  callback: linearCallback,
   /** Who is asked about an actor: the workspace the event came through, by the actor's id. */
   subject: (occurrence) =>
     typeof occurrence.installation === 'string' && typeof occurrence.actor?.id === 'string'

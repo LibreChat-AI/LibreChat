@@ -5,7 +5,7 @@ import type {
   TAgentsEndpoint,
   Connection,
 } from 'librechat-data-provider';
-import type { InstallState, Connections, Held } from '@librechat/data-schemas';
+import type { HeldCredentials, InstallState, Connections, Held } from '@librechat/data-schemas';
 import type { Entry, Limits, Occurrence, Outcome } from './occurrence';
 import type { PullRequestFetch } from '~/pulls/shared';
 
@@ -205,8 +205,11 @@ export interface Redelivery {
 
 /** What a setup's callback handed back, once it reads. Opaque outside the provider. */
 export interface Callback {
-  /** The install the callback names, as it is stored on a connection. */
-  installation: string;
+  /**
+   * The install the callback names, as it is stored on a connection. Absent where the provider
+   * names it only once the callback's code is redeemed, as Linear names its workspace.
+   */
+  installation?: string;
 }
 
 /** An install a caller proved they may bind, as the provider reports it now. */
@@ -216,6 +219,11 @@ export interface Claim {
   account: { id: string; name: string };
   /** True while the provider holds the install suspended. */
   suspended: boolean;
+  /**
+   * The install's tokens, for a provider whose installs act as an app with tokens of their own
+   * (Linear). They are saved with the connection in the same write. Never logged or returned.
+   */
+  credentials?: HeldCredentials;
 }
 
 /**
@@ -227,6 +235,12 @@ export interface Claim {
  */
 export interface Install {
   kind: 'install';
+  /**
+   * The address the provider returns the admin to, when the deployment sends it with the link
+   * and the provider requires it registered on the app (Linear). Absent when only the app's
+   * own registration names it (GitHub).
+   */
+  callback?: string;
   /** The links an install starts from, each carrying `state` back to the callback. */
   start(state: string): Promise<Reply<ConnectionInstall>>;
   /**

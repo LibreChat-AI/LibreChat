@@ -12,10 +12,12 @@ const DUPLICATE_KEY = 11000;
 
 /**
  * A provider install as the provider reports it, and the user binding it. A webhook source is
- * no install: it is made with `source`.
+ * no install: it is made with `source`. `credentials` are an app-actor install's tokens, saved
+ * encrypted in the same write, so such a connection never exists without them.
  */
 export type ConnectionBinding = Pick<Connection, 'installation' | 'account' | 'createdBy'> & {
   provider: Exclude<Connection['provider'], 'webhook'>;
+  credentials?: HeldCredentials;
 };
 
 /** A webhook source to add: its display name, its first secret, and the user adding it. */
@@ -112,7 +114,8 @@ export type Renewed = { ok: true } | { ok: false; error: { code: 'missing' | 'sp
 export type Connections = {
   /**
    * Binds a provider install to the caller's side. Binding it again from the same side
-   * refreshes the account and keeps the connection's id, status and first binder.
+   * refreshes the account, and the credentials when given, and keeps the connection's id,
+   * status and first binder.
    */
   bind: (binding: ConnectionBinding) => Promise<ConnectionBound>;
   /** One of the caller's connections, or `null` when it has none by that id. */
@@ -269,10 +272,12 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     }
     const install = { provider: binding.provider, installation: binding.installation };
     const account = { id: binding.account.id, name: binding.account.name };
+    const held = binding.credentials == null ? {} : { credentials: sealed(binding.credentials) };
     await indexed();
     try {
       const doc = await Model.create({
         ...install,
+        ...held,
         account,
         id: `conn_${randomUUID()}`,
         status: 'active',
@@ -286,8 +291,8 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     // the caller's own side is refreshed; one held elsewhere is not seen.
     const row = await Model.findOneAndUpdate(
       { ...install, ...mine() },
-      { $set: { account } },
-      { new: true },
+      { $set: { account, ...held } },
+      { new: true, runValidators: true },
     ).lean<ConnectionRecord>();
     return row == null ? { ok: false, error: { code: 'taken' } } : { ok: true, value: view(row) };
   }

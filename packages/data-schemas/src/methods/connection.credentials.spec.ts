@@ -128,6 +128,56 @@ describe("an install's tokens", () => {
   });
 });
 
+describe('binding with tokens', () => {
+  const binding = (tokens: HeldCredentials) => ({
+    provider: 'linear' as const,
+    installation: WORKSPACE,
+    account: { id: WORKSPACE, name: 'Example workspace' },
+    createdBy: 'user-1',
+    credentials: tokens,
+  });
+
+  it('saves them encrypted in the same write that makes the connection', async () => {
+    const bound = await as('tenant-a', () => connections.bind(binding(pair())));
+    if (!bound.ok) throw new Error('bind refused');
+    expect(bound.value).not.toHaveProperty('credentials');
+    expect(JSON.stringify(bound.value)).not.toContain('lin_oauth');
+
+    const raw = await runAsSystem(() =>
+      Connection.findOne({ id: bound.value.id }).select('+credentials').lean<ConnectionRecord>(),
+    );
+    expect(raw?.credentials?.access).not.toContain('lin_oauth');
+    expect(await connections.credentials({ id: bound.value.id })).toEqual(pair());
+  });
+
+  it("replaces them when the caller's side binds the install again, keeping the connection", async () => {
+    const first = await as('tenant-a', () => connections.bind(binding(pair())));
+    const next = pair({ access: 'lin_oauth_access_two', refresh: 'lin_oauth_refresh_two' });
+    const again = await as('tenant-a', () => connections.bind(binding(next)));
+    if (!first.ok || !again.ok) throw new Error('bind refused');
+    expect(again.value.id).toBe(first.value.id);
+    expect(await connections.credentials({ id: first.value.id })).toEqual(next);
+  });
+
+  it('leaves the tokens of an install held elsewhere as they are', async () => {
+    const theirs = await as('tenant-b', () => connections.bind(binding(pair())));
+    if (!theirs.ok) throw new Error('bind refused');
+    const taken = await as('tenant-a', () =>
+      connections.bind(binding(pair({ access: 'lin_oauth_access_intruder' }))),
+    );
+    expect(taken).toEqual({ ok: false, error: { code: 'taken' } });
+    expect(await connections.credentials({ id: theirs.value.id })).toEqual(pair());
+  });
+
+  it('keeps tokens a rebind without any did not bring', async () => {
+    const first = await as('tenant-a', () => connections.bind(binding(pair())));
+    if (!first.ok) throw new Error('bind refused');
+    const { credentials: _omitted, ...bare } = binding(pair());
+    await as('tenant-a', () => connections.bind(bare));
+    expect(await connections.credentials({ id: first.value.id })).toEqual(pair());
+  });
+});
+
 describe('renewing tokens', () => {
   const next = pair({
     access: 'lin_oauth_access_two_for_specs',

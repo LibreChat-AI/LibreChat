@@ -8,6 +8,7 @@ export default function Remove({
   open,
   id,
   name,
+  provider,
   onOpenChange,
   onConfirm,
   triggerRef,
@@ -17,6 +18,11 @@ export default function Remove({
   id: string;
   /** What the person knows it by: an install's account, or a source's name. */
   name: string;
+  /**
+   * The provider an install was made at, by name: its app stays installed there. Absent for a
+   * webhook source, which nothing outside this deployment holds.
+   */
+  provider?: string;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
   triggerRef: MutableRefObject<HTMLButtonElement | null>;
@@ -52,9 +58,11 @@ export default function Remove({
                 })}
               </p>
             )}
-            <p className="text-text-secondary text-xs">
-              {localize('com_ui_events_connection_remove_note')}
-            </p>
+            {provider != null && (
+              <p className="text-text-secondary text-xs">
+                {localize('com_ui_events_connection_remove_note', { 0: provider })}
+              </p>
+            )}
           </div>
         }
         selection={{

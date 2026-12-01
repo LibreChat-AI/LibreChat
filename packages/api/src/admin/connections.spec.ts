@@ -433,6 +433,18 @@ describe('listing, suspending and removing', () => {
       connections: [],
       ingress: `https://chat.example.com${INGRESS_PATH}`,
       configured: true,
+      providers: [
+        {
+          provider: 'github',
+          configured: true,
+          ingress: `https://chat.example.com${INGRESS_PATH}`,
+        },
+        {
+          provider: 'linear',
+          configured: false,
+          ingress: 'https://chat.example.com/api/agents/events/in/linear',
+        },
+      ],
     });
     res = await request(build()).get('/connections').set('x-tenant', STRANGER);
     expect(res.body.connections).toEqual([
