@@ -2552,8 +2552,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               webhookSecret: agentEventReferenceSchema,
               /** The app's OAuth client ID and client secret, as environment variable references.
                *  Binding an installation to a tenant asks GitHub, with the installing admin's
-               *  authorization, whether that admin can access the installation; without both,
-               *  installations cannot be bound. Deliveries do not need them. */
+               *  authorization, to verify account ownership or active organization administration.
+               *  Organization binding requires Members (read) on the GitHub App. Deliveries
+               *  do not need these OAuth credentials. */
               clientId: agentEventReferenceSchema.optional(),
               clientSecret: agentEventReferenceSchema.optional(),
               /** The host the app is registered on: `github.com` by default, a GitHub Enterprise

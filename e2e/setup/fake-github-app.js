@@ -10,6 +10,7 @@
  *   GET  /api/v3/app/installations/:id                         the account an install is on
  *   POST /api/v3/app/installations/:id/access_tokens           an installation token
  *   GET  /api/v3/user/installations                            the installs a user can reach
+ *   GET  /api/v3/user/memberships/orgs/:org                     the user’s organization role
  *   GET  /api/v3/repos/:owner/:name                            a repository the install reads
  *   GET  /api/v3/repos/:owner/:name/collaborators/:login/permission
  *   GET  /api/v3/app/hook/deliveries                           no failed deliveries, ever
@@ -22,7 +23,7 @@
  */
 const APP_SLUG = 'e2e-events';
 const INSTALLATION = 4400;
-const ACCOUNT = { id: 9001, login: 'example-org' };
+const ACCOUNT = { id: 9001, login: 'example-org', type: 'Organization' };
 const REPOSITORY = { id: 700100, name: 'example-org/widgets' };
 /** The accounts with write access; the payloads in `fixtures.helper.ts` name the same ones. */
 const WRITERS = new Set(['example-author', 'example-reviewer', 'example-maintainer']);
@@ -84,6 +85,9 @@ function appRoute({ host, method, url, form }) {
   }
   if (rest === '/user/installations' && method === 'GET') {
     return [200, { total_count: 1, installations: [{ id: INSTALLATION, account: ACCOUNT }] }];
+  }
+  if (rest === `/user/memberships/orgs/${ACCOUNT.login}` && method === 'GET') {
+    return [200, { state: 'active', role: 'admin', organization: ACCOUNT }];
   }
   const install = `/app/installations/${INSTALLATION}`;
   if (rest.startsWith(install)) {

@@ -37,7 +37,7 @@ export function gitHubCallback(body: Readonly<Record<string, unknown>>): Callbac
 /**
  * Binding an install of the GitHub App. The install link is the app's own page, and the
  * authorize link its OAuth screen, for an admin whose install already exists. Two proofs are
- * GitHub's to give: the code, redeemed for the admin's token, shows the admin can access the
+ * GitHub's to give: the code, redeemed for the admin's token, proves the user owns the personal account or administers the organization holding the
  * installation, since the id alone could be anyone's installation of the app; and the app's
  * own token shows the installation is this app's.
  */
