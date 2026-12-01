@@ -318,7 +318,7 @@ function LastRun({ id }: { id: string }) {
     return <p className={line}>{localize('com_ui_events_run_none')}</p>;
   }
   const reason = run.reason != null ? reasonLabels[run.reason] : undefined;
-  // The short form the Schedules panel shows a run's time in, so the line fits the side panel;
+  // The short form a schedule card shows a run's time in, so the line fits the side panel;
   // the full date and time are in the title.
   const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
   const status = localize(runLabels[run.status]);
