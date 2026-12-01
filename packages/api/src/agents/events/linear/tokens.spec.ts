@@ -87,7 +87,9 @@ function linearHost(options: { revoked?: boolean; refused?: string[]; lose?: num
     }
     if (query.startsWith('query Identify')) {
       return Response.json({
-        data: { viewer: { id: APP_USER, organization: { id: WORKSPACE, name: 'Example' } } },
+        data: {
+          viewer: { id: APP_USER, app: true, organization: { id: WORKSPACE, name: 'Example' } },
+        },
       });
     }
     return Response.json({}, { status: 500 });
