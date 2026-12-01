@@ -267,7 +267,7 @@ const EditMessage = ({
                 files={keptFiles ?? []}
                 onRemove={removeFile}
                 onEmpty={focusEditor}
-                disabled={isSubmitting || updateMessageMutation.isLoading}
+                disabled={playground || isSubmitting || updateMessageMutation.isLoading}
               />
             )}
           </>
