@@ -47,6 +47,11 @@ export function createUserMethods(
     returnUser?: boolean,
   ) => Promise<mongoose.Types.ObjectId | Partial<IUser>>;
   updateUser: (userId: string, updateData: Partial<IUser>) => Promise<IUser | null>;
+  setUserFields: (
+    userId: string,
+    set: Partial<IUser>,
+    unset?: ReadonlyArray<keyof IUser>,
+  ) => Promise<boolean>;
   claimSamlIdentity: (
     userId: string,
     samlId: string,
@@ -299,6 +304,29 @@ export function createUserMethods(
     }).lean<IUser>();
     await invalidateAuthUserDocCache(userId);
     return updated;
+  }
+
+  /** Sets some fields and removes others in one update (admin edits where "cleared" means the
+   * field is gone, e.g. `tspiRole`, `suspendedAt`). Invalidates the cached auth user. */
+  async function setUserFields(
+    userId: string,
+    set: Partial<IUser>,
+    unset: ReadonlyArray<keyof IUser> = [],
+  ): Promise<boolean> {
+    const User = mongoose.models.User;
+    const update: Record<string, object> = {};
+    if (Object.keys(set).length > 0) {
+      update.$set = set;
+    }
+    if (unset.length > 0) {
+      update.$unset = Object.fromEntries(unset.map((key) => [key, '']));
+    }
+    if (Object.keys(update).length === 0) {
+      return false;
+    }
+    const result = await User.updateOne({ _id: userId }, update, { runValidators: true });
+    await invalidateAuthUserDocCache(userId);
+    return result.matchedCount === 1;
   }
 
   /** Atomically updates a SAML user only when the incoming identity can claim the document. */
@@ -830,6 +858,7 @@ export function createUserMethods(
     countUsers,
     createUser,
     updateUser,
+    setUserFields,
     claimSamlIdentity,
     acceptTerms,
     searchUsers,

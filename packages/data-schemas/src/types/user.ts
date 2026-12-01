@@ -57,6 +57,8 @@ export interface IUser extends Document {
   tspiRole?: string;
   /** TSPI clinic (tenant) id. */
   tspiClinicId?: string;
+  /** Set while an admin has deactivated the account. */
+  suspendedAt?: Date | null;
   /** Internal fence that prevents agent-trigger admission during account deletion. */
   agentTriggerDeletionStartedAt?: Date;
   /** Expiring fences closing subagent admission while bulk deletions drain. */

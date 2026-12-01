@@ -25,3 +25,23 @@ export type {
   BrainProvisioningResult,
   BrainProvisioningUser,
 } from './brainProvisioning';
+export {
+  BrainProvisioningError,
+  listBrainAdminUsers,
+  patchBrainAdminUser,
+} from './brainProvisioning';
+export type { BrainAdminDirectory, BrainAdminPatch, BrainAdminUser } from './brainProvisioning';
+export { createTspiUsersHandlers, toTspiAdminUser } from './users';
+export type {
+  TspiChatAccount,
+  TspiChatAccountChange,
+  TspiUsersDeps,
+  TspiUsersHandler,
+  TspiUsersHandlers,
+} from './users';
+export {
+  ACCOUNT_SUSPENDED_CODE,
+  ACCOUNT_SUSPENDED_MESSAGE,
+  accountSuspendedInfo,
+  isAccountSuspended,
+} from './suspension';

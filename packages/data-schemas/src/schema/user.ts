@@ -141,6 +141,11 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
     tspiClinicId: {
       type: String,
     },
+    /** Set when an admin deactivates the account (TSPI Users page): sign-in, every
+     * authenticated request and token refresh are refused until it is cleared. */
+    suspendedAt: {
+      type: Date,
+    },
     agentTriggerDeletionStartedAt: {
       type: Date,
       select: false,

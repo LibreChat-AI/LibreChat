@@ -9,6 +9,7 @@ const {
   maybeRefreshCloudFrontAuthCookiesMiddleware,
   recordRumProxyRequest,
   getValidOpenIdReuseUserId,
+  ACCOUNT_SUSPENDED_CODE,
 } = require('@librechat/api');
 
 const hasPassportStrategy = (strategy) =>
@@ -18,6 +19,7 @@ const getAuthenticatedUserId = (user) => user?.id?.toString?.() ?? user?._id?.to
 const refreshCloudFrontCookies =
   maybeRefreshCloudFrontAuthCookiesMiddleware ?? ((_req, _res, next) => next());
 const ACCOUNT_DELETION_CODE = 'ACCOUNT_DELETION_IN_PROGRESS';
+const PASSED_THROUGH_CODES = new Set([ACCOUNT_DELETION_CODE, ACCOUNT_SUSPENDED_CODE]);
 
 const getAuthTokenSource = (req) => {
   const authorization = req.headers.authorization;
@@ -167,7 +169,7 @@ const requireJwtAuth = (req, res, next) => {
         logAuthenticationFailure({ strategy, info, status, err });
         return res.status(status || 401).json({
           message: info?.message || 'Unauthorized',
-          ...(info?.code === ACCOUNT_DELETION_CODE && { code: ACCOUNT_DELETION_CODE }),
+          ...(PASSED_THROUGH_CODES.has(info?.code) && { code: info.code }),
         });
       }
       if (strategy === 'openidJwt' && getAuthenticatedUserId(user) !== openIdReuseUserId) {

@@ -9,8 +9,14 @@ const {
   createTspiReportPdf,
   createTspiBrainClient,
   decideTspiConfirmation,
+  createTspiUsersHandlers,
+  brainProvisioningConfigFromEnv,
 } = require('@librechat/api');
+const { SystemRoles } = require('librechat-data-provider');
 const { requireJwtAuth, configMiddleware } = require('~/server/middleware');
+const { deleteUserAccount } = require('~/server/controllers/UserController');
+const { getAppConfig } = require('~/server/services/Config');
+const checkAdmin = require('~/server/middleware/roles/admin');
 const db = require('~/models');
 
 const router = express.Router();
@@ -93,5 +99,55 @@ router.post(
     }
   },
 );
+
+/** TSPI admin Users page (chat ADMIN only): accounts, TSPI roles and Brain access. */
+const ACCOUNT_FIELDS =
+  '_id name username email avatar provider role openidId tspiRole tspiClinicId emailVerified twoFactorEnabled suspendedAt createdAt tenantId';
+const UNSETTABLE = ['tspiRole', 'tspiClinicId', 'suspendedAt'];
+const toAccount = (user) => (user ? { ...user, id: user._id.toString() } : null);
+
+const usersHandlers = createTspiUsersHandlers({
+  listAccounts: async () =>
+    (await db.findUsers({}, ACCOUNT_FIELDS, { sort: { createdAt: -1 }, limit: 5000 })).map(
+      toAccount,
+    ),
+  getAccount: async (id) => toAccount(await db.getUserById(id, ACCOUNT_FIELDS)),
+  updateAccount: async (id, change) => {
+    const set = {};
+    const unset = [];
+    for (const [key, value] of Object.entries(change)) {
+      if (value === null && UNSETTABLE.includes(key)) {
+        unset.push(key);
+      } else {
+        set[key] = value;
+      }
+    }
+    await db.setUserFields(id, set, unset);
+  },
+  countActiveAdmins: () =>
+    db.countUsers({ role: SystemRoles.ADMIN, suspendedAt: { $exists: false } }),
+  endSessions: (id) => db.deleteAllUserSessions({ userId: id }),
+  deleteAccount: async (id) => {
+    const user = await db.getUserById(id, '-password -__v -totpSecret -backupCodes');
+    if (!user) {
+      return;
+    }
+    user.id = user._id.toString();
+    const config = await getAppConfig({
+      role: user.role,
+      userId: user.id,
+      tenantId: user.tenantId,
+    });
+    await deleteUserAccount({ user, config, body: {} });
+  },
+  brain: brainProvisioningConfigFromEnv(),
+});
+
+router.use('/users', requireJwtAuth, checkAdmin);
+router.get('/users', usersHandlers.list);
+router.patch('/users/:id', usersHandlers.update);
+router.post('/users/:id/activate', usersHandlers.activate);
+router.post('/users/:id/deactivate', usersHandlers.deactivate);
+router.delete('/users/:id', usersHandlers.remove);
 
 module.exports = router;

@@ -18,6 +18,7 @@ const {
   getHttpsProxyAgent,
   isAccessTokenJwt,
   math,
+  accountSuspendedInfo,
 } = require('@librechat/api');
 const { updateUser, findUser, isAgentTriggerPrincipalActive } = require('~/models');
 const getLogStores = require('~/cache/getLogStores');
@@ -191,6 +192,12 @@ const openIdJwtLogin = (openIdConfig) => {
 
         if (error) {
           done(null, false, { message: error });
+          return;
+        }
+
+        const suspended = accountSuspendedInfo(user);
+        if (suspended) {
+          done(null, false, suspended);
           return;
         }
 

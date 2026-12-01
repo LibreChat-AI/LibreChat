@@ -95,22 +95,32 @@ export function brainProvisioningBody(
   return body;
 }
 
-/** Create or update the Brain user for this chat account (idempotent). */
-export async function provisionBrainUser(
-  user: BrainProvisioningUser,
-  opts: BrainProvisioningOptions,
+export class BrainProvisioningError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'BrainProvisioningError';
+  }
+}
+
+async function brainProvisioningCall<T>(
   config: BrainProvisioningConfig,
-): Promise<BrainProvisioningResult> {
+  method: 'GET' | 'PUT' | 'PATCH',
+  path: string,
+  body?: object,
+): Promise<T> {
   const doFetch = config.fetch ?? fetch;
-  const url = `${config.baseUrl.replace(/\/+$/, '')}/api/v2/provisioning/users`;
+  const url = `${config.baseUrl.replace(/\/+$/, '')}/api/v2/provisioning/users${path}`;
   const res = await doFetch(url, {
-    method: 'PUT',
+    method,
     headers: {
-      'Content-Type': 'application/json',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
       Accept: 'application/json',
       'X-TSPI-Provisioning-Key': config.key,
     },
-    body: JSON.stringify(brainProvisioningBody(user, opts)),
+    body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(config.timeoutMs ?? 15_000),
   });
   if (!res.ok) {
@@ -121,8 +131,92 @@ export async function provisionBrainUser(
     } catch {
       detail = res.statusText;
     }
-    // Never echo the key or the request.
-    throw new Error(`TSPI Brain provisioning failed (HTTP ${res.status}) ${detail}`.trim());
+    /** Never echo the key or the request. */
+    throw new BrainProvisioningError(
+      res.status,
+      `TSPI Brain provisioning failed (HTTP ${res.status}) ${detail}`.trim(),
+    );
   }
-  return (await res.json()) as BrainProvisioningResult;
+  return (await res.json()) as T;
+}
+
+/** Create or update the Brain user for this chat account (idempotent). */
+export async function provisionBrainUser(
+  user: BrainProvisioningUser,
+  opts: BrainProvisioningOptions,
+  config: BrainProvisioningConfig,
+): Promise<BrainProvisioningResult> {
+  return brainProvisioningCall(config, 'PUT', '', brainProvisioningBody(user, opts));
+}
+
+/** The Brain's view of a user, as its admin routes return it (snake_case wire format). */
+export interface BrainAdminUser {
+  id: string;
+  email: string | null;
+  display_name: string | null;
+  status: 'active' | 'suspended' | 'revoked';
+  platform_roles: string[];
+  row_version: number;
+  chat_user_ids: string[];
+  workos_user_ids: string[];
+  memberships: Array<{
+    clinic_id: string;
+    clinic_code: string;
+    clinic_name: string;
+    role: 'clinic_admin' | 'doctor' | 'clinic_staff';
+    capabilities: string[];
+    status: 'active' | 'suspended' | 'revoked';
+  }>;
+  doctor: {
+    license_number: string | null;
+    license_authority: string | null;
+    license_country: string | null;
+    license_verified: boolean;
+    license_verified_at: string | null;
+  } | null;
+}
+
+export interface BrainAdminDirectory {
+  users: BrainAdminUser[];
+  clinics: Array<{
+    id: string;
+    code: string;
+    name: string;
+    status: string;
+    legacy_ref: string | null;
+  }>;
+  vocabulary: {
+    platform_roles: string[];
+    clinic_roles: Array<'clinic_admin' | 'doctor' | 'clinic_staff'>;
+    capabilities: string[];
+    default_capabilities: Record<'clinic_admin' | 'doctor' | 'clinic_staff', string[]>;
+    user_statuses: string[];
+  };
+}
+
+export interface BrainAdminPatch {
+  actor_chat_user_id: string;
+  status?: 'active' | 'suspended' | 'revoked';
+  platform_roles?: string[];
+  memberships?: Array<{
+    clinic_code: string;
+    role: 'clinic_admin' | 'doctor' | 'clinic_staff';
+    capabilities: string[];
+    status: 'active' | 'suspended' | 'revoked';
+  }>;
+  license_verified?: boolean;
+}
+
+/** Every Brain user, the clinics and the role vocabulary (the chat's admin Users page). */
+export function listBrainAdminUsers(config: BrainProvisioningConfig): Promise<BrainAdminDirectory> {
+  return brainProvisioningCall(config, 'GET', '');
+}
+
+/** Change a chat user's Brain status, roles, memberships or licence verification. */
+export function patchBrainAdminUser(
+  chatUserId: string,
+  patch: BrainAdminPatch,
+  config: BrainProvisioningConfig,
+): Promise<BrainAdminUser> {
+  return brainProvisioningCall(config, 'PATCH', `/${encodeURIComponent(chatUserId)}`, patch);
 }

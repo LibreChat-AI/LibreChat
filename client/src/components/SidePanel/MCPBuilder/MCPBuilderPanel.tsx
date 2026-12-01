@@ -18,6 +18,7 @@ import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import MCPAdminSettings from './MCPAdminSettings';
 import MCPServerDialog from './MCPServerDialog';
 import MCPServerList from './MCPServerList';
+import { isFullPageRoute } from '~/utils';
 import store from '~/store';
 
 export default function MCPBuilderPanel() {
@@ -27,7 +28,7 @@ export default function MCPBuilderPanel() {
    * drawer, or the insights route collapsing it), so only a visible panel
    * releases its catalog ahead of the background warmup schedule */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
-  const panelVisible = sidebarExpanded && !location.pathname.startsWith('/insights');
+  const panelVisible = sidebarExpanded && !isFullPageRoute(location.pathname);
   useEffect(() => {
     if (panelVisible) {
       activateCatalog('mcpServers');

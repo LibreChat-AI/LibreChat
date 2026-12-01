@@ -1,4 +1,9 @@
 import type { AxiosResponse } from 'axios';
+import type {
+  TTspiAdminUserUpdate,
+  TTspiAdminUsersResponse,
+  TTspiAdminUserMutation,
+} from './types/tspi';
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { TFileConfig } from './file-config';
 import type * as t from './types';
@@ -878,6 +883,26 @@ export const getTspiReportPdf = async (reportId: string): Promise<AxiosResponse<
     },
   });
 };
+
+/** TSPI admin Users page: every chat account with its Brain record (chat ADMIN only). */
+export const getTspiAdminUsers = (): Promise<TTspiAdminUsersResponse> =>
+  request.get(endpoints.tspiAdminUsers());
+
+export const updateTspiAdminUser = (
+  userId: string,
+  body: TTspiAdminUserUpdate,
+): Promise<TTspiAdminUserMutation> => request.patch(endpoints.tspiAdminUser(userId), body);
+
+/** Activate (true) or deactivate (false) the account in the chat and the Brain. */
+export const setTspiAdminUserActive = (
+  userId: string,
+  active: boolean,
+): Promise<TTspiAdminUserMutation> =>
+  request.post(`${endpoints.tspiAdminUser(userId)}/${active ? 'activate' : 'deactivate'}`);
+
+/** Delete the chat account and its data; the Brain user is revoked (kept for the audit trail). */
+export const deleteTspiAdminUser = (userId: string): Promise<{ message: string }> =>
+  request.delete(endpoints.tspiAdminUser(userId));
 
 /** The Confirm or Cancel click on a TSPI pending change (M04); never sent to the model. */
 export const decideTspiConfirmation = (
