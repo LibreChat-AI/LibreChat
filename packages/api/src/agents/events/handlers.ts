@@ -1,11 +1,13 @@
 import { logger } from '@librechat/data-schemas';
 import {
   isAgentEventType,
+  SUBSCRIPTION_SHAPES,
   subscriptionCreateSchema,
   subscriptionUpdateSchema,
   SUBSCRIPTION_RUNS_DEFAULT,
 } from 'librechat-data-provider';
 import type {
+  SubscriptionFilterKey,
   SubscriptionIdentity,
   SubscriptionFilters,
   SubscriptionActors,
@@ -139,31 +141,34 @@ interface Shaped {
   watch?: boolean;
 }
 
-/** What a webhook source's subscription is let in by: holding the source's secret. */
-const SOURCE_ACTORS: SubscriptionActors = 'any';
-
 /**
- * What a subscription may set depends on what its connection's provider sends. A webhook
- * source's events are about no item and name nobody, so its subscription narrows on the
- * sender's types alone, follows and gathers nothing, and lets anyone in: holding the source's
- * secret is the trust. A repository host's subscription may not narrow on types, which its
- * events do not have. A setting the provider's events cannot use is refused, not stored.
+ * What a subscription may set depends on what its connection's provider sends, as its shape
+ * says: a filter dimension its events do not carry, an actor rule it does not accept, or bots,
+ * a window or following where its events have no account, burst or item is refused, not
+ * stored. A webhook source's subscription therefore narrows on the sender's types alone,
+ * follows and gathers nothing, and lets anyone in: holding the source's secret is the trust.
  */
 function fits(shaped: Shaped, connection: Connection): void {
-  const set = Object.keys(shaped.filters ?? {});
-  if (connection.provider === 'webhook') {
-    if (
-      set.some((key) => key !== 'types') ||
-      shaped.watch === true ||
-      shaped.window != null ||
-      shaped.bots === true ||
-      (shaped.actors != null && shaped.actors !== SOURCE_ACTORS)
-    ) {
-      throw new Refusal('subscription_invalid');
-    }
-    return;
+  const shape = SUBSCRIPTION_SHAPES[connection.provider];
+  const set = Object.keys(shaped.filters ?? {}) as SubscriptionFilterKey[];
+  if (
+    set.some((key) => !shape.filters.includes(key)) ||
+    (shaped.actors != null && !shape.actors.includes(shaped.actors)) ||
+    (shaped.bots === true && !shape.bots) ||
+    (shaped.window != null && !shape.window) ||
+    (shaped.watch === true && !shape.watch)
+  ) {
+    throw new Refusal('subscription_invalid');
   }
-  if (set.includes('types')) throw new Refusal('subscription_invalid');
+}
+
+/**
+ * The rule a subscription created without one starts on: the deployment's, where the
+ * provider accepts it, or else the first rule the provider accepts.
+ */
+function preferred(connection: Connection, fallback: SubscriptionActors): SubscriptionActors {
+  const { actors } = SUBSCRIPTION_SHAPES[connection.provider];
+  return actors.includes(fallback) ? fallback : (actors[0] ?? fallback);
 }
 
 /** Whether an edit changes anything whose meaning depends on the connection's provider. */
@@ -276,9 +281,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       events(input.events, target);
       fits(input, target);
       const actors =
-        target.provider === 'webhook'
-          ? SOURCE_ACTORS
-          : (input.actors ?? deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
+        input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
       const subscription = await deps.subscriptions.create(req.user.id, { ...input, actors });
       res.status(201).json(subscription);
     }),
@@ -320,12 +323,15 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
 
     connections: handler(async (_req, res) => {
       // The store reads only the caller's side: their tenant's connections, or the tenantless.
+      // Each says what a subscription on it may set, so an editor offers nothing the server
+      // would refuse.
       const connections: ConnectionChoice[] = (await deps.connections.list()).map(
         ({ id, provider, account, status }) => ({
           id,
           provider,
           account: account.name,
           status,
+          shape: SUBSCRIPTION_SHAPES[provider],
         }),
       );
       res.json({ connections });

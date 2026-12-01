@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { SubscriptionShape } from './subscriptions';
 
 /**
  * Providers whose signed deliveries a connection can stand for. `webhook` is a generic source
@@ -87,6 +88,11 @@ export interface ConnectionChoice {
   /** The provider-side account the app is installed on, by name. */
   account: string;
   status: ConnectionStatus;
+  /**
+   * What a subscription on this connection may set. Absent from a server that does not say:
+   * a client then offers what it offered before, a repository host's settings.
+   */
+  shape?: SubscriptionShape;
 }
 
 export interface ConnectionChoicesResponse {

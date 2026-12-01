@@ -14,7 +14,11 @@ import {
   subscriptionTypesSchema,
   SUBSCRIPTION_TYPE_MAX_LENGTH,
   subscriptionFiltersSchema,
+  subscriptionFilterKeys,
+  SUBSCRIPTION_SHAPES,
+  subscriptionActors,
 } from './subscriptions';
+import { connectionProviders } from './connections';
 
 const base = {
   connection: 'conn_1',
@@ -266,5 +270,33 @@ describe('typeHolds', () => {
     expect(typeHolds(['invoice.*'], 'invoice')).toBe(false);
     expect(typeHolds(['invoice.*'], 'my.invoice.paid')).toBe(false);
     expect(typeHolds(['user.created', 'invoice.*'], 'invoice.refunded')).toBe(true);
+  });
+});
+
+describe('what each provider lets a subscription set', () => {
+  it('lists every filter dimension the schema has, once', () => {
+    expect([...subscriptionFilterKeys].sort()).toEqual(
+      Object.keys(subscriptionFiltersSchema.shape).sort(),
+    );
+  });
+
+  it('names a shape for every provider, made only of real dimensions and rules', () => {
+    for (const provider of connectionProviders) {
+      const shape = SUBSCRIPTION_SHAPES[provider];
+      expect(shape).toBeDefined();
+      expect(shape.filters.every((key) => subscriptionFilterKeys.includes(key))).toBe(true);
+      expect(shape.actors.length).toBeGreaterThan(0);
+      expect(shape.actors.every((rule) => subscriptionActors.includes(rule))).toBe(true);
+    }
+  });
+
+  it("keeps a webhook source's subscription to the sender's types, anyone, and nothing else", () => {
+    expect(SUBSCRIPTION_SHAPES.webhook).toEqual({
+      filters: ['types'],
+      actors: ['any'],
+      bots: false,
+      window: false,
+      watch: false,
+    });
   });
 });
