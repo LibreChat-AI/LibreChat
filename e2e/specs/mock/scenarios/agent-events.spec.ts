@@ -81,7 +81,9 @@ test.describe('agent events', () => {
     await expect(region.getByText('This agent is not subscribed to any events.')).toBeVisible();
 
     /** Add: the bound install is offered by its provider and account, one event, instructions. */
-    await region.getByRole('button', { name: 'Add event subscription' }).click();
+    // Added from the agent's Automations section, which starts either kind on this agent.
+    await page.getByTestId('agent-automations').getByTestId('automations-new').click();
+    await page.getByRole('menuitem', { name: 'GitHub' }).click();
     const adding = page.getByRole('dialog', { name: 'Add event subscription' });
     await adding.getByRole('combobox', { name: 'Connection' }).click();
     await adding.getByRole('option', { name: `GitHub · ${ACCOUNT}` }).click();
