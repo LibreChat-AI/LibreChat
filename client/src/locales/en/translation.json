@@ -4548,7 +4548,7 @@
   "com_ui_events_hook_active": "Webhook on {{0}}",
   "com_ui_events_hook_pending": "Webhook on {{0}} is being made",
   "com_ui_events_hook_failed": "Webhook on {{0}} failed: {{1}}",
-  "com_ui_events_hook_error_forbidden": "the token may not manage its webhooks",
+  "com_ui_events_hook_error_forbidden": "the token may not make or change its webhooks (a fine-grained token needs Webhooks: read and write)",
   "com_ui_events_hook_error_missing": "not found, or the token cannot see it",
   "com_ui_events_hook_error_credential": "GitHub no longer accepts the token",
   "com_ui_events_hook_error_limited": "GitHub is limiting requests; it is tried again later",

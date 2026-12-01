@@ -29,8 +29,6 @@ export interface TokenRepository {
   id: number;
   name: string;
   url?: string;
-  /** Whether the token's account administers it, so it may manage its webhooks. */
-  admin: boolean;
 }
 
 /** One webhook GitHub holds on a repository or an organization. */
@@ -183,14 +181,12 @@ export function createTokenClient(
       if (!isRecord(found) || !isId(found.id) || typeof found.full_name !== 'string') {
         throw new GitHubError('upstream', response.status);
       }
-      const permissions = isRecord(found.permissions) ? found.permissions : {};
       return {
         ok: true,
         value: {
           id: found.id,
           name: found.full_name,
           ...(typeof found.html_url === 'string' && { url: found.html_url }),
-          admin: permissions.admin === true,
         },
       };
     },

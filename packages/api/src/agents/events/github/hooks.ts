@@ -323,17 +323,22 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
     for (const target of targets) {
       const read = readTarget(target);
       if (read == null) return 'missing';
-      if (read.name != null) {
-        const repo = await ask(() => client.repository(held.token, target));
-        if (!repo.ok) return repo.error === 'unavailable' ? 'unavailable' : toRefusal(repo.error);
-        if (!repo.value.admin) return 'forbidden';
-        continue;
-      }
-      // An organization's webhooks can be listed only by who may manage them.
+      // Whether the token may manage a target's webhooks is asked of the webhooks themselves:
+      // listing them needs what managing them needs (a fine-grained token's Webhooks permission,
+      // or a classic token's `admin:repo_hook` / `admin:org_hook`). A repository's own
+      // `permissions.admin` is a different grant, Administration, which a token scoped to
+      // webhooks does not hold. A token that may read but not write them is told when its
+      // webhook is made, as that webhook's `forbidden`.
       const listed = await ask(() => client.hooks(held.token, target));
-      if (!listed.ok) {
-        return listed.error === 'unavailable' ? 'unavailable' : toRefusal(listed.error);
+      if (listed.ok) continue;
+      if (listed.error === 'unavailable') return 'unavailable';
+      // GitHub answers 404 both for no such repository and for webhooks the token may not see.
+      if (listed.error === 'missing' && read.name != null) {
+        const repo = await ask(() => client.repository(held.token, target));
+        if (repo.ok) return 'forbidden';
+        return repo.error === 'unavailable' ? 'unavailable' : toRefusal(repo.error);
       }
+      return toRefusal(listed.error);
     }
     return 'ok';
   }
