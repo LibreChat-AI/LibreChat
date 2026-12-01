@@ -35,6 +35,7 @@ export interface SharedFileSnapshot {
 }
 
 export interface ISharedLink {
+  __v?: number;
   _id?: Types.ObjectId;
   conversationId: string;
   title?: string;

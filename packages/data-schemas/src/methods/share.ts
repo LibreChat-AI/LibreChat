@@ -486,10 +486,16 @@ function showsConfiguredSender(message: t.IMessage): boolean {
 async function persistBackfilledSnapshots(
   SharedLink: Model<t.ISharedLink>,
   filter: FilterQuery<t.ISharedLink>,
+  version: number | undefined,
   fileSnapshots: t.SharedFileSnapshot[],
 ): Promise<t.SharedFileSnapshot[]> {
   const result = await SharedLink.updateOne(
-    { ...filter, fileSnapshots: { $exists: false }, snapshotFiles: { $ne: false } },
+    {
+      ...filter,
+      __v: version ?? { $exists: false },
+      fileSnapshots: { $exists: false },
+      snapshotFiles: { $ne: false },
+    },
     { $set: { fileSnapshots } },
     { timestamps: false },
   );
@@ -1276,7 +1282,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           path: 'messages',
           select: `${CLIENT_MESSAGE_SELECT.replace(' -privateTextTokens', '')} +privateTextTokens`,
         })
-        .select(includeSpec ? '-__v +spec' : '-__v')
+        .select(includeSpec ? '+spec' : '')
         .lean()) as (t.ISharedLink & { messages: t.IMessage[] }) | null;
 
       if (!share?.conversationId) {
@@ -1375,7 +1381,12 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       }
 
       if (shouldPersistFileSnapshots) {
-        await persistBackfilledSnapshots(SharedLink, { _id: share._id }, fileSnapshots ?? []);
+        await persistBackfilledSnapshots(
+          SharedLink,
+          { _id: share._id },
+          share.__v,
+          fileSnapshots ?? [],
+        );
       } else if (
         shouldPersistEnrichedDeliveryPaths &&
         share._id != null &&
@@ -1984,6 +1995,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const fileSnapshots = await persistBackfilledSnapshots(
         SharedLink,
         { shareId },
+        share.__v,
         await buildFileSnapshots(mongoose, messages, share.user),
       );
 

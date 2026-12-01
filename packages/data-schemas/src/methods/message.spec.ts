@@ -5,6 +5,7 @@ import {
   backgroundResultMetadata,
   Constants,
   RetentionMode,
+  ResourceType,
   EModelEndpoint,
   Tools,
   MCP_APP_MIME_TYPE,
@@ -19,6 +20,7 @@ import {
 } from './message';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { MAX_MCP_APP_MESSAGE_BSON_BYTES } from './appSnapshots';
+import { createConversationRetention } from './retention';
 import { createShareMethods } from './share';
 import { createModels } from '../models';
 import logger from '~/config/winston';
@@ -242,6 +244,89 @@ describe('Message Operations', () => {
     expect(await records.indexes()).toContainEqual(
       expect.objectContaining({ key: { expiredAt: 1 }, expireAfterSeconds: 0 }),
     );
+  });
+
+  it('aligns existing deletion records when a permanent conversation becomes temporary', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    const messageId = uuidv4();
+    await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
+    const records = mongoose.connection.collection('messageDeletionJournal');
+    expect(await records.findOne(scope)).not.toHaveProperty('expiredAt');
+    const deadline = await createConversationRetention(mongoose).stampForcedRetention(
+      { userId: scope.user, interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } },
+      scope,
+    );
+    expect(deadline).toBeInstanceOf(Date);
+    expect(await records.findOne(scope)).toMatchObject({ expiredAt: deadline });
+  });
+
+  it('retries the last permission sweep after a target link has already disappeared', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    const messageId = uuidv4();
+    const row = await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+    const share = await mongoose.models.SharedLink.create({
+      ...scope,
+      shareId: uuidv4(),
+      targetMessageId: messageId,
+      messages: [row._id],
+    });
+    const acl = mongoose.models.AclEntry;
+    const grant = { resourceId: share._id, resourceType: ResourceType.SHARED_LINK };
+    const remove = acl.collection.deleteMany.bind(acl.collection);
+    const spy = jest
+      .spyOn(acl.collection, 'deleteMany')
+      .mockImplementationOnce(async (...args) => {
+        const result = await remove(...args);
+        await acl.collection.insertOne({ ...grant, principalType: 'public' });
+        return result;
+      })
+      .mockRejectedValueOnce(new Error('interrupted final sweep'));
+    const { deleteMessage } = createMessageMethods(mongoose);
+    try {
+      await expect(deleteMessage({ ...scope, messageId })).rejects.toThrow(
+        'interrupted final sweep',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await mongoose.models.SharedLink.exists({ _id: share._id })).toBeNull();
+    expect(await acl.exists(grant)).toBeTruthy();
+    await deleteMessage({ ...scope, messageId });
+    expect(await acl.exists(grant)).toBeNull();
+  });
+
+  it('cannot restore a deleted file from a legacy backfill already in progress', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const scope = { user: String(user), conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    const file_id = uuidv4();
+    await mongoose.models.File.collection.insertOne({ user, file_id, source: 'local' });
+    const root = await Message.create({
+      ...scope,
+      messageId: 'root',
+      parentMessageId: Constants.NO_PARENT,
+      files: [{ file_id }],
+    });
+    const child = await Message.create({ ...scope, messageId: 'child', parentMessageId: 'root' });
+    const shareId = uuidv4();
+    await mongoose.models.SharedLink.collection.insertOne({
+      ...scope,
+      shareId,
+      messages: [root._id, child._id],
+    });
+    const shares = createShareMethods(mongoose);
+    const preflight = jest.fn(async () => {
+      await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'root' });
+    });
+    await shares.getSharedMessages(shareId, undefined, { preflight });
+    expect(preflight).toHaveBeenCalledTimes(1);
+    expect(await shares.backfillSharedLinkFiles(shareId, file_id)).toBeNull();
+    expect(await mongoose.models.SharedLink.findOne({ shareId })).toMatchObject({
+      fileSnapshots: [],
+    });
   });
 
   it('finishes deletion if a shared link disappears during grant repair', async () => {

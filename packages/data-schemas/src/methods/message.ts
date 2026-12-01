@@ -18,6 +18,7 @@ import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/ret
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
 import { prepareSubagentContentDeletion } from './subagentContent';
+import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { createCheckpointWriter } from './checkpointPublication';
 import { sharedFileIds, getMessagesUpToTarget } from './share';
@@ -27,6 +28,7 @@ import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { tenantStorage } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
+import { historyLeaseKey } from '~/utils/lease';
 import logger from '~/config/winston';
 
 /** Simple UUID v4 regex to replace zod validation */
@@ -4537,7 +4539,7 @@ export function createMessageMethods(
       },
     ];
     const journal = deletionJournal(mongoose, scope);
-    const entry = stored ? null : await journal.read(messageId);
+    const entry = stored && !interrupted ? null : await journal.read(messageId);
     const row =
       stored ??
       (entry?.source && !entry.done ? { _id: entry.source, parentMessageId: entry.parent } : null);
@@ -4564,6 +4566,15 @@ export function createMessageMethods(
         ? ('agent_history_locked' as const)
         : ('conversation_busy' as const);
     }
+    // A publisher either committed before this update and appears in the checkpoint
+    // scan, or its message-level compare-and-set can no longer match.
+    await withoutMeiliIndexing(
+      Message.updateMany(
+        { 'checkpointReservation.scope': historyLeaseKey(user, conversationId) },
+        { $unset: { checkpointReservation: 1 } },
+        { timestamps: false },
+      ),
+    );
     const checkpoints = await Message.find({
       ...scope,
       $or: [{ summary: { $type: 'string', $ne: '' } }, { 'content.type': 'summary' }],
@@ -4577,10 +4588,23 @@ export function createMessageMethods(
         return 'compaction_history_locked' as const;
       }
     }
+    const edge = await journal.resolve(messageId, parentMessageId);
+    const parent = edge.deleted ? parentMessageId : (edge.parent ?? parentMessageId);
+    await fence?.();
+    await journal.mark(messageId, parent, row._id, expires);
+    const retention = await Conversation.findOne(scope)
+      .select('expiredAt +retentionDeadline')
+      .lean<Pick<IConversation, 'expiredAt' | 'retentionDeadline'>>();
+    const deadline = retention?.expiredAt ?? retention?.retentionDeadline;
+    if (deadline && (!expires || deadline < expires)) await journal.expire(deadline);
     const targets = await Share.distinct('_id', { ...scope, targetMessageId: messageId });
-    if (targets.length) {
-      await createAclEntryMethods(mongoose).deleteSharedLinkAclEntries(targets.map(String));
+    const removed = [...new Set([...(entry?.shares ?? []), ...targets.map(String)])];
+    if (removed.length) {
+      if (targets.length) await journal.rememberShares(messageId, targets.map(String));
+      const acl = createAclEntryMethods(mongoose);
+      await acl.deleteSharedLinkAclEntries(removed);
       await Share.deleteMany({ ...scope, targetMessageId: messageId, _id: { $in: targets } });
+      await acl.deleteSharedLinkAclEntries(removed);
     }
     const children = await Message.distinct('_id', { ...scope, parentMessageId: messageId });
     const links = await Share.find({ ...scope, messages: { $in: [row._id, ...children] } })
@@ -4613,6 +4637,7 @@ export function createMessageMethods(
           targetMessageId: link.targetMessageId ?? null,
         },
         {
+          $inc: { __v: 1 },
           $set: { messages: surviving.map((item) => item._id), fixedMessageSet: true },
           $pull: { fileSnapshots: { file_id: { $nin: retained } } },
         },
@@ -4641,10 +4666,6 @@ export function createMessageMethods(
         { timestamps: false },
       );
     }
-    const edge = await journal.resolve(messageId, parentMessageId);
-    const parent = edge.deleted ? parentMessageId : (edge.parent ?? parentMessageId);
-    await fence?.();
-    await journal.mark(messageId, parent, row._id, expires);
     await mongoose.models.Conversation.updateOne(
       scope,
       {

@@ -9,13 +9,16 @@ type Entry = {
   user: string;
   conversationId: string;
   source?: Types.ObjectId;
+  shares?: string[];
   expiredAt?: Date;
   done?: boolean;
   parent?: string;
 };
 type Journal = {
   ensureExpiration(): Promise<void>;
+  expire(deadline: Date, session?: ClientSession): Promise<void>;
   mark(id: string, parent: string, source: Types.ObjectId, expiredAt?: Date | null): Promise<void>;
+  rememberShares(id: string, shares: string[]): Promise<void>;
   read(id: string): Promise<Entry | null>;
   finish(id: string): Promise<void>;
   resolve(
@@ -50,6 +53,16 @@ export function deletionJournal(mongoose: Store, scope: Scope): Journal {
       }
       await ready;
     },
+    async expire(deadline, session) {
+      const prefix = JSON.stringify(partition).slice(0, -1) + ',';
+      const filter = {
+        _id: { $gte: prefix, $lt: prefix + '\uffff' },
+        $or: [{ expiredAt: { $exists: false } }, { expiredAt: { $gt: deadline } }],
+      };
+      if (!(await records.findOne(filter, { projection: { _id: 1 } }))) return;
+      await this.ensureExpiration();
+      await records.updateMany(filter, { $set: { expiredAt: deadline } }, { session });
+    },
     async mark(
       id: string,
       parent: string,
@@ -70,9 +83,12 @@ export function deletionJournal(mongoose: Store, scope: Scope): Journal {
         { upsert: true },
       );
     },
+    async rememberShares(id, shares) {
+      await records.updateOne({ _id: key(id) }, { $addToSet: { shares: { $each: shares } } });
+    },
     read: (id: string) => records.findOne({ _id: key(id) }),
     async finish(id: string) {
-      await records.updateOne({ _id: key(id) }, { $set: { done: true } });
+      await records.updateOne({ _id: key(id) }, { $set: { done: true }, $unset: { shares: 1 } });
     },
     async resolve(id: string, parent?: string | null, session?: ClientSession) {
       const ids = [key(id)];
