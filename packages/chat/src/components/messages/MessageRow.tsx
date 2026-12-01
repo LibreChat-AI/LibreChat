@@ -1,5 +1,5 @@
 import { Zap } from 'lucide-react';
-import { cn, useLocalize } from '@librechat/client';
+import { cn } from '@librechat/client';
 import { ContentTypes } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode, ReactElement } from 'react';
@@ -111,7 +111,6 @@ export default function MessageRow({
   showAuthor = false,
   outlined = false,
 }: MessageRowProps): ReactElement {
-  const localize = useLocalize();
   const { renderFiles } = useMessagesHost();
   const renderPlaygroundGap = usePlaygroundGap();
   const { rowRef, reach } = useOffscreenRow(useWidenedRow());
@@ -233,9 +232,6 @@ export default function MessageRow({
           <div className={cn('w-full', isUserSide && ['flex justify-end', NAV_CLEARANCE.pad])}>
             <RowReachProvider reach={reach}>{footer}</RowReachProvider>
           </div>
-          {message?.playgroundOrigin && (
-            <small className="text-text-secondary">{localize('com_ui_playground_manual')}</small>
-          )}
           {message && renderPlaygroundGap?.(message)}
         </div>
       </div>

@@ -12,7 +12,6 @@ export type PlaygroundSession = {
     revision: string | null;
   };
   focusId?: string;
-  focusEdit?: boolean;
   leaving?: boolean;
   navigate?: () => void;
   saving?: boolean;

@@ -392,7 +392,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   return (
     <div className="group visible flex justify-center gap-0.5 self-end focus-within:outline-hidden lg:justify-start">
       {/* Text to Speech */}
-      {!error && !isActiveStreamingMessage && speechText.length > 0 && (
+      {!renderPlaygroundGap && !error && !isActiveStreamingMessage && speechText.length > 0 && (
         <MessageAudioSlot
           index={index}
           isLast={isLast}
@@ -427,20 +427,17 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
       )}
 
       {/* Edit Button */}
-      {!isSubagentThreadReadOnly &&
-        !renderPlaygroundGap &&
-        isEditableEndpoint &&
-        !message.playgroundOrigin &&
-        !hideEditButton && (
-          <HoverButton
-            id={`edit-${message.messageId}`}
-            onClick={onEdit}
-            title={localize('com_ui_edit')}
-            icon={icons.edit}
-            isActive={isEditing}
-            isLast={isLast}
-          />
-        )}
+      {!isSubagentThreadReadOnly && isEditableEndpoint && !hideEditButton && (
+        <HoverButton
+          id={`edit-${message.messageId}`}
+          disabled={editingPlayground}
+          onClick={onEdit}
+          title={localize('com_ui_edit')}
+          icon={icons.edit}
+          isActive={isEditing}
+          isLast={isLast}
+        />
+      )}
 
       {/* Regenerate Button: mounted for as long as the row has a rerun to offer, and concealed
           while a run is in flight. Every row loses and regains its rerun together when a run
@@ -471,7 +468,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           dataTestId={isLast ? 'continue-generation-button' : undefined}
         />
       )}
-      {canRate || canDelete ? (
+      {!renderPlaygroundGap && (canRate || canDelete ? (
         menu
       ) : (
         <OptionalMenu
@@ -481,8 +478,9 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           conversationId={conversation.conversationId ?? undefined}
           isLast={isLast}
         />
-      )}
-      {confirmDelete &&
+      ))}
+      {!renderPlaygroundGap &&
+        confirmDelete &&
         canDelete &&
         !deleteReason &&
         renderDeleteDialog?.({

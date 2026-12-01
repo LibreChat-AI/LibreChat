@@ -37,7 +37,7 @@ test('playground preserves the editor and composer drafts after a write conflict
   const editor = page.getByRole('form', { name: 'Insert message' });
   await editor.getByRole('radio', { name: 'Assistant' }).click();
   await editor.getByRole('textbox').fill('Manually added text');
-  const save = editor.getByRole('button', { name: 'Insert message' });
+  const save = editor.getByRole('button', { name: 'Save' });
   const conflict = page.waitForResponse(
     (response) => response.url().includes('/api/messages/playground/') && response.status() === 409,
   );
@@ -205,13 +205,14 @@ test('inserting an assistant turn submits the selected gap without a generation 
   const request = page.waitForRequest(
     (request) => request.method() === 'POST' && request.url().includes('/api/messages/playground/'),
   );
-  await editor.getByRole('button', { name: 'Insert message' }).click();
+  await editor.getByRole('button', { name: 'Save' }).click();
   expect((await request).postDataJSON()).toEqual({
     requestId: expect.any(String),
     revision: null,
     action: 'insert',
     parentMessageId: parent,
     role: 'assistant',
+    selection: expect.objectContaining({ endpoint: 'Mock Provider A', model: 'mock-model-a' }),
     text: 'Keep the route under five miles.',
   });
   await expect(editor).toHaveCount(0);

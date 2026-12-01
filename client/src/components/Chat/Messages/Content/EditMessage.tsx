@@ -1,4 +1,6 @@
+import type { ComponentPropsWithoutRef, ReactNode, Ref } from 'react';
 import { useRef, useEffect, useCallback, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { useForm } from 'react-hook-form';
 import { findRerunParent } from '@librechat/chat';
 import { Alert, Button, TextareaAutosize } from '@librechat/client';
@@ -6,6 +8,7 @@ import { Container, NAV_CLEARANCE } from '@librechat/chat/components';
 import { useUpdateMessageMutation } from 'librechat-data-provider/react-query';
 import type { TEditProps } from '~/common';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
+import { activePlayground } from '~/components/Chat/Playground/state';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { cn, isSubmittableMessage } from '~/utils';
 import { useLocalize } from '~/hooks';
@@ -36,7 +39,9 @@ const EditMessage = ({
    *  user turn behind it — chained onto another model turn, or left at the root by an
    *  import — has none. The action is withheld rather than offered and silently
    *  refused, the footer says why, and Save still applies. */
-  const canRerun = isUserTurn || findRerunParent(getMessages(), parentMessageId) != null;
+  const playground = useAtomValue(activePlayground) === conversationId;
+  const canRerun =
+    !playground && (isUserTurn || findRerunParent(getMessages(), parentMessageId) != null);
   /** The files the rerun will carry. Removing one only shapes the new version of the turn: the
    *  message as it was keeps its files on its own branch, and nothing is deleted. */
   const [keptFiles, setKeptFiles] = useState(message.files);
@@ -227,7 +232,7 @@ const EditMessage = ({
         isUserTurn || !canRerun ? 'com_ui_unsaved_changes' : 'com_ui_rerun_discards_changes',
       );
     }
-    if (!canRerun) {
+    if (!canRerun && !playground) {
       return localize('com_ui_rerun_needs_user_turn');
     }
     return '';
@@ -248,79 +253,44 @@ const EditMessage = ({
 
   return (
     <Container message={message}>
-      <section
-        aria-label={localize('com_ui_edit_message')}
-        className={cn('mt-2 flex w-full flex-col gap-2', NAV_CLEARANCE.pad)}
-      >
-        {saveError && <Alert variant="error">{localize('com_ui_save_message_error')}</Alert>}
-        {isUserTurn && (
-          <EditFiles
-            files={keptFiles ?? []}
-            onRemove={removeFile}
-            onEmpty={focusEditor}
-            disabled={isSubmitting || updateMessageMutation.isLoading}
-          />
-        )}
-        <TextareaAutosize
-          focusOutline="hidden"
-          {...registerProps}
-          ref={(e) => {
-            ref(e);
-            textAreaRef.current = e;
-          }}
-          onKeyDown={handleKeyDown}
-          data-testid="message-text-editor"
-          className={cn(
-            'message-editor-text max-h-[65vh] min-h-24 w-full resize-y whitespace-pre-wrap',
-            'border-border-medium bg-surface-tertiary-alt rounded-lg border break-words',
-            'text-text-primary px-3 py-2 text-start',
-            'disabled:opacity-50 md:max-h-[75vh]',
-          )}
-          aria-label={localize('com_ui_message_input')}
-          aria-keyshortcuts={
-            canRerun
-              ? 'Control+Enter Meta+Enter Control+S Meta+S Escape'
-              : 'Control+S Meta+S Escape'
-          }
-          disabled={isSubmitting || updateMessageMutation.isLoading}
-          dir={chatDirection}
-        />
-        {/* The actions wrap rather than hold one unbreakable row: on a 320px assistant
-            turn the identity column and page padding leave less width than the three
-            English labels need, and a translated label needs more still. */}
-        <footer className="flex flex-wrap items-center justify-between gap-2">
-          <span
-            className="text-text-secondary line-clamp-2 min-w-0 flex-1 text-xs"
-            aria-live="polite"
-          >
-            {getStatusMessage()}
-          </span>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => enterEdit(true)}
-              disabled={updateMessageMutation.isLoading}
-            >
-              {localize('com_ui_cancel')}
-            </Button>
-            <Button
-              ref={saveButtonRef}
-              size="sm"
-              variant="outline"
-              disabled={
-                isSubmitting ||
-                updateMessageMutation.isLoading ||
-                !isDirty ||
-                !isValid ||
-                filesRemoved
-              }
-              onClick={handleSubmit(updateMessage)}
-            >
-              {updateMessageMutation.isLoading
-                ? localize('com_ui_saving')
-                : localize('com_ui_save')}
-            </Button>
+      <EditorSurface
+        label={localize('com_ui_edit_message')}
+        header={
+          <>
+            {saveError && <Alert variant="error">{localize('com_ui_save_message_error')}</Alert>}
+            {isUserTurn && (
+              <EditFiles
+                files={keptFiles ?? []}
+                onRemove={removeFile}
+                onEmpty={focusEditor}
+                disabled={isSubmitting || updateMessageMutation.isLoading}
+              />
+            )}
+          </>
+        }
+        status={getStatusMessage()}
+        fieldRef={(e) => {
+          ref(e);
+          textAreaRef.current = e;
+        }}
+        saveButtonRef={saveButtonRef}
+        textarea={{
+          ...registerProps,
+          onKeyDown: handleKeyDown,
+          dir: chatDirection,
+          disabled: isSubmitting || updateMessageMutation.isLoading,
+          'aria-keyshortcuts': canRerun
+            ? 'Control+Enter Meta+Enter Control+S Meta+S Escape'
+            : 'Control+S Meta+S Escape',
+        }}
+        saving={updateMessageMutation.isLoading}
+        saveDisabled={
+          isSubmitting || updateMessageMutation.isLoading || !isDirty || !isValid || filesRemoved
+        }
+        onCancel={() => enterEdit(true)}
+        onSave={handleSubmit(updateMessage)}
+        action={
+          <>
             {/* A rerun with no edits is a first-class action, not a mistake: a cancelled
                 or failed response, or a backend restarted on different parameters, has
                 to be reissued byte-for-byte. Validity gates only an edited USER draft,
@@ -344,12 +314,92 @@ const EditMessage = ({
                   ? localize('com_ui_update_rerun')
                   : localize('com_ui_rerun')}
               </Button>
-            )}
-          </div>
-        </footer>
-      </section>
+            )}{' '}
+          </>
+        }
+      />
     </Container>
   );
 };
 
 export default EditMessage;
+
+type Props = {
+  label: string;
+  role?: 'form';
+  header?: ReactNode;
+  status?: ReactNode;
+  action?: ReactNode;
+  fieldRef: Ref<HTMLTextAreaElement>;
+  saveButtonRef?: Ref<HTMLButtonElement>;
+  textarea: Omit<ComponentPropsWithoutRef<typeof TextareaAutosize>, 'aria-label' | 'aria-labelledby'>;
+  saving: boolean;
+  saveDisabled: boolean;
+  onCancel: () => void;
+  onSave: () => void;
+};
+
+export function EditorSurface({
+  label,
+  role,
+  header,
+  status,
+  action,
+  fieldRef,
+  saveButtonRef,
+  textarea,
+  saving,
+  saveDisabled,
+  onCancel,
+  onSave,
+}: Props) {
+  const localize = useLocalize();
+  return (
+    <section
+      aria-label={label}
+      role={role}
+      className={cn('mt-2 flex w-full flex-col gap-2', NAV_CLEARANCE.pad)}
+    >
+      {header}
+      <TextareaAutosize
+        focusOutline="hidden"
+        {...textarea}
+        ref={fieldRef}
+        data-testid="message-text-editor"
+        className={cn(
+          'message-editor-text max-h-[65vh] min-h-24 w-full resize-y whitespace-pre-wrap',
+          'border-border-medium bg-surface-tertiary-alt rounded-lg border break-words',
+          'text-text-primary px-3 py-2 text-start',
+          'disabled:opacity-50 md:max-h-[75vh]',
+        )}
+        aria-label={localize('com_ui_message_input')}
+      />
+      {/* The actions wrap rather than hold one unbreakable row: on a 320px assistant
+            turn the identity column and page padding leave less width than the three
+            English labels need, and a translated label needs more still. */}
+      <footer className="flex flex-wrap items-center justify-between gap-2">
+        <span
+          className="text-text-secondary line-clamp-2 min-w-0 flex-1 text-xs"
+          aria-live="polite"
+        >
+          {status}
+        </span>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button size="sm" variant="outline" onClick={onCancel} disabled={saving}>
+            {localize('com_ui_cancel')}
+          </Button>
+          <Button
+            ref={saveButtonRef}
+            size="sm"
+            variant="outline"
+            disabled={saveDisabled}
+            onClick={onSave}
+          >
+            {saving ? localize('com_ui_saving') : localize('com_ui_save')}
+          </Button>
+          {action}
+        </div>
+      </footer>
+    </section>
+  );
+}

@@ -18,10 +18,12 @@ export default function Gap({
   message,
   conversationId,
   state,
+  selection,
 }: {
   message: TMessage;
   conversationId: string;
   state: PlaygroundState;
+  selection?: Extract<PlaygroundChange, { action: 'insert' }>['selection'];
 }) {
   const setSession = useSetAtom(playgroundSession);
   const store = useStore();
@@ -41,24 +43,19 @@ export default function Gap({
   const client = useQueryClient();
   const { showToast } = useToastContext();
   const trigger = useRef<HTMLButtonElement>(null);
-  const correct = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (session?.focusId !== message.messageId || !trigger.current) return;
-    const target = session.focusEdit ? correct.current : trigger.current;
-    target?.focus({ preventScroll: true });
+    trigger.current.focus({ preventScroll: true });
     setSession((current) =>
       current?.focusId === message.messageId ? { ...current, focusId: undefined } : current,
     );
-  }, [message.messageId, session?.focusId, session?.focusEdit, setSession]);
+  }, [message.messageId, session?.focusId, setSession]);
   const key = [QueryKeys.playground, conversationId];
   const editor = session?.editor?.id === message.messageId ? session.editor : undefined;
-  const manual = message.playgroundOrigin === true;
   const covered = state?.covered.includes(message.messageId);
   const reason = state?.reason;
   const refusalCode = reason ?? (covered ? 'compaction_history_locked' : undefined);
   const refusal = refusalCode && localize(playgroundReason(refusalCode));
-  const correctionLocked =
-    editor?.action === 'correct' && state?.shared.includes(message.messageId);
   const { mutate } = useMutation<{ messageId: string }, unknown, PlaygroundChange>({
     mutationKey: [MutationKeys.changePlayground, conversationId],
     mutationFn: (change) => dataService.changePlayground(conversationId, change),
@@ -82,7 +79,6 @@ export default function Gap({
           ? {
               conversationId,
               focusId: refreshed ? messageId : undefined,
-              focusEdit: change.action === 'correct',
             }
           : current,
       );
@@ -129,20 +125,14 @@ export default function Gap({
     },
   });
   if (!editor && (covered || reason)) return null;
-  const start = (action: 'insert' | 'correct') => {
+  const start = () => {
     if (editing) return;
-    const draft =
-      action === 'correct'
-        ? {
-            role: message.isCreatedByUser ? ('user' as const) : ('assistant' as const),
-            text: message.text ?? '',
-          }
-        : { role: 'user' as const, text: '' };
+    const draft = { role: 'user' as const, text: '' };
     setSession({
       conversationId,
       editor: {
         id: message.messageId,
-        action,
+        action: 'insert',
         original: draft,
         draft,
         revision: state.revision,
@@ -150,9 +140,6 @@ export default function Gap({
       },
     });
   };
-  const rows = editor
-    ? client.getQueryData<TMessage[]>([QueryKeys.messages, conversationId])
-    : undefined;
   return (
     <div className="w-full">
       <div className="flex justify-center">
@@ -164,51 +151,37 @@ export default function Gap({
             size="sm"
             variant="ghost"
             disabled={editing}
-            onClick={() => start('insert')}
+            onClick={start}
           >
             {localize('com_ui_playground_insert')}
           </Button>
-          {manual && (
-            <Button
-              ref={correct}
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={editing}
-              onClick={() => start('correct')}
-            >
-              {localize('com_ui_edit')}
-            </Button>
-          )}
         </div>
       </div>
       <Reveal>
         {session && editor ? (
           <Editor
             draft={editor.draft}
-            replies={rows?.filter((row) => row.parentMessageId === message.messageId).length ?? 0}
-            correcting={editor.action === 'correct'}
             saving={!!session.saving}
-            reason={correctionLocked ? localize('com_ui_playground_shared') : refusal}
+            reason={refusal}
             onCancel={() => {
               setSession({ conversationId });
-              const button = editor.action === 'correct' ? correct : trigger;
-              requestAnimationFrame(() => button.current?.focus({ preventScroll: true }));
+              requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
             }}
             onChange={(draft) => setSession({ ...session, editor: { ...editor, draft } })}
             onSave={() => {
-              if (session.saving || correctionLocked || refusal) return;
+              if (session.saving || refusal) return;
               setSession({ ...session, saving: true });
               const fields = {
                 ...editor.draft,
                 revision: editor.revision,
                 requestId: editor.requestId,
               };
-              mutate(
-                editor.action === 'insert'
-                  ? { ...fields, action: 'insert', parentMessageId: message.messageId }
-                  : { ...fields, action: 'correct', messageId: message.messageId },
-              );
+              mutate({
+                ...fields,
+                action: 'insert',
+                parentMessageId: message.messageId,
+                ...(editor.draft.role === 'assistant' && selection && { selection }),
+              });
             }}
           />
         ) : null}
