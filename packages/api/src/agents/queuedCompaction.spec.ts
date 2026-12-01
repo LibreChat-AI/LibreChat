@@ -1,5 +1,6 @@
+import { Run } from '@librechat/agents';
+import { queueCompaction, resolveCompactionCapabilities } from './queuedCompaction';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
-import { queueCompaction } from './queuedCompaction';
 
 const conversationId = 'compaction-conversation';
 const providerExecutionId = 'owner-segment';
@@ -24,6 +25,31 @@ async function createHarness() {
   };
   return { ...params, createdAt, params };
 }
+
+describe('resolveCompactionCapabilities', () => {
+  it('advertises both actions by default with the pinned SDK', () => {
+    expect(resolveCompactionCapabilities(undefined)).toEqual({
+      compactionEnabled: true,
+      queuedCompactionEnabled: true,
+    });
+  });
+
+  it('disables both actions when summarization is disabled', () => {
+    expect(resolveCompactionCapabilities({ summarization: { enabled: false } })).toEqual({
+      compactionEnabled: false,
+      queuedCompactionEnabled: false,
+    });
+  });
+
+  it('keeps standalone compaction available without SDK queue support', () => {
+    const sdk: { supportsQueuedCompaction?: boolean } = Run;
+    jest.replaceProperty(sdk, 'supportsQueuedCompaction', undefined);
+    expect(resolveCompactionCapabilities(undefined)).toEqual({
+      compactionEnabled: true,
+      queuedCompactionEnabled: false,
+    });
+  });
+});
 
 describe('queueCompaction', () => {
   it('rejects an owner, tenant, epoch, or ACL mismatch without arming the job', async () => {

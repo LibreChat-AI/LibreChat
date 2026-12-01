@@ -1,5 +1,6 @@
 import { Run } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import type { SteerRunContext } from './steering/request';
@@ -17,6 +18,16 @@ const sdkRun: typeof Run & { supportsQueuedCompaction?: boolean } = Run;
 
 export function supportsQueuedCompaction(): boolean {
   return sdkRun.supportsQueuedCompaction === true;
+}
+
+export function resolveCompactionCapabilities(
+  appConfig: Pick<AppConfig, 'summarization'> | undefined,
+): { compactionEnabled: boolean; queuedCompactionEnabled: boolean } {
+  const compactionEnabled = appConfig?.summarization?.enabled !== false;
+  return {
+    compactionEnabled,
+    queuedCompactionEnabled: compactionEnabled && supportsQueuedCompaction(),
+  };
 }
 
 export function createQueuedCompactionControl({
