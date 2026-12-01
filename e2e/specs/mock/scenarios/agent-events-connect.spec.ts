@@ -109,7 +109,12 @@ test.describe('connecting an account for agent events from the app', () => {
         'No account is connected to send events yet. Connect one so agents can be subscribed.',
       ),
     ).toBeVisible();
-    await expect(region.getByRole('button', { name: 'Add event subscription' })).toHaveCount(0);
+    /** New automation offers no event provider while nothing is connected. */
+    const create = page.getByTestId('agent-automations').getByTestId('automations-new');
+    await create.click();
+    await expect(page.getByRole('menuitem', { name: 'Schedule' })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'GitHub' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await region.getByRole('button', { name: 'Manage connections' }).click();
     const dialog = page.getByRole('dialog', { name: 'Connections' });
     await expect(dialog.getByText('Nothing is connected yet.')).toBeVisible();
@@ -150,7 +155,9 @@ test.describe('connecting an account for agent events from the app', () => {
     /** Back where the manager left from, the agent can now be subscribed. */
     await page.goto(back);
     const again = await openEvents(page, name);
-    await expect(again.getByRole('button', { name: 'Add event subscription' })).toBeVisible();
+    await page.getByTestId('agent-automations').getByTestId('automations-new').click();
+    await expect(page.getByRole('menuitem', { name: 'GitHub' })).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(again.getByText('This agent is not subscribed to any events.')).toBeVisible();
 
     /** Removing asks first, and says what would stop. */
