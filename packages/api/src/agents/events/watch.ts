@@ -18,8 +18,7 @@ import type {
 } from '~/agents/triggers/host';
 import type { ContinueGenerationState } from '~/agents/triggers/bindingResolver';
 import type { AgentContinueTriggerEnvelope } from '~/agents/triggers/envelope';
-import type { PullRequestFetch } from '~/pulls/shared';
-import type { App, AppConfig } from './github/app';
+import type { Providers, Referred } from './providers';
 import type { WatchSettings } from './settings';
 import type { EventConfig } from './settings';
 import type { ServerRequest } from '~/types';
@@ -29,57 +28,9 @@ import { generationBusy } from '~/agents/triggers/bindingResolver';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { eventSettings, watchSettings } from './settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { GitHubError } from './github/app';
-import { createApp } from './github/app';
-import { itemKey } from './item';
+import { ProviderError } from './provider';
 
 export { governs, pauseOf, WATCH_TOOL, UNWATCH_TOOL, WATCH_TOOLS } from './controls';
-
-/** A pull request a person or an agent named: its repository as `owner/name`, and its number. */
-export interface PullRequestRef {
-  repo: string;
-  number: number;
-}
-
-const SEGMENT = /^[A-Za-z0-9_.-]{1,100}$/;
-const SHORT = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})#([1-9]\d{0,9})$/;
-
-/**
- * Reads `owner/name#123`, or a pull request's page on `host` such as
- * `https://github.com/owner/name/pull/123` (with anything after the number ignored).
- * `null` for anything else.
- */
-export function parsePullRequest(input: string, host = 'github.com'): PullRequestRef | null {
-  const text = input.trim();
-  const short = SHORT.exec(text);
-  if (short != null) {
-    if (short[1] === '.' || short[1] === '..' || short[2] === '.' || short[2] === '..') return null;
-    return { repo: `${short[1]}/${short[2]}`, number: Number(short[3]) };
-  }
-  let url: URL;
-  try {
-    url = new URL(text);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== 'https:' || url.host.toLowerCase() !== host.toLowerCase()) return null;
-  const [owner, name, kind, number] = url.pathname.split('/').filter((part) => part.length > 0);
-  if (
-    owner == null ||
-    name == null ||
-    kind !== 'pull' ||
-    !SEGMENT.test(owner) ||
-    !SEGMENT.test(name) ||
-    owner === '.' ||
-    owner === '..' ||
-    name === '.' ||
-    name === '..' ||
-    !/^[1-9]\d{0,9}$/.test(number ?? '')
-  ) {
-    return null;
-  }
-  return { repo: `${owner}/${name}`, number: Number(number) };
-}
 
 /** True for a subscription under which this agent may follow pull requests from a chat. */
 export function allowsWatching(subscription: Subscription, agentId: string): boolean {
@@ -92,7 +43,7 @@ export function allowsWatching(subscription: Subscription, agentId: string): boo
  * - `not_accessible`: no connection under a subscription that allows watching can read the
  *   repository, or none is active.
  * - `limit`: the conversation already follows as many pull requests as it may.
- * - `unavailable`: GitHub could not be asked; trying again later may work.
+ * - `unavailable`: the provider could not be asked; trying again later may work.
  */
 export type WatchRefusal = 'invalid' | 'not_accessible' | 'limit' | 'unavailable';
 
@@ -104,8 +55,11 @@ export interface WatchToolDeps {
   subscriptions: readonly Subscription[];
   /** A connection of the caller's tenant by id, or `null`. */
   connection: (id: string) => Promise<Pick<Connection, 'id' | 'status' | 'installation'> | null>;
-  /** The deployment's GitHub App client, or `null` when none is configured. */
-  app: () => Promise<{ app: App; host: string } | null>;
+  /**
+   * Reads what was given as a pull request, by the provider that takes it: `null` when it is
+   * not one, and without the means to follow it while that provider is not configured.
+   */
+  refer: (input: string) => Promise<Referred | null>;
   watches: Pick<Watches, 'add' | 'list' | 'remove'>;
   settings: () => Promise<WatchSettings>;
 }
@@ -123,10 +77,10 @@ const answer = (value: Answer): string => JSON.stringify(value);
  * holds the repository's numeric id, so a rename does not lose it.
  */
 export async function watchPullRequest(deps: WatchToolDeps, input: string): Promise<Answer> {
-  const client = await deps.app();
-  const ref = parsePullRequest(input, client?.host);
-  if (ref == null) return { status: 'refused', reason: 'invalid' };
-  if (client == null) return { status: 'refused', reason: 'not_accessible' };
+  const referred = await deps.refer(input);
+  if (referred == null) return { status: 'refused', reason: 'invalid' };
+  const { reference, watch } = referred;
+  if (watch == null) return { status: 'refused', reason: 'not_accessible' };
   const tried = new Set<string>();
   let outage = false;
   for (const subscription of deps.subscriptions) {
@@ -136,9 +90,9 @@ export async function watchPullRequest(deps: WatchToolDeps, input: string): Prom
     if (connection?.status !== 'active') continue;
     let found;
     try {
-      found = await client.app.repository(Number(connection.installation), ref.repo);
+      found = await watch.find(connection.installation, reference);
     } catch (error) {
-      if (!(error instanceof GitHubError)) throw error;
+      if (!(error instanceof ProviderError)) throw error;
       outage = true;
       continue;
     }
@@ -147,7 +101,6 @@ export async function watchPullRequest(deps: WatchToolDeps, input: string): Prom
       continue;
     }
     const settings = await deps.settings();
-    const label = `${found.value.name}#${ref.number}`;
     const added = await deps.watches.add(
       deps.owner.id,
       {
@@ -155,9 +108,9 @@ export async function watchPullRequest(deps: WatchToolDeps, input: string): Prom
         agentId: deps.agentId,
         subscription: subscription.id,
         connection: connection.id,
-        item: itemKey({ provider: 'github', kind: 'pr', repo: found.value.id, number: ref.number }),
-        label,
-        ...(found.value.url != null && { url: `${found.value.url}/pull/${ref.number}` }),
+        item: found.value.item,
+        label: found.value.label,
+        ...(found.value.url != null && { url: found.value.url }),
       },
       { max: settings.max, ttlMs: settings.ttlMs },
     );
@@ -175,10 +128,9 @@ export async function watchPullRequest(deps: WatchToolDeps, input: string): Prom
 
 /** Stops following a pull request this conversation follows, found by its `owner/name#123`. */
 export async function unwatchPullRequest(deps: WatchToolDeps, input: string): Promise<Answer> {
-  const client = await deps.app();
-  const ref = parsePullRequest(input, client?.host);
-  if (ref == null) return { status: 'refused', reason: 'invalid' };
-  const wanted = `${ref.repo}#${ref.number}`.toLowerCase();
+  const referred = await deps.refer(input);
+  if (referred == null) return { status: 'refused', reason: 'invalid' };
+  const wanted = referred.reference.toLowerCase();
   const held = await deps.watches.list(deps.owner.id, deps.conversationId);
   const watch = held.find((entry) => entry.label.toLowerCase() === wanted);
   if (watch == null || !(await deps.watches.remove(watch.id, deps.owner.id))) {
@@ -344,7 +296,8 @@ export interface WatchToolHostDeps {
   subscriptions: Pick<Subscriptions, 'list'>;
   connections: Pick<Connections, 'get'>;
   watches: Pick<Watches, 'add' | 'list' | 'remove'>;
-  fetch: PullRequestFetch;
+  /** The providers whose items can be followed, opened for this host. */
+  providers: Pick<Providers, 'refer'>;
 }
 
 /** What a run in a conversation is given to follow pull requests: its agent and the two tools. */
@@ -356,8 +309,8 @@ export interface RunWatchTools {
 /**
  * Builds, per run, the `watch` and `unwatch` tools a conversation's agent is offered. Nothing is
  * offered, and nothing is read beyond the config, while events are off; otherwise one read of
- * the owner's subscriptions on the agent decides whether any allows watching. One App client
- * is kept per app configuration, so its installation tokens are reused across runs.
+ * the owner's subscriptions on the agent decides whether any allows watching. The providers
+ * are opened once for the host, so a provider's tokens are reused across runs.
  */
 export function createWatchToolHost(
   deps: WatchToolHostDeps,
@@ -366,12 +319,6 @@ export function createWatchToolHost(
   agentId: string;
   conversationId?: string | null;
 }) => Promise<RunWatchTools | undefined> {
-  let held: { key: string; app: App } | null = null;
-  const appFor = (config: AppConfig): App => {
-    const key = JSON.stringify([config.id, config.host, config.timeoutMs, config.key]);
-    if (held?.key !== key) held = { key, app: createApp(config, { fetch: deps.fetch }) };
-    return held.app;
-  };
   return async ({ user, agentId, conversationId }) => {
     if (!user?.id || !agentId || !conversationId || conversationId === Constants.NEW_CONVO) return;
     const events = (await deps.getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events;
@@ -388,10 +335,7 @@ export function createWatchToolHost(
       conversationId,
       subscriptions,
       connection: (id) => deps.connections.get(id),
-      app: async () => {
-        const github = settings.github;
-        return github == null ? null : { app: appFor(github.app), host: github.app.host };
-      },
+      refer: async (input) => deps.providers.refer(input, settings),
       watches: deps.watches,
       settings: async () => watchSettings(events),
     });

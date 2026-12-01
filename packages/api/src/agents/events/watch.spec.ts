@@ -9,7 +9,6 @@ import type { App, Repository, Reply } from './github/app';
 import type { ServerRequest } from '~/types';
 import type { WatchToolDeps } from './watch';
 import {
-  parsePullRequest,
   allowsWatching,
   watchPullRequest,
   unwatchPullRequest,
@@ -18,7 +17,9 @@ import {
   createWatchToolHost,
   createWatchContinueResolver,
 } from './watch';
+import { gitHubWatching, parsePullRequest, pullRequestLabel } from './github/watch';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { createProviders } from './providers';
 import { GitHubError } from './github/app';
 import { itemKey } from './item';
 
@@ -73,6 +74,15 @@ const found = (name = 'Example-Org/Widgets'): Reply<Repository> => ({
   value: { id: REPO_ID, name, url: `https://github.com/${name}` },
 });
 
+/** The tools' reader as the registry builds it: GitHub's, over an App client on `host`. */
+function refer(client: App | null, host = 'github.com'): WatchToolDeps['refer'] {
+  return async (input) => {
+    const reference = pullRequestLabel(input, host);
+    if (reference == null) return null;
+    return client == null ? { reference } : { reference, watch: gitHubWatching(client) };
+  };
+}
+
 function deps(overrides: Partial<WatchToolDeps> = {}): WatchToolDeps {
   const client = app({ 'example-org/widgets': found() });
   return {
@@ -81,7 +91,7 @@ function deps(overrides: Partial<WatchToolDeps> = {}): WatchToolDeps {
     conversationId: CONVO,
     subscriptions: [subscription()],
     connection: async (id) => ({ id, status: 'active', installation: '4400' }),
-    app: async () => ({ app: client, host: 'github.com' }),
+    refer: refer(client),
     watches,
     settings: async () => ({ max: 5, ttlMs: 14 * 24 * 60 * 60 * 1000 }),
     ...overrides,
@@ -181,16 +191,13 @@ describe('watchPullRequest', () => {
           subscription({ id: 'sub_a', connection: 'conn_a' }),
           subscription({ id: 'sub_b', connection: 'conn_b' }),
         ],
-        app: async () => ({
-          app: {
-            ...blind,
-            repository: (installation: number, repo: string) =>
-              installation === 2
-                ? seeing.repository(installation, repo)
-                : blind.repository(installation, repo),
-          } as App,
-          host: 'github.com',
-        }),
+        refer: refer({
+          ...blind,
+          repository: (installation: number, repo: string) =>
+            installation === 2
+              ? seeing.repository(installation, repo)
+              : blind.repository(installation, repo),
+        } as App),
         connection: async (id) => ({
           id,
           status: 'active',
@@ -219,13 +226,23 @@ describe('watchPullRequest', () => {
     expect(answer).toEqual({ status: 'refused', reason: 'not_accessible' });
   });
 
+  it('reads a pull request while its provider is not configured, and follows nothing', async () => {
+    const unset = deps({ refer: refer(null) });
+    expect(await watchPullRequest(unset, 'example-org/widgets#42')).toEqual({
+      status: 'refused',
+      reason: 'not_accessible',
+    });
+    expect(await watchPullRequest(unset, 'not a pull request')).toEqual({
+      status: 'refused',
+      reason: 'invalid',
+    });
+    expect(await watches.list(OWNER, CONVO)).toEqual([]);
+  });
+
   it('answers unavailable, and stores nothing, when GitHub cannot be asked', async () => {
     const answer = await watchPullRequest(
       deps({
-        app: async () => ({
-          app: app({ 'example-org/widgets': new GitHubError('network') }),
-          host: 'github.com',
-        }),
+        refer: refer(app({ 'example-org/widgets': new GitHubError('network') })),
       }),
       'example-org/widgets#42',
     );
@@ -239,12 +256,9 @@ describe('watchPullRequest', () => {
       'example-org/widgets': found(),
       'example-org/other': found('example-org/other'),
     });
-    await watchPullRequest(
-      { ...limited, app: async () => ({ app: client, host: 'github.com' }) },
-      'example-org/widgets#1',
-    );
+    await watchPullRequest({ ...limited, refer: refer(client) }, 'example-org/widgets#1');
     const answer = await watchPullRequest(
-      { ...limited, app: async () => ({ app: client, host: 'github.com' }) },
+      { ...limited, refer: refer(client) },
       'example-org/widgets#2',
     );
     expect(answer).toEqual({ status: 'refused', reason: 'limit' });
@@ -294,7 +308,7 @@ describe('createWatchToolHost', () => {
         subscriptions: { list } as never,
         connections: { get: jest.fn() } as never,
         watches,
-        fetch: jest.fn() as never,
+        providers: createProviders({ fetch: jest.fn() as never }),
         ...overrides,
       }),
     };
