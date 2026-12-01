@@ -5,9 +5,9 @@ import { PlaygroundGapProvider, PlaygroundEditingContext } from '@librechat/chat
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { activePlayground, playgroundSession, playgroundEditing } from './state';
-import { useChatContext } from '~/Providers';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { usePlaygroundState } from './usePlayground';
+import { useChatContext } from '~/Providers';
 import Gap from './Gap';
 
 export default function Host({

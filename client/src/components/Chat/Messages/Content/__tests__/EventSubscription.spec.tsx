@@ -1,15 +1,15 @@
 import React from 'react';
 import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { render, renderHook, screen, waitFor } from '@testing-library/react';
 import { dataService, EModelEndpoint } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { Subscription } from 'librechat-data-provider';
 import { eventsFocusAtom } from '~/components/SidePanel/Agents/Events/focus';
-import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
-import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import { playgroundSession } from '~/components/Chat/Playground/state';
+import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
 import { appMessagesHost } from '~/Providers/MessagesHostContext';
+import { activePanelAtom } from '~/Providers/ActivePanelContext';
 
 const mockFork = jest.fn();
 let mockAccess = true;
