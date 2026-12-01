@@ -391,6 +391,16 @@ describe('SchedulePage', () => {
     ).toBeInTheDocument();
   });
 
+  it('refuses the save shortcut while the cadence check fails', async () => {
+    const user = userEvent.setup();
+    mockMinInterval = 2000;
+    renderPage(stored);
+    await user.type(screen.getByPlaceholderText('com_ui_schedule_name_placeholder'), ' 2');
+    expect(screen.getAllByRole('button', { name: 'com_ui_save' })[0]).toBeDisabled();
+    await user.keyboard('{Control>}s{/Control}');
+    expect(mockMutate).not.toHaveBeenCalled();
+  });
+
   it('lets a schedule disabled by the switch be renamed below a raised interval floor', async () => {
     const user = userEvent.setup();
     mockMinInterval = 2000;

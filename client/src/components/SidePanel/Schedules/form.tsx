@@ -283,6 +283,13 @@ export default function useScheduleForm({
   const timingTouched = cadenceTouched || dirtyFields.timezone === true;
 
   const onSubmit = (values: ScheduleFormValues) => {
+    /* The checks the form does not hold, such as a weekly cadence with no day, a cadence
+       below the floor or an authorization still owed, decide here too: the save shortcut
+       and Save from the leave prompt submit without the disabled button. */
+    if (!canSubmit) {
+      onFailed?.();
+      return;
+    }
     if (schedule) {
       const cadence = buildCadence(values);
       // PATCH only the fields the user actually touched: submitting the whole form
