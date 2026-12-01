@@ -1,4 +1,5 @@
 import type {
+  SubscriptionGroupBy,
   AgentEventProvider,
   ConnectionInstall,
   AgentEventType,
@@ -8,6 +9,16 @@ import type {
 import type { HeldCredentials, InstallState, Connections, Held } from '@librechat/data-schemas';
 import type { Entry, Limits, Occurrence, Outcome } from './occurrence';
 import type { PullRequestFetch } from '~/pulls/shared';
+
+/**
+ * A key events are grouped into one conversation by, and how it reads to people. The key is
+ * stored as the followed item of the conversation's claim, so it has the shape of an item key,
+ * `<provider>:<kind>:<id>`, and never names anything by a name that can change.
+ */
+export interface Group {
+  key: string;
+  label: string;
+}
 
 /** `endpoints.agents.events` as librechat.yaml holds it; each provider reads its own block. */
 export type EventConfig = NonNullable<TAgentsEndpoint['events']>;
@@ -423,6 +434,14 @@ export interface Provider<S = unknown> {
    * event's repository by name and its actor's login are asked about, as GitHub's are.
    */
   subject?(occurrence: Occurrence): { scope: string; actor: string } | null;
+  /**
+   * The key an event is grouped into one conversation by, for a grouping only the provider can
+   * name, such as `repository`: a repository for a repository host, a team for an issue
+   * tracker. `null` when the event names none, or the provider has no such key: it then starts
+   * a conversation of its own. `item`, `event` and `single` are the same for every provider and
+   * never asked of it; see `groupOf`. A later `custom` grouping derives its key here as well.
+   */
+  group?(occurrence: Occurrence, by: SubscriptionGroupBy): Group | null;
   /**
    * How the provider's installs are named. Absent for a provider with none, whose connection
    * is found by the delivery's address.

@@ -17,7 +17,7 @@ import {
   TEAM,
   WORKSPACE,
 } from './fixtures.helper';
-import { MAX_BODY_BYTES, WINDOW_DEFAULTS } from '../settings';
+import { MAX_BODY_BYTES, WATCH_DEFAULTS, WINDOW_DEFAULTS } from '../settings';
 import { createProviders, providers } from '../providers';
 import { describeEvent, toDetail } from '../turn';
 import { createReceive } from '../receive';
@@ -51,6 +51,7 @@ const settings = (): EventSettings => ({
   },
   webhook: null,
   window: WINDOW_DEFAULTS,
+  watch: WATCH_DEFAULTS,
 });
 
 const subscription = (overrides: Partial<Subscription> = {}): Subscription => ({

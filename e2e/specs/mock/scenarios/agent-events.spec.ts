@@ -96,7 +96,13 @@ test.describe('agent events', () => {
     await expect(card).toContainText(ACCOUNT);
     await expect(card.getByText('Runs without tools')).toBeVisible();
     await expect.poll(async () => (await stored()).length).toBe(1);
-    expect((await stored())[0]).toMatchObject({ enabled: true, watch: false });
+    // A new subscription shares one chat per pull request unless the owner picks otherwise.
+    expect((await stored())[0]).toMatchObject({
+      enabled: true,
+      watch: false,
+      group: { by: 'item' },
+    });
+    await expect(card.getByTestId('event-group-summary')).toHaveText('One chat per pull request');
 
     /**
      * The card's menu stays open behind a dialog it opened and closes a moment after a click

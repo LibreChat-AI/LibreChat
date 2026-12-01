@@ -157,6 +157,42 @@ describe('creating a subscription', () => {
     expect(res.body).toMatchObject({ actors: 'linked', bots: true });
   });
 
+  it("groups a new subscription's runs by item when it does not say, and keeps a grouping it chose", async () => {
+    const connection = await bind();
+    const plain = await create(connection);
+    expect(plain.body.group).toEqual({ by: 'item' });
+    const chosen = await create(connection, { group: { by: 'repository', only: true } });
+    expect(chosen.status).toBe(201);
+    expect(chosen.body.group).toEqual({ by: 'repository', only: true });
+    const linear = await create(await bindLinear(), {
+      events: ['linear.issue.update'],
+      actors: 'any',
+    });
+    expect(linear.body.group).toEqual({ by: 'item' });
+  });
+
+  it('lets an owner change or clear the grouping, and refuses one the provider has no key for', async () => {
+    const created = await create(await bind());
+    const id = created.body.id as string;
+    const moved = await request(app)
+      .patch(`/subscriptions/${id}`)
+      .set('x-user', OWNER)
+      .send({ group: { by: 'single' }, expectedRevision: 0 });
+    expect(moved.status).toBe(200);
+    expect(moved.body.group).toEqual({ by: 'single' });
+    const cleared = await request(app)
+      .patch(`/subscriptions/${id}`)
+      .set('x-user', OWNER)
+      .send({ group: null, expectedRevision: 1 });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.group).toBeUndefined();
+    const unknown = await request(app)
+      .patch(`/subscriptions/${id}`)
+      .set('x-user', OWNER)
+      .send({ group: { by: 'branch' } });
+    expect(unknown.status).toBe(400);
+  });
+
   it('says beside the list which actor rules an event can be held to here', async () => {
     // With nothing stored, and with a subscription stored under a rule that is not decided:
     // the answer is the deployment's, and the stored rule stays what the owner chose.
@@ -620,6 +656,7 @@ describe('the connections an owner can pick', () => {
         provider: 'webhook',
         shape: {
           filters: ['types'],
+          groups: ['event', 'single'],
           actors: ['any'],
           bots: false,
           window: false,
@@ -666,6 +703,8 @@ describe('a subscription to a webhook source', () => {
       actors: 'any',
       bots: false,
       watch: false,
+      // Each delivery is its own event, about no item: one conversation for each.
+      group: { by: 'event' },
     });
     expect(res.body).not.toHaveProperty('window');
   });
@@ -708,6 +747,9 @@ describe('a subscription to a webhook source', () => {
       { actors: 'write' },
       { actors: 'linked' },
       { bots: true },
+      // A delivery is about no item and in no repository, so neither can group it.
+      { group: { by: 'item' } },
+      { group: { by: 'repository' } },
     ]) {
       const res = await post(id, overrides);
       expect({ overrides, status: res.status, body: res.body }).toEqual({

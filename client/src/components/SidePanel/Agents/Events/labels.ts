@@ -1,6 +1,8 @@
 import { isAxiosError } from 'axios';
 import type {
   SubscriptionFilterKey,
+  SubscriptionGroupBy,
+  ConnectionProvider,
   ConditionOp,
   ScheduleRunStatus,
   SubscriptionActors,
@@ -8,6 +10,53 @@ import type {
   RunGrantView,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+
+/**
+ * The words for one grouping on one provider: what an option reads as, the sentence that says
+ * what it does, and the card's summary. An issue tracker's item is an issue, and its repository
+ * is a team; every other provider reads as a repository host.
+ */
+interface GroupWords {
+  label: TranslationKeys;
+  note: TranslationKeys;
+  summary: TranslationKeys;
+}
+
+export function groupWords(by: SubscriptionGroupBy, provider: ConnectionProvider): GroupWords {
+  const linear = provider === 'linear';
+  switch (by) {
+    case 'item':
+      return {
+        label: linear ? 'com_ui_events_group_item_linear' : 'com_ui_events_group_item_github',
+        note: 'com_ui_events_group_item_note',
+        summary: linear
+          ? 'com_ui_events_group_summary_item_linear'
+          : 'com_ui_events_group_summary_item_github',
+      };
+    case 'repository':
+      return {
+        label: linear
+          ? 'com_ui_events_group_repository_linear'
+          : 'com_ui_events_group_repository_github',
+        note: 'com_ui_events_group_repository_note',
+        summary: linear
+          ? 'com_ui_events_group_summary_repository_linear'
+          : 'com_ui_events_group_summary_repository_github',
+      };
+    case 'single':
+      return {
+        label: 'com_ui_events_group_single',
+        note: 'com_ui_events_group_single_note',
+        summary: 'com_ui_events_group_summary_single',
+      };
+    default:
+      return {
+        label: 'com_ui_events_group_event',
+        note: 'com_ui_events_group_event_note',
+        summary: 'com_ui_events_group_summary_event',
+      };
+  }
+}
 
 /** Each catalog event, as an owner reads it. */
 export const eventLabels: Record<AgentEventType, TranslationKeys> = {

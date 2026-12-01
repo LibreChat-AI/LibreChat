@@ -341,4 +341,48 @@ test.describe('agent events that start runs', () => {
       ),
     ).toBeVisible();
   });
+
+  test("a pull request's review and its checks share one new chat when runs are grouped by pull request @scenario:events-grouped-by-item-share-one-chat", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(240_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events grouped');
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      group: { by: 'item' },
+    });
+    await allowTools(request, token, subscription.id);
+    const item = `${REPO}#70`;
+    const before = await conversationIds(staged.userId);
+
+    /** The review starts a chat, which then follows the pull request for the subscription. */
+    const reviewed = await deliver(request, 'pull_request_review', review(70, 7001));
+    expect(reviewed.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: {} });
+    await expect
+      .poll(async () => (await conversationIds(staged.userId)).length, { timeout: 60_000 })
+      .toBe(before.length + 1);
+    const [started] = (await conversationIds(staged.userId)).filter((id) => !before.includes(id));
+
+    /** The checks finishing on it: a second turn in that chat, not a second chat. */
+    const checked = await deliver(request, 'check_suite', checks(70, 7002));
+    expect(checked.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: {} });
+    await drained(subscription.id);
+    await expect
+      .poll(() => thread(started), { timeout: 90_000, intervals: [250, 500, 1000] })
+      .toEqual({ count: 4, settled: true });
+    expect(await conversationIds(staged.userId)).toHaveLength(before.length + 1);
+
+    await page.goto(`/c/${encodeURIComponent(started)}`);
+    await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(2);
+    await expect(
+      page.getByRole('list', { name: 'Pull requests this conversation follows' }),
+    ).toContainText(`Watching ${item}`);
+  });
 });

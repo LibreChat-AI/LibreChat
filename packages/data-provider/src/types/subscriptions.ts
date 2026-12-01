@@ -5,7 +5,10 @@ import type { ScheduleRunStatus } from './schedules';
 import { subscriptionWhenSchema } from '../events/fields';
 import { partialWithoutDefaults } from '../zod';
 
-/** Where a subscription's turn lands: a new conversation for each delivery. */
+/**
+ * Where a subscription's turn lands: a new conversation. Which conversation is `group`'s
+ * choice; this stays as the stored shape every subscription has.
+ */
 export const subscriptionTargets = ['new'] as const;
 export type SubscriptionTarget = (typeof subscriptionTargets)[number];
 
@@ -118,6 +121,12 @@ export const subscriptionFilterKeys = Object.keys(
  */
 export interface SubscriptionShape {
   filters: SubscriptionFilterKey[];
+  /**
+   * What its runs may be grouped into one conversation by, the first being how a new
+   * subscription's are when it does not say. Absent from a server that predates grouping:
+   * every run then starts a new conversation, and grouping is neither offered nor sent.
+   */
+  groups?: SubscriptionGroupBy[];
   actors: SubscriptionActors[];
   bots: boolean;
   window: boolean;
@@ -138,6 +147,7 @@ export interface SubscriptionShape {
 export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, SubscriptionShape>> = {
   github: {
     filters: ['repositories', 'branches', 'labels'],
+    groups: ['item', 'event', 'repository', 'single'],
     actors: [...subscriptionActors],
     bots: true,
     window: true,
@@ -146,6 +156,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
   },
   webhook: {
     filters: ['types'],
+    groups: ['event', 'single'],
     actors: ['any'],
     bots: false,
     window: false,
@@ -153,9 +164,11 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     conditions: true,
   },
   // An issue tracker's events name a team, labels and a workflow state, and the member or app
-  // that caused them. `write` is a full member of the workspace, as Linear answers it.
+  // that caused them. `write` is a full member of the workspace, as Linear answers it. Its
+  // events are grouped by issue, or by team where a repository host groups by repository.
   linear: {
     filters: ['teams', 'labels', 'states'],
+    groups: ['item', 'event', 'repository', 'single'],
     actors: ['write', 'any'],
     bots: true,
     window: false,
@@ -177,6 +190,35 @@ export const subscriptionCapSchema = z
   .strict();
 export type SubscriptionCap = z.infer<typeof subscriptionCapSchema>;
 
+/**
+ * What a subscription's runs are grouped into one conversation by:
+ * - `item`: the pull request or issue an event is about.
+ * - `event`: nothing; every event starts a conversation of its own.
+ * - `repository`: the repository an event happened in, or the team for an issue tracker.
+ * - `single`: the subscription; all of its runs go to one conversation.
+ * An event that does not name what its subscription groups by, such as an event about no item,
+ * starts a conversation of its own, as under `event`.
+ *
+ * A later `custom` grouping takes a key template here, `{ by: 'custom', key: '<template>' }`,
+ * derived by the same provider hook; nothing else about the stored shape changes.
+ */
+export const subscriptionGroupBys = ['item', 'event', 'repository', 'single'] as const;
+export type SubscriptionGroupBy = (typeof subscriptionGroupBys)[number];
+
+/**
+ * How a subscription's runs share conversations. The first event for a key starts a
+ * conversation that then follows the key under the subscription, and later events with the
+ * same key continue it. `only`: never start one; an event whose key no conversation follows,
+ * including one the agent follows from a chat, starts nothing.
+ */
+export const subscriptionGroupSchema = z
+  .object({
+    by: z.enum(subscriptionGroupBys),
+    only: z.boolean().optional(),
+  })
+  .strict();
+export type SubscriptionGroup = z.infer<typeof subscriptionGroupSchema>;
+
 /** How long deliveries about one item are gathered into a single turn. */
 export const subscriptionWindowSchema = z
   .object({ ms: z.number().int().min(0).max(SUBSCRIPTION_WINDOW_MAX_MS) })
@@ -194,6 +236,11 @@ export const subscriptionCreateSchema = z
      *  the filters starts a run. */
     when: subscriptionWhenSchema.optional(),
     target: z.enum(subscriptionTargets).default('new'),
+    /**
+     * Left out, the first grouping the connection's provider offers: see `SUBSCRIPTION_SHAPES`.
+     * A server that offers none stores none.
+     */
+    group: subscriptionGroupSchema.optional(),
     prompt: z.string().trim().min(1).max(SUBSCRIPTION_PROMPT_MAX_LENGTH),
     /** Left out, the deployment's rule is stored with the subscription. */
     actors: z.enum(subscriptionActors).optional(),
@@ -220,6 +267,8 @@ export const subscriptionUpdateSchema = partialWithoutDefaults(
   .extend({
     filters: subscriptionFiltersSchema.nullable().optional(),
     when: subscriptionWhenSchema.nullable().optional(),
+    /** `null` clears it: every event then starts a conversation of its own. */
+    group: subscriptionGroupSchema.nullable().optional(),
     cap: subscriptionCapSchema.nullable().optional(),
     window: subscriptionWindowSchema.nullable().optional(),
     /** The revision the edit was made from. A newer one on the server refuses the edit. */
@@ -258,6 +307,8 @@ export interface Subscription {
   filters?: SubscriptionFilters;
   when?: SubscriptionWhen;
   target: SubscriptionTarget;
+  /** Absent, as on every subscription stored before grouping: each event its own conversation. */
+  group?: SubscriptionGroup;
   prompt: string;
   actors: SubscriptionActors;
   bots: boolean;

@@ -28,9 +28,9 @@ import {
   checkSuiteCompleted,
   issueCommentCreated,
 } from './fixtures.helper';
+import { MAX_BODY_BYTES, WATCH_DEFAULTS, WINDOW_DEFAULTS } from './settings';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
 import { createIngressHandler, createReceive } from './receive';
-import { MAX_BODY_BYTES, WINDOW_DEFAULTS } from './settings';
 import { createProviders } from './providers';
 import { itemKey } from './item';
 
@@ -116,6 +116,7 @@ const settings = (overrides: Partial<EventSettings> = {}): EventSettings => ({
   },
   linear: null,
   window: WINDOW_DEFAULTS,
+  watch: WATCH_DEFAULTS,
   ...overrides,
 });
 

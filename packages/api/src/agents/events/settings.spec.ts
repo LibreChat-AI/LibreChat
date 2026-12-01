@@ -73,6 +73,8 @@ describe('eventSettings', () => {
       webhook: { toleranceMs: 300_000, maxBodyBytes: 262_144, maxSources: 50 },
       linear: null,
       window: { defaultMs: 0, maxMs: 300_000 },
+      // How long a group's conversation holds its claim, as a watch from a chat lasts.
+      watch: { max: 5, ttlMs: 14 * 24 * 60 * 60 * 1000 },
     });
   });
 

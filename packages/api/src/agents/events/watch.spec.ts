@@ -18,6 +18,7 @@ import {
   createWatchHandlers,
   createWatchToolHost,
   createWatchContinueResolver,
+  CLAIM_PENDING_MS,
 } from './watch';
 import { gitHubWatching, parsePullRequest, pullRequestLabel } from './github/watch';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
@@ -578,6 +579,73 @@ describe('createWatchContinueResolver', () => {
         },
       })(envelope(watch), context),
     ).rejects.toMatchObject({ code: 'WATCH_UNAVAILABLE', retryable: true });
+  });
+
+  describe("a group's conversation, which its subscription's first event starts", () => {
+    const grouped = { get: jest.fn(async () => subscription({ group: { by: 'item' } })) };
+
+    async function claimed() {
+      const claim = await watches.claim(
+        {
+          user: OWNER,
+          conversationId: CONVO,
+          agentId: AGENT,
+          subscription: 'sub_1',
+          connection: 'conn_1',
+          item: 'github:pr:700100#42',
+          label: 'example-org/widgets#42',
+          origin: 'github_first',
+        },
+        60_000,
+      );
+      return claim.value;
+    }
+
+    it('continues it under the grouping, whether or not the agent may follow from a chat', async () => {
+      const watch = await claimed();
+      const get = jest.fn(async () => subscription({ group: { by: 'item' }, watch: false }));
+      expect(await resolver({ subscriptions: { get } })(envelope(watch), context)).toMatchObject({
+        status: 'ready',
+        parentMessageId: 'reply_9',
+      });
+    });
+
+    it('holds it to the ordinary rule once the subscription no longer groups its runs', async () => {
+      const watch = await claimed();
+      const off = jest.fn(async () => subscription({ watch: false }));
+      await expect(
+        resolver({ subscriptions: { get: off } })(envelope(watch), context),
+      ).rejects.toMatchObject({ code: 'WATCH_NOT_ALLOWED', retryable: false });
+      // Where the agent may follow from a chat, the chat goes on following the item.
+      const on = jest.fn(async () => subscription({ watch: true }));
+      expect(
+        await resolver({ subscriptions: { get: on } })(envelope(watch), context),
+      ).toMatchObject({ status: 'ready' });
+    });
+
+    it('waits without spending an attempt while the turn that starts it has not answered', async () => {
+      const watch = await claimed();
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [] })(envelope(watch), context),
+      ).rejects.toMatchObject({
+        code: 'WATCH_CONVERSATION_PENDING',
+        retryable: true,
+        deferWithoutAttempt: true,
+      });
+      expect(await watches.get(watch.id, OWNER)).not.toBeNull();
+    });
+
+    it('gives the claim up once that turn ended without starting it, so the next event starts one', async () => {
+      const watch = await claimed();
+      const later = () => Date.parse(watch.createdAt) + CLAIM_PENDING_MS;
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [], now: later })(
+          envelope(watch),
+          context,
+        ),
+      ).rejects.toMatchObject({ code: 'WATCH_GONE', retryable: false });
+      expect(await watches.get(watch.id, OWNER)).toBeNull();
+    });
   });
 });
 
