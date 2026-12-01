@@ -1,0 +1,346 @@
+import { logger } from '@librechat/data-schemas';
+import {
+  isAgentEventType,
+  SUBSCRIPTION_SHAPES,
+  subscriptionCreateSchema,
+  subscriptionUpdateSchema,
+  SUBSCRIPTION_RUNS_DEFAULT,
+} from 'librechat-data-provider';
+import type {
+  SubscriptionFilterKey,
+  SubscriptionIdentity,
+  SubscriptionFilters,
+  SubscriptionActors,
+  SubscriptionWindow,
+  ConnectionChoice,
+  SubscriptionRun,
+  Subscription,
+  Connection,
+} from 'librechat-data-provider';
+import type { Subscriptions, Connections, TriggerRuns, IUser } from '@librechat/data-schemas';
+import type { Response } from 'express';
+import type { RunGrantHandlers } from '~/agents/authority/handlers';
+import type { RunGrantService } from '~/agents/authority/service';
+import type { AgentAccess } from '~/schedules/access';
+import type { RunSettings } from './settings';
+import type { ServerRequest } from '~/types';
+import { createRunGrantHandlers } from '~/agents/authority/handlers';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { RUN_DEFAULTS } from './settings';
+import { ACTOR_RULES } from './controls';
+
+/** The fallback when the deployment sets no rule for who may start a run. */
+export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
+
+/**
+ * What an owner's request about a subscription can fail with. `agent_unavailable`: the agent
+ * is gone or the owner may not run it. `connection_not_found`: no connection of the caller's
+ * tenant by that id.
+ */
+export type SubscriptionCode =
+  | 'subscription_invalid'
+  | 'subscription_not_found'
+  | 'subscription_conflict'
+  | 'agent_unavailable'
+  | 'connection_not_found'
+  | 'subscription_unavailable';
+
+const statuses: Record<SubscriptionCode, number> = {
+  subscription_invalid: 400,
+  subscription_not_found: 404,
+  subscription_conflict: 409,
+  agent_unavailable: 403,
+  connection_not_found: 404,
+  subscription_unavailable: 500,
+};
+
+export interface SubscriptionHandlersDeps {
+  subscriptions: Pick<Subscriptions, 'create' | 'get' | 'list' | 'update' | 'remove'>;
+  /** The caller's tenant's connections; neither reads another tenant's. */
+  connections: Pick<Connections, 'get' | 'list'>;
+  /** The caller's access to an agent now. */
+  access: (agentId: string, user: IUser) => Promise<AgentAccess>;
+  /** Who may start a run, for a subscription created without saying. Absent: `write`. */
+  actors?: (user: IUser) => SubscriptionActors;
+  /** The service that holds subscriptions' grants, built on first use. */
+  grants: () => RunGrantService<SubscriptionIdentity>;
+  /**
+   * The record of subscriptions' runs: an owner's latest, and whether a run can be put on
+   * record here at all. Absent, no run is listed and the list says nothing of the record.
+   */
+  runs?: Pick<TriggerRuns, 'recent' | 'recorded'>;
+  /**
+   * The deployment's bounds on a subscription's runs, as its configuration now sets them:
+   * the most runs one request may ask for. Absent, the default every deployment starts with.
+   */
+  bounds?: () => Promise<Pick<RunSettings, 'listed'>>;
+}
+
+export interface SubscriptionHandlers {
+  list: (req: ServerRequest, res: Response) => Promise<void>;
+  create: (req: ServerRequest, res: Response) => Promise<void>;
+  update: (req: ServerRequest, res: Response) => Promise<void>;
+  remove: (req: ServerRequest, res: Response) => Promise<void>;
+  /** The latest runs of the caller's subscription in the request's path, the latest first. */
+  runs: (req: ServerRequest, res: Response) => Promise<void>;
+  connections: (req: ServerRequest, res: Response) => Promise<void>;
+  /** The grant of the caller's subscription in the request's path: read, confirm, revoke. */
+  grant: Pick<RunGrantHandlers, 'get' | 'confirm' | 'revoke'>;
+}
+
+class Refusal extends Error {
+  constructor(readonly code: SubscriptionCode) {
+    super(code);
+  }
+}
+
+/** A run's reason is shown only as a stable code: a row never hands an error's text on. */
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * How many runs a read asks for, inside the most the deployment lets one request ask for. A
+ * read that names no number gets the default page, held to that most; one that names a
+ * number outside the bound is refused, not cut down, so a caller is never handed fewer rows
+ * than it believes it asked for.
+ */
+function count(limit: unknown, most: number): number {
+  if (limit === undefined) return Math.min(SUBSCRIPTION_RUNS_DEFAULT, most);
+  const asked = typeof limit === 'string' && /^\d{1,3}$/.test(limit) ? Number(limit) : 0;
+  if (asked < 1 || asked > most) throw new Refusal('subscription_invalid');
+  return asked;
+}
+
+/** One run as its owner is shown it, or nothing for a row that names no delivery or time. */
+function shown(run: Awaited<ReturnType<TriggerRuns['recent']>>[number]): SubscriptionRun[] {
+  const key = run.delivery?.key;
+  if (!key || run.firedAt == null) return [];
+  return [
+    {
+      key,
+      status: run.status,
+      firedAt: new Date(run.firedAt).toISOString(),
+      ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
+      ...(run.conversationId && { conversationId: run.conversationId }),
+    },
+  ];
+}
+
+/** Event types a connection's provider sends, and only those the catalog lists. */
+function events(types: readonly string[], connection: Connection): void {
+  const prefix = `${connection.provider}.`;
+  if (!types.every((type) => isAgentEventType(type) && type.startsWith(prefix)))
+    throw new Refusal('subscription_invalid');
+}
+
+/** The settings whose meaning depends on the connection's provider, as a request sets them. */
+interface Shaped {
+  filters?: SubscriptionFilters | null;
+  actors?: SubscriptionActors;
+  bots?: boolean;
+  window?: SubscriptionWindow | null;
+  watch?: boolean;
+}
+
+/**
+ * What a subscription may set depends on what its connection's provider sends, as its shape
+ * says: a filter dimension its events do not carry, an actor rule it does not accept, or bots,
+ * a window or following where its events have no account, burst or item is refused, not
+ * stored. A webhook source's subscription therefore narrows on the sender's types alone,
+ * follows and gathers nothing, and lets anyone in: holding the source's secret is the trust.
+ */
+function fits(shaped: Shaped, connection: Connection): void {
+  const shape = SUBSCRIPTION_SHAPES[connection.provider];
+  const set = Object.keys(shaped.filters ?? {}) as SubscriptionFilterKey[];
+  if (
+    set.some((key) => !shape.filters.includes(key)) ||
+    (shaped.actors != null && !shape.actors.includes(shaped.actors)) ||
+    (shaped.bots === true && !shape.bots) ||
+    (shaped.window != null && !shape.window) ||
+    (shaped.watch === true && !shape.watch)
+  ) {
+    throw new Refusal('subscription_invalid');
+  }
+}
+
+/**
+ * The rule a subscription created without one starts on: the deployment's, where the
+ * provider accepts it, or else the first rule the provider accepts.
+ */
+function preferred(connection: Connection, fallback: SubscriptionActors): SubscriptionActors {
+  const { actors } = SUBSCRIPTION_SHAPES[connection.provider];
+  return actors.includes(fallback) ? fallback : (actors[0] ?? fallback);
+}
+
+/** Whether an edit changes anything whose meaning depends on the connection's provider. */
+const shapes = (patch: Shaped & { events?: unknown }): boolean =>
+  ['events', 'filters', 'actors', 'bots', 'window', 'watch'].some(
+    (key) => patch[key as keyof typeof patch] !== undefined,
+  );
+
+/**
+ * The REST surface an owner manages their event subscriptions through. Every subscription it
+ * reads or writes is the caller's own, in the caller's tenant; anyone else's answers as if it
+ * did not exist.
+ */
+export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): SubscriptionHandlers {
+  /** The caller's subscription by id in their tenant, or `null`. */
+  const mine = async (req: ServerRequest): Promise<Subscription | null> => {
+    const user = req.user;
+    const { id } = req.params as { id?: string };
+    if (!user?.id || !id) return null;
+    const subscription = await deps.subscriptions.get(id, user.id);
+    if (!subscription || (subscription.tenantId ?? null) !== (user.tenantId ?? null)) return null;
+    return subscription;
+  };
+
+  const connection = async (id: string): Promise<Connection> => {
+    const found = await deps.connections.get(id);
+    if (!found) throw new Refusal('connection_not_found');
+    return found;
+  };
+
+  const agent = async (agentId: string, user: IUser): Promise<void> => {
+    if ((await deps.access(agentId, user)) !== 'ok') throw new Refusal('agent_unavailable');
+  };
+
+  let built: RunGrantHandlers | undefined;
+  /** The grant handlers, over the service the caller builds when a grant is first asked for. */
+  const grants = (): RunGrantHandlers =>
+    (built ??= createRunGrantHandlers<SubscriptionIdentity>({
+      service: deps.grants(),
+      resolveIdentity: async (req) => {
+        const subscription = await mine(req);
+        if (!subscription || !req.user) return null;
+        return {
+          subscriptionId: subscription.id,
+          ownerId: req.user.id,
+          tenantId: req.user.tenantId ?? null,
+          agentId: subscription.agentId,
+          invocationMode: 'delegated',
+        };
+      },
+    }));
+
+  const handler =
+    (operation: (req: ServerRequest & { user: IUser }, res: Response) => Promise<void>) =>
+    async (req: ServerRequest, res: Response): Promise<void> => {
+      try {
+        if (!req.user?.id) throw new Refusal('subscription_not_found');
+        await operation(req as ServerRequest & { user: IUser }, res);
+      } catch (error) {
+        const code = error instanceof Refusal ? error.code : 'subscription_unavailable';
+        if (!(error instanceof Refusal))
+          logger.error('[events] Subscription request failed', getSafeErrorMetadata(error));
+        res.status(statuses[code]).json({ code });
+      }
+    };
+
+  return {
+    list: handler(async (req, res) => {
+      const { agentId } = req.query as { agentId?: unknown };
+      if (agentId !== undefined && (typeof agentId !== 'string' || agentId === ''))
+        throw new Refusal('subscription_invalid');
+      const tenantId = req.user.tenantId ?? null;
+      // Whether a run can be put on record is the deployment's, not a subscription's: it is
+      // read beside the list, and once it holds it is remembered and costs nothing. So are
+      // the actor rules an event can be held to, which the list says for the same reason.
+      const [listed, recorded] = await Promise.all([
+        deps.subscriptions.list(req.user.id, agentId),
+        deps.runs?.recorded(),
+      ]);
+      const subscriptions = listed.filter(
+        (subscription) => (subscription.tenantId ?? null) === tenantId,
+      );
+      res.json({ subscriptions, ...(recorded != null && { recorded }), actors: [...ACTOR_RULES] });
+    }),
+
+    runs: handler(async (req, res) => {
+      const { listed } = (await deps.bounds?.()) ?? RUN_DEFAULTS;
+      const limit = count((req.query as { limit?: unknown }).limit, listed);
+      const current = await mine(req);
+      if (!current) throw new Refusal('subscription_not_found');
+      const runs = await deps.runs?.recent(
+        {
+          subject: { kind: 'subscription', id: current.id },
+          owner: req.user.id,
+          tenantId: req.user.tenantId ?? null,
+        },
+        limit,
+      );
+      res.json({ runs: (runs ?? []).flatMap(shown) });
+    }),
+
+    create: handler(async (req, res) => {
+      const parsed = subscriptionCreateSchema.safeParse(req.body);
+      if (!parsed.success) throw new Refusal('subscription_invalid');
+      const input = parsed.data;
+      const [target] = await Promise.all([
+        connection(input.connection),
+        agent(input.agentId, req.user),
+      ]);
+      events(input.events, target);
+      fits(input, target);
+      const actors =
+        input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
+      const subscription = await deps.subscriptions.create(req.user.id, { ...input, actors });
+      res.status(201).json(subscription);
+    }),
+
+    update: handler(async (req, res) => {
+      const parsed = subscriptionUpdateSchema.safeParse(req.body);
+      if (!parsed.success) throw new Refusal('subscription_invalid');
+      const current = await mine(req);
+      if (!current) throw new Refusal('subscription_not_found');
+      const { expectedRevision, ...patch } = parsed.data;
+      // Read only for an edit whose meaning depends on the provider.
+      if (shapes(patch)) {
+        const target = await connection(current.connection);
+        if (patch.events) events(patch.events, target);
+        fits(patch, target);
+      }
+      // Turning it off needs no access to the agent: an owner who lost it can still stop it.
+      if (patch.enabled !== false || Object.keys(patch).some((key) => key !== 'enabled'))
+        await agent(current.agentId, req.user);
+      const written = await deps.subscriptions.update(
+        current.id,
+        req.user.id,
+        patch,
+        expectedRevision,
+      );
+      if (!written.ok)
+        throw new Refusal(
+          written.error.code === 'conflict' ? 'subscription_conflict' : 'subscription_not_found',
+        );
+      res.json(written.value);
+    }),
+
+    remove: handler(async (req, res) => {
+      const current = await mine(req);
+      if (!current || !(await deps.subscriptions.remove(current.id, req.user.id)))
+        throw new Refusal('subscription_not_found');
+      res.status(204).end();
+    }),
+
+    connections: handler(async (_req, res) => {
+      // The store reads only the caller's side: their tenant's connections, or the tenantless.
+      // Each says what a subscription on it may set, so an editor offers nothing the server
+      // would refuse.
+      const connections: ConnectionChoice[] = (await deps.connections.list()).map(
+        ({ id, provider, account, status }) => ({
+          id,
+          provider,
+          account: account.name,
+          status,
+          shape: SUBSCRIPTION_SHAPES[provider],
+        }),
+      );
+      res.json({ connections });
+    }),
+
+    grant: {
+      get: (req, res) => grants().get(req, res),
+      confirm: (req, res) => grants().confirm(req, res),
+      revoke: (req, res) => grants().revoke(req, res),
+    },
+  };
+}

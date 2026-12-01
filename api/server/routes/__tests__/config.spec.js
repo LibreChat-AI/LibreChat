@@ -176,6 +176,17 @@ describe('GET /api/config', () => {
       expect(response.body.turnstile).toEqual({ siteKey: 'yaml-site-key' });
     });
 
+    it('publishes configured client timeouts before login and omits invalid ones', async () => {
+      mockGetTenantId.mockReturnValue(undefined);
+      mockGetAppConfig.mockResolvedValue({ config: { clientLimits: { refreshMs: 90000 } } });
+      const configured = await request(createApp(null)).get('/api/config');
+      expect(configured.body.clientLimits).toEqual({ refreshMs: 90000 });
+
+      mockGetAppConfig.mockResolvedValue({ config: { clientLimits: { refreshMs: -1 } } });
+      const invalid = await request(createApp(null)).get('/api/config');
+      expect(invalid.body).not.toHaveProperty('clientLimits');
+    });
+
     it('should never serve a signed-out visitor a policy link that would run script', async () => {
       mockGetAppConfig.mockResolvedValue({
         ...baseAppConfig,
@@ -245,6 +256,7 @@ describe('GET /api/config', () => {
       expect(response.body).not.toHaveProperty('conversationImportMaxFileSize');
       expect(response.body).not.toHaveProperty('insightsEnabled');
       expect(response.body).not.toHaveProperty('pullRequestsEnabled');
+      expect(response.body).not.toHaveProperty('agentEventsEnabled');
       expect(response.body).not.toHaveProperty('pullRequestsBatchVersion');
       expect(response.body).not.toHaveProperty('mcpApps');
     });
@@ -702,7 +714,10 @@ describe('GET /api/config', () => {
         model: 'gpt-4o',
         greeting: 'Hello',
       });
-      expect(response.body.modelSpecs.list[0]).not.toHaveProperty('skills');
+      /** Narrowed to the boolean the chat badge seeds from — an absent field is
+       *  indistinguishable from `skills: false` — while the names stay server-side. */
+      expect(response.body.modelSpecs.list[0].skills).toBe(true);
+      expect(JSON.stringify(response.body.modelSpecs.list[0])).not.toContain('private-skill');
     });
 
     it('should include full interface config', async () => {
@@ -814,6 +829,19 @@ describe('GET /api/config', () => {
         mockGetAppConfig.mockResolvedValue(baseAppConfig);
         const response = await request(createApp(mockUser)).get('/api/config');
         expect(response.body.pullRequestsEnabled).toBe(false);
+      });
+
+      it.each([
+        ['no events section', undefined, false],
+        ['events switched off', { enabled: false }, false],
+        ['events switched on', { enabled: true }, true],
+      ])('should say whether agent events are on (%s)', async (_label, events, expected) => {
+        mockGetAppConfig.mockResolvedValue({
+          ...baseAppConfig,
+          endpoints: { agents: events ? { events } : {} },
+        });
+        const response = await request(createApp(mockUser)).get('/api/config');
+        expect(response.body.agentEventsEnabled).toBe(expected);
       });
     });
 
