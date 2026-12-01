@@ -27,13 +27,13 @@ export async function eraseChannelPersistenceForUser(
   options: Pick<Partial<ChannelStorageConfig>, 'erasureBatchSize'> = {},
 ): Promise<void> {
   resolveChannelErasureConfig(options);
-  await createGuildModel(mongoose).deleteMany({
-    tenantId: owner.tenantId || { $in: [null, ''] },
-    $or: [{ createdBy: owner.userId }, { applicationOwner: owner.userId }],
-  });
   await createApplicationModel(mongoose).deleteMany({
     createdBy: owner.userId,
     tenantId: owner.tenantId || { $in: [null, ''] },
+  });
+  await createGuildModel(mongoose).deleteMany({
+    tenantId: owner.tenantId || { $in: [null, ''] },
+    $or: [{ createdBy: owner.userId }, { applicationOwner: owner.userId }],
   });
   const tenantId = owner.tenantId || '_';
   await createAgentApiKeyModel(mongoose).deleteMany({

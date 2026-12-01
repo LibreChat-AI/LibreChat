@@ -99,6 +99,79 @@ describe.each(['standalone', 'replica set'])('Discord guild grants on %s', (topo
       ).resolves.toEqual({ ok: false, code: 'installation_changed' });
     }));
 
+  it('recovers an expired reservation before MongoDB removes it', () =>
+    tenant(async () => {
+      const first = command();
+      await createGuildModel(db).create({
+        _id: first.operationId,
+        tenantId,
+        applicationId,
+        generation: revision,
+        credentialEpoch: 0,
+        applicationOwner: owner,
+        createdBy: installer,
+        guildId: first.guildId,
+        revision: first.operationId,
+        state: 'pending',
+        pendingUntil: new Date(0),
+      });
+      const next = command();
+      await expect(grants.connect(next)).resolves.toMatchObject({
+        ok: true,
+        guild: { revision: next.operationId },
+      });
+      await expect(grants.connect(first)).resolves.toEqual({
+        ok: false,
+        code: 'installation_changed',
+      });
+    }));
+
+  it.each(['first install', 'reconnect'])(
+    'cancels a paused %s publication when credentials rotate',
+    (kind) =>
+      tenant(async () => {
+        const first = command();
+        let expectedRevision: string | undefined;
+        if (kind === 'reconnect') {
+          const created = await grants.connect(first);
+          if (!created.ok) throw Error(created.code);
+          expectedRevision = randomUUID();
+          const removed = await grants.disconnect(
+            applicationId,
+            first.guildId,
+            first.operationId,
+            expectedRevision,
+          );
+          if (!removed.ok) throw Error(removed.code);
+        }
+        const guilds = createGuildModel(db);
+        const publish = jest.spyOn(guilds, 'findOneAndUpdate').mockImplementationOnce((...args) => {
+          publish.mockRestore();
+          return guilds.findOneAndUpdate(...args).pre(async () => {
+            const rotated = await apps.configure({
+              applicationId,
+              actorId: owner,
+              expectedRevision: revision,
+              operationId: randomUUID(),
+              claimTtlMs: 60000,
+              credentials,
+            });
+            if (!rotated.ok) throw Error(rotated.code);
+          });
+        });
+        await expect(grants.connect({ ...command(), expectedRevision })).resolves.toEqual({
+          ok: false,
+          code: 'application_changed',
+        });
+        const visible = await grants.read(applicationId, first.guildId);
+        expect(visible).toEqual(
+          kind === 'first install'
+            ? null
+            : expect.objectContaining({ state: 'disconnected', revision: expectedRevision }),
+        );
+      }),
+  );
+
   it('rejects a stale authorized callback but preserves published grants through credential rotation', () =>
     tenant(async () => {
       const original = command();
@@ -112,6 +185,10 @@ describe.each(['standalone', 'replica set'])('Discord guild grants on %s', (topo
         credentials,
       });
       expect(rotated.ok).toBe(true);
+      await expect(grants.connect(original)).resolves.toMatchObject({
+        ok: true,
+        guild: { revision: original.operationId },
+      });
       expect(await grants.connect({ ...command(), guildId: '44' })).toEqual({
         ok: false,
         code: 'application_changed',

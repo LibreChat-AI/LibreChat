@@ -7,6 +7,7 @@ export interface GuildRecord {
   tenantId?: string;
   applicationId: string;
   generation: string;
+  credentialEpoch: number;
   applicationOwner: string;
   createdBy: string;
   guildId: string;
@@ -23,6 +24,7 @@ export function createGuildModel(db: typeof import('mongoose')): Model<GuildReco
     _id: String,
     tenantId: { type: String, immutable: true },
     applicationId: { type: String, required: true, immutable: true },
+    credentialEpoch: { type: Number, required: true },
     generation: { type: String, required: true, immutable: true },
     applicationOwner: { type: String, required: true, immutable: true },
     createdBy: { type: String, required: true, immutable: true },
@@ -32,7 +34,7 @@ export function createGuildModel(db: typeof import('mongoose')): Model<GuildReco
     state: { type: String, required: true, enum: ['pending', 'active', 'disconnected'] },
     pendingUntil: Date,
   });
-  schema.index({ tenantId: 1, generation: 1, guildId: 1 }, { unique: true });
+  schema.index({ tenantId: 1, applicationId: 1, generation: 1, guildId: 1 }, { unique: true });
   schema.index({ pendingUntil: 1 }, { expireAfterSeconds: 0 });
   schema.index({ tenantId: 1, createdBy: 1 });
   schema.index({ tenantId: 1, applicationOwner: 1 });
