@@ -74,12 +74,21 @@ export default function useThreadRows(
       const atom = siblingIdxFamily(key === ROOT_KEY ? rootSiblingKey : key);
       const prior = previousIndex?.children.get(key);
       const viewed = prior?.[prior.length - jotaiStore.get(atom) - 1];
+      const restoredParent = viewed && index.messages.get(viewed)?.parentMessageId;
+      if (viewed && restoredParent && index.children.get(key)?.includes(restoredParent)) {
+        const siblings = index.children.get(restoredParent);
+        const childIndex = siblings?.indexOf(viewed) ?? -1;
+        if (siblings && childIndex >= 0) {
+          jotaiStore.set(siblingIdxFamily(restoredParent), siblings.length - childIndex - 1);
+        }
+      }
       const promoted = viewed
         ? promotedSiblingIndex(
             viewed,
             previousIndex?.children.get(viewed),
             jotaiStore.get(siblingIdxFamily(viewed)),
             index.children.get(key) ?? [],
+            restoredParent,
           )
         : null;
       const nextIdx =

@@ -184,6 +184,8 @@ describe('reconcileSiblingIdx', () => {
       promotedSiblingIndex('prompt', ['first', 'second'], 1, ['first', 'unrelated', 'second']),
     ).toBe(2);
     expect(promotedSiblingIndex('prompt', ['first'], 0, ['prompt', 'first'])).toBeNull();
+    expect(promotedSiblingIndex('old-child', [], 0, ['target', 'other'], 'target')).toBe(1);
+    expect(promotedSiblingIndex('other', [], 0, ['target', 'other'], 'target')).toBeNull();
   });
   it('follows an appended newest sibling', () => {
     expect(reconcileSiblingIdx(['a', 'b'], ['a', 'b', 'c'], 1)).toBe(0);

@@ -118,12 +118,22 @@ function MultiMessage({
       previous.viewedId && !messagesTree.some((row) => row.messageId === previous.viewedId)
         ? prevTree?.find((row) => row.messageId === previous.viewedId)
         : undefined;
+    const restored = removed
+      ? messagesTree.find((row) =>
+          row.children?.some((child) => child.messageId === removed.messageId),
+        )
+      : undefined;
+    if (restored?.children && removed) {
+      const index = restored.children.findIndex((child) => child.messageId === removed.messageId);
+      store.set(siblingIdxFamily(restored.messageId), restored.children.length - 1 - index);
+    }
     const promoted = removed
       ? promotedSiblingIndex(
           removed.messageId,
           removed.children?.map((row) => row.messageId),
           store.get(siblingIdxFamily(removed.messageId)),
           messagesTree.map((row) => row.messageId),
+          restored?.messageId,
         )
       : null;
     /** An append means the last child is a NEW member (absent from the

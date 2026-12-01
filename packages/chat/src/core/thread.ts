@@ -317,8 +317,14 @@ export function promotedSiblingIndex(
   children: readonly string[] | undefined,
   selected: number,
   next: readonly string[],
+  restoredParent?: string | null,
 ): number | null {
-  if (!viewed || next.includes(viewed) || !children?.length) return null;
+  if (!viewed || next.includes(viewed)) return null;
+  if (restoredParent) {
+    const parentIndex = next.indexOf(restoredParent);
+    if (parentIndex >= 0) return next.length - parentIndex - 1;
+  }
+  if (!children?.length) return null;
   const child = children[children.length - selected - 1];
   const index = next.indexOf(child);
   return index < 0 ? null : next.length - index - 1;
