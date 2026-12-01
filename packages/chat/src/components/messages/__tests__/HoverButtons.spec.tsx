@@ -120,6 +120,40 @@ describe('HoverButtons', () => {
     expect(deleteItem()).toBeEnabled();
   });
 
+  it('offers delete in the row, behind the same confirmation, while playground is open', () => {
+    const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
+    function Playground({ children }: PropsWithChildren) {
+      return <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>;
+    }
+    renderButtons({ renderDeleteDialog }, false, false, answer, conversation, Playground);
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete message' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(renderDeleteDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: answer.messageId, conversation }),
+    );
+  });
+
+  it('hides the row delete while a playground draft is open', () => {
+    function Editing({ children }: PropsWithChildren) {
+      return (
+        <PlaygroundEditingContext.Provider value={true}>
+          <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>
+        </PlaygroundEditingContext.Provider>
+      );
+    }
+    renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      answer,
+      conversation,
+      Editing,
+    );
+    expect(screen.queryByRole('button', { name: 'Delete message' })).toBeNull();
+  });
+
   it('disables a summarized ancestor but allows a later turn on the path', () => {
     const checkpoint = { ...answer, summary: 'Saved context' };
     const later = { ...question, parentMessageId: answer.messageId, messageId: 'later' };

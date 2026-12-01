@@ -5,17 +5,11 @@ import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { Button, TooltipAnchor, useLocalize, useToastContext } from '@librechat/client';
-import type {
-  TMessage,
-  TConversation,
-  PlaygroundChange,
-  PlaygroundState,
-} from 'librechat-data-provider';
+import type { TMessage, PlaygroundChange, PlaygroundState } from 'librechat-data-provider';
 import { siblingIdxFamily } from '~/components/Chat/Messages/Thread/state';
 import { playgroundSession, playgroundEditing } from './state';
 import { getResponseErrorCode } from '~/utils/errors';
 import { playgroundReason } from './usePlayground';
-import Remove from './Remove';
 import Reveal from './Reveal';
 import Editor from './Editor';
 import { cn } from '~/utils';
@@ -24,13 +18,11 @@ type Insert = Extract<PlaygroundChange, { action: 'insert' }>;
 
 export default function Gap({
   message,
-  conversation,
   conversationId,
   state,
   selection,
 }: {
   message: TMessage;
-  conversation: TConversation;
   conversationId: string;
   state: PlaygroundState;
   selection?: Insert['selection'];
@@ -166,8 +158,7 @@ export default function Gap({
         />
         <div
           className={cn(
-            'bg-surface-primary border-border-light relative flex items-center rounded-full border p-0.5 opacity-0',
-            'transition-opacity duration-150 motion-reduce:transition-none',
+            'relative opacity-0 transition-opacity duration-150 motion-reduce:transition-none',
             'group-focus-within/gap:opacity-100 group-hover/gap:opacity-100',
             '[@media(hover:none)]:opacity-70',
             editor && shown,
@@ -181,7 +172,8 @@ export default function Gap({
                 ref={trigger}
                 type="button"
                 size="icon-sm"
-                variant="ghost"
+                shape="round"
+                variant="secondary"
                 disabled={editing}
                 aria-label={localize('com_ui_playground_add')}
                 aria-describedby={message.messageId}
@@ -191,7 +183,6 @@ export default function Gap({
               </Button>
             }
           />
-          <Remove message={message} conversation={conversation} disabled={editing} />
         </div>
       </div>
       <Reveal>

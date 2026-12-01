@@ -26,7 +26,7 @@ export default function Editor({ draft, saving, reason, notice, onChange, onSave
     <section
       role="form"
       aria-label={localize('com_ui_playground_add')}
-      className="border-border-medium bg-surface-primary my-2 flex w-full flex-col gap-2 rounded-2xl border p-3"
+      className="border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2 rounded-2xl border p-3"
     >
       <span id={roleId} className="sr-only">
         {localize('com_ui_role')}
@@ -35,6 +35,7 @@ export default function Editor({ draft, saving, reason, notice, onChange, onSave
         <Radio
           aria-labelledby={roleId}
           size="sm"
+          tone="raised"
           value={draft.role}
           disabled={saving}
           options={[

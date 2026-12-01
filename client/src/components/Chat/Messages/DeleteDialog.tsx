@@ -1,4 +1,3 @@
-import { useRef } from 'react';
 import { mainTextareaId } from '@librechat/chat';
 import { useRecoilTransaction_UNSTABLE } from 'recoil';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -23,23 +22,14 @@ type Undo = {
   promoted: Set<string>;
 };
 type Variables = Parameters<typeof dataService.deleteMessage>[0];
-type Props = Parameters<NonNullable<MessagesHost['renderDeleteDialog']>>[0] & {
-  callbacks?: Parameters<typeof useDeleteMessage>[2];
-};
+type Props = Parameters<NonNullable<MessagesHost['renderDeleteDialog']>>[0];
 
-/** Delete one message and keep later replies reconnected to its parent. The
- *  returned `remove` refuses, with a toast, while a run or another delete is in flight. */
-export function useDeleteMessage(
-  conversationId: string | null | undefined,
-  messageId: string,
-  callbacks?: { onSuccess?: () => void; onSettled?: () => void },
-) {
+export default function DeleteDialog({ conversation, messageId, onClose, triggerRef }: Props) {
   const queryClient = useQueryClient();
   const localize = useLocalize();
   const { showToast } = useToastContext();
+  const conversationId = conversation.conversationId;
   const key = [QueryKeys.messages, conversationId];
-  /** Set from the click, which the mutation's own loading flag trails by a render. */
-  const inflight = useRef(false);
   const removeArtifacts = useRecoilTransaction_UNSTABLE(
     ({ get, set, reset }) =>
       () => {
@@ -118,15 +108,12 @@ export function useDeleteMessage(
       showToast({ message: localize(reason), status: 'error' });
     },
     onSuccess: () => {
-      callbacks?.onSuccess?.();
       removeArtifacts();
       for (const namespace of [QueryKeys.toolCallPart, QueryKeys.subagentAttachmentCalls]) {
         queryClient.removeQueries({ queryKey: [namespace, conversationId, messageId] });
       }
     },
     onSettled: async () => {
-      inflight.current = false;
-      callbacks?.onSettled?.();
       if (document.activeElement === document.body)
         document.getElementById(mainTextareaId)?.focus();
       await Promise.all(
@@ -141,36 +128,6 @@ export function useDeleteMessage(
       );
     },
   });
-  const remove = () => {
-    if (!conversationId || inflight.current || mutation.isLoading) return false;
-    const jobs = queryClient.getQueryData<ActiveJobsResponse>([QueryKeys.activeJobs]);
-    const deleting = queryClient.isMutating({ mutationKey }) > 0;
-    if (deleting || jobs?.activeJobIds.includes(conversationId)) {
-      showToast({
-        message: localize(
-          deleting ? 'com_ui_delete_message_pending' : 'com_ui_delete_message_busy',
-        ),
-        status: 'error',
-      });
-      return false;
-    }
-    inflight.current = true;
-    mutation.mutate({ conversationId, messageId });
-    return true;
-  };
-  return { remove, isLoading: mutation.isLoading };
-}
-
-export default function DeleteDialog({
-  conversation,
-  messageId,
-  onClose,
-  triggerRef,
-  callbacks,
-}: Props) {
-  const localize = useLocalize();
-  const conversationId = conversation.conversationId;
-  const { remove, isLoading } = useDeleteMessage(conversationId, messageId, callbacks);
   return (
     <OGDialog
       open
@@ -186,9 +143,22 @@ export default function DeleteDialog({
         selection={
           <Button
             variant="destructive"
-            disabled={!conversationId || isLoading}
+            disabled={!conversationId || mutation.isLoading}
             onClick={() => {
-              remove();
+              if (!conversationId || mutation.isLoading) return;
+              const jobs = queryClient.getQueryData<ActiveJobsResponse>([QueryKeys.activeJobs]);
+              const deleting = queryClient.isMutating({ mutationKey }) > 0;
+              if (deleting || jobs?.activeJobIds.includes(conversationId)) {
+                showToast({
+                  message: localize(
+                    deleting ? 'com_ui_delete_message_pending' : 'com_ui_delete_message_busy',
+                  ),
+                  status: 'error',
+                });
+                onClose();
+                return;
+              }
+              mutation.mutate({ conversationId, messageId });
               onClose();
             }}
           >

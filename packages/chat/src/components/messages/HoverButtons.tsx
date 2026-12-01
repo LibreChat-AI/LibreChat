@@ -68,6 +68,8 @@ type HoverButtonProps = {
   /** Kept in the row but out of sight and out of reach: no ink, no focus, no click. Where the
    *  toolbar is centered the control also gives up its box, so the rest stay centered. */
   concealed?: boolean;
+  /** The button element, for a dialog that returns focus to it. */
+  buttonRef?: React.Ref<HTMLButtonElement>;
 };
 
 const noCompaction = () => false;
@@ -103,12 +105,14 @@ const HoverButton = memo(
     disabled = false,
     disabledReason,
     concealed = false,
+    buttonRef,
   }: HoverButtonProps) => {
     return (
       <TooltipAnchor
         description={disabledReason ?? title}
         render={
           <Button
+            ref={buttonRef}
             variant={reveal ? 'message-hover-reveal' : 'message-hover'}
             id={id}
             data-testid={dataTestId}
@@ -441,6 +445,17 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
         />
       )}
 
+      {/* Playground has no overflow menu: the delete action sits in the row, behind the same confirmation. */}
+      {renderPlaygroundGap && canDelete && !deleteReason && (
+        <HoverButton
+          buttonRef={triggerRef}
+          onClick={() => setConfirmDelete(true)}
+          title={localize('com_ui_delete_message')}
+          icon={icons.delete}
+          isLast={isLast}
+        />
+      )}
+
       {/* Regenerate Button: mounted for as long as the row has a rerun to offer, and concealed
           while a run is in flight. Every row loses and regains its rerun together when a run
           starts and ends; unmounting and remounting a button on each of them is a layout of the
@@ -482,8 +497,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
             isLast={isLast}
           />
         ))}
-      {!renderPlaygroundGap &&
-        confirmDelete &&
+      {confirmDelete &&
         canDelete &&
         !deleteReason &&
         renderDeleteDialog?.({
