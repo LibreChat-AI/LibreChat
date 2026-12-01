@@ -123,6 +123,48 @@ describe('MessageRow', () => {
     expect(screen.getByTestId('message-body')).toBeInTheDocument();
   });
 
+  it('draws a prompt’s files with the package’s own when the host names no renderer', () => {
+    const files = [
+      {
+        file_id: 'file-1',
+        filename: 'notes.txt',
+        type: 'text/plain',
+        filepath: '/files/notes.txt',
+      },
+      {
+        file_id: 'file-2',
+        filename: 'chart.png',
+        type: 'image/png',
+        filepath: '/images/chart.png',
+        width: 2,
+        height: 2,
+      },
+    ] as TMessage['files'];
+    render(
+      <MessagesHostProvider host={createMessagesHost({ renderFiles: undefined })}>
+        <MessageRow
+          id="message-1"
+          message={attachedMessage({ files })}
+          label="You"
+          icon={<span />}
+          footer={null}
+          ariaLabel="User message"
+          headerPrefix="Message from "
+          isCreatedByUser
+        >
+          <p>{MESSAGE_BODY}</p>
+        </MessageRow>
+      </MessagesHostProvider>,
+    );
+
+    const attachments = screen.getByTestId('message-attachments');
+    expect(attachments).toHaveTextContent('notes.txt');
+    expect(attachments.querySelector('img')).toHaveAttribute(
+      'src',
+      expect.stringContaining('/images/chart.png'),
+    );
+  });
+
   it('renders a system row in the transcript under a visible heading', () => {
     renderRow({ isCreatedByUser: true, systemLabel: 'System' });
 

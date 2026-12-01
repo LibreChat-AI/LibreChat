@@ -49,13 +49,15 @@ const text = (value: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-/** One user turn and one reply in conversation `name`, with the reply's parts and attachments. */
+/** One user turn and one reply in conversation `name`, with the reply's parts and attachments
+ *  and anything the user turn carries besides its text. */
 function exchange(
   name: string,
   covers: string,
   question: string,
   content: unknown[],
   reply: Record<string, unknown> = {},
+  prompt: Record<string, unknown> = {},
 ): Fixture {
   const conversationId = `outside-host-${name}`;
   const userId = `${conversationId}-user`;
@@ -81,6 +83,7 @@ function exchange(
         text: question,
         createdAt: AT,
         updatedAt: AT,
+        ...prompt,
       },
       {
         messageId: replyId,
@@ -215,6 +218,32 @@ export const FIXTURES: Record<string, Fixture> = {
           toolCallId: 'chart-1',
           conversationId: 'outside-host-attachments',
           messageId: 'outside-host-attachments-reply',
+        },
+      ],
+    },
+  ),
+  'prompt-files': exchange(
+    'prompt-files',
+    'a prompt carrying an image and a document',
+    'What does the chart show, and does the report agree?',
+    [text('The chart shows a rising trend, and the report says the same.')],
+    {},
+    {
+      files: [
+        {
+          type: 'image/png',
+          file_id: 'outside-host-prompt-chart',
+          filename: 'chart.png',
+          filepath: IMAGE_PATH,
+          width: 2,
+          height: 2,
+        },
+        {
+          type: 'application/pdf',
+          file_id: 'outside-host-prompt-report',
+          filename: 'quarterly-report.pdf',
+          filepath: '/files/outside-host/quarterly-report.pdf',
+          bytes: 48213,
         },
       ],
     },

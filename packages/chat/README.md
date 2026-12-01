@@ -352,6 +352,13 @@ message needs the host's editor, `renderMessageEditor`; without one a message as
 as it is. `ContentRow` draws a message with no content parts this way too, read-only, so an app
 can draw any message with it.
 
+### Files on a prompt
+
+The files a user attached to a prompt sit above its text, drawn by the package's `MessageFiles`:
+images inline, through the parts host's `renderImage`, and every other file as a card that opens
+`renderFilePreview` (which draws nothing when left out, so a card then opens nothing). A host with a
+renderer of its own names it with `renderFiles` on the messages host.
+
 ### Author icons
 
 A row's author icon is the package's `MessageIcon`: the image a message names by URL, the agent's
