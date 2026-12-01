@@ -291,6 +291,13 @@ function scrollSelectionTo(page: Page, needle: string, fraction: number) {
 }
 
 const addToChat = (page: Page) => page.getByTestId('add-to-chat-button');
+/**
+ * Bound for pressing the popup inside a `toPass` retry. A press has no timeout of its own, so
+ * when the selection clears between the visibility check and the press (the composer taking
+ * focus once the reply settles does it), the press waits for a popup that is gone and spends
+ * the whole retry budget in one attempt. Failing it lets the next attempt select again.
+ */
+const POPUP_PRESS_TIMEOUT = 3000;
 const pendingChips = (page: Page) => page.getByTestId('composer-chip-quote');
 const messageQuotes = (page: Page) => messagesView(page).getByTestId('message-quotes');
 
@@ -339,7 +346,7 @@ async function addQuote(page: Page, needle: string, expectedCount: number) {
     await selectMessageText(page, needle);
     const button = addToChat(page);
     await expect(button).toBeVisible({ timeout: 3000 });
-    await button.click();
+    await button.click({ timeout: POPUP_PRESS_TIMEOUT });
     await expect(pendingChips(page)).toHaveCount(expectedCount);
   }).toPass({ timeout: 30000 });
 }
@@ -400,7 +407,7 @@ test.describe('quote references', () => {
       await doubleClickWord(page, MOCK_REPLY_TEXT);
       const button = addToChat(page);
       await expect(button).toBeVisible({ timeout: 3000 });
-      await button.click();
+      await button.click({ timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -424,7 +431,7 @@ test.describe('quote references', () => {
       await tripleClickText(page, CLOSING_PARAGRAPH);
       const button = addToChat(page);
       await expect(button).toBeVisible({ timeout: 3000 });
-      await button.click();
+      await button.click({ timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -752,7 +759,7 @@ test.describe('quote references on touch devices', () => {
       await touchSelect(page, MOCK_REPLY_TEXT);
       const button = addToChat(page);
       await expect(button).toBeVisible({ timeout: 5000 });
-      await button.tap();
+      await button.tap({ timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
