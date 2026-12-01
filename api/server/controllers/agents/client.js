@@ -59,6 +59,7 @@ const {
   getRunDiscoveredTools,
   captureAuthoredSkills,
   restoreAuthoredSkills,
+  beginResumeSkillPriming,
   captureResumeModelParameters,
   pickResumeContext,
   getApprovalTtlMs,
@@ -5420,6 +5421,15 @@ class AgentClient extends BaseClient {
       this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       authoredSkills,
     );
+    /** Starts reading the skills invoked earlier on the paused turn's branch, so the read
+     * overlaps the run rebuild; primed where the rebuilt graph's skill sessions are seeded. */
+    const resumeSkillPriming = beginResumeSkillPriming({
+      conversationId: this.conversationId,
+      user: this.options.req?.user,
+      leafId: this.parentMessageId,
+      prime: this.options.primeInvokedSkills,
+      getMessages: db.getMessages,
+    });
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
     await this.publishRunContextMeta?.();
@@ -5775,30 +5785,21 @@ class AgentClient extends BaseClient {
       const modelBoundCallback = AgentClient.prototype.createModelBoundChatModelCallback.call(this);
       const attachmentMemoryCallback = createAgentMemoryCallback(this.attachmentMemoryContext);
 
-      // Re-prime skill files invoked in the pre-pause segment (mirrors the normal path's
-      // `primeInvokedSkills(payload)`), so an approved code/file-backed tool keeps the
-      // injected skill-file session refs instead of running without them. The pre-pause
-      // content carries the `skill` tool_calls, so it stands in for the message payload.
+      // Re-prime the skill files the run had before the pause (mirrors the normal path's
+      // `primeInvokedSkills(payload)` over the branch history), so a code/file-backed tool keeps
+      // the injected skill-file session refs: skills invoked in the paused reply, and those
+      // invoked earlier on its branch.
       let skillSessions;
-      if (
-        typeof this.options.primeInvokedSkills === 'function' &&
-        Array.isArray(seedContent) &&
-        seedContent.length > 0
-      ) {
-        try {
-          const primed = await this.options.primeInvokedSkills([
-            { role: 'assistant', content: seedContent },
-          ]);
-          skillSessions = primed?.initialSessions;
-        } catch (err) {
-          if (isContentFilterError(err)) {
-            throw err;
-          }
-          logger.warn(
-            '[api/server/controllers/agents/client.js #resumeCompletion] Failed to re-prime skill sessions',
-            getSafeErrorMetadata(err),
-          );
+      try {
+        skillSessions = await resumeSkillPriming.prime(seedContent);
+      } catch (err) {
+        if (isContentFilterError(err)) {
+          throw err;
         }
+        logger.warn(
+          '[api/server/controllers/agents/client.js #resumeCompletion] Failed to re-prime skill sessions',
+          getSafeErrorMetadata(err),
+        );
       }
 
       // Seed code-env / skill tool sessions so an approved code/file/skill-backed tool
