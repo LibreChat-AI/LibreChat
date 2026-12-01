@@ -9,6 +9,7 @@ export * from './checkpointer';
 export * from './checkpoints/deletion';
 export * from './compatibility';
 export * from './compaction';
+export * from './stop';
 export * from './queuedCompaction';
 export * from './contact';
 export * from './context';
