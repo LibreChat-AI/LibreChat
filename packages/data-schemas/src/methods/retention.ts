@@ -161,7 +161,7 @@ export function createConversationRetention(
         { $set: retention },
         options,
       );
-      await deletionJournal(mongoose, scope).expire(expiredAt, session);
+      await deletionJournal(mongoose, scope, scope.tenantId).expire(expiredAt, session);
       await retainConversationFiles(mongoose, scope, expiredAt, session);
       await mongoose.models.SharedLink.updateMany(
         { ...scope, expiredAt: { $ne: expiredAt } },

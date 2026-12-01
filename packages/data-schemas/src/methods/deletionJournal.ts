@@ -31,9 +31,13 @@ type Store = typeof import('mongoose');
 const ttlIndexes = new WeakMap<object, Promise<string>>();
 
 /** Only identifiers are persisted. The collection's unique primary key scopes every entry. */
-export function deletionJournal(mongoose: Store, scope: Scope): Journal {
+export function deletionJournal(
+  mongoose: Store,
+  scope: Scope,
+  tenant: string | null = tenantStorage.getStore()?.tenantId ?? null,
+): Journal {
   const records = mongoose.connection.collection<Entry>('messageDeletionJournal');
-  const partition = [tenantStorage.getStore()?.tenantId ?? null, scope.user, scope.conversationId];
+  const partition = [tenant, scope.user, scope.conversationId];
   const key = (id?: string) => JSON.stringify(id == null ? partition : [...partition, id]);
   return {
     async ensureExpiration() {

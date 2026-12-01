@@ -21,6 +21,7 @@ import {
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { MAX_MCP_APP_MESSAGE_BSON_BYTES } from './appSnapshots';
 import { createConversationRetention } from './retention';
+import { historyLeaseKey } from '~/utils/lease';
 import { createShareMethods } from './share';
 import { createModels } from '../models';
 import logger from '~/config/winston';
@@ -260,6 +261,26 @@ describe('Message Operations', () => {
     );
     expect(deadline).toBeInstanceOf(Date);
     expect(await records.findOne(scope)).toMatchObject({ expiredAt: deadline });
+  });
+
+  it('uses the conversation tenant when a system task aligns its journal', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await tenantStorage.run({ tenantId: 'company' }, async () => {
+      await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+      const messageId = uuidv4();
+      await Message.create({ ...scope, messageId, parentMessageId: Constants.NO_PARENT });
+      await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
+    });
+    const deadline = await runAsSystem(() =>
+      createConversationRetention(mongoose).stampForcedRetention(
+        { userId: scope.user, interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } },
+        scope,
+      ),
+    );
+    expect(deadline).toBeInstanceOf(Date);
+    expect(
+      await mongoose.connection.collection('messageDeletionJournal').findOne(scope),
+    ).toMatchObject({ expiredAt: deadline });
   });
 
   it('retries the last permission sweep after a target link has already disappeared', async () => {
@@ -563,6 +584,24 @@ describe('Message Operations', () => {
       }
     },
   );
+
+  it('deletes after the previous checkpoint writer crashed mid-reservation', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    const messageId = uuidv4();
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    await Message.create({
+      ...scope,
+      messageId,
+      parentMessageId: Constants.NO_PARENT,
+      checkpointReservation: {
+        token: 'crashed',
+        scope: historyLeaseKey(scope.user, scope.conversationId),
+        until: new Date(0),
+      },
+    });
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId });
+    expect(await Message.exists({ ...scope, messageId })).toBeNull();
+  });
 
   it('revokes a delayed publication after validation and before its message write', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
