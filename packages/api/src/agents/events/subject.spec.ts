@@ -1434,6 +1434,31 @@ describe("a subscription's runs on record", () => {
       );
     });
 
+    it('tells an item that waits on an answer that its first turn was refused, and nothing else', async () => {
+      const { post, sent } = replying(undefined, true);
+      const subscription = await made();
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      const req = delivery(subscription.id);
+      Object.assign(req.body?.agentTrigger as object, { detail: { item: { key: TARGET.item } } });
+      await expect(place(inputFor(req))).rejects.toThrow();
+      await sent;
+      expect(post).toHaveBeenCalledWith(
+        '4242',
+        { item: TARGET.item },
+        expect.any(String),
+        String(req.body?.clientRequestId),
+        'error',
+      );
+      // An item that waits on no answer keeps nothing on a refused row and is posted nothing.
+      const plain = replying(undefined, false);
+      const other = delivery(subscription.id);
+      Object.assign(other.body?.agentTrigger as object, { detail: { item: { key: TARGET.item } } });
+      await expect(place(inputFor(other))).rejects.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(plain.post).not.toHaveBeenCalled();
+      expect((await reply(subscription, other))?.reply).toBeUndefined();
+    });
+
     it('tells an item that waits on an answer that its paused run was halted', async () => {
       const { post, sent } = replying(undefined, true);
       const subscription = await made();

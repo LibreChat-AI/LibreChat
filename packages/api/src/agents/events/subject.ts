@@ -522,6 +522,23 @@ export function createSubscriptionHost(deps: {
   }
 
   /**
+   * Where a refused delivery's answer would have gone, for an item that waits on one whatever
+   * its subscription chose; `null` for any other, which is told nothing of a run that never was.
+   */
+  async function awaited(
+    subscription: Subscription,
+    req: SubscriptionInput['req'],
+  ): Promise<{ item: string; thread?: string } | null> {
+    if (deps.reply == null) return null;
+    const body = req.body as { agentTrigger?: { detail?: unknown } };
+    const target = replyTarget(body?.agentTrigger?.detail);
+    if (target == null) return null;
+    const connection = await deps.getConnection(subscription.connection);
+    const source = connection == null ? null : await deps.reply.source(connection);
+    return source?.reply?.awaits?.(target) === true ? target : null;
+  }
+
+  /**
    * Posts an ended run's answer back, after its outcome landed. Not awaited by the turn that
    * settled it: the chat route's cleanup runs on, and the post is claimed on the row first.
    */
@@ -619,17 +636,23 @@ export function createSubscriptionHost(deps: {
     ref: RunRef,
     subscription: Subscription,
     reason: RunGrantFailureReason,
+    req: SubscriptionInput['req'],
   ): Promise<void> {
     try {
+      const waiting = await awaited(subscription, req);
       const written = await deps.runs.skip(ref, {
         user: subscription.user as never,
         ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
         configRevision: subscription.revision,
         status: 'refused',
         error: reason,
+        ...(waiting != null && { reply: waiting }),
       });
       // Nothing of the subscription's own is owed for it, so no sweep has to come back.
       if (written != null && !('conflict' in written)) await deps.runs.settled(ref);
+      // An item that waits on an answer, such as a Linear session told an agent took it up, is
+      // told no run will come.
+      if (waiting != null) answer(ref, subscription.user, 'refused');
     } catch (error) {
       logger.warn(
         '[events] a refused delivery could not be put on record',
@@ -820,7 +843,7 @@ export function createSubscriptionHost(deps: {
         reason: RunGrantFailureReason,
         subscription?: Subscription | null,
       ): Promise<never> => {
-        if (ref && !source.resumed && subscription) await decline(ref, subscription, reason);
+        if (ref && !source.resumed && subscription) await decline(ref, subscription, reason, req);
         throw refusal(reason, identity, turn);
       };
       /** The subscription and its owner, while the subscription is live; refused otherwise. */
