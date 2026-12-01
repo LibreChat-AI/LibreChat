@@ -11,6 +11,7 @@ import type {
   RunGrantView,
   ListedWatch,
 } from 'librechat-data-provider';
+import type { QueryClient } from '@tanstack/react-query';
 
 /** The caller's event subscriptions on one agent. Idle until the agent is saved. */
 export function useEventSubscriptions(agentId?: string) {
@@ -44,13 +45,25 @@ export function useEventsRecorded(agentId?: string): boolean {
   return data !== false;
 }
 
-/** The latest runs of one subscription, the latest first. */
+/**
+ * The latest runs of one subscription, the latest first. Read again whenever a card mounts and
+ * on window focus: a run starts and ends on the server, so a cached answer may be a run behind.
+ */
 export function useEventRuns(id: string, limit = 1) {
   return useQuery<SubscriptionRun[]>(
     [QueryKeys.agentEventSubscriptionRuns, id, limit],
     () => dataService.getAgentEventSubscriptionRuns(id, limit).then((res) => res.runs),
-    { retry: false, refetchOnWindowFocus: true },
+    { retry: false, refetchOnWindowFocus: true, refetchOnMount: 'always' },
   );
+}
+
+/**
+ * Marks every subscription's runs as out of date, so the cards on screen read theirs again and
+ * the rest read on their next mount. Called where the client learns a run moved on: a turn the
+ * server started was found or drawn, or a turn settled. Costs no request while no card shows.
+ */
+export function staleEventRuns(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionRuns]);
 }
 
 /** The connections of the caller's tenant a subscription can listen to. */
@@ -70,6 +83,8 @@ export function useEventSubscriptionMutations(agentId?: string) {
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant]);
     // Whether a watch is live or paused follows its subscription, so every conversation's list is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventWatches]);
+    // An edit can end a run that was waiting, so the cards' last-run lines are read again.
+    staleEventRuns(queryClient);
   };
   const create = useMutation(
     [MutationKeys.createAgentEventSubscription],
@@ -103,6 +118,8 @@ export function useEventGrantMutations(id: string) {
   const queryClient = useQueryClient();
   const refresh = () => {
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant, id]);
+    // Tool access given or taken back decides how a waiting or later run ends.
+    void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionRuns, id]);
   };
   const confirm = useMutation(
     [MutationKeys.confirmAgentEventSubscriptionGrant, id],

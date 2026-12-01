@@ -1,4 +1,5 @@
 import { useRef, useState, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
 import { Ellipsis, Pencil, ShieldCheck, Trash } from 'lucide-react';
@@ -11,7 +12,12 @@ import {
   DropdownPopup,
   OGDialogTemplate,
 } from '@librechat/client';
-import type { ConnectionChoice, AgentEventType, Subscription } from 'librechat-data-provider';
+import type {
+  ScheduleRunStatus,
+  ConnectionChoice,
+  AgentEventType,
+  Subscription,
+} from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
 import { useEventGrant, useEventRuns, useEventSubscriptionMutations } from '~/data-provider/Events';
 import { eventErrorLabel, eventLabels, grantLabels, reasonLabels, runLabels } from './labels';
@@ -180,8 +186,22 @@ export default function EventCard({
 }
 
 /**
+ * The runs that have a conversation worth opening: one that began. A skipped or refused
+ * delivery ran nothing, so its line leads nowhere even where its row names the conversation
+ * it would have continued.
+ */
+const OPENS: ReadonlySet<ScheduleRunStatus> = new Set([
+  'started',
+  'requires_action',
+  'success',
+  'error',
+  'interrupted',
+]);
+
+/**
  * What the latest event did for a subscription: started a run, waits for the owner, was
  * skipped, or was refused before a run began, with when and, where the server kept one, why.
+ * A run that began leads to its conversation.
  */
 function LastRun({ id }: { id: string }) {
   const localize = useLocalize();
@@ -222,15 +242,27 @@ function LastRun({ id }: { id: string }) {
   // the full date and time are in the title.
   const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
   const status = localize(runLabels[run.status]);
+  const conversation = OPENS.has(run.status) ? run.conversationId : undefined;
   // Laid out as the Schedules card lays out a title and its trailing state: the time keeps
   // its own width and never breaks inside its phrase, and the status gives way by truncating,
   // with all of it in its title. The line holds for any status, time or panel width.
   return (
     <div data-testid="event-last-run" className={line}>
       <p className="flex items-baseline gap-1.5">
-        <span className="text-text-primary min-w-0 flex-1 truncate font-medium" title={status}>
-          {status}
-        </span>
+        {conversation ? (
+          <Link
+            to={`/c/${encodeURIComponent(conversation)}`}
+            title={status}
+            aria-label={`${status}: ${localize('com_ui_events_run_open')}`}
+            className="text-text-primary focus-visible:ring-text-primary min-w-0 flex-1 truncate rounded-sm font-medium hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
+          >
+            {status}
+          </Link>
+        ) : (
+          <span className="text-text-primary min-w-0 flex-1 truncate font-medium" title={status}>
+            {status}
+          </span>
+        )}
         {fired != null && (
           <time dateTime={fired.iso} title={fired.absolute} className="shrink-0 whitespace-nowrap">
             {fired.relative}

@@ -4313,6 +4313,7 @@
   "com_ui_events_run_load_error": "The last run could not be loaded.",
   "com_ui_events_run_loading": "Loading the last run…",
   "com_ui_events_run_none": "No event has arrived yet.",
+  "com_ui_events_run_open": "Open its conversation",
   "com_ui_events_run_refused": "Last event did not start a run",
   "com_ui_events_run_skipped": "Last event skipped",
   "com_ui_events_run_skipped_balance": "Skipped: not enough balance",

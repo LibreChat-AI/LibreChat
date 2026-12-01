@@ -1,8 +1,9 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, focusManager, QueryClientProvider } from '@tanstack/react-query';
 import type {
   ConnectionChoice,
   SubscriptionRun,
@@ -10,6 +11,7 @@ import type {
   RunGrantView,
 } from 'librechat-data-provider';
 import { changes, filtersFrom, seconds, windowFrom } from '../EventDialog';
+import { runLabels } from '../labels';
 import Events from '../Events';
 
 jest.mock('~/hooks', () => ({
@@ -57,23 +59,32 @@ const subscription: Subscription = {
 
 const grant = (state: RunGrantView['state']) => ({ state }) as RunGrantView;
 
-function renderEvents(agentId = 'agent-1', canCreate = true, onAgentSave = jest.fn()) {
-  const client = new QueryClient({
+const newClient = () =>
+  new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
+
+function renderEvents(
+  agentId = 'agent-1',
+  canCreate = true,
+  onAgentSave = jest.fn(),
+  client = newClient(),
+) {
   return render(
-    <QueryClientProvider client={client}>
-      {/* The builder's own form is around the section, as in the agent panel. */}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          onAgentSave();
-        }}
-      >
-        <Events agentId={agentId || undefined} canCreate={canCreate} />
-      </form>
-    </QueryClientProvider>,
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        {/* The builder's own form is around the section, as in the agent panel. */}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            onAgentSave();
+          }}
+        >
+          <Events agentId={agentId || undefined} canCreate={canCreate} />
+        </form>
+      </QueryClientProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -461,6 +472,80 @@ describe('the last run on a subscription card', () => {
     const line = await screen.findByTestId('event-last-run');
     expect(within(line).getByText(label)).toBeInTheDocument();
     expect(within(line).getByText(why)).toBeInTheDocument();
+  });
+
+  it.each(['started', 'requires_action', 'success', 'error', 'interrupted'] as const)(
+    'leads a run that is %s to its conversation',
+    async (status) => {
+      service.getAgentEventSubscriptionRuns.mockResolvedValue({
+        runs: [ran({ status, conversationId: 'convo 7/a' })],
+      });
+      renderEvents();
+      const line = await screen.findByTestId('event-last-run');
+      const link = within(line).getByRole('link', {
+        name: `${runLabels[status]}: com_ui_events_run_open`,
+      });
+      // The id is one path segment, whatever it holds.
+      expect(link).toHaveAttribute('href', '/c/convo%207%2Fa');
+      // The link is the status itself, so the row keeps its shape: it gives way to the time.
+      expect(link).toHaveTextContent(runLabels[status]);
+      expect(link).toHaveClass('min-w-0', 'flex-1', 'truncate');
+      expect(link).toHaveAttribute('title', runLabels[status]);
+      expect(link.nextElementSibling).toBe(line.querySelector('time'));
+    },
+  );
+
+  it.each(['refused', 'skipped_cap', 'skipped_overlap', 'skipped_balance'] as const)(
+    'leads nowhere for a delivery that was %s, even where its row names a conversation',
+    async (status) => {
+      service.getAgentEventSubscriptionRuns.mockResolvedValue({
+        runs: [ran({ status, conversationId: 'convo-7' })],
+      });
+      renderEvents();
+      const line = await screen.findByTestId('event-last-run');
+      expect(within(line).getByText(runLabels[status])).toBeInTheDocument();
+      expect(within(line).queryByRole('link')).not.toBeInTheDocument();
+    },
+  );
+
+  it('leads nowhere for a run whose conversation the server did not name', async () => {
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ status: 'error' })] });
+    renderEvents();
+    const line = await screen.findByTestId('event-last-run');
+    expect(within(line).getByText('com_ui_events_run_error')).toBeInTheDocument();
+    expect(within(line).queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('reads the last run again when the panel is opened again, though a fresh answer is cached', async () => {
+    // A cache that would call the first answer fresh for a minute: the card reads again anyway.
+    const client = newClient();
+    client.setDefaultOptions({ queries: { retry: false, staleTime: 60_000 } });
+    const first = renderEvents('agent-1', true, jest.fn(), client);
+    await screen.findByText('com_ui_events_run_none');
+    expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran()] });
+    renderEvents('agent-1', true, jest.fn(), client);
+    expect(await screen.findByTestId('event-last-run')).toHaveTextContent(
+      'com_ui_events_run_success',
+    );
+    expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the last run again when the window is looked at again', async () => {
+    renderEvents();
+    await screen.findByText('com_ui_events_run_none');
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({
+      runs: [ran({ status: 'requires_action', conversationId: 'convo-7' })],
+    });
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    expect(await screen.findByRole('link')).toHaveAttribute('href', '/c/convo-7');
+    expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledTimes(2);
+    focusManager.setFocused(undefined);
   });
 
   it('shows the status alone for a code it has no words for, never the code', async () => {
