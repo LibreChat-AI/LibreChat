@@ -325,6 +325,17 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     selectedApprovalMode = modes[mode];
   }
 
+  async function openSession() {
+    const rail = page.getByTestId('session-rail');
+    const button = page.getByTestId('header-background-tasks-button');
+    await expect(button).toBeVisible();
+    if ((await button.getAttribute('aria-expanded')) !== 'true') {
+      await button.click();
+    }
+    await expect(rail).toBeVisible();
+    return rail.getByTestId('session-workspaces');
+  }
+
   try {
     const a = await startWorker('a');
     const coding = await select(a);
@@ -337,15 +348,16 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       git(repo, 'init', '--bare', remote);
       git(repo, 'remote', 'add', 'origin', remote);
       expect(await turn('create', 'Approve')).toContain('Created workspace/proof.txt');
-      await page.getByRole('button', { name: /^Additional workspaces/ }).click();
+      await expect(page.getByTestId('code-approval-mode')).toBeVisible();
+      await expect(page.getByTestId('code-machine-status')).toHaveCount(0);
+      const workspaces = await openSession();
+      await expect(workspaces.getByText('primary', { exact: true })).toBeVisible();
+      await workspaces.getByRole('button', { name: /^Attach workspace/ }).click();
       await page.getByRole('menuitem', { name: 'Attach librechat' }).click();
-      await expect(page.getByRole('button', { name: /^Additional workspaces/ })).toContainText(
-        '(1)',
-      );
+      await expect(workspaces.getByRole('button', { name: 'Detach librechat' })).toBeVisible();
       await page.reload();
-      await expect(page.getByRole('button', { name: /^Additional workspaces/ })).toContainText(
-        '(1)',
-      );
+      await openSession();
+      await expect(workspaces.getByRole('button', { name: 'Detach librechat' })).toBeVisible();
       expect(await turn('secondaryCreate', 'Approve')).toContain('Created workspace/proof.txt');
       await selectApprovalMode('Accept edits');
       await turn('secondaryEdit');
@@ -353,12 +365,37 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       expect(await turn('read')).toContain('native-original');
       expect(await readFile(path.join(a.root, 'proof.txt'), 'utf8')).toBe('native-original');
       expect(git(remote, 'show', 'refs/heads/canary:proof.txt')).toBe('native-edited');
-      await page.getByRole('button', { name: /^Additional workspaces/ }).click();
-      await page.getByRole('menuitem', { name: 'Detach librechat' }).click();
-      await expect(page.getByRole('button', { name: /^Additional workspaces/ })).toContainText(
-        '(0)',
-      );
+      await workspaces.getByRole('button', { name: 'Detach librechat' }).click();
+      await expect(workspaces.getByRole('button', { name: 'Detach librechat' })).toHaveCount(0);
       expect(await turn('read')).toContain('native-original');
+      await page.setViewportSize({ width: 390, height: 844 });
+      const mobile = await openSession();
+      const sheet = page.getByRole('dialog', { name: 'Session' });
+      await expect(sheet).toBeVisible();
+      const attach = mobile.getByRole('button', { name: /^Attach workspace/ });
+      await attach.focus();
+      await page.keyboard.press('ArrowDown');
+      await expect(page.getByRole('menuitem', { name: 'Attach librechat' })).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(sheet).toBeVisible();
+      await expect(attach).toBeFocused();
+      await attach.click();
+      await page.getByRole('menuitem', { name: 'Attach librechat' }).click();
+      await mobile.getByRole('button', { name: 'Detach librechat' }).click();
+      await expect(mobile.getByRole('button', { name: 'Detach librechat' })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Close session' }).click();
+      await expect(page.getByTestId('code-approval-mode')).toBeVisible();
+      await page.route('**/api/config', async (route) => {
+        const response = await route.fetch();
+        const config = await response.json();
+        await route.fulfill({
+          response,
+          json: { ...config, interface: { ...config.interface, sessionRail: false } },
+        });
+      });
+      await page.reload();
+      await expect(page.getByRole('button', { name: /^Additional workspaces/ })).toBeVisible();
+      await expect(page.getByTestId('session-rail')).toHaveCount(0);
       return;
     }
     if (workspaceTransitions) {
@@ -405,6 +442,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       await expect(codingOption).toBeVisible({ timeout: 30_000 });
       await codingOption.click();
       await expect(page).toHaveURL(new RegExp(`/c/${conversationId}$`));
+      await openSession();
       await expect(page.getByTestId('code-workspace')).toContainText('No workspace');
       expect(await chat('Continue without granting workspace access.')).toBe(conversationId);
       expect(await readDecision(conversationId)).toMatchObject({
@@ -412,6 +450,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       });
       await page.reload();
       await expect(page.getByTestId('model-selector-button')).toContainText('Lia');
+      await openSession();
       await expect(page.getByTestId('code-workspace')).toContainText('No workspace');
       await page.getByTestId('code-workspace').click();
       await page.getByRole('menuitem', { name: /^Attach / }).click();
@@ -442,6 +481,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
         )
         .toBe('offline');
       await page.reload();
+      await openSession();
       const workspace = page.getByTestId('code-workspace');
       await expect(workspace).toBeVisible({ timeout: 30_000 });
       await workspace.click();

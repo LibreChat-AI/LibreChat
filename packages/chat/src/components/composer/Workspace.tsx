@@ -75,6 +75,7 @@ export type CodeWorkspaceMenuWorkspace = {
 export type CodeWorkspaceMenuProps = {
   setConversation: Dispatch<SetStateAction<TConversation | null>>;
   workspace: CodeWorkspaceMenuWorkspace;
+  session?: CodeWorkspaceSelection[];
   disabled: boolean;
   localize: WorkspaceLocalize;
   showToast: (toast: { message: string; status: 'error' }) => void;
@@ -548,6 +549,7 @@ function WorkspaceRequirements({
 export default function CodeWorkspaceMenu({
   setConversation,
   workspace,
+  session,
   disabled,
   localize,
   showToast,
@@ -593,7 +595,7 @@ export default function CodeWorkspaceMenu({
     workspaces: Record<string, CodeWorkspaceSelection>;
   } | null>(null);
 
-  if (!workspace.visible) return null;
+  if (!workspace.visible && !session?.length) return null;
 
   if (workspace.recovery != null) {
     const { request, status } = workspace.recovery;
@@ -818,21 +820,46 @@ export default function CodeWorkspaceMenu({
   const description = details.join(' ');
 
   const decision = workspace.additionalWorkspaceDecision;
+  const toggle = (stored: CodeWorkspaceSelection, id: string) => {
+    if (decision == null) return;
+    const attached = stored.additionalWorkspaceIds ?? [];
+    if (disabled || movePending) return;
+    const next = attached.includes(id)
+      ? attached.filter((value) => value !== id)
+      : [...attached, id];
+    if (next.length > MAX_ADDITIONAL_CODE_WORKSPACES) return;
+    const { additionalWorkspaceIds: _previous, ...primary } = stored;
+    applyMove(
+      {
+        ...decision,
+        to: decision.from.map((item) =>
+          item === stored
+            ? { ...primary, ...(next.length ? { additionalWorkspaceIds: next } : {}) }
+            : item,
+        ),
+      },
+      {
+        onSuccess: () => undefined,
+        onError: (error) => showToast({ message: moveErrorMessage(error), status: 'error' }),
+      },
+    );
+  };
+
   const additionalWorkspaces =
     decision == null
       ? null
       : workspace.environments.map(({ environment, selected, workspaces, state }) => {
+          const stored = decision.from.find(
+            ({ environmentId }) => environmentId === environment.id,
+          );
           if (
             state !== 'ready' ||
-            !selected ||
+            !stored ||
+            stored.workspaceId !== selected?.workspaceId ||
             !environment.configSchema?.workspaces?.allowAdditionalWorkspaces
           ) {
             return null;
           }
-          const stored = decision.from.find(
-            ({ environmentId }) => environmentId === environment.id,
-          );
-          if (!stored || stored.workspaceId !== selected.workspaceId) return null;
           const attached = stored.additionalWorkspaceIds ?? [];
           const choices = workspaces.filter(
             (item) =>
@@ -844,32 +871,17 @@ export default function CodeWorkspaceMenu({
                   environment.configSchema?.workspaces?.allowCheckoutSelection === true,
                 )),
           );
-          const names = new Map(choices.map(({ id, name }) => [id, name ?? id]));
-          const ids = [...new Set([...choices.map(({ id }) => id), ...attached])];
+          const names = new Map(
+            choices.map((item) => [
+              item.id,
+              (session != null ? item.environment?.repo : undefined) ?? item.name ?? item.id,
+            ]),
+          );
+          const ids =
+            session == null
+              ? [...new Set([...choices.map(({ id }) => id), ...attached])]
+              : choices.filter(({ id }) => !attached.includes(id)).map(({ id }) => id);
           if (!ids.length) return null;
-          const toggle = (id: string) => {
-            if (disabled || movePending) return;
-            const next = attached.includes(id)
-              ? attached.filter((value) => value !== id)
-              : [...attached, id];
-            if (next.length > MAX_ADDITIONAL_CODE_WORKSPACES) return;
-            const { additionalWorkspaceIds: _previous, ...primary } = stored;
-            applyMove(
-              {
-                ...decision,
-                to: decision.from.map((item) =>
-                  item === stored
-                    ? { ...primary, ...(next.length ? { additionalWorkspaceIds: next } : {}) }
-                    : item,
-                ),
-              },
-              {
-                onSuccess: () => undefined,
-                onError: (error) =>
-                  showToast({ message: moveErrorMessage(error), status: 'error' }),
-              },
-            );
-          };
           return (
             <DropdownPopup
               key={environment.id}
@@ -895,22 +907,91 @@ export default function CodeWorkspaceMenu({
                 ),
                 disabled:
                   !attached.includes(id) && attached.length >= MAX_ADDITIONAL_CODE_WORKSPACES,
-                onClick: () => toggle(id),
+                onClick: () => toggle(stored, id),
               }))}
               trigger={
                 <Ariakit.MenuButton
                   className={chipClasses}
                   disabled={disabled || movePending}
                   aria-busy={movePending}
-                  aria-label={`${localize('com_ui_code_additional_workspaces')}: ${environment.name ?? environment.id}`}
+                  aria-label={`${localize(session == null ? 'com_ui_code_additional_workspaces' : 'com_ui_session_workspace_attach')}: ${environment.name ?? environment.id}`}
                 >
                   <Folder className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                  {localize('com_ui_code_additional_workspaces_count', { 0: attached.length })}
+                  {session == null
+                    ? localize('com_ui_code_additional_workspaces_count', { 0: attached.length })
+                    : localize('com_ui_session_workspace_attach')}
                 </Ariakit.MenuButton>
               }
             />
           );
         });
+
+  const renderSession = (controls: JSX.Element) => {
+    if (session == null) return controls;
+    return (
+      <section
+        aria-labelledby={`${requirementsId}-session`}
+        data-testid="session-workspaces"
+        className="space-y-2 px-2"
+      >
+        <h3 id={`${requirementsId}-session`} className="text-text-secondary text-xs font-medium">
+          {localize('com_ui_session_workspaces')}
+        </h3>
+        {session.map((selection) => {
+          const target = workspace.environments.find(
+            ({ environment }) => environment.id === selection.environmentId,
+          );
+          const name = (id: string) => {
+            const item = target?.workspaces.find((workspace) => workspace.id === id);
+            return item?.environment?.repo ?? item?.name ?? id;
+          };
+          const stored = decision?.from.find(
+            ({ environmentId }) => environmentId === selection.environmentId,
+          );
+          const canDetach =
+            target?.state === 'ready' &&
+            target.environment.configSchema?.workspaces?.allowAdditionalWorkspaces === true &&
+            target.selected?.workspaceId === selection.workspaceId &&
+            stored?.workspaceId === selection.workspaceId;
+          return (
+            <div key={selection.environmentId}>
+              <p className="text-text-secondary text-xs break-words">
+                {target?.environment.name ?? selection.environmentId}
+              </p>
+              <ul className="space-y-1">
+                <li className="flex items-start justify-between gap-2 text-sm">
+                  <span className="min-w-0 break-words">{name(selection.workspaceId)}</span>
+                  <span className="text-text-secondary text-xs">{localize('com_ui_default')}</span>
+                </li>
+                {selection.additionalWorkspaceIds?.map((id) => (
+                  <li key={id} className="flex items-center justify-between gap-2 text-sm">
+                    <div className="min-w-0 break-words">
+                      <div>{name(id)}</div>
+                      <div className="text-text-secondary text-xs">
+                        {localize('com_ui_session_workspace_attached')}
+                      </div>
+                    </div>
+                    {canDetach && stored?.additionalWorkspaceIds?.includes(id) && (
+                      <button
+                        type="button"
+                        className={chipClasses}
+                        disabled={disabled || movePending}
+                        aria-label={localize('com_ui_code_remove_workspace', { 0: name(id) })}
+                        onClick={() => toggle(stored, id)}
+                      >
+                        {localize('com_ui_session_workspace_detach')}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+        {controls}
+      </section>
+    );
+  };
 
   if (workspace.locked && transition == null) {
     /** A sealed decision with no transition on offer only reports where this chat runs: without a
@@ -920,9 +1001,9 @@ export default function CodeWorkspaceMenu({
       workspace.mode === 'without_attached'
         ? localize('com_ui_code_workspace_without_attached_info')
         : localize('com_ui_code_workspace_locked_recovery');
-    return (
+    return renderSession(
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {onlyEnvironment != null && workspace.mode !== 'without_attached' && (
+        {session == null && onlyEnvironment != null && workspace.mode !== 'without_attached' && (
           <span data-testid="code-machine-status" className={cn(chipClasses, 'max-w-full min-w-0')}>
             <Monitor className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
             <span className="max-w-[12rem] min-w-0 truncate">
@@ -930,33 +1011,35 @@ export default function CodeWorkspaceMenu({
             </span>
           </span>
         )}
-        <div className="flex min-w-0 items-center">
-          <TooltipAnchor
-            description={
-              requirements.length > 0 ? description : [recovery, ...checkoutSummaries].join(' ')
-            }
-            render={
-              <Ariakit.Button
-                type="button"
-                data-testid="code-workspace-locked-status"
-                disabled={disabled || isRefreshing}
-                accessibleWhenDisabled={true}
-                onClick={() => void refresh()}
-                aria-label={`${label}. ${recovery}. ${localize('com_ui_retry')}`}
-                aria-describedby={requirements.length > 0 ? requirementsId : undefined}
-                aria-busy={isRefreshing}
-                className={cn(chipClasses, 'max-w-full min-w-0')}
-              />
-            }
-          >
-            <Icon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-            <span role="status" className="max-w-[16rem] min-w-0 truncate">
-              {label}
-            </span>
-            <RefreshCw className="text-text-secondary size-3 shrink-0" aria-hidden="true" />
-          </TooltipAnchor>
-          <WorkspaceRequirements id={requirementsId} requirements={requirements} />
-        </div>
+        {(session == null || workspace.state !== 'ready') && (
+          <div className="flex min-w-0 items-center">
+            <TooltipAnchor
+              description={
+                requirements.length > 0 ? description : [recovery, ...checkoutSummaries].join(' ')
+              }
+              render={
+                <Ariakit.Button
+                  type="button"
+                  data-testid="code-workspace-locked-status"
+                  disabled={disabled || isRefreshing}
+                  accessibleWhenDisabled={true}
+                  onClick={() => void refresh()}
+                  aria-label={`${label}. ${recovery}. ${localize('com_ui_retry')}`}
+                  aria-describedby={requirements.length > 0 ? requirementsId : undefined}
+                  aria-busy={isRefreshing}
+                  className={cn(chipClasses, 'max-w-full min-w-0')}
+                />
+              }
+            >
+              <Icon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+              <span role="status" className="max-w-[16rem] min-w-0 truncate">
+                {label}
+              </span>
+              <RefreshCw className="text-text-secondary size-3 shrink-0" aria-hidden="true" />
+            </TooltipAnchor>
+            <WorkspaceRequirements id={requirementsId} requirements={requirements} />
+          </div>
+        )}
         {onlyEnvironment != null && workspace.mode !== 'without_attached' && (
           <GitContext
             localize={localize}
@@ -972,7 +1055,7 @@ export default function CodeWorkspaceMenu({
           />
         )}
         {additionalWorkspaces}
-      </div>
+      </div>,
     );
   }
 
@@ -982,7 +1065,10 @@ export default function CodeWorkspaceMenu({
   const renamesForMove = transition?.kind === 'move' && offersMove && transitionText != null;
   const ButtonIcon = renamesForMove ? FolderSync : Icon;
   const ConfirmIcon = transition?.kind === 'attach' ? Folder : FolderSync;
-  const buttonLabel = renamesForMove ? transitionText.label : label;
+  let buttonLabel = renamesForMove ? transitionText.label : label;
+  if (session != null && transition?.kind === 'detach' && workspace.state === 'ready') {
+    buttonLabel = localize('com_ui_session_workspace_options');
+  }
   const machines = new Map(
     workspace.environments.map(({ environment }) => [environment.id, environment]),
   );
@@ -1002,16 +1088,19 @@ export default function CodeWorkspaceMenu({
         onlyEnvironment?.environment.id ??
         localize('com_ui_code_machines_selected', { 0: workspace.environments.length }));
 
-  return (
+  return renderSession(
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      {workspace.locked && onlyEnvironment != null && workspace.mode !== 'without_attached' && (
-        <span data-testid="code-machine-status" className={cn(chipClasses, 'max-w-full min-w-0')}>
-          <Monitor className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-          <span className="max-w-[12rem] min-w-0 truncate">
-            {onlyEnvironment.environment.name ?? onlyEnvironment.environment.id}
+      {session == null &&
+        workspace.locked &&
+        onlyEnvironment != null &&
+        workspace.mode !== 'without_attached' && (
+          <span data-testid="code-machine-status" className={cn(chipClasses, 'max-w-full min-w-0')}>
+            <Monitor className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+            <span className="max-w-[12rem] min-w-0 truncate">
+              {onlyEnvironment.environment.name ?? onlyEnvironment.environment.id}
+            </span>
           </span>
-        </span>
-      )}
+        )}
       {showMachinePicker && (
         <Ariakit.MenuProvider store={machineMenuStore}>
           <TooltipAnchor
@@ -1312,6 +1401,6 @@ export default function CodeWorkspaceMenu({
         />
       )}
       {additionalWorkspaces}
-    </div>
+    </div>,
   );
 }
