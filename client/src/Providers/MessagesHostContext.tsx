@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilState, useRecoilValue } from 'recoil';
+import { coveredByCompaction } from 'librechat-data-provider';
 import { EventSubagentActivityGroup } from '@librechat/chat/components';
 import { useUpdateFeedbackMutation } from 'librechat-data-provider/react-query';
 import {
@@ -33,6 +34,7 @@ import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useOptionalMessagesOperations } from './MessagesViewContext';
 import { PrivateText } from '~/components/Chat/Messages/PrivateText';
 import { FLAT_THREAD } from '~/components/Chat/Messages/Thread/flag';
+import DeleteDialog from '~/components/Chat/Messages/DeleteDialog';
 import MessageAudio from '~/components/Chat/Messages/MessageAudio';
 import MessageUsage from '~/components/Chat/Input/TokenUsage/Turn';
 import { useAssistantsMapContext } from './AssistantsMapContext';
@@ -102,6 +104,23 @@ function useAppGetMessages(): () => TMessage[] | undefined {
   return useOptionalMessagesOperations().getMessages;
 }
 
+const coveredMessages = new WeakMap<TMessage[], Set<string>>();
+
+function useIsCompactionCovered(conversationId: string | null | undefined, messageId: string) {
+  const select = useCallback(
+    (rows: TMessage[]) => {
+      let covered = coveredMessages.get(rows);
+      if (!covered) {
+        covered = coveredByCompaction(rows);
+        coveredMessages.set(rows, covered);
+      }
+      return covered.has(messageId);
+    },
+    [messageId],
+  );
+  return useCachedMessages(conversationId ?? '', select).data === true;
+}
+
 function useAppConversationMessages(
   conversationId: string | null | undefined,
 ): TMessage[] | undefined {
@@ -146,6 +165,7 @@ function useEndpointsConfig() {
 }
 
 export const appMessagesHost: MessagesHost = {
+  renderDeleteDialog: (props) => <DeleteDialog {...props} />,
   useHour12: useClockFormat,
   renderFiles: (message) => <Files message={message} />,
   useForkPreferences: useAppForkPreferences,
@@ -154,6 +174,7 @@ export const appMessagesHost: MessagesHost = {
   useGetMessages: useAppGetMessages,
   useHasPendingTurn: useAppHasPendingTurn,
   useConversationMessages: useAppConversationMessages,
+  useIsCompactionCovered,
   useAssistant: useAppAssistant,
   useGetAddedConvo,
   useStreamedAttachments,

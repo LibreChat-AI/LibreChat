@@ -193,6 +193,7 @@ export type MessageAudioProps = {
  * object may be a frame behind.
  */
 export type MessageUsageProps = {
+  children?: ReactNode;
   message: TMessage;
   conversationId?: string;
   isLast?: boolean;
@@ -207,6 +208,12 @@ export type MessageUsageProps = {
  * yet, by augmenting `@librechat/chat/react`.
  */
 export interface MessagesHost {
+  renderDeleteDialog?: (props: {
+    conversation: TConversation;
+    messageId: string;
+    onClose: () => void;
+    triggerRef: RefObject<HTMLButtonElement | null>;
+  }) => ReactNode;
   /** The viewer's clock preference as `hour12`; `undefined` follows the locale's convention. */
   useHour12: () => boolean | undefined;
   /** Renders the files attached to a user message, above its text. */
@@ -231,6 +238,10 @@ export interface MessagesHost {
   /** The read-state storage the list marks a conversation seen through. */
   useSeenSource: () => ConversationSeenSource;
   /** The conversation's cached messages, refreshed as they stream when isStreaming is set; undefined until loaded or without a conversation. */
+  useIsCompactionCovered?: (
+    conversationId: string | null | undefined,
+    messageId: string,
+  ) => boolean;
   useConversationMessages: (
     conversationId: string | null | undefined,
     isStreaming: boolean,
@@ -338,6 +349,7 @@ const fallbackHost: MessagesHost = {
   useScreenshotTarget: () => useRef<HTMLDivElement>(null),
   useAutoScroll: () => false,
   useSeenSource: () => inertSeenSource,
+  useIsCompactionCovered: () => false,
   useConversationMessages: () => undefined,
   useAssistant: () => undefined,
   useGetAddedConvo: () => noAddedConvo,
@@ -408,8 +420,9 @@ export function MessageAudioSlot(props: MessageAudioProps): ReactNode {
 }
 
 /** Whether two renders of the usage control are for the same response with the same usage. */
-function isSameUsage(prev: MessageUsageProps, next: MessageUsageProps): boolean {
+export function isSameUsage(prev: MessageUsageProps, next: MessageUsageProps): boolean {
   return (
+    prev.children === next.children &&
     prev.isLast === next.isLast &&
     prev.conversationId === next.conversationId &&
     prev.message.messageId === next.message.messageId &&
