@@ -302,7 +302,7 @@ describe('FilePreviewDialog lifecycle', () => {
     URL.createObjectURL = jest.fn(() => 'blob:display');
     URL.revokeObjectURL = jest.fn();
     try {
-      mockOwnedPreview.mockResolvedValue({ data: new Blob(['pdf']) });
+      mockOwnedPreview.mockResolvedValue({ data: pdf() });
       mockDownload.mockResolvedValue({ data: 'blob:original' });
       const view = render(
         <FilePreviewDialog
