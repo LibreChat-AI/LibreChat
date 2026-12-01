@@ -229,11 +229,22 @@ export interface Install {
 }
 
 /**
- * How a connection to a provider comes to exist. Only installing an app is listed; a provider
- * with no app, whose setup is creating a source and showing its address and secret once, adds
- * its own kind here and offers it through the same member.
+ * Connecting by creating a source: the deployment makes a connection with an address of its
+ * own and a secret the sender signs with, shown to the person creating it once and never again.
  */
-export type Setup = Install;
+export interface Sourced {
+  kind: 'source';
+  /** A new random secret, in the form the provider's deliveries are signed with. */
+  mint(): string;
+  /** The most sources one tenant may hold. */
+  limit: number;
+}
+
+/**
+ * How a connection to a provider comes to exist: by installing the deployment's app, or by
+ * creating a source with its own address and secret.
+ */
+export type Setup = Install | Sourced;
 
 /** How one delivery is checked, found from how it was addressed and before its body is read. */
 export interface Admission {

@@ -608,6 +608,11 @@ export const agentEventSetupInstall = () => `${agentEventSetupConnections()}/ins
 export const agentEventSetupConnection = (id: string) =>
   `${agentEventSetupConnections()}/${encodeURIComponent(id)}`;
 export const agentEventSetupUsage = (id: string) => `${agentEventSetupConnection(id)}/usage`;
+export const agentEventSetupSources = () => `${agentEventSetup()}/sources`;
+export const agentEventSetupSource = (id: string) =>
+  `${agentEventSetupSources()}/${encodeURIComponent(id)}`;
+export const agentEventSetupSourceRotate = (id: string) => `${agentEventSetupSource(id)}/rotate`;
+export const agentEventSetupSourceRetire = (id: string) => `${agentEventSetupSource(id)}/retire`;
 export const agentEventDeadLetters = (params: DeadLetterParams = {}) =>
   `${agentEventSetup()}/dead${buildQuery({ ...params })}`;
 export const agentEventDeadLetter = (id: string) =>

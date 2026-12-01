@@ -1329,6 +1329,15 @@ export const AUDIT_ACTIONS = [
   'event_connection.suspended',
   'event_connection.resumed',
   'event_connection.removed',
+  /**
+   * A webhook source added to the tenant, its secret rotated or its older secret retired, or
+   * the source removed; target `{ type: 'event_connection', id, name }`. No entry holds a
+   * secret. Written `pending` before the action and again with its outcome.
+   */
+  'event_source.created',
+  'event_source.rotated',
+  'event_source.retired',
+  'event_source.removed',
   /** Reads of the audit log itself and retention purges. */
   'audit.read',
   'audit.exported',
@@ -1380,6 +1389,10 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'event_connection.suspended': 'credential',
   'event_connection.resumed': 'credential',
   'event_connection.removed': 'credential',
+  'event_source.created': 'credential',
+  'event_source.rotated': 'credential',
+  'event_source.retired': 'credential',
+  'event_source.removed': 'credential',
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',

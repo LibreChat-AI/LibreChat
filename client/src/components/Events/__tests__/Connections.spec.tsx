@@ -95,6 +95,20 @@ describe('Connections', () => {
     expect(await screen.findByTestId('event-connection')).toHaveTextContent('acme');
   });
 
+  it('leaves webhook sources to their own section, and says nothing is connected beside them', async () => {
+    listed([
+      connection({
+        id: 'conn_hook',
+        provider: 'webhook',
+        installation: 'conn_hook',
+        account: { id: 'conn_hook', name: 'Billing alerts' },
+      }),
+    ]);
+    renderConnections();
+    expect(await screen.findByText('com_ui_events_connections_empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('event-connection')).not.toBeInTheDocument();
+  });
+
   it('lists each connection under its provider with whether its events arrive', async () => {
     listed([
       connection(),

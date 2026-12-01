@@ -40,6 +40,8 @@ export type { TriggerRuns } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
 export type {
   Held,
+  Added,
+  Listed,
   Rotated,
   Retired,
   Recorded,

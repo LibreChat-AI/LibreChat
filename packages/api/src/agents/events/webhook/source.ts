@@ -2,6 +2,7 @@ import type { Source, SourceDeps } from '../provider';
 import type { WebhookSettings } from './settings';
 import { verdict } from './delivery';
 import { check } from './verify';
+import { mint } from './secret';
 
 /** A connection id as the store issues it: anything else names nothing and is not looked up. */
 const ADDRESS = /^conn_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -38,5 +39,6 @@ export function openWebhook(settings: WebhookSettings, deps: SourceDeps): Source
       return verdict(result, admission.connection?.id ?? null);
     },
     maxBodyBytes: settings.maxBodyBytes,
+    setup: { kind: 'source', mint: () => mint(), limit: settings.maxSources },
   };
 }

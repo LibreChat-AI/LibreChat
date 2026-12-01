@@ -162,6 +162,21 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          // Adding a webhook source answers with its signing secret, the one time it is shown.
+          path: '/api/agents/events/setup/sources',
+          method: 'POST',
+          requestBody: JSON.stringify({ name: 'Billing alerts' }),
+          responseBody: JSON.stringify({ source: { id: 'conn_1' }, secret }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/events/setup/sources/conn_1/rotate',
+          method: 'POST',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ source: { id: 'conn_1' }, secret }),
+          credential: true,
+        },
+        {
           path: '/api/agents/chat',
           method: 'POST',
           requestBody: JSON.stringify({ text: 'normal-chat-request' }),

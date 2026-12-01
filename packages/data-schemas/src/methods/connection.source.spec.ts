@@ -341,6 +341,93 @@ describe('rotate and retire', () => {
   });
 });
 
+describe('sources', () => {
+  it("lists the caller's sources alone, newest first, with how many secrets each holds", async () => {
+    const older = await added(TENANT_A, 'Older');
+    const newer = await added(TENANT_A, 'Newer', SECOND);
+    await added(TENANT_B, 'Elsewhere');
+    await as(TENANT_A, async () =>
+      connections.bind({
+        provider: 'github',
+        installation: '42',
+        account: { id: '7', name: 'acme' },
+        createdBy: 'user-1',
+      }),
+    );
+    await as(TENANT_A, async () => connections.rotate(older.id, THIRD));
+
+    const read = jest.spyOn(Row, 'aggregate');
+    const listed = await as(TENANT_A, async () => connections.sources());
+
+    expect(listed).toEqual([
+      { connection: newer, held: 1 },
+      { connection: older, held: 2 },
+    ]);
+    expect(JSON.stringify(listed)).not.toContain('v3:');
+    // The secrets are counted where they are stored: the rows read back never hold them.
+    const rows = (await read.mock.results[0].value) as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(2);
+    expect(rows.some((row) => 'secrets' in row)).toBe(false);
+    read.mockRestore();
+  });
+});
+
+describe('add', () => {
+  const draft = (fill: number, name = `Source ${fill}`) => ({
+    name,
+    secret: secret(fill),
+    createdBy: 'user-1',
+  });
+
+  it('adds sources up to the limit, then refuses one more', async () => {
+    const first = await as(TENANT_A, async () => connections.add(draft(1), 2));
+    const second = await as(TENANT_A, async () => connections.add(draft(2), 2));
+    const third = await as(TENANT_A, async () => connections.add(draft(3), 2));
+
+    expect(first.ok && second.ok).toBe(true);
+    expect(third).toEqual({ ok: false, error: { code: 'full' } });
+    expect(await Row.collection.countDocuments({ tenantId: TENANT_A })).toBe(2);
+  });
+
+  it('holds no more than the limit when adds race, on any number of servers', async () => {
+    const results = await as(TENANT_A, async () =>
+      Promise.all([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((fill) => connections.add(draft(fill), 3))),
+    );
+
+    expect(results.filter((result) => result.ok)).toHaveLength(3);
+    expect(results.filter((result) => !result.ok && result.error.code === 'full')).toHaveLength(7);
+    expect(await Row.collection.countDocuments({ tenantId: TENANT_A })).toBe(3);
+  });
+
+  it("counts each tenant's sources on their own", async () => {
+    await as(TENANT_A, async () => connections.add(draft(1), 1));
+    expect((await as(TENANT_A, async () => connections.add(draft(2), 1))).ok).toBe(false);
+    expect((await as(TENANT_B, async () => connections.add(draft(3), 1))).ok).toBe(true);
+  });
+
+  it("gives a removed source's place to the next add", async () => {
+    const kept = await as(TENANT_A, async () => connections.add(draft(1), 1));
+    if (!kept.ok) throw new Error('expected a source');
+    await as(TENANT_A, async () => connections.remove(kept.value.id));
+    expect((await as(TENANT_A, async () => connections.add(draft(2), 1))).ok).toBe(true);
+  });
+
+  it('counts no install against the limit, and returns no place', async () => {
+    await as(TENANT_A, async () =>
+      connections.bind({
+        provider: 'github',
+        installation: '42',
+        account: { id: '7', name: 'acme' },
+        createdBy: 'user-1',
+      }),
+    );
+    const added = await as(TENANT_A, async () => connections.add(draft(1), 1));
+
+    expect(added.ok).toBe(true);
+    if (added.ok) expect(added.value).not.toHaveProperty('slot');
+  });
+});
+
 describe('a source among installs', () => {
   it('cannot be bound as an install, which would leave it without a secret', async () => {
     const binding = {

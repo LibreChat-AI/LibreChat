@@ -26,7 +26,16 @@ export interface SealedSecret {
  * An install has none. The path is not selected unless a query asks for it by name, so a read
  * that does not verify a delivery never loads them.
  */
-export type ConnectionRecord = Connection & { stateAt?: Date; secrets?: SealedSecret[] };
+export type ConnectionRecord = Connection & {
+  stateAt?: Date;
+  secrets?: SealedSecret[];
+  /**
+   * A webhook source's numbered place among its tenant's sources. A unique index refuses a
+   * second taker of a place, so concurrent adds cannot hold more sources than the tenant may.
+   * An install has none.
+   */
+  slot?: number;
+};
 
 export function createAgentEventConnectionModel(
   mongoose: typeof import('mongoose'),
@@ -62,6 +71,7 @@ export function createAgentEventConnectionModel(
         validate: (list?: SealedSecret[]) =>
           list == null || (list.length >= 1 && list.length <= WEBHOOK_SECRETS_MAX),
       },
+      slot: { type: Number, min: 0 },
       createdBy: { type: String, required: true },
     },
     { timestamps: true },
@@ -72,6 +82,12 @@ export function createAgentEventConnectionModel(
   // A provider sends one stream per install. The tenant it belongs to must be unambiguous.
   schema.index({ provider: 1, installation: 1 }, { unique: true });
   schema.index({ tenantId: 1, createdAt: -1 });
+  // One source per numbered place in a tenant. Only sources hold a place, so the index
+  // covers no install.
+  schema.index(
+    { tenantId: 1, slot: 1 },
+    { unique: true, partialFilterExpression: { slot: { $exists: true } } },
+  );
   applyTenantIsolation(schema);
   return mongoose.model<ConnectionRecord>('AgentEventConnection', schema);
 }

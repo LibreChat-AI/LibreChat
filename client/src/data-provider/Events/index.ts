@@ -1,8 +1,10 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
 import type {
+  EventSourceCreateRequest,
   ConnectionBindRequest,
   DeadLetterParams,
+  EventSources,
   AdminConnection,
   DeadLetterPage,
   ConnectionStatus,
@@ -217,6 +219,7 @@ export function useEventConnectionUsage(id: string, enabled = true) {
 /** Everything a change to a connection can make stale. */
 function refreshConnections(queryClient: QueryClient) {
   void queryClient.invalidateQueries([QueryKeys.agentEventSetupConnections]);
+  void queryClient.invalidateQueries([QueryKeys.agentEventSources]);
   // The picker in the Events panel, and what each subscription and watch can still do.
   void queryClient.invalidateQueries([QueryKeys.agentEventConnections]);
   void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions]);
@@ -275,6 +278,65 @@ export function useEventSetupMutations() {
     { onSettled: refresh },
   );
   return { install, mark, remove };
+}
+
+/** The tenant's webhook sources. None of them carries a secret. Needs `read:events`. */
+export function useEventSources(enabled = true) {
+  return useQuery<EventSources>(
+    [QueryKeys.agentEventSources],
+    () => dataService.getAgentEventSources(),
+    {
+      enabled,
+      retry: false,
+      refetchOnWindowFocus: true,
+    },
+  );
+}
+
+/** The mutations whose answers hold a source's secret. */
+const SECRET_KEYS = [MutationKeys.createAgentEventSource, MutationKeys.rotateAgentEventSource];
+
+/**
+ * Adding a source and rotating its secret answer with the secret, the one time it is shown.
+ * `forget` drops both answers from the page and from the mutation cache at once: a reset
+ * alone only lets go of the component's hold, and the cache would keep the answer while the
+ * component lives. Nothing outlives the component that showed it either (`cacheTime: 0`).
+ */
+export function useEventSourceMutations() {
+  const queryClient = useQueryClient();
+  const refresh = () => refreshConnections(queryClient);
+  const once = { onSettled: refresh, cacheTime: 0 };
+  const create = useMutation(
+    [MutationKeys.createAgentEventSource],
+    (payload: EventSourceCreateRequest) => dataService.createAgentEventSource(payload),
+    once,
+  );
+  const rotate = useMutation(
+    [MutationKeys.rotateAgentEventSource],
+    (id: string) => dataService.rotateAgentEventSource(id),
+    once,
+  );
+  const retire = useMutation(
+    [MutationKeys.retireAgentEventSource],
+    (id: string) => dataService.retireAgentEventSource(id),
+    { onSettled: refresh },
+  );
+  const remove = useMutation(
+    [MutationKeys.removeAgentEventSource],
+    (id: string) => dataService.removeAgentEventSource(id),
+    { onSettled: refresh },
+  );
+  const forget = () => {
+    create.reset();
+    rotate.reset();
+    const cache = queryClient.getMutationCache();
+    for (const key of SECRET_KEYS) {
+      for (const held of cache.findAll({ mutationKey: [key], exact: true })) {
+        if (held.state.status !== 'loading') cache.remove(held);
+      }
+    }
+  };
+  return { create, rotate, retire, remove, forget };
 }
 
 /** The tenant's dead letters, a page at a time. Needs `read:events`. */
