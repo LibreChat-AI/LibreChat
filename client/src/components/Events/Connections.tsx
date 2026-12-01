@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
+import { PermissionBits } from 'librechat-data-provider';
 import { Ellipsis, Pause, Play, Trash } from 'lucide-react';
 import { Alert, Button, Chip, DropdownPopup, Spinner } from '@librechat/client';
 import type {
@@ -10,10 +11,15 @@ import type {
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import type { SetupProvider } from './pending';
-import { useEventSetupConnections, useEventSetupMutations } from '~/data-provider/Events';
+import {
+  useEventSetupConnections,
+  useEventSetupMutations,
+  useEventTokenMutations,
+} from '~/data-provider/Events';
 import { callbackUrl, isProvider, providerLabels, providers, leave } from './pending';
 import { rowActionClasses } from '~/utils';
 import { setupErrorText } from './errors';
+import Tokens, { Hooks } from './Tokens';
 import Share, { Owner } from './Share';
 import { useLocalize } from '~/hooks';
 import Remove from './Remove';
@@ -60,12 +66,13 @@ export default function Connections({
   const lists = access.read || access.use === true;
   const list = useEventSetupConnections(lists);
   const { install, mark, remove } = useEventSetupMutations();
+  const tokens = useEventTokenMutations();
   const [blocked, setBlocked] = useState(false);
   // Webhook sources are connections too; they are listed and made in their own section.
   const found = (list.data?.connections ?? []).filter((connection) =>
     (providers as readonly string[]).includes(connection.provider),
   );
-  const failure: unknown = install.error ?? mark.error ?? remove.error;
+  const failure: unknown = install.error ?? mark.error ?? remove.error ?? tokens.remove.error;
   const offered = list.data == null ? [] : offers(list.data);
   const configured = offered.some((setup) => setup.configured);
   /** The provider the last install asked; a refusal is worded with its name. */
@@ -133,15 +140,22 @@ export default function Connections({
                   connection={connection}
                   provider={localize(providerLabels[provider])}
                   canManage={access.manage}
-                  busy={mark.isLoading || remove.isLoading}
+                  busy={mark.isLoading || remove.isLoading || tokens.remove.isLoading}
                   onMark={(status) => mark.mutate({ id: connection.id, status })}
-                  onRemove={(done) => remove.mutate(connection.id, { onSuccess: done })}
+                  onRemove={(done) =>
+                    // A token connection goes with its webhooks, which only its own route clears.
+                    (connection.kind === 'github_token' ? tokens.remove : remove).mutate(
+                      connection.id,
+                      { onSuccess: done },
+                    )
+                  }
                 />
               ))}
             </ul>
           </section>
         );
       })}
+      {list.data?.tokens === true && <Tokens />}
       {failure != null && <Alert variant="error">{setupErrorText(localize, failure, title)}</Alert>}
       {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
       {access.manage &&
@@ -233,22 +247,30 @@ function Row({
   const removeRef = useRef<HTMLButtonElement | null>(null);
   const active = connection.status === 'active';
   const held = connection.operatorSuspended ?? !active;
-  const name = connection.account.name;
+  const token = connection.kind === 'github_token';
+  const name = connection.name ?? connection.account.name;
+  // A token connection's owner may remove it; suspending stays with whoever manages events.
+  const canRemove =
+    canManage || (token && ((connection.access?.permissions ?? 0) & PermissionBits.DELETE) !== 0);
 
   const items = useMemo(
     () => [
-      {
-        label: localize(
-          held ? 'com_ui_events_connection_resume' : 'com_ui_events_connection_suspend',
-        ),
-        onClick: () => onMark(held ? 'active' : 'suspended'),
-        icon: !held ? (
-          <Pause className="icon-sm text-text-primary me-2" aria-hidden="true" />
-        ) : (
-          <Play className="icon-sm text-text-primary me-2" aria-hidden="true" />
-        ),
-        disabled: busy,
-      },
+      ...(canManage
+        ? [
+            {
+              label: localize(
+                held ? 'com_ui_events_connection_resume' : 'com_ui_events_connection_suspend',
+              ),
+              onClick: () => onMark(held ? 'active' : 'suspended'),
+              icon: !held ? (
+                <Pause className="icon-sm text-text-primary me-2" aria-hidden="true" />
+              ) : (
+                <Play className="icon-sm text-text-primary me-2" aria-hidden="true" />
+              ),
+              disabled: busy,
+            },
+          ]
+        : []),
       {
         label: localize('com_ui_remove'),
         onClick: () => setRemoving(true),
@@ -261,7 +283,7 @@ function Row({
     ],
     // `onMark` is made anew each render; the row's own state decides when the menu changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [localize, held, busy],
+    [localize, held, busy, canManage],
   );
 
   return (
@@ -274,14 +296,16 @@ function Row({
           {name}
         </span>
         <Owner access={connection.access} />
+        {token && <Hooks hooks={connection.hooks} />}
       </span>
+      {token && <Chip tone="neutral">{localize('com_ui_events_connection_token')}</Chip>}
       <Chip tone={active ? 'success' : 'warning'}>
         {localize(
           active ? 'com_ui_events_connection_active' : 'com_ui_events_connection_suspended',
         )}
       </Chip>
       <Share access={connection.access} name={name} canManage={canManage} />
-      {canManage && (
+      {canRemove && (
         <>
           <DropdownPopup
             portal={true}

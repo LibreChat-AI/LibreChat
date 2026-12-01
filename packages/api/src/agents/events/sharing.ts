@@ -21,6 +21,11 @@ export interface Unowned {
   resourceId: string;
   createdBy: string;
   tenantId?: string;
+  /**
+   * The connection's kind. A `github_token` connection is someone's own credential: its first
+   * owner is who added it, and it is shared with nobody else until they share it.
+   */
+  kind?: Connection['kind'];
 }
 
 export interface ConnectionSharingDeps {
@@ -152,20 +157,25 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
     ]);
     if (!owner || !viewer) throw new Error('Connection access roles are not seeded');
     const person = Types.ObjectId.isValid(item.createdBy) ? item.createdBy : undefined;
-    const writes: Promise<unknown>[] = [
-      deps.grantPermission(
-        PrincipalType.PUBLIC,
-        null,
-        ResourceType.EVENT_CONNECTION,
-        item.resourceId,
-        viewer.permBits,
-        person,
-        undefined,
-        viewer._id,
-        undefined,
-        true,
-      ),
-    ];
+    // A connection the deployment holds is everyone's to use, as before connections were
+    // shared credentials. A person's own token is theirs alone until they share it.
+    const personal = item.kind === 'github_token';
+    const writes: Promise<unknown>[] = personal
+      ? []
+      : [
+          deps.grantPermission(
+            PrincipalType.PUBLIC,
+            null,
+            ResourceType.EVENT_CONNECTION,
+            item.resourceId,
+            viewer.permBits,
+            person,
+            undefined,
+            viewer._id,
+            undefined,
+            true,
+          ),
+        ];
     // A connection made by something other than a user keeps no owner: only holders of
     // `manage:events` can then edit or share it.
     if (person)

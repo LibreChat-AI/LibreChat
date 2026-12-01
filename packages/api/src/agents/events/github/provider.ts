@@ -4,9 +4,9 @@ import type { Limits, Occurrence, Outcome } from '../occurrence';
 import type { GitHubSettings } from './settings';
 import { entries, read as readEvent } from './catalog';
 import { gitHubKey, resolveGitHub } from './settings';
+import { CONNECTION_ID, openGitHub } from './source';
 import { pullRequestLabel } from './watch';
 import { gitHubCallback } from './setup';
-import { openGitHub } from './source';
 import { isId } from '../item';
 
 /** `sha256=` and the 64 hex digits of an HMAC-SHA256, which is all GitHub sends there. */
@@ -151,8 +151,12 @@ function installationOf(occurrences: readonly Occurrence[]): string | null {
   return id == null ? null : String(id);
 }
 
-/** An installation id as GitHub's API takes it: a positive integer. */
-function installation(stored: string): number | null {
+/**
+ * An installation id as GitHub's API takes it, a positive integer; or a token connection's own
+ * id, which is asked about with its token. `null` for anything else.
+ */
+function installation(stored: string): number | string | null {
+  if (CONNECTION_ID.test(stored)) return stored;
   const id = Number(stored);
   return isId(id) ? id : null;
 }
@@ -177,12 +181,13 @@ export const github: GitHub = {
       ? { key: `github:repo:${occurrence.repo.id}`, label: occurrence.repo.name }
       : null,
   installs: { of: installationOf, read: installation },
+  addressed: true,
   verify,
   read: readEvent,
   parse,
   lifecycle,
   callback: gitHubCallback,
-  reference: (input, settings) => pullRequestLabel(input, settings?.app.host),
+  reference: (input, settings) => pullRequestLabel(input, settings?.host),
   settings: resolveGitHub,
   key: gitHubKey,
   open: openGitHub,

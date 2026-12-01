@@ -618,6 +618,9 @@ export const agentEventSetupConnection = (id: string) =>
   `${agentEventSetupConnections()}/${encodeURIComponent(id)}`;
 export const agentEventSetupUsage = (id: string) => `${agentEventSetupConnection(id)}/usage`;
 export const agentEventSetupSources = () => `${agentEventSetup()}/sources`;
+export const agentEventSetupTokens = () => `${agentEventSetup()}/tokens`;
+export const agentEventSetupToken = (id: string) =>
+  `${agentEventSetupTokens()}/${encodeURIComponent(id)}`;
 export const agentEventSetupSource = (id: string) =>
   `${agentEventSetupSources()}/${encodeURIComponent(id)}`;
 export const agentEventSetupSourceRotate = (id: string) => `${agentEventSetupSource(id)}/rotate`;

@@ -34,6 +34,12 @@ import { createIngressHandler, createReceive } from './receive';
 import { createProviders } from './providers';
 import { itemKey } from './item';
 
+// A token connection's token and secret are encrypted with a key the store reads when it loads.
+jest.mock('@librechat/data-schemas', () => {
+  process.env.CREDS_KEY = process.env.CREDS_KEY || 'c'.repeat(64);
+  return jest.requireActual('@librechat/data-schemas');
+});
+
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const OWNER = new mongoose.Types.ObjectId().toString();
 const AGENT = 'agent_root';
@@ -113,6 +119,9 @@ const settings = (overrides: Partial<EventSettings> = {}): EventSettings => ({
     app: { id: '12345', key: KEY, host: 'github.com', timeoutMs: 10_000 },
     secret: SECRET,
     accessTtlMs: 300_000,
+    host: 'github.com',
+    timeoutMs: 10_000,
+    tokens: false,
   },
   linear: null,
   window: WINDOW_DEFAULTS,
@@ -1073,5 +1082,107 @@ describe('createIngressHandler', () => {
     const { res, sent } = response();
     await handler(request(inbound.body, inbound.headers), res);
     expect(sent).toMatchObject({ status: 503, body: { code: 'unavailable' } });
+  });
+});
+
+describe('a GitHub token connection', () => {
+  const HOOK_SECRET = 'token-connection-hook-secret';
+  /** A token connection whose deliveries arrive at its own address, signed with its own secret. */
+  async function added(tenantId: string) {
+    return tenantStorage.run({ tenantId }, () =>
+      connections.token({
+        account: { id: '42', name: 'octocat' },
+        token: 'github_pat_example',
+        secret: HOOK_SECRET,
+        createdBy: OWNER,
+      }),
+    );
+  }
+  const tokenDeps = () =>
+    deps({
+      providers: createProviders({
+        fetch: github,
+        secrets: connections.secrets,
+        tokens: {
+          held: connections.held,
+          settle: connections.settle,
+          pending: connections.pending,
+          wanted: subscriptions.listening,
+          watched: watches.labels,
+          ingress: (id) => `https://chat.example.com/api/agents/events/in/github/${id}`,
+          finish: async () => undefined,
+          tombstone: connections.tombstone,
+        },
+      }),
+    });
+  /** A deployment that allows token connections and has no app of its own. */
+  const tokenOnly = () =>
+    settings({
+      github: { accessTtlMs: 300_000, host: 'github.com', timeoutMs: 10_000, tokens: true },
+    });
+
+  it('takes a delivery at its own address, checked with its own secret, for its subscriptions', async () => {
+    const connection = await added('tenant-t');
+    await subscribe(connection, { filters: { repositories: ['example-org/*'] } });
+    const body = reviewSubmitted();
+    delete (body as { installation?: unknown }).installation;
+    const delivery = signed('pull_request_review', body, { secret: HOOK_SECRET });
+    const result = await createReceive(tokenDeps())(tokenOnly(), 'github', {
+      ...delivery,
+      address: connection.id,
+    });
+    expect(result).toEqual({
+      status: 202,
+      body: { code: 'routed', enqueued: 1, duplicates: 0, skipped: {} },
+    });
+    const rows = await queued();
+    expect(rows[rows.length - 1]?.tenantId).toBe('tenant-t');
+  });
+
+  it('takes no delivery once its connection is withdrawn for removal', async () => {
+    const connection = await added('tenant-t');
+    await subscribe(connection, { filters: { repositories: ['example-org/*'] } });
+    await tenantStorage.run({ tenantId: 'tenant-t' }, () => connections.withdraw(connection.id));
+    const delivery = signed('pull_request_review', reviewSubmitted(), { secret: HOOK_SECRET });
+    await expect(
+      createReceive(tokenDeps())(tokenOnly(), 'github', { ...delivery, address: connection.id }),
+    ).resolves.toEqual({ status: 401, body: { code: 'signature' } });
+  });
+
+  it('refuses a delivery signed with another secret, or addressed to what is no token connection', async () => {
+    const connection = await added('tenant-t');
+    const forged = signed('pull_request_review', reviewSubmitted(), { secret: SECRET });
+    const receive = createReceive(tokenDeps());
+    await expect(
+      receive(tokenOnly(), 'github', { ...forged, address: connection.id }),
+    ).resolves.toEqual({ status: 401, body: { code: 'signature' } });
+    // An install of the app is no addressed connection, whatever its secret.
+    const install = await bind('tenant-t', '777001');
+    await expect(
+      receive(settings(), 'github', {
+        ...signed('pull_request_review', reviewSubmitted()),
+        address: install.id,
+      }),
+    ).resolves.toEqual({ status: 401, body: { code: 'signature' } });
+    // A webhook source's address names its own secret, but it is no GitHub token connection.
+    const source = await tenantStorage.run({ tenantId: 'tenant-t' }, () =>
+      connections.source({
+        name: 'Alerts',
+        secret: `whsec_${Buffer.alloc(32, 7).toString('base64')}`,
+        createdBy: OWNER,
+      }),
+    );
+    await expect(
+      receive(tokenOnly(), 'github', {
+        ...signed('pull_request_review', reviewSubmitted(), {
+          secret: `whsec_${Buffer.alloc(32, 7).toString('base64')}`,
+        }),
+        address: source.id,
+      }),
+    ).resolves.toEqual({ status: 401, body: { code: 'signature' } });
+    // Without an app, an unaddressed delivery has no secret to be checked against.
+    await expect(
+      receive(tokenOnly(), 'github', signed('pull_request_review', reviewSubmitted())),
+    ).resolves.toEqual({ status: 401, body: { code: 'signature' } });
   });
 });

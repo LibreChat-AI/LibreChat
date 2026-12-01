@@ -17,6 +17,8 @@ const labels: Record<string, TranslationKeys> = {
   CONNECTION_SOURCE_LIMIT: 'com_ui_events_connect_error_limit',
   CONNECTION_SOURCE_ROTATING: 'com_ui_events_connect_error_rotating',
   CONNECTION_SOURCE_SINGLE: 'com_ui_events_connect_error_single',
+  CONNECTION_KIND_DISABLED: 'com_ui_events_connect_error_kind',
+  CONNECTION_TOKEN_INVALID: 'com_ui_events_connect_error_token',
   DEAD_LETTER_INVALID: 'com_ui_events_dead_error_missing',
   DEAD_LETTER_NOT_FOUND: 'com_ui_events_dead_error_missing',
   DEAD_LETTER_NOT_REQUEUEABLE: 'com_ui_events_dead_error_requeue',

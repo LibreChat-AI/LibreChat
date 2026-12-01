@@ -70,6 +70,12 @@ export type Watches = {
    */
   count: (connection: Pick<Connection, 'id' | 'tenantId'>, now?: Date) => Promise<number>;
   /**
+   * The labels of the watches on a connection that have not ended, such as `owner/repo#123`:
+   * where a token connection's webhooks must keep delivering. Like `count`, it reads the
+   * connection's own tenant whatever scope the caller is in.
+   */
+  labels: (connection: Pick<Connection, 'id' | 'tenantId'>, now?: Date) => Promise<string[]>;
+  /**
    * Claims a group key (the draft's `item`) for a subscription that groups its runs: at most
    * one claim on a key per subscription has not ended, on any server, so two events with a new
    * key arriving together start one conversation. A claim that has ended is replaced. Like
@@ -256,6 +262,22 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     });
   }
 
+  async function labels(
+    connection: Pick<Connection, 'id' | 'tenantId'>,
+    now = new Date(),
+  ): Promise<string[]> {
+    return runAsSystem(async () => {
+      const found = await Model.distinct('label', {
+        connection: connection.id,
+        expiresAt: { $gt: now },
+        ...(connection.tenantId
+          ? { tenantId: connection.tenantId }
+          : tenantPartitionFilter('Watch labels')),
+      });
+      return found.filter((label): label is string => typeof label === 'string');
+    });
+  }
+
   async function count(
     connection: Pick<Connection, 'id' | 'tenantId'>,
     now = new Date(),
@@ -338,5 +360,5 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     });
   }
 
-  return { add, get, list, remove, drop, following, count, claim, publish, release };
+  return { add, get, list, remove, drop, following, count, labels, claim, publish, release };
 }

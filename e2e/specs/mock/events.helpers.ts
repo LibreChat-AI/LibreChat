@@ -25,7 +25,7 @@ const GIT_HOST = `localhost:${process.env.E2E_GIT_HOST_PORT || '8793'}`;
 
 export const SUBSCRIPTIONS = '/api/agents/events/subscriptions';
 const CONNECTIONS = '/api/admin/events/connections';
-const INGRESS = '/api/agents/events/in/github';
+export const INGRESS = '/api/agents/events/in/github';
 
 /** The model's reply to a turn whose instructions carry this marker (`fake-model.js`). */
 const EVENT_PROMPT = 'E2E_REPLY:event-turn Say what changed on this pull request.';
@@ -102,10 +102,12 @@ export async function setRuntimeEvents(
         agents: {
           ...(endpoints.agents as Json),
           events: {
+            ...extra,
             enabled: true,
             // The fake keeps no deliveries to ask for again.
             redeliver: { enabled: false },
             github: {
+              ...(extra.github as Json),
               appId: '${E2E_EVENTS_APP_ID}',
               privateKey: '${E2E_EVENTS_APP_KEY}',
               webhookSecret: '${E2E_EVENTS_WEBHOOK_SECRET}',
@@ -115,7 +117,6 @@ export async function setRuntimeEvents(
               // Who may start a run is asked of the fake on every delivery, never remembered.
               accessTtlSeconds: 0,
             },
-            ...extra,
           },
         },
       },
@@ -225,6 +226,8 @@ export async function subscribe(
     group?: { by: 'item' | 'event' | 'repository' | 'single'; only?: boolean };
     /** What happens after a run, such as posting its answer back. */
     after?: Array<{ kind: 'reply' }>;
+    /** Which repositories it hears; a token connection makes a webhook on each. */
+    filters?: { repositories?: string[] };
   },
 ): Promise<StoredSubscription> {
   const created = await json<StoredSubscription>(request, token, 'POST', SUBSCRIPTIONS, {
@@ -343,16 +346,18 @@ export interface Delivered {
 /**
  * Posts one webhook delivery to the ingress the way GitHub does: the raw body, its event name
  * and a signature made with `secret`, the app's own webhook secret unless a scenario forges one.
+ * `address` is the app's ingress unless the delivery is a token connection's own webhook.
  */
 export async function deliver(
   request: APIRequestContext,
   event: 'pull_request_review' | 'pull_request_review_comment' | 'check_suite',
   payload: Payload,
   secret = process.env.E2E_EVENTS_WEBHOOK_SECRET ?? '',
+  address = INGRESS,
 ): Promise<Delivered> {
   expect(secret, 'the lane sets the app webhook secret').not.toBe('');
   const raw = hosted(payload);
-  const response = await request.post(INGRESS, {
+  const response = await request.post(address, {
     headers: {
       'content-type': 'application/json',
       'x-github-event': event,

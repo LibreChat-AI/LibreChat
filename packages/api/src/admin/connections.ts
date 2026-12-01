@@ -22,9 +22,9 @@ import type { ConnectionSharing } from '~/agents/events/sharing';
 import type { Install, Reply } from '~/agents/events/provider';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { ServerRequest } from '~/types/http';
+import { allowsKind, eventSettings } from '~/agents/events/settings';
 import { createProviders } from '~/agents/events/providers';
 import { ProviderError } from '~/agents/events/provider';
-import { eventSettings } from '~/agents/events/settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAdminAuditEmitter } from './audit';
 
@@ -35,7 +35,8 @@ export interface AdminConnectionDeps {
    * The caller's tenant's connections; the store never reads or writes another tenant's. An
    * install whose provider hands back tokens (Linear) is bound with them in one write.
    */
-  connections: Pick<Connections, 'bind' | 'get' | 'list' | 'mark' | 'remove'>;
+  connections: Pick<Connections, 'bind' | 'get' | 'list' | 'mark' | 'remove'> &
+    Partial<Pick<Connections, 'hooks'>>;
   /** The deployment's configuration, read per request so a reload applies. */
   getAppConfig: () => Promise<EventsConfigSource | null | undefined>;
   /**
@@ -62,6 +63,12 @@ export interface AdminConnectionDeps {
    * owner. Absent, every connection is listed, as before sharing.
    */
   sharing?: Pick<ConnectionSharing, 'describe' | 'welcome' | 'forget'>;
+  /**
+   * Withdraws a token connection instead of deleting it: `true` when it was one, and the
+   * reconcile job then deletes its webhooks and it. Absent, it is deleted at once and its
+   * webhooks stay at GitHub until their owner deletes them.
+   */
+  withdraw?: (connection: Pick<Connection, 'id' | 'kind'>) => Promise<boolean>;
 }
 
 /** Where a provider posts its app's deliveries, below the deployment's public origin. */
@@ -110,6 +117,8 @@ function view(connection: ConnectionView): AdminConnection {
       operatorSuspended: connection.operatorSuspended,
     }),
     createdBy: connection.createdBy,
+    ...(connection.kind != null && { kind: connection.kind }),
+    ...(connection.name != null && { name: connection.name }),
   };
 }
 
@@ -218,6 +227,12 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
   }
 
   /** The events config as this request sees it, resolved against the environment. */
+  /** Whether the deployment lets an install of this provider's app be made now. */
+  async function allowed(provider: string): Promise<boolean> {
+    const events = (await deps.getAppConfig())?.endpoints?.agents?.events;
+    return allowsKind(events, provider === 'linear' ? 'linear_app' : 'github_app');
+  }
+
   async function resolve(): Promise<EventSettings | null> {
     return eventSettings((await deps.getAppConfig())?.endpoints?.agents?.events, env);
   }
@@ -348,14 +363,26 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
         ...(callback != null && { callback }),
       };
     });
+    // A token connection's webhooks, read in one query for every one listed.
+    const tokens = found.filter((connection) => connection.kind === 'github_token');
+    const hooks =
+      tokens.length > 0 && connections.hooks
+        ? await connections.hooks(tokens.map((connection) => connection.id))
+        : null;
     const body: AdminConnections = {
       connections: found.map((connection, i) => {
         const entry = shared?.[i];
-        return entry ? { ...view(connection), access: entry } : view(connection);
+        const held = hooks?.get(connection.id);
+        return {
+          ...view(connection),
+          ...(entry && { access: entry }),
+          ...(held && { hooks: held }),
+        };
       }),
       ingress: ingress(fallback?.name ?? 'github'),
       configured: providers[0]?.configured ?? false,
       providers,
+      tokens: events?.github?.tokens === true,
     };
     return res.status(200).json(body);
   });
@@ -369,6 +396,9 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     const ready = flow == null ? null : settings(flow, await resolve());
     if (flow == null || ready == null) {
       return refuse(res, 409, ConnectionError.unconfigured, 'Agent events are not configured');
+    }
+    if (!(await allowed(flow.name))) {
+      return refuse(res, 403, ConnectionError.kind, 'This kind of connection is not allowed');
     }
     const { setup, key } = ready;
     const claims: InstallState = {
@@ -398,6 +428,9 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     const callback = flow?.callback?.(sent) ?? null;
     if (flow == null || callback == null || typeof state !== 'string') {
       return refuse(res, 400, ConnectionError.invalid, 'Invalid installation, state or code');
+    }
+    if (!(await allowed(flow.name))) {
+      return refuse(res, 403, ConnectionError.kind, 'This kind of connection is not allowed');
     }
     const ready = settings(flow, await resolve());
     if (ready == null) {
@@ -527,10 +560,14 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
       req,
       res,
       entry('event_connection.removed', connection),
-      async (): Promise<Result<true>> =>
-        (await connections.remove(connection.id))
+      async (): Promise<Result<true>> => {
+        // A token connection is withdrawn once the removal is on record; the reconcile job deletes
+        // its webhooks and then it, since once its record is gone nothing knows to.
+        if (deps.withdraw && (await deps.withdraw(connection))) return { ok: true, value: true };
+        return (await connections.remove(connection.id))
           ? { ok: true, value: true }
-          : { ok: false, reason: 'missing' },
+          : { ok: false, reason: 'missing' };
+      },
     );
     if (done == null) {
       return res;
@@ -538,7 +575,10 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     if (!done.ok) {
       return refuse(res, 404, ConnectionError.missing, 'Connection not found');
     }
-    await deps.sharing?.forget(connection);
+    // A withdrawn token connection keeps its entries until the job removes it.
+    if (connection.kind !== 'github_token' || deps.withdraw == null) {
+      await deps.sharing?.forget(connection);
+    }
     const body: ConnectionRemoved = { id: connection.id, removed: true };
     return res.status(200).json(body);
   });

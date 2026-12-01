@@ -61,8 +61,13 @@ function detail([branch, pull]) {
   };
 }
 
-function send(res, status, body) {
-  res.writeHead(status, { 'content-type': 'application/json' });
+function send(res, status, body, headers = {}) {
+  if (status === 204) {
+    res.writeHead(204, headers);
+    res.end();
+    return;
+  }
+  res.writeHead(status, { 'content-type': 'application/json', ...headers });
   res.end(JSON.stringify(body));
 }
 
@@ -121,20 +126,30 @@ const server = https.createServer(
       path: `${url.pathname}${url.search}`,
       authorized: (req.headers.authorization ?? '').startsWith('Bearer '),
     });
-    const answer = (form, raw) =>
-      appRoute({ host: HOST, method: req.method, url, form, raw }) ??
+    const auth = req.headers.authorization ?? '';
+    const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : undefined;
+    const answer = (form, json, raw) =>
+      appRoute({ host: HOST, method: req.method, url, form, json, raw, token }) ??
       (req.method === 'GET' ? route(url) : null) ?? [404, { message: 'Not Found' }];
-    if (req.method !== 'POST') {
+    if (req.method !== 'POST' && req.method !== 'PATCH') {
       send(res, ...answer());
       return;
     }
-    /** The OAuth code exchange posts a short form and a comment a short JSON body; longer is cut off. */
+    /** A form (the OAuth code exchange), or the JSON of a comment or a webhook; longer is cut off. */
     let body = '';
     req.setEncoding('utf8');
     req.on('data', (chunk) => {
-      body = `${body}${chunk}`.slice(0, 4096);
+      body = `${body}${chunk}`.slice(0, 16384);
     });
-    req.on('end', () => send(res, ...answer(new URLSearchParams(body), body)));
+    req.on('end', () => {
+      let json;
+      try {
+        json = JSON.parse(body);
+      } catch {
+        json = undefined;
+      }
+      send(res, ...answer(new URLSearchParams(body), json, body));
+    });
   },
 );
 

@@ -1,6 +1,23 @@
 import { isAxiosError } from 'axios';
 import type { AxiosResponse } from 'axios';
 import type {
+  ConnectionInstallRequest,
+  ConnectionBindRequest,
+  ConnectionMarkRequest,
+  ConnectionRemoved,
+  ConnectionInstall,
+  AdminConnections,
+  ConnectionChoicesResponse,
+  EventSetupAccess,
+  AdminConnection,
+  ConnectionUsage,
+  EventSourceCreateRequest,
+  ConnectionTokenRequest,
+  EventSourceSecret,
+  EventSources,
+  EventSource,
+} from './types/connections';
+import type {
   AgentChannel,
   ActivateAgentChannel,
   SlackChannelManifest,
@@ -16,22 +33,6 @@ import type {
   SlackWorkspaceRouteStatus,
   SetSlackWorkspaceRoute,
 } from './types/channels';
-import type {
-  ConnectionInstallRequest,
-  ConnectionBindRequest,
-  ConnectionMarkRequest,
-  ConnectionRemoved,
-  ConnectionInstall,
-  AdminConnections,
-  ConnectionChoicesResponse,
-  EventSetupAccess,
-  AdminConnection,
-  ConnectionUsage,
-  EventSourceCreateRequest,
-  EventSourceSecret,
-  EventSources,
-  EventSource,
-} from './types/connections';
 import type {
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
@@ -2542,6 +2543,16 @@ export function removeAgentEventConnection(id: string): Promise<ConnectionRemove
 }
 export function getAgentEventConnectionUsage(id: string): Promise<ConnectionUsage> {
   return request.get(endpoints.agentEventSetupUsage(id));
+}
+/** Adds a GitHub token connection owned by the caller. The token is never returned. */
+export function createAgentEventTokenConnection(
+  payload: ConnectionTokenRequest,
+): Promise<AdminConnection> {
+  return request.post(endpoints.agentEventSetupTokens(), payload);
+}
+/** Removes a GitHub token connection the caller may delete, with the webhooks it made. */
+export function removeAgentEventTokenConnection(id: string): Promise<ConnectionRemoved> {
+  return request.delete(endpoints.agentEventSetupToken(id));
 }
 /** The tenant's webhook sources. None of them carries a secret. */
 export function getAgentEventSources(): Promise<EventSources> {

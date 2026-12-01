@@ -286,6 +286,12 @@ describe('indexes', () => {
         unique: false,
         partialFilterExpression: { 'credentials.lostAt': { $exists: true } },
       },
+      // Token connections by when their webhooks were last reconciled.
+      {
+        key: { kind: 1, hooksAt: 1 },
+        unique: false,
+        partialFilterExpression: { kind: 'github_token' },
+      },
     ]);
   });
 });

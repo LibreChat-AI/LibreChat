@@ -118,6 +118,7 @@ const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedAc
 const subscriptionRuns = require('./services/Events/reconcile');
 const redeliveries = require('./services/Events/redeliver');
 const renewals = require('./services/Events/renew');
+const tokenHooks = require('./services/Events/tokens').reconciler;
 const { initializeScheduleEngine, recordExpiredScheduleApproval } = require('./services/Schedules');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { startExpiredFileSweep } = require('./services/Files/process');
@@ -638,6 +639,8 @@ const startServer = async () => {
       registerShutdownTask('event redeliveries', redeliveries.stop, { priority: 100 });
       renewals.initialize();
       registerShutdownTask('event token renewals', renewals.stop, { priority: 100 });
+      tokenHooks.initialize();
+      registerShutdownTask('event token connection webhooks', tokenHooks.stop, { priority: 100 });
       await initializeChannelFeedback();
       registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
       registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });
