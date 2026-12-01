@@ -2,6 +2,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const {
   createWatches,
+  createEventLogs,
   createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
@@ -30,6 +31,7 @@ const receive = createIngressHandler({
     release: watches.release,
   },
   enqueue: enqueueAgentTrigger,
+  log: createEventLogs(mongoose),
   providers: createProviders({
     fetch: createProxyAwareFetch(),
     secrets: connections.secrets,

@@ -404,6 +404,16 @@ export type TriggerRuns = {
    */
   recent: (scope: TriggerRunScope, limit: number) => Promise<Array<Pick<TriggerRun, RecentField>>>;
   /**
+   * The runs of one owner's subscription that these deliveries started, each answered under
+   * the key it was asked for. A delivery a window gathered into another's turn has no run of
+   * its own: it is answered with the run of the delivery it was gathered into. Nothing for any
+   * other kind, or for a key no run is kept under.
+   */
+  delivered: (
+    scope: TriggerRunScope,
+    keys: readonly string[],
+  ) => Promise<Array<{ key: string; run: Pick<TriggerRun, RecentField> }>>;
+  /**
    * Whether a subscription's row can be written here: `false` while the collection holds an
    * index that would hold the row to a schedule's rule and that its first write cannot drop,
    * when every write of one answers `blocked`. Read only: it drops nothing.
@@ -1053,6 +1063,53 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     return rows.map((row) => view(row, RECENT));
   }
 
+  async function delivered(
+    scope: TriggerRunScope,
+    keys: readonly string[],
+  ): Promise<Array<{ key: string; run: Pick<TriggerRun, RecentField> }>> {
+    const { kind, id } = scope.subject;
+    if (kind !== 'subscription' || keys.length === 0) return [];
+    const of = { kind, subject: id };
+    // A gathered delivery names the delivery its window joined; only that one ran.
+    const Delivery = mongoose.models.AgentTriggerDelivery as Model<{
+      deliveryKey: string;
+      batchRootId?: unknown;
+    }>;
+    const members = await Delivery.find({
+      deliveryKey: { $in: [...keys] },
+      batchRootId: { $exists: true },
+    })
+      .select('deliveryKey batchRootId')
+      .lean<Array<{ deliveryKey: string; batchRootId: unknown }>>();
+    const rootIds = Array.from(new Set(members.map((member) => String(member.batchRootId))));
+    const roots =
+      rootIds.length === 0
+        ? []
+        : await Delivery.find({ _id: { $in: rootIds } })
+            .select('deliveryKey')
+            .lean<Array<{ _id: unknown; deliveryKey: string }>>();
+    const rootKey = new Map(roots.map((root) => [String(root._id), root.deliveryKey]));
+    const resolved = new Map(keys.map((key) => [key, key]));
+    for (const member of members) {
+      const root = rootKey.get(String(member.batchRootId));
+      if (root != null) resolved.set(member.deliveryKey, root);
+    }
+    const rows = await Run()
+      .find({
+        ...of,
+        user: scope.owner,
+        tenantId: scope.tenantId,
+        deliveryKey: { $in: Array.from(new Set(resolved.values())) },
+      })
+      .select(project(RECENT, of))
+      .lean<Row[]>();
+    const byKey = new Map(rows.map((row) => [row.deliveryKey, view(row, RECENT)]));
+    return keys.flatMap((key) => {
+      const run = byKey.get(resolved.get(key) ?? key);
+      return run == null ? [] : [{ key, run }];
+    });
+  }
+
   async function stranded(
     kind: 'subscription',
     before: Date,
@@ -1133,6 +1190,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     skip,
     settled,
     recent,
+    delivered,
     recorded,
   };
 }

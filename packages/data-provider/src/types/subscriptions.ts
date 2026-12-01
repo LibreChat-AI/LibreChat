@@ -368,6 +368,77 @@ export interface SubscriptionRunsResponse {
 }
 
 /**
+ * What one event did for one subscription:
+ * - `queued`: it was queued, to start a chat or to continue one; `run` says how that went.
+ * - `duplicate`: the same event was already queued for this subscription, so nothing new was.
+ * - `skipped`: the subscription's rules turned it away; `reason` says which.
+ * - `failed`: it could not be queued; the provider is asked to deliver it again.
+ * - `pending`: being queued right now.
+ */
+export type EventActivityOutcome = 'pending' | 'queued' | 'duplicate' | 'skipped' | 'failed';
+
+/** One event as the subscription's owner is shown it. Never the event's text: only what names it. */
+export interface EventActivity {
+  /** Stable for one event and subscription. */
+  id: string;
+  type: string;
+  /** When the event happened, as an ISO time, where the provider said. */
+  occurredAt?: string;
+  /** When it arrived here, as an ISO time. */
+  receivedAt: string;
+  /** What it is about as its provider spells it, such as `owner/repo#12` or `ENG-123`. */
+  label?: string;
+  /** The page of what it is about. */
+  url?: string;
+  /** Who caused it, as the provider shows them. */
+  actor?: string;
+  outcome: EventActivityOutcome;
+  /** For a queued event: whether it starts a chat or continues one that follows its item. */
+  mode?: 'start' | 'continue';
+  /** For a skipped or failed event: a stable code for why. */
+  reason?: string;
+  /** For an event a condition turned away: the index of the rule it failed. */
+  rule?: number;
+  /** The run it started, once one is on record. */
+  run?: Pick<SubscriptionRun, 'status' | 'reason' | 'conversationId'>;
+}
+
+export interface EventActivityPage {
+  /** The latest first. */
+  activity: EventActivity[];
+  /** Where the next page starts, when there is one: pass it back, unchanged, as `before`. */
+  next?: string;
+}
+
+/** A sample of one event type, run through a subscription's rules. */
+export interface SubscriptionTestRequest {
+  type: string;
+}
+
+export interface SubscriptionTestResult {
+  /** The sample event, as the activity would name it. */
+  sample: Pick<EventActivity, 'type' | 'label' | 'actor'>;
+  /** Whether the subscription's rules let it start a run. */
+  matched: boolean;
+  /** Why not, as a stable code, when it did not. */
+  reason?: string;
+  /** The rule that turned it away, for a condition. */
+  rule?: number;
+  /**
+   * Whether who caused it is still to be checked when a real event arrives: the sample names
+   * nobody the provider can be asked about.
+   */
+  actorChecked: boolean;
+  /** The instructions the agent would be sent, as written or with their fields filled in. */
+  input: string;
+  /**
+   * Where it would run: a new chat, or, for a subscription that only adds to chats that already
+   * follow it, such a chat alone; it then starts nothing where none follows.
+   */
+  target: 'new' | 'following';
+}
+
+/**
  * How many of a subscription's runs one read returns when it asks for no number. The most a
  * read may ask for is the deployment's: `endpoints.agents.events.runs.listed`.
  */

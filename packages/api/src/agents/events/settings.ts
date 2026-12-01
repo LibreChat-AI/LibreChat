@@ -4,6 +4,7 @@ import type { Resolved } from './providers';
 import type { Limits } from './occurrence';
 import { resolveProviders } from './providers';
 import { LIMITS } from './occurrence';
+import { retentionMs } from './log';
 
 export type { EventConfig } from './provider';
 
@@ -36,6 +37,11 @@ export interface EventSettings extends Resolved {
    * per item holds its claim on the item this long, as a watch the agent makes does.
    */
   watch: WatchSettings;
+  /**
+   * How long the log keeps what each event did for each subscription, in milliseconds. The
+   * default when absent.
+   */
+  keepMs?: number;
 }
 
 /**
@@ -59,6 +65,7 @@ export function eventSettings(
     ...resolveProviders(config, env),
     window: windowSettings(config),
     watch: watchSettings(config),
+    keepMs: retentionMs(config.log?.retentionDays),
   };
 }
 
@@ -187,6 +194,8 @@ export interface RunSettings {
   listed: number;
   /** The most conditions one subscription may hold. */
   rules: number;
+  /** Entries one read of a subscription's activity returns. */
+  activity: number;
 }
 
 export const RUN_DEFAULTS: RunSettings = {
@@ -196,6 +205,7 @@ export const RUN_DEFAULTS: RunSettings = {
   staleMs: 30 * 60_000,
   listed: 20,
   rules: SUBSCRIPTION_RULES_DEFAULT,
+  activity: 20,
 };
 
 /** The run bounds `endpoints.agents.events.runs` sets, each default where it sets none. */
@@ -209,5 +219,6 @@ export function runSettings(config: Partial<EventConfig> | null | undefined): Ru
     staleMs: runs?.staleMinutes != null ? runs.staleMinutes * 60_000 : RUN_DEFAULTS.staleMs,
     listed: runs?.listed ?? RUN_DEFAULTS.listed,
     rules: config?.conditions?.maxRules ?? RUN_DEFAULTS.rules,
+    activity: config?.log?.pageSize ?? RUN_DEFAULTS.activity,
   };
 }
