@@ -30,7 +30,7 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
   return (
     <>
       <HeaderChip
-        icon={<FlaskConical size={20} aria-hidden="true" />}
+        icon={<FlaskConical size={16} aria-hidden="true" />}
         label={localize('com_ui_playground')}
         closeRef={closeRef}
         closeLabel={localize('com_ui_playground_exit')}

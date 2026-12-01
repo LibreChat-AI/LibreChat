@@ -40,16 +40,14 @@ export default function AddedConvo({
   return (
     <HeaderChip
       icon={
-        <div className="icon-md">
-          <EndpointIcon
-            conversation={addedConvo}
-            endpointsConfig={endpointsConfig}
-            agentsMap={agentsMap}
-            containerClassName="avatar-stroke overflow-hidden rounded-full"
-            context="menu-item"
-            size={20}
-          />
-        </div>
+        <EndpointIcon
+          conversation={addedConvo}
+          endpointsConfig={endpointsConfig}
+          agentsMap={agentsMap}
+          containerClassName="avatar-stroke overflow-hidden rounded-full"
+          context="menu-item"
+          size={20}
+        />
       }
       label={title}
       closeLabel={localize('com_ui_close_added_conversation')}
