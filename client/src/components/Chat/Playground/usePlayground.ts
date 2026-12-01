@@ -1,6 +1,7 @@
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
 import { dataService, QueryKeys } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import { activePlayground, playgroundSession, exitPlayground } from './state';
 
 export function usePlaygroundState(conversationId: string | null | undefined, enabled: boolean) {
@@ -34,4 +35,23 @@ export function usePlayground(conversationId: string, offered: boolean, open: bo
         setSession({ conversationId });
     },
   };
+}
+
+export function playgroundReason(code?: string): TranslationKeys {
+  switch (code) {
+    case 'playground_shared':
+      return 'com_ui_playground_shared';
+    case 'playground_stale':
+      return 'com_ui_playground_stale';
+    case 'conversation_busy':
+      return 'com_ui_playground_busy';
+    case 'compaction_history_locked':
+      return 'com_ui_playground_compacted';
+    case 'assistants_history_locked':
+      return 'com_ui_playground_assistants';
+    case 'agent_history_locked':
+      return 'com_ui_delete_message_agent_thread';
+    default:
+      return 'com_ui_save_message_error';
+  }
 }

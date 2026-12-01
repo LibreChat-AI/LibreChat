@@ -3,8 +3,7 @@ import { useAtom, useStore, useSetAtom } from 'jotai';
 import { useBlocker, useBeforeUnload } from 'react-router-dom';
 import { Alert, Button, OGDialog, OGDialogTemplate, useLocalize } from '@librechat/client';
 import { playgroundSession, exitPlayground, hasUnsavedChanges } from './state';
-import { usePlaygroundState } from './usePlayground';
-import { playgroundReason } from './reason';
+import { playgroundReason, usePlaygroundState } from './usePlayground';
 import Reveal from './Reveal';
 
 function Bar({ conversationId }: { conversationId?: string | null }) {

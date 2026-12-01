@@ -7,8 +7,8 @@ import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import type { PlaygroundChange, PlaygroundState, TMessage } from 'librechat-data-provider';
 import { siblingIdxFamily } from '~/components/Chat/Messages/Thread/state';
 import { getResponseErrorCode } from '~/utils/errors';
+import { playgroundReason } from './usePlayground';
 import { playgroundSession } from './state';
-import { playgroundReason } from './reason';
 import Reveal from './Reveal';
 import Editor from './Editor';
 
