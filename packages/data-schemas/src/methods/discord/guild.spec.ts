@@ -1,0 +1,140 @@
+import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { eraseChannelPersistenceForUser } from '../channelErasure';
+import { createDiscordApplicationStorage } from './application';
+import { createGuildModel } from '~/models/discord/guild';
+import { tenantStorage } from '~/config/tenantContext';
+import { createDiscordGuildStorage } from './guild';
+import { createModels } from '~/models';
+
+describe.each(['standalone', 'replica set'])('Discord guild grants on %s', (topology) => {
+  const db = new mongoose.Mongoose();
+  let server: MongoMemoryServer | MongoMemoryReplSet;
+  const tenantId = 'tenant';
+  const tenant = <T>(fn: () => Promise<T>) => tenantStorage.run({ tenantId }, fn);
+  let apps: ReturnType<typeof createDiscordApplicationStorage>;
+  let grants: ReturnType<typeof createDiscordGuildStorage>;
+  let owner: string;
+  let installer: string;
+  let revision: string;
+  let applicationId: string;
+  const credentials = {
+    botUserId: '22',
+    publicKey: 'ab'.repeat(32),
+    encryptedBotToken: 'encrypted-bot',
+    encryptedClientSecret: 'encrypted-client',
+  };
+  const command = () => ({
+    applicationId,
+    applicationRevision: revision,
+    guildId: '33',
+    name: 'Guild',
+    actorId: installer,
+    operationId: randomUUID(),
+    claimTtlMs: 60000,
+  });
+  beforeAll(async () => {
+    server =
+      topology === 'standalone'
+        ? await MongoMemoryServer.create()
+        : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    db.set('strictQuery', true);
+    await db.connect(server.getUri(), { autoIndex: false });
+    createModels(db);
+    apps = createDiscordApplicationStorage(db);
+    grants = createDiscordGuildStorage(db);
+  }, 60000);
+  beforeEach(() =>
+    tenant(async () => {
+      const users = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()];
+      await db.models.User.collection.insertMany(users.map((_id) => ({ _id, tenantId })));
+      [owner, installer] = users.map(String);
+      revision = randomUUID();
+      applicationId = String(BigInt('0x' + owner.slice(-12)));
+      const configured = await apps.configure({
+        applicationId,
+        actorId: owner,
+        operationId: revision,
+        claimTtlMs: 60000,
+        credentials,
+      });
+      if (!configured.ok) throw new Error('Failed to seed Discord application');
+    }),
+  );
+  afterAll(async () => {
+    await db.disconnect();
+    await server?.stop();
+  });
+
+  it('fences reconnect, disconnect, concurrent callbacks and retries', () =>
+    tenant(async () => {
+      const a = command();
+      const b = command();
+      const writes = await Promise.all([grants.connect(a), grants.connect(b)]);
+      expect(writes.filter((w) => w.ok)).toHaveLength(1);
+      const winner = writes[0].ok ? a : b;
+      const published = await grants.connect(winner);
+      expect(published).toMatchObject({
+        ok: true,
+        guild: { revision: winner.operationId, state: 'active' },
+      });
+      const revoke = randomUUID();
+      await expect(
+        grants.disconnect(applicationId, '33', winner.operationId, revoke),
+      ).resolves.toMatchObject({ ok: true, guild: { state: 'disconnected' } });
+      await expect(grants.connect({ ...winner, operationId: revoke })).resolves.toEqual({
+        ok: false,
+        code: 'installation_changed',
+      });
+      await expect(grants.connect(winner)).resolves.toEqual({
+        ok: false,
+        code: 'installation_changed',
+      });
+      await expect(
+        grants.connect({ ...command(), expectedRevision: revoke }),
+      ).resolves.toMatchObject({ ok: true, guild: { state: 'active' } });
+      await expect(
+        grants.disconnect(applicationId, '33', winner.operationId, revoke),
+      ).resolves.toEqual({ ok: false, code: 'installation_changed' });
+    }));
+
+  it('rejects a stale authorized callback but preserves published grants through credential rotation', () =>
+    tenant(async () => {
+      const original = command();
+      expect((await grants.connect(original)).ok).toBe(true);
+      const rotated = await apps.configure({
+        applicationId,
+        actorId: owner,
+        expectedRevision: revision,
+        operationId: randomUUID(),
+        claimTtlMs: 60000,
+        credentials,
+      });
+      expect(rotated.ok).toBe(true);
+      expect(await grants.connect({ ...command(), guildId: '44' })).toEqual({
+        ok: false,
+        code: 'application_changed',
+      });
+      expect(await grants.read(applicationId, '33')).toMatchObject({
+        state: 'active',
+        revision: original.operationId,
+      });
+      expect(
+        await tenantStorage.run({ tenantId: 'other' }, () => grants.read(applicationId, '33')),
+      ).toBeNull();
+    }));
+
+  it.each(['installer', 'owner'])('removes grants during %s erasure', (kind) =>
+    tenant(async () => {
+      const added = await grants.connect(command());
+      if (!added.ok) throw Error(added.code);
+      await eraseChannelPersistenceForUser(db, {
+        userId: kind === 'owner' ? owner : installer,
+        tenantId,
+      });
+      expect(await grants.read(applicationId, '33')).toBeNull();
+      expect(await createGuildModel(db).exists({ _id: added.guild.installationId })).toBeNull();
+    }),
+  );
+});
