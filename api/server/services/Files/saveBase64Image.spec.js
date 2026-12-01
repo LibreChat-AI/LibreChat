@@ -54,6 +54,8 @@ describe('saveBase64Image records the media type of the bytes it saves', () => {
 
     expect(file.type).toBe('image/png');
     expect(file.filename).toBe('file-1-tool_img_abc.png');
+    expect(file.originalName).toBe('tool_img_abc.png');
+    expect(file.filepath).toBe('/images/user-1/file-1-tool_img_abc.png');
     expect(db.createFile).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'image/png' }),
       true,
@@ -71,6 +73,8 @@ describe('saveBase64Image records the media type of the bytes it saves', () => {
 
     expect(file.type).toBe('image/png');
     expect(file.filename).toBe('file-1-tool_img_abc.png');
+    expect(file.originalName).toBe('tool_img_abc.png');
+    expect(file.filepath).toBe('/images/user-1/file-1-tool_img_abc.png');
   });
 
   it('corrects a WebP mislabeled by the producer as PNG', async () => {
@@ -84,6 +88,8 @@ describe('saveBase64Image records the media type of the bytes it saves', () => {
 
     expect(file.type).toBe('image/webp');
     expect(file.filename).toBe('file-1-tool_img_abc.webp');
+    expect(file.originalName).toBe('tool_img_abc.webp');
+    expect(file.filepath).toBe('/images/user-1/file-1-tool_img_abc.webp');
   });
 
   it('records a type that matches the bytes actually written to storage', async () => {

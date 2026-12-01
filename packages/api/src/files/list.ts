@@ -1,5 +1,6 @@
 import { CacheKeys, FileSources, Time } from 'librechat-data-provider';
-import type { TFile } from 'librechat-data-provider';
+import type { TFile, FilePage, FilePageOptions, FileCatalogFilter } from 'librechat-data-provider';
+import type { Request, Response } from 'express';
 
 /** Default maximum number of files returned for an explicitly limited list request. */
 export const DEFAULT_FILE_LIST_LIMIT = 100;
@@ -66,6 +67,16 @@ export async function handleFileListRequest({
   const limit = parseLimit(rawLimit, resolveMaxLimit(maxLimit));
   const files = await dependencies.getFiles({ user: userId }, null, null, limit);
 
+  return refreshList(files, dependencies, userId, fileStrategy, limit == null);
+}
+
+async function refreshList(
+  files: TFile[] | null | undefined,
+  dependencies: Omit<FileListDependencies, 'getFiles'>,
+  userId: string,
+  fileStrategy: string | undefined,
+  full: boolean,
+) {
   let responseFiles = files;
   if (fileStrategy === FileSources.s3) {
     try {
@@ -74,7 +85,7 @@ export async function handleFileListRequest({
       if (!alreadyChecked) {
         responseFiles = await dependencies.refreshS3FileUrls(files, dependencies.batchUpdateFiles);
         /** A limited palette refresh must not mark the user's full list as checked. */
-        if (limit == null) {
+        if (full) {
           await cache.set(userId, true, Time.THIRTY_MINUTES);
         }
       }
@@ -84,4 +95,50 @@ export async function handleFileListRequest({
   }
 
   return responseFiles;
+}
+
+export async function sendFileCatalog(
+  req: Request & {
+    user?: { id?: string; tenantId?: string };
+    config?: { fileStrategy?: string; fileListLimit?: number };
+  },
+  res: Response,
+  dependencies: Omit<FileListDependencies, 'getFiles'> & {
+    listCatalogFiles: (
+      params: FileCatalogFilter &
+        FilePageOptions & { userId: string; tenantId?: string; limit: number },
+    ) => Promise<FilePage<TFile>>;
+  },
+): Promise<void> {
+  const userId = req.user?.id;
+  if (!userId) return void res.sendStatus(401);
+  const { cursor, search = '', view = 'all' } = req.query;
+  const parts = typeof cursor === 'string' && /^(-1|\d{1,15})\.([0-9a-f]{24})$/.exec(cursor);
+  if (
+    (cursor !== undefined && !parts) ||
+    typeof search !== 'string' ||
+    (view !== 'all' && view !== 'images' && view !== 'documents')
+  )
+    return void res.sendStatus(400);
+  try {
+    const page = await dependencies.listCatalogFiles({
+      userId,
+      tenantId: req.user?.tenantId,
+      search,
+      view,
+      limit: resolveMaxLimit(req.config?.fileListLimit),
+      ...(parts && { before: { time: Number(parts[1]), id: parts[2] } }),
+    });
+    const files = await refreshList(
+      page.files,
+      dependencies,
+      userId,
+      req.config?.fileStrategy,
+      false,
+    );
+    return void res.json({ ...page, files });
+  } catch {
+    dependencies.logger.warn('[/files/catalog] Could not load files');
+    return void res.sendStatus(500);
+  }
 }

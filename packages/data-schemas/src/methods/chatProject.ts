@@ -564,6 +564,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
 
     const File = mongoose.models.File as Model<IMongoFile>;
     const file = await File.findOne({
+      trashedAt: null,
       file_id: fileId,
       user,
       tenantId: project.tenantId ?? null,
