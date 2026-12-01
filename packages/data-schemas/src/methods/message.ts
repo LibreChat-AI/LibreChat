@@ -2886,7 +2886,7 @@ export function createMessageMethods(
   async function updateMessage(
     userId: string,
     message: { messageId: string; [key: string]: unknown },
-    metadata?: { context?: string },
+    metadata?: { context?: string; editPublishedTurn?: boolean },
   ) {
     try {
       const { messageId, ...update } = message;
@@ -2904,7 +2904,14 @@ export function createMessageMethods(
         Object.prototype.hasOwnProperty.call(update, field),
       );
       const updatedMessage = await writeMessage(
-        { messageId, user: userId, ...(changesHistory && { playgroundOrigin: { $ne: true } }) },
+        {
+          messageId,
+          user: userId,
+          ...(changesHistory &&
+            (metadata?.editPublishedTurn
+              ? { playgroundTurn: null }
+              : { playgroundOrigin: { $ne: true } })),
+        },
         update,
         {
           upsert: false,

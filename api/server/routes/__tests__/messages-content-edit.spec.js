@@ -89,14 +89,17 @@ describe('PUT /:conversationId/:messageId content edit', () => {
     saveConvo.mockResolvedValue({ conversationId: 'conversation-1' });
   });
 
-  it('refuses editing manual history through the ordinary update route', async () => {
+  it('saves an inserted turn through the same validated edit route', async () => {
     getMessages.mockResolvedValue([{ conversationId: 'conversation-1', playgroundOrigin: true }]);
     const response = await request(app)
       .put('/api/messages/conversation-1/message-1')
       .send({ text: 'Changed' });
-    expect(response.status).toBe(409);
-    expect(response.body).toEqual({ code: 'playground_edit_forbidden' });
-    expect(updateMessage).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(updateMessage).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ text: 'Changed' }),
+      { editPublishedTurn: true },
+    );
   });
 
   it('preserves content-part metadata when editing its text', async () => {

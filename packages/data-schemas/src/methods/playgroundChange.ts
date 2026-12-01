@@ -75,7 +75,8 @@ export async function writePlayground(
         text: change.text,
         role: change.role,
         tokenCount,
-        endpoint: existing.endpoint ?? conversation.endpoint ?? undefined,
+        endpoint: conversation.endpoint ?? existing.endpoint ?? undefined,
+        ...(change.action === 'insert' && change.role === 'assistant' && change.selection),
         isTemporary: forced ? true : conversation.isTemporary,
         expiredAt: deadlines.length
           ? new Date(Math.min(...deadlines.map((date) => date.getTime())))

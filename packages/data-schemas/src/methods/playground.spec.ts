@@ -110,7 +110,7 @@ it('does not trust manually added provenance from a normal message save', async 
   expect(row.playgroundOrigin).not.toBe(true);
 });
 
-it('prevents ordinary text edits to a manually added turn while retaining feedback writes', async () => {
+it('allows validated edits on published inserts and excludes a turn reserved for recovery', async () => {
   const writes = createMessageMethods(mongoose);
   await mongoose.models.Message.create({
     ...scope,
@@ -121,12 +121,28 @@ it('prevents ordinary text edits to a manually added turn while retaining feedba
   await expect(
     writes.updateMessage(scope.user, { messageId: 'manual', text: 'Changed' }),
   ).rejects.toThrow();
+  await writes.updateMessage(
+    scope.user,
+    { messageId: 'manual', text: 'Saved' },
+    { editPublishedTurn: true },
+  );
+  await mongoose.models.Message.updateOne(
+    { ...scope, messageId: 'manual' },
+    { $set: { playgroundTurn: 'reserved' } },
+  );
+  await expect(
+    writes.updateMessage(
+      scope.user,
+      { messageId: 'manual', text: 'Stale' },
+      { editPublishedTurn: true },
+    ),
+  ).rejects.toThrow();
   await writes.updateMessage(scope.user, {
     messageId: 'manual',
     feedback: { rating: 'thumbsUp', tag: undefined },
   });
   expect(await mongoose.models.Message.findOne({ ...scope, messageId: 'manual' })).toMatchObject({
-    text: 'Original',
+    text: 'Saved',
     playgroundOrigin: true,
   });
 });

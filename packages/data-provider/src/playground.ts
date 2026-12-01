@@ -13,6 +13,15 @@ export const playgroundChange = z.discriminatedUnion('action', [
   turn
     .extend({
       action: z.literal('insert'),
+      selection: z
+        .object({
+          endpoint: z.string().min(1).max(256),
+          model: z.string().max(512).optional(),
+          sender: z.string().max(512).optional(),
+          iconURL: z.string().max(2048).optional(),
+        })
+        .strict()
+        .optional(),
       parentMessageId: z.string().min(1).max(Constants.MAX_RESPONSE_MESSAGE_ID_LENGTH),
     })
     .strict(),

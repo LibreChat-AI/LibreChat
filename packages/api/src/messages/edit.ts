@@ -10,7 +10,7 @@ import type { applyForcedRetention, ForcedRetentionStore } from '../conversation
 import type { mergeUserSubmittedPaths } from '../agents/hitl/protection';
 import type { isContentFilterError } from '../middleware/contentFilter';
 import type { mergeQuotedTextForCount } from '../utils/quotes';
-import { assertOrdinaryMessageEdit, sendHistoryReadError } from './history';
+import { sendHistoryReadError } from './history';
 
 type EditRequest = Request<
   { conversationId: string; messageId: string },
@@ -43,6 +43,7 @@ type Dependencies = {
       tokenCount?: number;
       userSubmittedPaths?: string[];
     },
+    options?: { editPublishedTurn: boolean },
   ) => Promise<unknown>;
   rejectSubagentThreadWrite: (req: EditRequest, res: Response, id: string) => Promise<boolean>;
   countTokens: (text?: string, model?: string) => Promise<number>;
@@ -72,10 +73,13 @@ export async function handleMessageEdit(
     if (!message || message.conversationId !== conversationId) {
       return res.status(404).json({ error: 'Message not found' });
     }
-    assertOrdinaryMessageEdit(message);
     if (await deps.rejectSubagentThreadWrite(req, res, message.conversationId)) {
       return;
     }
+    const updateMessage = (input: Parameters<Dependencies['updateMessage']>[1]) =>
+      message.playgroundOrigin
+        ? deps.updateMessage(req.user.id, input, { editPublishedTurn: true })
+        : deps.updateMessage(req.user.id, input);
     const { text, index, model } = req.body;
 
     if (index !== undefined && (typeof index !== 'number' || index < 0)) {
@@ -100,7 +104,7 @@ export async function handleMessageEdit(
         quotes: message.isCreatedByUser === true ? message.quotes : undefined,
       });
       const tokenCount = await deps.countTokens(textToCount, model);
-      const result = await deps.updateMessage(req?.user?.id, {
+      const result = await updateMessage({
         messageId,
         text,
         tokenCount,
@@ -161,7 +165,7 @@ export async function handleMessageEdit(
       tokenCount = Math.max(0, tokenCount - oldTokenCount) + newTokenCount;
     }
 
-    const result = await deps.updateMessage(req?.user?.id, {
+    const result = await updateMessage({
       messageId,
       content: updatedContent,
       tokenCount,
