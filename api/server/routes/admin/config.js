@@ -56,7 +56,7 @@ const handlers = createAdminConfigHandlers({
   syncInterfacePermissions: createInterfacePermissionSync({
     getAppConfig,
     getRoleByName: db.getRoleByName,
-    updateAccessPermissions: db.updateAccessPermissions,
+    setRolePermissions: db.setRolePermissions,
     recordAuditEntry: db.recordAuditEntry,
     getPartitionRole: db.getPartitionRole,
   }),

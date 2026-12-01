@@ -1,14 +1,19 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { SystemRoles, Permissions, PermissionTypes } from 'librechat-data-provider';
-import { createMethods, createModels, loadDefaultInterface } from '@librechat/data-schemas';
+import {
+  runAsSystem,
+  createMethods,
+  createModels,
+  loadDefaultInterface,
+} from '@librechat/data-schemas';
 import type { TConfigDefaults, TCustomConfig } from 'librechat-data-provider';
 import type { AppConfig, CacheStore, IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { InterfacePermissionDeps } from '~/app/permissions';
 import type { ConfigReloadReport } from '~/app/invalidation';
 import type { ServerRequest } from '~/types/http';
-import { createInterfacePermissionSync } from '~/app/permissions';
+import { createInterfacePermissionSync, updateInterfacePermissions } from '~/app/permissions';
 import { createAdminConfigHandlers } from './config';
 
 let mongoServer: MongoMemoryServer;
@@ -35,8 +40,8 @@ async function build(config: TCustomConfig): Promise<AppConfig> {
 
 const report: ConfigReloadReport = { cleared: true, loaded: { ok: true }, broadcast: 'none' };
 
-/** The role methods as the app wires them; the data-schemas method drops unset values itself. */
-function roleDeps(): InterfacePermissionDeps {
+/** Startup's role methods as `api/server/index.js` wires them. */
+function startupDeps(): InterfacePermissionDeps {
   return {
     getRoleByName: methods.getRoleByName,
     updateAccessPermissions: (name, update, role) =>
@@ -48,9 +53,15 @@ function roleDeps(): InterfacePermissionDeps {
   };
 }
 
-function createHandlers() {
+type ReadRole = InterfacePermissionDeps['getRoleByName'];
+
+function createHandlers(getRoleByName: ReadRole) {
   const getAppConfig = jest.fn(async () => build(file));
-  const sync = createInterfacePermissionSync({ ...roleDeps(), getAppConfig });
+  const sync = createInterfacePermissionSync({
+    getRoleByName,
+    getAppConfig,
+    setRolePermissions: methods.setRolePermissions,
+  });
   return createAdminConfigHandlers({
     listAllConfigs: jest.fn(),
     findConfigByPrincipal: jest.fn(),
@@ -81,7 +92,9 @@ function mockRes() {
   return res;
 }
 
-async function reload(): Promise<ReturnType<typeof mockRes>> {
+async function reload(
+  getRoleByName: ReadRole = methods.getRoleByName,
+): Promise<ReturnType<typeof mockRes>> {
   const req = {
     user: { id: 'u1', role: SystemRoles.ADMIN, _id: { toString: () => 'u1' } },
     params: {},
@@ -89,14 +102,15 @@ async function reload(): Promise<ReturnType<typeof mockRes>> {
     query: {},
   } as Partial<ServerRequest> as ServerRequest;
   const res = mockRes();
-  await createHandlers().reloadConfig(req, res as unknown as Response);
+  await createHandlers(getRoleByName).reloadConfig(req, res as unknown as Response);
   return res;
 }
 
-/** Startup's seeding of `config` over freshly created roles. */
+/** Startup's seeding of `config` over freshly created roles, as `api/server/index.js` runs it. */
 async function start(config: TCustomConfig): Promise<void> {
   file = config;
-  await createInterfacePermissionSync({ ...roleDeps(), getAppConfig: () => build(config) })();
+  const appConfig = await build(config);
+  await runAsSystem(() => updateInterfacePermissions({ ...startupDeps(), appConfig }));
 }
 
 /** What a request reads: the cached role, as permission checks do. */
@@ -223,5 +237,55 @@ describe('POST /api/admin/config/reload applies interface permissions', () => {
     });
     expect(admin?.[PermissionTypes.SKILLS]?.[Permissions.CREATE]).toBe(false);
     expect(user?.[PermissionTypes.BOOKMARKS]?.[Permissions.USE]).toBe(false);
+  });
+
+  it('keeps an admin edit made between the reload reading a role and writing it', async () => {
+    await start(base);
+    expect((await stored(SystemRoles.USER))?.[PermissionTypes.AGENTS]?.[Permissions.USE]).toBe(
+      true,
+    );
+    /** The reload reads USER, then PUT /api/roles/USER/agents revokes AGENTS.USE before it writes. */
+    const interleaved: ReadRole = async (name, fields) => {
+      const role = await methods.getRoleByName(name, fields);
+      if (name === SystemRoles.USER) {
+        await methods.setRolePermissions(SystemRoles.USER, PermissionTypes.AGENTS, {
+          [Permissions.USE]: false,
+        });
+      }
+      return role;
+    };
+
+    file = { ...base, interface: { agentEvents: { use: true, create: true } } } as TCustomConfig;
+    const res = await reload(interleaved);
+
+    expect(res.statusCode).toBe(200);
+    const user = await stored(SystemRoles.USER);
+    expect(user?.[PermissionTypes.AGENTS]?.[Permissions.USE]).toBe(false);
+    expect(user?.[PermissionTypes.AGENT_EVENTS]?.[Permissions.USE]).toBe(true);
+  });
+
+  it('answers CONFIG_RELOAD_FAILED when the database refuses a role write, and a retry applies it', async () => {
+    await start(base);
+    const refuse = jest
+      .spyOn(mongoose.models.Role, 'findOneAndUpdate')
+      .mockImplementationOnce(() => {
+        throw new Error('write refused');
+      });
+
+    file = { ...base, interface: { agentEvents: { use: true, create: true } } } as TCustomConfig;
+    const res = await reload();
+    refuse.mockRestore();
+
+    expect(res.statusCode).toBe(500);
+    expect(res.body).toEqual({ error: 'Failed to reload config', code: 'CONFIG_RELOAD_FAILED' });
+    expect(JSON.stringify(res.body)).not.toContain('write refused');
+
+    expect((await reload()).statusCode).toBe(200);
+    for (const role of [SystemRoles.ADMIN, SystemRoles.USER]) {
+      expect((await stored(role))?.[PermissionTypes.AGENT_EVENTS]).toEqual({
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+      });
+    }
   });
 });

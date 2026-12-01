@@ -8,7 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { TConfigDefaults, TCustomConfig } from 'librechat-data-provider';
 import type { AppConfig, IRole } from '@librechat/data-schemas';
-import { updateInterfacePermissions } from './permissions';
+import { updateInterfacePermissions, createInterfacePermissionSync } from './permissions';
 
 const mockUpdateAccessPermissions = jest.fn();
 const mockGetRoleByName = jest.fn();
@@ -3504,5 +3504,72 @@ describe('updateInterfacePermissions - role.synced audit', () => {
       run({ interface: { bookmarks: false } }, store, recordAuditEntry),
     ).resolves.toBeUndefined();
     expect(recordAuditEntry).toHaveBeenCalled();
+  });
+});
+
+describe('createInterfacePermissionSync', () => {
+  const config = {
+    interface: { agentEvents: { use: true, create: true }, prompts: { use: false } },
+  } as TCustomConfig;
+
+  async function appConfigFor(): Promise<AppConfig> {
+    const configDefaults = { interface: {} } as TConfigDefaults;
+    const interfaceConfig = await loadDefaultInterface({ config, configDefaults });
+    return { config, interfaceConfig } as unknown as AppConfig;
+  }
+
+  const role = (name: string) =>
+    ({
+      _id: `${name}-id`,
+      name,
+      permissions: roleDefaults[name as SystemRoles].permissions,
+    }) as unknown as IRole;
+
+  it('writes each configured type by its own flags, on the role it read, without unset values', async () => {
+    const setRolePermissions = jest.fn(async (name: string) => role(name));
+    const appConfig = await appConfigFor();
+
+    await createInterfacePermissionSync({
+      getAppConfig: async () => appConfig,
+      getRoleByName: async (name) => role(name),
+      setRolePermissions,
+    })();
+
+    expect(setRolePermissions).toHaveBeenCalledWith(
+      SystemRoles.USER,
+      PermissionTypes.AGENT_EVENTS,
+      { [Permissions.USE]: true, [Permissions.CREATE]: true },
+      { id: 'USER-id' },
+    );
+    expect(setRolePermissions).toHaveBeenCalledWith(
+      SystemRoles.ADMIN,
+      PermissionTypes.PROMPTS,
+      { [Permissions.USE]: false },
+      { id: 'ADMIN-id' },
+    );
+    for (const [, , flags] of setRolePermissions.mock.calls as unknown as [
+      string,
+      string,
+      Record<string, unknown>,
+    ][]) {
+      expect(Object.values(flags)).not.toContain(undefined);
+    }
+  });
+
+  it('rejects when a write finds no role, and when a write fails', async () => {
+    const appConfig = await appConfigFor();
+    const sync = (setRolePermissions: jest.Mock) =>
+      createInterfacePermissionSync({
+        getAppConfig: async () => appConfig,
+        getRoleByName: async (name) => role(name),
+        setRolePermissions,
+      })();
+
+    await expect(sync(jest.fn().mockResolvedValue(null))).rejects.toThrow(
+      "Role 'USER' was not found",
+    );
+    await expect(sync(jest.fn().mockRejectedValue(new Error('write refused')))).rejects.toThrow(
+      'write refused',
+    );
   });
 });

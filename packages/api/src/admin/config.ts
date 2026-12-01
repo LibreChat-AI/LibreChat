@@ -5046,8 +5046,9 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
    * rule startup applies them, so a reload lands an edit the way a restart does: a permission
    * type the file sets explicitly is written, and every other stored value, such as one an admin
    * changed through the roles routes, is kept. Removing a field from the file therefore leaves
-   * the role as it is, as a restart would. The roles live in the database, so this instance
-   * applies them for every instance; a failure answers 500 `CONFIG_RELOAD_FAILED` and a retry
+   * the role as it is, as a restart would. Each flag is written by its own path, so an admin's
+   * concurrent edit to another flag is kept. The roles live in the database, so this instance
+   * applies them for every instance; a failed write answers 500 `CONFIG_RELOAD_FAILED` and a retry
    * applies them again.
    */
   async function reloadConfig(req: ServerRequest, res: Response): Promise<Response> {

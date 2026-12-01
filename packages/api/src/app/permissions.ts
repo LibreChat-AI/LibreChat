@@ -182,9 +182,14 @@ type RoleSyncAudit =
       getPartitionRole: (roleName: string) => Promise<IRole | null>;
     };
 
+type GetRoleByName = (
+  roleName: string,
+  fieldsToSelect?: string | string[],
+) => Promise<IRole | null>;
+
 /** The role methods `interface` permission seeding reads and writes through. */
 export type InterfacePermissionDeps = {
-  getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
+  getRoleByName: GetRoleByName;
   updateAccessPermissions: (
     roleName: string,
     permissionsUpdate: RolePermissions,
@@ -974,19 +979,57 @@ export async function updateInterfacePermissions(
   );
 }
 
+/** Sets the given flags of one permission type, each by its own path; rejects when it fails. */
+type SetRolePermissions = (
+  roleName: string,
+  permissionType: string,
+  flags: Record<string, boolean>,
+  options?: { id?: string },
+) => Promise<IRole | null>;
+
 /**
  * `updateInterfacePermissions` over the deployment's base config as currently loaded, in the
  * system context startup seeds in, for a caller that reloads librechat.yaml after startup.
+ *
+ * Startup writes through `updateAccessPermissions`, which replaces a role's whole permissions map
+ * with the one it read and logs a failed write instead of rejecting. A reload runs while admins
+ * edit roles, so it writes each flag by its own path instead (`setRolePermissions`): an edit to
+ * another flag between the read and the write is kept, and a write that fails or finds no role
+ * rejects, so the caller can report the reload as failed.
  */
 export function createInterfacePermissionSync(
-  deps: InterfacePermissionDeps & {
+  deps: {
+    getRoleByName: GetRoleByName;
     getAppConfig: (options: { baseOnly: true }) => Promise<AppConfig>;
-  },
+    setRolePermissions: SetRolePermissions;
+  } & RoleSyncAudit,
 ): () => Promise<void> {
-  const { getAppConfig, ...roles } = deps;
+  const { getAppConfig, setRolePermissions, ...roles } = deps;
+  const updateAccessPermissions: InterfacePermissionDeps['updateAccessPermissions'] = async (
+    roleName,
+    update,
+    role,
+  ) => {
+    const id = role?._id != null ? String(role._id) : undefined;
+    const writes = Object.entries(update).map(async ([type, fields]) => {
+      const flags: Record<string, boolean> = {};
+      for (const [flag, value] of Object.entries(fields ?? {})) {
+        if (value !== undefined) {
+          flags[flag] = value;
+        }
+      }
+      if (Object.keys(flags).length === 0) {
+        return;
+      }
+      if (!(await setRolePermissions(roleName, type, flags, { id }))) {
+        throw new Error(`Role '${roleName}' was not found while applying '${type}'`);
+      }
+    });
+    await Promise.all(writes);
+  };
   return () =>
     runAsSystem(async () => {
       const appConfig = await getAppConfig({ baseOnly: true });
-      await updateInterfacePermissions({ ...roles, appConfig });
+      await updateInterfacePermissions({ ...roles, appConfig, updateAccessPermissions });
     });
 }
