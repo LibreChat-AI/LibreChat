@@ -400,7 +400,11 @@ describe('Agent Context Utilities', () => {
         logger: mockLogger,
       });
 
-      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(['B'], undefined, undefined);
+      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
+        ['B'],
+        undefined,
+        undefined,
+      );
     });
 
     it('should prefer agent tools over empty ephemeral MCP array', async () => {
