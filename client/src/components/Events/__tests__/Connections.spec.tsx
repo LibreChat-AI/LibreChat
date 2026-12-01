@@ -624,4 +624,30 @@ describe('Connections as providers', () => {
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_way_github_sign_in' }));
     expect(go).toHaveBeenCalledWith('https://github.com/login/oauth/authorize?state=t1');
   });
+
+  it('counts a token-only deployment as set up, so its row does not ask for an administrator', async () => {
+    service.getAgentEventSetupConnections.mockResolvedValue({
+      connections: [],
+      ingress: INGRESS,
+      configured: false,
+      providers: [{ provider: 'github', configured: false, ingress: INGRESS }],
+      tokens: true,
+    });
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] } as never);
+    renderWithWebhooks();
+
+    const row = await screen.findByTestId('event-provider-row-github');
+    expect(row).toHaveTextContent('com_ui_events_provider_not_connected');
+    expect(row).not.toHaveTextContent('com_ui_events_provider_not_set_up');
+  });
+
+  it('keeps webhook sources reachable when the connections list cannot be read', async () => {
+    service.getAgentEventSetupConnections.mockRejectedValue(new Error('down'));
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] } as never);
+    renderWithWebhooks();
+
+    expect(await screen.findByText('com_ui_events_connections_error')).toBeInTheDocument();
+    // Webhooks is the only provider left to list, so its own form opens directly.
+    expect(screen.getByTestId('webhook-sources-form')).toBeInTheDocument();
+  });
 });

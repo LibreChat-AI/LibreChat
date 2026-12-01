@@ -261,12 +261,25 @@ export default function Connections({
   const githubWays = [appWay('github'), accountWay].filter((way) => way != null);
   const linear = setupOf('linear') != null || found.some((one) => one.provider === 'linear');
   const all = list.data?.connections ?? [];
-  /** The providers listed: GitHub always, so an operator sees what is missing; the rest when set up or used. */
+  /**
+   * The providers listed: GitHub always once the list is read, so an operator sees what is
+   * missing; Linear when set up or used. Webhook sources keep their own reads, so they stay listed
+   * (and open on their own) when the connections list could not be read.
+   */
   const listed: ConnectionProvider[] = [
-    'github',
+    ...(list.data != null ? (['github'] as const) : []),
     ...(linear ? (['linear'] as const) : []),
     ...(webhooks != null ? (['webhook'] as const) : []),
   ];
+  /**
+   * Whether a provider can be connected at all: its app is set up, a GitHub account may be
+   * connected by token, or something is connected through it already.
+   */
+  const readyOf = (provider: ConnectionProvider) =>
+    provider === 'webhook' ||
+    setupOf(provider)?.configured === true ||
+    (provider === 'github' && list.data?.tokens === true) ||
+    countOf(provider) > 0;
   /** Connecting straight from the row: an app install, for whoever manages events, while none is. */
   const ctaOf = (provider: ConnectionProvider) => {
     if (provider === 'webhook' || !access.manage) return undefined;
@@ -316,7 +329,7 @@ export default function Connections({
       )}
       {failure != null && <Alert variant="error">{setupErrorText(localize, failure, title)}</Alert>}
       {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
-      {list.data != null && shown == null && (
+      {listed.length > 0 && shown == null && (
         <ul
           aria-label={localize('com_ui_events_providers')}
           className="border-border-light bg-surface-secondary divide-border-light flex flex-col divide-y overflow-hidden rounded-2xl border"
@@ -328,14 +341,14 @@ export default function Connections({
               title={localize(titles[provider])}
               connected={countOf(provider)}
               usedBy={usedBy(provider)}
-              ready={provider === 'webhook' || setupOf(provider)?.configured === true}
+              ready={readyOf(provider)}
               onOpen={() => setOpen(provider)}
               cta={ctaOf(provider)}
             />
           ))}
         </ul>
       )}
-      {list.data != null && shown != null && (
+      {shown != null && (
         <div className="flex flex-col gap-3">
           {listed.length > 1 && (
             <Button
