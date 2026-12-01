@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { mkdir, open, readFile, readdir } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdir, open, readFile, readdir, writeFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
 import { initializeBrowser } from './browser.mjs';
@@ -28,6 +28,7 @@ interface Worker {
   child: ChildProcess;
   root: string;
   environmentId: string;
+  secondary?: string;
 }
 
 async function stop(child: ChildProcess) {
@@ -48,6 +49,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
   await page.context().addInitScript(initializeBrowser);
   const runDir = process.env.BYOM_ACCEPTANCE_DIR!;
   const cli = process.env.BYOM_CODE_CLI!;
+  const workspaceAttachments = process.env.BYOM_WORKSPACE_ATTACHMENTS === 'true';
   const workspaceTransitions = process.env.BYOM_WORKSPACE_TRANSITIONS === 'true';
   const workers: Worker[] = [];
   // Emit only conversation identifiers on failure, never raw browser arguments or worker logs.
@@ -101,6 +103,23 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     const directory = path.join(runDir, 'workers', label);
     const workspace = path.join(directory, 'workspace');
     await mkdir(workspace, { recursive: true, mode: 0o700 });
+    const secondary =
+      workspaceAttachments && label === 'a' ? path.join(directory, 'librechat') : undefined;
+    let roots = ['--worker-dir', workspace];
+    if (secondary) {
+      await mkdir(secondary, { mode: 0o700 });
+      const definitions = await Promise.all(
+        [
+          ['primary', workspace],
+          ['librechat', secondary],
+        ].map(async ([name, root]) => {
+          const config = path.join(directory, `${name}.yaml`);
+          await writeFile(config, JSON.stringify({ name, root }), { mode: 0o600 });
+          return config;
+        }),
+      );
+      roots = definitions.flatMap((config) => ['--environment', config]);
+    }
     const identity = path.join(directory, 'identity.json');
     const env = Object.fromEntries(
       ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP'].flatMap((key) =>
@@ -143,14 +162,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     expect(exit, 'CLI pairing must succeed').toBe(0);
     const child = spawn(
       process.execPath,
-      [
-        cli,
-        'run',
-        '--worker-dir',
-        workspace,
-        '--allow-workspace-writes',
-        '--allow-workspace-commands',
-      ],
+      [cli, 'run', ...roots, '--allow-workspace-writes', '--allow-workspace-commands'],
       {
         cwd: directory,
         env: { ...env, LIBRECHAT_CODE_IDENTITY_FILE: identity },
@@ -158,7 +170,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       },
     );
     await log.close();
-    const worker = { child, root: workspace, environmentId: paired.environment.id };
+    const worker = { child, root: workspace, secondary, environmentId: paired.environment.id };
     workers.push(worker);
     await expect
       .poll(
@@ -190,6 +202,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
         stateful_code_sessions: true,
         stateful_code_environment: 'conversation',
         code_environment_id: worker.environmentId,
+        ...(worker.secondary && { code_workspace_id: 'primary' }),
       },
     });
     await page.goto(`/c/new?agent_id=${encodeURIComponent(agent.id)}`);
@@ -312,6 +325,39 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
   try {
     const a = await startWorker('a');
     const coding = await select(a);
+    if (workspaceAttachments) {
+      const repo = a.secondary!;
+      const remote = path.join(repo, 'remote.git');
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      git(repo, 'init');
+      git(repo, 'init', '--bare', remote);
+      git(repo, 'remote', 'add', 'origin', remote);
+      expect(await turn('create', 'Approve')).toContain('Created workspace/proof.txt');
+      await page.getByRole('button', { name: /^Additional workspaces/ }).click();
+      await page.getByRole('menuitem', { name: 'Attach librechat' }).click();
+      await expect(page.getByRole('button', { name: /^Additional workspaces/ })).toContainText(
+        '(1)',
+      );
+      await page.reload();
+      await expect(page.getByRole('button', { name: /^Additional workspaces/ })).toContainText(
+        '(1)',
+      );
+      expect(await turn('secondaryCreate', 'Approve')).toContain('Created workspace/proof.txt');
+      await selectApprovalMode('Accept edits');
+      await turn('secondaryEdit');
+      expect(await turn('secondaryPush', 'Approve')).toContain('pushed-secondary');
+      expect(await turn('read')).toContain('native-original');
+      expect(await readFile(path.join(a.root, 'proof.txt'), 'utf8')).toBe('native-original');
+      expect(git(remote, 'show', 'refs/heads/canary:proof.txt')).toBe('native-edited');
+      await page.getByRole('button', { name: /^Additional workspaces/ }).click();
+      await page.getByRole('menuitem', { name: 'Detach librechat' }).click();
+      await expect(page.getByRole('button', { name: /^Additional workspaces/ })).toContainText(
+        '(0)',
+      );
+      expect(await turn('read')).toContain('native-original');
+      return;
+    }
     if (workspaceTransitions) {
       const ordinary = await requestJson<{ id: string }>(page, {
         path: '/api/agents',

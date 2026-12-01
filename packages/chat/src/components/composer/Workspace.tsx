@@ -2,6 +2,7 @@ import { Fragment, useId, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { cn, TooltipAnchor, disabledFillClasses } from '@librechat/client';
 import {
+  MAX_ADDITIONAL_CODE_WORKSPACES,
   isCodeWorkspaceCheckoutAvailable,
   isLinkedWorktreeRoutingAllowed,
 } from 'librechat-data-provider';
@@ -67,6 +68,7 @@ export type CodeWorkspaceMenuWorkspace = {
   fixedMachineIds?: string[];
   transition?: CodeWorkspaceTransition;
   selections?: CodeWorkspaceSelection[];
+  additionalWorkspaceDecision?: { conversationId: string; from: CodeWorkspaceSelection[] };
   rememberSelection: (selection: CodeWorkspaceSelection) => void;
 };
 
@@ -814,6 +816,93 @@ export default function CodeWorkspaceMenu({
   const details = [...requirements, ...checkoutSummaries];
   const description = details.join(' ');
 
+  const decision = workspace.additionalWorkspaceDecision;
+  const additionalWorkspaces =
+    decision == null
+      ? null
+      : workspace.environments.map(({ environment, selected, workspaces, state }) => {
+          if (
+            state !== 'ready' ||
+            !selected ||
+            !environment.configSchema?.workspaces?.allowAdditionalWorkspaces
+          ) {
+            return null;
+          }
+          const stored = decision.from.find(
+            ({ environmentId }) => environmentId === environment.id,
+          );
+          if (!stored || stored.workspaceId !== selected.workspaceId) return null;
+          const attached = stored.additionalWorkspaceIds ?? [];
+          const choices = workspaces.filter(
+            (item) =>
+              item.id !== stored.workspaceId &&
+              (attached.includes(item.id) ||
+                isCodeWorkspaceCheckoutAvailable(
+                  stored,
+                  item,
+                  environment.configSchema?.workspaces?.allowCheckoutSelection === true,
+                )),
+          );
+          const names = new Map(choices.map(({ id, name }) => [id, name ?? id]));
+          const ids = [...new Set([...choices.map(({ id }) => id), ...attached])];
+          if (!ids.length) return null;
+          const toggle = (id: string) => {
+            if (disabled || movePending) return;
+            const next = attached.includes(id)
+              ? attached.filter((value) => value !== id)
+              : [...attached, id];
+            if (next.length > MAX_ADDITIONAL_CODE_WORKSPACES) return;
+            const { additionalWorkspaceIds: _previous, ...primary } = stored;
+            applyMove(
+              {
+                ...decision,
+                to: decision.from.map((item) =>
+                  item === stored
+                    ? { ...primary, ...(next.length ? { additionalWorkspaceIds: next } : {}) }
+                    : item,
+                ),
+              },
+              {
+                onSuccess: () => undefined,
+                onError: (error) =>
+                  showToast({ message: moveErrorMessage(error), status: 'error' }),
+              },
+            );
+          };
+          return (
+            <Ariakit.MenuProvider key={environment.id} placement="top-start">
+              <Ariakit.MenuButton
+                className={chipClasses}
+                disabled={disabled || movePending}
+                aria-busy={movePending}
+                aria-label={`${localize('com_ui_code_additional_workspaces')}: ${environment.name ?? environment.id}`}
+              >
+                <Folder className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                {localize('com_ui_code_additional_workspaces_count', { 0: attached.length })}
+              </Ariakit.MenuButton>
+              <Ariakit.Menu portal gutter={8} className={menuClasses}>
+                {ids.map((id) => (
+                  <Ariakit.MenuItem
+                    key={id}
+                    className={menuItemClasses(attached.includes(id))}
+                    disabled={
+                      !attached.includes(id) && attached.length >= MAX_ADDITIONAL_CODE_WORKSPACES
+                    }
+                    onClick={() => toggle(id)}
+                  >
+                    {localize(
+                      attached.includes(id)
+                        ? 'com_ui_code_remove_workspace'
+                        : 'com_ui_code_add_workspace',
+                      { 0: names.get(id) ?? id },
+                    )}
+                  </Ariakit.MenuItem>
+                ))}
+              </Ariakit.Menu>
+            </Ariakit.MenuProvider>
+          );
+        });
+
   if (workspace.locked && transition == null) {
     /** A sealed decision with no transition on offer only reports where this chat runs: without a
      *  workspace by its own recorded choice, or on a machine that needs attention. Whether that is
@@ -873,6 +962,7 @@ export default function CodeWorkspaceMenu({
             requirements={checkoutSummaries}
           />
         )}
+        {additionalWorkspaces}
       </div>
     );
   }
@@ -1212,6 +1302,7 @@ export default function CodeWorkspaceMenu({
           onSelect={selectWorkspace}
         />
       )}
+      {additionalWorkspaces}
     </div>
   );
 }

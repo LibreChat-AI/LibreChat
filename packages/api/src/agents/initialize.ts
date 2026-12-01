@@ -1,5 +1,5 @@
-import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
+import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
 import {
   Tools,
   resolveSubagents,
@@ -83,6 +83,18 @@ import {
   MAX_PRIMED_SKILLS_PER_TURN,
 } from './skills';
 import {
+  isCodeFileToolName,
+  registerCodeExecutionTools,
+  registerFileAuthoringTools,
+  isFileAuthoringToolDefinition,
+  isWorkspaceFileToolName,
+} from './tools';
+import {
+  resolveAttachedWorkspaceCommandTimeoutMax,
+  resolveAttachedWorkspaceCommandTimeoutDefault,
+  workspaceTargetParameter,
+} from '~/code/command';
+import {
   resolveChatProjectFiles,
   resolveChatProjectPolicyFiles,
   toCanonicalProjectResource,
@@ -101,21 +113,11 @@ import {
   getThreadData,
 } from '~/utils';
 import {
-  isCodeFileToolName,
-  registerCodeExecutionTools,
-  registerFileAuthoringTools,
-  isFileAuthoringToolDefinition,
-} from './tools';
-import {
   normalizeServerName,
   requiresEphemeralUserConnection,
   splitMCPToolKey,
   normalizeAgentToolKeys,
 } from '~/mcp/utils';
-import {
-  resolveAttachedWorkspaceCommandTimeoutMax,
-  resolveAttachedWorkspaceCommandTimeoutDefault,
-} from '~/code/command';
 import {
   resolveAgentInferenceParameters,
   restoreAgentInferenceInput,
@@ -2853,6 +2855,36 @@ export async function initializeAgent(
   }
   if (intentSanitized.semanticIntentBlockedToolNames.length > 0) {
     semanticIntentBlockedToolNames = intentSanitized.semanticIntentBlockedToolNames;
+  }
+
+  const primaryWorkspace = trustedCodeExecutionContext.codeWorkspace;
+  const additionalWorkspaces = trustedCodeExecutionContext.additionalCodeWorkspaces ?? [];
+  if (primaryWorkspace && additionalWorkspaces.length && toolDefinitions) {
+    toolDefinitions = toolDefinitions.map((definition) => {
+      const bash = definition.name === BashExecutionToolDefinition.name;
+      if ((!bash && !isWorkspaceFileToolName(definition.name)) || !definition.parameters) {
+        return definition;
+      }
+      const targets = bash
+        ? additionalWorkspaces.filter(({ operations }) => operations.includes('execute_command'))
+        : additionalWorkspaces;
+      if (!targets.length) return definition;
+      const updated = {
+        ...definition,
+        parameters: {
+          ...definition.parameters,
+          properties: {
+            ...definition.parameters.properties,
+            workspace: workspaceTargetParameter([
+              primaryWorkspace.workspaceId,
+              ...targets.map(({ workspaceId }) => workspaceId),
+            ]),
+          },
+        },
+      };
+      toolRegistry?.set(updated.name, updated);
+      return updated;
+    });
   }
 
   /**

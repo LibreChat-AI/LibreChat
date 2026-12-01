@@ -39,6 +39,16 @@ export const CREATE_FILE_TOOL_NAME = 'create_file';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
 export const SEARCH_WORKSPACE_TOOL_NAME = 'search_workspace';
 export const LIST_WORKSPACE_FILES_TOOL_NAME = 'list_workspace_files';
+export function isWorkspaceFileToolName(name: string): boolean {
+  return (
+    name === AgentConstants.READ_FILE ||
+    name === CREATE_FILE_TOOL_NAME ||
+    name === EDIT_FILE_TOOL_NAME ||
+    name === SEARCH_WORKSPACE_TOOL_NAME ||
+    name === LIST_WORKSPACE_FILES_TOOL_NAME
+  );
+}
+
 export const HOST_FILE_AUTHORING_ARTIFACT_KEY = '__librechat_file_authoring';
 export const FILE_AUTHORING_TOOL_NAMES: ReadonlySet<string> = new Set([
   CREATE_FILE_TOOL_NAME,

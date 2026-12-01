@@ -380,6 +380,24 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
     ) {
       throw new CodeWorkspaceSelectionError('unsupported');
     }
+    if (selection.additionalWorkspaceIds?.length) {
+      if (effectiveEnvironment?.configSchema?.workspaces?.allowAdditionalWorkspaces !== true) {
+        throw new CodeWorkspaceSelectionError('unsupported');
+      }
+      for (const id of selection.additionalWorkspaceIds) {
+        const additional = current.workspaces.find((workspace) => workspace.id === id);
+        if (additional == null) throw new CodeWorkspaceSelectionError('missing');
+        if (
+          !isCodeWorkspaceCheckoutAvailable(
+            selection,
+            additional,
+            effectiveEnvironment.configSchema?.workspaces?.allowCheckoutSelection === true,
+          )
+        ) {
+          throw new CodeWorkspaceSelectionError('unsupported');
+        }
+      }
+    }
     if (
       previousWorkspaceId != null &&
       previousWorkspaceId !== selection.workspaceId &&

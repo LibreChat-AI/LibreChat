@@ -33,7 +33,17 @@ BYOM_WORKSPACE_TRANSITIONS=true BYOM_CODE_REPO=/absolute/path/to/code-interprete
 
 This enables the decision protocol and attach/detach policy only in the disposable test app.
 
-The `Native Workspace Acceptance` workflow runs both variants on a hosted macOS
+To verify two roots on one worker, enable the attachment canary:
+
+```sh
+BYOM_WORKSPACE_ATTACHMENTS=true BYOM_CODE_REPO=/absolute/path/to/code-interpreter node e2e/byom/run.mjs
+```
+
+The canary attaches the second root from the composer, reloads the chat, edits a file in
+the second root, runs its check, and commits and pushes the result to a disposable local
+Git remote. A read with no explicit workspace still returns the original root's file.
+
+The `Native Workspace Acceptance` workflow runs all three variants on a hosted macOS
 runner when the harness changes in a `dev` pull request. It pins the Code API/worker revision
 and uses the native Seatbelt policy unchanged. It does not upload identities, raw logs or
 browser state. This proves the macOS journey only; Linux and WSL2 require their own native run.
