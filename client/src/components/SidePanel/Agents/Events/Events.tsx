@@ -8,9 +8,9 @@ import {
   useEventConnections,
   useEventSubscriptions,
 } from '~/data-provider/Events';
+import { useClockFormat, useLocalize } from '~/hooks';
 import Manage from '~/components/Events/Manage';
 import EventDialog from './EventDialog';
-import { useLocalize } from '~/hooks';
 import EventCard from './EventCard';
 
 /**
@@ -26,6 +26,7 @@ export default function Events({
   canCreate?: boolean;
 }) {
   const localize = useLocalize();
+  const hour12 = useClockFormat();
   const id = useId();
   const addRef = useRef<HTMLButtonElement | null>(null);
   const manageRef = useRef<HTMLButtonElement | null>(null);
@@ -150,7 +151,7 @@ export default function Events({
           </p>
         )}
       {managing && access != null && (
-        <Manage access={access} onOpenChange={setManaging} triggerRef={manageRef} />
+        <Manage access={access} hour12={hour12} onOpenChange={setManaging} triggerRef={manageRef} />
       )}
       {adding && agentId && (
         <EventDialog

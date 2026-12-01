@@ -3,11 +3,11 @@ import { Alert, Button, Spinner } from '@librechat/client';
 import { buildLoginRedirectUrl } from 'librechat-data-provider';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { Pending } from '~/components/Events/pending';
+import { useAuthContext, useClockFormat, useLocalize } from '~/hooks';
 import { isProvider, take } from '~/components/Events/pending';
 import { useEventSetupAccess } from '~/data-provider/Events';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import Connections from '~/components/Events/Connections';
-import { useAuthContext, useLocalize } from '~/hooks';
 import Callback from '~/components/Events/Callback';
 import Letters from '~/components/Events/Letters';
 import Sources from '~/components/Events/Sources';
@@ -24,6 +24,7 @@ function Loading() {
 
 function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
   const localize = useLocalize();
+  const hour12 = useClockFormat();
   const location = useLocation();
   const { isAuthenticated, isAuthReady } = useAuthContext();
   const access = useEventSetupAccess(isAuthReady && isAuthenticated);
@@ -58,7 +59,7 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
       {pending != null && <Callback pending={pending} access={access.data} />}
       <Connections access={access.data} />
       <Sources access={access.data} />
-      <Letters access={access.data} />
+      <Letters access={access.data} hour12={hour12} />
     </>
   );
 }

@@ -11,6 +11,7 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useAuthContext: () => mockAuth,
+  useClockFormat: () => true,
 }));
 jest.mock('~/hooks/AuthContext', () => ({
   AuthContextProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
