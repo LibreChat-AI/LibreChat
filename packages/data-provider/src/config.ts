@@ -2589,6 +2589,21 @@ export const agentsEndpointSchema = baseEndpointSchema
               maxAttempts: z.number().int().min(1).max(10).optional(),
             })
             .optional(),
+          /** Generic sources that sign their deliveries the Standard Webhooks way. A source is a
+           *  connection with its own address and secret, so nothing here holds a credential. */
+          webhook: z
+            .object({
+              /** Seconds a delivery's signed time may be behind or ahead of the server's clock;
+               *  one outside it is refused, which bounds how long a captured delivery can be
+               *  replayed. Default 300. */
+              toleranceSeconds: z.number().int().min(1).max(3600).optional(),
+              /** Largest body a source's delivery may have, in bytes; `maxBodyBytes` above
+               *  still bounds every provider. Default 262144 (256 KiB). */
+              maxBodyBytes: z.number().int().min(1024).max(26_214_400).optional(),
+              /** Most webhook sources one tenant may have. Default 50. */
+              maxSources: z.number().int().min(0).max(1000).optional(),
+            })
+            .optional(),
           /** How long a subscription's check that an MCP server is ready is reused for the same
            *  owner, server and server settings, in seconds; 0 checks on every delivery. A failed
            *  check is never reused, and a call that finds the owner's sign-in rejected drops it.

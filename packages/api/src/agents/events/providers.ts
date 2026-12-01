@@ -1,12 +1,15 @@
 import type { AgentEventType } from 'librechat-data-provider';
 import type { EventConfig, Provider, Watching, Source, SourceDeps, Env } from './provider';
+import type { WebhookSettings } from './webhook/settings';
 import type { GitHubSettings } from './github/settings';
 import type { Entry } from './occurrence';
+import { webhook } from './webhook/provider';
 import { github } from './github/provider';
 
 /** Each listed provider's block of the events config, once resolved. */
 export interface ProviderSettings {
   github: GitHubSettings;
+  webhook: WebhookSettings;
 }
 
 /** Providers by the path segment their deliveries are posted to; `M` maps each to its settings. */
@@ -23,14 +26,17 @@ export type Described = Omit<Provider, 'reference' | 'settings' | 'key' | 'open'
  * outside a provider's folder that imports from it: everything else reaches a provider through
  * `Provider` and `Source`.
  */
-export const providers: Listed<ProviderSettings> = { github };
+export const providers: Listed<ProviderSettings> = { github, webhook };
 
 /**
  * The fixed list of events an agent can be subscribed to, by stored id: every provider's own
  * list, together. The compiler holds it to every stored type, so one no provider lists does
  * not build.
  */
-export const entries: Readonly<Record<AgentEventType, Entry>> = { ...github.entries };
+export const entries: Readonly<Record<AgentEventType, Entry>> = {
+  ...github.entries,
+  ...webhook.entries,
+};
 
 function has<M>(listed: Listed<M>, name: PropertyKey): name is keyof M {
   return Object.prototype.hasOwnProperty.call(listed, name);
@@ -43,7 +49,10 @@ export function describe(name: string): Described | undefined {
 
 /** Resolves every listed provider's block of `endpoints.agents.events` against the environment. */
 export function resolveProviders(config: Partial<EventConfig>, env: Env): Resolved {
-  return { github: providers.github.settings(config, env) };
+  return {
+    github: providers.github.settings(config, env),
+    webhook: providers.webhook.settings(config, env),
+  };
 }
 
 /** The providers a deployment can ask, each opened with the settings that resolved for it. */

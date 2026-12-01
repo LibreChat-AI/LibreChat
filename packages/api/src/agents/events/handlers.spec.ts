@@ -16,6 +16,12 @@ import type { AgentAccess } from '~/schedules/access';
 import { createSubscriptionHandlers } from './handlers';
 import { ACTOR_RULES } from './controls';
 
+// A webhook source's secret is encrypted with a key the store reads when it loads.
+jest.mock('@librechat/data-schemas', () => {
+  process.env.CREDS_KEY = process.env.CREDS_KEY || 'c'.repeat(64);
+  return jest.requireActual('@librechat/data-schemas');
+});
+
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const OWNER = new mongoose.Types.ObjectId().toString();
 const OTHER = new mongoose.Types.ObjectId().toString();
@@ -402,5 +408,99 @@ describe('the connections an owner can pick', () => {
     expect(res.body).toEqual({
       connections: [{ id: mine, provider: 'github', account: 'acme', status: 'active' }],
     });
+  });
+});
+
+describe('a subscription to a webhook source', () => {
+  const TENANT = 'tenant_hooks';
+  const RECEIVED = 'webhook.received';
+
+  /** A source of the caller's tenant: a connection with its own secret, made by its manager. */
+  const source = () =>
+    tenantStorage.run({ tenantId: TENANT }, () =>
+      connections.source({
+        name: 'Billing alerts',
+        secret: `whsec_${'A'.repeat(43)}=`,
+        createdBy: OWNER,
+      }),
+    );
+
+  const post = (connection: string, overrides: Record<string, unknown> = {}) =>
+    request(app)
+      .post('/subscriptions')
+      .set('x-tenant', TENANT)
+      .send(body(connection, { events: [RECEIVED], ...overrides }));
+
+  const patch = (id: string, change: Record<string, unknown>) =>
+    request(app).patch(`/subscriptions/${id}`).set('x-tenant', TENANT).send(change);
+
+  it("listens for the one event a source sends, narrowed by the sender's types, letting anyone in", async () => {
+    const { id } = await source();
+    const res = await post(id, { filters: { types: ['invoice.*'] } });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      connection: id,
+      events: [RECEIVED],
+      filters: { types: ['invoice.*'] },
+      // Holding the source's secret is the trust: the deployment's own rule does not apply.
+      actors: 'any',
+      bots: false,
+      watch: false,
+    });
+    expect(res.body).not.toHaveProperty('window');
+  });
+
+  it("refuses what a source's events cannot use, and stores nothing", async () => {
+    const { id } = await source();
+    for (const overrides of [
+      { events: ['github.pull_request_review.submitted'] },
+      { events: [RECEIVED, 'github.pull_request.closed'] },
+      { filters: { repositories: ['acme/widgets'] } },
+      { filters: { types: ['invoice.paid'], labels: ['bug'] } },
+      { watch: true },
+      { window: { ms: 5000 } },
+      { window: { ms: 0 } },
+      { actors: 'write' },
+      { actors: 'linked' },
+      { bots: true },
+    ]) {
+      const res = await post(id, overrides);
+      expect({ overrides, status: res.status, body: res.body }).toEqual({
+        overrides,
+        status: 400,
+        body: { code: 'subscription_invalid' },
+      });
+    }
+    expect(await stored()).toBe(0);
+    expect((await post(id, { actors: 'any' })).status).toBe(201);
+  });
+
+  it("refuses an edit a source's events cannot use, and keeps what was stored", async () => {
+    const { id } = await source();
+    const created = await post(id);
+    for (const change of [
+      { watch: true },
+      { window: { ms: 1000 } },
+      { actors: 'write' },
+      { bots: true },
+      { filters: { branches: ['main'] } },
+    ]) {
+      expect((await patch(created.body.id, change)).body).toEqual({ code: 'subscription_invalid' });
+    }
+    const narrowed = await patch(created.body.id, { filters: { types: ['invoice.paid'] } });
+    expect(narrowed.status).toBe(200);
+    expect(narrowed.body).toMatchObject({ filters: { types: ['invoice.paid'] }, actors: 'any' });
+    expect((await patch(created.body.id, { filters: null, window: null })).status).toBe(200);
+  });
+
+  it("refuses a sender's types on a repository host's subscription", async () => {
+    const connection = await bind();
+    expect((await create(connection, { filters: { types: ['invoice.paid'] } })).status).toBe(400);
+    const made = await create(connection);
+    const edited = await request(app)
+      .patch(`/subscriptions/${made.body.id}`)
+      .send({ filters: { types: ['invoice.paid'] } });
+    expect(edited.body).toEqual({ code: 'subscription_invalid' });
+    expect(await stored()).toBe(1);
   });
 });

@@ -873,4 +873,37 @@ describe('match', () => {
   it('builds the item key every run of one pull request shares', () => {
     expect(itemKey(event.item)).toBe(itemKey(check.item));
   });
+
+  it("holds an event that names no repository to a repository filter, and one with no sender's type to a types filter", () => {
+    const { repo: _repo, ...bare } = event;
+    expect(match(filtered({ repositories: ['example-org/widgets'] }), bare)).toBe('repository');
+    expect(match(base, bare)).toBeNull();
+    expect(match(filtered({ types: ['invoice.*'] }), event)).toBe('type');
+    expect(
+      match(filtered({ types: ['invoice.*'] }), { ...event, kind: 'invoice.paid' }),
+    ).toBeNull();
+    expect(match(filtered({ types: ['invoice.paid'] }), { ...event, kind: 'invoice.void' })).toBe(
+      'type',
+    );
+  });
+});
+
+describe('an event that names nobody', () => {
+  it('starts a run only for a subscription that lets anyone in, and asks no one about it', async () => {
+    const connection = await bind();
+    const open = await subscribe(connection, { actors: 'any', events: [REVIEW] });
+    await subscribe(connection, { actors: 'write', events: [REVIEW] });
+    const [named] = review();
+    const { actor: _actor, ...nobody } = named;
+    const routed = await route()({
+      verified: { digest: DIGEST },
+      occurrences: [nobody],
+      connection,
+    });
+    expect(routed).toEqual({ enqueued: 1, duplicates: 0, skipped: { unknown: 1 } });
+    expect(access).not.toHaveBeenCalled();
+    const [{ envelope }] = await queued();
+    expect(envelope.event.source.id).toBe(open.id);
+    expect(envelope.event.payload).not.toHaveProperty('actor');
+  });
 });

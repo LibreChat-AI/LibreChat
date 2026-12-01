@@ -5,7 +5,7 @@ import type {
   TAgentsEndpoint,
   Connection,
 } from 'librechat-data-provider';
-import type { InstallState } from '@librechat/data-schemas';
+import type { InstallState, Held } from '@librechat/data-schemas';
 import type { Entry, Limits, Occurrence, Outcome } from './occurrence';
 import type { PullRequestFetch } from '~/pulls/shared';
 
@@ -63,8 +63,13 @@ export interface Verified {
   event?: string;
 }
 
-/** Why a delivery is not trusted: no signature, one that does not read, or the wrong one. */
-export type Rejected = 'missing' | 'malformed' | 'mismatch';
+/**
+ * Why a delivery is not trusted: no signature, one that does not read, or the wrong one. A
+ * provider that signs a time also refuses a right signature made too long ago (`stale`) or
+ * dated too far ahead (`early`), and one whose header lists only schemes it does not check
+ * says `version`. Every reason is answered the same way; it is for tests and the provider.
+ */
+export type Rejected = 'missing' | 'malformed' | 'mismatch' | 'version' | 'stale' | 'early';
 
 export type Verdict =
   | { ok: true; value: Verified }
@@ -250,6 +255,13 @@ export interface SourceDeps {
   fetch: PullRequestFetch;
   /** Unix time in milliseconds; the system clock when omitted. */
   now?: () => number;
+  /**
+   * The connection an address names and the secrets a delivery to it may be signed with, in
+   * the clear, whichever tenant holds it; `null` when nothing is known by that id. For a
+   * provider that keeps a secret per connection, and only for the holder that receives
+   * deliveries: absent, such a provider admits nothing.
+   */
+  secrets?: (id: string) => Promise<Held | null>;
 }
 
 /**
@@ -263,6 +275,17 @@ export interface Source {
    * when nothing is known by that address, which is answered as a signature that does not hold.
    */
   admit(inbound: Inbound): Admission | null | Promise<Admission | null>;
+  /**
+   * Checks a delivery with what this deployment configured and what its address admitted, such
+   * as a clock tolerance and the connection it was posted to. Absent, the provider's own
+   * `verify` is tried with each admitted secret. Like `verify`, a rejection is returned.
+   */
+  verify?(inbound: Inbound, admission: Admission): Verdict;
+  /**
+   * The largest body this source takes, in bytes, where it is smaller than the deployment's
+   * bound for every provider. A longer one is refused before anything else is read.
+   */
+  maxBodyBytes?: number;
   /**
    * The state of an install as the provider reports it now; `removed` when the provider has
    * none by that id. Any other refusal, or an outage, is thrown.
@@ -294,6 +317,11 @@ export interface Provider<S = unknown> {
   entries: Readonly<Partial<Record<AgentEventType, Entry>>>;
   /** Its events that report on no one's action, so no actor rule applies to them. */
   actorless?: readonly AgentEventType[];
+  /**
+   * Its events about no item a conversation can follow, such as a webhook delivery: each is
+   * its own turn, never gathered by a window and never continued by a watch.
+   */
+  itemless?: readonly AgentEventType[];
   /**
    * How the provider's installs are named. Absent for a provider with none, whose connection
    * is found by the delivery's address.

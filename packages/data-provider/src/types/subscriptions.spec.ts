@@ -232,8 +232,13 @@ describe('the types dimension of a webhook subscription', () => {
     expect(subscriptionTypesSchema.safeParse(many.slice(0, 50)).success).toBe(true);
   });
 
-  it('is not yet a key of the filters object', () => {
-    expect(subscriptionFiltersSchema.safeParse({ types: ['a.b'] }).success).toBe(false);
+  it('is a key of the filters object, held to the same entries', () => {
+    expect(subscriptionFiltersSchema.parse({ types: [' a.b ', 'a.b', 'c.*'] })).toEqual({
+      types: ['a.b', 'c.*'],
+    });
+    expect(subscriptionFiltersSchema.safeParse({ types: [] }).success).toBe(false);
+    expect(subscriptionFiltersSchema.safeParse({ types: ['a b'] }).success).toBe(false);
+    expect(subscriptionFiltersSchema.safeParse({ kinds: ['a.b'] }).success).toBe(false);
   });
 });
 

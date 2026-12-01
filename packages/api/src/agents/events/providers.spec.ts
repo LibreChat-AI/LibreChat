@@ -135,6 +135,7 @@ function settings(
   return {
     limits: { excerpt: 2000, fanout: 10 },
     maxBodyBytes: MAX_BODY_BYTES,
+    webhook: null,
     github: {
       app: { id: '12345', key: KEY, host: 'github.com', timeoutMs: 10_000 },
       secret: GITHUB_SECRET,
@@ -218,9 +219,10 @@ function gitHubReview(secret = GITHUB_SECRET): Inbound {
 }
 
 describe('the provider registry', () => {
-  it('lists GitHub, and nothing that is not a provider', () => {
-    expect(Object.keys(providers)).toEqual(['github']);
+  it('lists GitHub and webhook sources, and nothing that is not a provider', () => {
+    expect(Object.keys(providers)).toEqual(['github', 'webhook']);
     expect(described('github')?.title).toBe('GitHub');
+    expect(described('webhook')?.title).toBe('Webhook');
     expect(described('hook')).toBeUndefined();
     expect(described('toString')).toBeUndefined();
     expect(described('__proto__')).toBeUndefined();

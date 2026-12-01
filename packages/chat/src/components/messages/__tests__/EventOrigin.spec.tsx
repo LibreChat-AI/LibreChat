@@ -121,3 +121,31 @@ describe('EventOrigin', () => {
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+describe('EventOrigin for an event about no item', () => {
+  const posted = (notice: { kind?: string; text?: string; bytes?: number }): Row => ({
+    isCreatedByUser: true,
+    trigger: {
+      event: { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' },
+      subject: { kind: 'subscription', id: 'sub_1' },
+      notice,
+    },
+  });
+
+  it("shows the source and the sender's name for the event, and none of the body", () => {
+    const { container } = render(
+      <EventOrigin message={posted({ kind: 'invoice.paid', text: 'BODY-MARKER', bytes: 11 })} />,
+    );
+    expect(container.textContent).toContain('Webhook');
+    expect(container.textContent).toContain('invoice.paid');
+    expect(container.textContent).not.toContain('BODY-MARKER');
+    expect(screen.getByText('invoice.paid from a Webhook source')).toHaveClass('sr-only');
+    expect(container.querySelector('a')).toBeNull();
+  });
+
+  it('shows the source alone when the sender named no event', () => {
+    const { container } = render(<EventOrigin message={posted({ bytes: 0 })} />);
+    expect(container.textContent).toContain('Webhook');
+    expect(container.textContent).not.toContain('·');
+  });
+});

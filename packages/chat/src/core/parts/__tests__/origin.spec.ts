@@ -1,5 +1,5 @@
 import type { TMessage } from 'librechat-data-provider';
-import { parseEventOrigin } from '../origin';
+import { hasEventOrigin, parseEventOrigin, parsePostedOrigin } from '../origin';
 
 type Row = Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'>;
 
@@ -79,5 +79,52 @@ describe('parseEventOrigin', () => {
     expect(parseEventOrigin(row({}, 'schedule'))).toBeNull();
     expect(parseEventOrigin(row({ trigger: { ...row().trigger!, detail: undefined } }))).toBeNull();
     expect(parseEventOrigin({ isCreatedByUser: true })).toBeNull();
+  });
+});
+
+describe('parsePostedOrigin', () => {
+  const posted = (
+    notice: { kind?: string; text?: string; bytes?: number },
+    overrides: Partial<Row> = {},
+    kind = 'subscription',
+  ): Row => ({
+    isCreatedByUser: true,
+    trigger: {
+      event: { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' },
+      subject: { kind, id: 'sub_1' },
+      notice,
+    },
+    ...overrides,
+  });
+
+  it("names the event's type and the sender's own name for it", () => {
+    expect(parsePostedOrigin(posted({ kind: 'invoice.paid', text: 'BODY', bytes: 4 }))).toEqual({
+      type: 'webhook.received',
+      kind: 'invoice.paid',
+    });
+    expect(parsePostedOrigin(posted({ bytes: 4 }))).toEqual({ type: 'webhook.received' });
+  });
+
+  it('has none for a message a subscription did not start, or one about a pull request', () => {
+    expect(parsePostedOrigin(undefined)).toBeNull();
+    expect(parsePostedOrigin(posted({ bytes: 1 }, { isCreatedByUser: false }))).toBeNull();
+    expect(parsePostedOrigin(posted({ bytes: 1 }, { isUserSubmitted: true }))).toBeNull();
+    expect(parsePostedOrigin(posted({ bytes: 1 }, {}, 'schedule'))).toBeNull();
+    expect(parsePostedOrigin(row())).toBeNull();
+    // A turn about a pull request shows that origin, even beside a notice.
+    const both = row();
+    expect(
+      parsePostedOrigin({ ...both, trigger: { ...both.trigger!, notice: { bytes: 1 } } }),
+    ).toBeNull();
+  });
+});
+
+describe('hasEventOrigin', () => {
+  it('holds for a turn about a pull request or about no item, and for nothing else', () => {
+    expect(hasEventOrigin(row())).toBe(true);
+    const event = { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' };
+    expect(hasEventOrigin({ trigger: { event, notice: { bytes: 0 } } })).toBe(true);
+    expect(hasEventOrigin({ trigger: { event } })).toBe(false);
+    expect(hasEventOrigin({})).toBe(false);
   });
 });

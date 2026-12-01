@@ -50,12 +50,16 @@ export type MessageTriggerDetail = MessageTriggerFields & {
   more?: Array<MessageTriggerEvent & MessageTriggerFields>;
 };
 
+/** What a sender posted, for an event about no item. See `tTriggerNoticeSchema`. */
+export type MessageTriggerNotice = { kind?: string; text?: string; bytes?: number };
+
 /** What started a turn no person sent. See `tMessageTriggerSchema` for the form a client reads. */
 export type MessageTrigger = {
   event: MessageTriggerEvent;
   subject?: { kind: string; id: string };
   origin?: { event: MessageTriggerEvent };
   detail?: MessageTriggerDetail;
+  notice?: MessageTriggerNotice;
 };
 
 /** Server-private durable receipt for one parent-to-child control invocation. */

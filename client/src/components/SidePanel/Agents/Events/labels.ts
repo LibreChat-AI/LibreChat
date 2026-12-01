@@ -14,6 +14,7 @@ export const eventLabels: Record<AgentEventType, TranslationKeys> = {
   'github.issue_comment.created': 'com_ui_events_type_comment',
   'github.check_suite.completed': 'com_ui_events_type_checks',
   'github.pull_request.closed': 'com_ui_events_type_closed',
+  'webhook.received': 'com_ui_events_type_webhook',
 };
 
 export const actorLabels: Record<SubscriptionActors, TranslationKeys> = {

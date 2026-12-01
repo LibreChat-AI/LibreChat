@@ -56,8 +56,10 @@ export interface Repo {
 export interface Occurrence {
   type: AgentEventType;
   item: Item;
-  actor: Actor;
-  repo: Repo;
+  /** Who caused it; absent for an event no one is named as causing, such as a webhook delivery. */
+  actor?: Actor;
+  /** The repository it is about; absent for an event about none. */
+  repo?: Repo;
   /** The app installation that delivered the event, when the payload names one. */
   installation?: number;
   /** Unix time in milliseconds, from the payload. */
@@ -85,6 +87,13 @@ export interface Occurrence {
    * list means the payload lists none.
    */
   labels?: string[];
+  /**
+   * The sender's own name for the event, for a provider whose senders name their events, such
+   * as `invoice.paid`: a short plain token, matched by a subscription's `types` filter.
+   */
+  kind?: string;
+  /** The body's size in bytes as it arrived, for an event whose body is shown as it was sent. */
+  bytes?: number;
 }
 
 /**

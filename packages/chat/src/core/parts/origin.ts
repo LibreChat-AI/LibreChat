@@ -50,3 +50,38 @@ export function parseEventOrigin(
     ...(more > 0 && { count: more + 1 }),
   };
 }
+
+/** Where the first message of a turn an event about no item started came from. */
+export type PostedOrigin = {
+  /** The event's type id, such as `webhook.received`. */
+  type: string;
+  /** The sender's own name for the event, such as `invoice.paid`, when it gave one. */
+  kind?: string;
+};
+
+/**
+ * The origin a message shows for an event about no item, such as a delivery a webhook source
+ * posted; null for any other message. Like `parseEventOrigin`, only a turn a subscription
+ * started has one, and the server wrote it.
+ */
+export function parsePostedOrigin(
+  message: Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'> | undefined,
+): PostedOrigin | null {
+  if (message?.isCreatedByUser !== true || message.isUserSubmitted === true) return null;
+  const trigger = message.trigger;
+  const notice = trigger?.notice;
+  if (notice == null || trigger?.detail != null || trigger?.subject?.kind !== 'subscription') {
+    return null;
+  }
+  const kind = typeof notice.kind === 'string' && notice.kind.length > 0 ? notice.kind : undefined;
+  return { type: trigger.event.type, ...(kind != null && { kind }) };
+}
+
+/**
+ * Whether a message carries a record of what an event subscription's turn came from, read off
+ * the message alone so a row without one mounts nothing for it: an event about a pull request
+ * (`detail`) or about no item (`notice`).
+ */
+export function hasEventOrigin(message: Pick<TMessage, 'trigger'>): boolean {
+  return message.trigger?.detail != null || message.trigger?.notice != null;
+}

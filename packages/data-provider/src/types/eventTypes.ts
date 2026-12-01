@@ -8,8 +8,6 @@ export type AgentEventProvider = (typeof AGENT_EVENT_PROVIDERS)[number];
  * The one type every delivery from a webhook source has. A generic sender names its own
  * events, and those names are open-ended, so they are not ids here: a subscription narrows
  * on them with its `types` filter instead. A stored value like the ids below, never renamed.
- * It joins `AGENT_EVENT_TYPES` when the catalog can read it, since every listed id must be
- * one the catalog reads.
  */
 export const WEBHOOK_EVENT_TYPE = 'webhook.received';
 
@@ -20,7 +18,8 @@ export const WEBHOOK_EVENT_TYPE = 'webhook.received';
  *
  * An id is `<provider>.<event>.<action>`, in the provider's own words: for GitHub, the
  * `X-GitHub-Event` header and the payload's `action`. It therefore also names the webhook
- * event an operator has to enable on the GitHub App.
+ * event an operator has to enable on the GitHub App. A webhook source has the one id above,
+ * whatever its sender calls an event.
  */
 export const AGENT_EVENT_TYPES = [
   'github.pull_request_review.submitted',
@@ -28,6 +27,7 @@ export const AGENT_EVENT_TYPES = [
   'github.issue_comment.created',
   'github.check_suite.completed',
   'github.pull_request.closed',
+  WEBHOOK_EVENT_TYPE,
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
