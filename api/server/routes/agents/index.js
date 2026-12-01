@@ -7,6 +7,7 @@ const {
   createBackgroundChildAbortGuard,
   TERMINAL_PUBLICATION_RECONNECT_ERROR,
   stopGeneration,
+  toStopResponse,
   canStopGeneration,
   isPendingActionStale,
   toClientPendingAction,
@@ -107,59 +108,6 @@ function negotiateRequestGenerationProtocol(req) {
 function sendGenerationJson(res, status, body, generationProtocolVersion) {
   res.set(GENERATION_PROTOCOL_HEADER, String(generationProtocolVersion));
   return res.status(status).json({ ...body, generationProtocolVersion });
-}
-
-/** Maps a stop outcome to the abort route's HTTP contract. */
-function sendStopResult(res, stopped, streamId, generationProtocolVersion) {
-  if (stopped.ok) {
-    const { persistenceFailed, pendingSteers } = stopped.value;
-    if (persistenceFailed && generationProtocolVersion < GENERATION_PROTOCOL_V2) {
-      res.set('Retry-After', '1');
-      return res.status(409).json({ code: 'ABORT_PERSISTENCE_FAILED', generationProtocolVersion });
-    }
-    return res.json({
-      success: true,
-      aborted: streamId,
-      generationProtocolVersion,
-      ...(persistenceFailed && { persistenceFailed: true }),
-      // Steers that never reached an injection boundary — restored client-side
-      // as queued chips so the user's words aren't dropped with the abort.
-      ...(!persistenceFailed && pendingSteers?.length > 0 && { pendingSteers }),
-    });
-  }
-  const { code } = stopped.error;
-  if (code === 'run_replaced') {
-    return res.status(409).json({ code: 'RUN_REPLACED', generationProtocolVersion });
-  }
-  if (code === 'stop_in_progress' || code === 'run_still_active') {
-    res.set('Retry-After', '1');
-    return res.status(409).json({
-      code: code === 'stop_in_progress' ? 'STOP_IN_PROGRESS' : 'RUN_STILL_ACTIVE',
-      generationProtocolVersion,
-    });
-  }
-  if (code === 'job_not_found') {
-    return res.status(404).json({
-      success: false,
-      error: 'Job not found',
-      streamId,
-      generationProtocolVersion,
-    });
-  }
-  if (code === 'already_settled') {
-    if (generationProtocolVersion < GENERATION_PROTOCOL_V2) {
-      return res.json({ success: true, aborted: streamId, generationProtocolVersion });
-    }
-    return res.json({
-      success: false,
-      settled: true,
-      code: 'RUN_ALREADY_SETTLED',
-      streamId,
-      generationProtocolVersion,
-      ...(stopped.error.terminalStatus && { terminalStatus: stopped.error.terminalStatus }),
-    });
-  }
-  return res.status(403).json({ error: 'Unauthorized', generationProtocolVersion });
 }
 
 async function sendJoblessStatus(req, res, conversationId) {
@@ -800,7 +748,15 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
           },
         },
       );
-      return sendStopResult(res, stopped, jobStreamId, generationProtocolVersion);
+      const { status, body, retryAfter } = toStopResponse(stopped, {
+        streamId: jobStreamId,
+        protocol: generationProtocolVersion,
+        legacy: generationProtocolVersion < GENERATION_PROTOCOL_V2,
+      });
+      if (retryAfter) {
+        res.set('Retry-After', retryAfter);
+      }
+      return res.status(status).json(body);
     }
 
     logger.warn(`[AgentStream] Job not found for streamId: ${jobStreamId}`);

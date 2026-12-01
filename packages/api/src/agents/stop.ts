@@ -95,6 +95,90 @@ export function canStopGeneration(job: Pick<GenerationJob, 'metadata'>, user: St
 
 const CONTEXT = 'api/server/routes/agents/index.js';
 
+/** The HTTP answer for a stop outcome; the route only applies it. */
+export interface StopResponse {
+  status: number;
+  body: Record<string, unknown>;
+  /** Seconds the client waits before asking again, sent as `Retry-After`. */
+  retryAfter?: string;
+}
+
+/**
+ * Maps a stop outcome to the chat abort route's contract. `legacy` is true for a client on
+ * the first generation protocol, which reads a settled run as a success and cannot take a
+ * partial persistence failure as a 200.
+ */
+export function toStopResponse(
+  result: StopGenerationResult,
+  { streamId, protocol, legacy }: { streamId: string; protocol: number; legacy: boolean },
+): StopResponse {
+  const generationProtocolVersion = protocol;
+  if (result.ok) {
+    const { persistenceFailed, pendingSteers } = result.value;
+    if (persistenceFailed && legacy) {
+      return {
+        status: 409,
+        retryAfter: '1',
+        body: { code: 'ABORT_PERSISTENCE_FAILED', generationProtocolVersion },
+      };
+    }
+    return {
+      status: 200,
+      body: {
+        success: true,
+        aborted: streamId,
+        generationProtocolVersion,
+        ...(persistenceFailed && { persistenceFailed: true }),
+        // Steers that never reached an injection boundary — restored client-side as queued
+        // chips so the user's words aren't dropped with the abort.
+        ...(!persistenceFailed && pendingSteers?.length && { pendingSteers }),
+      },
+    };
+  }
+  const { error } = result;
+  switch (error.code) {
+    case 'run_replaced':
+      return { status: 409, body: { code: 'RUN_REPLACED', generationProtocolVersion } };
+    case 'stop_in_progress':
+      return {
+        status: 409,
+        retryAfter: '1',
+        body: { code: 'STOP_IN_PROGRESS', generationProtocolVersion },
+      };
+    case 'run_still_active':
+      return {
+        status: 409,
+        retryAfter: '1',
+        body: { code: 'RUN_STILL_ACTIVE', generationProtocolVersion },
+      };
+    case 'job_not_found':
+      return {
+        status: 404,
+        body: { success: false, error: 'Job not found', streamId, generationProtocolVersion },
+      };
+    case 'already_settled':
+      if (legacy) {
+        return {
+          status: 200,
+          body: { success: true, aborted: streamId, generationProtocolVersion },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          success: false,
+          settled: true,
+          code: 'RUN_ALREADY_SETTLED',
+          streamId,
+          generationProtocolVersion,
+          ...(error.terminalStatus && { terminalStatus: error.terminalStatus }),
+        },
+      };
+    default:
+      return { status: 403, body: { error: 'Unauthorized', generationProtocolVersion } };
+  }
+}
+
 /**
  * Stops a running or paused generation the way the chat Stop button does: fences the
  * abort to the observed epoch, holds a scheduled run's settlement while the stopped turn

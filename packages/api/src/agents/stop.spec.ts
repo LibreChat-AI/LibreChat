@@ -1,7 +1,87 @@
 import type { AbortResult, SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { StopGenerationDeps, StopGenerationInput } from './stop';
 import type { GenerationJob } from '~/types/stream';
-import { canStopGeneration, stopGeneration } from './stop';
+import { canStopGeneration, stopGeneration, toStopResponse } from './stop';
+
+describe('toStopResponse', () => {
+  const at = (protocol: number, legacy: boolean) => ({ streamId: 's1', protocol, legacy });
+
+  it('answers a stop with the steers to restore, and a v1 persistence failure as a retry', () => {
+    const steers = [{ id: 'x' }] as never;
+    expect(
+      toStopResponse(
+        { ok: true, value: { streamId: 's1', persistenceFailed: false, pendingSteers: steers } },
+        at(2, false),
+      ),
+    ).toEqual({
+      status: 200,
+      body: { success: true, aborted: 's1', generationProtocolVersion: 2, pendingSteers: steers },
+    });
+    expect(
+      toStopResponse({ ok: true, value: { streamId: 's1', persistenceFailed: true } }, at(1, true)),
+    ).toEqual({
+      status: 409,
+      retryAfter: '1',
+      body: { code: 'ABORT_PERSISTENCE_FAILED', generationProtocolVersion: 1 },
+    });
+    expect(
+      toStopResponse({ ok: true, value: { streamId: 's1', persistenceFailed: true } }, at(2, false))
+        .body,
+    ).toEqual({
+      success: true,
+      aborted: 's1',
+      generationProtocolVersion: 2,
+      persistenceFailed: true,
+    });
+  });
+
+  it('maps each refusal to its status, code and retry hint', () => {
+    expect(toStopResponse({ ok: false, error: { code: 'run_replaced' } }, at(2, false))).toEqual({
+      status: 409,
+      body: { code: 'RUN_REPLACED', generationProtocolVersion: 2 },
+    });
+    expect(
+      toStopResponse({ ok: false, error: { code: 'stop_in_progress' } }, at(2, false)),
+    ).toMatchObject({ status: 409, retryAfter: '1', body: { code: 'STOP_IN_PROGRESS' } });
+    expect(
+      toStopResponse({ ok: false, error: { code: 'run_still_active' } }, at(2, false)),
+    ).toMatchObject({ status: 409, retryAfter: '1', body: { code: 'RUN_STILL_ACTIVE' } });
+    expect(toStopResponse({ ok: false, error: { code: 'job_not_found' } }, at(2, false))).toEqual({
+      status: 404,
+      body: {
+        success: false,
+        error: 'Job not found',
+        streamId: 's1',
+        generationProtocolVersion: 2,
+      },
+    });
+    expect(
+      toStopResponse({ ok: false, error: { code: 'unauthorized' } }, at(2, false)).status,
+    ).toBe(403);
+  });
+
+  it('reads a settled run as a success on protocol v1 and as settled on v2', () => {
+    const settled = {
+      ok: false,
+      error: { code: 'already_settled', terminalStatus: 'complete' },
+    } as const;
+    expect(toStopResponse(settled, at(1, true))).toEqual({
+      status: 200,
+      body: { success: true, aborted: 's1', generationProtocolVersion: 1 },
+    });
+    expect(toStopResponse(settled, at(2, false))).toEqual({
+      status: 200,
+      body: {
+        success: false,
+        settled: true,
+        code: 'RUN_ALREADY_SETTLED',
+        streamId: 's1',
+        generationProtocolVersion: 2,
+        terminalStatus: 'complete',
+      },
+    });
+  });
+});
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
