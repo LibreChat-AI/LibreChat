@@ -7,8 +7,8 @@ import { isHeldEscape } from '~/components/OriginalDialog';
  *
  * The dialog answers Escape in the capture phase, before the popover, and marks it handled so that
  * it stays open itself; Ariakit then ignores the handled Escape, so without this the popover stays
- * open too. Like Ariakit, it only acts on an Escape from inside the popover or from its trigger,
- * and `hide` defaults to the store's.
+ * open too. Like Ariakit, it only acts on an Escape from inside the popover, from its trigger, or
+ * from the element it is anchored to (a combobox's input), and `hide` defaults to the store's.
  */
 export default function useHeldEscape(
   store: Ariakit.PopoverStore | null | undefined,
@@ -21,8 +21,9 @@ export default function useHeldEscape(
       if (event.key !== 'Escape' || !isHeldEscape(event)) return;
       const { target } = event;
       if (!(target instanceof Node)) return;
-      const { contentElement, disclosureElement } = store.getState();
-      if (!contentElement?.contains(target) && !disclosureElement?.contains(target)) return;
+      const { contentElement, disclosureElement, anchorElement } = store.getState();
+      const owners = [contentElement, disclosureElement, anchorElement];
+      if (!owners.some((owner) => owner?.contains(target))) return;
       (hide ?? store.hide)();
     };
     document.addEventListener('keydown', onKeyDown, true);
