@@ -99,6 +99,7 @@ export interface DiscordManagementHandlers {
 /** JWT and same-origin middleware own browser authentication; callbacks restore only verified cookie scope. */
 export function createDiscordManagementHandlers(deps: {
   service: DiscordManagementService;
+  flowLifetimeMs: number;
   browserSessions: DiscordBrowserSessionStorage;
   sessionSecret: string;
   publicBaseUrl: string;
@@ -186,7 +187,11 @@ export function createDiscordManagementHandlers(deps: {
     }),
     connect: browser(async (req, res, principal) => {
       const input = z
-        .object({ applicationId: channelSnowflakeSchema, installationId: identifier.optional() })
+        .object({
+          applicationId: channelSnowflakeSchema,
+          installationId: identifier.optional(),
+          returning: principalSchema.optional(),
+        })
         .strict()
         .safeParse(req.body);
       if (!input.success) {
@@ -194,6 +199,16 @@ export function createDiscordManagementHandlers(deps: {
         return;
       }
       const openid = req.cookies?.token_provider === 'openid';
+      const returning = input.data.returning;
+      if (
+        returning &&
+        (!openid ||
+          returning.id !== principal.id ||
+          (returning.tenantId || undefined) !== principal.tenantId)
+      ) {
+        res.status(403).json({ ok: false, error: { code: 'identity_changed' } });
+        return;
+      }
       const refreshToken = req.cookies?.[REFRESH_TOKEN_COOKIE];
       const session = openid
         ? readOpenID(req)
@@ -203,17 +218,19 @@ export function createDiscordManagementHandlers(deps: {
           });
       if (!session) {
         if (openid) {
-          const login = new URL(getOAuthCallbackUrl(deps.clientBaseUrl, '/login'));
-          const resume = new URLSearchParams(input.data);
-          login.searchParams.set('redirect_to', '/channels/discord/install?' + resume);
-          res
-            .status(409)
-            .json({ ok: false, error: { code: 'reauthenticate', url: login.toString() } });
+          res.status(409).json({
+            ok: false,
+            error: {
+              code: 'reauthenticate',
+              expiresAt: Date.now() + deps.flowLifetimeMs,
+            },
+          });
         } else res.sendStatus(401);
         return;
       }
       if (session.userId !== principal.id || session.tenantId !== principal.tenantId) {
-        res.sendStatus(403);
+        if (returning) res.status(403).json({ ok: false, error: { code: 'identity_changed' } });
+        else res.sendStatus(403);
         return;
       }
       const nonce = randomBytes(32).toString('base64url');

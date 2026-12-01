@@ -1,41 +1,68 @@
+import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Alert, Button } from '@librechat/client';
 import { useMutation } from '@tanstack/react-query';
-import { Navigate, useLocation } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   dataService,
   MutationKeys,
   buildLoginRedirectUrl,
-  channelSnowflakeSchema,
+  apiBaseUrl,
 } from 'librechat-data-provider';
+import { installDestination, rememberInstall, takeInstall } from './discordRecovery';
 import { AuthContextProvider } from '~/hooks/AuthContext';
+import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
 
 function Install() {
   const localize = useLocalize();
   const location = useLocation();
-  const { isAuthReady, isAuthenticated, logout } = useAuthContext();
-  const params = new URLSearchParams(location.search);
-  const application = channelSnowflakeSchema.safeParse(params.get('applicationId'));
-  const installationId = params.get('installationId') ?? undefined;
-  const login = buildLoginRedirectUrl(location.pathname, location.search, '');
+  const navigate = useNavigate();
+  const { data: config } = useGetStartupConfig();
+  const { isAuthReady, isAuthenticated, user } = useAuthContext();
+  const destination = installDestination(location.search);
+  const resumed = location.pathname.endsWith('/resume');
+  const attempted = useRef(false);
+  const returning = useRef<{ id: string; tenantId?: string }>();
+  const [storageFailed, setStorageFailed] = useState(false);
+  const login = buildLoginRedirectUrl(location.pathname, destination ? location.search : '', '');
   const install = useMutation({
     mutationKey: [MutationKeys.discordGuildInstall],
-    mutationFn: dataService.connectDiscordGuild,
-    onSuccess: ({ url }) => {
+    mutationFn: async (input: Parameters<typeof dataService.connectDiscordGuild>[0]) => {
+      const { url } = await dataService.connectDiscordGuild(input);
       const target = new URL(url);
-      if (target.origin === 'https://discord.com' && target.pathname === '/oauth2/authorize') {
-        window.location.assign(target.href);
+      if (target.origin !== 'https://discord.com' || target.pathname !== '/oauth2/authorize') {
+        throw new Error('Invalid Discord authorization URL');
       }
+      return target.href;
     },
+    onSuccess: (target) => window.location.assign(target),
   });
-  if (!isAuthReady) return <p role="status">{localize('com_ui_loading')}</p>;
-  if (!isAuthenticated) return <Navigate to={login} replace />;
-  if (!application.success)
-    return <Alert variant="error">{localize('com_ui_discord_install_error')}</Alert>;
-  const reauthenticate =
+  const { mutate } = install;
+  useEffect(() => {
+    if (!resumed || !isAuthReady || !isAuthenticated || !user || attempted.current) return;
+    attempted.current = true;
+    if (!takeInstall(location.pathname + location.search + location.hash, user) || !destination) {
+      navigate('/c/new', { replace: true });
+      return;
+    }
+    returning.current = { id: user.id, tenantId: user.tenantId };
+    mutate({ ...destination.input, returning: returning.current });
+  }, [resumed, isAuthReady, isAuthenticated, user, location, destination, navigate, mutate]);
+  if (
+    resumed &&
     axios.isAxiosError(install.error) &&
-    install.error.response?.data?.error?.code === 'reauthenticate';
+    install.error.response?.data?.error?.code === 'identity_changed'
+  )
+    return <Navigate to="/c/new" replace />;
+  if (!isAuthReady) return <p role="status">{localize('com_ui_loading')}</p>;
+  if (!isAuthenticated && resumed) return <Navigate to="/c/new" replace />;
+  if (!isAuthenticated) return <Navigate to={login} replace />;
+  if (resumed && !install.isError) return <p role="status">{localize('com_ui_loading')}</p>;
+  if (!destination || storageFailed)
+    return <Alert variant="error">{localize('com_ui_discord_install_error')}</Alert>;
+  const reauthentication = axios.isAxiosError(install.error) && install.error.response?.data?.error;
+  const reauthenticate = reauthentication?.code === 'reauthenticate';
   return (
     <>
       {install.isError && (
@@ -48,11 +75,23 @@ function Install() {
       <Button
         type="button"
         disabled={install.isLoading}
-        onClick={() =>
-          reauthenticate
-            ? logout(login)
-            : install.mutate({ applicationId: application.data, installationId })
-        }
+        onClick={() => {
+          if (!reauthenticate) {
+            mutate({ ...destination.input, returning: returning.current });
+          } else if (
+            Number.isFinite(reauthentication.expiresAt) &&
+            reauthentication.expiresAt <= Date.now()
+          ) {
+            navigate('/c/new', { replace: true });
+          } else if (
+            user &&
+            rememberInstall(destination.path, returning.current ?? user, reauthentication.expiresAt)
+          ) {
+            window.location.assign((config?.serverDomain ?? apiBaseUrl()) + '/oauth/openid');
+          } else {
+            setStorageFailed(true);
+          }
+        }}
       >
         {localize(reauthenticate ? 'com_auth_login' : 'com_ui_continue')}
       </Button>
