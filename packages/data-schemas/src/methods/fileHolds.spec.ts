@@ -70,7 +70,7 @@ async function upload(extra: Partial<IMongoFile> = {}) {
 
 describe('a holder that never ends', () => {
   it('leaves an undated upload and a held one alone', async () => {
-    const mark = new Date(Date.now() + DAY);
+    const mark = new Date(Date.now() + 3 * DAY);
     const undated = await upload();
     const held = await upload({ retentionHold: mark });
 
@@ -80,7 +80,7 @@ describe('a holder that never ends', () => {
   });
 
   it('moves the deadline of a dated upload into the mark @scenario:permanent-hold-moves-a-deadline-into-the-mark', async () => {
-    const early = new Date(Date.now() + DAY);
+    const early = new Date(Date.now() + 3 * DAY);
     const late = new Date(Date.now() + 5 * DAY);
     const first = await upload({ expiredAt: early });
     const second = await upload({ expiredAt: late });
@@ -105,10 +105,37 @@ describe('a holder that never ends', () => {
     const file = await upload({ expiredAt: expired });
     expect((await methods.getExpiredFiles(10, { now })).map((f) => f.file_id)).toEqual([file]);
 
+    const before = Date.now();
     await hold([file], permanent);
 
     expect(await methods.getExpiredFiles(10, { now })).toEqual([]);
-    expect(await state(file)).toEqual({ expiredAt: null, retentionHold: expired });
+    const { expiredAt, retentionHold } = await state(file);
+    expect(expiredAt).toBeNull();
+    // The mark is the later of the deadline and a day out: nothing looks at the upload before then.
+    expect(retentionHold?.getTime()).toBeGreaterThanOrEqual(before + DAY);
+    expect(retentionHold?.getTime()).toBeLessThanOrEqual(Date.now() + DAY);
+  });
+
+  it('pushes a mark that is due soon a day out and leaves a later one alone @scenario:hold-pushes-a-due-mark-a-day-out', async () => {
+    const due = await upload({ retentionHold: new Date(Date.now() - DAY) });
+    const soon = await upload({ retentionHold: new Date(Date.now() + DAY / 4) });
+    const far = new Date(Date.now() + 2 * DAY);
+    const later = await upload({ retentionHold: far });
+    const before = Date.now();
+
+    expect(await hold([due, soon, later], permanent)).toBe(2);
+
+    for (const file of [due, soon]) {
+      const { expiredAt, retentionHold } = await state(file);
+      expect(expiredAt).toBeNull();
+      expect(retentionHold?.getTime()).toBeGreaterThanOrEqual(before + DAY);
+      expect(retentionHold?.getTime()).toBeLessThanOrEqual(Date.now() + DAY);
+    }
+    expect(await state(later)).toEqual({ expiredAt: null, retentionHold: far });
+    // Nothing is left to push out, so the next hold reads and writes nothing.
+    const bulkWrite = jest.spyOn(File, 'bulkWrite');
+    expect(await hold([due, soon, later], permanent)).toBe(0);
+    expect(bulkWrite).not.toHaveBeenCalled();
   });
 
   it('protects a file whose deadline another hold raised after it was read @scenario:permanent-hold-survives-a-concurrent-deadline-raise', async () => {
@@ -127,7 +154,7 @@ describe('a holder that never ends', () => {
   });
 
   it('holds a long list in batches, one read and one write each, whatever the deadlines @scenario:large-hold-reads-the-uploads-in-batches', async () => {
-    const start = Date.now() + DAY;
+    const start = Date.now() + 3 * DAY;
     const ids: string[] = Array.from({ length: 600 }, () => randomUUID());
     const deadline = (index: number) => new Date(start + index);
     await File.insertMany(
@@ -219,7 +246,7 @@ describe('a holder that ends', () => {
 
 describe('which files a hold touches', () => {
   it('leaves other owners, other tenants, trashed files, agent contexts and deleting files alone @scenario:hold-leaves-other-owners-and-agent-uploads-alone', async () => {
-    const deadline = new Date(Date.now() + DAY);
+    const deadline = new Date(Date.now() + 3 * DAY);
     const other = new mongoose.Types.ObjectId();
     const foreign = await upload({ user: other, expiredAt: deadline });
     const tenant = await upload({ tenantId: 'tenant-a', expiredAt: deadline });

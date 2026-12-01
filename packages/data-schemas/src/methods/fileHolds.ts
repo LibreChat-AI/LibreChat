@@ -18,6 +18,17 @@ export type FileHolder = { expiredAt?: Date | null };
 const BATCH = 256;
 
 /**
+ * How long a file a holder keeps waits before anyone looks at it again: a holder that never ends
+ * moves the file's mark at least this far out, and the release that dates a file again looks at a
+ * kept one again after the same time. It only has to outlast the moment between a hold and the
+ * save that makes the reference visible, and it only paces the release's lookups, which the file
+ * sweep's own interval and limit already bound, so it is a constant and not a `configSchema`
+ * field: an upload can outlast its last permanent holder by about this long and no deployment
+ * choice turns on it.
+ */
+export const RECHECK_MS: number = 24 * 60 * 60 * 1000;
+
+/**
  * Most times a hold that never ends reads the deadlines again after a concurrent change. Like the
  * other compare-and-set loops in this package it is a termination bound, not a tuning knob: it is
  * only reached when another writer changes one file's deadline between every read and write of one
@@ -33,9 +44,12 @@ const SETTLE = 8;
  * Retention follows the longest holder, and a hold never shortens a deadline:
  *
  * - a holder that never ends moves the file's deadline into `retentionHold` and clears it, so the
- *   file stays until nothing permanent references it and can be dated again from that mark;
+ *   file stays until nothing permanent references it and can be dated again from that mark; the
+ *   mark is never nearer than `RECHECK_MS`, and one already marked that is due sooner than half of
+ *   that is pushed out to it, so a release that is due on the file cannot date it between this
+ *   hold and the save that makes its reference visible;
  * - a holder that ends at `expiredAt` raises the file's deadline, or its mark, to that moment;
- * - an undated file is left alone either way.
+ * - an undated, unmarked file is left alone either way.
  *
  * Only the holder owner's own files in the holder's tenant are touched, and not those that are
  * trashed, of a context that follows its own rules, or being deleted: a deletion claim comes first
@@ -80,31 +94,55 @@ export async function holdFiles(
       return dated.modifiedCount + held.modifiedCount;
     }
     /**
-     * The deadline has to be read to be copied into the mark, so each write is guarded on the value
-     * that was read, and every file of a pass goes out in one bulk write whatever its deadline. A
-     * concurrent hold can raise a deadline in between and leave its guard unmatched, so whatever is
-     * still dated is read again until none is, which a raised deadline can only delay.
+     * The deadline has to be read to be copied into the mark, so each write is guarded on the values
+     * that were read, and every file of a pass goes out in one bulk write whatever its deadline. A
+     * concurrent hold can change a file in between and leave its guard unmatched, so whatever still
+     * needs a write is read again until nothing does, which a concurrent change can only delay.
      */
     let changed = 0;
     for (let attempt = 0; attempt < SETTLE; attempt++) {
-      const dated = await File.find({ ...guard, file_id: { $in: batch }, expiredAt: { $ne: null } })
-        .select('file_id expiredAt')
+      const now = Date.now();
+      const files = await File.find({
+        ...guard,
+        file_id: { $in: batch },
+        $or: [
+          { expiredAt: { $ne: null } },
+          { retentionHold: { $ne: null, $lt: new Date(now + RECHECK_MS / 2) } },
+        ],
+      })
+        .select('file_id expiredAt +retentionHold')
         .session(session ?? null)
-        .lean<Pick<IMongoFile, '_id' | 'expiredAt'>[]>();
-      if (dated.length === 0) return changed;
+        .lean<Pick<IMongoFile, '_id' | 'expiredAt' | 'retentionHold'>[]>();
+      if (files.length === 0) return changed;
       const result = await tenantSafeBulkWrite(
         File,
-        dated.map(({ _id, expiredAt }) => ({
+        files.map(({ _id, expiredAt, retentionHold }) => ({
           updateOne: {
-            filter: { ...guard, _id, expiredAt },
-            update: { $unset: { expiredAt: 1 }, $max: { retentionHold: expiredAt } },
+            filter: {
+              ...guard,
+              _id,
+              expiredAt: expiredAt ?? null,
+              retentionHold: retentionHold ?? null,
+            },
+            update: {
+              $unset: { expiredAt: 1 },
+              $set: {
+                retentionHold: new Date(
+                  Math.max(
+                    expiredAt?.getTime() ?? 0,
+                    retentionHold?.getTime() ?? 0,
+                    now + RECHECK_MS,
+                  ),
+                ),
+              },
+            },
             timestamps: false,
           },
         })),
         { ordered: false, session },
       );
       changed += result.modifiedCount;
-      if (result.modifiedCount === dated.length) return changed;
+      if (result.modifiedCount === files.length) return changed;
     }
     throw new Error('File holds did not settle: the deadlines kept changing');
   };

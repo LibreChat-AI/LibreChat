@@ -76,6 +76,10 @@ test.describe('uploads held by what references them', () => {
     expectPassed('permanent-hold-moves-a-deadline-into-the-mark');
   });
 
+  test('a hold pushes a mark that is due soon a day out and leaves a later one alone @scenario:hold-pushes-a-due-mark-a-day-out', () => {
+    expectPassed('hold-pushes-a-due-mark-a-day-out');
+  });
+
   test('a holder that ends only raises a deadline or a mark @scenario:dated-hold-only-raises-a-deadline', () => {
     expectPassed('dated-hold-only-raises-a-deadline');
   });

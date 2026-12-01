@@ -266,9 +266,10 @@ const file: Schema<IMongoFile> = new Schema(
     retentionHold: {
       /* Set while a permanent holder keeps a file that retention would
        * otherwise have expired: the file has no `expiredAt`, and this is
-       * the latest deadline it had or a dated holder gave it, so it can
-       * be dated again once nothing permanent references it. Absent on
-       * every other file, so a plain library upload is never touched. */
+       * the latest of the deadline it had, a dated holder's, and a day
+       * after a holder last took it, so it can be dated again once nothing
+       * permanent references it. Absent on every other file, so a plain
+       * library upload is never touched. */
       type: Date,
       select: false,
     },
