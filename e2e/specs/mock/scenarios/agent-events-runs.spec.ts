@@ -98,10 +98,15 @@ test.describe('agent events that start runs', () => {
     await page.goto(`/c/new?endpoint=agents&agent_id=${encodeURIComponent(staged.agent.id)}`);
     const first = await sendMessageAndWaitForCompletion(page, 'Hello before watching.');
     const watching = ((await first.json()) as { conversationId: string }).conversationId;
+    /** A public repository the install reads but does not hold sends no events: refused. */
+    const outside = 'example-org/public-docs#3';
+    await sendMessageAndWaitForCompletion(page, `Follow this too. E2E_WATCH:${outside}`);
+    await expect(page.getByText(`E2E watch called for ${outside}`).first()).toBeVisible();
     await sendMessageAndWaitForCompletion(page, `Follow this one. E2E_WATCH:${item}`);
     await expect(page.getByText(`E2E watch called for ${item}`).first()).toBeVisible();
     const follows = page.getByRole('list', { name: 'Pull requests this conversation follows' });
     await expect(follows).toContainText(`Watching ${item}`);
+    await expect(follows.getByRole('listitem')).toHaveCount(1);
     const conversations = await conversationIds(staged.userId);
     const replies = page.getByText(EVENT_REPLY, { exact: true });
     await expect(replies).toHaveCount(0);
