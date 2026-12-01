@@ -141,6 +141,34 @@ describe('MCPServerPage', () => {
     expect(onLeave).not.toHaveBeenCalled();
   });
 
+  it('goes where a save-and-leave asked once the redirect dialog of a new OAuth server closes', async () => {
+    mockCreate.mockResolvedValue({ serverName: 'docs' });
+    let guard: ((go: () => void) => void) | null = null;
+    function ReadGuard() {
+      guard = useAtomValue(leaveGuardAtom);
+      return null;
+    }
+    const onLeave = jest.fn();
+    render(
+      <MemoryRouter>
+        <MCPServerPage serverName={null} servers={[server]} isLoading={false} onLeave={onLeave} />
+        <ReadGuard />
+      </MemoryRouter>,
+    );
+    await userEvent.type(screen.getByLabelText(/com_ui_mcp_url/), 'https://docs.example.com');
+    await userEvent.click(screen.getByRole('checkbox', { name: /com_ui_trust_app/ }));
+    await userEvent.click(screen.getByRole('radio', { name: 'OAuth' }));
+    await userEvent.type(screen.getByLabelText(/com_ui_client_id/), 'client');
+    const go = jest.fn();
+    act(() => guard?.(go));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_done' }));
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(onLeave).not.toHaveBeenCalled();
+  });
+
   it('locks the fields while a new server is being created', async () => {
     let finish: (value: unknown) => void = () => undefined;
     mockCreate.mockImplementationOnce(

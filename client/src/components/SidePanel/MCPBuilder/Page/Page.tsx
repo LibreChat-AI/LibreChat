@@ -96,12 +96,17 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
   /** What the last save sent, so edits typed while it ran stay unsaved after it lands. */
   const submitted = useRef<MCPServerFormData | null>(null);
   const [createdServer, setCreatedServer] = useState<string | null>(null);
+  /** Where to go once the redirect dialog of a new OAuth server closes: a move the save was
+   *  asked for, kept past the submit that clears its queue, or back to the list. */
+  const afterRedirect = useRef<() => void>(onLeave);
   const canShare = useMCPShare(server);
 
   const formHook = useMCPServerForm({
     server,
     onSuccess: (name, isOAuth) => {
       if (isOAuth) {
+        afterRedirect.current = afterSave.current ?? onLeave;
+        afterSave.current = null;
         setCreatedServer(name);
         return;
       }
@@ -261,7 +266,7 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
           thumb={true}
         />
       </SaveBar>
-      <RedirectDialog serverName={createdServer} onClose={onLeave} />
+      <RedirectDialog serverName={createdServer} onClose={() => afterRedirect.current()} />
     </FormProvider>
   );
 }
