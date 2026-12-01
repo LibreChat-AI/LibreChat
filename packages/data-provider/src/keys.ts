@@ -223,6 +223,8 @@ export enum MutationKeys {
   rotateAgentEventSource = 'rotateAgentEventSource',
   retireAgentEventSource = 'retireAgentEventSource',
   removeAgentEventSource = 'removeAgentEventSource',
+  createAgentEventToken = 'createAgentEventToken',
+  removeAgentEventToken = 'removeAgentEventToken',
   requeueAgentEventDeadLetter = 'requeueAgentEventDeadLetter',
   dismissAgentEventDeadLetter = 'dismissAgentEventDeadLetter',
   deleteAgentApiKey = 'deleteAgentApiKey',

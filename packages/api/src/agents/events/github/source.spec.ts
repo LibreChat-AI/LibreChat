@@ -22,7 +22,15 @@ function open(id: string, answer: (url: string, init?: RequestInit) => Response)
     return answer(input, init);
   };
   const source = openGitHub(
-    { app: { id, key: KEY, host: 'github.com', timeoutMs: 10_000 }, secret: 's', accessTtlMs: 0 },
+    {
+      app: { id, key: KEY, host: 'github.com', timeoutMs: 10_000 },
+      secret: 's',
+      accessTtlMs: 0,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: true,
+      hookPages: 10,
+    },
     { fetch, now: () => START },
   );
   return { source, calls };
@@ -72,6 +80,41 @@ describe("the GitHub source's own comments", () => {
     up = true;
     await expect(source.own?.('4400', comment('app:123456'))).resolves.toBe(true);
     await expect(source.own?.('4400', comment('app:999'))).resolves.toBe(false);
+  });
+});
+
+describe("a token connection's own comments", () => {
+  const TOKEN_CONNECTION = 'conn_00000000-0000-4000-8000-000000000001';
+
+  it("takes the deployment's app as its own through a token connection's webhook too, and no person", async () => {
+    const { source } = open('123456', () => Response.json({}));
+    // The app's reply on a repository a token connection also hears wakes no agent there.
+    await expect(source.own?.(TOKEN_CONNECTION, comment('app:123456'))).resolves.toBe(true);
+    // The token's own account is a person: what they write is theirs, never the deployment's,
+    // since nothing is posted in a token's name.
+    await expect(source.own?.(TOKEN_CONNECTION, comment('user:5103'))).resolves.toBe(false);
+    await expect(source.own?.(TOKEN_CONNECTION, comment('app:999'))).resolves.toBe(false);
+  });
+
+  it("drops an app's comment it cannot tell from its own, since a token's webhook is never delivered again", async () => {
+    const { source } = open('Iv1.example', () => Response.json({}, { status: 502 }));
+    await expect(source.own?.(TOKEN_CONNECTION, comment('app:123456'))).resolves.toBe(true);
+    // An install's delivery still fails, to be asked for again.
+    await expect(source.own?.('4400', comment('app:123456'))).rejects.toBeInstanceOf(ProviderError);
+  });
+
+  it("has no own comments without an app, and posts no reply in a token connection's name", async () => {
+    const tokenOnly = openGitHub(
+      { accessTtlMs: 0, host: 'github.com', timeoutMs: 10_000, tokens: true, hookPages: 10 },
+      { fetch: async () => Response.json({}) },
+    );
+    await expect(tokenOnly.own?.(TOKEN_CONNECTION, comment('app:123456'))).resolves.toBe(false);
+    expect(tokenOnly.reply).toBeUndefined();
+    const { source, calls } = open('123456', () => Response.json({ id: 1 }, { status: 201 }));
+    await expect(
+      source.reply?.post(TOKEN_CONNECTION, { item: 'github:pr:7001#42' }, 'x', 'k', 'answer'),
+    ).resolves.toEqual({ ok: false, code: 'invalid' });
+    expect(calls).toEqual([]);
   });
 });
 

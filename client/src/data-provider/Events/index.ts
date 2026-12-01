@@ -4,6 +4,7 @@ import type {
   SubscriptionTestResult,
   EventActivityPage,
   EventSourceCreateRequest,
+  ConnectionTokenRequest,
   ConnectionBindRequest,
   DeadLetterParams,
   InstallProvider,
@@ -383,6 +384,37 @@ export function useEventSetupMutations() {
     { onSettled: refresh },
   );
   return { install, mark, remove };
+}
+
+/**
+ * Adding a GitHub token connection sends the token. The mutation keeps nothing once it settles
+ * (`cacheTime: 0`), and the form resets it, so the token is held no longer than it is typed.
+ */
+export function useEventTokenMutations() {
+  const queryClient = useQueryClient();
+  const refresh = () => refreshConnections(queryClient);
+  const create = useMutation(
+    [MutationKeys.createAgentEventToken],
+    (payload: ConnectionTokenRequest) => dataService.createAgentEventTokenConnection(payload),
+    { onSettled: refresh, cacheTime: 0 },
+  );
+  const remove = useMutation(
+    [MutationKeys.removeAgentEventToken],
+    (id: string) => dataService.removeAgentEventTokenConnection(id),
+    { onSettled: refresh },
+  );
+  /** Drops every settled add, and the token it sent, from the page and the mutation cache. */
+  const forget = () => {
+    create.reset();
+    const cache = queryClient.getMutationCache();
+    for (const held of cache.findAll({
+      mutationKey: [MutationKeys.createAgentEventToken],
+      exact: true,
+    })) {
+      if (held.state.status !== 'loading') cache.remove(held);
+    }
+  };
+  return { create, remove, forget };
 }
 
 /** The tenant's webhook sources. None of them carries a secret. Needs `read:events`. */

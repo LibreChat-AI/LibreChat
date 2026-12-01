@@ -111,6 +111,12 @@ export type Subscriptions = {
    * reads the connection's own tenant whatever scope the caller is in.
    */
   count: (connection: Pick<Connection, 'id' | 'tenantId'>) => Promise<number>;
+  /**
+   * Every enabled subscription on a connection, whatever it listens for: what a token
+   * connection's webhooks have to deliver. Like `match`, it reads the connection's own tenant
+   * whatever scope the caller is in.
+   */
+  listening: (connection: Pick<Connection, 'id' | 'tenantId'>) => Promise<Subscription[]>;
 };
 
 function view(row: SubscriptionRecord): Subscription {
@@ -280,6 +286,21 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     });
   }
 
+  async function listening(
+    connection: Pick<Connection, 'id' | 'tenantId'>,
+  ): Promise<Subscription[]> {
+    return runAsSystem(async () => {
+      const rows = await Model.find({
+        connection: connection.id,
+        enabled: true,
+        ...(connection.tenantId
+          ? { tenantId: connection.tenantId }
+          : tenantPartitionFilter('Subscription listening')),
+      }).lean<SubscriptionRecord[]>();
+      return rows.map(view);
+    });
+  }
+
   async function take(
     id: string,
     owner: string,
@@ -355,5 +376,5 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     );
   }
 
-  return { create, get, list, update, remove, purge, match, take, tally, count };
+  return { create, get, list, update, remove, purge, match, listening, take, tally, count };
 }

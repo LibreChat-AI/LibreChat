@@ -140,6 +140,10 @@ function settings(
       app: { id: '12345', key: KEY, host: 'github.com', timeoutMs: 10_000 },
       secret: GITHUB_SECRET,
       accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: false,
+      hookPages: 10,
     },
     linear: null,
     window: WINDOW_DEFAULTS,
@@ -268,10 +272,14 @@ describe('reading what an agent wrote as an item to follow', () => {
     const enterprise = settings();
     const onHost = {
       ...enterprise,
-      github: enterprise.github && {
-        ...enterprise.github,
-        app: { ...enterprise.github.app, host: 'ghe.example.com' },
-      },
+      github:
+        enterprise.github?.app == null
+          ? null
+          : {
+              ...enterprise.github,
+              host: 'ghe.example.com',
+              app: { ...enterprise.github.app, host: 'ghe.example.com' },
+            },
     };
     expect(registry.refer('https://ghe.example.com/a/b/pull/3', onHost)?.reference).toBe('a/b#3');
     expect(registry.refer('https://github.com/a/b/pull/3', onHost)).toBeNull();

@@ -1,5 +1,10 @@
 import { logger, SystemCapabilities } from '@librechat/data-schemas';
-import { Permissions, PermissionTypes, ConnectionError } from 'librechat-data-provider';
+import {
+  Permissions,
+  PermissionBits,
+  PermissionTypes,
+  ConnectionError,
+} from 'librechat-data-provider';
 import type { Connections, Subscriptions, Watches } from '@librechat/data-schemas';
 import type { ConnectionUsage, EventSetupAccess } from 'librechat-data-provider';
 import type { NextFunction, Response } from 'express';
@@ -33,6 +38,12 @@ export interface SetupDeps {
    * `manage:events`. A connection that is not answers as one that does not exist.
    */
   usable: ConnectionSharing['usable'];
+  /**
+   * What the caller may do with each connection, for one who sets events up through the agent
+   * events permission alone: they are told what removing a token connection stops only where
+   * they may remove it. Absent, only a holder of `read:events` is told any usage.
+   */
+  describe?: ConnectionSharing['describe'];
   /**
    * A role's permissions, for the agent events permission: whoever holds it lists the
    * connections and sources shared with them. Absent, only the grants list them.
@@ -133,13 +144,20 @@ export function createSetupHandlers(deps: SetupDeps): {
     }
     try {
       const found = await deps.connections.get(id);
+      const who = { id: user.id, role: user.role, tenantId: user.tenantId };
       // What a connection is used by is told only to whoever may use it: one not shared with
-      // the caller answers exactly as one that does not exist, so neither is given away.
-      const connection =
-        found != null &&
-        (await deps.usable(found, { id: user.id, role: user.role, tenantId: user.tenantId }))
-          ? found
-          : null;
+      // the caller answers exactly as one that does not exist, so neither is given away. One
+      // who sets events up without `read:events` is told only about a token connection they may
+      // remove, before they remove it.
+      const told = async (candidate: NonNullable<typeof found>): Promise<boolean> => {
+        if (await deps.has(user, SystemCapabilities.READ_EVENTS)) {
+          return deps.usable(candidate, who);
+        }
+        if (candidate.kind !== 'github_token' || deps.describe == null) return false;
+        const [access] = await deps.describe([candidate], who);
+        return ((access?.permissions ?? 0) & PermissionBits.DELETE) !== 0;
+      };
+      const connection = found != null && (await told(found)) ? found : null;
       if (connection == null) {
         return res
           .status(404)

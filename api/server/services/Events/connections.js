@@ -24,4 +24,6 @@ module.exports = createAdminConnectionHandlers({
     forget: (connection) => require('./sharing').forget(connection),
     describe: (connections, user) => require('./sharing').describe(connections, user),
   },
+  // A token connection is withdrawn; the reconcile job removes it with its webhooks.
+  withdraw: (connection) => require('./tokens').withdraw(connection),
 });

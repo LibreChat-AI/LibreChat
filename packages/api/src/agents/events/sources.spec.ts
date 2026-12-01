@@ -73,6 +73,19 @@ function build(): express.Express {
 const add = (name = 'Billing alerts', tenant = TENANT) =>
   request(app).post('/sources').set('x-tenant', tenant).send({ name });
 
+describe('the kinds a deployment allows', () => {
+  it('refuses a new webhook source where the deployment does not list the kind', async () => {
+    config = {
+      endpoints: {
+        agents: { events: { enabled: true, connections: { kinds: ['github_app'] } } },
+      },
+    };
+    const res = await add();
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe(ConnectionError.kind);
+  });
+});
+
 /** Every audit entry written, as one string, to search for what must never be in one. */
 const audited = () => JSON.stringify(audit.mock.calls);
 

@@ -19,6 +19,16 @@
  *   POST /api/v3/repositories/:id/pulls/:n/comments/:c/replies  one under a review comment
  *   POST /login/oauth/access_token                             a user token for `CODE`
  *
+ * And what a GitHub token connection asks with an account's own token (`TOKEN`):
+ *
+ *   GET    /api/v3/user                                        the account the token is
+ *   GET    /api/v3/repos/:owner/:name/hooks?per_page&page      its webhooks, paged with `Link`
+ *   POST   /api/v3/repos/:owner/:name/hooks                    makes one; 422 for an address held
+ *   PATCH  /api/v3/repos/:owner/:name/hooks/:id                changes one
+ *   DELETE /api/v3/repos/:owner/:name/hooks/:id                deletes one
+ *   GET    /__hooks                                            every webhook made, with its secret
+ *   DELETE /__hooks                                            forgets them, between scenarios
+ *
  * Everything is fixed: one app, one install on one organization, one repository it holds, one
  * public repository it only reads (so a watch on it is refused, as GitHub sends no events from a
  * repository the install does not hold), and three accounts that may push to the held one. Any other account only reads, so a scenario picks its actor by
@@ -38,6 +48,56 @@ const CODE = 'e2e-events-code';
 const API = '/api/v3';
 /** The comments posted back, oldest first, for a scenario to read through `/__comments`. */
 const comments = [];
+/** The account's own token a token connection is added with; any other is refused as GitHub does. */
+const TOKEN = 'ghp_e2eEventsAccountToken';
+const ACCOUNT_USER = { id: 5103, login: 'example-maintainer' };
+/** Webhooks made on the held repository, in order. */
+const hooks = [];
+let nextHook = 1;
+
+function hookRoute({ host, method, url, json, rest, token }) {
+  if (token !== TOKEN) {
+    return [401, { message: 'Bad credentials' }];
+  }
+  const id = rest === '' ? null : Number(rest.slice(1));
+  if (rest === '' && method === 'GET') {
+    const size = Number(url.searchParams.get('per_page') ?? '30');
+    const page = Number(url.searchParams.get('page') ?? '1');
+    const slice = hooks.slice((page - 1) * size, page * size);
+    const more = page * size < hooks.length;
+    const next = `https://${host}${url.pathname}?per_page=${size}&page=${page + 1}`;
+    return [200, slice, more ? { link: `<${next}>; rel="next"` } : {}];
+  }
+  if (rest === '' && method === 'POST') {
+    const address = json?.config?.url;
+    if (hooks.some((hook) => hook.config.url === address)) {
+      return [422, { message: 'Validation Failed', errors: [{ message: 'Hook already exists' }] }];
+    }
+    const made = {
+      id: nextHook++,
+      active: json?.active !== false,
+      events: json?.events ?? [],
+      config: { ...json?.config },
+    };
+    hooks.push(made);
+    return [201, made];
+  }
+  const found = hooks.find((hook) => hook.id === id);
+  if (found == null) {
+    return [404, { message: 'Not Found' }];
+  }
+  if (method === 'PATCH') {
+    found.events = json?.events ?? found.events;
+    found.active = json?.active !== false;
+    found.config = { ...found.config, ...json?.config };
+    return [200, found];
+  }
+  if (method === 'DELETE') {
+    hooks.splice(hooks.indexOf(found), 1);
+    return [204, null];
+  }
+  return null;
+}
 
 function installationRoute(method, rest) {
   if (rest === '' && method === 'GET') {
@@ -65,6 +125,8 @@ function repositoryRoute(host, rest) {
         full_name: REPOSITORY.name,
         private: true,
         html_url: `https://${host}/${REPOSITORY.name}`,
+        // The account a token connection is added with administers it, so it may make webhooks.
+        permissions: { admin: true, push: true, pull: true },
       },
     ];
   }
@@ -109,8 +171,15 @@ function commentRoute(rest, raw) {
  * The answer to one request as `[status, body]`, or `null` when it is not the app's to answer.
  * `form` is the parsed body of a form post, when there was one; `raw` is the body as sent.
  */
-function appRoute({ host, method, url, form, raw }) {
+function appRoute({ host, method, url, form, json, raw, token }) {
   const path = url.pathname;
+  if (path === '/__hooks') {
+    if (method === 'DELETE') {
+      hooks.length = 0;
+      return [200, { ok: true }];
+    }
+    return method === 'GET' ? [200, hooks] : null;
+  }
   if (path === '/login/oauth/access_token' && method === 'POST') {
     return form?.get('code') === CODE
       ? [200, { access_token: 'ghu_e2eEventsUser', token_type: 'bearer', scope: '' }]
@@ -134,6 +203,13 @@ function appRoute({ host, method, url, form, raw }) {
   }
   if (rest === `/user/memberships/orgs/${ACCOUNT.login}` && method === 'GET') {
     return [200, { state: 'active', role: 'admin', organization: ACCOUNT }];
+  }
+  if (rest === '/user' && method === 'GET') {
+    return token === TOKEN ? [200, ACCOUNT_USER] : [401, { message: 'Bad credentials' }];
+  }
+  const hooksPath = `/repos/${REPOSITORY.name}/hooks`;
+  if (rest === hooksPath || rest.startsWith(`${hooksPath}/`)) {
+    return hookRoute({ host, method, url, json, rest: rest.slice(hooksPath.length), token });
   }
   const install = `/app/installations/${INSTALLATION}`;
   if (rest.startsWith(install)) {
@@ -160,4 +236,5 @@ module.exports = {
   OUTSIDE,
   WRITERS,
   CODE,
+  TOKEN,
 };
