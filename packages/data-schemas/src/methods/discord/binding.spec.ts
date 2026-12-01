@@ -118,6 +118,11 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
       });
       await expect(storage.assign(winner)).resolves.toEqual({ ok: false, code: 'binding_changed' });
       await expect(storage.read(winner)).resolves.toBeNull();
+      const observed = await storage.revision(winner);
+      expect(observed).toBe(removal.operationId);
+      await expect(
+        storage.assign({ ...assignment(), expectedRevision: observed ?? undefined }),
+      ).resolves.toMatchObject({ ok: true });
     }));
 
   it('hides an interrupted first publication and allows retry with the same operation', () =>

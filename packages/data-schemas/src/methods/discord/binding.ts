@@ -73,6 +73,11 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
   }
 
   return {
+    /** Management reads the slot revision even after revocation to fence its next assignment. */
+    async revision(input: Destination): Promise<string | null> {
+      const row = await bindings.findOne(key(input)).select('revision').read('primary').lean();
+      return row?.revision ?? null;
+    },
     async read(input: Destination, expectedRevision?: string): Promise<Grant | null> {
       const partition = key(input);
       if (expectedRevision != null) z.uuid().parse(expectedRevision);
