@@ -66,6 +66,18 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         async () => true,
       );
       if (!accepted) throw new Error('expected accepted ticket');
+      const retry = {
+        ...input,
+        revision: issued.revision,
+        userId,
+        label: 'Display label',
+        confirmationHash,
+      };
+      expect((await storage.accept(retry, async () => true))?.revision).toBe(accepted.revision);
+      expect(await storage.accept(retry, async () => false)).toBeNull();
+      expect(
+        await storage.accept({ ...retry, revision: randomUUID() }, async () => true),
+      ).toBeNull();
       expect((await storage.actor(scope))?.state).toBe('accepted');
       const confirm = {
         referenceHash: confirmationHash,
