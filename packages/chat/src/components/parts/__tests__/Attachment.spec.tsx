@@ -271,7 +271,10 @@ describe('Attachment preview routing', () => {
 
   it('downloads a non-previewable download-fallback file', () => {
     renderPreviewRow(
-      fallback({ filename: 'archive.zip', filepath: '/api/files/code/download/session-1/output-2' }),
+      fallback({
+        filename: 'archive.zip',
+        filepath: '/api/files/code/download/session-1/output-2',
+      }),
     );
     fireEvent.click(screen.getByRole('button', { name: 'archive.zip' }));
     expect(download).toHaveBeenCalledTimes(1);
