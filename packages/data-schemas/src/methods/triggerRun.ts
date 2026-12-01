@@ -1298,11 +1298,27 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   async function stopped(ref: TriggerRunRef, outcome: 'stopped' | 'released'): Promise<void> {
     const at = where(ref);
     if (at == null) return;
+    if (outcome === 'stopped') {
+      await Run().updateOne(
+        { ...at, 'reply.state': 'stopping' },
+        { $set: { 'reply.state': 'sent', 'reply.code': 'stopped', 'reply.at': new Date() } },
+        { timestamps: false },
+      );
+      return;
+    }
+    // A run that ended while the stop held its reply was accounted for with nothing to post: it
+    // goes back to the sweep, whose accounting posts the reply now handed back.
+    const released = await Run()
+      .findOneAndUpdate(
+        { ...at, 'reply.state': 'stopping' },
+        { $unset: { 'reply.state': 1, 'reply.at': 1 } },
+        { new: true, timestamps: false, projection: { status: 1 } },
+      )
+      .lean<Pick<IScheduleRun, 'status'>>();
+    if (released == null || ACTIVE_RUN_STATUSES.includes(released.status)) return;
     await Run().updateOne(
-      { ...at, 'reply.state': 'stopping' },
-      outcome === 'stopped'
-        ? { $set: { 'reply.state': 'sent', 'reply.code': 'stopped', 'reply.at': new Date() } }
-        : { $unset: { 'reply.state': 1, 'reply.at': 1 } },
+      { ...at, status: { $nin: ACTIVE_RUN_STATUSES } },
+      { $set: { bookkept: false } },
       { timestamps: false },
     );
   }

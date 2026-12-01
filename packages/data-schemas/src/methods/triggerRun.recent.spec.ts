@@ -295,3 +295,19 @@ describe('a stop that could not end its run', () => {
     expect(await runs.answering(ref('r1'))).toMatchObject({ status: 'success' });
   });
 });
+
+describe('a stop released after its run already ended', () => {
+  it('puts the run back for the sweep, whose accounting posts its reply', async () => {
+    const session = { item: 'linear:session:s-3' };
+    await runs.reserve(ref('e1'), fired(1, { reply: session }));
+    const [claimed] = await runs.stopping(session.item);
+    // The run ends, and is accounted for, while the stop holds its reply.
+    await runs.finish(ref('e1'), { status: 'success' });
+    expect(await runs.answering(ref('e1'))).toBeNull();
+    await runs.settled(ref('e1'));
+    await runs.stopped(claimed.ref, 'released');
+    const swept = await runs.stranded('subscription', new Date(Date.now() + 60_000), 10);
+    expect(swept.map(({ ref: found }) => found.delivery.key)).toContain('e1');
+    expect(await runs.answering(ref('e1'))).toMatchObject({ status: 'success' });
+  });
+});
