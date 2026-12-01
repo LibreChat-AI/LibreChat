@@ -26,11 +26,12 @@ import { useChatProjectNames } from '~/components/SidePanel/Schedules/useSchedul
 import { ActivityFeed, ActivityList } from '~/components/SidePanel/Agents/Events/Activity';
 import { useClockFormat, useHasAccess, useLocalize, useAuthContext } from '~/hooks';
 import ScheduleCard from '~/components/SidePanel/Schedules/ScheduleCard';
+import { useSchedulesQuery, useGetStartupConfig } from '~/data-provider';
 import EventCard from '~/components/SidePanel/Agents/Events/EventCard';
+import { schedulesEnabled } from '~/hooks/Nav/useSideNavLinks';
 import { sourceLabels } from '~/components/Events/Provider';
 import Connections from '~/components/Events/Connections';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
-import { useSchedulesQuery } from '~/data-provider';
 import Letters from '~/components/Events/Letters';
 import Sources from '~/components/Events/Sources';
 import Create, { providersOf } from './Create';
@@ -116,16 +117,18 @@ function Automations({
   const scheduled = useMemo(() => schedules.data?.schedules ?? [], [schedules.data]);
   const choices: ConnectionChoice[] = useMemo(() => connections.data ?? [], [connections.data]);
 
-  useEffect(() => {
-    if (focus == null || subscriptions.length === 0) return;
-    const row = document.querySelector<HTMLElement>(`[data-subscription="${CSS.escape(focus)}"]`);
-    row?.scrollIntoView?.({ block: 'center' });
-    row?.focus();
-  }, [focus, subscriptions.length]);
-
   const loading =
     (canSchedules && schedules.isLoading) ||
     (canEvents && (listed.isLoading || connections.isLoading));
+
+  // Moves to a linked subscription once its row is drawn: not while the page still loads.
+  useEffect(() => {
+    if (loading || focus == null || subscriptions.length === 0) return;
+    const row = document.querySelector<HTMLElement>(`[data-subscription="${CSS.escape(focus)}"]`);
+    row?.scrollIntoView?.({ block: 'center' });
+    row?.focus();
+  }, [loading, focus, subscriptions.length]);
+
   if (loading) return <Loading />;
 
   const providerOf = (subscription: Subscription) =>
@@ -157,7 +160,8 @@ function Automations({
       shownSchedules.some((schedule) => schedule.agent_id === id) ||
       shownSubscriptions.some((subscription) => subscription.agentId === id),
   );
-  const failed = (canSchedules && schedules.isError) || (canEvents && listed.isError);
+  const failed =
+    (canSchedules && schedules.isError) || (canEvents && (listed.isError || connections.isError));
 
   return (
     <div className="flex flex-col gap-4">
@@ -203,10 +207,13 @@ function Automations({
       </div>
       {failed && (
         <Failed
-          busy={schedules.isFetching || listed.isFetching}
+          busy={schedules.isFetching || listed.isFetching || connections.isFetching}
           onRetry={() => {
             if (canSchedules) void schedules.refetch();
-            if (canEvents) void listed.refetch();
+            if (canEvents) {
+              void listed.refetch();
+              void connections.refetch();
+            }
           }}
         />
       )}
@@ -293,10 +300,13 @@ export default function AutomationsBody() {
   const hour12 = useClockFormat();
   const { isAuthenticated } = useAuthContext();
   const [params, setParams] = useSearchParams();
-  const canSchedules = useHasAccess({
+  const { data: startupConfig } = useGetStartupConfig();
+  const mayUseSchedules = useHasAccess({
     permissionType: PermissionTypes.SCHEDULES,
     permission: Permissions.USE,
   });
+  // The permission defaults to granted; whether the deployment runs schedules is its own switch.
+  const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
   const canEvents = useHasAccess({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.USE,

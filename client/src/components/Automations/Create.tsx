@@ -14,6 +14,8 @@ import { useEventConnections, useAllEventSubscriptions } from '~/data-provider/E
 import ScheduleDialog from '~/components/SidePanel/Schedules/ScheduleDialog';
 import EventDialog from '~/components/SidePanel/Agents/Events/EventDialog';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
+import { schedulesEnabled } from '~/hooks/Nav/useSideNavLinks';
+import { useGetStartupConfig } from '~/data-provider';
 import { useHasAccess, useLocalize } from '~/hooks';
 
 type Trigger = 'schedule' | ConnectionProvider;
@@ -35,10 +37,13 @@ export default function Create({
   agents: { id: string; name: string }[];
 }) {
   const localize = useLocalize();
-  const canSchedule = useHasAccess({
+  const { data: startupConfig } = useGetStartupConfig();
+  const mayCreateSchedules = useHasAccess({
     permissionType: PermissionTypes.SCHEDULES,
     permission: Permissions.CREATE,
   });
+  // The permission defaults to granted; whether the deployment runs schedules is its own switch.
+  const canSchedule = mayCreateSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
   const canSubscribe = useHasAccess({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.CREATE,
@@ -77,7 +82,6 @@ export default function Create({
       ),
     ariaHasPopup: 'dialog' as const,
     hideOnClick: false,
-    ref: triggerRef,
     render: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
     onClick: () => {
       setMenuOpen(false);
@@ -97,6 +101,9 @@ export default function Create({
         setIsOpen={setMenuOpen}
         trigger={
           <Ariakit.MenuButton
+            // The menu's items unmount once it closes, so a dialog it opened hands focus back
+            // to this button, which stays.
+            ref={triggerRef}
             data-testid="automations-new"
             className="border-border-medium text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium focus-visible:ring-2 focus-visible:outline-hidden"
           >

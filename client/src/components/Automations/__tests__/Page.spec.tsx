@@ -46,6 +46,8 @@ let mockManage = false;
 let mockRead = true;
 let mockCanEvents = true;
 let mockCanChange = true;
+let mockSchedulesOn = true;
+let mockConnectionsFail = false;
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
@@ -69,6 +71,7 @@ jest.mock('~/hooks/Agents/useAgentsMap', () => () => ({
   'agent-3': { name: 'New agent' },
 }));
 jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: { interface: { schedules: mockSchedulesOn } } }),
   useSchedulesQuery: () => ({
     data: { schedules: [mockSchedule], limits: { mcpConsent: false } },
     isLoading: false,
@@ -82,9 +85,12 @@ jest.mock('~/data-provider/Events', () => ({
     isError: false,
   }),
   useEventConnections: () => ({
-    data: [{ id: 'conn_1', provider: 'github', account: 'acme', status: 'active' }],
+    data: mockConnectionsFail
+      ? undefined
+      : [{ id: 'conn_1', provider: 'github', account: 'acme', status: 'active' }],
     isLoading: false,
-    isError: false,
+    isError: mockConnectionsFail,
+    refetch: jest.fn(),
   }),
   useEventSetupAccess: () => ({
     data: { read: mockRead, manage: mockManage, use: mockCanEvents },
@@ -110,7 +116,9 @@ jest.mock('~/components/SidePanel/Schedules/ScheduleCard', () => ({
 }));
 jest.mock('~/components/SidePanel/Schedules/ScheduleDialog', () => ({
   __esModule: true,
-  default: () => <div data-testid="schedule-dialog" />,
+  default: ({ triggerRef }: { triggerRef?: { current: HTMLElement | null } }) => (
+    <div data-testid="schedule-dialog" data-returns-to={triggerRef?.current?.dataset.testid} />
+  ),
 }));
 jest.mock('~/components/SidePanel/Agents/Events/EventCard', () => ({
   __esModule: true,
@@ -147,6 +155,8 @@ beforeEach(() => {
   mockRead = true;
   mockCanEvents = true;
   mockCanChange = true;
+  mockSchedulesOn = true;
+  mockConnectionsFail = false;
 });
 
 describe('Automations', () => {
@@ -216,7 +226,31 @@ describe('Automations', () => {
     await userEvent.click(
       await screen.findByRole('menuitem', { name: 'com_ui_automations_trigger_schedule' }),
     );
-    expect(await screen.findByTestId('schedule-dialog')).toBeInTheDocument();
+    // Focus goes back to New automation, which stays, not to a menu item that unmounted.
+    expect(await screen.findByTestId('schedule-dialog')).toHaveAttribute(
+      'data-returns-to',
+      'automations-new',
+    );
+  });
+
+  it('offers no schedule where the deployment does not run schedules', async () => {
+    mockSchedulesOn = false;
+    renderPage();
+    expect(screen.queryByTestId('schedule-row')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('automations-new'));
+    expect(
+      await screen.findByRole('menuitem', { name: 'com_ui_events_provider_github' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('menuitem', { name: 'com_ui_automations_trigger_schedule' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('says the page could not be loaded when the connections could not, with a retry', () => {
+    mockConnectionsFail = true;
+    renderPage();
+    expect(screen.getByText('com_ui_automations_error')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
   });
 
   it('starts an event subscription from New automation once an agent is chosen', async () => {

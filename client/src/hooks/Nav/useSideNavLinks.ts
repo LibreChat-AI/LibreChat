@@ -47,6 +47,17 @@ const SchedulePanel = lazyWithRecovery(
 const Parameters = lazyWithRecovery(() => import('~/components/SidePanel/Parameters/Panel'));
 const MemoryPanel = lazyWithRecovery(() => import('~/components/SidePanel/Memories/MemoryPanel'));
 
+/**
+ * Whether the deployment runs schedules at all, as `getLimits` decides: absent, null and
+ * `false` are off, `true` is on, and the object form is on unless it sets `use: false`. An
+ * entry offered where this is false leads to a create or run the backend rejects.
+ */
+export function schedulesEnabled(config: Partial<TInterfaceConfig>['schedules']): boolean {
+  return (
+    config != null && config !== false && !(typeof config === 'object' && config.use === false)
+  );
+}
+
 export default function useSideNavLinks({
   hidePanel,
   keyProvided,
@@ -161,12 +172,7 @@ export default function useSideNavLinks({
     // Mirrors getLimits exactly — absent/null/`false` are all off, `true` is on, and the
     // object form is on unless it sets `use: false`. Any mismatch would show an entry
     // whose create/run operations the backend rejects.
-    const schedulesConfig = interfaceConfig.schedules;
-    const schedulesEnabled =
-      schedulesConfig != null &&
-      schedulesConfig !== false &&
-      !(typeof schedulesConfig === 'object' && schedulesConfig.use === false);
-    if (hasAccessToSchedules && schedulesEnabled) {
+    if (hasAccessToSchedules && schedulesEnabled(interfaceConfig.schedules)) {
       links.push({
         title: 'com_ui_schedules',
         label: '',
