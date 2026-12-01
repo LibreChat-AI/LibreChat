@@ -27,6 +27,7 @@ import { createCheckpointWriter } from './checkpointPublication';
 import { sharedFileIds, getMessagesUpToTarget } from './share';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
+import { PlaygroundHistoryBusy } from './playgroundHistory';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
@@ -3368,7 +3369,58 @@ export function createMessageMethods(
         await query.lean<IMessage[]>(),
         typeof filter.user === 'string' ? filter.user : undefined,
       );
-      if (witness) rows.forEach((row) => observe(row, witness));
+      if (witness) {
+        const transcript = witness.parallel && history && !options.limit && options.sort == null;
+        let marked: Set<string> | undefined;
+        for (const row of rows) {
+          if (transcript && row.playgroundSequence) (marked ??= new Set()).add(row.messageId);
+          observe(row, witness);
+        }
+        if (marked) {
+          const prior = marked;
+          witness.refresh = async (next) => {
+            const changed = await getMessages(
+              { ...filter, playgroundSequence: { $gt: 0 } },
+              select,
+              options,
+              next,
+            );
+            if (Object.keys(filter).every((key) => key === 'user' || key === 'conversationId')) {
+              const parents = new Map(rows.map((row) => [row.messageId, row.parentMessageId]));
+              const refreshed = new Set(changed.map((row) => row.messageId));
+              for (const { messageId, parentMessageId: parent } of changed) {
+                if (
+                  parent &&
+                  parent !== Constants.NO_PARENT &&
+                  parents.get(messageId) !== parent &&
+                  (!parents.has(parent) || prior.has(parent)) &&
+                  !refreshed.has(parent)
+                ) {
+                  // A concurrent ordinary send created this unsequenced parent after the parallel read.
+                  throw new PlaygroundHistoryBusy();
+                }
+              }
+            }
+            const replacements = new Map(changed.map((row) => [row.messageId, row]));
+            let kept = 0;
+            for (const row of rows) {
+              const replacement = replacements.get(row.messageId);
+              if (replacement) {
+                rows[kept++] = replacement;
+                replacements.delete(row.messageId);
+              } else if (!prior.has(row.messageId)) {
+                rows[kept++] = row;
+              }
+            }
+            rows.length = kept;
+            for (const row of replacements.values()) rows.push(row);
+            if (replacements.size)
+              rows.sort(
+                (a, b) => Number(a.createdAt ?? -Infinity) - Number(b.createdAt ?? -Infinity),
+              );
+          };
+        }
+      }
       if (history) rows.forEach(redactCheckpoint);
       return rows;
     } catch (err) {

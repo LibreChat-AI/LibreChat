@@ -1,11 +1,11 @@
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { playgroundHistory, PlaygroundHistoryBusy } from './playgroundHistory';
 import { createMessageMethods, CLIENT_MESSAGE_SELECT } from './message';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 import { playgroundPublication } from './playgroundPublication';
 import { createSharedLinkModel } from '~/models/sharedLink';
 import { createConversationModel } from '~/models/convo';
-import { playgroundHistory } from './playgroundHistory';
 import { tenantStorage } from '~/config/tenantContext';
 import { createMessageModel } from '~/models/message';
 import { playgroundStage } from './playgroundStage';
@@ -337,6 +337,63 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
       conversation.mockRestore();
     }
   });
+
+  it.each([false, true])(
+    'refreshes only sequenced rows across publication (concurrent ordinary parent=%s)',
+    async (missing) => {
+      await Message.insertMany([
+        { ...scope, messageId: 'parent' },
+        { ...scope, messageId: 'child', parentMessageId: 'parent' },
+        { ...scope, messageId: 'manual', parentMessageId: 'parent', playgroundSequence: 1 },
+      ]);
+      const methods = createMessageMethods(instance, {
+        readPlaygroundHistory: (target, load, options) =>
+          history.read(
+            target,
+            async (witness) => {
+              const value = await load(witness);
+              if (witness?.parallel) {
+                if (missing) {
+                  await Message.create({ ...scope, messageId: 'new-parent' });
+                  await Message.create({
+                    ...scope,
+                    messageId: 'new-manual',
+                    parentMessageId: 'new-parent',
+                    playgroundSequence: 1,
+                  });
+                }
+                await Message.updateOne(
+                  { ...scope, messageId: 'child' },
+                  {
+                    $set: { parentMessageId: 'manual', playgroundSequence: 1 },
+                  },
+                );
+              }
+              return value;
+            },
+            { ...options, enabled: false },
+          ),
+      });
+      const query = jest.spyOn(Message, 'find');
+      try {
+        const pending = methods.getMessages(scope, CLIENT_MESSAGE_SELECT, {
+          ownership: Promise.resolve({ playgroundSequence: 1 }),
+        });
+        if (missing) {
+          await expect(pending).rejects.toBeInstanceOf(PlaygroundHistoryBusy);
+        } else {
+          const result = await pending;
+          expect(result.map((row) => row.messageId).sort()).toEqual(['child', 'manual', 'parent']);
+          expect(result.find((row) => row.messageId === 'child')?.parentMessageId).toBe('manual');
+        }
+        expect(query).toHaveBeenCalledTimes(2);
+        expect(query).toHaveBeenNthCalledWith(1, scope);
+        expect(query).toHaveBeenNthCalledWith(2, { ...scope, playgroundSequence: { $gt: 0 } });
+      } finally {
+        query.mockRestore();
+      }
+    },
+  );
 
   it('returns one coherent revision across publication and deduplicates an insertion retry', async () => {
     await Message.create({ ...scope, messageId: 'parent' });

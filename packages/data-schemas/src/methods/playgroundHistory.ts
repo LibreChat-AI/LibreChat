@@ -33,7 +33,12 @@ export type PublicationView = Pick<
   IConversation,
   'messageHistoryRevision' | 'playgroundPublication' | 'playgroundSequence'
 >;
-export type RowWitness = { sequence: number; pending: boolean };
+export type RowWitness = {
+  sequence: number;
+  pending: boolean;
+  parallel?: boolean;
+  refresh?: (next: RowWitness) => Promise<void>;
+};
 export type PublicationRead = {
   enabled?: boolean;
   ownership?: Promise<PublicationView | null>;
@@ -289,13 +294,20 @@ export function playgroundHistory(
       // the rows whose sequence they certify. A disabled reader only probes
       // when a row actually carries a reservation or publication sequence.
       if (!options.enabled) {
-        const witness = { sequence: 0, pending: false };
+        const witness: RowWitness = { sequence: 0, pending: false, parallel: true };
         const value = await load(witness);
         const owner = await options.ownership;
         if (!owner?.playgroundPublication && !witness.pending && witness.sequence === 0) {
           return value;
         }
         before = options.ownership ? (owner ?? null) : await state(scope);
+        if (!before?.playgroundPublication && witness.refresh) {
+          // A parallel ownership read can see publication after the cursor read an old child; reload sequenced rows once.
+          const next = { sequence: 0, pending: false };
+          await witness.refresh(next);
+          if (!next.pending && next.sequence <= (before?.playgroundSequence ?? 0)) return value;
+          throw new PlaygroundHistoryBusy();
+        }
       } else {
         before = options.ownership ? await options.ownership : await state(scope);
       }
