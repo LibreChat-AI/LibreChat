@@ -14,6 +14,7 @@ import type { DuplicateKeyError } from './triggerRun';
 import { createTriggerRuns, ACTIVE_RUN_STATUSES, DUPLICATE_KEY } from './triggerRun';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { holdFiles, holdScope } from './fileHolds';
 import { unchangedRunGrant } from './runGrant';
 
 /**
@@ -321,7 +322,14 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     await createIndexesWithRetry(ScheduleRun());
   }
 
+  /** A schedule runs for as long as it lives, so the files it attaches are held as a permanent chat's are. */
+  const hold = async (user: unknown, ids: unknown): Promise<void> => {
+    if (user == null || !Array.isArray(ids)) return;
+    await holdFiles(mongoose, ids as string[], holdScope(String(user)), {});
+  };
+
   async function createSchedule(data: Partial<ISchedule>): Promise<ISchedule> {
+    await hold(data.user, data.file_ids);
     const doc = await Schedule().create(data);
     return doc.toObject();
   }
@@ -338,6 +346,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     maxPerUser: number,
   ): Promise<ISchedule | 'limit'> {
     const userId = data.user;
+    let held = false;
     // Bound the retries by maxPerUser+1: each collision advances to a distinct
     // slot, so a caller can lose at most (slots occupied) races before it either
     // wins a free slot or finds every slot taken.
@@ -360,6 +369,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       }
       if (slot >= maxPerUser) {
         return 'limit';
+      }
+      if (!held) {
+        await hold(userId, data.file_ids);
+        held = true;
       }
       try {
         const doc = await Schedule().create({ ...data, slot, deleting: false });
@@ -418,6 +431,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         Object.keys(unset ?? {}).some((key) => key !== 'disabledReason'))
     )
       throw new Error('Consent continuity is limited to activation state');
+    await hold(userId, update.file_ids);
     const filter = {
       id,
       user: userId,
