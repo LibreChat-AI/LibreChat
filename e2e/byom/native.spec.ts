@@ -234,6 +234,9 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     const { conversationId } = (await admitted.json()) as { conversationId: string };
     if (decision) {
       const reviewPanel = page.locator('#pending-tool-approval-panel');
+      if (operation.startsWith('secondary')) {
+        await expect(reviewPanel.getByText('librechat', { exact: true })).toBeVisible();
+      }
       await expect(reviewPanel).toBeVisible({ timeout: 30_000 });
       /** The side effect must not occur before the user has decided. */
       if (operation === 'create')

@@ -12,6 +12,7 @@ export interface ApprovalPreview {
   toolName: string;
   description?: string;
   target?: string;
+  workspace?: string;
   body: string;
   truncated: boolean;
 }
@@ -135,11 +136,16 @@ export function buildApprovalPreview(
   }
 
   const totalBudget = Math.max(0, maxChars);
+  const workspace = request.source === 'librechat_code' ? stringField(parsed, 'workspace') : '';
   const boundedToolName = boundApprovalLabel(
     request.name,
     Math.min(MAX_TOOL_NAME_CHARS, totalBudget),
   );
   let remainingBudget = Math.max(0, totalBudget - boundedToolName.label.length);
+  const boundedWorkspace = workspace
+    ? boundApprovalLabel(workspace, Math.min(MAX_TARGET_CHARS, remainingBudget))
+    : undefined;
+  remainingBudget = Math.max(0, remainingBudget - (boundedWorkspace?.label.length ?? 0));
   const boundedDescription =
     request.description == null
       ? undefined
@@ -156,10 +162,12 @@ export function buildApprovalPreview(
     toolName: boundedToolName.label,
     description: boundedDescription?.label,
     target: boundedTarget?.label,
+    ...(boundedWorkspace?.label && { workspace: boundedWorkspace.label }),
     body: boundedBody.body,
     truncated:
       boundedBody.truncated ||
       boundedTarget?.truncated === true ||
+      boundedWorkspace?.truncated === true ||
       boundedDescription?.truncated === true ||
       boundedToolName.truncated,
   };
@@ -176,6 +184,7 @@ export function buildApprovalPreviews(requests: Agents.ToolApprovalRequest[]): A
         preview.body.length -
         preview.toolName.length -
         (preview.description?.length ?? 0) -
+        (preview.workspace?.length ?? 0) -
         (preview.target?.length ?? 0),
     );
     return preview;

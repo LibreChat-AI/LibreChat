@@ -1,6 +1,6 @@
 import { Fragment, useId, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { cn, TooltipAnchor, disabledFillClasses } from '@librechat/client';
+import { cn, DropdownPopup, TooltipAnchor, disabledFillClasses } from '@librechat/client';
 import {
   MAX_ADDITIONAL_CODE_WORKSPACES,
   isCodeWorkspaceCheckoutAvailable,
@@ -572,6 +572,7 @@ export default function CodeWorkspaceMenu({
   const machineMenuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
   const machineMenuOpen = machineMenuStore.useState('open');
   const [machineId, setMachineId] = useState<string | null>(null);
+  const [attachmentMenu, setAttachmentMenu] = useState<string | null>(null);
   const machine = workspace.machineOptions?.find(
     ({ id }) =>
       id === machineId && !workspace.environments.some(({ environment }) => environment.id === id),
@@ -870,36 +871,44 @@ export default function CodeWorkspaceMenu({
             );
           };
           return (
-            <Ariakit.MenuProvider key={environment.id} placement="top-start">
-              <Ariakit.MenuButton
-                className={chipClasses}
-                disabled={disabled || movePending}
-                aria-busy={movePending}
-                aria-label={`${localize('com_ui_code_additional_workspaces')}: ${environment.name ?? environment.id}`}
-              >
-                <Folder className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                {localize('com_ui_code_additional_workspaces_count', { 0: attached.length })}
-              </Ariakit.MenuButton>
-              <Ariakit.Menu portal gutter={8} className={menuClasses}>
-                {ids.map((id) => (
-                  <Ariakit.MenuItem
-                    key={id}
-                    className={menuItemClasses(attached.includes(id))}
-                    disabled={
-                      !attached.includes(id) && attached.length >= MAX_ADDITIONAL_CODE_WORKSPACES
-                    }
-                    onClick={() => toggle(id)}
-                  >
-                    {localize(
-                      attached.includes(id)
-                        ? 'com_ui_code_remove_workspace'
-                        : 'com_ui_code_add_workspace',
-                      { 0: names.get(id) ?? id },
-                    )}
-                  </Ariakit.MenuItem>
-                ))}
-              </Ariakit.Menu>
-            </Ariakit.MenuProvider>
+            <DropdownPopup
+              key={environment.id}
+              menuId={`${requirementsId}-attachments-${environment.id}`}
+              portal
+              focusLoop
+              unmountOnHide
+              isOpen={attachmentMenu === environment.id}
+              setIsOpen={(open) => {
+                if (open) {
+                  setAttachmentMenu(environment.id);
+                  return;
+                }
+                setAttachmentMenu((current) => (current === environment.id ? null : current));
+              }}
+              items={ids.map((id) => ({
+                id,
+                label: localize(
+                  attached.includes(id)
+                    ? 'com_ui_code_remove_workspace'
+                    : 'com_ui_code_add_workspace',
+                  { 0: names.get(id) ?? id },
+                ),
+                disabled:
+                  !attached.includes(id) && attached.length >= MAX_ADDITIONAL_CODE_WORKSPACES,
+                onClick: () => toggle(id),
+              }))}
+              trigger={
+                <Ariakit.MenuButton
+                  className={chipClasses}
+                  disabled={disabled || movePending}
+                  aria-busy={movePending}
+                  aria-label={`${localize('com_ui_code_additional_workspaces')}: ${environment.name ?? environment.id}`}
+                >
+                  <Folder className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                  {localize('com_ui_code_additional_workspaces_count', { 0: attached.length })}
+                </Ariakit.MenuButton>
+              }
+            />
           );
         });
 

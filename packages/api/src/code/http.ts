@@ -333,7 +333,7 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
   async function assertWorkspaceRegistered(
     policy: WorkerPolicy,
     selection: CodeWorkspaceSelection,
-    previousWorkspaceId?: string,
+    previous?: CodeWorkspaceSelection,
   ): Promise<void> {
     const target = selectWorkerTarget(policy, selection.environmentId);
     if (target == null) {
@@ -384,7 +384,13 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
       if (effectiveEnvironment?.configSchema?.workspaces?.allowAdditionalWorkspaces !== true) {
         throw new CodeWorkspaceSelectionError('unsupported');
       }
-      for (const id of selection.additionalWorkspaceIds) {
+      const retained = previous?.additionalWorkspaceIds ?? [];
+      const removing =
+        previous?.workspaceId === selection.workspaceId &&
+        previous.checkout === selection.checkout &&
+        selection.additionalWorkspaceIds.length < retained.length &&
+        selection.additionalWorkspaceIds.every((id) => retained.includes(id));
+      for (const id of removing ? [] : selection.additionalWorkspaceIds) {
         const additional = current.workspaces.find((workspace) => workspace.id === id);
         if (additional == null) throw new CodeWorkspaceSelectionError('missing');
         if (
@@ -399,9 +405,9 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
       }
     }
     if (
-      previousWorkspaceId != null &&
-      previousWorkspaceId !== selection.workspaceId &&
-      current.workspaces.some(({ id }) => id === previousWorkspaceId)
+      previous != null &&
+      previous.workspaceId !== selection.workspaceId &&
+      current.workspaces.some(({ id }) => id === previous.workspaceId)
     ) {
       throw new CodeWorkspaceSelectionError('locked');
     }
@@ -489,7 +495,7 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
             selection,
             conversation.codeWorkspaces?.find(
               ({ environmentId }) => environmentId === selection.environmentId,
-            )?.workspaceId,
+            ),
           ),
         ),
       );

@@ -1896,6 +1896,18 @@ describe('Conversation Operations', () => {
       const stored = (conversationId: string) =>
         methods.getConvoCodeEnvironmentDecision('user123', conversationId);
 
+      it('keeps the primary lane when attaching and detaching a secondary root', async () => {
+        const conversationId = await seedDecision({
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          laneGit: lane,
+        });
+        await moveFromStored(conversationId, [{ ...mac, additionalWorkspaceIds: ['secondary'] }]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+        await moveFromStored(conversationId, [mac]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+      });
+
       it('is cleared when the chat moves to another workspace', async () => {
         const conversationId = await seedDecision({
           codeEnvironmentMode: 'attached',

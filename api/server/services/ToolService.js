@@ -2331,7 +2331,10 @@ async function loadToolsForExecution({
     codeExecutionEnabled &&
     toolRegistry?.has(AgentConstants.BASH_TOOL) === true &&
     (codeExecutionContext.environmentType !== 'attached' ||
-      codeExecutionContext.codeWorkspace?.operations.includes('execute_command') === true);
+      codeExecutionContext.codeWorkspace?.operations.includes('execute_command') === true ||
+      codeExecutionContext.additionalCodeWorkspaces?.some(({ operations }) =>
+        operations.includes('execute_command'),
+      ) === true);
   if (isBashToolRequested && !isBashTool) {
     logger.warn(
       `[loadToolsForExecution] Skipping unregistered or unauthorized ${AgentConstants.BASH_TOOL}. ` +
@@ -2351,6 +2354,8 @@ async function loadToolsForExecution({
               authHeaders,
               baseUrl: codeExecutionContext.baseUrl,
               workspaceId: codeExecutionContext.codeWorkspace.workspaceId,
+              defaultCanExecute:
+                codeExecutionContext.codeWorkspace.operations.includes('execute_command'),
               additionalWorkspaces: codeExecutionContext.additionalCodeWorkspaces,
               workspaceInstanceId: codeExecutionContext.codeWorkspace.workspaceInstanceId,
               onLaneGit: await createLaneGitRecorder({

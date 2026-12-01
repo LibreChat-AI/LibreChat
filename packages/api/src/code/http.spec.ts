@@ -1721,6 +1721,22 @@ describe('moving a sealed conversation code-environment decision', () => {
     },
   );
 
+  test('lets the owner detach a missing root while other saved roots are missing', async () => {
+    const from = [{ ...vm, additionalWorkspaceIds: ['missing-a', 'missing-b'] }];
+    const to = [{ ...vm, additionalWorkspaceIds: ['missing-b'] }];
+    const { move, replaceDecision } = setup({
+      additionalEnabled: true,
+      stored: {
+        conversationId: 'conversation-1',
+        codeEnvironmentMode: 'attached',
+        codeWorkspaces: from,
+      },
+    });
+
+    expect((await move({ from, to })).statusCode).toBe(200);
+    expect(replaceDecision).toHaveBeenCalledWith(expect.objectContaining({ codeWorkspaces: to }));
+  });
+
   test.each([
     { checkout: 'source', enabled: false, capable: true, accepted: false },
     { checkout: 'isolated', enabled: true, capable: false, accepted: false },

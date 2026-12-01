@@ -102,7 +102,7 @@ import {
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
   HOST_FILE_AUTHORING_ARTIFACT_KEY,
-  isWorkspaceFileToolName,
+  workspaceFileOperation,
   LIST_WORKSPACE_FILES_TOOL_NAME,
   SEARCH_WORKSPACE_TOOL_NAME,
   isCodeFileToolName,
@@ -7415,7 +7415,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     }
                     let fileConfigurable = mergedConfigurable;
                     const args = tc.args as { workspace?: unknown; path?: unknown };
-                    if (isWorkspaceFileToolName(tc.name) && args?.workspace !== undefined) {
+                    if (args?.workspace !== undefined && workspaceFileOperation(tc.name)) {
                       const scope = getCodeExecutionContext(mergedConfigurable);
                       const workspace =
                         scope?.codeWorkspace?.workspaceId === args.workspace

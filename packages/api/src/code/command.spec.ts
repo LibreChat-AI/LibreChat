@@ -497,6 +497,33 @@ function commandResponse(overrides: Record<string, unknown> = {}): Response {
 }
 
 describe('createAttachedWorkspaceBashTool', () => {
+  test('runs commands on an explicitly selected writable target when the default cannot execute', async () => {
+    const fetchImpl = jest.fn(async () => commandResponse({ workspaceId: 'secondary' }));
+    const bash = createAttachedWorkspaceBashTool({
+      baseUrl: 'https://code.example.com/v1',
+      authHeaders: () => ({}),
+      workspaceId: 'project-a',
+      defaultCanExecute: false,
+      additionalWorkspaces: [
+        {
+          environmentId: 'machine',
+          workspaceId: 'secondary',
+          operations: ['execute_command'],
+        },
+      ],
+      fetchImpl,
+    });
+
+    await expect(bash.invoke({ command: 'echo ready' })).rejects.toThrow(
+      'Choose an attached workspace that can run commands',
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(bash.invoke({ command: 'echo ready', workspace: 'secondary' })).resolves.toContain(
+      'ready',
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   test('rejects an explicit workspace after its attachment is revoked', async () => {
     const fetchImpl = jest.fn(async () => commandResponse());
     const bash = createAttachedWorkspaceBashTool({

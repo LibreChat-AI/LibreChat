@@ -495,6 +495,7 @@ export function createAttachedWorkspaceBashTool({
   nativeSandbox = false,
   detachedCommands = false,
   onLaneGit,
+  defaultCanExecute = true,
   additionalWorkspaces = [],
   fetchImpl,
 }: {
@@ -505,6 +506,7 @@ export function createAttachedWorkspaceBashTool({
    *  output. It is not awaited and must not throw: a failure here never changes the result. */
   onLaneGit?: (laneGit: WorkspaceLaneGit, output: string) => void;
   additionalWorkspaces?: readonly NonNullable<CodeExecutionContext['codeWorkspace']>[];
+  defaultCanExecute?: boolean;
   workspaceInstanceId?: string;
   /** The worker runs each `.worktrees/<name>` in its own lane; a matching `cwd` is routed there. */
   linkedWorktrees?: boolean;
@@ -542,7 +544,7 @@ export function createAttachedWorkspaceBashTool({
   const schema = structuredClone(
     buildAttachedWorkspaceBashSchema(
       effectiveMaxTimeoutMs,
-      environment,
+      defaultCanExecute ? environment : undefined,
       linkedWorktrees,
       effectiveDefaultTimeoutMs,
     ),
@@ -553,12 +555,12 @@ export function createAttachedWorkspaceBashTool({
   if (targets.length) {
     Object.assign(schema.properties ?? {}, {
       workspace: workspaceTargetParameter([
-        workspaceId,
+        ...(defaultCanExecute ? [workspaceId] : []),
         ...targets.map((target) => target.workspaceId),
       ]),
     });
   }
-  const actions = environment?.actions ?? [];
+  const actions = defaultCanExecute ? (environment?.actions ?? []) : [];
   const bashTool = tool(
     async (
       rawInput: {
@@ -578,6 +580,9 @@ export function createAttachedWorkspaceBashTool({
           : targets.find((workspace) => workspace.workspaceId === rawInput.workspace);
       if (rawInput.workspace != null && rawInput.workspace !== workspaceId && !target) {
         throw new Error('The requested workspace is no longer attached or cannot run commands.');
+      }
+      if (!target && !defaultCanExecute) {
+        throw new Error('Choose an attached workspace that can run commands.');
       }
       const action = rawInput.environmentAction;
       if (target && action !== undefined) {
