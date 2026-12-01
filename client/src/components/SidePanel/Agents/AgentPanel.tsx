@@ -39,6 +39,7 @@ import {
   createProviderOption,
   getAvailableAgentSelection,
   getDefaultAgentFormValues,
+  getInitialAgentSelection,
 } from '~/utils';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
@@ -771,13 +772,14 @@ export default function AgentPanel() {
       return;
     }
 
+    const initialSelection = getInitialAgentSelection(storedSelection, providerEndpoints, models);
     const selectedModel = getValues('model') ?? '';
 
-    if (storedSelection.provider !== selectedProvider) {
-      setValue('provider', createProviderOption(storedSelection.provider));
+    if (initialSelection.provider !== selectedProvider) {
+      setValue('provider', createProviderOption(initialSelection.provider));
     }
-    if (storedSelection.model !== selectedModel) {
-      setValue('model', storedSelection.model);
+    if (initialSelection.model !== selectedModel) {
+      setValue('model', initialSelection.model);
     }
   }, [
     current_agent_id,

@@ -1,4 +1,8 @@
-import { getAvailableAgentSelection, getAvailableModelSelection } from './agentModelSelection';
+import {
+  getInitialAgentSelection,
+  getAvailableAgentSelection,
+  getAvailableModelSelection,
+} from './agentModelSelection';
 
 describe('getAvailableModelSelection', () => {
   it('returns an empty value when a saved model is unavailable', () => {
@@ -58,5 +62,31 @@ describe('getAvailableAgentSelection', () => {
         models,
       }),
     ).toEqual({ provider: 'bedrock', model: '' });
+  });
+});
+
+describe('getInitialAgentSelection', () => {
+  const provider = 'Custom Provider';
+  const empty = { provider: '', model: '' };
+  const models = { [provider]: ['first-model', 'remembered-model'] };
+
+  it('defaults a new agent to the first model of the only provider', () => {
+    expect(getInitialAgentSelection(empty, [provider], models)).toEqual({
+      provider,
+      model: 'first-model',
+    });
+  });
+
+  it('keeps the remembered selection', () => {
+    const stored = { provider, model: 'remembered-model' };
+    expect(getInitialAgentSelection(stored, [provider], models)).toEqual(stored);
+  });
+
+  it('does not infer a sole provider from a partially loaded catalog', () => {
+    expect(getInitialAgentSelection(empty, [provider, 'Other Provider'], models)).toEqual(empty);
+  });
+
+  it.each([undefined, []])('waits for a usable catalog for the only provider (%j)', (catalog) => {
+    expect(getInitialAgentSelection(empty, [provider], { [provider]: catalog })).toEqual(empty);
   });
 });
