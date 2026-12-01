@@ -11,6 +11,8 @@ import type {
   DiscordInstallError,
 } from '@librechat/data-schemas';
 import type {
+  DiscordApplicationsPage,
+  DiscordGuildsPage,
   DiscordBindingChange,
   DiscordBindingTarget,
   DiscordBindingStatus,
@@ -200,7 +202,8 @@ export function createDiscordManagementService(deps: {
         });
         if (!checked.ok) return failure(checked.error.code);
         if (!(await allowed(principal, agentId))) return failure('forbidden');
-        if (!(await settings()).enabled) return failure('not_configured');
+        const config = await settings();
+        if (!config.enabled) return failure('not_configured');
         const observed = await deps.bindings.revision(destination);
         if (input.expectedRevision && input.expectedRevision !== observed)
           return failure('binding_changed');
@@ -226,22 +229,30 @@ export function createDiscordManagementService(deps: {
           installationRevision: guild.revision,
           operationId: randomUUID(),
         };
-        const result = observed
-          ? await deps.bindings.replace({ ...assignment, expectedRevision: observed })
-          : await deps.bindings.assign(assignment);
+        const result = await deps.bindings.assign({
+          ...assignment,
+          expectedRevision: observed ?? undefined,
+          claimTtlMs: config.applicationClaimTtlMs,
+        });
         return result.ok
           ? { ok: true, value: { revision: result.revision } }
           : failure(result.code);
       });
     },
-    applications(principal: DiscordManagementPrincipal, cursor?: string) {
+    applications(
+      principal: DiscordManagementPrincipal,
+      cursor?: string,
+    ): Promise<DiscordManagementResult<Omit<DiscordApplicationsPage, 'setup'>>> {
       return protect(async () => {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.applications(cursor, deps.pageSize);
         return { ok: true, value: { applications: page.items, next: page.next } };
       });
     },
-    guilds(principal: DiscordManagementPrincipal, cursor?: string) {
+    guilds(
+      principal: DiscordManagementPrincipal,
+      cursor?: string,
+    ): Promise<DiscordManagementResult<DiscordGuildsPage>> {
       return protect(async () => {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.guilds(cursor, deps.pageSize);

@@ -196,6 +196,48 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
       ).resolves.toMatchObject({ ok: true });
     }));
 
+  it.each(['expiry', 'supersession'])(
+    'preserves the visible revision during replacement %s',
+    (race) =>
+      tenant(async () => {
+        const first = assignment();
+        const saved = await storage.assign(first);
+        if (!saved.ok) throw Error(saved.code);
+        const next = { ...assignment(), expectedRevision: first.operationId, agentId: 'staged' };
+        const model = createBindingModel(db);
+        const stage = jest.spyOn(model, 'updateOne').mockImplementationOnce((...args) => {
+          stage.mockRestore();
+          return model.updateOne(...args).post(async () => {
+            expect(await storage.read(first)).toMatchObject({ token: first.operationId });
+            expect(await storage.revision(first)).toBe(first.operationId);
+            if (race === 'expiry') {
+              await model.updateOne(
+                { 'pending.token': next.operationId },
+                {
+                  $set: { 'pending.expiresAt': new Date(0) },
+                },
+              );
+            } else {
+              const winner = { ...next, operationId: randomUUID(), agentId: 'winner' };
+              expect(await storage.assign(winner)).toEqual({
+                ok: true,
+                revision: winner.operationId,
+              });
+            }
+          });
+        });
+        await expect(storage.assign(next)).resolves.toEqual({ ok: false, code: 'binding_changed' });
+        await expect(storage.read(first)).resolves.toMatchObject({
+          agentId: race === 'expiry' ? first.agentId : 'winner',
+        });
+        if (race === 'expiry') {
+          await expect(
+            storage.assign({ ...next, operationId: randomUUID() }),
+          ).resolves.toMatchObject({ ok: true });
+        }
+      }),
+  );
+
   it('cancels a replacement that resumes between the erasure sweeps', () =>
     tenant(async () => {
       const first = { ...assignment(), actorId: installer };
