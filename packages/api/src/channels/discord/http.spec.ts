@@ -4,9 +4,12 @@ import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
+import { ResourceType, PrincipalType, PermissionBits } from 'librechat-data-provider';
 import {
   createModels,
+  createMethods,
   createDiscordDirectoryStorage,
+  createDiscordBindingStorage,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   createDiscordInstallStorage,
@@ -185,12 +188,15 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       return new Response(JSON.stringify(payloads[path]));
     });
 
+    const methods = createMethods(db);
     const handlers = createDiscordManagementRuntime({
+      bindings: createDiscordBindingStorage(db),
       directory: createDiscordDirectoryStorage(db),
       applications: createDiscordApplicationStorage(db),
       guilds: createDiscordGuildStorage(db),
       states: createDiscordInstallStorage(db),
       browserSessions: createDiscordBrowserSessionStorage(db),
+      access: methods,
       readSettings: async () => settings,
       sessionSecret: secret,
       publicBaseUrl,
@@ -231,6 +237,9 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       tenantStorage.run({ tenantId }, () => next());
     });
     const origin = createSameOriginGuard({ trustedOrigins: [publicBaseUrl, clientBaseUrl] });
+    app.get(`${base}/agents/:agentId/binding`, handlers.binding);
+    app.put(`${base}/agents/:agentId/binding`, origin, handlers.bind);
+    app.delete(`${base}/agents/:agentId/binding`, origin, handlers.unbind);
     app.get(`${base}/apps`, handlers.applications);
     app.get(`${base}/guilds`, handlers.guilds);
     app.delete(`${base}/guilds/:installationId`, origin, handlers.disconnect);
@@ -537,6 +546,102 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     await get('/apps').expect(403);
     await remove(guild.revision).expect(403);
     expect(providerFetch).not.toHaveBeenCalled();
+  });
+
+  it('requires live agent SHARE, installation management and resolved VIEW_CHANNEL to bind', async () => {
+    const flow = await connect();
+    await callback(flow.state, flow.cookies).expect(302);
+    const get = (path: string) =>
+      request(app)
+        .get(base + path)
+        .set('Authorization', 'Bearer admin');
+    const guild = (await get('/guilds').expect(200)).body.guilds[0];
+    const application = (await get('/apps').expect(200)).body.applications[0];
+    const agent = new mongoose.Types.ObjectId();
+    const id = 'agent_' + agent;
+    await models.Agent.collection.insertOne({ _id: agent, id, tenantId });
+    const acl = {
+      tenantId,
+      principalType: PrincipalType.USER,
+      principalId: new mongoose.Types.ObjectId(userId),
+      resourceType: ResourceType.AGENT,
+      resourceId: agent,
+    };
+    const channelId = '123456789012345681';
+    const target = { installationId: guild.installationId, externalChannelId: channelId };
+    const input = {
+      ...target,
+      installationRevision: guild.revision,
+      applicationRevision: application.revision,
+    };
+    const path = '/agents/' + id + '/binding';
+    const change = (body: typeof input & { expectedRevision?: string }, route = path) =>
+      request(app)
+        .put(base + route)
+        .set('Authorization', 'Bearer admin')
+        .set('Origin', clientBaseUrl)
+        .send(body);
+    providerFetch.mockClear();
+    await change(input).expect(403);
+    expect(providerFetch).not.toHaveBeenCalled();
+    await models.AclEntry.collection.insertOne({ ...acl, permBits: PermissionBits.SHARE });
+    payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 0 };
+    const permissions = `/channels/${channelId}/permissions/member/${applicationId}`;
+    payloads[permissions] = { permissions: '0' };
+    expect((await change(input).expect(409)).body.error.code).toBe('missing_permissions');
+    payloads[permissions] = { permissions: '1024' };
+    const bound = await change(input).expect(200);
+    expect((await get(path).query(target).expect(200)).body).toMatchObject({
+      assignedToThisAgent: true,
+      revision: bound.body.revision,
+    });
+    await change(input).expect(409);
+    await models.AclEntry.collection.updateOne(acl, { $set: { permBits: PermissionBits.VIEW } });
+    await get(path).query(target).expect(403);
+    await models.AclEntry.collection.updateOne(acl, { $set: { permBits: PermissionBits.SHARE } });
+    const other = new mongoose.Types.ObjectId();
+    const otherId = 'agent_' + other;
+    const otherPath = '/agents/' + otherId + '/binding';
+    await models.Agent.collection.insertOne({ _id: other, id: otherId, tenantId });
+    await models.AclEntry.collection.insertOne({
+      ...acl,
+      resourceId: other,
+      permBits: PermissionBits.SHARE,
+    });
+    await models.AclEntry.collection.updateOne(acl, { $set: { permBits: PermissionBits.VIEW } });
+    const inspected = await get(otherPath).query(target).expect(200);
+    expect(inspected.body).toEqual({
+      revision: bound.body.revision,
+      occupied: true,
+      assignedToThisAgent: false,
+    });
+    const replacement = { ...input, expectedRevision: bound.body.revision };
+    expect((await change(replacement, otherPath).expect(403)).body.error.code).toBe(
+      'outgoing_share_required',
+    );
+    await models.AclEntry.collection.updateOne(acl, { $set: { permBits: PermissionBits.SHARE } });
+    const contenders = await Promise.all([
+      change(replacement, otherPath),
+      change(replacement, otherPath),
+    ]);
+    expect(contenders.map((res) => res.status).sort()).toEqual([200, 409]);
+    const replaced = contenders.find((res) => res.status === 200)!;
+    await change(replacement, otherPath).expect(409);
+    await models.Agent.collection.deleteOne({ _id: other });
+    expect((await get(path).query(target).expect(200)).body.occupied).toBe(false);
+    const recovered = await change(input).expect(200);
+    await change({ ...input, expectedRevision: replaced.body.revision }).expect(409);
+    const remove = (revision: string) =>
+      request(app)
+        .delete(base + path)
+        .set('Authorization', 'Bearer admin')
+        .set('Origin', clientBaseUrl)
+        .send({ ...input, expectedRevision: revision });
+    await remove(replaced.body.revision).expect(409);
+    await remove(recovered.body.revision).expect(200);
+    expect((await get(path).query(target).expect(200)).body.occupied).toBe(false);
+    await scoped(() => models.User.updateOne({ _id: userId }, { $set: { role: 'USER' } }));
+    await change({ ...input, expectedRevision: bound.body.revision }).expect(403);
   });
 
   it('cancels the active session flow', async () => {

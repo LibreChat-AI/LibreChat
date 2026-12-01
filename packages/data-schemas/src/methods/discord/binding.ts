@@ -173,6 +173,36 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
         .read('primary');
       return replay ? { ok: true, revision: token } : { ok: false, code: 'binding_changed' };
     },
+    /** Management has authorized both sides of this exact slot revision. */
+    async replace(input: Assignment & { expectedRevision: string }): Promise<Mutation> {
+      const partition = key(input);
+      const expected = z.uuid().parse(input.expectedRevision);
+      const token = z.uuid().parse(input.operationId);
+      if (token === expected) throw new TypeError('Discord replacement needs a fresh revision');
+      const [guild, actor] = await Promise.all([
+        installation(
+          input,
+          z.uuid().parse(input.installationRevision),
+          z.uuid().parse(input.applicationRevision),
+        ),
+        active(db, input.actorId, tenant()),
+      ]);
+      if (!actor) return { ok: false, code: 'owner_unavailable' };
+      if (!guild) return { ok: false, code: 'installation_changed' };
+      const current: Grant = {
+        agentId: z.string().min(1).max(256).parse(input.agentId),
+        createdBy: input.actorId,
+        installationRevision: input.installationRevision,
+        token,
+      };
+      const published = await bindings.updateOne(
+        { ...partition, revision: expected },
+        { $set: { current, revision: token }, $unset: { pending: '' } },
+      );
+      return published.matchedCount
+        ? { ok: true, revision: token }
+        : { ok: false, code: 'binding_changed' };
+    },
     async remove(input: Removal): Promise<Mutation> {
       const partition = key(input);
       const previous = z.uuid().parse(input.expectedRevision);

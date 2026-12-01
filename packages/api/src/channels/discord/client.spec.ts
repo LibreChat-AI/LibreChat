@@ -536,3 +536,40 @@ it('cancels responses that arrive after an uncooperative transport times out', a
   await Promise.resolve();
   expect(cancel).toHaveBeenCalled();
 });
+
+it.each([
+  ['1024', ['SEND_MESSAGES', 'READ_MESSAGE_HISTORY']],
+  ['3072', ['READ_MESSAGE_HISTORY']],
+  ['68608', []],
+  ['8', []],
+  ['0', null],
+  ['67584', null],
+])(
+  'checks resolved channel permissions %s for a signed-only binding',
+  async (mask, missingNativePermissions) => {
+    const channelId = '123456789012345681';
+    payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 0 };
+    // The guild role grants access, but Discord's resolved response includes channel overwrites.
+    payloads[`/guilds/${guildId}/roles`] = [{ id: guildId, permissions: '1024' }];
+    payloads[`/channels/${channelId}/permissions/member/${botUserId}`] = { permissions: mask };
+    expect(
+      await client.inspectChannel({ application: expected, guildId, channelId, botToken }),
+    ).toEqual(
+      missingNativePermissions
+        ? { ok: true, value: { channelId, missingNativePermissions } }
+        : { ok: false, error: { code: 'missing_permissions' } },
+    );
+  },
+);
+
+it.each([
+  [0, '123456789012345682', 'guild_changed'],
+  [2, guildId, 'unsupported_channel'],
+])('rejects channel type %s in guild %s', async (type, actualGuild, code) => {
+  const channelId = '123456789012345681';
+  payloads[`/channels/${channelId}`] = { id: channelId, guild_id: actualGuild, type };
+  payloads[`/channels/${channelId}/permissions/member/${botUserId}`] = { permissions: '1024' };
+  await expect(
+    client.inspectChannel({ application: expected, guildId, channelId, botToken }),
+  ).resolves.toEqual({ ok: false, error: { code } });
+});

@@ -1,8 +1,16 @@
-import { channelConfigSchema, discordChannelConfigSchema } from 'librechat-data-provider';
+import {
+  ResourceType,
+  PermissionBits,
+  hasPermissions,
+  channelConfigSchema,
+  discordChannelConfigSchema,
+} from 'librechat-data-provider';
 import type {
   AppConfig,
+  AllMethods,
   DiscordBrowserSessionStorage,
   createDiscordDirectoryStorage,
+  createDiscordBindingStorage,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   DiscordInstallStorage,
@@ -39,6 +47,7 @@ const refused = { ok: false, error: { code: 'provider_refused' } } as const;
 /** Stands in for the provider while Discord is disabled; every OAuth operation is refused. */
 const disabledProvider: DiscordProviderClient = {
   verifyApplication: async () => refused,
+  inspectChannel: async () => refused,
   authorizationURL: () => refused,
   exchangeGuild: async () => refused,
 };
@@ -46,6 +55,8 @@ const disabledProvider: DiscordProviderClient = {
 export function createDiscordManagementRuntime(
   deps: Omit<SlackWorkspaceAdminDependencies, 'findUser'> & {
     findUser: (filter: { _id: string }) => ReturnType<SlackWorkspaceAdminDependencies['findUser']>;
+    access: Pick<AllMethods, 'getAgent' | 'getUserPrincipals' | 'getEffectivePermissions'>;
+    bindings: ReturnType<typeof createDiscordBindingStorage>;
     directory: ReturnType<typeof createDiscordDirectoryStorage>;
     applications: ReturnType<typeof createDiscordApplicationStorage>;
     guilds: ReturnType<typeof createDiscordGuildStorage>;
@@ -73,7 +84,14 @@ export function createDiscordManagementRuntime(
       res.set('Cache-Control', 'no-store');
       try {
         const config = (await deps.readSettings()) ?? discordChannelConfigSchema.parse({});
-        const cleanup = ['cancel', 'disconnect', 'applications', 'guilds'].includes(method);
+        const cleanup = [
+          'cancel',
+          'disconnect',
+          'applications',
+          'guilds',
+          'binding',
+          'unbind',
+        ].includes(method);
         if (!config.enabled && !cleanup) {
           if (method === 'callback') {
             res.redirect(
@@ -95,6 +113,24 @@ export function createDiscordManagementRuntime(
           ...deps,
           provider,
           canManage,
+          canShare: async (principal, agentId) => {
+            const [user, agent] = await Promise.all([
+              deps.findUser({ _id: principal.id }),
+              deps.access.getAgent({ id: agentId }),
+            ]);
+            if (!user || (user.tenantId || undefined) !== principal.tenantId) return false;
+            if (!agent) return null;
+            const principals = await deps.access.getUserPrincipals({
+              userId: principal.id,
+              role: user.role ?? undefined,
+            });
+            const permissions = await deps.access.getEffectivePermissions(
+              principals,
+              ResourceType.AGENT,
+              String(agent._id),
+            );
+            return hasPermissions(permissions, PermissionBits.SHARE);
+          },
           directory: deps.directory,
           pageSize: config.managementPageSize,
           encrypt: encryptCredential,
@@ -128,6 +164,9 @@ export function createDiscordManagementRuntime(
       }
     };
   return {
+    binding: handle('binding'),
+    bind: handle('bind'),
+    unbind: handle('unbind'),
     applications: handle('applications'),
     guilds: handle('guilds'),
     disconnect: handle('disconnect'),

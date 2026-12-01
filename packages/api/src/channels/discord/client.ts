@@ -61,6 +61,7 @@ export type DiscordProviderError =
   | 'invalid_input'
   | 'application_changed'
   | 'unsupported_installation'
+  | 'unsupported_channel'
   | 'invalid_grant'
   | 'guild_changed'
   | 'missing_permissions'
@@ -95,6 +96,17 @@ export interface DiscordProviderClient {
   verifyApplication(
     input: VerifyDiscordApplication,
   ): Promise<DiscordProviderResult<VerifiedDiscordApplication>>;
+  inspectChannel(input: {
+    application: VerifiedDiscordApplication;
+    guildId: string;
+    channelId: string;
+    botToken: string;
+  }): Promise<
+    DiscordProviderResult<{
+      channelId: string;
+      missingNativePermissions: Array<'SEND_MESSAGES' | 'READ_MESSAGE_HISTORY'>;
+    }>
+  >;
   authorizationURL(input: {
     applicationId: string;
     state: string;
@@ -264,6 +276,45 @@ export function createDiscordProviderClient(deps: {
     async verifyApplication(input) {
       try {
         return { ok: true, value: await verifiedApplication(input) };
+      } catch (error) {
+        return resultError(error);
+      }
+    },
+    async inspectChannel({ application, guildId, channelId, botToken }) {
+      try {
+        snowflake(guildId);
+        snowflake(channelId);
+        const bot = await verifiedApplication({
+          applicationId: application.applicationId,
+          botToken,
+          expectedPublicKey: application.publicKey,
+          expectedBotUserId: application.botUserId,
+        });
+        const headers = { Authorization: `Bot ${botToken}` };
+        const [channel, resolved] = await Promise.all([
+          request(`/channels/${channelId}`, { headers }).then((data) =>
+            parse(
+              z.object({
+                id: channelSnowflakeSchema,
+                guild_id: channelSnowflakeSchema,
+                type: z.number().int(),
+              }),
+              data,
+            ),
+          ),
+          request(`/channels/${channelId}/permissions/member/${bot.botUserId}`, { headers }).then(
+            (data) => parse(z.object({ permissions }), data),
+          ),
+        ]);
+        if (channel.id !== channelId || channel.guild_id !== guildId) failure('guild_changed');
+        if (channel.type !== 0) failure('unsupported_channel');
+        const mask = BigInt(resolved.permissions);
+        const permitted = (bit: number) => (mask & BigInt(bit | 8)) !== BigInt(0);
+        if (!permitted(1024)) failure('missing_permissions');
+        const missingNativePermissions: Array<'SEND_MESSAGES' | 'READ_MESSAGE_HISTORY'> = [];
+        if (!permitted(2048)) missingNativePermissions.push('SEND_MESSAGES');
+        if (!permitted(65536)) missingNativePermissions.push('READ_MESSAGE_HISTORY');
+        return { ok: true, value: { channelId, missingNativePermissions } };
       } catch (error) {
         return resultError(error);
       }
