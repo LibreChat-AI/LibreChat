@@ -2,6 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
 import {
   tenantStorage,
   createConnections,
@@ -406,8 +407,33 @@ describe('the connections an owner can pick', () => {
     await bind('tenant-b', '2');
     const res = await request(app).get('/connections').set('x-tenant', 'tenant-a');
     expect(res.body).toEqual({
-      connections: [{ id: mine, provider: 'github', account: 'acme', status: 'active' }],
+      connections: [
+        {
+          id: mine,
+          provider: 'github',
+          account: 'acme',
+          status: 'active',
+          shape: SUBSCRIPTION_SHAPES.github,
+        },
+      ],
     });
+  });
+
+  it('says for each connection what a subscription on it may set', async () => {
+    await tenantStorage.run({ tenantId: 'tenant_shape' }, () =>
+      connections.source({
+        name: 'Billing alerts',
+        secret: `whsec_${'A'.repeat(43)}=`,
+        createdBy: OWNER,
+      }),
+    );
+    const res = await request(app).get('/connections').set('x-tenant', 'tenant_shape');
+    expect(res.body.connections).toEqual([
+      expect.objectContaining({
+        provider: 'webhook',
+        shape: { filters: ['types'], actors: ['any'], bots: false, window: false, watch: false },
+      }),
+    ]);
   });
 });
 
@@ -448,6 +474,21 @@ describe('a subscription to a webhook source', () => {
       watch: false,
     });
     expect(res.body).not.toHaveProperty('window');
+  });
+
+  it('creates what an editor sends when it offers only what the source says it may set', async () => {
+    const { id } = await source();
+    const listed = await request(app).get('/connections').set('x-tenant', TENANT);
+    const { shape } = listed.body.connections.find((choice: { id: string }) => choice.id === id);
+    // The dialog's request for a new subscription on this connection, as its shape allows.
+    const res = await post(id, {
+      actors: shape.actors[0],
+      bots: false,
+      watch: false,
+      filters: { types: ['invoice.*'] },
+    });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ actors: 'any', filters: { types: ['invoice.*'] } });
   });
 
   it("refuses what a source's events cannot use, and stores nothing", async () => {

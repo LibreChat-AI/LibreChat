@@ -1,8 +1,9 @@
 import { isAxiosError } from 'axios';
 import type {
-  AgentEventType,
+  SubscriptionFilterKey,
   ScheduleRunStatus,
   SubscriptionActors,
+  AgentEventType,
   RunGrantView,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
@@ -15,6 +16,19 @@ export const eventLabels: Record<AgentEventType, TranslationKeys> = {
   'github.check_suite.completed': 'com_ui_events_type_checks',
   'github.pull_request.closed': 'com_ui_events_type_closed',
   'webhook.received': 'com_ui_events_type_webhook',
+};
+
+/** Each filter dimension's field, as an owner reads it. */
+export const filterLabels: Record<SubscriptionFilterKey, TranslationKeys> = {
+  repositories: 'com_ui_events_filter_repositories',
+  branches: 'com_ui_events_filter_branches',
+  labels: 'com_ui_events_filter_labels',
+  types: 'com_ui_events_filter_types',
+};
+
+/** How a dimension's entries are written, where that is not a plain list of names. */
+export const filterNotes: Partial<Record<SubscriptionFilterKey, TranslationKeys>> = {
+  types: 'com_ui_events_filter_types_note',
 };
 
 export const actorLabels: Record<SubscriptionActors, TranslationKeys> = {

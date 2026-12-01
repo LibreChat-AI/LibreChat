@@ -4355,6 +4355,8 @@
   "com_ui_events_filter_branches": "Branches",
   "com_ui_events_filter_labels": "Labels",
   "com_ui_events_filter_repositories": "Repositories",
+  "com_ui_events_filter_types": "Event types",
+  "com_ui_events_filter_types_note": "The sender's own event names, such as invoice.paid. End one with * to match every name that starts that way, such as invoice.*",
   "com_ui_events_filters": "Only for",
   "com_ui_events_filters_note": "Separate values with commas. Leave a field empty to match everything.",
   "com_ui_events_grant_boundary": "Choose which tools runs started by this subscription may use, until the fixed deadline. Anything left unchecked is refused. The text that starts these runs is written by other people.",

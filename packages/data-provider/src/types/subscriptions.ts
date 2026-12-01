@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ConnectionProvider } from './connections';
 import type { ScheduleRunStatus } from './schedules';
 import { partialWithoutDefaults } from '../zod';
 
@@ -96,6 +97,50 @@ export const subscriptionFiltersSchema = z
   })
   .strict();
 export type SubscriptionFilters = z.infer<typeof subscriptionFiltersSchema>;
+
+/** A dimension a subscription's filters may set. */
+export type SubscriptionFilterKey = keyof SubscriptionFilters;
+
+/** Every filter dimension, in the order an editor lists them. */
+export const subscriptionFilterKeys = Object.keys(
+  subscriptionFiltersSchema.shape,
+) as SubscriptionFilterKey[];
+
+/**
+ * What a subscription on one provider's connection may set: the filter dimensions its events
+ * carry, the rules for who may start a run it accepts, and whether it may let bots in, gather a
+ * burst into one turn, or let the agent follow an item. The server refuses anything else.
+ */
+export interface SubscriptionShape {
+  filters: SubscriptionFilterKey[];
+  actors: SubscriptionActors[];
+  bots: boolean;
+  window: boolean;
+  watch: boolean;
+}
+
+/**
+ * Each provider's shape. A repository host's events name a repository, a branch, labels and
+ * the account that caused them. A webhook source's events are about no item and name nobody:
+ * its subscription narrows on the sender's own types, and holding the source's secret is the
+ * trust, so it lets anyone in and follows and gathers nothing.
+ */
+export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, SubscriptionShape>> = {
+  github: {
+    filters: ['repositories', 'branches', 'labels'],
+    actors: [...subscriptionActors],
+    bots: true,
+    window: true,
+    watch: true,
+  },
+  webhook: {
+    filters: ['types'],
+    actors: ['any'],
+    bots: false,
+    window: false,
+    watch: false,
+  },
+};
 
 /** Event types, as the provider's catalog names them. */
 export const subscriptionEventsSchema = z

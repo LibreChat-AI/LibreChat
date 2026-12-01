@@ -871,17 +871,225 @@ describe('windowFrom', () => {
 });
 
 describe('filtersFrom', () => {
+  const HOST = ['repositories', 'branches', 'labels'] as const;
   const stored = { labels: ['team,backend'], branches: ['main'] };
   const text = { repositories: '', branches: 'main', labels: 'team,backend' };
 
   it('keeps a stored list whose field was left as it was, commas and all', () => {
-    expect(filtersFrom(text, stored)).toEqual(stored);
+    expect(filtersFrom(text, HOST, stored)).toEqual(stored);
   });
 
   it('splits a field the owner edited', () => {
-    expect(filtersFrom({ ...text, labels: 'team, ops' }, stored)).toEqual({
+    expect(filtersFrom({ ...text, labels: 'team, ops' }, HOST, stored)).toEqual({
       branches: ['main'],
       labels: ['team', 'ops'],
     });
+  });
+
+  it('keeps every stored dimension it does not render, whatever the rendered fields hold', () => {
+    expect(filtersFrom({ types: '' }, ['repositories'], { types: ['invoice.*'] })).toEqual({
+      types: ['invoice.*'],
+    });
+    expect(
+      filtersFrom({ ...text, repositories: 'acme/widgets' }, HOST, {
+        ...stored,
+        types: ['invoice.paid'],
+      }),
+    ).toEqual({ ...stored, repositories: ['acme/widgets'], types: ['invoice.paid'] });
+  });
+
+  it('reads only the rendered dimensions where nothing is stored', () => {
+    expect(filtersFrom({ ...text, types: 'invoice.paid' }, ['types'])).toEqual({
+      types: ['invoice.paid'],
+    });
+  });
+});
+
+describe('a subscription on a connection whose provider says what it may set', () => {
+  const source: ConnectionChoice = {
+    id: 'conn_hook',
+    provider: 'webhook',
+    account: 'Billing alerts',
+    status: 'active',
+    shape: { filters: ['types'], actors: ['any'], bots: false, window: false, watch: false },
+  };
+  const host: ConnectionChoice = {
+    ...connection,
+    shape: {
+      filters: ['repositories', 'branches', 'labels'],
+      actors: ['linked', 'write', 'any'],
+      bots: true,
+      window: true,
+      watch: true,
+    },
+  };
+  const sourced: Subscription = {
+    ...subscription,
+    id: 'sub_hook',
+    connection: 'conn_hook',
+    events: ['webhook.received'],
+    actors: 'any',
+    filters: { types: ['invoice.*'] },
+  };
+
+  async function edit(stored: Subscription, choice: ConnectionChoice) {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [choice] });
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [stored],
+      actors: ['write', 'any'],
+    });
+    service.updateAgentEventSubscription.mockResolvedValue(stored);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
+    return screen.findByRole('dialog');
+  }
+
+  it("offers a webhook source's type filter, its one actor rule, and nothing it refuses", async () => {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [source] });
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [],
+      actors: ['write', 'any'],
+    });
+    service.createAgentEventSubscription.mockResolvedValue(sourced);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText('com_ui_events_filter_types')).toBeInTheDocument();
+    for (const hidden of [
+      'com_ui_events_filter_repositories',
+      'com_ui_events_filter_branches',
+      'com_ui_events_filter_labels',
+      'com_ui_events_window',
+      'com_ui_events_bots',
+      'com_ui_events_allow_watch',
+    ]) {
+      expect(within(dialog).queryByLabelText(hidden)).not.toBeInTheDocument();
+    }
+    expect(within(dialog).getByRole('radio', { name: 'com_ui_events_actors_any' })).toBeChecked();
+    expect(
+      within(dialog).queryByRole('radio', { name: 'com_ui_events_actors_write' }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_webhook' }),
+    );
+    await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Triage it.');
+    await userEvent.type(within(dialog).getByLabelText('com_ui_events_filter_types'), 'invoice.*');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith({
+        connection: 'conn_hook',
+        agentId: 'agent-1',
+        events: ['webhook.received'],
+        prompt: 'Triage it.',
+        actors: 'any',
+        bots: false,
+        watch: false,
+        filters: { types: ['invoice.*'] },
+      }),
+    );
+  });
+
+  it('saves a prompt edit to a webhook subscription without touching its type filter', async () => {
+    const dialog = await edit(sourced, source);
+    const prompt = within(dialog).getByLabelText('com_ui_events_prompt');
+    await userEvent.clear(prompt);
+    await userEvent.type(prompt, 'Triage it now.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_hook', {
+        prompt: 'Triage it now.',
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('keeps a stored dimension the dialog does not render when another filter is edited', async () => {
+    const stored: Subscription = {
+      ...subscription,
+      filters: { branches: ['main'], types: ['legacy.*'] },
+    };
+    const dialog = await edit(stored, host);
+    const labels = within(dialog).getByLabelText('com_ui_events_filter_labels');
+    await userEvent.type(labels, 'bug');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+        filters: { branches: ['main'], labels: ['bug'], types: ['legacy.*'] },
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('sends nothing when nothing changed, though the stored filters list another order', async () => {
+    const stored: Subscription = {
+      ...subscription,
+      filters: { labels: ['bug'], branches: ['main'] },
+    };
+    const dialog = await edit(stored, host);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(service.updateAgentEventSubscription).not.toHaveBeenCalled();
+  });
+
+  it("offers a repository host's settings, and starts on write access", async () => {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [host] });
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [],
+      actors: ['write', 'any'],
+    });
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    const dialog = await screen.findByRole('dialog');
+    for (const shown of [
+      'com_ui_events_filter_repositories',
+      'com_ui_events_filter_branches',
+      'com_ui_events_filter_labels',
+      'com_ui_events_window',
+    ]) {
+      expect(within(dialog).getByLabelText(shown)).toBeInTheDocument();
+    }
+    expect(within(dialog).queryByLabelText('com_ui_events_filter_types')).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_bots' }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_allow_watch' }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('radio', { name: 'com_ui_events_actors_write' })).toBeChecked();
+  });
+
+  it('moves a rule the owner picked for one connection to one the next connection accepts', async () => {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [host, source] });
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [],
+      actors: ['write', 'any'],
+    });
+    service.createAgentEventSubscription.mockResolvedValue(sourced);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    const dialog = await screen.findByRole('dialog');
+    const picker = () => within(dialog).getByRole('combobox', { name: 'com_ui_events_connection' });
+    const pick = async (account: string) => {
+      await userEvent.click(picker());
+      await userEvent.click(await within(dialog).findByRole('option', { name: account }));
+      await waitFor(() => expect(picker()).toHaveTextContent(account));
+    };
+    await pick('acme');
+    await userEvent.click(
+      within(dialog).getByRole('radio', { name: 'com_ui_events_actors_write' }),
+    );
+    await pick('Billing alerts');
+    expect(within(dialog).getByRole('radio', { name: 'com_ui_events_actors_any' })).toBeChecked();
+    await userEvent.click(
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_webhook' }),
+    );
+    await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Triage it.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: 'conn_hook', actors: 'any' }),
+      ),
+    );
   });
 });
