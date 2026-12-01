@@ -130,6 +130,10 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
       rowId: new instance.Types.ObjectId(),
       role: 'assistant',
       text: 'manual reply',
+      endpoint: 'agents',
+      model: 'agent_trail',
+      sender: 'Trail Desk',
+      iconURL: '/images/trail.png',
       tokenCount: 2,
     } as const;
     const operation = await staging.prepare(scope, turn);
@@ -166,6 +170,10 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     const manual = await Message.findOne({ ...scope, messageId: 'manual' }).lean();
     expect(manual).toMatchObject({
       text: turn.text,
+      endpoint: turn.endpoint,
+      model: turn.model,
+      sender: turn.sender,
+      iconURL: turn.iconURL,
       isCreatedByUser: false,
       isUserSubmitted: true,
       tokenCount: 2,

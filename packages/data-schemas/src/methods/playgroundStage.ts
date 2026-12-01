@@ -16,6 +16,9 @@ export type StagedTurn = {
   text: string;
   tokenCount: number;
   endpoint?: string;
+  model?: string;
+  sender?: string;
+  iconURL?: string;
   isTemporary?: boolean;
   expiredAt?: Date | null;
 };

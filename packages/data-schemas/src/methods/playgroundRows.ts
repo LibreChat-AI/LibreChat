@@ -102,7 +102,9 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
   async function materialize(scope: Scope, operation: string, turn: StagedTurn) {
     const fields = {
       text: turn.text,
-      sender: turn.role === 'user' ? 'User' : 'Assistant',
+      ...(turn.action === 'insert' && {
+        sender: turn.role === 'user' ? 'User' : (turn.sender ?? 'Assistant'),
+      }),
       isCreatedByUser: turn.role === 'user',
       isUserSubmitted: true,
       tokenCount: turn.tokenCount,
@@ -124,6 +126,7 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
             messageId: turn.messageId,
             parentMessageId: turn.target,
             endpoint: turn.endpoint,
+            ...(turn.role === 'assistant' && { model: turn.model, iconURL: turn.iconURL }),
             expiredAt: turn.expiredAt ?? null,
             isTemporary: turn.isTemporary ?? false,
             playgroundOrigin: true,
