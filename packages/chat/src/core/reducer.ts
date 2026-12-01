@@ -300,7 +300,10 @@ export function reduceStep(state: StreamState, event: StepEvent, ctx: StepContex
 
   if (event.event === StepEvents.ON_ELICITATION) {
     const { id: stepId, runId, elicitation } = event.data;
-    const responseMessageId = resolveResponseId(submission, state.steps.get(stepId)?.runId ?? runId);
+    const responseMessageId = resolveResponseId(
+      submission,
+      state.steps.get(stepId)?.runId ?? runId,
+    );
     if (!responseMessageId) {
       console.warn('No message id found in elicitation event');
       return effects;
@@ -332,7 +335,10 @@ export function reduceStep(state: StreamState, event: StepEvent, ctx: StepContex
 
   if (event.event === StepEvents.ON_ELICITATION_RESOLVED) {
     const { id: stepId, runId, flowId, action, content: resolvedContent } = event.data;
-    const responseMessageId = resolveResponseId(submission, state.steps.get(stepId)?.runId ?? runId);
+    const responseMessageId = resolveResponseId(
+      submission,
+      state.steps.get(stepId)?.runId ?? runId,
+    );
     if (!responseMessageId) {
       console.warn('No message id found in elicitation resolved event');
       return effects;
