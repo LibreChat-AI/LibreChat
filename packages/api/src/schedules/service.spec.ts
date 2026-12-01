@@ -53,6 +53,14 @@ type ActiveRun = {
 
 let recordRunOutcome: jest.Mock;
 
+/** Short bounded waits so fail-closed drain paths resolve in test time. */
+const timings = {
+  drainTimeoutMs: 400,
+  drainPollMs: 25,
+  stopBarrierTimeoutMs: 400,
+  stopBarrierPollMs: 25,
+};
+
 function makeService(
   getActiveRunsForUser: jest.Mock<Promise<ActiveRun[]>, [string]>,
   getAppConfig?: SchedulesServiceDeps['getAppConfig'],
@@ -84,13 +92,7 @@ function makeService(
     enqueueAgentTrigger,
     getTriggerDelivery: jest.fn(async () => null),
   } as unknown as SchedulesServiceDeps;
-  // Short bounded waits so fail-closed drain paths resolve in test time.
-  return createSchedulesService(deps, {
-    drainTimeoutMs: 400,
-    drainPollMs: 25,
-    stopBarrierTimeoutMs: 400,
-    stopBarrierPollMs: 25,
-  });
+  return createSchedulesService(deps, timings);
 }
 
 const run = (): ActiveRun => ({
@@ -1328,6 +1330,10 @@ describe('scheduled OBO tool failure settlement', () => {
 });
 
 describe('interactive Stop persistence barrier', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   function outcomeService() {
     const service = makeService(jest.fn<Promise<ActiveRun[]>, [string]>().mockResolvedValue([]));
     const methods = service.engineDeps.methods as unknown as {
@@ -1364,6 +1370,10 @@ describe('interactive Stop persistence barrier', () => {
   });
 
   it('owner terminal settlement waits until the Stop persistence is acknowledged', async () => {
+    // The poll sleeps and the barrier's wall-clock budget share one controlled clock. On real
+    // timers a worker descheduled across a single sleep outlived the budget, so the barrier
+    // deferred after two reads and the count depended on when the worker was scheduled.
+    jest.useFakeTimers();
     const { service, methods } = outcomeService();
     const fresh = new Date();
     let reads = 0;
@@ -1378,16 +1388,24 @@ describe('interactive Stop persistence barrier', () => {
       };
     });
 
-    await service.recordScheduleOutcome({
+    const settled = service.recordScheduleOutcome({
       scheduleId: 's1',
       scheduledFor: '2026-01-01T00:00:00.000Z',
       status: 'success',
     });
 
+    // One poll per interval while the stop is unacknowledged, and nothing is recorded yet.
+    await jest.advanceTimersByTimeAsync(timings.stopBarrierPollMs);
+    expect(reads).toBe(2);
+    expect(methods.recordRunOutcome).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(timings.stopBarrierPollMs);
+    await expect(settled).resolves.toBe(true);
+
     // Polled until the acknowledgement landed, and only THEN recorded the outcome.
-    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(reads).toBe(3);
     expect(methods.recordRunOutcome).toHaveBeenCalled();
-    expect(methods.getScheduleRunAbortState.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(methods.getScheduleRunAbortState.mock.invocationCallOrder[2]).toBeLessThan(
       methods.recordRunOutcome.mock.invocationCallOrder[0],
     );
   });
