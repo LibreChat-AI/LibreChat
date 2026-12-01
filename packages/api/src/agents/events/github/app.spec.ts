@@ -835,20 +835,21 @@ describe('createApp owns', () => {
   /** An account that can access `ids`, a hundred to a page. */
   const account =
     (ids: number[], role = 'admin', state = 'active') =>
-    (sent: Sent) =>
-      isToken(sent)
-        ? json({ access_token: USER_TOKEN, token_type: 'bearer' })
-        : sent.url.endsWith('/user/memberships/orgs/example')
-          ? json({ state, role, organization: { id: 777 } })
-          : json({
-              total_count: ids.length,
-              installations: ids
-                .slice((page(sent.url) - 1) * 100, page(sent.url) * 100)
-                .map((id) => ({
-                  id,
-                  account: { id: 777, type: 'Organization', login: 'example' },
-                })),
-            });
+    (sent: Sent) => {
+      if (isToken(sent)) {
+        return json({ access_token: USER_TOKEN, token_type: 'bearer' });
+      }
+      if (sent.url.endsWith('/user/memberships/orgs/example')) {
+        return json({ state, role, organization: { id: 777 } });
+      }
+      return json({
+        total_count: ids.length,
+        installations: ids.slice((page(sent.url) - 1) * 100, page(sent.url) * 100).map((id) => ({
+          id,
+          account: { id: 777, type: 'Organization', login: 'example' },
+        })),
+      });
+    };
 
   it('redeems the code with the client on the app host and asks as that account', async () => {
     const { app, sent } = owner(account([12, INSTALLATION]));
@@ -890,6 +891,7 @@ describe('createApp owns', () => {
   it.each(['{', '{}'])(
     'reports an unreadable authority response as an outage (%s)',
     async (body) => {
+      expect.hasAssertions();
       const answer = account([INSTALLATION]);
       const { app } = owner((sent) =>
         sent.url.includes('/user/memberships/orgs/') ? new Response(body) : answer(sent),
