@@ -82,6 +82,11 @@ export type Watches = {
    * otherwise come before and hold back. Writes whatever scope the caller is in, like `claim`.
    */
   publish: (id: string) => Promise<void>;
+  /**
+   * Gives up a claim whose start was never queued, so the next event with its key claims
+   * afresh. A published claim is never removed here. Writes whatever scope the caller is in.
+   */
+  release: (id: string) => Promise<void>;
 };
 
 function view(row: WatchRecord): Watch {
@@ -116,15 +121,20 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
    * An owner's watch on one item in one conversation, renewed to last from `now`. It takes the
    * binding the caller just checked: the subscription, connection and agent that allow it now,
    * which can differ from the ones that allowed it first.
+   *
+   * A group's claim on the item is renewed in place and keeps its binding: the claim is its
+   * subscription's, which holds one per item, so moving it to another subscription could take
+   * that one's place, and would leave its own subscription without one.
    */
   async function renew(owner: string, draft: WatchDraft, expiresAt: Date, now: Date) {
-    return Model.findOneAndUpdate(
-      {
-        user: owner,
-        conversationId: draft.conversationId,
-        item: draft.item,
-        expiresAt: { $gt: now },
-      },
+    const mine = {
+      user: owner,
+      conversationId: draft.conversationId,
+      item: draft.item,
+      expiresAt: { $gt: now },
+    };
+    const renewed = await Model.findOneAndUpdate(
+      { ...mine, origin: { $exists: false } },
       {
         $set: {
           expiresAt,
@@ -135,6 +145,12 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
           ...(draft.url != null && { url: draft.url }),
         },
       },
+      { new: true },
+    ).lean<WatchRecord>();
+    if (renewed != null) return renewed;
+    return Model.findOneAndUpdate(
+      { ...mine, origin: { $type: 'string' } },
+      { $set: { expiresAt } },
       { new: true },
     ).lean<WatchRecord>();
   }
@@ -304,9 +320,19 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     });
   }
 
+  // Each query runs inside the system scope: a Mongoose query is lazy, and one returned from
+  // the callback would run only once awaited outside it, under no tenant.
   async function publish(id: string): Promise<void> {
-    await runAsSystem(() => Model.updateOne({ id, pending: true }, { $unset: { pending: 1 } }));
+    await runAsSystem(async () => {
+      await Model.updateOne({ id, pending: true }, { $unset: { pending: 1 } }).exec();
+    });
   }
 
-  return { add, get, list, remove, drop, following, count, claim, publish };
+  async function release(id: string): Promise<void> {
+    await runAsSystem(async () => {
+      await Model.deleteOne({ id, pending: true }).exec();
+    });
+  }
+
+  return { add, get, list, remove, drop, following, count, claim, publish, release };
 }

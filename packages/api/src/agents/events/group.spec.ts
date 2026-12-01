@@ -69,6 +69,7 @@ const route = (overrides: Partial<RouteDeps> = {}) =>
       subscription: (id) => runAsSystem(() => subscriptions.get(id)),
       claim: watches.claim,
       publish: watches.publish,
+      release: watches.release,
     },
     now: () => 1_000,
     ...overrides,
@@ -295,6 +296,27 @@ describe('a subscription that groups its runs into conversations', () => {
     await route()(delivery(connection, comment(), 'c'));
     const [, , later] = await lanes();
     expect(later).toEqual({ mode: 'continue', lane: start.lane });
+  });
+
+  it('gives up a new claim when the event already started a chat whose claim is gone', async () => {
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+    await route()(delivery(connection, review()));
+    // The owner stops the chat following the pull request, and GitHub delivers the review again.
+    const [claim] = await mongoose.models.AgentEventWatch.find({}).lean<Array<{ id: string }>>();
+    expect(await watches.remove(claim.id, OWNER)).toBe(true);
+    const again = await route()(delivery(connection, review()));
+    expect(again).toEqual({ enqueued: 0, duplicates: 1, skipped: {} });
+    expect(await mongoose.models.AgentEventWatch.countDocuments({})).toBe(0);
+    // The next event about the pull request starts a chat that it does start.
+    await route()(delivery(connection, suite(), 'b'));
+    const envelopes = await queued();
+    expect(envelopes.map((envelope) => envelope.mode)).toEqual(['fire', 'fire']);
+    const [next] = await mongoose.models.AgentEventWatch.find({}).lean<
+      Array<{ conversationId: string; pending?: boolean }>
+    >();
+    expect(next.conversationId).toBe(conversationOf(envelopes[1]));
+    expect(next.pending).toBeUndefined();
   });
 
   it('queues the event that started the conversation once, however often it is delivered', async () => {

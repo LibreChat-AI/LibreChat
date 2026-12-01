@@ -4,6 +4,7 @@ import type { Model } from 'mongoose';
 import type { WatchClaimDraft, WatchDraft, Watches } from './watch';
 import type { WatchRecord } from '~/models/watch';
 import { WATCH_LABEL_MAX_LENGTH, WATCH_URL_MAX_LENGTH } from '~/models/watch';
+import { _resetStrictCache } from '~/models/plugins/tenantIsolation';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createSubscriptions } from './subscription';
 import { createModels } from '~/models';
@@ -626,6 +627,48 @@ describe('claim', () => {
     const plain = await added();
     if (!plain.ok) throw new Error('expected the watch to be added');
     expect(plain.value).not.toHaveProperty('pending');
+  });
+
+  it('claims, publishes and releases outside any tenant scope with tenant isolation strict', async () => {
+    const strict = process.env.TENANT_ISOLATION_STRICT;
+    process.env.TENANT_ISOLATION_STRICT = 'true';
+    _resetStrictCache();
+    try {
+      const published = await watches.claim(claimDraft(), 14 * DAY, NOW);
+      await watches.publish(published.value.id);
+      const given = await watches.claim(claimDraft({ item: 'github:pr:101#8' }), 14 * DAY, NOW);
+      await watches.release(given.value.id);
+    } finally {
+      if (strict == null) delete process.env.TENANT_ISOLATION_STRICT;
+      else process.env.TENANT_ISOLATION_STRICT = strict;
+      _resetStrictCache();
+    }
+    const rows = await stored();
+    expect(rows.map((row) => [row.item, row.pending])).toEqual([['github:pr:101#7', undefined]]);
+  });
+
+  it('releases only a claim whose start was never published', async () => {
+    const published = await watches.claim(claimDraft(), 14 * DAY, NOW);
+    await watches.publish(published.value.id);
+    await watches.release(published.value.id);
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it("renews a group's claim from its own chat without moving it to another subscription", async () => {
+    const mine = await watches.claim(claimDraft(), DAY, NOW);
+    // Another subscription's claim on the same pull request, in its own conversation.
+    await watches.claim(claimDraft({ subscription: 'sub_2' }), DAY, NOW);
+    const renewed = await as(TENANT_A, () =>
+      watches.add(
+        owner,
+        draft({ conversationId: mine.value.conversationId, subscription: 'sub_2' }),
+        bounds(),
+      ),
+    );
+    expect(renewed).toMatchObject({ ok: true, created: false });
+    if (!renewed.ok) throw new Error('expected the watch to be renewed');
+    expect(renewed.value).toMatchObject({ id: mine.value.id, subscription: 'sub_1' });
+    expect(renewed.value.expiresAt).toBe(new Date(NOW.getTime() + 14 * DAY).toISOString());
   });
 
   it('gives the claim already held to a second event, which starts nothing of its own', async () => {

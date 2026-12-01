@@ -159,6 +159,8 @@ export interface RouteDeps {
     claim?: (draft: ClaimDraft, ttlMs: number) => Promise<{ won: boolean; value: Watch }>;
     /** Marks a claim's start as queued, so turns continuing it are queued behind that start. */
     publish?: (id: string) => Promise<void>;
+    /** Gives up a claim whose start was never queued, so the next event claims afresh. */
+    release?: (id: string) => Promise<void>;
   };
   now?: () => number;
 }
@@ -381,7 +383,20 @@ export function createRoute(deps: RouteDeps): Route {
     digest: string,
     ms: number,
     into?: string,
-  ): Promise<boolean> => {
+  ): Promise<boolean> => (await queue(subscription, occurrence, digest, ms, into)) === 'fresh';
+
+  /**
+   * `enqueue`, saying what became of the delivery: queued now (`fresh`), already queued as it is
+   * (`again`), or already queued with other content (`other`), as one queued before the
+   * subscription was edited, or for another conversation, is.
+   */
+  const queue = async (
+    subscription: Subscription,
+    occurrence: Occurrence,
+    digest: string,
+    ms: number,
+    into?: string,
+  ): Promise<'fresh' | 'again' | 'other'> => {
     const key = itemKey(occurrence.item);
     const id = fireId(occurrence, digest);
     const envelope = createAgentTriggerEnvelope({
@@ -414,10 +429,10 @@ export function createRoute(deps: RouteDeps): Route {
           into == null ? `event_${hash([subscription.id, key])}` : lane(subscription.user, into),
         ...gathered([key, subscription.revision], ms),
       });
-      return !receipt.replayed;
+      return receipt.replayed ? 'again' : 'fresh';
     } catch (error) {
       // The same delivery key with other content: queued before the subscription was edited.
-      if (conflicted(error)) return false;
+      if (conflicted(error)) return 'other';
       throw error;
     }
   };
@@ -480,6 +495,10 @@ export function createRoute(deps: RouteDeps): Route {
    * claim published, so turns continuing the conversation from then on are queued behind the
    * start on its own lane. A start queued but not published leaves the claim pending, which only
    * keeps those turns on a lane apart; the same event delivered again publishes it.
+   *
+   * The event may have started another conversation before, under a claim since removed, as
+   * when the owner stopped its watch or deleted its chat: its delivery is then queued already
+   * for that conversation, nothing starts this one, and this claim is given up instead.
    */
   const start = async (
     claim: Watch,
@@ -488,9 +507,13 @@ export function createRoute(deps: RouteDeps): Route {
     digest: string,
     ms: number,
   ): Promise<boolean> => {
-    const fresh = await enqueue(subscription, occurrence, digest, ms, claim.conversationId);
+    const queued = await queue(subscription, occurrence, digest, ms, claim.conversationId);
+    if (queued === 'other') {
+      if (claim.pending) await deps.watches?.release?.(claim.id);
+      return false;
+    }
     if (claim.pending) await deps.watches?.publish?.(claim.id);
-    return fresh;
+    return queued === 'fresh';
   };
 
   /** True when a watch may still continue its conversation under this subscription here. */
