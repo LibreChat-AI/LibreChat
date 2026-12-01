@@ -15,6 +15,7 @@ describe.each(['standalone', 'replica set'])('channel provider lookup on %s', (t
       topology === 'standalone'
         ? await MongoMemoryServer.create()
         : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    db.set('strictQuery', true);
     await db.connect(server.getUri(), { autoIndex: false });
     createModels(db);
   }, 60000);
