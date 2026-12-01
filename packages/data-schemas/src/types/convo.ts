@@ -266,8 +266,24 @@ export interface ISubagentThreadReservation {
   created: boolean;
 }
 
+export interface PlaygroundPublication {
+  operation: string;
+  owner: string;
+  until: Date;
+  published: boolean;
+}
+
 // @ts-ignore
 export interface IConversation extends Document {
+  playgroundSequence?: number;
+  playgroundPublication?: PlaygroundPublication;
+  playgroundReceipt?: {
+    requestId: string;
+    messageId: string;
+    target: string;
+    action: string;
+    base: string | null;
+  };
   messageHistoryRevision?: string;
   messageDeletionInProgress?: string;
   conversationId: string;

@@ -1,0 +1,304 @@
+import mongoose from 'mongoose';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { buildRetentionVisibilityFilter } from '~/utils/retention';
+import { playgroundPublication } from './playgroundPublication';
+import { createSharedLinkModel } from '~/models/sharedLink';
+import { createConversationModel } from '~/models/convo';
+import { playgroundHistory } from './playgroundHistory';
+import { tenantStorage } from '~/config/tenantContext';
+import { createMessageModel } from '~/models/message';
+import { playgroundStage } from './playgroundStage';
+import { playgroundRows } from './playgroundRows';
+import { createShareMethods } from './share';
+import { LEASE_TTL_MS } from '~/utils/lease';
+
+describe.each(['standalone', 'replica set'])('playground publication on %s', (topology) => {
+  const instance = new mongoose.Mongoose();
+  const Conversation = createConversationModel(instance);
+  const Message = createMessageModel(instance);
+  const Share = createSharedLinkModel(instance);
+  const staging = playgroundStage(instance.connection);
+  const rows = playgroundRows(Message);
+  const history = playgroundHistory(Conversation, Message);
+  const scope = { user: 'owner', conversationId: 'private-conversation' };
+  let database: MongoMemoryServer | MongoMemoryReplSet;
+  let time: Date;
+  const writer = playgroundPublication(Conversation, () => time);
+
+  beforeAll(async () => {
+    database =
+      topology === 'standalone'
+        ? await MongoMemoryServer.create()
+        : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    await instance.connect(database.getUri());
+  });
+  beforeEach(async () => {
+    time = new Date();
+    await Promise.all([Conversation.deleteMany({}), Message.deleteMany({}), Share.deleteMany({})]);
+    await Conversation.create({ ...scope, endpoint: 'agents' });
+  });
+  afterAll(async () => {
+    await instance.disconnect();
+    await database?.stop();
+  });
+
+  it.each([false, true])(
+    'recovers after a crash with published=%s and fences the previous owner',
+    async (published) => {
+      const first = await writer.claim(scope, null, 'revision');
+      if (!first) throw new Error('Expected initial ownership');
+      expect(await writer.claim(scope, null, 'other')).toBeNull();
+      expect(await writer.takeover(scope, first.operation)).toBeNull();
+      if (published) expect(await writer.publish(scope, first, null)).toBe(true);
+      time = new Date(time.getTime() + LEASE_TTL_MS);
+      expect(await writer.renew(scope, first)).toBe(false);
+      const recovery = await writer.takeover(scope, first.operation);
+      if (!recovery) throw new Error('Expected recovery ownership');
+      expect(recovery.owner).not.toBe(first.owner);
+      expect(await writer.release(scope, first, published)).toBe(false);
+      expect(await writer.publish(scope, first, null)).toBe(false);
+      expect(await writer.release(scope, recovery, !published)).toBe(false);
+      expect(await writer.release(scope, recovery, published)).toBe(true);
+      const stored = await Conversation.findOne(scope).lean();
+      expect(stored?.messageHistoryRevision).toBe(published ? 'revision' : undefined);
+      expect(await writer.claim(scope, published ? 'revision' : null, 'next')).toBeTruthy();
+    },
+  );
+
+  it('repairs only the requested number of expired operations and retries interrupted repairs', async () => {
+    const other = { ...scope, conversationId: 'other' };
+    await Conversation.create({ ...other, endpoint: 'agents' });
+    await writer.claim(scope, null, 'one');
+    await writer.claim(other, null, 'two');
+    time = new Date(time.getTime() + LEASE_TTL_MS);
+    const repair = jest.fn(async () => {});
+    expect(await writer.repair(0, repair)).toBe(0);
+    expect(await writer.repair(1, repair)).toBe(1);
+    expect(repair).toHaveBeenCalledTimes(1);
+    await expect(
+      writer.repair(1, async () => {
+        throw new Error('interrupted');
+      }),
+    ).rejects.toThrow('interrupted');
+    time = new Date(time.getTime() + LEASE_TTL_MS);
+    expect(await writer.repair(1, repair)).toBe(1);
+    expect(await writer.repair(1, repair)).toBe(0);
+  });
+
+  it('isolates pending text from direct reads, shares and ordinary message indexing', async () => {
+    const turn = {
+      action: 'insert',
+      target: 'parent',
+      requestId: 'request',
+      base: null,
+      messageId: 'manual',
+      rowId: new instance.Types.ObjectId(),
+      role: 'user',
+      text: 'private-stage',
+      tokenCount: 3,
+    } as const;
+    const operation = await staging.prepare(scope, turn);
+    const ticket = await writer.claim(scope, null, operation);
+    if (!ticket) throw new Error('Expected initial ownership');
+    expect(await staging.retain(scope, operation, ticket.owner)).toBe(true);
+    expect(await Message.findOne({ messageId: turn.messageId })).toBeNull();
+    expect(await Message.countDocuments({ text: turn.text })).toBe(0);
+    expect(await Share.countDocuments({ messages: turn.rowId })).toBe(0);
+    expect(await Conversation.findOne(scope).lean()).not.toHaveProperty('playgroundPublication');
+    expect(await staging.read({ ...scope, user: 'other' }, operation)).toBeNull();
+    expect(
+      await tenantStorage.run({ tenantId: 'other' }, () => staging.read(scope, operation)),
+    ).toBeNull();
+    time = new Date(time.getTime() + LEASE_TTL_MS);
+    const replacement = await writer.takeover(scope, operation);
+    if (!replacement) throw new Error('Expected replacement ownership');
+    await staging.discard(scope, operation, replacement.owner);
+    expect(await staging.read(scope, operation)).toMatchObject({ text: turn.text });
+    await staging.discard(scope, operation, ticket.owner);
+    expect(await staging.read(scope, operation)).toBeNull();
+  });
+
+  it('keeps the original edges until publication and never replays over a later edit', async () => {
+    await Message.create({ ...scope, messageId: 'parent' });
+    await Message.create({ ...scope, messageId: 'early', parentMessageId: 'parent' });
+    const turn = {
+      action: 'insert',
+      target: 'parent',
+      requestId: 'request',
+      base: null,
+      messageId: 'manual',
+      rowId: new instance.Types.ObjectId(),
+      role: 'assistant',
+      text: 'manual reply',
+      tokenCount: 2,
+    } as const;
+    const operation = await staging.prepare(scope, turn);
+    const ticket = await writer.claim(scope, null, operation);
+    if (!ticket) throw new Error('Expected initial ownership');
+    expect(await staging.retain(scope, operation, ticket.owner)).toBe(true);
+    expect(
+      await rows.reserve(
+        scope,
+        operation,
+        turn,
+        ticket.sequence,
+        new Date(Date.now() + LEASE_TTL_MS),
+      ),
+    ).toBe(true);
+    expect(await rows.pin(operation, turn)).toBe(true);
+    expect(await rows.children(scope, operation)).toEqual(['early']);
+    expect(
+      await Message.exists({ _id: turn.rowId, ...buildRetentionVisibilityFilter() }),
+    ).toBeNull();
+    expect(await Message.findOne({ ...scope, messageId: 'early' }).lean()).toMatchObject({
+      parentMessageId: 'parent',
+    });
+    expect(await Message.exists({ ...scope, messageId: 'manual' })).toBeNull();
+    await Message.create({ ...scope, messageId: 'late', parentMessageId: 'parent' });
+    expect(await writer.publish(scope, ticket, null)).toBe(true);
+    expect(await rows.materialize(scope, operation, turn)).toBe(true);
+    expect(await Message.findOne({ ...scope, messageId: 'early' }).lean()).toMatchObject({
+      parentMessageId: 'manual',
+    });
+    expect(await Message.findOne({ ...scope, messageId: 'late' }).lean()).toMatchObject({
+      parentMessageId: 'parent',
+    });
+    const manual = await Message.findOne({ ...scope, messageId: 'manual' }).lean();
+    expect(manual).toMatchObject({
+      text: turn.text,
+      isCreatedByUser: false,
+      isUserSubmitted: true,
+      tokenCount: 2,
+    });
+    await Message.updateOne({ _id: turn.rowId }, { $set: { text: 'corrected' } });
+    expect(await rows.materialize(scope, operation, turn)).toBe(true);
+    expect(await Message.findOne({ _id: turn.rowId }).lean()).toMatchObject({ text: 'corrected' });
+    await Message.deleteOne({ _id: turn.rowId });
+    expect(await rows.materialize(scope, operation, turn)).toBe(false);
+    expect(await Message.exists({ _id: turn.rowId })).toBeNull();
+  });
+
+  it('restarts a history read that crossed publication and deduplicates an insertion retry', async () => {
+    await Message.create({ ...scope, messageId: 'parent' });
+    await Message.create({ ...scope, messageId: 'child', parentMessageId: 'parent' });
+    const turn = {
+      action: 'insert',
+      target: 'parent',
+      requestId: 'request',
+      base: null,
+      messageId: 'manual',
+      rowId: new instance.Types.ObjectId(),
+      role: 'assistant',
+      text: 'manual text',
+      tokenCount: 2,
+    } as const;
+    const guard = jest.fn(async () => {});
+    let reads = 0;
+    const result = await history.read(scope, async () => {
+      const current = await Message.find(scope).lean();
+      if (++reads === 1)
+        expect(await history.write(scope, turn, guard)).toEqual({ messageId: 'manual' });
+      return current;
+    });
+    expect(reads).toBe(2);
+    expect(result.find((row) => row.messageId === 'child')?.parentMessageId).toBe('manual');
+    expect(guard).toHaveBeenCalledWith(['child']);
+    expect(
+      await history.write(
+        scope,
+        { ...turn, rowId: new instance.Types.ObjectId(), messageId: 'new-id' },
+        guard,
+      ),
+    ).toEqual({ messageId: 'manual' });
+    expect(await history.write(scope, { ...turn, text: 'different' }, guard)).toEqual({
+      code: 'playground_stale',
+    });
+    expect(await Message.countDocuments(scope)).toBe(3);
+  });
+
+  it('serves the published branch when a writer crashed before any row was materialized', async () => {
+    await Message.create({ ...scope, messageId: 'parent' });
+    await Message.create({ ...scope, messageId: 'child', parentMessageId: 'parent' });
+    const turn = {
+      action: 'insert',
+      target: 'parent',
+      requestId: 'request',
+      base: null,
+      messageId: 'manual',
+      rowId: new instance.Types.ObjectId(),
+      role: 'assistant',
+      text: 'manual text',
+      tokenCount: 2,
+    } as const;
+    const operation = await staging.prepare(scope, turn);
+    const ticket = await writer.claim(scope, null, operation);
+    if (!ticket) throw new Error('Expected initial ownership');
+    await staging.retain(scope, operation, ticket.owner);
+    await rows.reserve(
+      scope,
+      operation,
+      turn,
+      ticket.sequence,
+      new Date(Date.now() + LEASE_TTL_MS),
+    );
+    await rows.pin(operation, turn);
+    expect(await writer.publish(scope, ticket, null)).toBe(true);
+    const values = await history.read(scope, () => Message.find(scope).lean().exec());
+    expect(values.find((row) => row.messageId === 'child')?.parentMessageId).toBe('manual');
+    expect(values.find((row) => row.messageId === 'manual')?.text).toBe('manual text');
+    expect(await Conversation.findOne(scope).lean()).toMatchObject({ messages: [turn.rowId] });
+  });
+
+  it('refuses a new share during preparation and invalidates a refresh prepared on the old revision', async () => {
+    const target = await Message.create({ ...scope, messageId: 'parent' });
+    const link = await Share.create({
+      ...scope,
+      shareId: 'existing',
+      messages: [target._id],
+      targetMessageId: 'parent',
+    });
+    const shares = createShareMethods(instance);
+    const turn = {
+      action: 'insert',
+      target: 'parent',
+      requestId: 'request',
+      base: null,
+      messageId: 'manual',
+      rowId: new instance.Types.ObjectId(),
+      role: 'user',
+      text: 'private text',
+      tokenCount: 2,
+    } as const;
+    await history.write(scope, turn, async () => {
+      await expect(
+        shares.createSharedLink(scope.user, scope.conversationId, 'another'),
+      ).rejects.toMatchObject({ code: 'SHARE_REVISION_MISMATCH' });
+      await expect(shares.updateSharedLink(scope.user, 'existing')).rejects.toMatchObject({
+        code: 'SHARE_REVISION_MISMATCH',
+      });
+      expect(
+        (
+          await Share.updateOne(
+            { _id: link._id, __v: link.__v },
+            { $set: { messages: [turn.rowId] } },
+          )
+        ).matchedCount,
+      ).toBe(0);
+    });
+    expect((await Share.findById(link._id).lean())?.messages).toEqual([target._id]);
+  });
+
+  it('publishes the revision once and keeps the owner token private', async () => {
+    const first = await writer.claim(scope, null, 'revision');
+    if (!first) throw new Error('Expected initial ownership');
+    expect(await Conversation.findOne(scope).lean()).not.toHaveProperty('playgroundPublication');
+    expect(await writer.publish({ ...scope, user: 'another' }, first, null)).toBe(false);
+    expect(await writer.publish(scope, first, 'stale')).toBe(false);
+    expect(await writer.publish(scope, first, null)).toBe(true);
+    expect(await writer.publish(scope, first, null)).toBe(false);
+    expect(await Conversation.findOne(scope).select('+agentEventActorEpoch').lean()).toMatchObject({
+      messageHistoryRevision: 'revision',
+      agentEventActorEpoch: 1,
+    });
+  });
+});

@@ -32,6 +32,27 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },
+    playgroundSequence: { type: Number, select: false },
+    playgroundPublication: {
+      type: new Schema(
+        { operation: String, owner: String, until: Date, published: Boolean },
+        { _id: false },
+      ),
+      select: false,
+    },
+    playgroundReceipt: {
+      type: new Schema(
+        {
+          requestId: String,
+          messageId: String,
+          target: String,
+          action: String,
+          base: { type: String, default: null },
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
     messageHistoryRevision: { type: String },
     messageDeletionInProgress: { type: String, select: false },
     user: {
@@ -473,6 +494,7 @@ convoSchema.index({ user: 1, isArchived: 1, title: 1, updatedAt: 1, _id: 1 });
 convoSchema.index({ user: 1, isArchived: 1, endpoint: 1, updatedAt: -1, _id: -1 });
 
 /** The sidebar's pinned section filters on user + pinned and pages by `updatedAt`. */
+convoSchema.index({ 'playgroundPublication.until': 1 }, { sparse: true });
 convoSchema.index({ user: 1, pinned: 1, updatedAt: -1, _id: -1 });
 
 /** The default chats list, and the away poll that reads its first page every thirty seconds

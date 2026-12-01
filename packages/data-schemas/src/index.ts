@@ -12,6 +12,8 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { playgroundHistory, PlaygroundHistoryBusy } from './methods/playgroundHistory';
+export type { PlaygroundHistory } from './methods/playgroundHistory';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';

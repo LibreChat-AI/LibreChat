@@ -1617,7 +1617,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           .select('-_id -__v -user')
           .lean() as Promise<t.ISharedLink | null>,
         Conversation.findOne({ conversationId, user })
-          .select('title spec +messageDeletionInProgress -_id')
+          .select('title spec +messageDeletionInProgress +playgroundPublication -_id')
           .lean(),
       ]);
 
@@ -1638,7 +1638,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         );
       }
 
-      if (conversation.messageDeletionInProgress) {
+      if (conversation.messageDeletionInProgress || conversation.playgroundPublication) {
         throw new ShareServiceError(
           'Shared history is changing. Please retry.',
           'SHARE_REVISION_MISMATCH',
@@ -1811,9 +1811,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const Conversation = mongoose.models.Conversation as Model<t.IConversation>;
       const key = { conversationId: share.conversationId, user };
       const conversation = await Conversation.findOne(key)
-        .select('spec +messageDeletionInProgress -_id')
+        .select('spec +messageDeletionInProgress +playgroundPublication -_id')
         .lean();
-      if (conversation?.messageDeletionInProgress) {
+      if (conversation?.messageDeletionInProgress || conversation?.playgroundPublication) {
         throw new ShareServiceError(
           'Shared history is changing. Please retry.',
           'SHARE_REVISION_MISMATCH',
