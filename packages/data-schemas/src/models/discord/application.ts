@@ -7,7 +7,7 @@ export interface ApplicationRecord {
   tenantId?: string;
   createdBy: string;
   generation: string;
-  installationWrites?: number;
+  credentialEpoch: number;
   revision: string;
   pendingUntil?: Date;
   botUserId?: string;
@@ -25,7 +25,7 @@ export function createApplicationModel(db: typeof import('mongoose')): Model<App
     _id: String,
     tenantId: { type: String, immutable: true },
     createdBy: { type: String, required: true, immutable: true },
-    installationWrites: Number,
+    credentialEpoch: { type: Number, default: 0, required: true },
     generation: { type: String, immutable: true, required: true },
     revision: { type: String, required: true },
     pendingUntil: Date,

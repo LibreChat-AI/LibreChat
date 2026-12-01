@@ -89,8 +89,7 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
         ready(),
       ]);
       if (!actor) return { ok: false, code: 'owner_unavailable' };
-      if (!app || app.revision !== command.applicationRevision)
-        return { ok: false, code: 'application_changed' };
+      if (!app) return { ok: false, code: 'application_changed' };
       const key = {
         tenantId: tenantId ?? null,
         applicationId: app.applicationId,
@@ -98,6 +97,28 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
         guildId: command.guildId,
       };
       let row = await guilds.findOne(key).read('primary').lean();
+      if (row?.state === 'active' && row.revision === command.operationId) {
+        return (await active(db, row.createdBy, tenantId))
+          ? { ok: true, guild: view(row) }
+          : { ok: false, code: 'owner_unavailable' };
+      }
+      if (app.revision !== command.applicationRevision)
+        return { ok: false, code: 'application_changed' };
+      if (
+        row?.state === 'pending' &&
+        row.pendingUntil &&
+        row.pendingUntil.getTime() <= Date.now() &&
+        command.expectedRevision === undefined
+      ) {
+        await guilds.deleteOne({
+          ...key,
+          _id: row._id,
+          state: 'pending',
+          revision: row.revision,
+          pendingUntil: row.pendingUntil,
+        });
+        row = null;
+      }
       if (!row && command.expectedRevision === undefined) {
         try {
           await guilds.create({
@@ -106,6 +127,7 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
             _id: command.operationId,
             createdBy: command.actorId,
             applicationOwner: app.createdBy,
+            credentialEpoch: app.credentialEpoch,
             revision: command.operationId,
             state: 'pending',
             pendingUntil: new Date(Date.now() + command.claimTtlMs),
@@ -126,24 +148,31 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
             (row.state !== 'active' || row.revision !== command.operationId)
       )
         return { ok: false, code: 'installation_changed' };
-      // Linearize callback authorization against credential rotation. The guild revision below
-      // separately fences concurrent disconnect/reconnect, and a new app generation cannot
-      // resolve a grant created under an erased application.
+      // The row exists before checking the application, so a concurrent rotation either
+      // rejects admission here or advances the fence on this row before returning.
       const [grant, installer] = await Promise.all([
-        createApplicationModel(db).updateOne(
-          {
+        createApplicationModel(db)
+          .exists({
             _id: app.applicationId,
             tenantId: tenantId ?? null,
             generation: app.generation,
             revision: command.applicationRevision,
             pendingUntil: { $exists: false },
-          },
-          { $inc: { installationWrites: 1 } },
-        ),
+          })
+          .read('primary'),
         active(db, row.createdBy, tenantId),
       ]);
-      if (grant.matchedCount !== 1) return { ok: false, code: 'application_changed' };
-      if (!installer) return { ok: false, code: 'owner_unavailable' };
+      if (!grant || !installer) {
+        if (pending) {
+          await guilds.deleteOne({
+            ...key,
+            _id: row._id,
+            revision: command.operationId,
+            state: 'pending',
+          });
+        }
+        return { ok: false, code: installer ? 'application_changed' : 'owner_unavailable' };
+      }
       if (row.state === 'active' && row.revision === command.operationId)
         return { ok: true, guild: view(row) };
       const saved = await guilds
@@ -153,10 +182,12 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
             _id: row._id,
             revision: row.revision,
             state: row.state,
+            credentialEpoch: { $lte: app.credentialEpoch },
             ...(pending ? { pendingUntil: { $gt: new Date() } } : {}),
           },
           {
             $set: { state: 'active', revision: command.operationId, name: command.name },
+            $max: { credentialEpoch: app.credentialEpoch },
             $unset: { pendingUntil: '' },
           },
           { new: true },
@@ -168,7 +199,16 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
           .findOne({ ...key, _id: row._id, revision: command.operationId, state: 'active' })
           .read('primary')
           .lean());
-      if (!result) return { ok: false, code: 'installation_changed' };
+      if (!result) {
+        const current = await apps.read(command.applicationId);
+        return {
+          ok: false,
+          code:
+            current?.revision === command.applicationRevision
+              ? 'installation_changed'
+              : 'application_changed',
+        };
+      }
       return { ok: true, guild: view(result) };
     },
     async disconnect(
