@@ -1796,6 +1796,26 @@ describe('AgentPanel - full page', () => {
       await waitFor(() => expect(mockRevealChat).toHaveBeenCalledTimes(1));
     });
 
+    it('starts no second save while one is still running', async () => {
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalledTimes(1));
+      mockFormSubmitHandler = null;
+      act(() => mockFooterProps?.onStartChat?.());
+      expect(mockFormSubmitHandler).toBeNull();
+      await act(async () => {
+        finish();
+      });
+      expect(setupMocks().mockUpdateAgent).toHaveBeenCalledTimes(1);
+    });
+
     it('stays in the editor when the avatar upload after the save fails', async () => {
       const finish = pendingUpdate();
       const upload = dataService.uploadAgentAvatar as jest.Mock;

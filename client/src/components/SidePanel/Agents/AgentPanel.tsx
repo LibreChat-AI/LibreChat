@@ -1213,6 +1213,11 @@ export default function AgentPanel() {
    *  only ever runs what is stored, so this is how unsaved edits reach one. */
   const saveThen = useCallback(
     (action: (agentId: string) => void) => {
+      /* A save is already running: another request would store a second agent, and this
+         action would replace the one queued with it. The running save settles first. */
+      if (create.isLoading || update.isLoading) {
+        return;
+      }
       afterSave.queue(action);
       void handleSubmit(
         async (data) => {
@@ -1230,7 +1235,7 @@ export default function AgentPanel() {
         },
       )();
     },
-    [afterSave, agent_id, handleSubmit, onSubmit, runAfterSave],
+    [afterSave, agent_id, create.isLoading, handleSubmit, onSubmit, runAfterSave, update.isLoading],
   );
   const startChat = useCallback(() => {
     const { dirtyFields: dirty, defaultValues } = methods.formState;
