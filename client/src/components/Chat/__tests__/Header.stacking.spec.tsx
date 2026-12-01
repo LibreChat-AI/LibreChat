@@ -5,6 +5,7 @@ import Header from '../Header';
 
 const mockEndpoint = { current: 'agents' };
 const mockSmallScreen = { current: false };
+const mockRun: { submitting: boolean; latestMessageId?: string } = { submitting: false };
 const mockRoute: { current: string | undefined } = { current: 'convo-1' };
 const mockStartupConfig: { current: { interface: Record<string, unknown> } | undefined } = {
   current: { interface: {} },
@@ -21,6 +22,7 @@ const mockConversation: { current: Record<string, unknown> | null } = {
 jest.mock('react-router-dom', () => ({
   useParams: () => ({ conversationId: mockRoute.current }),
 }));
+jest.mock('@librechat/chat/react', () => ({ useIsSubmitting: () => mockRun.submitting }));
 jest.mock('recoil', () => ({
   useRecoilValue: (selector: string) =>
     selector === 'effectiveEndpoint' ? mockEndpoint.current : false,
@@ -40,7 +42,10 @@ jest.mock('~/data-provider', () => ({
 }));
 jest.mock('~/hooks', () => ({ useHasAccess: () => false }));
 jest.mock('~/Providers', () => ({
-  useChatContext: () => ({ conversation: mockConversation.current }),
+  useChatContext: () => ({
+    conversation: mockConversation.current,
+    latestMessageId: mockRun.latestMessageId,
+  }),
 }));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => () => mockSmallScreen.current);
 jest.mock('~/store', () => ({
@@ -90,6 +95,8 @@ describe('Header stacking', () => {
     backgroundTasks.mockClear();
     session.mockClear();
     mockRoute.current = 'convo-1';
+    mockRun.submitting = false;
+    mockRun.latestMessageId = undefined;
     mockStartupConfig.current = { interface: {} };
     pullRequestChip.mockClear();
     headerMenu.mockClear();
@@ -167,6 +174,19 @@ describe('Header stacking', () => {
       expect(backgroundTasks).not.toHaveBeenCalled();
     },
   );
+
+  test('offers Session for an acknowledged first reply before the route changes', () => {
+    mockRoute.current = 'new';
+    mockRun.submitting = true;
+    mockRun.latestMessageId = 'first-reply';
+    mockConversation.current = codeConversation;
+    render(<Header />);
+    expect(session.mock.calls[0][0]).toMatchObject({
+      conversationId: 'convo-1',
+      latestMessageId: 'first-reply',
+      isSubmitting: true,
+    });
+  });
 
   test('keeps the popover when the deployment turns the session rail off', () => {
     mockStartupConfig.current = { interface: { sessionRail: false } };

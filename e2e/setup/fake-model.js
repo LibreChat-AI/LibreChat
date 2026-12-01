@@ -180,6 +180,7 @@ const SUBAGENT_CHILD_MARKER = 'E2E_SUBAGENT_CHILD:';
 const SUBAGENT_COPY_MARKER = 'E2E_SUBAGENT_COPY:';
 const SUBAGENT_CHAIN_MARKER = 'E2E_SUBAGENT_CHAIN:';
 const SUBAGENT_RELAY_MARKER = 'E2E_SUBAGENT_RELAY:';
+const FOREGROUND_SUBAGENT_ACTIVITY_MARKER = 'E2E_FOREGROUND_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_MARKER = 'E2E_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_CHILD_MARKER = 'E2E_SUBAGENT_ACTIVITY_CHILD:';
 const RUN_FILES_MARKER = 'E2E_RUN_FILES:';
@@ -2859,7 +2860,11 @@ function runFileVersionsResponses(text) {
 }
 
 function parseSubagentActivityMarker(text) {
-  const value = getMarkerValue(text, SUBAGENT_ACTIVITY_MARKER);
+  const foreground = text.includes(FOREGROUND_SUBAGENT_ACTIVITY_MARKER);
+  const value = getMarkerValue(
+    text,
+    foreground ? FOREGROUND_SUBAGENT_ACTIVITY_MARKER : SUBAGENT_ACTIVITY_MARKER,
+  );
   const separator = value.indexOf(':');
   if (separator <= 0 || separator === value.length - 1) {
     return null;
@@ -2872,6 +2877,7 @@ function parseSubagentActivityMarker(text) {
 
   return {
     childIds,
+    foreground,
     label: value.slice(separator + 1),
   };
 }
@@ -2882,6 +2888,7 @@ function subagentActivityResponses(text) {
     return null;
   }
 
+  const mode = marker.foreground ? 'foreground' : 'detached';
   return {
     responses: [''],
     sleep: 50,
@@ -2900,7 +2907,7 @@ function subagentActivityResponses(text) {
           (_, phase) => `child-${index + 1}-phase-${phase + 1}`,
         ).join(' ');
         return {
-          response: `E2E detached child ${index + 1} activity ${marker.label} ${progress} E2E detached child ${index + 1} complete ${marker.label}`,
+          response: `E2E ${mode} child ${index + 1} activity ${marker.label} ${progress} E2E ${mode} child ${index + 1} complete ${marker.label}`,
         };
       }
 
@@ -2911,7 +2918,7 @@ function subagentActivityResponses(text) {
           message.tool_call_id.startsWith('call_e2e_subagent_activity_'),
       );
       if (backgroundTaskResults.length >= marker.childIds.length) {
-        return { response: `E2E detached subagents dispatched ${marker.label}` };
+        return { response: `E2E ${mode} subagents dispatched ${marker.label}` };
       }
 
       return {
@@ -2920,9 +2927,10 @@ function subagentActivityResponses(text) {
           id: `call_e2e_subagent_activity_${marker.label}_${index + 1}`,
           name: 'subagent',
           args: {
+            ...(marker.foreground ? { intent: `Inspect child ${index + 1}` } : {}),
             description: `${SUBAGENT_ACTIVITY_CHILD_MARKER}${marker.label}:${index + 1}`,
             subagent_type: childId,
-            run_in_background: true,
+            ...(marker.foreground ? {} : { run_in_background: true }),
           },
           type: 'tool_call',
         })),

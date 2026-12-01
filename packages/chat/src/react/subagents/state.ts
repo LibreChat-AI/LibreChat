@@ -311,6 +311,8 @@ export type SubagentContentPreview = {
 /** One child invocation selected for the shared read-only activity panel. */
 export type ActiveSubagentPanel = {
   host: 'conversation' | 'share';
+  /** A foreground call opened from Session reads its part from the message cache. */
+  sessionPart?: { stepId?: string };
   subagentIdentity?: PartMetadata['subagentIdentity'];
   shareId?: string;
   parentConversationId: string;
