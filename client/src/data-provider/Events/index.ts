@@ -77,6 +77,25 @@ export function useEventActors(agentId?: string): readonly SubscriptionActors[] 
 }
 
 /**
+ * Whether this deployment fills in `{{field}}` placeholders in a subscription's instructions,
+ * read from the same answer as the list. False until that answer is in, and from a server that
+ * does not say: it keeps the braces as written.
+ */
+export function useEventPlaceholders(agentId?: string): boolean {
+  const { data } = useQuery<SubscriptionsResponse, unknown, boolean>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.placeholders === true,
+    },
+  );
+  return data === true;
+}
+
+/**
  * The latest runs of one subscription, the latest first. Read again whenever a card mounts and
  * on window focus: a run starts and ends on the server, so a cached answer may be a run behind.
  */

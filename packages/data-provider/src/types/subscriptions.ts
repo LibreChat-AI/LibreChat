@@ -270,6 +270,12 @@ export interface SubscriptionsResponse {
    * it. Absent from a server that does not say: every rule is then taken as decided.
    */
   actors?: SubscriptionActors[];
+  /**
+   * Whether this deployment fills in `{{field}}` placeholders in a subscription's instructions
+   * with the event's values (see `placeable`). Absent from a server that does not: it keeps
+   * the braces as written, so an editor offers no placeholders.
+   */
+  placeholders?: boolean;
 }
 
 /** One run of a subscription as its owner is shown it: codes and times, never an error's text. */

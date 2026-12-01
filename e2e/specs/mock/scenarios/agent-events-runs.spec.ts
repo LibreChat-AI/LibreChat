@@ -202,6 +202,46 @@ test.describe('agent events that start runs', () => {
     await expect(events.getByTestId('event-card')).toBeFocused();
   });
 
+  test("the instructions' placeholders are filled in with the event's values, and a name nothing fills is left as written @scenario:event-placeholders-filled-in", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events fields');
+    undo.push(staged.cleanup);
+    /** The fake model answers with the token after the marker: the filled-in pull request. */
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      prompt: 'E2E_REPLY:{{repo}}#{{number}} by {{actor}} ({{review.state}}), see {{ticket}}.',
+    });
+    await allowTools(request, token, subscription.id);
+    expect((await listSubscriptions(request, token, staged.agent.id)).placeholders).toBe(true);
+    const conversations = await conversationIds(staged.userId);
+
+    const answer = await deliver(request, 'pull_request_review', review(51, 5101));
+    expect(answer.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
+    const started = (await conversationIds(staged.userId)).filter(
+      (id) => !conversations.includes(id),
+    )[0];
+
+    await page.goto(`/c/${encodeURIComponent(started)}`);
+    await expect(page.getByText(`E2E reply ${REPO}#51`, { exact: true })).toBeVisible();
+    /** The turn keeps the instructions the agent was given: values in, an unknown name as written. */
+    await expect(
+      page.getByText(
+        `E2E_REPLY:${REPO}#51 by example-reviewer (changes_requested), see {{ticket}}.`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+  });
+
   test('the subscription card shows the last run, and why an event did not start one @scenario:event-card-shows-last-run-and-refusal', async ({
     page,
     request,

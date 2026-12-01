@@ -41,6 +41,7 @@ export default function EventCard({
   connections,
   canWrite,
   decided,
+  placeholders,
 }: {
   agentId: string;
   subscription: Subscription;
@@ -49,6 +50,8 @@ export default function EventCard({
   canWrite: boolean;
   /** The actor rules this deployment can hold an event to; every rule where it does not say. */
   decided?: readonly SubscriptionActors[];
+  /** Whether the server fills in `{{field}}` placeholders in the instructions. */
+  placeholders?: boolean;
 }) {
   const localize = useLocalize();
   const { update, remove } = useEventSubscriptionMutations(agentId);
@@ -184,6 +187,7 @@ export default function EventCard({
           subscription={subscription}
           connections={connections}
           decided={decided}
+          placeholders={placeholders}
           onOpenChange={(open) => !open && setDialog(null)}
           triggerRef={editRef}
         />
