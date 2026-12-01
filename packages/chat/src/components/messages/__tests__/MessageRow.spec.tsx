@@ -225,6 +225,29 @@ describe('MessageRow', () => {
     expect(screen.getByRole('heading', { name: 'Message from You' })).toBeVisible();
   });
 
+  it('keeps the rail clearance off the user bubble and on the controls around it', () => {
+    renderRow({ isCreatedByUser: true, message: attachedMessage() });
+
+    const userTurn = screen.getByLabelText('User message').querySelector('.user-turn');
+    const claims = (element: Element | null | undefined) =>
+      element?.className.includes('data-message-nav') === true;
+
+    /** The bubble stays at the column's end; the rail's box only has to be cleared by what a
+     *  reader presses: the attached files and the action row. */
+    expect(claims(userTurn)).toBe(false);
+    expect(claims(screen.getByText(MESSAGE_BODY).parentElement)).toBe(false);
+    expect(claims(screen.getByTestId('message-attachments'))).toBe(true);
+    expect(claims(screen.getByTestId('message-actions').parentElement)).toBe(true);
+  });
+
+  it('does not move an assistant turn for the rail, whose actions start at the column', () => {
+    renderRow({ isCreatedByUser: false });
+
+    expect(screen.getByTestId('message-actions').parentElement?.className).not.toContain(
+      'data-message-nav',
+    );
+  });
+
   it('renders user content as a right-aligned semantic surface without a visible avatar', () => {
     renderRow({ isCreatedByUser: true });
 
