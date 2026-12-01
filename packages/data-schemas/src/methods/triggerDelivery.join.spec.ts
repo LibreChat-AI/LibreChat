@@ -6,10 +6,13 @@ import type {
   IAgentTriggerLaneSequenceDocument,
 } from '~/types/triggerDelivery';
 import type { AgentTriggerDeliveryMethods } from './triggerDelivery';
+import {
+  AgentTriggerDeliveryConflictError,
+  createAgentTriggerDeliveryMethods,
+} from './triggerDelivery';
 import { createAgentTriggerLaneSequenceModel } from '../models/triggerLaneSequence';
 import { createAgentTriggerUserPurgeModel } from '../models/triggerUserPurge';
 import { createAgentTriggerDeliveryModel } from '../models/triggerDelivery';
-import { createAgentTriggerDeliveryMethods } from './triggerDelivery';
 import { createConversationModel } from '../models/convo';
 import { createMessageModel } from '../models/message';
 import { createUserModel } from '../models/user';
@@ -215,6 +218,62 @@ describe('joinAgentTriggerBatch', () => {
 
     const rows = await Delivery.find({ orderingKey: 'start-11' }).lean();
     expect(rows.map((row) => row.status)).toEqual(['pending']);
+  });
+
+  describe('a join interrupted after staging, then delivered again with other content', () => {
+    /** Stages a join of `input` and stops the writer before it reserves the lane. */
+    async function interrupt(input: ReturnType<typeof windowed>) {
+      const reserve = jest.spyOn(LaneSequence, 'findOneAndUpdate').mockImplementationOnce(() => {
+        throw new Error('replica stopped');
+      });
+      await expect(methods.joinAgentTriggerBatch(input)).rejects.toThrow('replica stopped');
+      reserve.mockRestore();
+    }
+
+    it('finishes the staged join first, and answers joined when it joined', async () => {
+      const user = new mongoose.Types.ObjectId();
+      const until = new Date(Date.now() + 60_000);
+      await methods.enqueueAgentTriggerDelivery(windowed(user, 'start-12', until));
+      const first = windowed(user, 'start-12', until);
+      await interrupt(first);
+
+      // An edit changed what the same delivery carries.
+      const again = await methods.joinAgentTriggerBatch({ ...first, fingerprint: 'edited' });
+
+      expect(again).toMatchObject({ joined: true, replayed: true });
+      const rows = await Delivery.find({ orderingKey: 'start-12' }).lean();
+      expect(rows.map((row) => row.status).sort()).toEqual(['batched', 'pending']);
+    });
+
+    it('answers not joined when the staged join can no longer join, so the event goes on', async () => {
+      const user = new mongoose.Types.ObjectId();
+      const closing = new Date(Date.now() + 60_000);
+      await methods.enqueueAgentTriggerDelivery(windowed(user, 'start-13', closing));
+      const first = windowed(user, 'start-13', closing);
+      await interrupt(first);
+      // The start's window closes before the event is delivered again.
+      await Delivery.updateMany(
+        { orderingKey: 'start-13' },
+        { $set: { coalesceUntil: new Date(Date.now() - 1_000) } },
+      );
+
+      const again = await methods.joinAgentTriggerBatch({ ...first, fingerprint: 'edited' });
+
+      expect(again).toEqual({ joined: false });
+      const rows = await Delivery.find({ orderingKey: 'start-13' }).lean();
+      expect(rows.map((row) => row.status)).toEqual(['pending']);
+    });
+
+    it('still refuses a key held by a delivery that is not a join', async () => {
+      const user = new mongoose.Types.ObjectId();
+      const until = new Date(Date.now() + 60_000);
+      const plain = windowed(user, 'start-14', until);
+      await methods.enqueueAgentTriggerDelivery(plain);
+
+      await expect(
+        methods.joinAgentTriggerBatch({ ...plain, fingerprint: 'other' }),
+      ).rejects.toThrow(AgentTriggerDeliveryConflictError);
+    });
   });
 
   it('refuses a delivery with no window, and keeps the plain enqueue for its own deliveries', async () => {

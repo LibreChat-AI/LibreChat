@@ -1468,6 +1468,11 @@ export function createAgentTriggerDeliveryMethods(
    * another way. The same delivery key again answers as it did the first time it joined, also
    * once its batch has run and settled it: membership, not the receipt's current status, says
    * it joined, since a join-only row is kept only as a member.
+   *
+   * The key may be held with other content, as when an earlier join of the same delivery was
+   * staged and then interrupted before an edit changed what it carries. A staged row is no
+   * proof the delivery joined, so its publication is finished first: it either joins, and the
+   * delivery answers joined, or it is dropped, and the delivery answers not joined.
    */
   async function joinAgentTriggerBatch(
     input: EnqueueAgentTriggerDeliveryInput,
@@ -1477,7 +1482,19 @@ export function createAgentTriggerDeliveryMethods(
     if (input.coalesceKey == null || input.coalesceFrom == null || input.coalesceUntil == null) {
       throw new TypeError('A join-only agent trigger delivery needs a coalesce key and window');
     }
-    const { published, replayed } = await admitAgentTriggerDelivery({ ...input, joinOnly: true });
+    let admitted: { published: IAgentTriggerDelivery | null; replayed: boolean };
+    try {
+      admitted = await admitAgentTriggerDelivery({ ...input, joinOnly: true });
+    } catch (error) {
+      if (!(error instanceof AgentTriggerDeliveryConflictError)) throw error;
+      const held = await Delivery()
+        .findOne({ deliveryKey: input.deliveryKey })
+        .lean<IAgentTriggerDelivery>();
+      if (held == null || held.joinOnly !== true) throw error;
+      const settled = isStagingDelivery(held) ? await publishStagedDelivery(held) : held;
+      admitted = { published: settled, replayed: true };
+    }
+    const { published, replayed } = admitted;
     if (published?.batchRootId == null) {
       return { joined: false };
     }

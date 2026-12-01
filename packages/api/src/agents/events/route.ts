@@ -607,18 +607,13 @@ export function createRoute(deps: RouteDeps): Route {
     if (deps.join == null || ms <= 0 || subscription.group?.by !== 'item') return null;
     const key = itemKey(occurrence.item);
     const id = `${occurrence.item.provider}_${hash([digest, occurrence.type, key, 'join', claim.id])}`;
-    try {
-      const result = await deps.join(fire(subscription, occurrence, id, claim.conversationId), {
-        orderingKey: startLane(subscription.user, claim.conversationId),
-        ...gathered([claim.item, subscription.revision], ms),
-      });
-      if (!result.joined) return null;
-      return { fresh: !result.replayed, delivery: result.deliveryKey, mode: 'start' };
-    } catch (error) {
-      // Its key is held with other content: the same event joined under an earlier revision.
-      if (conflicted(error)) return { fresh: false, mode: 'start' };
-      throw error;
-    }
+    // The store settles a key held with other content itself, by whether that row joined.
+    const result = await deps.join(fire(subscription, occurrence, id, claim.conversationId), {
+      orderingKey: startLane(subscription.user, claim.conversationId),
+      ...gathered([claim.item, subscription.revision], ms),
+    });
+    if (!result.joined) return null;
+    return { fresh: !result.replayed, delivery: result.deliveryKey, mode: 'start' };
   };
 
   /** An event about a group its claim holds: into the start's first burst, or after it. */
