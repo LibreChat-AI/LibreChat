@@ -1600,6 +1600,17 @@ endpoints:
       dropParams: ['stop']
       modelDisplayLabel: 'OpenRouter'
 
+        # Seb AI Example
+        - name: 'SebAI'
+          apiKey: '${SEBAI_KEY}'
+          baseURL: 'https://sebaioffical.lovable.app/api/sebaiapi'
+          headers:
+            X-API-Key: '${SEBAI_KEY}'
+          models:
+            default: ['seb-ai-s1', 'seb-ai-s1-pro', 'seb-ai-s2', 'seb-ai-coder', 'seb-ai-s3', 'seb-ai-s4', 'seb-ai-s4-1']
+            fetch: true
+          modelDisplayLabel: 'SebAI'
+      
   # AWS Bedrock Example
   # Note: Bedrock endpoint is configured via environment variables
   # bedrock:
