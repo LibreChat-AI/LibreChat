@@ -10,12 +10,15 @@ import type { FieldValues, UseFormWatch } from 'react-hook-form';
 export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch<T>) {
   const action = useRef<((agentId: string) => void) | null>(null);
   const edited = useRef(false);
+  /** Set once the save's own response arrives: what it writes back from then on is not an edit. */
+  const landed = useRef(false);
 
-  /* Only an edit from a field reports a `change` type; the resets and values a save writes
-     back do not, so they never count as a later edit. */
+  /* Any update to a named field before the save lands is an edit: typing reports a `change`,
+     and a dialog that adds or removes a tool or skill writes with `setValue`. A reset names
+     no field, and the save's own write-backs come after it lands. */
   useEffect(() => {
-    const subscription = watch((_values, { type }) => {
-      if (type === 'change' && action.current != null) {
+    const subscription = watch((_values, { name }) => {
+      if (name != null && action.current != null && !landed.current) {
         edited.current = true;
       }
     });
@@ -25,6 +28,12 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
   const queue = useCallback((next: (agentId: string) => void) => {
     action.current = next;
     edited.current = false;
+    landed.current = false;
+  }, []);
+
+  /** Called first when the save's response arrives, before it writes anything back. */
+  const land = useCallback(() => {
+    landed.current = true;
   }, []);
 
   const drop = useCallback(() => {
@@ -44,5 +53,5 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
     [drop],
   );
 
-  return useMemo(() => ({ queue, drop, run }), [queue, drop, run]);
+  return useMemo(() => ({ queue, land, drop, run }), [queue, land, drop, run]);
 }

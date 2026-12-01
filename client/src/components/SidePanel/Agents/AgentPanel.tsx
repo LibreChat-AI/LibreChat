@@ -837,6 +837,7 @@ export default function AgentPanel() {
       submittedRef.current = { payload: variables.data, previous: expandedAgentQuery.data };
     },
     onSuccess: async (data) => {
+      afterSave.land();
       const avatarActionState = getValues('avatar_action');
       /** An update whose result matches the newest version is written without recording a
        *  version entry, so an unchanged count no longer means the save was a no-op. Only
@@ -918,6 +919,7 @@ export default function AgentPanel() {
 
   const create = useCreateAgentMutation({
     onSuccess: async (data) => {
+      afterSave.land();
       syncSavedInstructions(data);
       syncSavedStarters(data);
       setCurrentAgentId(data.id);

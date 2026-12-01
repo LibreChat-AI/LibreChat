@@ -42,11 +42,24 @@ describe('useQueuedSave', () => {
     const action = jest.fn();
     act(() => result.current.queued.queue(action));
     act(() => {
+      result.current.queued.land();
       result.current.methods.setValue('name', 'Stored');
       result.current.methods.reset({ name: 'Stored' }, { keepDirtyValues: true });
     });
     act(() => result.current.queued.run('agent_1'));
     expect(action).toHaveBeenCalledWith('agent_1');
+  });
+
+  it('counts a value a dialog writes while the save runs, such as a removed tool', () => {
+    const { result } = setup();
+    const action = jest.fn();
+    act(() => result.current.queued.queue(action));
+    act(() => {
+      result.current.methods.setValue('name', 'Picked in a dialog', { shouldDirty: true });
+    });
+    act(() => result.current.queued.land());
+    act(() => result.current.queued.run('agent_1'));
+    expect(action).not.toHaveBeenCalled();
   });
 
   it('runs nothing once dropped, and an edit before queuing does not block a later save', async () => {
