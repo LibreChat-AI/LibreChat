@@ -12,8 +12,6 @@ services:
       retries: 3
       start_period: 30s
     container_name: LibreChat-API
-    ports:
-      - 3080:3080
     depends_on:
       - mongodb
       - rag_api
