@@ -833,15 +833,22 @@ describe('createApp owns', () => {
   const page = (url: string) => Number(new URL(url).searchParams.get('page'));
 
   /** An account that can access `ids`, a hundred to a page. */
-  const account = (ids: number[]) => (sent: Sent) =>
-    isToken(sent)
-      ? json({ access_token: USER_TOKEN, token_type: 'bearer' })
-      : json({
-          total_count: ids.length,
-          installations: ids
-            .slice((page(sent.url) - 1) * 100, page(sent.url) * 100)
-            .map((id) => ({ id })),
-        });
+  const account =
+    (ids: number[], role = 'admin', state = 'active') =>
+    (sent: Sent) =>
+      isToken(sent)
+        ? json({ access_token: USER_TOKEN, token_type: 'bearer' })
+        : sent.url.endsWith('/user/memberships/orgs/example')
+          ? json({ state, role, organization: { id: 777 } })
+          : json({
+              total_count: ids.length,
+              installations: ids
+                .slice((page(sent.url) - 1) * 100, page(sent.url) * 100)
+                .map((id) => ({
+                  id,
+                  account: { id: 777, type: 'Organization', login: 'example' },
+                })),
+            });
 
   it('redeems the code with the client on the app host and asks as that account', async () => {
     const { app, sent } = owner(account([12, INSTALLATION]));
@@ -849,6 +856,7 @@ describe('createApp owns', () => {
     expect(sent.map((entry) => `${entry.method} ${entry.url}`)).toEqual([
       'POST https://github.com/login/oauth/access_token',
       'GET https://api.github.com/user/installations?per_page=100&page=1',
+      'GET https://api.github.com/user/memberships/orgs/example',
     ]);
     expect(Object.fromEntries(new URLSearchParams(sent[0].body))).toEqual({
       client_id: CLIENT.id,
@@ -857,6 +865,26 @@ describe('createApp owns', () => {
     });
     expect(sent[0].headers.accept).toBe('application/json');
     expect(sent[1].headers.authorization).toBe(`Bearer ${USER_TOKEN}`);
+  });
+
+  it.each([
+    ['member', 'active'],
+    ['admin', 'pending'],
+  ])('requires active organization administration (role %s, state %s)', async (role, state) => {
+    const { app } = owner(account([INSTALLATION], role, state));
+    await expect(app.owns('code1f2e', INSTALLATION)).resolves.toEqual({ ok: true, value: false });
+  });
+
+  it.each([
+    [777, true],
+    [778, false],
+  ])('binds a personal installation only to its account', async (id, value) => {
+    const { app } = owner((sent) => {
+      if (isToken(sent)) return json({ access_token: USER_TOKEN });
+      if (sent.url.endsWith('/user')) return json({ id });
+      return json({ installations: [{ id: INSTALLATION, account: { id: 777, type: 'User' } }] });
+    });
+    await expect(app.owns('code1f2e', INSTALLATION)).resolves.toEqual({ ok: true, value });
   });
 
   it('answers no for an installation the account cannot access', async () => {
@@ -872,9 +900,11 @@ describe('createApp owns', () => {
       ok: true,
       value: true,
     });
-    expect(found.sent.filter((entry) => !isToken(entry)).map((entry) => page(entry.url))).toEqual([
-      1, 2,
-    ]);
+    expect(
+      found.sent
+        .filter((entry) => entry.url.includes('/user/installations'))
+        .map((entry) => page(entry.url)),
+    ).toEqual([1, 2]);
     found = owner(account(ids.filter((id) => id !== INSTALLATION)));
     await expect(found.app.owns('code1f2e', INSTALLATION)).resolves.toEqual({
       ok: true,
@@ -896,6 +926,7 @@ describe('createApp owns', () => {
     expect(sent.map((entry) => entry.url)).toEqual([
       'https://git.example.com:8443/login/oauth/access_token',
       'https://git.example.com:8443/api/v3/user/installations?per_page=100&page=1',
+      'https://git.example.com:8443/api/v3/user/memberships/orgs/example',
     ]);
   });
 

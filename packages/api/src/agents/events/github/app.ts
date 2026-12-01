@@ -127,7 +127,7 @@ export interface App {
    */
   installation(id: number): Promise<Reply<Installation>>;
   /**
-   * Whether the user who authorized the app with `code` can access installation `id`, which is
+   * Whether the user who authorized the app with `code` administers installation `id`, which is
    * GitHub's proof that the user installed it or administers the account it is on. The code is
    * exchanged for that user's token, the token is used for this one question, and it is then
    * dropped: it is never held, returned or logged. `credential` when no client is configured
@@ -671,6 +671,54 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
     return { ok: true, value: token };
   }
 
+  async function verifyInstallationAccount(
+    account: unknown,
+    bearer: string,
+  ): Promise<Reply<boolean>> {
+    if (!isRecord(account) || !isId(account.id)) {
+      return { ok: true, value: false };
+    }
+    const personal = account.type === 'User';
+    if (
+      !personal &&
+      (account.type !== 'Organization' ||
+        typeof account.login !== 'string' ||
+        !LOGIN.test(account.login))
+    ) {
+      return { ok: true, value: false };
+    }
+    const path = personal
+      ? '/user'
+      : `/user/memberships/orgs/${encodeURIComponent(String(account.login))}`;
+    const response = await request(path, bearer, 'GET');
+    if (!response.ok) {
+      const limit = await gitHubRateLimit(response);
+      if (limit != null) {
+        return fail('limited', Math.min(limit.waitMs ?? LIMIT_WAIT_MS, MAX_WAIT_MS));
+      }
+      if (response.status === 401) {
+        return fail('credential');
+      }
+      if (response.status === 403 || response.status === 404) {
+        return { ok: true, value: false };
+      }
+      throw new GitHubError('upstream', response.status);
+    }
+    const body = await read(response);
+    if (!isRecord(body)) {
+      return { ok: true, value: false };
+    }
+    return {
+      ok: true,
+      value: personal
+        ? body.id === account.id
+        : body.state === 'active' &&
+          body.role === 'admin' &&
+          isRecord(body.organization) &&
+          body.organization.id === account.id,
+    };
+  }
+
   async function owns(code: string, id: number): Promise<Reply<boolean>> {
     if (!isId(id)) {
       return fail('missing');
@@ -710,8 +758,9 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
       if (!Array.isArray(listed)) {
         throw new GitHubError('upstream', response.status);
       }
-      if (listed.some((entry) => isRecord(entry) && entry.id === id)) {
-        return { ok: true, value: true };
+      const match = listed.find((entry) => isRecord(entry) && entry.id === id);
+      if (isRecord(match)) {
+        return verifyInstallationAccount(match.account, bearer);
       }
       const total = isRecord(body) && isId(body.total_count) ? body.total_count : 0;
       if (listed.length < PAGE || page * PAGE >= total) {
