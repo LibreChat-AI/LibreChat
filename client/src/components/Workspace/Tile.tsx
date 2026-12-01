@@ -34,7 +34,7 @@ export function Tile({
   image?: string;
   title: string;
   description?: string;
-  /** Keeps every tile one line tall in a grid of uniform items; the full text shows on hover. */
+  /** Keeps every tile one line tall in a grid of uniform items. */
   singleLine?: boolean;
   /** A small status mark beside the chevron, carrying its own accessible name. */
   badge?: ReactNode;
@@ -59,7 +59,9 @@ export function Tile({
       <span className="min-w-0 flex-1 text-start">
         <span className="block truncate text-sm font-medium">{title}</span>
         <span
-          title={singleLine ? description : undefined}
+          /* Clipped to one or two lines, so the whole text shows on hover; a reader whose
+             tile offers no other way in, such as a memory without edit access, still sees it. */
+          title={description}
           className={cn(
             'text-text-secondary mt-1 block text-xs leading-relaxed',
             singleLine ? 'truncate' : 'line-clamp-2',
