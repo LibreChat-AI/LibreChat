@@ -14,6 +14,8 @@ let mockGroupError = false;
 let mockCanEdit = true;
 let mockPrompts: TPrompt[] = [];
 let mockPromptsError = false;
+/** A body the server sent in place of the list, such as a 200 with an error message. */
+let mockPromptsBody: unknown;
 const mockPromptsRefetch = jest.fn();
 
 const group = {
@@ -87,9 +89,10 @@ jest.mock('~/data-provider', () => ({
     refetch: jest.fn(),
   }),
   useGetPrompts: () => ({
-    data: mockPromptsError ? undefined : mockPrompts,
+    data: mockPromptsBody ?? (mockPromptsError ? undefined : mockPrompts),
     isLoading: false,
     isError: mockPromptsError,
+    isSuccess: !mockPromptsError,
     refetch: mockPromptsRefetch,
   }),
   useUpdatePromptGroup: () => ({ mutateAsync: mockUpdateGroup }),
@@ -151,6 +154,7 @@ describe('PromptDialog', () => {
     mockGroupError = false;
     mockCanEdit = true;
     mockPromptsError = false;
+    mockPromptsBody = undefined;
     mockPrompts = [
       version('p2', 'Summarize {{topic}}', '2026-11-02T00:00:00.000Z'),
       version('p1', 'Older text', '2026-11-01T00:00:00.000Z'),
@@ -428,6 +432,13 @@ describe('PromptDialog', () => {
       await userEvent.type(name, 'Daily');
       await userEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
       expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('offers a retry when the versions come back as an error message instead of a list', async () => {
+      mockPromptsBody = { message: 'Error getting prompts' };
+      mount('g1');
+      expect(screen.getByText('com_ui_prompt_versions_load_error')).toBeInTheDocument();
+      expect(screen.queryByLabelText(/^com_ui_prompt_text\*?$/)).not.toBeInTheDocument();
     });
 
     it('offers a retry instead of an empty editor when the versions cannot be read', async () => {

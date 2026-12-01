@@ -49,7 +49,13 @@ export default function usePromptForm({
 
   const content = usePromptContent(group, { enabled: readOnly });
   const promptsQuery = useGetPrompts({ groupId }, { enabled: !readOnly && groupId !== '' });
-  const prompts = useMemo(() => promptsQuery.data ?? [], [promptsQuery.data]);
+  /** The server can answer a failed read with a 200 and an error object instead of a list:
+   *  only a list counts, and anything else reads as a failed load. */
+  const listed = Array.isArray(promptsQuery.data);
+  const prompts = useMemo(
+    () => (Array.isArray(promptsQuery.data) ? promptsQuery.data : []),
+    [promptsQuery.data],
+  );
   /* A version deleted meanwhile falls back to the newest. */
   const found =
     selectedId == null ? -1 : prompts.findIndex((version) => version._id === selectedId);
@@ -59,7 +65,10 @@ export default function usePromptForm({
   const loadingText = readOnly ? content.isLoading : promptsQuery.isLoading;
   /** The versions could not be read and none are cached: the editor has no text to start from,
    *  and a save could not tell an edit from the stored text, so it waits for a retry. */
-  const versionsFailed = !readOnly && promptsQuery.isError && prompts.length === 0;
+  const versionsFailed =
+    !readOnly &&
+    prompts.length === 0 &&
+    (promptsQuery.isError || (promptsQuery.isSuccess && !listed));
 
   const values = useMemo(
     () => toValues(group, readOnly ? { prompt: content.text } : selected),
