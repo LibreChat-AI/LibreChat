@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Connection, Types } from 'mongoose';
-import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { getTenantId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { buildIndexWithRetry } from '~/utils/retry';
 import { LEASE_TTL_MS } from '~/utils/lease';
 
@@ -24,6 +24,7 @@ type Record = Scope & {
   tenant: string | null;
   owner?: string;
   deadline?: Date | null;
+  checkAt?: Date;
   turn: StagedTurn;
 };
 interface Stage {
@@ -31,9 +32,13 @@ interface Stage {
   retain(scope: Scope, operation: string, owner: string): Promise<boolean>;
   read(scope: Scope, operation: string): Promise<StagedTurn | null>;
   expire(scope: Scope, operation: string): Promise<void>;
+  visitOrphans(
+    limit: number,
+    visit: (scope: Scope, operation: string, turn: StagedTurn) => Promise<boolean>,
+  ): Promise<void>;
   discard(scope: Scope, operation: string, owner: string): Promise<void>;
 }
-const indexes = new WeakMap<Connection, Promise<string>>();
+const indexes = new WeakMap<Connection, Promise<string[]>>();
 
 /** Pending text lives outside conversations, messages and the search plugin. A
  * writer prepares one immutable record before claiming the conversation. An
@@ -50,7 +55,11 @@ export function playgroundStage(connection: Connection): Stage {
     let ready = indexes.get(connection);
     if (!ready) {
       ready = buildIndexWithRetry(
-        () => records.createIndex({ deadline: 1 }, { expireAfterSeconds: 0 }),
+        () =>
+          Promise.all([
+            records.createIndex({ deadline: 1 }, { expireAfterSeconds: 0 }),
+            records.createIndex({ checkAt: 1 }, { sparse: true }),
+          ]),
         'playgroundStaging.deadline',
       ).catch((error) => {
         indexes.delete(connection);
@@ -79,7 +88,15 @@ export function playgroundStage(connection: Connection): Stage {
         owner: { $exists: false },
         deadline: { $gt: new Date() },
       },
-      [{ $set: { owner: { $literal: owner }, deadline: { $ifNull: ['$turn.expiredAt', null] } } }],
+      [
+        {
+          $set: {
+            owner: { $literal: owner },
+            checkAt: new Date(Date.now() + LEASE_TTL_MS),
+            deadline: { $ifNull: ['$turn.expiredAt', null] },
+          },
+        },
+      ],
     );
     return result.matchedCount === 1;
   }
@@ -107,5 +124,30 @@ export function playgroundStage(connection: Connection): Stage {
       { $set: { deadline } },
     );
   }
-  return { prepare, retain, read, discard, expire };
+  async function visitOrphans(
+    limit: number,
+    visit: (scope: Scope, operation: string, turn: StagedTurn) => Promise<boolean>,
+  ) {
+    if (!Number.isSafeInteger(limit) || limit < 1) return;
+    const filter = getTenantId() === SYSTEM_TENANT_ID ? {} : { tenant: partition() };
+    const batch = await records
+      .find({ ...filter, checkAt: { $lte: new Date() } })
+      .sort({ checkAt: 1 })
+      .limit(limit)
+      .toArray();
+    for (const row of batch) {
+      await tenantStorage.run({ tenantId: row.tenant ?? undefined }, async () => {
+        const scope = { user: row.user, conversationId: row.conversationId };
+        if (await visit(scope, row._id, row.turn)) {
+          await records.deleteOne({ ...scope, _id: row._id, tenant: row.tenant });
+        } else {
+          await records.updateOne(
+            { _id: row._id, tenant: row.tenant, checkAt: row.checkAt },
+            { $set: { checkAt: new Date(Date.now() + LEASE_TTL_MS) } },
+          );
+        }
+      });
+    }
+  }
+  return { prepare, retain, read, discard, expire, visitOrphans };
 }

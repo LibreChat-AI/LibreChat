@@ -16,7 +16,7 @@ interface Publication {
   repair(limit: number, recover: Recover): Promise<number>;
   claim(scope: Scope, base: string | null, operation: string): Promise<Ticket | null>;
   takeover(scope: Scope, operation: string, published?: boolean): Promise<Ticket | null>;
-  renew(scope: Scope, ticket: Ticket): Promise<boolean>;
+  renew(scope: Scope, ticket: Ticket, published?: boolean): Promise<boolean>;
   publish(scope: Scope, ticket: Ticket, base: string | null, receipt?: Receipt): Promise<boolean>;
   release(scope: Scope, ticket: Ticket, published: boolean): Promise<boolean>;
 }
@@ -97,13 +97,19 @@ export function playgroundPublication(
       : null;
   }
 
-  async function renew(scope: Scope, ticket: Ticket) {
+  async function renew(scope: Scope, ticket: Ticket, published?: boolean) {
     const date = now();
     return (
       (
-        await update(held(scope, ticket, date), {
-          $set: { 'playgroundPublication.until': expires(date) },
-        })
+        await update(
+          {
+            ...held(scope, ticket, date),
+            ...(published !== undefined && { 'playgroundPublication.published': published }),
+          },
+          {
+            $set: { 'playgroundPublication.until': expires(date) },
+          },
+        )
       ).matchedCount === 1
     );
   }

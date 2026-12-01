@@ -336,6 +336,60 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     expect(publicView?.messages[1].parentMessageId).toBe(publicView?.messages[0].messageId);
   });
 
+  it('rejects a share prepared before a private insertion publishes', async () => {
+    await Message.create({ ...scope, messageId: 'parent' });
+    const shares = createShareMethods(instance);
+    await expect(
+      shares.createSharedLink(
+        scope.user,
+        scope.conversationId,
+        'parent',
+        undefined,
+        false,
+        async () => {
+          const first = await writer.claim(scope, null, 'edit');
+          if (!first) throw new Error('Expected ownership');
+          await writer.publish(scope, first, null);
+          await writer.release(scope, first, true);
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'SHARE_REVISION_MISMATCH' });
+    expect(await Share.countDocuments(scope)).toBe(0);
+  });
+
+  it('removes pinned private records after the owning conversation is erased', async () => {
+    const turn = {
+      action: 'insert',
+      target: 'parent',
+      requestId: 'retry',
+      base: null,
+      role: 'user',
+      text: 'private',
+      messageId: 'manual',
+      rowId: new instance.Types.ObjectId(),
+      tokenCount: 1,
+    } as const;
+    const operation = await staging.prepare(scope, turn);
+    const ticket = await writer.claim(scope, null, operation);
+    if (!ticket) throw new Error('Expected ownership');
+    await staging.retain(scope, operation, ticket.owner);
+    await rows.reserve(
+      scope,
+      operation,
+      turn,
+      ticket.sequence,
+      new Date(Date.now() + LEASE_TTL_MS),
+    );
+    await rows.pin(operation, turn);
+    await Conversation.deleteOne(scope);
+    await instance.connection
+      .collection<{ _id: string; checkAt: Date }>('playgroundStaging')
+      .updateOne({ _id: operation }, { $set: { checkAt: new Date(0) } });
+    await history.repair(1);
+    expect(await staging.read(scope, operation)).toBeNull();
+    expect(await Message.exists({ _id: turn.rowId })).toBeNull();
+  });
+
   it('publishes the revision once and keeps the owner token private', async () => {
     const first = await writer.claim(scope, null, 'revision');
     if (!first) throw new Error('Expected initial ownership');

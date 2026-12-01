@@ -1619,7 +1619,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           .select('-_id -__v -user')
           .lean() as Promise<t.ISharedLink | null>,
         Conversation.findOne({ conversationId, user })
-          .select('title spec +messageDeletionInProgress +playgroundPublication -_id')
+          .select(
+            'title spec messageHistoryRevision +messageDeletionInProgress +playgroundPublication -_id',
+          )
           .lean(),
       ]);
 
@@ -1705,6 +1707,21 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         },
         key,
       );
+
+      const stable = await Conversation.exists({
+        user,
+        conversationId,
+        messageHistoryRevision: conversation.messageHistoryRevision ?? null,
+        messageDeletionInProgress: null,
+        playgroundPublication: null,
+      });
+      if (!stable) {
+        await SharedLink.deleteOne({ _id: created._id, shareId });
+        throw new ShareServiceError(
+          'Shared history is changing. Please retry.',
+          'SHARE_REVISION_MISMATCH',
+        );
+      }
 
       if (await hasActiveRival(SharedLink, created, key)) {
         await SharedLink.deleteOne({ _id: created._id });
