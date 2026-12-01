@@ -85,6 +85,16 @@ const escapeBelongsToPopup = (ownerDocument: Document): boolean => {
   return false;
 };
 
+/** Escapes a dialog marked handled only so that it stays open for the popup that owns focus. */
+const heldEscapes = new WeakSet<Event>();
+
+/**
+ * Whether a dialog marked this Escape handled on behalf of a popup inside it. Ariakit ignores an
+ * Escape that is already handled, so its popovers check here to close on it anyway
+ * (`useHeldEscape`).
+ */
+export const isHeldEscape = (event: Event): boolean => heldEscapes.has(event);
+
 const dialogEscapeHandlers = new WeakMap<HTMLElement, (event: KeyboardEvent) => void>();
 
 /** Visual order can differ from registration order while portals mount or animate out. */
@@ -377,6 +387,7 @@ const DialogContent: React.ForwardRefExoticComponent<
         const ownerDocument = content?.ownerDocument ?? document;
         if (escapeBelongsToPopup(ownerDocument)) {
           event.preventDefault();
+          heldEscapes.add(event);
           return;
         }
 
