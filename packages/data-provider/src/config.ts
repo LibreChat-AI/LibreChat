@@ -220,6 +220,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
   'endpoints.agents.channels.slackApp': 'operator',
+  'endpoints.agents.channels.discord': 'operator',
   'endpoints.agents.backgroundTasks.shutdownInterruptGraceMs': 'startup',
   'endpoints.agents.backgroundTasks.completionResultBatchSize': 'startup',
   'endpoints.agents.backgroundTasks.completionReceiptBatching': 'startup',
@@ -1425,8 +1426,22 @@ export const sharedSlackGatewayWirePolicySchema = sharedSlackGatewayPolicySchema
   pollIntervalMs: sharedSlackGatewayPolicySchema.shape.pollIntervalMs.removeDefault(),
 });
 
+/** Operator opt-ins for signed interactions, native event ingestion and private approval buttons. */
+export const discordChannelConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    gateway: z
+      .object({ enabled: z.boolean().default(false) })
+      .strict()
+      .prefault({}),
+    nativeReviews: z.boolean().default(false),
+  })
+  .strict();
+export type DiscordChannelConfig = z.infer<typeof discordChannelConfigSchema>;
+
 /** Channel runtime and operator policy; execution remains disabled by default. */
 export const channelConfigSchema = channelStorageConfigSchema.extend({
+  discord: discordChannelConfigSchema.optional(),
   enabled: z.boolean().default(false),
   /** Assert one non-overlapping API process, including during restarts. Ignored with Redis streams. */
   singleProcess: z.boolean().default(false),
