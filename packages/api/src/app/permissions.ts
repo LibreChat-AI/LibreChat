@@ -176,6 +176,41 @@ type RoleSyncAudit =
       getPartitionRole: (roleName: string) => Promise<IRole | null>;
     };
 
+type MigrationOptions = { id?: string; expected?: Record<string, Record<string, boolean>> };
+
+type MarkRoleMigration = (
+  roleName: string,
+  migration: string,
+  options?: MigrationOptions,
+) => Promise<boolean>;
+
+/** Marks the USER role once its stale `MCP_SERVERS.CREATE` default has been corrected. */
+const MCP_CREATE_MIGRATION = 'mcpServers.create';
+
+/**
+ * Records a one-time role migration. A failed or unmatched write leaves the migration pending
+ * for the next start rather than failing this one.
+ */
+async function recordMigration(
+  mark: MarkRoleMigration,
+  roleName: string,
+  migration: string,
+  options: MigrationOptions,
+): Promise<void> {
+  try {
+    if (!(await mark(roleName, migration, options))) {
+      logger.warn(
+        `[updateInterfacePermissions] '${migration}' migration of role '${roleName}' did not persist; it will run again on the next start`,
+      );
+    }
+  } catch (err) {
+    logger.warn(
+      `[updateInterfacePermissions] could not record the '${migration}' migration of role '${roleName}'; it will run again on the next start`,
+      getSafeErrorMetadata(err),
+    );
+  }
+}
+
 export async function updateInterfacePermissions(
   params: {
     appConfig: AppConfig;
@@ -186,6 +221,11 @@ export async function updateInterfacePermissions(
 
       roleData?: IRole | null,
     ) => Promise<void>;
+    /**
+     * Records a one-time role migration as applied; with `expected`, only while the stored
+     * flags hold those values. Resolves whether the role now carries the marker.
+     */
+    markRoleMigration: MarkRoleMigration;
     /**
      * Optional tenant ID for scoping role updates to a specific tenant.
      * When provided (and not SYSTEM_TENANT_ID), runs inside `tenantStorage.run({ tenantId })`.
@@ -200,8 +240,14 @@ export async function updateInterfacePermissions(
       updateInterfacePermissions({ ...params, tenantId: undefined }),
     );
   }
-  const { appConfig, getRoleByName, updateAccessPermissions, recordAuditEntry, getPartitionRole } =
-    params;
+  const {
+    appConfig,
+    getRoleByName,
+    updateAccessPermissions,
+    markRoleMigration,
+    recordAuditEntry,
+    getPartitionRole,
+  } = params;
 
   const loadedInterface = appConfig?.interfaceConfig;
   if (!loadedInterface) {
@@ -882,23 +928,31 @@ export async function updateInterfacePermissions(
      * One-time migration: correct MCP_SERVERS.CREATE for USER role.
      * Before the explicit roleDefaults fix, Zod schema defaults resolved CREATE to true
      * for all roles. ADMIN should keep CREATE: true, but USER should have CREATE: false
-     * unless explicitly configured otherwise in librechat.yaml.
+     * unless explicitly configured otherwise in librechat.yaml. It runs on the first start
+     * without an explicit `interface.mcpServers.create` and is then recorded on the role
+     * (below, after the write), so a later grant through the roles API survives restarts.
      */
-    if (roleName === SystemRoles.USER) {
-      const existingMcpPerms = existingPermissions?.[PermissionTypes.MCP_SERVERS];
-      const mcpCreateExplicit =
-        typeof interfaceConfig?.mcpServers === 'object' && 'create' in interfaceConfig.mcpServers;
-      if (
-        existingMcpPerms?.[Permissions.CREATE] === true &&
-        !mcpCreateExplicit &&
-        defaultPerms[PermissionTypes.MCP_SERVERS]?.[Permissions.CREATE] === false
-      ) {
+    let mcpCreateMigration: Pick<MigrationOptions, 'expected'> | undefined;
+    const mcpCreateExplicit =
+      typeof interfaceConfig?.mcpServers === 'object' && 'create' in interfaceConfig.mcpServers;
+    if (
+      roleName === SystemRoles.USER &&
+      existingRole &&
+      !existingRole.migrations?.includes(MCP_CREATE_MIGRATION) &&
+      !mcpCreateExplicit &&
+      defaultPerms[PermissionTypes.MCP_SERVERS]?.[Permissions.CREATE] === false
+    ) {
+      mcpCreateMigration = {};
+      if (existingPermissions?.[PermissionTypes.MCP_SERVERS]?.[Permissions.CREATE] === true) {
         logger.debug(
           `Role '${roleName}': Migrating MCP_SERVERS.CREATE from true to false (Zod default correction)`,
         );
         permissionsToUpdate[PermissionTypes.MCP_SERVERS] = {
           ...permissionsToUpdate[PermissionTypes.MCP_SERVERS],
           [Permissions.CREATE]: false,
+        };
+        mcpCreateMigration.expected = {
+          [PermissionTypes.MCP_SERVERS]: { [Permissions.CREATE]: false },
         };
       }
     }
@@ -949,6 +1003,13 @@ export async function updateInterfacePermissions(
       if (recordAuditEntry && getPartitionRole) {
         await recordRoleSync(recordAuditEntry, getPartitionRole, roleName, existingPermissions);
       }
+    }
+
+    if (mcpCreateMigration) {
+      await recordMigration(markRoleMigration, roleName, MCP_CREATE_MIGRATION, {
+        id: existingRole?._id != null ? String(existingRole._id) : undefined,
+        expected: mcpCreateMigration.expected,
+      });
     }
   }
 
