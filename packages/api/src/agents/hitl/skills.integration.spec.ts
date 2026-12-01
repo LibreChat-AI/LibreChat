@@ -1,20 +1,18 @@
 import mongoose from 'mongoose';
 import { Readable } from 'stream';
-import { Constants } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
 import type { PrimeInvokedSkillsDeps } from '../skillFiles';
-import { primeResumeSkills, startBranchSkillRead } from './skills';
 import { createCodeApiUploadRegistry } from '~/utils';
 import { primeInvokedSkills } from '../skillFiles';
+import { primeResumeSkills } from './skills';
 
 let mongo: MongoMemoryServer;
 let methods: AllMethods;
 
 const userId = new mongoose.Types.ObjectId().toString();
-const conversationId = 'convo-skills';
 const uploadRegistry = createCodeApiUploadRegistry();
 
 beforeAll(async () => {
@@ -33,23 +31,6 @@ const skillCall = (skillName: string) => ({
   type: 'tool_call',
   tool_call: { id: `call-${skillName}`, name: 'skill', args: JSON.stringify({ skillName }) },
 });
-
-async function saveTurn(
-  messageId: string,
-  parentMessageId: string,
-  isCreatedByUser: boolean,
-  skills: string[] = [],
-) {
-  await mongoose.models.Message.create({
-    messageId,
-    parentMessageId,
-    conversationId,
-    user: userId,
-    isCreatedByUser,
-    text: isCreatedByUser ? 'question' : '',
-    content: skills.map(skillCall),
-  });
-}
 
 async function createSkill(name: string): Promise<Types.ObjectId> {
   const { skill } = await methods.createSkill({
@@ -100,24 +81,15 @@ function primeWith(accessibleSkillIds: Types.ObjectId[]) {
     });
 }
 
-describe('primeResumeSkills against stored branches and current access', () => {
-  let ids: Record<'earlier' | 'revoked' | 'sibling' | 'paused', Types.ObjectId>;
+describe('primeResumeSkills against current skill access', () => {
+  let ids: Record<'earlier' | 'revoked' | 'paused', Types.ObjectId>;
 
   beforeAll(async () => {
     ids = {
       earlier: await createSkill('earlier-skill'),
       revoked: await createSkill('revoked-skill'),
-      sibling: await createSkill('sibling-skill'),
       paused: await createSkill('paused-skill'),
     };
-    /*
-     * u1 ─ a1 (earlier, revoked) ─ u2   <- the paused turn's user message
-     *  └─ a1b (sibling)
-     */
-    await saveTurn('u1', Constants.NO_PARENT, true);
-    await saveTurn('a1', 'u1', false, ['earlier-skill', 'revoked-skill']);
-    await saveTurn('u2', 'a1', true);
-    await saveTurn('a1b', 'u1', false, ['sibling-skill']);
   });
 
   /** The skill ids whose files reach the rebuilt graph's code session. */
@@ -126,15 +98,12 @@ describe('primeResumeSkills against stored branches and current access', () => {
       .map((file) => (file as { resource_id?: string }).resource_id)
       .sort();
 
-  it('restores earlier branch skills the user can still read, and the paused reply skills', async () => {
-    const accessible = [ids.earlier, ids.sibling, ids.paused];
+  it("restores the branch's stored skills the user can still read, and the paused turn's", async () => {
+    /** Access to `revoked-skill` was withdrawn while the turn was paused. */
     const sessions = await primeResumeSkills({
       seedContent: [skillCall('paused-skill')],
-      branchSkillNames: startBranchSkillRead(
-        { conversationId, userId, leafId: 'u2' },
-        methods.getMessages,
-      ),
-      prime: primeWith(accessible),
+      skillNames: ['earlier-skill', 'revoked-skill'],
+      prime: primeWith([ids.earlier, ids.paused]),
     });
 
     expect(primedSkillIds(sessions)).toEqual(
@@ -142,28 +111,13 @@ describe('primeResumeSkills against stored branches and current access', () => {
     );
   });
 
-  it('keeps the paused reply skills when the history read fails', async () => {
+  it("restores the paused turn's skills for a job paused without stored names", async () => {
     const sessions = await primeResumeSkills({
       seedContent: [skillCall('paused-skill')],
-      branchSkillNames: startBranchSkillRead({ conversationId, userId, leafId: 'u2' }, () =>
-        Promise.reject(new Error('read failed')),
-      ),
+      skillNames: undefined,
       prime: primeWith([ids.earlier, ids.paused]),
     });
 
     expect(primedSkillIds(sessions)).toEqual([ids.paused.toString()]);
-  });
-
-  it("does not read another user's messages for the same conversation id", async () => {
-    const sessions = await primeResumeSkills({
-      seedContent: [],
-      branchSkillNames: startBranchSkillRead(
-        { conversationId, userId: new mongoose.Types.ObjectId().toString(), leafId: 'u2' },
-        methods.getMessages,
-      ),
-      prime: primeWith([ids.earlier, ids.sibling, ids.paused]),
-    });
-
-    expect(sessions).toBeUndefined();
   });
 });

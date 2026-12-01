@@ -6081,6 +6081,7 @@ export class RedisJobStore implements IJobStoreV2 {
       // Deferred tools discovered before a HITL pause; replayed into createRun on resume.
       discoveredTools: data.discoveredTools ? JSON.parse(data.discoveredTools) : undefined,
       authoredSkills: data.authoredSkills ? JSON.parse(data.authoredSkills) : undefined,
+      invokedSkills: data.invokedSkills ? JSON.parse(data.invokedSkills) : undefined,
       activityPhaseSnapshot: data.activityPhaseSnapshot
         ? JSON.parse(data.activityPhaseSnapshot)
         : undefined,
