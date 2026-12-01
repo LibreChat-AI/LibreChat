@@ -1,9 +1,10 @@
 import React, { useId, useRef, useMemo, useState, useEffect } from 'react';
 import {
-  Input,
   Label,
+  Button,
   Radio,
   OGDialog,
+  FilterInput,
   OGDialogTitle,
   OGDialogContent,
   OGDialogDescription,
@@ -95,11 +96,13 @@ function EntryGrid({
   entries,
   query,
   view,
+  retry,
 }: {
   section: 'skill' | 'mcp';
   entries: PaletteEntry[];
   query: string;
   view: View;
+  retry?: () => void;
 }) {
   const localize = useLocalize();
   const { favoriteKeys, toggle } = useToolFavorites();
@@ -127,17 +130,33 @@ function EntryGrid({
   }, [entries, section, query, view, favoriteKeys]);
 
   return (
-    <MarketplaceCatalog
-      items={items}
-      selectedIds={selectedIds}
-      onToggle={(item) => byKey.get(itemKey(item))?.onSelect()}
-      view={view}
-      statusFor={(item) => byKey.get(itemKey(item))?.status}
-      favoriteKeys={favoriteKeys}
-      onToggleFavorite={toggle}
-      emptyKey={view === 'marketplace' || query !== '' ? 'com_ui_composer_no_results' : undefined}
-      ariaLabel={localize(TITLE[section])}
-    />
+    <>
+      {retry && (
+        <div role="status">
+          <Button variant="outline" size="sm" onClick={retry}>
+            {localize('com_ui_composer_retry_skills')}
+          </Button>
+        </div>
+      )}
+      {(!retry || items.length > 0) && (
+        <MarketplaceCatalog
+          items={items}
+          selectedIds={selectedIds}
+          onToggle={(item) => byKey.get(itemKey(item))?.onSelect()}
+          view={view}
+          statusFor={(item) => {
+            const status = byKey.get(itemKey(item))?.status;
+            return status?.label ? status : undefined;
+          }}
+          favoriteKeys={favoriteKeys}
+          onToggleFavorite={toggle}
+          emptyKey={
+            view === 'marketplace' || query !== '' ? 'com_ui_composer_no_results' : undefined
+          }
+          ariaLabel={localize(TITLE[section])}
+        />
+      )}
+    </>
   );
 }
 
@@ -181,12 +200,13 @@ export function CatalogContent({
         <div className="-ms-1 -me-5 min-h-0 flex-1 overflow-y-auto ps-1 pe-5">
           <div className="bg-surface-dialog sticky top-0 z-10 flex flex-wrap items-center gap-2 pt-1 pb-3">
             <div className="min-w-0 flex-1">
-              <Input
+              <FilterInput
                 type="search"
+                surface="dialog"
+                inputId={`${viewLabelId}-search`}
+                label={searchLabel}
                 value={search}
                 onChange={(event) => onSearchChange(event.target.value)}
-                placeholder={searchLabel}
-                aria-label={searchLabel}
               />
             </div>
             <Label id={viewLabelId} className="sr-only">
@@ -209,6 +229,8 @@ export function CatalogContent({
 
 interface CatalogProps {
   section: CatalogSection | null;
+  initialSearch?: string;
+  retrySkills?: () => void;
   onClose: () => void;
   entries: PaletteEntry[];
   onAttach: (file: TFile) => void;
@@ -224,20 +246,22 @@ interface CatalogProps {
  */
 export default function Catalog({
   section,
+  initialSearch = '',
   onClose,
+  retrySkills,
   entries,
   onAttach,
   returnFocusRef,
 }: CatalogProps) {
   const localize = useLocalize();
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(section === 'files' ? initialSearch : '');
   const [view, setView] = useState<View>('marketplace');
   const [fileView, setFileView] = useState<FileView>('all');
   const [shown, setShown] = useState(section);
   if (section !== shown) {
     setShown(section);
     if (section != null) {
-      setSearch('');
+      setSearch(section === 'files' ? initialSearch : '');
       setView('marketplace');
       setFileView('all');
     }
@@ -301,7 +325,13 @@ export default function Catalog({
           {current === 'files' ? (
             <FileGrid query={query} view={fileView} onAttach={onAttach} />
           ) : (
-            <EntryGrid section={current} entries={entries} query={query} view={view} />
+            <EntryGrid
+              retry={current === 'skill' ? retrySkills : undefined}
+              section={current}
+              entries={entries}
+              query={query}
+              view={view}
+            />
           )}
         </CatalogContent>
       )}

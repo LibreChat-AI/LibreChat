@@ -29,6 +29,8 @@ export type FileProvisionCommit = {
 
 export type FileStorageDeleteClaim = FileStorageClaim & {
   updatedAt?: Date | string;
+  /** The deadline the deleter saw. An expiry-driven delete only claims a file still dated so. */
+  expiredAt?: Date | string | null;
 };
 
 /** Content snapshot whose primary and secondary storage cleanup must agree. */
@@ -88,6 +90,24 @@ export type RunArtifactFile = TFile & {
   metadata: NonNullable<TFile['metadata']> & { runFile: RunFileProvenance };
 };
 
+/** Reader metadata only; mutable generated files carry their attachment's expected digest. */
+export type ResponseArtifactFile = Pick<
+  TFile,
+  'file_id' | 'filename' | 'filepath' | 'storageKey' | 'storageRegion' | 'bytes' | 'type' | 'source'
+> & {
+  user: string;
+  tenantId?: string | null;
+  conversationId: string;
+  expiredAt?: Date | null;
+  expiresAt?: TFile['expiresAt'] | null;
+  sha256?: string;
+};
+
+export type ResponseArtifactQuery =
+  | { kind: 'list'; limit: number }
+  | { kind: 'file'; fileId: string }
+  | { kind: 'authorize' };
+
 export type RunArtifactContent = Pick<
   TFile,
   | 'filename'
@@ -143,6 +163,11 @@ export type RunArtifactClaim = {
 };
 
 export interface IMongoFile extends Omit<Document, 'model'> {
+  trashedAt?: Date;
+  trashUploadExpiry?: Date;
+  purgeAfter?: Date;
+  purgeStartedAt?: Date;
+  purgeRetryable?: boolean;
   user: Types.ObjectId;
   conversationId?: string;
   messageId?: string;
@@ -191,6 +216,7 @@ export interface IMongoFile extends Omit<Document, 'model'> {
    */
   previewRevision?: string;
   filename: string;
+  originalName?: string;
   filepath: string;
   storageKey?: string;
   storageRegion?: string;
@@ -221,6 +247,8 @@ export interface IMongoFile extends Omit<Document, 'model'> {
      */
     codeEnvRef?: CodeEnvRef;
     codeEnvRefs?: CodeEnvRefMap;
+    /** Non-owning provenance of an immutable generated snapshot. */
+    codeEnvSource?: CodeEnvRef;
     /** Dispatch-order stamp for the current source artifact generation. */
     sourceDispatchedAt?: number;
     /** Vector namespaces this file has been embedded into. */
@@ -253,6 +281,14 @@ export interface IMongoFile extends Omit<Document, 'model'> {
    * failure; absent until the first one.
    */
   deletionRetryAt?: Date;
+  /**
+   * Set while a permanent holder keeps a file that had a retention deadline:
+   * the file has no `expiredAt`, and this is the latest of the deadline it
+   * had, a dated holder's, and a day after a holder last took it, so it can
+   * be dated again once nothing permanent references it. Not selected by
+   * default; read it with `+retentionHold`.
+   */
+  retentionHold?: Date;
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;

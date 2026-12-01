@@ -4,6 +4,7 @@ export * from './acl/insightsPermissions';
 export * from './acl/audit';
 export * from './acl/middleware';
 export * from './acl/principals';
+export * from './acl/directory';
 export * from './acl/search';
 export * from './credentials';
 /* Artifacts */
@@ -48,7 +49,11 @@ export * from './mcp/authorization';
 export * from './mcp/authorizationRetry';
 export * from './mcp/assistants';
 export * from './mcp/request';
+export * from './mcp/admission';
+export * from './mcp/agent';
 export * from './mcp/reinitialize';
+export * from './mcp/readiness';
+export * from './mcp/connect';
 export * from './mcp/icons';
 /* Utilities */
 export * from './mcp/utils';
@@ -93,6 +98,7 @@ export * from './prompts';
 export * from './projects';
 /* Conversations */
 export * from './conversations';
+export * from './titles';
 /* Messages */
 export * from './messages';
 /* Skills */
@@ -128,10 +134,14 @@ export * from './cache';
 export * from './cluster';
 /* Shared Links */
 export * from './shared-links/access';
+export * from './shared-links/agents';
+export * from './shared-links/fork';
 export * from './shared-links/service';
 export * from './shared-links/config';
+export * from './shared-links/files';
 export * from './shared-links/http';
 export * from './shared-links/protection';
+export * from './shared-links/publication';
 export * from './shared-links/session';
 /* Stream */
 export * from './stream';
@@ -154,3 +164,31 @@ export type * from './types';
 export * from './tools/approval';
 
 export * from './mcp/approval';
+
+export { createChannelStorageConfigReader } from './channels/config';
+export * from './channels/service';
+export * from './channels/workspaces';
+export * from './channels/workspaceHttp';
+export * from './channels/workspaceRuntime';
+export * from './channels/workspaceBindings';
+export { applySlackWorkspaceEnvironment } from './channels/deployment';
+export * from './channels/slackDispatch';
+export * from './channels/applicationPolicy';
+export * from './channels/applicationAuthority';
+export * from './channels/runs';
+export * from './channels/authority';
+export * from './channels/execution';
+export * from './channels/responses';
+export * from './channels/credentials';
+export * from './channels/identity';
+export * from './channels/identityHttp';
+export * from './channels/feedback';
+export * from './channels/feedbackHost';
+export * from './channels/feedbackHttp';
+export * from './channels/feedbackWorker';
+export * from './channels/feedbackRuntime';
+export * from './channels/artifacts';
+export * from './channels/artifactStorage';
+export * from './channels/cleanup';
+export * from './channels/summary';
+export * from './tracking/request';

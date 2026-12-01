@@ -11,6 +11,7 @@ import type { IChatProject, IChatProjectDocument, IConversation, IMongoFile } fr
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { escapeRegExp } from '~/utils/string';
+import { holdFiles } from './fileHolds';
 import logger from '~/config/winston';
 
 export type ChatProjectSortBy = 'name' | 'createdAt' | 'lastConversationAt';
@@ -564,6 +565,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
 
     const File = mongoose.models.File as Model<IMongoFile>;
     const file = await File.findOne({
+      trashedAt: null,
       file_id: fileId,
       user,
       tenantId: project.tenantId ?? null,
@@ -603,16 +605,18 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     };
 
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    const detach = () =>
+      ChatProject.updateOne(
+        { _id: project._id, user, file_ids: fileId },
+        { $pull: { file_ids: fileId }, $inc: { contextRevision: 1 } },
+      );
     /** A file deleted between the release and the attach has already run its project
      *  cleanup, so the reference added after it would dangle; take it back out. */
     const dropIfFileDeleted = async (attached: IChatProject): Promise<IChatProject> => {
       if (await File.exists({ _id: file._id })) {
         return attached;
       }
-      await ChatProject.updateOne(
-        { _id: project._id, user, file_ids: fileId },
-        { $pull: { file_ids: fileId }, $inc: { contextRevision: 1 } },
-      );
+      await detach();
       throw new Error('Project file unavailable');
     };
     try {
@@ -627,6 +631,15 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         { new: true, runValidators: true },
       ).lean<IChatProject>();
       if (updated) {
+        /** The project keeps the file for as long as it lives. Only an attach that won the slot
+         *  holds it, so a refused one leaves the file's retention as it found it, and the file was
+         *  admitted as not yet expired, so no sweep can claim it before this write. */
+        try {
+          await holdFiles(mongoose, [fileId], { user, tenantId: project.tenantId }, {});
+        } catch (error) {
+          await detach();
+          throw error;
+        }
         return await dropIfFileDeleted(updated);
       }
       const current = await getChatProject(user, projectId);

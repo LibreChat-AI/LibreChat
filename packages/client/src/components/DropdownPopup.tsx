@@ -6,7 +6,10 @@ import { cn, disabledInkClasses } from '~/utils';
 import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
 
+export const dropdownItemSpacing = 'gap-2 px-3 py-3.5 md:px-2.5 md:py-2';
+
 interface DropdownProps {
+  children?: React.ReactNode;
   keyPrefix?: string;
   trigger: React.ReactNode;
   items: t.MenuItemProps[];
@@ -76,6 +79,7 @@ const DropdownPopup: React.FC<DropdownProps> = ({
 
 const Menu: React.FC<MenuProps> = ({
   items,
+  children,
   menuId,
   keyPrefix,
   className,
@@ -105,6 +109,89 @@ const Menu: React.FC<MenuProps> = ({
     }
     return `${keyPrefix ?? ''}${index}-${item.id ?? ''}`;
   };
+  function renderItem(item: t.MenuItemProps, index: number, parent: string): React.ReactNode {
+    if (item.groupItems) {
+      const visible = item.groupItems.filter((child) => child.show !== false);
+      if (!visible.length) return null;
+      return (
+        <Ariakit.MenuGroup key={itemKey(item, index)}>
+          <Ariakit.MenuGroupLabel className="text-text-secondary px-2 pt-1.5 pb-1 text-xs font-medium">
+            {item.label}
+          </Ariakit.MenuGroupLabel>
+          {visible.map((child, childIndex) => renderItem(child, childIndex, `${parent}-${index}`))}
+        </Ariakit.MenuGroup>
+      );
+    }
+    const { subItems } = item;
+    if (item.separate === true) {
+      return <Ariakit.MenuSeparator key={index} className="border-border-medium my-1 h-px" />;
+    }
+    if (subItems && subItems.length > 0) {
+      return (
+        <SubMenuItem
+          key={itemKey(item, index)}
+          item={item}
+          subItems={subItems}
+          menuId={`${parent}-${index}`}
+          hideAll={hideAll ?? (() => menu?.hide())}
+          iconClassName={iconClassName}
+          itemClassName={itemClassName}
+        />
+      );
+    }
+
+    return (
+      <Ariakit.MenuItem
+        key={itemKey(item, index)}
+        id={item.id}
+        className={cn(
+          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center rounded-lg text-sm outline-hidden',
+          dropdownItemSpacing,
+          disabledInkClasses,
+          itemClassName,
+          item.className,
+        )}
+        disabled={item.disabled}
+        render={item.render}
+        ref={item.ref}
+        hideOnClick={item.hideOnClick}
+        aria-haspopup={item.ariaHasPopup}
+        aria-controls={item.ariaControls}
+        aria-label={item.ariaLabel}
+        aria-checked={item.ariaChecked}
+        {...(item.ariaChecked !== undefined ? { role: item.ariaRole ?? 'menuitemcheckbox' } : {})}
+        onClick={(event) => {
+          event.preventDefault();
+          if (item.onClick) {
+            item.onClick(event);
+          }
+          if (item.hideOnClick === false) {
+            return;
+          }
+          if (hideAll) {
+            hideAll();
+            return;
+          }
+          menu?.hide();
+        }}
+      >
+        {item.icon != null && (
+          <span
+            className={cn('size-theme-icon me-2 [&>svg]:size-full', iconClassName)}
+            aria-hidden="true"
+          >
+            {item.icon}
+          </span>
+        )}
+        {item.label}
+        {item.kbd != null && (
+          <kbd className="text-text-tertiary ms-auto hidden font-sans text-xs group-hover:inline group-focus:inline">
+            ⌘{item.kbd}
+          </kbd>
+        )}
+      </Ariakit.MenuItem>
+    );
+  }
   return (
     <Ariakit.Menu
       id={menuId}
@@ -132,78 +219,8 @@ const Menu: React.FC<MenuProps> = ({
     >
       {items
         .filter((item) => item.show !== false)
-        .map((item, index) => {
-          const { subItems } = item;
-          if (item.separate === true) {
-            return <Ariakit.MenuSeparator key={index} className="border-border-medium my-1 h-px" />;
-          }
-          if (subItems && subItems.length > 0) {
-            return (
-              <SubMenuItem
-                key={itemKey(item, index)}
-                item={item}
-                subItems={subItems}
-                menuId={`${menuId}-${index}`}
-                hideAll={hideAll ?? (() => menu?.hide())}
-                iconClassName={iconClassName}
-                itemClassName={itemClassName}
-              />
-            );
-          }
-
-          return (
-            <Ariakit.MenuItem
-              key={itemKey(item, index)}
-              id={item.id}
-              className={cn(
-                'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-3.5 text-sm outline-hidden md:px-2.5 md:py-2',
-                disabledInkClasses,
-                itemClassName,
-                item.className,
-              )}
-              disabled={item.disabled}
-              render={item.render}
-              ref={item.ref}
-              hideOnClick={item.hideOnClick}
-              aria-haspopup={item.ariaHasPopup}
-              aria-controls={item.ariaControls}
-              aria-label={item.ariaLabel}
-              aria-checked={item.ariaChecked}
-              {...(item.ariaChecked !== undefined
-                ? { role: item.ariaRole ?? 'menuitemcheckbox' }
-                : {})}
-              onClick={(event) => {
-                event.preventDefault();
-                if (item.onClick) {
-                  item.onClick(event);
-                }
-                if (item.hideOnClick === false) {
-                  return;
-                }
-                if (hideAll) {
-                  hideAll();
-                  return;
-                }
-                menu?.hide();
-              }}
-            >
-              {item.icon != null && (
-                <span
-                  className={cn('size-theme-icon me-2 [&>svg]:size-full', iconClassName)}
-                  aria-hidden="true"
-                >
-                  {item.icon}
-                </span>
-              )}
-              {item.label}
-              {item.kbd != null && (
-                <kbd className="text-text-tertiary ms-auto hidden font-sans text-xs group-hover:inline group-focus:inline">
-                  ⌘{item.kbd}
-                </kbd>
-              )}
-            </Ariakit.MenuItem>
-          );
-        })}
+        .map((item, index) => renderItem(item, index, menuId))}
+      {children}
     </Ariakit.Menu>
   );
 };
@@ -233,7 +250,8 @@ const SubMenuItem: React.FC<{
           MenuButton it is not part of the parent menu's arrow-key order. */}
       <Ariakit.MenuItem
         className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-3.5 text-sm outline-hidden md:px-2.5 md:py-2',
+          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-between rounded-lg text-sm outline-hidden',
+          dropdownItemSpacing,
           disabledInkClasses,
           itemClassName,
         )}

@@ -1,13 +1,17 @@
 import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   CacheKeys,
   AUTH_USER_DOC_BY_ID_PREFIX,
-  AUTH_USER_DOC_CACHE_TTL_MS,
+  AUTH_USER_DOC_MAX_AGE_MS,
 } from 'librechat-data-provider';
 import type * as t from '~/types';
 import { createToolApprovalGrantModel } from '~/models/toolApprovalGrant';
 import { createUserMethods, USER_DELETION_FENCE_STALE_MS } from './user';
+import { createStoredResponseModel } from '~/models/response';
+import { runAsSystem } from '~/config/tenantContext';
+import { createResponseStorage } from './response';
 import balanceSchema from '~/schema/balance';
 import userSchema from '~/schema/user';
 
@@ -55,7 +59,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await mongoose.disconnect();
-  await mongoServer.stop();
+  await mongoServer?.stop();
 });
 
 beforeEach(async () => {
@@ -65,6 +69,34 @@ beforeEach(async () => {
 
 afterEach(() => {
   restoreAuthUserCacheEnv();
+});
+
+describe('provider name sync', () => {
+  it('syncs legacy names and preserves a later choice across concurrent identity writes', async () => {
+    const user = await User.create({ email: 'name@example.com', provider: 'saml' });
+    const id = String(user._id);
+    const profile = { username: 'login', name: 'Directory' };
+    expect((await methods.claimSamlIdentity(id, 'subject', profile))?.name).toBe('Directory');
+    await Promise.all([
+      methods.updateUser(id, { name: 'Chosen', nameUserSet: true }),
+      methods.updateProviderUser(id, { name: 'Old snapshot' }),
+    ]);
+    expect(
+      await methods.claimSamlIdentity(id, 'subject', { ...profile, username: 'new' }),
+    ).toMatchObject({ name: 'Chosen', username: 'new' });
+    const snapshot = await methods.findUser({ _id: id });
+    expect(snapshot?.nameUserSet).toBe(true);
+    const writes = jest.spyOn(User, 'findOneAndUpdate');
+    try {
+      expect(
+        await methods.updateProviderUser(id, { ...snapshot, name: 'Directory' }),
+      ).toMatchObject({ name: 'Chosen' });
+      expect(writes).toHaveBeenCalledTimes(1);
+    } finally {
+      writes.mockRestore();
+    }
+    expect(await methods.claimSamlIdentity(id, 'different', profile)).toBeNull();
+  });
 });
 
 describe('consumeBackupCode', () => {
@@ -648,6 +680,7 @@ describe('User Methods - Database Tests', () => {
       });
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id?.toString()}`;
       const cache = {
+        set: jest.fn().mockResolvedValue(true),
         get: jest.fn().mockResolvedValue(['auth-cache-key-a', 'auth-cache-key-b']),
         delete: jest.fn().mockResolvedValue(true),
       };
@@ -716,7 +749,7 @@ describe('User Methods - Database Tests', () => {
         await methodsWithCache.awaitAuthUserDocEviction(userId);
 
         expect(delay).toHaveBeenCalledTimes(1);
-        expect(delay.mock.calls[0][0]).toBeGreaterThan(AUTH_USER_DOC_CACHE_TTL_MS);
+        expect(delay.mock.calls[0][0]).toBeGreaterThan(AUTH_USER_DOC_MAX_AGE_MS);
         expect(cache.delete).not.toHaveBeenCalledWith(`${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`);
         if (!failing.indexRead) {
           expect(cache.delete).toHaveBeenCalledWith('auth-cache-key-b');
@@ -787,6 +820,7 @@ describe('User Methods - Database Tests', () => {
       });
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id?.toString()}`;
       const cache = {
+        set: jest.fn().mockResolvedValue(true),
         get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
         delete: jest.fn().mockResolvedValue(true),
       };
@@ -902,6 +936,7 @@ describe('User Methods - Database Tests', () => {
       const userId = user._id?.toString() ?? '';
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
       const cache = {
+        set: jest.fn().mockResolvedValue(true),
         get: jest.fn().mockResolvedValue(['auth-cache-key']),
         delete: jest.fn().mockResolvedValue(true),
       };
@@ -924,6 +959,7 @@ describe('User Methods - Database Tests', () => {
         samlId: 'original-saml-id',
       });
       const cache = {
+        set: jest.fn().mockResolvedValue(true),
         get: jest.fn(),
         delete: jest.fn(),
       };
@@ -1212,6 +1248,7 @@ describe('User Methods - Database Tests', () => {
       enableAuthUserDocCache();
       const { id, pendingBackupCodes } = await createEnrollingUser('cached-2fa@example.com');
       const cache = {
+        set: jest.fn().mockResolvedValue(true),
         get: jest.fn().mockResolvedValue(['cached-auth-document']),
         delete: jest.fn().mockResolvedValue(true),
       };
@@ -1233,6 +1270,7 @@ describe('User Methods - Database Tests', () => {
       enableAuthUserDocCache();
       const { id } = await createEnrollingUser('cached-2fa-miss@example.com');
       const cache = {
+        set: jest.fn().mockResolvedValue(true),
         get: jest.fn().mockResolvedValue(['cached-auth-document']),
         delete: jest.fn().mockResolvedValue(true),
       };
@@ -1316,7 +1354,29 @@ describe('User Methods - Database Tests', () => {
       expect(stored?.termsAcceptedAt).toBeNull();
       expect(stored?.termsAcceptedSource).toBeUndefined();
       expect(cache.delete).toHaveBeenCalledWith('cached-accepted');
-      expect(delay).toHaveBeenCalledTimes(1);
+      expect(delay).not.toHaveBeenCalled();
+    });
+
+    it('waits for cached auth documents to expire when an eviction fails', async () => {
+      enableAuthUserDocCache();
+      await User.create({
+        name: 'Unevictable',
+        email: 'unevictable-reset@example.com',
+        provider: 'local',
+        termsAccepted: true,
+        termsAcceptedAt: new Date(),
+      });
+      const cache = {
+        get: jest.fn().mockResolvedValue(['cached-accepted']),
+        set: jest.fn().mockResolvedValue(true),
+        delete: jest.fn().mockRejectedValue(new Error('redis unavailable')),
+      };
+      const delay = jest.fn().mockResolvedValue(undefined);
+      const cached = createUserMethods(mongoose, { getCache: () => cache, delay });
+
+      await cached.resetTermsAcceptance();
+
+      expect(delay).toHaveBeenCalledWith(AUTH_USER_DOC_MAX_AGE_MS + 100);
     });
 
     it('does not wait when the auth user cache is off', async () => {
@@ -1492,6 +1552,7 @@ describe('User Methods - Database Tests', () => {
       });
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id?.toString()}`;
       const cache = {
+        set: jest.fn().mockResolvedValue(true),
         get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
         delete: jest.fn().mockResolvedValue(true),
       };
@@ -1522,6 +1583,114 @@ describe('User Methods - Database Tests', () => {
 
       const found = await User.findById(user._id);
       expect(found).toBeNull();
+    });
+
+    test.each(['cancel', 'commit'] as const)(
+      'rejects an old queued delete after an offline handoff and %s',
+      async (outcome) => {
+        const user = await User.create({
+          email: `delayed-${outcome}@example.com`,
+          provider: 'local',
+        });
+        const id = user._id.toString();
+        const attemptId = randomUUID();
+        const startedAt = new Date('2026-01-01');
+        const recoveredAt = new Date(startedAt.getTime() + USER_DELETION_FENCE_STALE_MS + 1);
+        await methods.beginAgentTriggerUserDeletion(id, startedAt, attemptId);
+        let release!: () => void;
+        let entered!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const pendingWrite = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        const original = User.collection.findOneAndDelete.bind(User.collection) as unknown as (
+          filter: unknown,
+          options: unknown,
+        ) => Promise<never>;
+        const write = jest
+          .spyOn(User.collection, 'findOneAndDelete')
+          .mockImplementationOnce((async (filter: unknown, options: unknown) => {
+            entered();
+            await gate;
+            return original(filter, options);
+          }) as never);
+        const pendingDelete = methods.deleteUserById(id, { startedAt, attemptId });
+        try {
+          await pendingWrite;
+          expect(write.mock.calls[0][0]).toMatchObject({
+            agentTriggerDeletionStartedAt: startedAt,
+            agentTriggerDeletionAttemptId: attemptId,
+          });
+          expect(
+            await methods.recoverStaleAgentTriggerUserDeletion(id, recoveredAt, randomUUID()),
+          ).toBe('acquired');
+          expect(await methods.getAgentTriggerUserDeletionAttemptId(id, recoveredAt)).toBe(
+            attemptId,
+          );
+          if (outcome === 'cancel') {
+            expect(await methods.cancelAgentTriggerUserDeletion(id, recoveredAt, attemptId)).toBe(
+              true,
+            );
+          } else {
+            expect(
+              await methods.deleteUserById(id, { startedAt: recoveredAt, attemptId }),
+            ).toMatchObject({ deletedCount: 1 });
+          }
+          release();
+          expect(await pendingDelete).toMatchObject({ deletedCount: 0 });
+          expect(await User.exists({ _id: id })).toEqual(
+            outcome === 'cancel' ? { _id: user._id } : null,
+          );
+        } finally {
+          release();
+          await pendingDelete;
+          write.mockRestore();
+        }
+      },
+    );
+
+    test('rejects the wrong UUID or Date and commits only the current owner', async () => {
+      const user = await User.create({ email: 'fenced-delete@example.com', provider: 'local' });
+      const id = user._id.toString();
+      const attemptId = randomUUID();
+      const startedAt = new Date();
+      await methods.beginAgentTriggerUserDeletion(id, startedAt, attemptId);
+      expect(
+        await methods.deleteUserById(id, { startedAt, attemptId: randomUUID() }),
+      ).toMatchObject({ deletedCount: 0 });
+      expect(
+        await methods.deleteUserById(id, {
+          startedAt: new Date(startedAt.getTime() + 1),
+          attemptId,
+        }),
+      ).toMatchObject({ deletedCount: 0 });
+      expect(await methods.isAgentTriggerUserDeletionOwner(id, startedAt, attemptId)).toBe(true);
+      expect(await methods.deleteUserById(id, { startedAt, attemptId })).toMatchObject({
+        deletedCount: 1,
+      });
+      expect(
+        await methods.recoverStaleAgentTriggerUserDeletion(
+          id,
+          new Date(startedAt.getTime() + USER_DELETION_FENCE_STALE_MS + 1),
+          randomUUID(),
+        ),
+      ).toBe('missing');
+    });
+
+    test('rejects invalid commit fences before any cleanup or delete', async () => {
+      const id = new mongoose.Types.ObjectId().toString();
+      const write = jest.spyOn(User, 'findOneAndDelete');
+      const grants = jest.spyOn(mongoose.models.ToolApprovalGrant, 'deleteMany');
+      await expect(
+        methods.deleteUserById(id, { startedAt: new Date(Number.NaN), attemptId: randomUUID() }),
+      ).rejects.toThrow('startedAt must be a valid Date');
+      await expect(
+        methods.deleteUserById(id, { startedAt: new Date(), attemptId: '' }),
+      ).rejects.toThrow('Invalid user deletion attempt ID');
+      expect(write).not.toHaveBeenCalled();
+      expect(grants).not.toHaveBeenCalled();
     });
 
     test('should return zero count for non-existent user', async () => {
@@ -1556,6 +1725,88 @@ describe('User Methods - Database Tests', () => {
       ).resolves.toBe(false);
       await expect(methods.cancelAgentTriggerUserDeletion(userId, startedAt)).resolves.toBe(true);
       await expect(methods.isAgentTriggerPrincipalActive(userId)).resolves.toBe(true);
+    });
+
+    test('proves the exact live owner from primary without releasing its fence', async () => {
+      const user = await User.create({ email: 'deletion-owner@example.com', provider: 'local' });
+      const userId = user._id.toString();
+      const startedAt = new Date('2026-11-10T12:00:00.000Z');
+      await expect(methods.isAgentTriggerUserDeletionOwner(userId, startedAt)).resolves.toBe(false);
+      await methods.beginAgentTriggerUserDeletion(userId, startedAt);
+      const read = jest.spyOn(mongoose.Query.prototype, 'read');
+      await expect(methods.isAgentTriggerUserDeletionOwner(userId, startedAt)).resolves.toBe(true);
+      expect(read).toHaveBeenCalledWith('primary');
+      await expect(methods.isAgentTriggerPrincipalActive(userId)).resolves.toBe(false);
+      await expect(
+        methods.isAgentTriggerUserDeletionOwner(userId, new Date(startedAt.getTime() + 1)),
+      ).resolves.toBe(false);
+      await methods.deleteUserById(userId);
+      await expect(methods.isAgentTriggerUserDeletionOwner(userId, startedAt)).resolves.toBe(false);
+    });
+
+    test('propagates ownership-read errors instead of treating them as absent ownership', async () => {
+      const failure = new Error('ownership read unavailable');
+      jest.spyOn(User.collection, 'findOne').mockRejectedValueOnce(failure);
+      await expect(
+        methods.isAgentTriggerUserDeletionOwner(
+          new mongoose.Types.ObjectId().toString(),
+          new Date(),
+        ),
+      ).rejects.toThrow(failure);
+    });
+
+    test('persists identity across repeated offline recoveries and fences stale Date and UUID owners', async () => {
+      const user = await User.create({ email: 'durable-attempt@example.com', provider: 'local' });
+      const id = user._id.toString();
+      const attempt = randomUUID();
+      const other = randomUUID();
+      const first = new Date('2026-01-01');
+      const second = new Date(first.getTime() + USER_DELETION_FENCE_STALE_MS + 1);
+      const third = new Date(second.getTime() + USER_DELETION_FENCE_STALE_MS + 1);
+      expect(await methods.beginAgentTriggerUserDeletion(id, first, attempt)).toBe('acquired');
+      expect((await User.findById(id).lean())?.agentTriggerDeletionAttemptId).toBeUndefined();
+      expect(await methods.recoverStaleAgentTriggerUserDeletion(id, second, other)).toBe(
+        'acquired',
+      );
+      expect(await methods.getAgentTriggerUserDeletionAttemptId(id, first)).toBeNull();
+      expect(await methods.getAgentTriggerUserDeletionAttemptId(id, second)).toBe(attempt);
+      expect(await methods.cancelAgentTriggerUserDeletion(id, first, attempt)).toBe(false);
+      expect(await methods.cancelAgentTriggerUserDeletion(id, second, other)).toBe(false);
+      expect(await methods.isAgentTriggerUserDeletionOwner(id, second, other)).toBe(false);
+      // Recovery can itself crash before adopting the identity; the next process still finds it.
+      expect(await methods.recoverStaleAgentTriggerUserDeletion(id, third, randomUUID())).toBe(
+        'acquired',
+      );
+      expect(await methods.getAgentTriggerUserDeletionAttemptId(id, third)).toBe(attempt);
+      expect(await methods.cancelAgentTriggerUserDeletion(id, third, attempt)).toBe(true);
+      expect(
+        await User.findById(id)
+          .select('+agentTriggerDeletionAttemptId +agentTriggerDeletionStartedAt')
+          .lean(),
+      ).toEqual(expect.not.objectContaining({ agentTriggerDeletionAttemptId: expect.anything() }));
+      expect(await methods.beginAgentTriggerUserDeletion(id, third, other)).toBe('acquired');
+      expect(await methods.cancelAgentTriggerUserDeletion(id, third, attempt)).toBe(false);
+      expect(await methods.getAgentTriggerUserDeletionAttemptId(id, third)).toBe(other);
+    });
+    test('initializes only a legacy missing UUID and clears stray identity on a no-token acquisition', async () => {
+      const user = await User.create({ email: 'legacy-attempt@example.com', provider: 'local' });
+      const id = user._id.toString();
+      const first = new Date('2026-01-01');
+      const second = new Date(first.getTime() + USER_DELETION_FENCE_STALE_MS + 1);
+      const fallback = randomUUID();
+      await methods.beginAgentTriggerUserDeletion(id, first);
+      expect(await methods.getAgentTriggerUserDeletionAttemptId(id, first)).toBeNull();
+      expect(await methods.recoverStaleAgentTriggerUserDeletion(id, second, fallback)).toBe(
+        'acquired',
+      );
+      expect(await methods.getAgentTriggerUserDeletionAttemptId(id, second)).toBe(fallback);
+      await methods.cancelAgentTriggerUserDeletion(id, second, fallback);
+      await User.updateOne({ _id: id }, { $set: { agentTriggerDeletionAttemptId: randomUUID() } });
+      await methods.beginAgentTriggerUserDeletion(id, second);
+      expect(await methods.getAgentTriggerUserDeletionAttemptId(id, second)).toBeNull();
+      await expect(methods.beginAgentTriggerUserDeletion(id, second, '')).rejects.toThrow(
+        'attempt',
+      );
     });
 
     test('reports a missing principal without creating a deletion fence', async () => {
@@ -1735,6 +1986,7 @@ describe('User Methods - Database Tests', () => {
       );
 
       const cache = {
+        set: jest.fn().mockResolvedValue(true),
         get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
         delete: jest.fn().mockResolvedValue(true),
       };
@@ -1852,6 +2104,63 @@ describe('User Methods - Database Tests', () => {
 
       expect(results).toHaveLength(1);
       expect((results[0] as unknown as t.IUser).name).toBe('Zoë');
+    });
+
+    test('should keep an exact match that sits past the window of prefix matches', async () => {
+      await User.create(
+        Array.from({ length: 3 }, (_, i) => ({
+          name: `Zoe Prefix${i}`,
+          email: `zoe${i}@window.test`,
+          username: `zoeprefix${i}`,
+          provider: 'local',
+        })),
+      );
+      await User.create({
+        name: 'Zoë',
+        email: 'zoe-exact@window.test',
+        username: 'zexact',
+        provider: 'local',
+      });
+
+      const results = await methods.searchUsers({ searchPattern: 'zoe', limit: 1 });
+
+      expect(results).toHaveLength(1);
+      expect((results[0] as unknown as t.IUser).name).toBe('Zoë');
+    });
+
+    test('should score a name that repeats the query words as an exact match', async () => {
+      await User.create([
+        { name: 'Zoe Adams', email: 'zadams@repeat.test', provider: 'local' },
+        { name: 'Zoe Zoe', email: 'zoezoe@repeat.test', provider: 'local' },
+      ]);
+
+      const results = await methods.searchUsers({ searchPattern: 'zoe', limit: 1 });
+
+      expect(results).toHaveLength(1);
+      expect((results[0] as unknown as t.IUser).name).toBe('Zoe Zoe');
+    });
+
+    test('should keep an exact email match that sits past the window of prefix matches', async () => {
+      await User.create(
+        Array.from({ length: 3 }, (_, i) => ({
+          name: `Window ${i}`,
+          email: `pat@window.test.example${i}`,
+          provider: 'local',
+        })),
+      );
+      await User.create({ name: 'Pat Exact', email: 'pat@window.test', provider: 'local' });
+
+      const results = await methods.searchUsers({ searchPattern: 'pat@window.test', limit: 1 });
+
+      expect(results).toHaveLength(1);
+      expect((results[0] as unknown as t.IUser).name).toBe('Pat Exact');
+    });
+
+    test('should return each user once when it matches both the exact and the prefix query', async () => {
+      const results = await methods.searchUsers({ searchPattern: 'alice', limit: 5 });
+
+      expect(results).toHaveLength(1);
+      expect((results[0] as unknown as t.IUser).username).toBe('alice');
     });
 
     test('should rank a reordered full-name match above a longer prefix match', async () => {
@@ -2096,6 +2405,7 @@ describe('User Methods - Database Tests', () => {
       const userId = user._id?.toString() ?? '';
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
       const cache = {
+        set: jest.fn().mockResolvedValue(true),
         get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
         delete: jest.fn().mockResolvedValue(true),
       };
@@ -2291,7 +2601,7 @@ describe('personal grant cleanup before account deletion', () => {
     const cleanup = jest
       .spyOn(mongoose.models.ToolApprovalGrant.collection, 'deleteMany')
       .mockRejectedValueOnce(new Error('synthetic grant-store failure'));
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     try {
       await expect(methods.deleteUserById(id)).rejects.toThrow('synthetic grant-store failure');
       expect(deletion).not.toHaveBeenCalled();
@@ -2316,7 +2626,7 @@ describe('personal grant cleanup before account deletion', () => {
       binding: 'other-consent',
     });
     const cleanup = jest.spyOn(mongoose.models.ToolApprovalGrant, 'deleteMany');
-    const deletion = jest.spyOn(User, 'deleteOne');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
     try {
       await expect(methods.deleteUserById(id)).resolves.toMatchObject({ deletedCount: 1 });
       expect(cleanup.mock.invocationCallOrder[0]).toBeLessThan(
@@ -2329,5 +2639,115 @@ describe('personal grant cleanup before account deletion', () => {
       cleanup.mockRestore();
       deletion.mockRestore();
     }
+  });
+});
+
+describe('private response cleanup before account deletion', () => {
+  async function createResponses() {
+    const user = await User.create({ email: 'delete-responses@example.com', provider: 'local' });
+    const userId = user._id.toString();
+    const model = createStoredResponseModel(mongoose);
+    await runAsSystem(() =>
+      model.create(
+        [{ userId }, { userId, tenantId: 'another-tenant' }, { userId: 'another-owner' }].map(
+          (scope, index) => ({
+            ...scope,
+            responseId: `response-${index}`,
+            requestKey: `request-${index}`,
+            fingerprint: 'request',
+            agentId: 'agent',
+            requestJSON: '{"input":"private request"}',
+            responseJSON: '{"output":"private reply"}',
+            conversationId: 'conversation',
+            parentMessageId: 'root',
+            status: 'completed',
+          }),
+        ),
+      ),
+    );
+    return { userId, model };
+  }
+
+  it('removes private payloads before committing deletion and preserves other owners and tenants', async () => {
+    const { userId, model } = await createResponses();
+    const cleanup = jest.spyOn(model, 'deleteMany');
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
+    await expect(methods.deleteUserById(userId)).resolves.toMatchObject({ deletedCount: 1 });
+    expect(cleanup).toHaveBeenCalledWith({ userId, tenantId: { $in: [null, ''] } });
+    expect(cleanup.mock.invocationCallOrder[0]).toBeLessThan(deletion.mock.invocationCallOrder[0]);
+    await runAsSystem(async () => {
+      expect(await model.countDocuments({ userId, tenantId: null })).toBe(0);
+      expect(await model.countDocuments({ userId, tenantId: 'another-tenant' })).toBe(1);
+      expect(await model.countDocuments({ userId: 'another-owner' })).toBe(1);
+    });
+  });
+
+  it('erases every tenantless spelling when the legacy account stores an empty tenant', async () => {
+    const { userId, model } = await createResponses();
+    await User.updateOne({ _id: userId }, { $set: { tenantId: '' } });
+    const original = (await model.findOne({ userId, responseId: 'response-0' }).lean())!;
+    const { _id: _originalId, ...fields } = original;
+    await runAsSystem(async () => {
+      await model.create([
+        { ...fields, tenantId: '', responseId: 'empty-tenant', requestKey: 'empty-tenant' },
+        { ...fields, tenantId: null, responseId: 'null-tenant', requestKey: 'null-tenant' },
+      ]);
+      await expect(methods.deleteUserById(userId)).resolves.toMatchObject({ deletedCount: 1 });
+      expect(await model.countDocuments({ userId, tenantId: { $in: [null, ''] } })).toBe(0);
+      expect(await model.countDocuments({ userId, tenantId: 'another-tenant' })).toBe(1);
+    });
+  });
+
+  it('keeps deletion intent private across cleanup failure, account updates, and retry', async () => {
+    const { userId, model } = await createResponses();
+    jest
+      .spyOn(model.collection, 'deleteMany')
+      .mockRejectedValueOnce(new Error('response-store down'));
+    const deletion = jest.spyOn(User, 'findOneAndDelete');
+    await expect(methods.deleteUserById(userId)).rejects.toThrow('response-store down');
+    expect(deletion).not.toHaveBeenCalled();
+    expect(await User.exists({ _id: userId })).not.toBeNull();
+    const storage = createResponseStorage(mongoose);
+    await runAsSystem(async () => {
+      expect(await model.findOne({ userId, responseId: 'response-0' }).lean()).toMatchObject({
+        requestJSON: '{"input":"private request"}',
+        responseJSON: '{"output":"private reply"}',
+      });
+    });
+    expect(await storage.read({ userId }, 'response-0')).toBeNull();
+    const identity = await storage.readCleanupIdentity({ userId }, 'response-0');
+    expect(identity).toMatchObject({ retirement: 'owner_deleted' });
+    for (const field of [
+      'requestJSON',
+      'responseJSON',
+      'review',
+      'resume',
+      'turnJSON',
+      'preparedTerminal',
+      'pendingTerminal',
+    ]) {
+      expect(identity).not.toHaveProperty(field);
+    }
+    expect(JSON.stringify(identity)).not.toContain('private');
+    await methods.updateUser(userId, { name: 'Still usable' });
+    expect((await User.findById(userId).lean())?.name).toBe('Still usable');
+    expect(await storage.read({ userId }, 'response-0')).toBeNull();
+    await expect(methods.deleteUserById(userId)).resolves.toMatchObject({ deletedCount: 1 });
+    expect(await User.exists({ _id: userId })).toBeNull();
+    await runAsSystem(async () => {
+      expect(await model.countDocuments({ userId, tenantId: { $in: [null, ''] } })).toBe(0);
+      expect(await model.countDocuments({ userId, tenantId: 'another-tenant' })).toBe(1);
+      expect(await model.countDocuments({ userId: 'another-owner' })).toBe(1);
+    });
+  });
+
+  it('uses the account tenant when deletion runs under system authority', async () => {
+    const { userId, model } = await createResponses();
+    await User.updateOne({ _id: userId }, { $set: { tenantId: 'another-tenant' } });
+    await runAsSystem(async () => {
+      await expect(methods.deleteUserById(userId)).resolves.toMatchObject({ deletedCount: 1 });
+      expect(await model.countDocuments({ userId, tenantId: 'another-tenant' })).toBe(0);
+      expect(await model.countDocuments({ userId, tenantId: null })).toBe(1);
+    });
   });
 });

@@ -83,6 +83,10 @@ const rolePermissionsSchema = new Schema(
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
     },
+    [PermissionTypes.AGENT_EVENTS]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+    },
   },
   { _id: false },
 );
@@ -90,9 +94,42 @@ const rolePermissionsSchema = new Schema(
 const roleSchema: Schema<IRole> = new Schema({
   name: { type: String, required: true, index: true },
   description: { type: String, default: '' },
+  names: { type: [String], default: undefined, select: false },
+  rename: {
+    type: new Schema(
+      {
+        from: String,
+        to: String,
+        token: String,
+        expires: Date,
+        ttlMs: Number,
+        owner: String,
+        pending: Boolean,
+        warned: Boolean,
+        profileConfirmed: Boolean,
+        updatedDescription: String,
+        journal: {
+          type: new Schema(
+            {
+              profile: { type: String, default: null },
+              description: String,
+              grants: [String],
+              capabilities: [String],
+              entries: [String],
+            },
+            { _id: false },
+          ),
+        },
+      },
+      { _id: false },
+    ),
+    select: false,
+  },
   permissions: {
     type: rolePermissionsSchema,
   },
+  /** One-time role migrations already applied, so a start never repeats one. */
+  migrations: { type: [String], default: undefined },
   tenantId: {
     type: String,
     index: true,
@@ -100,5 +137,7 @@ const roleSchema: Schema<IRole> = new Schema({
 });
 
 roleSchema.index({ name: 1, tenantId: 1 }, { unique: true });
+
+roleSchema.index({ names: 1 }, { unique: true, sparse: true });
 
 export default roleSchema;

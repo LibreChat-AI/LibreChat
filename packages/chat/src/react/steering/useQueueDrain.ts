@@ -33,6 +33,8 @@ import {
   queuedMessagesByConvoId,
   drainAfterAbortByIndex,
   runEndByIndex,
+  detachedRunByConvoId,
+  requestDetachedResume,
 } from '../steer/queue';
 import { recoveryDispositionsFamily } from '../steer/recovery';
 import { revealedQueuedTurnFamily } from '../steer/atoms';
@@ -169,6 +171,7 @@ export default function useQueueDrain(
   const drainNext = useCallback(():
     | {
         kind: 'drain';
+        parentMessageId?: string;
         next: QueuedMessage;
         conversationId: string;
         queuedMessageOrigin: QueuedMessageOrigin;
@@ -210,9 +213,11 @@ export default function useQueueDrain(
     }
 
     const shouldMigrate = end.startedAsNewConvo === true && conversationId !== Constants.NEW_CONVO;
-    const newConvoQueue = shouldMigrate
+    const allNewRows = shouldMigrate
       ? jotaiStore.get(queuedMessagesByConvoId(Constants.NEW_CONVO))
       : [];
+    const newConvoQueue = allNewRows.filter((row) => !row.refusedFirstTurn);
+    const recoveredRows = allNewRows.filter((row) => row.refusedFirstTurn);
     const ownQueue = jotaiStore.get(queuedMessagesByConvoId(conversationId));
     /** Both queues are ordered independently, but migration crosses the
      * key boundary: an interrupt queued under the resolved conversation
@@ -237,12 +242,28 @@ export default function useQueueDrain(
       /** Admission consumed this terminal boundary on the server. A late
        * client terminal observation cannot authorize a second successor. */
       if (shouldMigrate && newConvoQueue.length > 0) {
-        jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), []);
+        jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);
         jotaiStore.set(queuedMessagesByConvoId(conversationId), merged);
       }
       jotaiStore.set(settledQueuedTurnReceiptsByConvoId(conversationId), (previous) =>
         consumeAdmittedBoundary(previous, end.generationCreatedAt, pendingEnqueueIds),
       );
+      if (end.detached && !jotaiStore.get(detachedRunByConvoId(conversationId))) {
+        const successor = settledReceipts.find(
+          (receipt) =>
+            receipt.status === 'admitted' &&
+            !receipt.boundaryConsumed &&
+            receipt.effectivePredecessorCreatedAt === end.generationCreatedAt,
+        );
+        if (successor?.userMessageId && successor.generationCreatedAt != null) {
+          jotaiStore.set(detachedRunByConvoId(conversationId), {
+            userMessageId: successor.userMessageId,
+            responseMessageId: successor.responseMessageId,
+            generationCreatedAt: successor.generationCreatedAt,
+          });
+          requestDetachedResume(jotaiStore, conversationId);
+        }
+      }
       consumeEnd();
       return null;
     }
@@ -271,7 +292,7 @@ export default function useQueueDrain(
       // The first row still owns this boundary. Keep it until dismissal, even when
       // a later local row is immediately sendable; a user must choose its fate.
       if (shouldMigrate && newConvoQueue.length > 0) {
-        jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), []);
+        jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);
         jotaiStore.set(queuedMessagesByConvoId(conversationId), merged);
       }
       return null;
@@ -299,7 +320,7 @@ export default function useQueueDrain(
       : { next: null, remainder: merged, origin: undefined };
 
     if (shouldMigrate && newConvoQueue.length > 0) {
-      jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), []);
+      jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);
     }
     if (remainder.length !== ownQueue.length || shouldMigrate || next != null) {
       jotaiStore.set(queuedMessagesByConvoId(conversationId), remainder);
@@ -307,6 +328,7 @@ export default function useQueueDrain(
     return next != null && origin != null
       ? {
           kind: 'drain',
+          parentMessageId: end.detached ? end.responseMessageId : undefined,
           next,
           conversationId,
           queuedMessageOrigin: origin,
@@ -391,6 +413,7 @@ export default function useQueueDrain(
     const accepted = ask(
       {
         text: next.text,
+        ...(drained.parentMessageId && { parentMessageId: drained.parentMessageId }),
         // Recovery can fail after the user-row save but before the parked
         // source commit. Every attempt upserts the same source-derived row
         // while its generation idempotency key rotates independently.

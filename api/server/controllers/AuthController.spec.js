@@ -1,3 +1,9 @@
+jest.mock('~/server/services/Config', () => ({
+  getAppConfig: jest.fn(async () => ({
+    twoFactor: { setupTtlSeconds: 45, loginChallengeTtlSeconds: 45 },
+  })),
+}));
+
 let mockActiveTenantId;
 const mockRunAsSystem = jest.fn(async (fn) => {
   const previousTenantId = mockActiveTenantId;
@@ -17,11 +23,17 @@ const mockTenantStorageRun = jest.fn(async (context, fn) => {
     mockActiveTenantId = previousTenantId;
   }
 });
-jest.mock('@librechat/data-schemas', () => ({
-  logger: { error: jest.fn(), debug: jest.fn(), warn: jest.fn(), info: jest.fn() },
-  runAsSystem: (fn) => mockRunAsSystem(fn),
-  tenantStorage: { run: (context, fn) => mockTenantStorageRun(context, fn) },
-}));
+jest.mock('@librechat/data-schemas', () => {
+  const actual = jest.requireActual('@librechat/data-schemas');
+  return {
+    logger: { error: jest.fn(), debug: jest.fn(), warn: jest.fn(), info: jest.fn() },
+    runAsSystem: (fn) => mockRunAsSystem(fn),
+    tenantStorage: { run: (context, fn) => mockTenantStorageRun(context, fn) },
+    hashToken: actual.hashToken,
+    REFRESH_TOKEN_ROTATED: actual.REFRESH_TOKEN_ROTATED,
+    DEFAULT_SESSION_EXPIRY: actual.DEFAULT_SESSION_EXPIRY,
+  };
+});
 jest.mock('~/server/services/GraphTokenService', () => ({
   getGraphApiToken: jest.fn(),
 }));
@@ -48,6 +60,8 @@ jest.mock('~/models', () => ({
   updateUser: jest.fn(),
   findUser: jest.fn(),
   deleteTokens: jest.fn(),
+  generateToken: jest.fn(),
+  generateRefreshToken: jest.fn(),
 }));
 jest.mock('~/server/services/RefreshTokenBridge', () => ({
   OPENID_REFRESH_BRIDGE_GRACE_MS: 60 * 1000,
@@ -130,7 +144,7 @@ const http = require('node:http');
 const { createHash } = require('node:crypto');
 const openIdClient = require('openid-client');
 const jwt = require('jsonwebtoken');
-const { logger } = require('@librechat/data-schemas');
+const { logger, REFRESH_TOKEN_ROTATED } = require('@librechat/data-schemas');
 const {
   isEnabled,
   clearCloudFrontCookies,
@@ -168,6 +182,8 @@ const {
   deleteAllUserSessions,
   deletePasskeysByUser,
   awaitAuthUserDocEviction,
+  generateToken,
+  generateRefreshToken,
 } = require('~/models');
 const {
   createRefreshTokenBridgeFlightKey,
@@ -221,8 +237,8 @@ describe('OpenID logout refresh chain', () => {
         `session:${identityContext.openidSubject}:${refreshToken}`,
     );
     createRefreshTokenBridgeFlightKey.mockImplementation(
-      ({ oldRefreshToken, userId, openidIssuer }) =>
-        `bridge:${userId}:${openidIssuer}:${oldRefreshToken}`,
+      ({ oldRefreshToken, userId, openidIssuer, signIn }) =>
+        `${signIn ? 'sign-in' : 'bridge'}:${userId}:${openidIssuer}:${oldRefreshToken}`,
     );
     const acceptedIdentity = {
       appUserId: 'user-2',
@@ -259,6 +275,7 @@ describe('OpenID logout refresh chain', () => {
         'recorded-publication-key',
         'session:subject-1:rt-predecessor',
         'bridge:user-1:https://issuer.example.com:rt-predecessor',
+        'sign-in:user-1:https://issuer.example.com:rt-predecessor',
       ],
       ttl: 60_000,
     });
@@ -266,8 +283,10 @@ describe('OpenID logout refresh chain', () => {
       keys: [
         'session:subject-1:rt-successor-1',
         'bridge:user-1:https://issuer.example.com:rt-successor-1',
+        'sign-in:user-1:https://issuer.example.com:rt-successor-1',
         'session:subject-2:rt-successor-1',
         'bridge:user-2:https://issuer-2.example.com:rt-successor-1',
+        'sign-in:user-2:https://issuer-2.example.com:rt-successor-1',
       ],
       ttl: 60_000,
     });
@@ -275,8 +294,10 @@ describe('OpenID logout refresh chain', () => {
       keys: [
         'session:subject-1:rt-successor-2',
         'bridge:user-1:https://issuer.example.com:rt-successor-2',
+        'sign-in:user-1:https://issuer.example.com:rt-successor-2',
         'session:subject-2:rt-successor-2',
         'bridge:user-2:https://issuer-2.example.com:rt-successor-2',
+        'sign-in:user-2:https://issuer-2.example.com:rt-successor-2',
       ],
       ttl: 60_000,
     });
@@ -1249,6 +1270,72 @@ describe('refreshController – OpenID path', () => {
     expectOpenIDRefreshGrant();
   });
 
+  describe('access token fallback audience', () => {
+    const originalClientId = process.env.OPENID_CLIENT_ID;
+    const originalAudience = process.env.OPENID_AUDIENCE;
+
+    beforeEach(() => {
+      process.env.OPENID_CLIENT_ID = 'app-client-id';
+      process.env.OPENID_AUDIENCE = 'api://app-resource';
+    });
+
+    afterEach(() => {
+      for (const [key, value] of [
+        ['OPENID_CLIENT_ID', originalClientId],
+        ['OPENID_AUDIENCE', originalAudience],
+      ]) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    });
+
+    const armReuse = (accessToken) => {
+      setOpenIDReuseCookies();
+      req.session = {
+        openidTokens: {
+          accessToken,
+          idToken: makeSessionToken({ exp: Math.floor(Date.now() / 1000) - 60 }),
+          refreshToken: 'stored-refresh',
+          lastRefreshedAt: Date.now(),
+          appUserId: 'user-db-id',
+          openidSubject: baseClaims.sub,
+          tenantId: 'tenant-1',
+          openidIssuer: baseClaims.iss,
+        },
+      };
+    };
+
+    it('refreshes instead of reusing a time-valid access token for another resource', async () => {
+      const graphAccessToken = makeSessionToken({
+        aud: '00000003-0000-0000-c000-000000000000',
+        scp: 'User.Read',
+      });
+      armReuse(graphAccessToken);
+
+      await refreshController(req, res);
+
+      expectOpenIDRefreshGrant();
+      expect(res.send).not.toHaveBeenCalledWith(
+        expect.objectContaining({ token: graphAccessToken }),
+      );
+    });
+
+    it('reuses a time-valid access token minted for a configured audience', async () => {
+      const appAccessToken = makeSessionToken({ aud: 'api://app-resource', scp: 'access' });
+      armReuse(appAccessToken);
+      getUserById.mockResolvedValue({ ...defaultUser });
+
+      await refreshController(req, res);
+
+      expect(openIdClient.refreshTokenGrant).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: appAccessToken }));
+    });
+  });
+
   it('falls through to full OpenID refresh when session tokens have no exp claim', async () => {
     const tokenWithoutExp = jwt.sign({ sub: baseClaims.sub }, idpSigningSecret);
     setOpenIDReuseCookies();
@@ -1324,25 +1411,105 @@ describe('refreshController – OpenID path', () => {
     };
   };
 
-  it('declines the reuse shortcut for a cookie minted before enrollment', async () => {
+  /** A retired session is ended outright: the IdP grant would mint a bearer the strategy refuses. */
+  const expectRetiredOpenIDSessionRefused = () => {
+    expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
+    expect(openIdClient.refreshTokenGrant).not.toHaveBeenCalled();
+    expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
+    /** Cleared against the user the check ran for, whatever identity the session tokens carry. */
+    expect(clearOpenIDAuthTokens).toHaveBeenCalledWith(req, res, 'user-db-id', 'tenant-1');
+    expect(res.send).toHaveBeenCalledWith({ code: 'OPENID_SESSION_MISSING' });
+  };
+
+  it('ends a session whose identity cookie was minted before enrollment', async () => {
     const twoFactorEnrolledAt = new Date();
     armOpenIDReuse(twoFactorEnrolledAt.getTime() - 1);
     getUserById.mockResolvedValue({ ...defaultUser, twoFactorEnrolledAt });
 
     await refreshController(req, res);
 
-    expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
-    expectOpenIDRefreshGrant();
+    expect(res.status).toHaveBeenCalledWith(401);
+    expectRetiredOpenIDSessionRefused();
   });
 
-  it('declines the reuse shortcut for a cookie minted in the resetting millisecond', async () => {
+  it('ends a session whose identity cookie was minted in the resetting millisecond', async () => {
     const credentialsChangedAt = new Date();
     armOpenIDReuse(credentialsChangedAt.getTime());
     getUserById.mockResolvedValue({ ...defaultUser, credentialsChangedAt });
 
     await refreshController(req, res);
 
-    expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(401);
+    expectRetiredOpenIDSessionRefused();
+  });
+
+  it('ends a stale session minted before a password reset instead of spending its grant', async () => {
+    const credentialsChangedAt = new Date();
+    setOpenIDReuseCookies(makeSignedReuseCookie(credentialsChangedAt.getTime() - 60_000));
+    req.session = {
+      openidTokens: {
+        accessToken: 'session-access-token',
+        idToken: makeSessionToken(),
+        refreshToken: 'stored-refresh',
+        lastRefreshedAt: Date.now() - 16 * 60 * 1000,
+        appUserId: defaultUser._id,
+      },
+    };
+    getUserById.mockResolvedValue({ ...defaultUser, credentialsChangedAt });
+
+    await refreshController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expectRetiredOpenIDSessionRefused();
+  });
+
+  it('dates a session without an identity cookie by its last server-side rotation', async () => {
+    const credentialsChangedAt = new Date();
+    req.headers.cookie = ['token_provider=openid', 'refreshToken=stored-refresh'].join('; ');
+    req.session = {
+      openidTokens: {
+        refreshToken: 'stored-refresh',
+        lastRefreshedAt: credentialsChangedAt.getTime() - 60_000,
+        appUserId: defaultUser._id,
+      },
+    };
+    getUserById.mockResolvedValue({ ...defaultUser, credentialsChangedAt });
+
+    await refreshController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expectRetiredOpenIDSessionRefused();
+  });
+
+  it('clears a retired session dated only by its identity cookie against that user', async () => {
+    const credentialsChangedAt = new Date();
+    setOpenIDReuseCookies(makeSignedReuseCookie(credentialsChangedAt.getTime() - 60_000));
+    req.session = {};
+    getUserById.mockResolvedValue({ ...defaultUser, credentialsChangedAt });
+
+    await refreshController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expectRetiredOpenIDSessionRefused();
+  });
+
+  it('refreshes a session without an identity cookie rotated after the reset', async () => {
+    req.headers.cookie = ['token_provider=openid', 'refreshToken=stored-refresh'].join('; ');
+    req.session = {
+      openidTokens: {
+        refreshToken: 'stored-refresh',
+        lastRefreshedAt: Date.now(),
+        appUserId: defaultUser._id,
+      },
+    };
+    getUserById.mockResolvedValue({
+      ...defaultUser,
+      credentialsChangedAt: new Date(Date.now() - 60_000),
+    });
+
+    await refreshController(req, res);
+
+    expect(clearOpenIDAuthTokens).not.toHaveBeenCalled();
     expectOpenIDRefreshGrant();
   });
 
@@ -1720,6 +1887,32 @@ describe('refreshController – OpenID path', () => {
     expect(getUserById).toHaveBeenCalled();
     expect(getRefreshTokenBridge).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(403);
+  });
+
+  it('refuses bridge recovery when a reset lands during the failed grant', async () => {
+    setOpenIDReuseCookies(makeSignedReuseCookie(Date.now() - 1_000));
+    req.session = {};
+    const bridgeUser = {
+      _id: 'user-db-id',
+      email: baseClaims.email,
+      openidId: baseClaims.sub,
+      tenantId: 'tenant-1',
+      openidIssuer: 'https://issuer.example.com',
+    };
+    getUserById
+      .mockResolvedValueOnce(bridgeUser)
+      .mockResolvedValueOnce({ ...bridgeUser, credentialsChangedAt: new Date() });
+    openIdClient.refreshTokenGrant.mockRejectedValueOnce(new Error('invalid_grant'));
+    getRefreshTokenBridge.mockResolvedValueOnce('bridged-refresh');
+
+    await refreshController(req, res);
+
+    expect(getRefreshTokenBridge).toHaveBeenCalled();
+    expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
+    expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
+    expect(clearOpenIDAuthTokens).toHaveBeenCalledWith(req, res, 'user-db-id', 'tenant-1');
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.send).toHaveBeenCalledWith('Invalid OpenID refresh token');
   });
 
   /** The recovery grant need not rotate. When it does not, the browser must still be moved onto
@@ -2511,6 +2704,8 @@ describe('refreshController – LibreChat path', () => {
     process.env.JWT_REFRESH_SECRET = refreshSecret;
     process.env.NODE_ENV = 'test';
     setAuthTokens.mockResolvedValue('local-app-token');
+    generateToken.mockResolvedValue('local-app-token');
+    generateRefreshToken.mockResolvedValue('rotated-refresh-token');
     findSession.mockResolvedValue({ _id: 'session-id', expiration: new Date(Date.now() + 60_000) });
     isTwoFactorEnrollmentRequired.mockReturnValue(false);
 
@@ -2526,6 +2721,7 @@ describe('refreshController – LibreChat path', () => {
       status: jest.fn().mockReturnThis(),
       send: jest.fn().mockReturnThis(),
       redirect: jest.fn(),
+      cookie: jest.fn(),
       clearCookie: jest.fn(),
     };
   });
@@ -2560,12 +2756,18 @@ describe('refreshController – LibreChat path', () => {
     await refreshController(req, res);
 
     const sentPayload = res.send.mock.calls[0][0];
-    expect(setAuthTokens).toHaveBeenCalledWith(
-      'local-user-id',
-      res,
+    expect(generateRefreshToken).toHaveBeenCalledWith(
       expect.objectContaining({ expiration: expect.any(Date) }),
-      req,
     );
+    expect(res.cookie).toHaveBeenCalledWith(
+      'refreshToken',
+      'rotated-refresh-token',
+      expect.objectContaining({ httpOnly: true }),
+    );
+    expect(setCloudFrontAuthCookies).toHaveBeenCalledWith(req, res, expect.any(Object), {
+      userId: 'local-user-id',
+    });
+    expect(setAuthTokens).not.toHaveBeenCalled();
     expect(sentPayload).toEqual({
       token: 'local-app-token',
       user: {
@@ -2590,6 +2792,8 @@ describe('refreshController – LibreChat path', () => {
     expect(generateTwoFactorSetupToken).toHaveBeenCalledWith(
       'local-user-id',
       process.env.JWT_SECRET,
+      { setupTtlSeconds: 45, loginChallengeTtlSeconds: 45 },
+      undefined,
     );
     expect(res.send).toHaveBeenCalledWith({
       code: 'TWO_FACTOR_ENROLLMENT_REQUIRED',
@@ -2602,9 +2806,9 @@ describe('refreshController – LibreChat path', () => {
         userId: 'local-user-id',
         refreshToken: expect.any(String),
       },
-      { lean: false },
+      { lean: false, graceMs: 60_000 },
     );
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(deleteSession).toHaveBeenCalledWith({ sessionId: 'session-id' });
     expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
     expect(clearCloudFrontCookies).toHaveBeenCalledWith(res, {
@@ -2625,8 +2829,8 @@ describe('refreshController – LibreChat path', () => {
 
   /**
    * `findSession` resolves before anything is minted, so recovery landing in that gap is caught by
-   * neither gate: the token handed back postdates `credentialsChangedAt`, and `setAuthTokens` re-saves
-   * the very session document recovery had already deleted.
+   * neither gate: the token handed back postdates `credentialsChangedAt`, so only the check that
+   * runs after minting can withdraw it.
    */
   describe('a password reset landing after the session lookup', () => {
     const racingRead = (user) => {
@@ -2640,7 +2844,7 @@ describe('refreshController – LibreChat path', () => {
 
       await refreshController(req, res);
 
-      expect(setAuthTokens).toHaveBeenCalled();
+      expect(generateRefreshToken).toHaveBeenCalled();
       expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'local-user-id' });
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.send).toHaveBeenCalledWith('Refresh token expired or not found for this user');
@@ -2655,7 +2859,7 @@ describe('refreshController – LibreChat path', () => {
 
       await refreshController(req, res);
 
-      expect(setAuthTokens).toHaveBeenCalled();
+      expect(generateRefreshToken).toHaveBeenCalled();
       expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'local-user-id' });
       expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
       expect(res.status).toHaveBeenCalledWith(403);
@@ -2686,7 +2890,7 @@ describe('refreshController – LibreChat path', () => {
           order.push('recheck');
           return {};
         });
-      setAuthTokens.mockImplementationOnce(async () => {
+      generateToken.mockImplementationOnce(async () => {
         order.push('mint');
         return 'local-app-token';
       });
@@ -2713,7 +2917,7 @@ describe('refreshController – LibreChat path', () => {
     await refreshController(req, res);
 
     /** Promotion lands before revocation, so the cutoff is what denies the older cookie. */
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
   });
@@ -2745,7 +2949,7 @@ describe('refreshController – LibreChat path', () => {
 
     await refreshController(req, res);
 
-    expect(setAuthTokens).toHaveBeenCalled();
+    expect(generateRefreshToken).toHaveBeenCalled();
     expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: 'local-app-token' }));
   });
 
@@ -2760,7 +2964,7 @@ describe('refreshController – LibreChat path', () => {
 
     await refreshController(req, res);
 
-    expect(setAuthTokens).toHaveBeenCalled();
+    expect(generateRefreshToken).toHaveBeenCalled();
   });
 
   it('does not issue an enrollment token for a revoked local refresh session', async () => {
@@ -2775,7 +2979,7 @@ describe('refreshController – LibreChat path', () => {
     await refreshController(req, res);
 
     expect(generateTwoFactorSetupToken).not.toHaveBeenCalled();
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.send).toHaveBeenCalledWith('Refresh token expired or not found for this user');
   });
@@ -2792,7 +2996,7 @@ describe('refreshController – LibreChat path', () => {
     await refreshController(req, res);
 
     expect(generateTwoFactorSetupToken).not.toHaveBeenCalled();
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.send).toHaveBeenCalledWith('Refresh token expired or not found for this user');
   });
@@ -2812,7 +3016,7 @@ describe('refreshController – LibreChat path', () => {
 
     await refreshController(req, res);
 
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(res.clearCookie).toHaveBeenCalledWith('session_hint');
     expect(res.status).toHaveBeenCalledWith(401);
   });
@@ -2831,8 +3035,45 @@ describe('refreshController – LibreChat path', () => {
 
     await refreshController(req, res);
 
-    expect(setAuthTokens).toHaveBeenCalled();
+    expect(generateRefreshToken).toHaveBeenCalled();
     expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
+  });
+
+  it('serves a refresh token another tab just rotated without rotating it again', async () => {
+    getUserById.mockResolvedValue({ _id: 'local-user-id', provider: 'local' });
+    const presented = req.headers.cookie.replace('refreshToken=', '');
+    findSession.mockResolvedValue({
+      _id: 'session-id',
+      expiration: new Date(Date.now() + 60_000),
+      previousRefreshTokens: [
+        { hash: createHash('sha256').update(presented).digest('hex'), rotatedAt: new Date() },
+      ],
+    });
+
+    await refreshController(req, res);
+
+    expect(generateRefreshToken).not.toHaveBeenCalled();
+    expect(res.cookie).not.toHaveBeenCalled();
+    expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: 'local-app-token' }));
+  });
+
+  it('serves a refresh that lost the rotation to a concurrent one without logging an error', async () => {
+    getUserById.mockResolvedValue({ _id: 'local-user-id', provider: 'local' });
+    generateRefreshToken.mockRejectedValueOnce(
+      Object.assign(new Error('Refresh token was already rotated'), {
+        code: REFRESH_TOKEN_ROTATED,
+      }),
+    );
+
+    await refreshController(req, res);
+
+    expect(findSession).toHaveBeenCalledTimes(2);
+    expect(res.cookie).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: 'local-app-token' }));
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it('preserves CI refresh compatibility without session lookup', async () => {
@@ -2982,11 +3223,14 @@ describe('registrationController - invite consumption', () => {
 
 describe('resetPasswordController', () => {
   let req, res;
-  const serviceResult = { message: 'Password reset successful' };
+  const serviceResult = { ok: true, tokenConsumed: true, credentialsChangedAt: new Date() };
+  const successBody = { message: 'Password reset was successful' };
+  const incompleteBody = expect.objectContaining({ code: 'CREDENTIAL_RETIREMENT_INCOMPLETE' });
 
   beforeEach(() => {
     jest.clearAllMocks();
     resetPassword.mockReset().mockResolvedValue(serviceResult);
+    updateUser.mockReset().mockResolvedValue({});
     deleteAllUserSessions.mockReset().mockResolvedValue(undefined);
     deletePasskeysByUser.mockReset().mockResolvedValue(undefined);
     awaitAuthUserDocEviction.mockReset().mockResolvedValue(undefined);
@@ -3005,7 +3249,6 @@ describe('resetPasswordController', () => {
   });
 
   it('revokes sessions and passkeys on successful password reset', async () => {
-    const serviceResult = { message: 'Password reset successful' };
     resetPassword.mockResolvedValue(serviceResult);
     deleteAllUserSessions.mockResolvedValue(undefined);
     deletePasskeysByUser.mockResolvedValue(undefined);
@@ -3016,8 +3259,13 @@ describe('resetPasswordController', () => {
     expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'user-123' });
     expect(deletePasskeysByUser).toHaveBeenCalledWith('user-123');
     expect(res.clearCookie).toHaveBeenCalledWith('session_hint');
+    expect(updateUser).toHaveBeenCalledWith(
+      'user-123',
+      { credentialsChangedAt: expect.any(Date) },
+      { credentialsChangedAt: expect.any(Date) },
+    );
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith(serviceResult);
+    expect(res.json).toHaveBeenCalledWith(successBody);
   });
 
   it('confirms the reset only after revoking and settling the auth cache', async () => {
@@ -3046,52 +3294,55 @@ describe('resetPasswordController', () => {
   });
 
   it('does not revoke sessions or passkeys when reset fails', async () => {
-    const resetError = new Error('Invalid token');
-    resetPassword.mockResolvedValue(resetError);
+    resetPassword.mockResolvedValue({ ok: false });
 
     await resetPasswordController(req, res);
 
     expect(deleteAllUserSessions).not.toHaveBeenCalled();
     expect(deletePasskeysByUser).not.toHaveBeenCalled();
     expect(awaitAuthUserDocEviction).not.toHaveBeenCalled();
+    expect(updateUser).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith(resetError);
+    expect(res.json).toHaveBeenCalledWith({ message: 'Invalid or expired password reset token' });
   });
 
   it.each([
     ['sessions', true, false],
     ['passkeys', false, true],
     ['sessions and passkeys', true, true],
-  ])('reports a committed reset when revoking %s fails', async (_, failSessions, failPasskeys) => {
-    const sessionError = new Error('Session store unavailable');
-    const passkeyError = new Error('Passkey store unavailable');
-    if (failSessions) {
-      deleteAllUserSessions.mockRejectedValue(sessionError);
-    }
-    if (failPasskeys) {
-      deletePasskeysByUser.mockRejectedValue(passkeyError);
-    }
+  ])(
+    'reports an incomplete reset when revoking %s fails',
+    async (_, failSessions, failPasskeys) => {
+      const sessionError = new Error('Session store unavailable');
+      const passkeyError = new Error('Passkey store unavailable');
+      if (failSessions) {
+        deleteAllUserSessions.mockRejectedValue(sessionError);
+      }
+      if (failPasskeys) {
+        deletePasskeysByUser.mockRejectedValue(passkeyError);
+      }
 
-    await resetPasswordController(req, res);
+      await resetPasswordController(req, res);
 
-    expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'user-123' });
-    expect(deletePasskeysByUser).toHaveBeenCalledWith('user-123');
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith(serviceResult);
-    expect(logger.error).toHaveBeenCalledTimes(Number(failSessions) + Number(failPasskeys));
-    if (failSessions) {
-      expect(logger.error).toHaveBeenCalledWith(
-        '[resetPasswordController] Failed to revoke sessions for user user-123',
-        sessionError,
-      );
-    }
-    if (failPasskeys) {
-      expect(logger.error).toHaveBeenCalledWith(
-        '[resetPasswordController] Failed to revoke passkeys for user user-123',
-        passkeyError,
-      );
-    }
-  });
+      expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'user-123' });
+      expect(deletePasskeysByUser).toHaveBeenCalledWith('user-123');
+      expect(awaitAuthUserDocEviction).toHaveBeenCalledWith('user-123');
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith(incompleteBody);
+      if (failSessions) {
+        expect(logger.error).toHaveBeenCalledWith(
+          '[resetPasswordController] Failed to revoke sessions for user user-123',
+          sessionError,
+        );
+      }
+      if (failPasskeys) {
+        expect(logger.error).toHaveBeenCalledWith(
+          '[resetPasswordController] Failed to revoke passkeys for user user-123',
+          passkeyError,
+        );
+      }
+    },
+  );
 
   it('starts passkey revocation while session revocation is still pending', async () => {
     let finishSessions;
@@ -3124,12 +3375,44 @@ describe('resetPasswordController', () => {
 
     expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'user-123' });
     expect(deletePasskeysByUser).toHaveBeenCalledWith('user-123');
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith(serviceResult);
-    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith(incompleteBody);
     expect(logger.error).toHaveBeenCalledWith(
       `[resetPasswordController] Failed to revoke ${kind} for user user-123`,
       error,
+    );
+  });
+
+  it.each([
+    [
+      'the link could not be deleted',
+      () => resetPassword.mockResolvedValue({ ...serviceResult, tokenConsumed: false }),
+    ],
+    ['the cutoff could not be re-dated', () => updateUser.mockRejectedValue(new Error('down'))],
+    [
+      'the auth cache did not settle',
+      () => awaitAuthUserDocEviction.mockRejectedValue(new Error('down')),
+    ],
+  ])('still retires credentials and reports an incomplete reset when %s', async (_, arrange) => {
+    arrange();
+
+    await resetPasswordController(req, res);
+
+    expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'user-123' });
+    expect(deletePasskeysByUser).toHaveBeenCalledWith('user-123');
+    expect(updateUser).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith(incompleteBody);
+  });
+
+  it('re-dates the cutoff the committed write returned without reading the user again', async () => {
+    await resetPasswordController(req, res);
+
+    expect(getUserById).not.toHaveBeenCalled();
+    expect(updateUser).toHaveBeenCalledWith(
+      'user-123',
+      { credentialsChangedAt: expect.any(Date) },
+      { credentialsChangedAt: serviceResult.credentialsChangedAt },
     );
   });
 

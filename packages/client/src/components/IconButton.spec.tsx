@@ -17,8 +17,23 @@ describe('IconButton', () => {
     );
 
     const button = screen.getByRole('button', { name: 'Delete' });
-    expect(button).toHaveClass('bg-surface-destructive', 'size-8', 'custom-class');
+    expect(button).toHaveClass(
+      'bg-surface-destructive',
+      'size-theme-icon-button-sm',
+      'custom-class',
+    );
   });
+
+  it.each(['xs', 'sm', 'md', 'lg', 'theme'] as const)(
+    'holds the target floor for size %s @scenario:icon-button-floor',
+    (size) => {
+      render(<IconButton label="Add" size={size} />);
+      expect(screen.getByRole('button', { name: 'Add' })).toHaveClass(
+        'min-h-theme-target',
+        'min-w-theme-target',
+      );
+    },
+  );
 
   it('exposes theme-owned shape and control sizing', () => {
     render(
@@ -41,7 +56,7 @@ describe('IconButton', () => {
     );
 
     const button = screen.getByRole('button', { name: 'Soft' });
-    expect(button).toHaveClass('size-10', 'rounded-theme-control');
+    expect(button).toHaveClass('size-theme-button', 'rounded-theme-control');
     expect(button).not.toHaveClass('rounded-full');
   });
 
