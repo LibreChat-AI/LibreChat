@@ -55,7 +55,7 @@ const disabledProvider: DiscordProviderClient = {
 export function createDiscordManagementRuntime(
   deps: Omit<SlackWorkspaceAdminDependencies, 'findUser'> & {
     findUser: (filter: { _id: string }) => ReturnType<SlackWorkspaceAdminDependencies['findUser']>;
-    access: Pick<AllMethods, 'getAgent' | 'getUserPrincipals' | 'getEffectivePermissions'>;
+    access: Pick<AllMethods, 'findAgentIdentity' | 'getUserPrincipals' | 'getEffectivePermissions'>;
     bindings: ReturnType<typeof createDiscordBindingStorage>;
     directory: ReturnType<typeof createDiscordDirectoryStorage>;
     applications: ReturnType<typeof createDiscordApplicationStorage>;
@@ -116,7 +116,7 @@ export function createDiscordManagementRuntime(
           canShare: async (principal, agentId) => {
             const [user, agent] = await Promise.all([
               deps.findUser({ _id: principal.id }),
-              deps.access.getAgent({ id: agentId }, { _id: 1 }),
+              deps.access.findAgentIdentity(agentId),
             ]);
             if (!user || (user.tenantId || undefined) !== principal.tenantId) return false;
             if (!agent) return null;
@@ -127,7 +127,7 @@ export function createDiscordManagementRuntime(
             const permissions = await deps.access.getEffectivePermissions(
               principals,
               ResourceType.AGENT,
-              String(agent._id),
+              agent._id,
             );
             return hasPermissions(permissions, PermissionBits.SHARE);
           },
