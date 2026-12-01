@@ -1,5 +1,23 @@
-import { playgroundChange, isForcedTemporaryRetention } from 'librechat-data-provider';
-import type { PlaygroundChange, PlaygroundResult, PlaygroundState } from 'librechat-data-provider';
+import {
+  Constants,
+  resolveModelSpecEndpoint,
+  ResourceType,
+  PermissionBits,
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
+  resolveModelCatalogKey,
+  playgroundChange,
+  isForcedTemporaryRetention,
+} from 'librechat-data-provider';
+import type {
+  TEndpointsConfig,
+  TModelsConfig,
+  EModelEndpoint,
+  PlaygroundAuthor,
+  PlaygroundChange,
+  PlaygroundResult,
+  PlaygroundState,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { ForcedRetentionStore } from '../conversations/retention';
@@ -15,20 +33,26 @@ import {
 import { isContentFilterError } from '../middleware/contentFilter';
 import { applyForcedRetention } from '../conversations/retention';
 import { getSafeErrorMetadata } from '../utils/errors';
+import { findModelSpecByName } from '../modelSpecs';
 import { withConversationHistory } from './remove';
+import { resolveSender } from '../agents/sender';
 import { countTokens } from '../utils/tokenizer';
 
 type Scope = { user: string; conversationId: string };
 type Request = {
   params: { conversationId: string };
-  user: { id: string; tenantId?: string };
-  config?: Pick<AppConfig, 'interfaceConfig' | 'filters'>;
+  user: { id: string; role?: string; tenantId?: string };
+  config?: Pick<AppConfig, 'interfaceConfig' | 'filters' | 'modelSpecs'>;
   body?: unknown;
 };
 
 type Dependencies = {
   retentionStore: ForcedRetentionStore;
   lease: LeaseDeps;
+  resolveAuthor: (
+    req: Request,
+    selection: NonNullable<Extract<PlaygroundChange, { action: 'insert' }>['selection']>,
+  ) => Promise<PlaygroundAuthor | null>;
   getPlayground: (scope: Scope) => Promise<PlaygroundState | null>;
   changePlayground: (
     scope: Scope,
@@ -36,6 +60,7 @@ type Dependencies = {
     tokenCount: number,
     fence: () => Promise<void>,
     retain?: () => Promise<Date | undefined>,
+    author?: PlaygroundAuthor,
   ) => Promise<PlaygroundResult>;
   jobs: {
     getCleanupBlockingJobIdsForConversations: (
@@ -81,6 +106,10 @@ export function playgroundHandler(
         role: change.role,
       });
       assertChatMutationAllowed(req.config.filters, { text: change.text });
+      const selection =
+        change.action === 'insert' && change.role === 'assistant' ? change.selection : undefined;
+      const author = selection ? await deps.resolveAuthor(req, selection) : undefined;
+      if (author === null) return res.sendStatus(403);
       const tokenCount = await countTokens(change.text);
       const result = await withConversationHistory(
         deps.lease,
@@ -97,7 +126,9 @@ export function playgroundHandler(
                   messageId: change.action === 'insert' ? change.parentMessageId : change.messageId,
                 })
             : undefined;
-          return deps.changePlayground(scope, change, tokenCount, fence, retain);
+          return author
+            ? deps.changePlayground(scope, change, tokenCount, fence, retain, author)
+            : deps.changePlayground(scope, change, tokenCount, fence, retain);
         },
       );
       if (!result) return res.sendStatus(404);
@@ -111,5 +142,79 @@ export function playgroundHandler(
       deps.logger.error('Playground request failed', getSafeErrorMetadata(error));
       return res.sendStatus(500);
     }
+  };
+}
+
+type Selection = Parameters<Dependencies['resolveAuthor']>[1];
+
+export function createPlaygroundAuthor(deps: {
+  canUseAgent: (user: Request['user']) => Promise<boolean>;
+  getEndpointsConfig: (req: Request) => Promise<TEndpointsConfig>;
+  getModelsConfig: (req: Request) => Promise<TModelsConfig>;
+  getAgentWithVersionCount: (filter: {
+    id: string;
+  }) => Promise<{ _id: string; name: string; avatar?: { filepath?: string } | null } | null>;
+  checkPermission: (input: {
+    userId: string;
+    role?: string;
+    resourceType: ResourceType;
+    resourceId: string;
+    requiredPermission: number;
+  }) => Promise<boolean>;
+}): Dependencies['resolveAuthor'] {
+  return async (req, { endpoint, model, spec }: Selection) => {
+    const endpoints = await deps.getEndpointsConfig(req);
+    const config = endpoints?.[endpoint];
+    if (
+      !Object.prototype.hasOwnProperty.call(endpoints ?? {}, endpoint) ||
+      !config ||
+      isAssistantsEndpoint(endpoint) ||
+      isAssistantsEndpoint(config.type)
+    )
+      return null;
+    const specs = req.config?.modelSpecs;
+    const preset = findModelSpecByName(specs, spec);
+    if (
+      ((spec || specs?.enforce) && !preset) ||
+      (preset && resolveModelSpecEndpoint(preset) !== endpoint)
+    )
+      return null;
+    const agentSelection = isAgentsEndpoint(endpoint);
+    const configuredModel = agentSelection ? preset?.preset?.agent_id : preset?.preset?.model;
+    if (specs?.enforce && configuredModel && configuredModel !== model) return null;
+    if (agentSelection) {
+      if (!(await deps.canUseAgent(req.user))) return null;
+      const agent = await deps.getAgentWithVersionCount({ id: model });
+      if (
+        !agent ||
+        !(await deps.checkPermission({
+          userId: req.user.id,
+          role: req.user.role,
+          resourceType: ResourceType.AGENT,
+          resourceId: agent._id,
+          requiredPermission: PermissionBits.VIEW,
+        }))
+      )
+        return null;
+      return { endpoint, model, sender: agent.name, iconURL: agent.avatar?.filepath };
+    }
+    if (!config.userProvide) {
+      const models = await deps.getModelsConfig(req);
+      const catalog = models?.[resolveModelCatalogKey(endpoint, models)];
+      if (!Array.isArray(catalog) || !catalog.includes(model)) return null;
+    }
+    const option = {
+      endpoint: endpoint as EModelEndpoint,
+      endpointType: config.type,
+      model,
+      modelLabel: preset?.preset?.modelLabel,
+      modelDisplayLabel: config.modelDisplayLabel,
+    };
+    const sender = resolveSender({
+      agent: { id: String(Constants.EPHEMERAL_AGENT_ID) },
+      specLabel: preset?.label,
+      endpointOption: option,
+    });
+    return { endpoint, model, sender, iconURL: preset?.iconURL ?? config.iconURL };
   };
 }

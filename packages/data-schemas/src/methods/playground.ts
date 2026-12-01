@@ -1,5 +1,10 @@
 import { coveredByCompaction, isAssistantsEndpoint } from 'librechat-data-provider';
-import type { PlaygroundChange, PlaygroundResult, PlaygroundState } from 'librechat-data-provider';
+import type {
+  PlaygroundAuthor,
+  PlaygroundChange,
+  PlaygroundResult,
+  PlaygroundState,
+} from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IConversation, IMessage, ISharedLink } from '~/types';
 import { activeExpirationFilter } from '~/utils/retention';
@@ -22,6 +27,7 @@ export interface PlaygroundMethods {
     tokenCount: number,
     fence: () => Promise<void>,
     retain?: () => Promise<Date | undefined>,
+    author?: PlaygroundAuthor,
   ): Promise<PlaygroundResult>;
   getPlayground(scope: PlaygroundScope): Promise<PlaygroundState | null>;
 }
@@ -118,7 +124,7 @@ export function createPlaygroundMethods(mongoose: typeof import('mongoose')): Pl
         batchSize,
       );
     },
-    changePlayground: (scope, change, tokenCount, fence, retain) =>
+    changePlayground: (scope, change, tokenCount, fence, retain, author) =>
       writePlayground(
         mongoose,
         scope,
@@ -127,6 +133,7 @@ export function createPlaygroundMethods(mongoose: typeof import('mongoose')): Pl
         () => getPlayground(scope),
         fence,
         retain,
+        author,
       ),
   };
 }

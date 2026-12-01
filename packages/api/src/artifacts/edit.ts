@@ -8,7 +8,7 @@ import type { mergeUserSubmittedPaths } from '../agents/hitl/protection';
 import type { findAllArtifacts, replaceArtifactContent } from './update';
 import type { withMessageToolCallPreviews } from '../messages/previews';
 import type { isContentFilterError } from '../middleware/contentFilter';
-import { assertOrdinaryMessageEdit, sendHistoryReadError } from '../messages/history';
+import { sendHistoryReadError } from '../messages/history';
 import { unescapeLaTeX } from '../utils/latex';
 
 type EditRequest = Request<{ messageId: string }, unknown, TEditArtifactRequest> & {
@@ -95,7 +95,6 @@ export async function handleArtifactEdit(
       res.status(404).json({ error: 'Message not found' });
       return;
     }
-    assertOrdinaryMessageEdit(message);
     const { conversationId } = message;
     if (await deps.rejectSubagentThreadWrite(req, res, conversationId)) {
       return;

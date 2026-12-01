@@ -995,7 +995,7 @@ export interface MessageMethods {
   updateMessage(
     userId: string,
     message: Partial<IMessage> & { newMessageId?: string },
-    metadata?: { context?: string },
+    metadata?: { context?: string; editPublishedTurn?: boolean },
   ): Promise<Partial<IMessage>>;
   claimSubagentTaskResult(params: {
     userId: string;
@@ -1543,7 +1543,8 @@ export function createMessageMethods(
             'checkpointReservation.until': { $gt: new Date() },
           }
         : { messageId: params.messageId, user: userId };
-      identity.playgroundOrigin = { $ne: true };
+      if (metadata?.artifactEdit) identity.playgroundTurn = null;
+      else identity.playgroundOrigin = { $ne: true };
       if (reservation?.fresh) {
         update.expiredAt ??= retentionOnInsert?.expiredAt ?? null;
         if (retentionOnInsert) update.isTemporary = false;

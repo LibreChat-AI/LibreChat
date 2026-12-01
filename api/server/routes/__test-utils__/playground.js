@@ -1,5 +1,6 @@
-const { requestHistoryOptions, sendHistoryReadError, assertOrdinaryMessageEdit } =
-  jest.requireActual('../../../../packages/api/src/messages/history');
+const { requestHistoryOptions, sendHistoryReadError } = jest.requireActual(
+  '../../../../packages/api/src/messages/history',
+);
 
 const unavailable = (_req, res) => res.sendStatus(404);
 
@@ -12,5 +13,5 @@ module.exports = {
     .handleMessageEdit,
   playgroundHandler: () => unavailable,
   sendHistoryReadError,
-  assertOrdinaryMessageEdit,
+  createPlaygroundAuthor: () => unavailable,
 };

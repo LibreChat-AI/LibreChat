@@ -1,13 +1,20 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { logger, CLIENT_MESSAGE_SELECT, MEILI_SEARCH_LIMIT } = require('@librechat/data-schemas');
-const { feedbackSchema, isAssistantsEndpoint } = require('librechat-data-provider');
+const {
+  feedbackSchema,
+  isAssistantsEndpoint,
+  PermissionTypes,
+  Permissions,
+} = require('librechat-data-provider');
 const {
   historyOwnership,
   requestHistoryOptions,
   handleArtifactEdit,
   handleDeleteMessage,
   playgroundHandler,
+  createPlaygroundAuthor,
+  checkAccess,
   requirePlayground,
   sendHistoryReadError,
   handleMessageEdit,
@@ -42,7 +49,9 @@ const {
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
-const { getAppConfig } = require('~/server/services/Config');
+const { getAppConfig, getEndpointsConfig } = require('~/server/services/Config');
+const { getModelsConfig } = require('~/server/controllers/ModelController');
+const { checkPermission } = require('~/server/services/PermissionService');
 const { findAllArtifacts, replaceArtifactContent } = require('~/server/services/Artifacts/update');
 const {
   requireJwtAuth,
@@ -93,6 +102,19 @@ const storedMessageMutationMiddleware = [
 
 router.use(requireJwtAuth);
 const playground = {
+  resolveAuthor: createPlaygroundAuthor({
+    canUseAgent: (user) =>
+      checkAccess({
+        user,
+        permissionType: PermissionTypes.AGENTS,
+        permissions: [Permissions.USE],
+        getRoleByName: db.getRoleByName,
+      }),
+    getEndpointsConfig,
+    getModelsConfig,
+    getAgentWithVersionCount: db.getAgentWithVersionCount,
+    checkPermission,
+  }),
   retentionStore,
   lease: db,
   getPlayground: db.getPlayground,

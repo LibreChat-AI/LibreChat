@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  PlaygroundAuthor,
   PlaygroundChange,
   PlaygroundFailure,
   PlaygroundResult,
@@ -24,6 +25,7 @@ export async function writePlayground(
   state: () => Promise<PlaygroundState | null>,
   fence: () => Promise<void>,
   retain?: () => Promise<Date | undefined>,
+  author?: PlaygroundAuthor,
 ): Promise<PlaygroundResult> {
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
@@ -76,7 +78,7 @@ export async function writePlayground(
         role: change.role,
         tokenCount,
         endpoint: conversation.endpoint ?? existing.endpoint ?? undefined,
-        ...(change.action === 'insert' && change.role === 'assistant' && change.selection),
+        ...(change.action === 'insert' && change.role === 'assistant' && author),
         isTemporary: forced ? true : conversation.isTemporary,
         expiredAt: deadlines.length
           ? new Date(Math.min(...deadlines.map((date) => date.getTime())))

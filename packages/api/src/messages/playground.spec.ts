@@ -1,7 +1,7 @@
 import { RetentionMode } from 'librechat-data-provider';
 import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
 import type { Response } from 'express';
-import { playgroundHandler } from './playground';
+import { createPlaygroundAuthor, playgroundHandler } from './playground';
 import { sendHistoryReadError } from './history';
 
 const state = { revision: null, covered: [], manual: [], shared: [] };
@@ -12,6 +12,7 @@ const deps = {
     renewResourceLock: jest.fn(),
     releaseResourceLock: jest.fn(),
   },
+  resolveAuthor: jest.fn(),
   getPlayground: jest.fn().mockResolvedValue(state),
   changePlayground: jest.fn(),
   jobs: { getCleanupBlockingJobIdsForConversations: jest.fn().mockResolvedValue([]) },
@@ -118,4 +119,35 @@ it.each([
   );
   expect(res.json).toHaveBeenCalledWith({ messageId: 'manual' });
   deps.retentionStore.stampForcedRetention.mockClear();
+});
+
+it('derives identity from configured models or a viewable agent and rejects hosted Assistants', async () => {
+  const sources = {
+    canUseAgent: jest.fn().mockResolvedValue(true),
+    getEndpointsConfig: jest
+      .fn()
+      .mockResolvedValue({ agents: {}, openAI: { modelDisplayLabel: 'Trail' }, assistants: {} }),
+    getModelsConfig: jest.fn().mockResolvedValue({ openAI: ['model-a'] }),
+    getAgentWithVersionCount: jest.fn().mockResolvedValue({
+      _id: 'internal',
+      name: 'Trail Desk',
+      avatar: { filepath: '/images/trail.png' },
+    }),
+    checkPermission: jest.fn().mockResolvedValue(false),
+  };
+  const author = createPlaygroundAuthor(sources);
+  expect(await author(req, { endpoint: 'assistants', model: 'asst_1' })).toBeNull();
+  expect(await author(req, { endpoint: 'openAI', model: 'unavailable' })).toBeNull();
+  expect(await author(req, { endpoint: 'openAI', model: 'model-a' })).toMatchObject({
+    model: 'model-a',
+    sender: 'Trail',
+  });
+  expect(await author(req, { endpoint: 'agents', model: 'agent_trail' })).toBeNull();
+  sources.checkPermission.mockResolvedValue(true);
+  expect(await author(req, { endpoint: 'agents', model: 'agent_trail' })).toEqual({
+    endpoint: 'agents',
+    model: 'agent_trail',
+    sender: 'Trail Desk',
+    iconURL: '/images/trail.png',
+  });
 });

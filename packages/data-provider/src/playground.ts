@@ -16,9 +16,8 @@ export const playgroundChange = z.discriminatedUnion('action', [
       selection: z
         .object({
           endpoint: z.string().min(1).max(256),
-          model: z.string().max(512).optional(),
-          sender: z.string().max(512).optional(),
-          iconURL: z.string().max(2048).optional(),
+          model: z.string().min(1).max(512),
+          spec: z.string().min(1).max(256).optional(),
         })
         .strict()
         .optional(),
@@ -35,6 +34,12 @@ export const playgroundChange = z.discriminatedUnion('action', [
 
 export type PlaygroundChange = z.infer<typeof playgroundChange>;
 
+export type PlaygroundAuthor = {
+  endpoint: string;
+  model: string;
+  sender: string;
+  iconURL?: string;
+};
 export type PlaygroundState = {
   revision: string | null;
   reason?: 'agent_history_locked' | 'assistants_history_locked' | 'conversation_busy';

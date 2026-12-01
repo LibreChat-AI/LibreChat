@@ -218,20 +218,12 @@ export async function loadHistoryRows<T extends StoredRow>({
   return rows ?? [];
 }
 
-class ManualMessageEdit extends Error {}
-
-export function assertOrdinaryMessageEdit(message: { playgroundOrigin?: boolean }): void {
-  if (message.playgroundOrigin) throw new ManualMessageEdit();
-}
-
 export function sendHistoryReadError(
   res: Response,
   error: unknown,
   logger: { error: (message: string, metadata: ReturnType<typeof getSafeErrorMetadata>) => void },
   operation = 'Error fetching messages',
 ): Response {
-  if (error instanceof ManualMessageEdit)
-    return res.status(409).json({ code: 'playground_edit_forbidden' });
   if (error instanceof PlaygroundHistoryBusy) {
     return res.status(409).json({ code: 'conversation_busy' });
   }
