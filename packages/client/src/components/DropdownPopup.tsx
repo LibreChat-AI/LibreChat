@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import type * as t from '~/common';
 import { usePopoverZIndex } from './OriginalDialog';
@@ -78,6 +78,9 @@ const DropdownPopup: React.FC<DropdownProps> = ({
   );
 };
 
+const hasSubmenu = (item: t.MenuItemProps): boolean =>
+  (item.subItems?.length ?? 0) > 0 || (item.groupItems?.some(hasSubmenu) ?? false);
+
 const Menu: React.FC<MenuProps> = ({
   items,
   children,
@@ -100,6 +103,14 @@ const Menu: React.FC<MenuProps> = ({
 }) => {
   const menu = Ariakit.useMenuContext();
   const zIndex = usePopoverZIndex();
+  /** A submenu portals into its parent menu's portal. An inline parent has none, so the submenu
+   *  would land on `body`, outside a modal dialog's focus trap, which pulls focus back out of it.
+   *  An inline parent hosts its submenus beside itself instead: in the same dialog, and outside
+   *  its own scroll box, which would clip them. */
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const inherited = useContext(Ariakit.PortalContext);
+  const inline = !(portal ?? modal ?? false);
+  const hostsSubmenus = inline && items.some(hasSubmenu);
   /** Inside an `OGDialog`, Escape closes the menu (and any menu it opened from), as Ariakit does
    *  everywhere else, and the dialog stays open for the next one. */
   useHeldEscape(menu, menu?.hideAll);
@@ -196,7 +207,10 @@ const Menu: React.FC<MenuProps> = ({
       </Ariakit.MenuItem>
     );
   }
-  return (
+  const rows = items
+    .filter((item) => item.show !== false)
+    .map((item, index) => renderItem(item, index, menuId));
+  const popup = (
     <Ariakit.Menu
       id={menuId}
       modal={modal}
@@ -221,11 +235,24 @@ const Menu: React.FC<MenuProps> = ({
       className={cn('popover-ui pointer-events-auto', className)}
       {...props}
     >
-      {items
-        .filter((item) => item.show !== false)
-        .map((item, index) => renderItem(item, index, menuId))}
+      {inline ? (
+        <Ariakit.PortalContext.Provider value={host ?? inherited}>
+          {rows}
+        </Ariakit.PortalContext.Provider>
+      ) : (
+        rows
+      )}
       {children}
     </Ariakit.Menu>
+  );
+  /** Positioned like the menu's own wrapper, so it adds no box to the trigger's row and shares the
+   *  menu's containing block and clipping. The fragment stays put whether or not it renders, so a
+   *  submenu appearing in the items does not remount the open menu. */
+  return (
+    <>
+      {popup}
+      {hostsSubmenus && <div ref={setHost} className="absolute" />}
+    </>
   );
 };
 
