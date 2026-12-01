@@ -130,7 +130,6 @@ export default function Gap({
       conversationId,
       editor: {
         id: message.messageId,
-        action: 'insert',
         original: draft,
         draft,
         revision: state.revision,
@@ -140,20 +139,18 @@ export default function Gap({
   };
   return (
     <div className="w-full">
-      <div className="flex justify-center">
-        <div className="motion-safe:animate-in motion-safe:fade-in flex items-center gap-1">
-          <Button
-            id={`playground-insert-${message.messageId}`}
-            ref={trigger}
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={editing}
-            onClick={start}
-          >
-            {localize('com_ui_playground_insert')}
-          </Button>
-        </div>
+      <div className="motion-safe:animate-in motion-safe:fade-in flex justify-center">
+        <Button
+          id={`playground-insert-${message.messageId}`}
+          ref={trigger}
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={editing}
+          onClick={start}
+        >
+          {localize('com_ui_playground_insert')}
+        </Button>
       </div>
       <Reveal>
         {session && editor ? (
@@ -169,13 +166,11 @@ export default function Gap({
             onSave={() => {
               if (session.saving || refusal) return;
               setSession({ ...session, saving: true });
-              const fields = {
+              mutate({
                 ...editor.draft,
                 revision: editor.revision,
                 requestId: editor.requestId,
-              };
-              mutate({
-                ...fields,
+
                 action: 'insert',
                 parentMessageId: message.messageId,
                 ...(editor.draft.role === 'assistant' && selection && { selection }),

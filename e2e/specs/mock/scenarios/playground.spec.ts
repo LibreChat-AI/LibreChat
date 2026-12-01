@@ -9,6 +9,11 @@ import {
   sendMessageAndWaitForCompletion,
 } from '../helpers';
 
+async function enterPlayground(page: Page) {
+  await page.locator('#export-menu-button').click();
+  await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+}
+
 async function open(page: Page) {
   await page.goto(NEW_CHAT_PATH);
   await selectMockEndpoint(page, { label: 'Mock Provider A', model: 'mock-model-a' });
@@ -28,8 +33,7 @@ test('playground preserves the editor and composer drafts after a write conflict
   );
   const composer = page.locator('#prompt-textarea');
   await composer.fill('Draft for the next send');
-  await page.locator('#export-menu-button').click();
-  await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+  await enterPlayground(page);
   await expect(composer).toBeDisabled();
   await expect(page.getByTestId('regenerate-generation-button')).toHaveCount(0);
   await expect(page.getByTestId('continue-generation-button')).toHaveCount(0);
@@ -65,8 +69,7 @@ test('playground preserves the editor and composer drafts after a write conflict
   await expect(composer).toBeEnabled();
   await expect(composer).toHaveValue('Draft for the next send');
   await expect(messagesView(page).getByRole('button', { name: 'Insert message' })).toHaveCount(0);
-  await page.locator('#export-menu-button').click();
-  await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+  await enterPlayground(page);
   await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
   await editor.getByRole('textbox').fill('Discard this edit');
   await page.getByRole('link', { name: 'New chat', exact: true }).click();
@@ -85,8 +88,7 @@ for (const [action, endpoint] of [
   test(`playground guards ${action} before its request`, async ({ page }) => {
     await open(page);
     const address = page.url();
-    await page.locator('#export-menu-button').click();
-    await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+    await enterPlayground(page);
     await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
     const draft = page.getByRole('form', { name: 'Insert message' }).getByRole('textbox');
     await draft.fill('Keep this draft');
@@ -172,8 +174,7 @@ test('reduced-motion toggling leaves the visible message anchored @scenario:play
   const row = messagesView(page).getByTestId('message-body').first();
   const top = () => row.evaluate((el) => el.getBoundingClientRect().top);
   const initial = await top();
-  await page.locator('#export-menu-button').click();
-  await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+  await enterPlayground(page);
   await expect(
     messagesView(page).getByRole('button', { name: 'Insert message' }).first(),
   ).toBeVisible();
@@ -194,8 +195,7 @@ test('inserting an assistant turn submits the selected gap without a generation 
     )
       generations.push(request.url());
   });
-  await page.locator('#export-menu-button').click();
-  await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+  await enterPlayground(page);
   const gap = messagesView(page).getByRole('button', { name: 'Insert message' }).first();
   const parent = await gap.evaluate((button) => button.closest('.message-render')?.id);
   await gap.click();

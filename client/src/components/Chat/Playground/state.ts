@@ -6,7 +6,6 @@ export type PlaygroundSession = {
   conversationId: string;
   editor?: {
     id: string;
-    action: 'insert' | 'correct';
     original: Draft;
     draft: Draft;
     requestId: string;

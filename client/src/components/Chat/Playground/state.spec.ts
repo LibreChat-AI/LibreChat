@@ -20,7 +20,6 @@ describe('leaving a conversation playground', () => {
       conversationId: 'first',
       editor: {
         id: 'm',
-        action: 'insert',
         requestId: 'r',
         revision: null,
         original: { role: 'user', text: '' },
