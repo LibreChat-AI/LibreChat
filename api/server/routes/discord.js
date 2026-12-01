@@ -5,7 +5,11 @@ const { markOAuthNavigation } = require('~/server/middleware/oauthNavigation');
 const { loginLimiter } = require('~/server/middleware/limiters');
 const handlers = require('~/server/services/DiscordManagement');
 
+const control = require('~/server/services/DiscordControl');
+
 const router = express.Router();
+router.get('/control/bootstrap', control.bootstrap);
+router.post('/control/:applicationId/interaction', control.interaction);
 router.get(
   '/oauth/callback',
   preAuthTenantMiddleware,
