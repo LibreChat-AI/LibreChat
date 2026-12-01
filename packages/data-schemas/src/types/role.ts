@@ -109,6 +109,8 @@ export interface IRole extends Document {
       [Permissions.CREATE]?: boolean;
     };
   };
+  /** One-time role migrations already applied, so a start never repeats one. */
+  migrations?: string[];
   tenantId?: string;
 }
 

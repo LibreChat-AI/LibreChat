@@ -107,6 +107,7 @@ const {
   getRoleByName,
   getPartitionRole,
   updateAccessPermissions,
+  markRoleMigration,
   seedDatabase,
   initializeFavorites,
   closeFavorites,
@@ -578,6 +579,7 @@ if (cluster.isMaster) {
         appConfig,
         getRoleByName,
         updateAccessPermissions,
+        markRoleMigration,
         recordAuditEntry,
         getPartitionRole,
       });
