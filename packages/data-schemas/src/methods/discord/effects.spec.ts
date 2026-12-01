@@ -1,10 +1,10 @@
 import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { createDiscordAckMarker, createDiscordInboxStorage } from './inbox';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createDiscordEffectStorage } from './effects';
 import { tenantStorage } from '~/config/tenantContext';
-import { createDiscordInboxStorage } from './inbox';
 
 describe.each(['standalone', 'replica set'])('ordered Discord effects on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -15,8 +15,12 @@ describe.each(['standalone', 'replica set'])('ordered Discord effects on %s', (t
   const payload = 'v3:' + 'ab'.repeat(16) + ':cd';
   let inbox: ReturnType<typeof createDiscordInboxStorage>;
   let effects: ReturnType<typeof createDiscordEffectStorage>;
-  const submit = async (eventId: string, actorId = '456') => {
-    const now = new Date();
+  const submit = async (
+    eventId: string,
+    actorId = '456',
+    confirmation = false,
+    now = new Date(),
+  ) => {
     const result = await inbox.submit(
       {
         applicationId,
@@ -24,6 +28,7 @@ describe.each(['standalone', 'replica set'])('ordered Discord effects on %s', (t
         actorId,
         channelId: '789',
         guildId: '321',
+        confirmation,
         bodyHash: 'ab'.repeat(32),
         encryptedPayload: payload,
         expiresAt: new Date(+now + 60000),
@@ -73,6 +78,24 @@ describe.each(['standalone', 'replica set'])('ordered Discord effects on %s', (t
       }
     }));
 
+  it('releases confirmations on response finish or after the three-second window and leaves other actors available', () =>
+    tenant(async () => {
+      await submit('1', '456', true);
+      expect(await effects.claim(applicationId)).toBeNull();
+      await submit('2', '457');
+      const status = await effects.claim(applicationId);
+      expect(status?.eventId).toBe('2');
+      const mark = createDiscordAckMarker(db);
+      await mark(applicationId, '1');
+      const confirmed = await effects.claim(applicationId);
+      expect(confirmed?.eventId).toBe('1');
+      if (!confirmed) throw new Error('confirmation missing');
+      await effects.defer(confirmed, new Date(Date.now() + 60000));
+      await mark(applicationId, '1');
+      expect(await effects.claim(applicationId)).toBeNull();
+      await submit('3', '458', true, new Date(Date.now() - 3001));
+      expect((await effects.claim(applicationId))?.eventId).toBe('3');
+    }));
   it('retains the lane head across backoff while a different actor makes progress', () =>
     tenant(async () => {
       await submit('1');

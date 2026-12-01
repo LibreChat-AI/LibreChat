@@ -83,6 +83,26 @@ it('relays exact bytes with Discord-only service authentication and filters upst
     });
     expect(failed.status).toBe(503);
     expect(await failed.text()).not.toContain('upstream-secret');
+    const received = new Promise<string>((resolve) => {
+      transport
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ type: 5, data: { flags: 64 } }), {
+            headers: { 'X-Discord-Admission': '987' },
+          }),
+        )
+        .mockImplementationOnce(async (url) => {
+          resolve(String(url));
+          return new Response(null, { status: 204 });
+        });
+    });
+    const deferred = await fetch(base + '/discord/123/interactions', {
+      method: 'POST',
+      headers,
+      body: raw,
+    });
+    expect(await deferred.json()).toEqual({ type: 5, data: { flags: 64 } });
+    expect(deferred.headers.has('x-discord-admission')).toBe(false);
+    expect(await received).toMatch(/\/control\/123\/ack\/987$/);
     expect(JSON.stringify([...log.warn.mock.calls, ...log.error.mock.calls])).not.toContain(secret);
   } finally {
     server.closeAllConnections();
