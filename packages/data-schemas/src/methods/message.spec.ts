@@ -214,9 +214,13 @@ describe('Message Operations', () => {
     const conversationId = uuidv4();
     const messageId = uuidv4();
     const writer = createCheckpointWriter(mongoose, createMessageMethods(mongoose).saveMessage);
-    await writer({ userId: 'owner' }, { conversationId, messageId, summary: 'checkpoint' });
+    await writer(
+      { userId: 'owner' },
+      { conversationId, messageId, summary: 'checkpoint', isCreatedByUser: false },
+    );
     expect(await Message.findOne({ conversationId, messageId }).lean()).toMatchObject({
       isCreatedByUser: false,
+      isUserSubmitted: false,
       isTemporary: false,
       unfinished: false,
       error: false,

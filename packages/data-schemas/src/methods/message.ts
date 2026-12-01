@@ -1483,9 +1483,9 @@ export function createMessageMethods(
         { ...update, userSubmittedPaths, userSubmittedMessageFieldPaths },
         {
           upsert: !reservation && !snapshot && !artifact,
-          stampModelOutputOnInsert,
+          stampModelOutputOnInsert: !reservation && stampModelOutputOnInsert,
           unsetContextMeta,
-          retentionOnInsert,
+          retentionOnInsert: reservation ? undefined : retentionOnInsert,
           unsetPrivateText:
             metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
         },
