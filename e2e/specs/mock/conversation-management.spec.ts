@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import {
   conversationRow,
   MOCK_ENDPOINTS,
@@ -44,6 +44,16 @@ function watchTitleRequests(page: Page) {
     if (isTitlePoll(request.url())) seen.polls += 1;
   });
   return seen;
+}
+
+/** Resolves when the request ends. The page aborts a title stream once its title is settled, and
+ *  `Response.finished()` never resolves for a request that failed, so it hangs when the abort wins. */
+function requestEnded(page: Page, request: Request) {
+  return new Promise<void>((resolve) => {
+    const end = (ended: Request) => ended === request && resolve();
+    page.on('requestfinished', end);
+    page.on('requestfailed', end);
+  });
 }
 
 /** Reads a conversation's title stream as the signed-in page; it answers at once once settled. */
@@ -521,6 +531,7 @@ test.describe('conversation management', () => {
         (response) => isTitleStream(response.url()) && response.status() === 200,
       );
       expect((await sendMessage(page, `E2E_SLOW_REPLY:${label}`)).ok()).toBeTruthy();
+      const ended = requestEnded(page, (await published).request());
       await expect(messagesView(page).getByText('chunk-010')).toBeVisible();
       otherTab = await page.context().newPage();
       await otherTab.goto(page.url());
@@ -532,7 +543,7 @@ test.describe('conversation management', () => {
       await renameConversation(otherTab, conversationRow(otherTab), secondTitle);
       await expect(conversationRow(page)).toContainText(firstTitle);
       await request.post(`${fixture}/__e2e/release`);
-      await (await published).finished();
+      await ended;
       await expect(conversationRow(page)).toContainText(secondTitle);
       expect(titleRequests.polls).toBe(0);
       await page.reload();
