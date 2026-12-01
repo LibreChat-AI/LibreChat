@@ -8,6 +8,7 @@ import { createChannelIndexGate } from '../channelIndexes';
 import { tenant } from './authority';
 
 interface Candidate {
+  leaseUntil: Date;
   eventId: string;
   state: 'queued' | 'processing' | 'reply';
 }
@@ -104,11 +105,18 @@ export function createDiscordEffectStorage(
               head: { $first: '$$ROOT' },
             },
           },
-          { $replaceWith: '$head' },
+          { $replaceRoot: { newRoot: '$head' } },
           { $match: due },
           { $sort: { createdAt: 1, _id: 1 } },
           { $limit: policy.scanLimit },
-          { $project: { eventId: 1, state: 1, _id: 0 } },
+          {
+            $project: {
+              eventId: 1,
+              state: 1,
+              _id: 0,
+              leaseUntil: { $min: ['$expiresAt', { $add: ['$$NOW', policy.leaseMs] }] },
+            },
+          },
         ])
         .read('primary');
       for (const candidate of candidates) {
@@ -119,20 +127,12 @@ export function createDiscordEffectStorage(
             .findOneAndUpdate(
               {
                 ...partition,
-                ...due,
+                $expr: { $and: [...due.$expr.$and, { $gt: [candidate.leaseUntil, '$$NOW'] }] },
                 eventId: candidate.eventId,
                 state: candidate.state,
               },
-              [
-                {
-                  $set: {
-                    state: stage,
-                    leaseId,
-                    leaseUntil: { $min: ['$expiresAt', { $add: ['$$NOW', policy.leaseMs] }] },
-                  },
-                },
-              ],
-              { returnDocument: 'after', updatePipeline: true },
+              { $set: { state: stage, leaseId, leaseUntil: candidate.leaseUntil } },
+              { returnDocument: 'after' },
             )
             .select('+encryptedPayload +encryptedReply')
             .lean();
