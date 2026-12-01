@@ -4,6 +4,7 @@ import { Info, LayoutList } from 'lucide-react';
 import { InfoHoverCard } from '@librechat/client';
 import { useChatProjectNames } from '~/components/SidePanel/Schedules/useScheduleProjects';
 import ScheduleCard from '~/components/SidePanel/Schedules/ScheduleCard';
+import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import Create from '~/components/Automations/Create';
 import { useSchedulesQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -31,6 +32,14 @@ export default function Automations({
   const localize = useLocalize();
   const id = useId();
   const schedules = useSchedulesQuery({ enabled: canSchedules });
+  /**
+   * A schedule that fires while the builder stays open puts its chat in the sidebar, as the
+   * Schedules panel and the Automations page do. With more than one of them mounted each
+   * announces the same runs: the admission watch takes an announced run once, a surface's
+   * release is re-announced by the others on their next poll, and the conversation list
+   * refetches once however many invalidate it.
+   */
+  useRunSync(schedules.data?.schedules, schedules.dataUpdatedAt);
   const projectNames = useChatProjectNames();
   const mine =
     agentId != null
