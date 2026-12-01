@@ -4,6 +4,14 @@ import type { Redis, Cluster } from 'ioredis';
 import type { IEventTransport, PreemptMessage } from '~/stream/interfaces/IJobStore';
 import type { ChunkPublicationOptions } from '~/stream/internal/chunkPublication';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
+import type { ErrorTurnSnapshot } from '~/conversations/announce';
+import type { RedisFinalizationRecovery } from '../redisOutage';
+import {
+  readChunkEmission,
+  parseChunkEmission,
+  stampChunkEmission,
+  registerChunkPublicationCapability,
+} from '~/stream/internal/chunkPublication';
 import {
   MAX_COALESCED_BYTES,
   MAX_COALESCED_EVENTS,
@@ -13,10 +21,10 @@ import {
   REDIS_ABORT_ACK_TIMEOUT_MS,
   REDIS_EVENT_REORDER_TIMEOUT_MS,
 } from '~/stream/internal/timing';
-import { registerChunkPublicationCapability } from '~/stream/internal/chunkPublication';
 import { GenerationPublicationFencedError } from '~/stream/interfaces/IJobStore';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { PUBLISH_REPLAY_LUA, READ_REPLAY_LUA } from '../internal/replay';
+import { retryRedisFinalization } from '../redisOutage';
 
 /**
  * Redis key prefixes for pub/sub channels
@@ -69,12 +77,15 @@ interface PubSubMessage {
   seq?: number;
   data?: unknown;
   error?: string;
+  conversation?: ErrorTurnSnapshot;
   /** First sequence of a CHUNK_BATCH frame; events[i] owns baseSeq + i. */
   baseSeq?: number;
   /** Coalesced chunk payloads of a CHUNK_BATCH frame, in emission order. */
   events?: unknown[];
   /** Immutable identity of the generation that emitted the event. */
   generationId?: number;
+  /** The emitting manager and its emission count for a CHUNK; absent from older publishers. */
+  emission?: readonly [string, number];
   /** Opaque nonce linking a replacement abort to its owner acknowledgement. */
   abortRequestId?: string;
   /** Payload for PREEMPT messages; fenced by its own createdAt. */
@@ -268,7 +279,7 @@ interface StreamSubscribers {
       onChunk: (event: unknown, generationId?: number) => void;
       onReplayMessage?: (message: PubSubMessage) => void;
       onDone?: (event: unknown, generationId?: number) => void;
-      onError?: (error: string, generationId?: number) => void;
+      onError?: (error: string, generationId?: number, conversation?: ErrorTurnSnapshot) => void;
     }
   >;
   /** Replaced when a stream runtime is replaced; only the current lifecycle owns cleanup. */
@@ -546,12 +557,14 @@ export class RedisEventTransport implements IEventTransport {
     if (this.pendingBatches.has(streamId)) {
       void this.flushCoalescedChunks(streamId);
     }
+    const emission = readChunkEmission(event);
     return this.publishWithSequence(
       streamId,
       {
         type: EventTypes.CHUNK,
         data: event,
         ...(generationId != null && { generationId }),
+        ...(emission != null && { emission }),
       },
       generationId,
       false,
@@ -589,9 +602,11 @@ export class RedisEventTransport implements IEventTransport {
 
     const batch = pending;
     const payload = JSON.stringify(event);
+    const emission = readChunkEmission(event);
     const [, envelopeSuffix] = RedisEventTransport.buildPayloadParts({
       type: EventTypes.CHUNK,
       ...(generationId != null && { generationId }),
+      ...(emission != null && { emission }),
     });
     batch.events.push(
       payload === undefined ? envelopeSuffix : `,"data":${payload}${envelopeSuffix}`,
@@ -1143,6 +1158,12 @@ export class RedisEventTransport implements IEventTransport {
     streamState: StreamSubscribers,
     message: PubSubMessage,
   ): void {
+    if (message.type === EventTypes.CHUNK) {
+      const emission = parseChunkEmission(message.emission);
+      if (emission != null) {
+        stampChunkEmission(message.data, emission);
+      }
+    }
     for (const [, handlers] of streamState.handlers) {
       if (handlers.onReplayMessage != null) continue;
       switch (message.type) {
@@ -1164,7 +1185,13 @@ export class RedisEventTransport implements IEventTransport {
           if (message.generationId == null) {
             handlers.onError?.(message.error ?? 'Unknown error');
           } else {
-            handlers.onError?.(message.error ?? 'Unknown error', message.generationId);
+            if (message.conversation)
+              handlers.onError?.(
+                message.error ?? 'Unknown error',
+                message.generationId,
+                message.conversation,
+              );
+            else handlers.onError?.(message.error ?? 'Unknown error', message.generationId);
           }
           break;
         case EventTypes.ABORT:
@@ -1393,7 +1420,7 @@ export class RedisEventTransport implements IEventTransport {
       onChunk: (event: unknown, generationId?: number) => void;
       onReplay?: (events: unknown[]) => void;
       onDone?: (event: unknown, generationId?: number) => void;
-      onError?: (error: string, generationId?: number) => void;
+      onError?: (error: string, generationId?: number, conversation?: ErrorTurnSnapshot) => void;
     },
     options?: {
       deferSequenceDelivery?: boolean;
@@ -1588,7 +1615,12 @@ export class RedisEventTransport implements IEventTransport {
    * Publish an error event to all subscribers.
    * Includes sequence number to ensure delivery after all chunks.
    */
-  async emitError(streamId: string, error: string, generationId?: number): Promise<void> {
+  async emitError(
+    streamId: string,
+    error: string,
+    generationId?: number,
+    conversation?: ErrorTurnSnapshot,
+  ): Promise<void> {
     try {
       await this.flushCoalescedChunks(streamId);
       const sequence = await this.publishWithSequence(
@@ -1596,6 +1628,7 @@ export class RedisEventTransport implements IEventTransport {
         {
           type: EventTypes.ERROR,
           error,
+          ...(conversation && { conversation }),
           ...(generationId != null && { generationId }),
         },
         generationId,
@@ -1733,14 +1766,17 @@ export class RedisEventTransport implements IEventTransport {
     streamId: string,
     generationId: number,
     providerExecutionId: string,
+    redisRecovery?: RedisFinalizationRecovery,
   ): Promise<boolean> {
     try {
-      await this.publisher.set(
-        KEYS.providerDrain(streamId, generationId, providerExecutionId),
-        '1',
-        'EX',
-        PROVIDER_DRAIN_TTL_SECONDS,
-      );
+      const record = () =>
+        this.publisher.set(
+          KEYS.providerDrain(streamId, generationId, providerExecutionId),
+          '1',
+          'EX',
+          PROVIDER_DRAIN_TTL_SECONDS,
+        );
+      await retryRedisFinalization(redisRecovery, record);
       return true;
     } catch (error) {
       logger.error(`[RedisEventTransport] Failed to persist provider drain proof:`, error);

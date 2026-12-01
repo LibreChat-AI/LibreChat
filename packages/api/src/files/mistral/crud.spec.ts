@@ -676,7 +676,9 @@ describe('MistralOCR Service', () => {
         mimetype: 'application/pdf',
       } as Express.Multer.File;
 
+      const controller = new AbortController();
       const result = await uploadMistralOCR({
+        signal: controller.signal,
         req,
         file,
         loadAuthValues: mockLoadAuthValues,
@@ -700,8 +702,13 @@ describe('MistralOCR Service', () => {
         text: expect.stringContaining('# PAGE 1'),
         images: ['base64image1', 'base64image2'],
       });
+      controller.abort();
+      expect(mockAxios.delete!.mock.calls[0][1]?.signal?.aborted).toBe(false);
       for (const call of [...mockAxios.post!.mock.calls, ...mockAxios.get!.mock.calls]) {
-        expect(call[call.length - 1]).toMatchObject({ timeout: 120_000 });
+        expect(call[call.length - 1]).toMatchObject({
+          timeout: 120_000,
+          signal: { aborted: true },
+        });
       }
     });
 
@@ -2553,9 +2560,11 @@ describe('MistralOCR Service', () => {
         mimetype: 'application/pdf',
       } as Express.Multer.File;
 
+      const controller = new AbortController();
       let thrownError: unknown;
       try {
         await uploadGoogleVertexMistralOCR({
+          signal: controller.signal,
           req,
           file,
           loadAuthValues: mockLoadAuthValues,
@@ -2564,6 +2573,10 @@ describe('MistralOCR Service', () => {
         thrownError = error;
       }
 
+      controller.abort();
+      for (const call of mockAxios.post!.mock.calls) {
+        expect(call[2]?.signal?.aborted).toBe(true);
+      }
       expect(thrownError).toBeInstanceOf(Error);
       expect((thrownError as Error).message).toBe(
         'Error uploading document to Google Vertex AI Mistral OCR:',
@@ -2646,12 +2659,16 @@ describe('MistralOCR Service', () => {
         mimetype: 'application/pdf',
       } as Express.Multer.File;
 
+      const controller = new AbortController();
       const result = await uploadAzureMistralOCR({
+        signal: controller.signal,
         req,
         file,
         loadAuthValues: mockLoadAuthValues,
       });
 
+      controller.abort();
+      expect(mockAxios.post!.mock.calls[0][2]?.signal?.aborted).toBe(true);
       expect(readFileAsBuffer).toHaveBeenCalledWith('/tmp/upload/azure-file.pdf', {
         fileSize: undefined,
       });

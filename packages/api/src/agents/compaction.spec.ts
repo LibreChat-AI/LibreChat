@@ -324,6 +324,20 @@ describe('resolveCheckpointMessage', () => {
     });
   });
 
+  it('drops the stored count of a legacy summary row without its own count', () => {
+    const checkpoint = resolveCheckpointMessage({ summary: 'Legacy', tokenCount: 30 });
+
+    expect(checkpoint).toEqual({
+      summary: 'Legacy',
+      role: 'system',
+      content: [{ type: ContentTypes.TEXT, text: 'Legacy' }],
+    });
+    expect(checkpoint).toHaveProperty('tokenCount', undefined);
+    expect(
+      resolveCheckpointMessage({ summary: 'Legacy', summaryTokenCount: null, tokenCount: 30 }),
+    ).toHaveProperty('tokenCount', undefined);
+  });
+
   it('is null for a row that is no checkpoint', () => {
     expect(resolveCheckpointMessage({ content: [{ ...summaryPart, failed: true }] })).toBeNull();
     expect(
@@ -1088,6 +1102,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('persist', true)).toEqual({
       writeUserRow: true,
       writeResponseRow: true,
+      requireParent: false,
       responseUnfinished: true,
       withholdFinal: false,
     });
@@ -1097,6 +1112,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('skip-anchor', true)).toEqual({
       writeUserRow: false,
       writeResponseRow: true,
+      requireParent: true,
       responseUnfinished: false,
       withholdFinal: false,
     });
@@ -1106,6 +1122,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('skip-turn', true)).toEqual({
       writeUserRow: false,
       writeResponseRow: false,
+      requireParent: false,
       responseUnfinished: false,
       withholdFinal: true,
       withholdReason: expect.stringContaining('anchor unavailable'),
@@ -1116,6 +1133,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('persist', false)).toEqual({
       writeUserRow: false,
       writeResponseRow: false,
+      requireParent: false,
       responseUnfinished: true,
       withholdFinal: false,
     });
@@ -1128,6 +1146,7 @@ describe('planAbortedTurnPersistence', () => {
     expect(planAbortedTurnPersistence('skip-turn', false)).toEqual({
       writeUserRow: false,
       writeResponseRow: false,
+      requireParent: false,
       responseUnfinished: false,
       withholdFinal: false,
     });
@@ -1157,6 +1176,7 @@ describe('resolveAbortedTurnPersistence', () => {
     expect(plan).toMatchObject({
       writeUserRow: false,
       writeResponseRow: true,
+      requireParent: true,
       responseUnfinished: false,
       withholdFinal: false,
       persistenceErrors: [],
@@ -1204,6 +1224,7 @@ describe('resolveAbortedTurnPersistence', () => {
     expect(plan).toMatchObject({
       writeUserRow: false,
       writeResponseRow: false,
+      requireParent: false,
       withholdFinal: false,
       persistenceErrors: [],
     });
@@ -1218,6 +1239,7 @@ describe('resolveAbortedTurnPersistence', () => {
     expect(plan).toMatchObject({
       writeUserRow: true,
       writeResponseRow: true,
+      requireParent: false,
       responseUnfinished: true,
       persistenceErrors: [],
     });
@@ -1333,10 +1355,13 @@ describe('settleExistingRowsBeforeErrorTurn', () => {
   });
 
   it('announces the live row it finalized', async () => {
-    const announceSettledTurn = jest.fn(async () => undefined);
+    const conversation = { lastResponseMessageId: 'live-response', lastResponseAt: new Date() };
+    const announceSettledTurn = jest.fn(async () => conversation);
     const { deps: d } = deps({ 'live-response': [partialSummaryRow()] });
 
-    await settleExistingRowsBeforeErrorTurn({ compact: true }, { ...d, announceSettledTurn });
+    await expect(
+      settleExistingRowsBeforeErrorTurn({ compact: true }, { ...d, announceSettledTurn }),
+    ).resolves.toEqual({ covered: true, conversation });
 
     expect(announceSettledTurn).toHaveBeenCalledWith('live-response');
   });
@@ -1624,7 +1649,23 @@ describe('planDisconnectSnapshot', () => {
   };
   const text = { type: ContentTypes.TEXT, text: 'Partial' } as TMessageContentParts;
 
-  it('writes a live snapshot in the live shape without reading any row', async () => {
+  it.each([false, undefined])(
+    '@scenario:ordinary-finished preserves a durable ordinary reply (unfinished=%s)',
+    async (unfinished) => {
+      const { result, getMessages } = plan(false, { createdAt: 1000, status: 'complete' }, [text], {
+        response: [{ messageId: 'response', unfinished }],
+      });
+
+      await expect(result).resolves.toEqual({ write: false });
+      expect(getMessages).toHaveBeenCalledTimes(1);
+      expect(getMessages).toHaveBeenCalledWith(
+        { user: 'user-1', conversationId: 'convo-1', messageId: 'response' },
+        '_id unfinished',
+      );
+    },
+  );
+
+  it('@scenario:ordinary-fallback saves a live snapshot when no response row exists', async () => {
     const { result, getMessages } = plan(
       false,
       { createdAt: 1000, status: 'complete' },
@@ -1638,7 +1679,15 @@ describe('planDisconnectSnapshot', () => {
       unfinished: true,
       error: false,
     });
-    expect(getMessages).not.toHaveBeenCalled();
+    expect(getMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes an unfinished ordinary response after the job completes', async () => {
+    const { result } = plan(false, { createdAt: 1000, status: 'complete' }, [text], {
+      response: [{ messageId: 'response', unfinished: true }],
+    });
+
+    await expect(result).resolves.toMatchObject({ write: true, content: [text], unfinished: true });
   });
 
   it('writes nothing for an empty live snapshot', async () => {
@@ -1806,6 +1855,55 @@ describe('planDisconnectSnapshot', () => {
 describe('createDisconnectSnapshotQueue', () => {
   const text = { type: ContentTypes.TEXT, text: 'Partial' } as TMessageContentParts;
   const stored = { type: ContentTypes.TEXT, text: 'Stored' } as TMessageContentParts;
+
+  it('settles the owned row when a remote reap wins during its first save', async () => {
+    const settle = jest.fn();
+    const readJob = jest.fn().mockResolvedValue(null);
+    const queue = createDisconnectSnapshotQueue({
+      isCompaction: true,
+      owner: { streamId: 'stream', createdAt: 1, readJob, settle },
+      persist: jest.fn(),
+      readContent: jest.fn(),
+    });
+    const write = jest.fn().mockResolvedValue({ _id: 'row', __v: 0 });
+    await queue.save(
+      write,
+      { userId: 'user' },
+      { conversationId: 'conversation', messageId: 'reply', unfinished: true },
+    );
+    expect(settle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        streamId: 'stream',
+        createdAt: 1,
+        userId: 'user',
+        conversationId: 'conversation',
+        messageId: 'reply',
+      }),
+      expect.any(Function),
+    );
+    expect(settle.mock.calls[0][1]([])).toEqual([
+      expect.objectContaining({ type: ContentTypes.ERROR, initiatedBy: 'user' }),
+    ]);
+  });
+
+  it('@scenario:refresh-owned uses the inserted revision for the next disconnect in this run', async () => {
+    const queue = createDisconnectSnapshotQueue({
+      isCompaction: false,
+      persist: jest.fn(),
+      readContent: jest.fn(),
+    });
+    const write = jest.fn().mockResolvedValueOnce({ _id: 'row', __v: 0 }).mockResolvedValue(null);
+    const ctx = { userId: 'owner' };
+    const message = { messageId: 'response', unfinished: true };
+    await expect(queue.save(write, ctx, message)).resolves.toBe(true);
+    await expect(queue.save(write, ctx, message)).resolves.toBe(false);
+    await expect(queue.save(write, ctx, { ...message, unfinished: false })).resolves.toBe(false);
+    expect(write.mock.calls.map(([, , metadata]) => metadata.snapshot)).toEqual([
+      'insert',
+      { id: 'row', version: 0, messageId: 'response' },
+      { id: 'row', version: 0, messageId: 'response' },
+    ]);
+  });
 
   it('plans once more from the stored content when a disconnected compaction settles', async () => {
     const persist = jest.fn(async () => undefined);

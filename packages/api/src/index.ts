@@ -49,8 +49,11 @@ export * from './mcp/authorization';
 export * from './mcp/authorizationRetry';
 export * from './mcp/assistants';
 export * from './mcp/request';
+export * from './mcp/admission';
 export * from './mcp/agent';
 export * from './mcp/reinitialize';
+export * from './mcp/readiness';
+export * from './mcp/connect';
 export * from './mcp/icons';
 /* Utilities */
 export * from './mcp/utils';
@@ -95,6 +98,7 @@ export * from './prompts';
 export * from './projects';
 /* Conversations */
 export * from './conversations';
+export * from './titles';
 /* Messages */
 export * from './messages';
 /* Skills */
@@ -130,8 +134,11 @@ export * from './cache';
 export * from './cluster';
 /* Shared Links */
 export * from './shared-links/access';
+export * from './shared-links/agents';
+export * from './shared-links/fork';
 export * from './shared-links/service';
 export * from './shared-links/config';
+export * from './shared-links/files';
 export * from './shared-links/http';
 export * from './shared-links/protection';
 export * from './shared-links/session';
@@ -183,3 +190,4 @@ export * from './channels/artifacts';
 export * from './channels/artifactStorage';
 export * from './channels/cleanup';
 export * from './channels/summary';
+export * from './tracking/request';

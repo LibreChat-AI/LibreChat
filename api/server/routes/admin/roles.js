@@ -1,5 +1,5 @@
 const express = require('express');
-const { createAdminRolesHandlers } = require('@librechat/api');
+const { isAuditFailClosed, createAdminRolesHandlers } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { invalidateConfigCaches } = require('~/server/services/Config');
@@ -12,19 +12,23 @@ const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
 const requireReadRoles = requireCapability(SystemCapabilities.READ_ROLES);
 const requireManageRoles = requireCapability(SystemCapabilities.MANAGE_ROLES);
 
+const roles = db.withRoleRecovery(invalidateConfigCaches);
 const handlers = createAdminRolesHandlers({
   listRoles: db.listRoles,
   countRoles: db.countRoles,
   getRoleByName: db.getPartitionRole,
-  createRoleByName: db.createRoleByName,
+  createRoleByName: roles.createRoleByName,
   updateRoleByName: db.updateRoleByName,
   updateAccessPermissions: db.updateAccessPermissions,
-  deleteRoleByName: db.deleteRoleByName,
+  getRoleForDeletion: roles.getRoleForDeletion,
+  deleteRoleByName: roles.deleteRoleByName,
   findUser: db.findUser,
   updateUser: db.updateUser,
-  updateUsersByRole: db.updateUsersByRole,
-  findUserIdsByRole: db.findUserIdsByRole,
-  updateUsersRoleByIds: db.updateUsersRoleByIds,
+  prepareRoleMembers: db.prepareRoleMembers,
+  confirmRoleProfile: db.confirmRoleProfile,
+  prepareRoleRename: db.prepareRoleRename,
+  reserveRoleRename: roles.reserveRoleRename,
+  settleRoleRename: db.settleRoleRename,
   listUsersByRole: db.listUsersByRole,
   countUsersByRole: db.countUsersByRole,
   deleteConfig: db.deleteConfig,
@@ -33,13 +37,13 @@ const handlers = createAdminRolesHandlers({
   restoreConfig: db.restoreConfig,
   findConfigByPrincipal: db.findConfigByPrincipal,
   findGrantsForPrincipal: db.findGrantsForPrincipal,
-  renameConfigPrincipal: db.renameConfigPrincipal,
+  renameConfigPrincipal: db.moveRoleProfile,
   moveGrantsToPrincipal: db.moveGrantsToPrincipal,
   restoreMovedGrants: db.restoreMovedGrants,
   moveAclEntriesToPrincipal: db.moveAclEntriesToPrincipal,
   invalidateConfigCaches,
   recordAuditEntry: db.recordAuditEntry,
-  auditFailClosed: process.env.AUDIT_LOG_FAIL_CLOSED === 'true',
+  auditFailClosed: isAuditFailClosed(process.env, false),
   invalidatePromptGroupAccessContext: db.invalidatePromptGroupAccessContext,
 });
 

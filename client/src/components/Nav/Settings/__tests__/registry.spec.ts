@@ -18,6 +18,7 @@ const settingsContext: SettingsContextValue = {
   hasPrompts: false,
   isLocalProvider: true,
   emailEnabled: true,
+  allowNameChange: true,
   allowEmailChange: true,
   passkeyLoginEnabled: false,
   hasPullRequestConnect: false,
@@ -26,6 +27,7 @@ const settingsContext: SettingsContextValue = {
   allowAccountDeletion: true,
   aboutEnabled: false,
   mascotAllowed: true,
+  sessionRailAutoOpenAllowed: true,
   engineSTT: 'browser',
   engineTTS: 'browser',
   langfuseConnectionAccess: false,
@@ -70,10 +72,22 @@ describe('settings registry', () => {
     }
   });
 
+  it('offers display name editing only when enabled', () => {
+    const entry = registry.find((setting) => setting.id === 'displayName');
+    expect(entry?.show?.(settingsContext)).toBe(true);
+    expect(entry?.show?.({ ...settingsContext, allowNameChange: false })).toBe(false);
+  });
+
   it('offers the analytics consent toggle only when GTM is configured', () => {
     const entry = registry.find((e) => e.id === 'analyticsConsent');
     expect(entry?.show?.(settingsContext)).toBe(false);
     expect(entry?.show?.({ ...settingsContext, analyticsConfigured: true })).toBe(true);
+  });
+
+  it('offers the session rail switch only where the deployment lets the rail show itself', () => {
+    const entry = registry.find((e) => e.id === 'sessionRailAutoOpen');
+    expect(entry?.show?.(settingsContext)).toBe(true);
+    expect(entry?.show?.({ ...settingsContext, sessionRailAutoOpenAllowed: false })).toBe(false);
   });
 
   describe('setting applicability', () => {

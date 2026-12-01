@@ -66,12 +66,13 @@ export {
 } from './SteerRecovery';
 export type { RecoveredSteerPayload } from './SteerRecovery';
 
-export { logGenerationStartFailure } from './admission';
+export { logGenerationStartFailure, logGenerationResumeFailure } from './admission';
 export type { GenerationStartFailureContext } from './admission';
 
 export { createStreamServices } from './createStreamServices';
 export type { StreamServicesConfig, StreamServices } from './createStreamServices';
 export { filterPersistableAbortContent, hasPersistableAbortContent } from './abortContent';
+export { getJoblessStatus } from './jobless';
 export { getGenerationElapsedMs } from './elapsed';
 export {
   SSE_KEEPALIVE_FRAME,
@@ -110,3 +111,5 @@ export type { GenerationSettledSource, GenerationSettledWaitOptions } from './se
 export type { GenerationSettlementState } from './interfaces/IJobStore';
 
 export { buildGenerationStartedResponse } from './metadata';
+
+export { createChatFinalization } from './chatFinalization';

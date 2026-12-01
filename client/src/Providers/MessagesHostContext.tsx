@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilState, useRecoilValue } from 'recoil';
-import { EventSubagentActivityGroup } from '@librechat/chat/components';
 import { useUpdateFeedbackMutation } from 'librechat-data-provider/react-query';
+import { EventSubagentActivityGroup, MessageIcon } from '@librechat/chat/components';
 import {
   setDefaultMessagesHost,
   useStreamedAttachments,
@@ -25,9 +25,9 @@ import {
   getMessageClipboardSource,
   useCopyMessageToClipboard,
 } from '~/hooks';
-import { useHideSelectedAuthor } from '~/components/Chat/Menus/Endpoints/shown';
-import MessageContent from '~/components/Chat/Messages/Content/MessageContent';
-import { useForkConvoMutation, useCachedMessages } from '~/data-provider';
+import { useSelectedSender, useHideSelectedAuthor } from '~/components/Chat/Menus/Endpoints/shown';
+import { useForkConvoMutation, useCachedMessages, useGetEndpointsQuery } from '~/data-provider';
+import EditMessage from '~/components/Chat/Messages/Content/EditMessage';
 import useConversationSeenSource from '~/hooks/Conversations/seenSource';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useOptionalMessagesOperations } from './MessagesViewContext';
@@ -35,8 +35,8 @@ import OfficialAgentIcon from '~/components/Agents/OfficialAgentIcon';
 import { PrivateText } from '~/components/Chat/Messages/PrivateText';
 import { FLAT_THREAD } from '~/components/Chat/Messages/Thread/flag';
 import MessageAudio from '~/components/Chat/Messages/MessageAudio';
+import MessageUsage from '~/components/Chat/Input/TokenUsage/Turn';
 import { useAssistantsMapContext } from './AssistantsMapContext';
-import MessageIcon from '~/components/Chat/Messages/MessageIcon';
 import Wakeup from '~/components/Chat/Messages/Content/Wakeup';
 import { useFileMapContext } from '~/Providers/FileMapContext';
 import Files from '~/components/Chat/Messages/Content/Files';
@@ -44,6 +44,7 @@ import { useScreenshot } from '~/hooks/ScreenshotContext';
 import { useAgentsMapContext } from './AgentsMapContext';
 import useClockFormat from '~/hooks/useClockFormat';
 import { autoScrollAtom } from '~/store/autoScroll';
+import { useShareContext } from './ShareContext';
 import store from '~/store';
 
 function useAppForkPreferences(): ForkPreferences {
@@ -139,6 +140,12 @@ function AppMessageAudio(props: MessageAudioProps) {
  *  file map, and the row pieces that still live here: the message body, wake-up card, owner's text, step
  *  limit notice, author header and the subagent activity group. Registered as the default when this module loads, so rows read it on every route, the
  *  shared view included. */
+/** The endpoints config the message icons read; a public share link has none to fetch. */
+function useEndpointsConfig() {
+  const { isSharedConvo } = useShareContext();
+  return useGetEndpointsQuery({ enabled: isSharedConvo !== true }).data;
+}
+
 export const appMessagesHost: MessagesHost = {
   useHour12: useClockFormat,
   renderFiles: (message) => <Files message={message} />,
@@ -153,16 +160,19 @@ export const appMessagesHost: MessagesHost = {
   useStreamedAttachments,
   useMessageFeedback: useAppMessageFeedback,
   renderMessageAudio: (props) => <AppMessageAudio {...props} />,
+  renderMessageUsage: (props) => <MessageUsage {...props} />,
   useScreenshotTarget: () => useScreenshot().screenshotTargetRef,
   useAutoScroll: () => useAtomValue(autoScrollAtom),
   useSeenSource: useConversationSeenSource,
   renderMessageIcon: (props) => <MessageIcon {...props} />,
   renderOfficialAgentAdornment: () => <OfficialAgentIcon />,
+  useEndpointsConfig,
   useMaximizeChatSpace: () => useRecoilValue(store.maximizeChatSpace),
   useFlatThread: () => FLAT_THREAD,
   useHideSelectedAuthor,
+  useSelectedSender,
   useAgentsMap: useAgentsMapContext,
-  renderMessageBody: (props) => <MessageContent {...props} />,
+  renderMessageEditor: (props) => <EditMessage {...props} />,
   renderWakeup: (props) => <Wakeup {...props} />,
   renderPrivateText: (props) => <PrivateText {...props} />,
   renderActivity: (props) => <EventSubagentActivityGroup {...props} />,

@@ -1,13 +1,14 @@
 import type {
-  IAgentEventActorContextMeta,
-  ICompactionSemanticIndexProjection,
-} from '@librechat/data-schemas';
-import type {
   Agents,
   TFile,
   TPendingSteer,
+  TMessageTrigger,
   UserSubmittedMessageFieldPath,
 } from 'librechat-data-provider';
+import type {
+  IAgentEventActorContextMeta,
+  ICompactionSemanticIndexProjection,
+} from '@librechat/data-schemas';
 import type {
   CodeApprovalMode,
   ScheduleMCPOutcome,
@@ -19,8 +20,11 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
+import type { ErrorTurnSnapshot } from '~/conversations/announce';
+import type { RedisFinalizationRecovery } from '../redisOutage';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { RunTrigger } from '~/agents/authority/trigger';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
 
 /**
@@ -91,10 +95,16 @@ export function toWireRunSteps(steps: readonly RunStep[]): Agents.RunStep[] {
  */
 export const PAUSE_PERSISTENCE_TIMEOUT_MS = 30_000;
 export const PAUSE_PERSISTENCE_TIMEOUT_ERROR = 'Paused response persistence timed out';
+export const REAPED_JOB_ERROR = 'Generation timed out';
+export const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 /** Maximum time a terminal provider owner may remain undrained before its
  * process is treated as lost. Terminal host settlement retains the last
  * durable evidence through this grace period, then releases the lane from a
- * crashed owner instead of refreshing its fence forever. */
+ * crashed owner instead of refreshing its fence forever. A replacement
+ * generation gives a terminal predecessor's drain the same period, counted
+ * from the predecessor's `completedAt` when its receipt carries one and from
+ * the start of the handoff otherwise, then starts. Neither applies to a
+ * schedule-owned generation, which waits for a confirmed owner termination. */
 export const PROVIDER_DRAIN_TIMEOUT_MS = 30_000;
 
 /**
@@ -171,6 +181,9 @@ export interface SerializableJobData {
     /** Uploaded files for the turn, carried so a HITL resume sources them from the job
      *  rather than a user DB row whose save can still be racing the approval prompt. */
     files?: unknown[];
+    /** What started the turn, when no person sent it: the row a resumed stream rebuilds
+     *  is recognized by it, as the stored row is. */
+    trigger?: TMessageTrigger;
   };
 
   /** Response message ID for reconnection */
@@ -273,6 +286,8 @@ export interface SerializableJobData {
   /** Whether sync has been sent to a client */
   syncSent: boolean;
 
+  /** The trigger that started the run. See `GenerationJobMetadata.trigger`. */
+  trigger?: RunTrigger;
   /** Trusted schedule identity copied atomically into the generation job. */
   scheduleId?: string;
   scheduledFor?: string;
@@ -421,11 +436,14 @@ export type ActiveJobFilter = (job: SerializableJobData) => boolean;
 /** Exact active hash replaced by one atomic job creation. Built-in stores keep
  * this as non-enumerable transaction metadata; Redis also retains a private
  * receipt in the replacement hash so a committed create with a lost reply can
- * reconstruct it without exposing it through normal job serialization. */
+ * reconstruct it without exposing it through normal job serialization.
+ * `completedAt` is absent for a predecessor that was not terminal and on
+ * receipts written before the field existed. */
 export type ReplacedGeneration = Pick<
   SerializableJobData,
   | 'createdAt'
   | 'status'
+  | 'completedAt'
   | 'conversationId'
   | 'providerAbortReady'
   | 'providerExecutionId'
@@ -535,6 +553,7 @@ export type JobMetadataPatch = Partial<
     | 'agentEventExpectedAction'
     | 'agentEventSuspension'
     | 'agentEventLegacyTurnToken'
+    | 'trigger'
     | 'scheduleId'
     | 'scheduledFor'
     | 'scheduleConfigRevision'
@@ -768,6 +787,8 @@ export interface JobStatusTransition {
   expectCreatedAt?: number;
   /** Fence an old provider segment after the same generation has resumed. */
   expectProviderExecutionId?: string;
+  /** Allow the Redis store to resume this exact persistence-owning terminal CAS. */
+  redisRecovery?: RedisFinalizationRecovery;
   /**
    * Additional guard: reject the transition when the store's clock has reached
    * this absolute deadline. The comparison is part of the same atomic operation
@@ -1018,6 +1039,8 @@ export interface IJobStore {
   /** Receipt evidence survives loss of the generation worker; absent is volatile. */
   readonly durableScheduleReceipts?: boolean;
 
+  setCompactionRetirement?(handler?: (job: SerializableJobData) => Promise<void>): void;
+
   /** Synchronous exact-epoch notification after a retained stale transition.
    * Cancellation is not drain acknowledgement; provider owners still record drain. */
   setStaleGenerationHandler?(handler?: (streamId: string, createdAt: number) => void): void;
@@ -1031,6 +1054,12 @@ export interface IJobStore {
     tenantId?: string,
     initialMetadata?: JobMetadataPatch,
   ): Promise<SerializableJobData>;
+
+  getTerminalOutcome?(
+    streamId: string,
+    userId: string,
+    tenantId?: string,
+  ): Promise<Agents.TerminalOutcome | undefined>;
 
   getJob(streamId: string): Promise<SerializableJobData | null>;
   updateJob(
@@ -1110,6 +1139,15 @@ export interface IJobStore {
     contentParts: Agents.MessageContentComplex[],
     expectedCreatedAt?: number,
   ): void;
+  /**
+   * A synchronous copy of the content array `setContentParts` registered on this replica, or
+   * null when this replica does not host the run. A store that only ever returns copies from
+   * `getContentParts` has no need for it.
+   */
+  copyHostContent?(
+    streamId: string,
+    expectedCreatedAt?: number,
+  ): Agents.MessageContentComplex[] | null;
   getContentParts(
     streamId: string,
     expectedCreatedAt?: number,
@@ -1239,6 +1277,8 @@ export interface IJobStoreV2 extends IJobStore {
     streamId: string,
     expectedCreatedAt: number,
     finalEvent: string,
+    /** Redis may replay the result only for this exact persistence attempt. */
+    attemptId?: string,
   ): Promise<boolean>;
 
   /**
@@ -1825,7 +1865,7 @@ export interface IEventTransport {
       /** `generationId` identifies the immutable generation that emitted the done event. */
       onDone?: (event: unknown, generationId?: number) => void;
       /** `generationId` identifies the immutable generation that emitted the error. */
-      onError?: (error: string, generationId?: number) => void;
+      onError?: (error: string, generationId?: number, conversation?: ErrorTurnSnapshot) => void;
     },
     options?: {
       /** Hold sequenced events until syncReorderBuffer establishes the replay frontier. */
@@ -1874,7 +1914,12 @@ export interface IEventTransport {
    * Publish an error event - returns Promise in Redis mode for ordered delivery.
    * `generationId` is optional for compatibility with legacy, untagged publishers.
    */
-  emitError(streamId: string, error: string, generationId?: number): void | Promise<void>;
+  emitError(
+    streamId: string,
+    error: string,
+    generationId?: number,
+    conversation?: ErrorTurnSnapshot,
+  ): void | Promise<void>;
 
   /** Optional live-view demand marker used by observational streams that do not replay. */
   renewDemand?(streamId: string, ttlMs: number): void | Promise<void>;
@@ -1903,6 +1948,7 @@ export interface IEventTransport {
     streamId: string,
     generationId: number,
     providerExecutionId: string,
+    redisRecovery?: RedisFinalizationRecovery,
   ): Promise<boolean>;
   hasProviderDrain?(
     streamId: string,

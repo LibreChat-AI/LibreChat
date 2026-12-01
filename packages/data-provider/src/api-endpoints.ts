@@ -1,4 +1,5 @@
 import type { StartupConfigContext } from './config';
+import type { DeadLetterParams } from './types/dead';
 import type { AssistantsEndpoint } from './schemas';
 import type * as t from './types';
 import { ResourceType } from './accessPermissions';
@@ -55,6 +56,7 @@ const buildQuery = (params: Record<string, unknown>): string => {
 
 export const health = () => `${BASE_URL}/health`;
 export const user = () => `${BASE_URL}/api/user`;
+export const userName = () => `${user()}/name`;
 export const userPreferences = () => `${user()}/preferences`;
 
 export const balance = () => `${BASE_URL}/api/balance`;
@@ -164,6 +166,13 @@ export const apiKeys = () => apiKeysEndpoint;
 
 export const apiKeyById = (id: string) => `${apiKeysEndpoint}/${id}`;
 
+/** The agents an API key can be granted for. */
+export const apiKeyAgents = () => `${apiKeysEndpoint}/agents`;
+
+/** The MCP grant an API key holds for one agent. */
+export const apiKeyMCPConsent = (id: string, agentId: string) =>
+  `${apiKeysEndpoint}/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}/mcp-consent`;
+
 export const conversationsRoot = `${BASE_URL}/api/convos`;
 
 export const conversations = (params: q.ConversationListParams) => {
@@ -189,6 +198,19 @@ export const subagentThread = (
 /** A child thread's messages, read through the parent conversation that owns it. */
 export const subagentThreadMessages = (parentConversationId: string, threadId: string) =>
   `${parentSubagents(parentConversationId)}/${encodeURIComponent(threadId)}/messages`;
+
+/** One page of a child thread's messages: the newest, or the one before `cursor`. */
+export const subagentThreadMessagesPage = (
+  parentConversationId: string,
+  threadId: string,
+  page: { limit: number; cursor?: string },
+) => {
+  const query = new URLSearchParams({ limit: String(page.limit) });
+  if (page.cursor != null) {
+    query.set('cursor', page.cursor);
+  }
+  return `${subagentThreadMessages(parentConversationId, threadId)}?${query.toString()}`;
+};
 
 /** One full tool-call part of a child thread's message; `conversationId` is the thread. */
 export const subagentThreadToolCallPart = (
@@ -228,6 +250,9 @@ export const backgroundTasks = (conversationId: string) =>
 
 export const backgroundTasksCancel = (conversationId: string) =>
   `${backgroundTasks(conversationId)}/cancel`;
+
+export const fileExclusion = (conversationId: string) =>
+  `${conversationsRoot}/${encodeURIComponent(conversationId)}/files/exclusion`;
 
 export const conversationPullRequest = (conversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(conversationId)}/pull-request`;
@@ -433,8 +458,8 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
-export const agentQueuedTurns = (protocolVersion?: 2) =>
-  protocolVersion === 2 ? `${agentQueuedTurnsRoot}/v2` : agentQueuedTurnsRoot;
+export const agentQueuedTurns = (protocolVersion?: 2 | 3) =>
+  protocolVersion == null ? agentQueuedTurnsRoot : `${agentQueuedTurnsRoot}/v${protocolVersion}`;
 export const agentQueuedTurnsByConversation = (
   conversationId: string,
   clientRequestIds: string[] = [],
@@ -461,6 +486,11 @@ export const agentOfficialStatus = (agent_id: string) =>
   `${agents({ path: `${encodeURIComponent(agent_id)}/official-status` })}`;
 
 export const files = () => `${BASE_URL}/api/files`;
+export const fileCatalog = () => `${files()}/catalog`;
+export const fileTrash = () => `${files()}/trash`;
+export const trashedFile = (id: string) => `${fileTrash()}/${encodeURIComponent(id)}`;
+export const restoreTrashedFiles = () => `${fileTrash()}/actions/restore`;
+export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
 export const fileDownload = (userId: string, fileId: string) =>
@@ -556,7 +586,35 @@ export const getAllPromptGroups = () => `${prompts()}/all`;
 export const schedules = () => `${BASE_URL}/api/schedules`;
 export const schedule = (id: string) => `${schedules()}/${encodeURIComponent(id)}`;
 export const scheduleMCPConsent = (id: string) => `${schedule(id)}/mcp-consent`;
+/** What a schedule of an agent could be allowed, asked before the schedule exists. */
+export const scheduleMCPOffer = () => `${schedules()}/mcp-consent/offer`;
 export const runSchedule = (id: string) => `${schedule(id)}/run`;
+
+/* Agent event subscriptions */
+export const agentEvents = () => `${BASE_URL}/api/agents/events`;
+export const agentEventConnections = () => `${agentEvents()}/connections`;
+export const agentEventSubscriptions = (agentId?: string) =>
+  `${agentEvents()}/subscriptions${buildQuery({ agentId })}`;
+export const agentEventSubscription = (id: string) =>
+  `${agentEvents()}/subscriptions/${encodeURIComponent(id)}`;
+export const agentEventSubscriptionGrant = (id: string) => `${agentEventSubscription(id)}/grant`;
+export const agentEventWatches = (conversationId: string) =>
+  `${agentEvents()}/watches${buildQuery({ conversationId })}`;
+export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
+export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
+  `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
+export const agentEventSetup = () => `${agentEvents()}/setup`;
+export const agentEventSetupAccess = () => `${agentEventSetup()}/access`;
+export const agentEventSetupConnections = () => `${agentEventSetup()}/connections`;
+export const agentEventSetupInstall = () => `${agentEventSetupConnections()}/install`;
+export const agentEventSetupConnection = (id: string) =>
+  `${agentEventSetupConnections()}/${encodeURIComponent(id)}`;
+export const agentEventSetupUsage = (id: string) => `${agentEventSetupConnection(id)}/usage`;
+export const agentEventDeadLetters = (params: DeadLetterParams = {}) =>
+  `${agentEventSetup()}/dead${buildQuery({ ...params })}`;
+export const agentEventDeadLetter = (id: string) =>
+  `${agentEventSetup()}/dead/${encodeURIComponent(id)}`;
+export const agentEventDeadLetterRequeue = (id: string) => `${agentEventDeadLetter(id)}/requeue`;
 
 /* Skills */
 export const skills = () => `${BASE_URL}/api/skills`;
@@ -641,6 +699,19 @@ export const adminLangfusePrompts = (params: t.TLangfusePromptListParams = {}) =
 export const adminLangfuseSyncPrompts = () => `${BASE_URL}/api/admin/langfuse/prompts/sync`;
 export const adminLangfusePrompt = (name: string, version?: number) =>
   `${BASE_URL}/api/admin/langfuse/prompts/${encodeURIComponent(name)}${buildQuery({ version })}`;
+
+/* Dead letters of the agent trigger queue (admin) */
+export const adminDeadLetters = (params: DeadLetterParams = {}) =>
+  `${BASE_URL}/api/admin/events/dead${buildQuery({ ...params })}`;
+export const adminDeadLetter = (id: string) =>
+  `${BASE_URL}/api/admin/events/dead/${encodeURIComponent(id)}`;
+export const adminDeadLetterRequeue = (id: string) => `${adminDeadLetter(id)}/requeue`;
+
+/* Connections of agent events: installs of the GitHub App bound to the tenant (admin) */
+export const adminEventConnections = () => `${BASE_URL}/api/admin/events/connections`;
+export const adminEventConnectionInstall = () => `${adminEventConnections()}/install`;
+export const adminEventConnection = (id: string) =>
+  `${adminEventConnections()}/${encodeURIComponent(id)}`;
 
 /* Combined Pinned-section display order: favorite and pinned-chat entry keys interleaved. */
 export const pinnedOrder = () => `${BASE_URL}/api/user/settings/pinned-order`;

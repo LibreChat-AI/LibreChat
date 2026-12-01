@@ -1,4 +1,4 @@
-import type { TMessageContentParts } from './types/content';
+import type { StoredContentPart, TMessageContentParts } from './types/content';
 import type { TFile } from './types/files';
 import type { TMessage } from './types';
 import { ContentTypes } from './types/runs';
@@ -224,6 +224,30 @@ export function isUserInitiatedCompaction(message?: Pick<TMessage, 'content'> | 
   );
 }
 
+/** A manual compaction failed or was stopped when it recorded a marked failure
+ * and no successful marked summary. Ordinary failed rounds do not settle a run. */
+export function endedWithoutSummary(content?: readonly unknown[]): boolean {
+  let failed = false;
+  if (!Array.isArray(content)) return false;
+  for (const part of content) {
+    if (
+      !part ||
+      typeof part !== 'object' ||
+      !('initiatedBy' in part) ||
+      part.initiatedBy !== 'user' ||
+      !('type' in part)
+    )
+      continue;
+    if (part.type === ContentTypes.SUMMARY) {
+      if (!('failed' in part) || part.failed !== true) return false;
+      failed = true;
+    } else if (part.type === ContentTypes.ERROR) {
+      failed = true;
+    }
+  }
+  return failed;
+}
+
 /**
  * True when a message is a finished manual compaction: every content part is a
  * summary and at least one of them carries text. A part that is still streaming
@@ -266,7 +290,7 @@ const isFileId = (value: unknown): boolean => typeof value === 'string' && value
 
 /** Whether a content part is itself a stored file (a generated image, a provider file block). */
 export function isFileContentPart(
-  part: TMessageContentParts | FileLocatorPart | null | undefined,
+  part: StoredContentPart | FileLocatorPart | null | undefined,
 ): boolean {
   if (part == null) {
     return false;
@@ -281,7 +305,7 @@ export function isFileContentPart(
 
 /** Whether a content part carries attached files of its own, as a steer part can. */
 export function hasContentPartFiles(
-  part: TMessageContentParts | FileLocatorPart | null | undefined,
+  part: StoredContentPart | FileLocatorPart | null | undefined,
 ): boolean {
   const files = (part as FileLocatorPart | null | undefined)?.files;
   return Array.isArray(files) && files.length > 0;
@@ -293,6 +317,40 @@ export function isFileAttachment(
   attachment: NonNullable<TMessage['attachments']>[number] | null | undefined,
 ): boolean {
   return attachment != null && 'file_id' in attachment && isFileId(attachment.file_id);
+}
+
+/**
+ * The ids of the stored files a message references, in every shape a later turn collects them
+ * from: uploads, file-backed attachments, and file references inside its content.
+ */
+export function messageFileIds(
+  message: Pick<TMessage, 'files' | 'attachments' | 'content'>,
+): string[] {
+  const ids: string[] = [];
+  const add = (value: unknown): void => {
+    if (typeof value === 'string' && value !== '') {
+      ids.push(value);
+    }
+  };
+  for (const file of message.files ?? []) {
+    add(file?.file_id);
+  }
+  for (const attachment of message.attachments ?? []) {
+    add((attachment as { file_id?: unknown } | null)?.file_id);
+  }
+  for (const part of message.content ?? []) {
+    const locator = part as FileLocatorPart | null | undefined;
+    if (locator == null) {
+      continue;
+    }
+    add(locator.image_file?.file_id);
+    add(locator.file?.file_id);
+    add(locator.file_id);
+    for (const file of locator.files ?? []) {
+      add((file as { file_id?: unknown } | null)?.file_id);
+    }
+  }
+  return ids;
 }
 
 /**

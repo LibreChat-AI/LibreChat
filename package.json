@@ -108,7 +108,7 @@
     "test:packages:api": "cd packages/api && npm run test:ci",
     "test:packages:data-provider": "cd packages/data-provider && npm run test:ci",
     "test:packages:data-schemas": "cd packages/data-schemas && npm run test:ci",
-    "test:packages:chat": "npm run build:data-provider && cd packages/chat && npm run test:ci",
+    "test:packages:chat": "npm run build:data-provider && npm run build:client-package && cd packages/chat && npm run test:ci",
     "test:config": "jest --config config/jest.config.js",
     "test:dependencies": "node --test scripts/dependencies.test.mjs",
     "test:images": "node --test scripts/images.test.mjs",
@@ -151,6 +151,8 @@
     "migrate:terms-timestamp": "node config/migrate-terms-timestamp.js",
     "migrate:search-tokens": "node config/migrate-search-tokens.js",
     "migrate:search-tokens:dry-run": "node config/migrate-search-tokens.js --dry-run",
+    "migrate:agent-favorite-counts": "node config/migrate-agent-favorite-counts.js",
+    "migrate:agent-favorite-counts:dry-run": "node config/migrate-agent-favorite-counts.js --dry-run",
     "flush-cache": "node config/flush-cache.js",
     "migrate:agent-permissions:dry-run": "node config/migrate-agent-permissions.js --dry-run",
     "migrate:agent-permissions": "node config/migrate-agent-permissions.js",
@@ -262,11 +264,6 @@
     "katex": "^0.18.2",
     "rehype-katex": {
       "katex": "^0.18.2"
-    },
-    "remark-math": {
-      "micromark-extension-math": {
-        "katex": "^0.18.2"
-      }
     },
     "eslint": {
       "ajv": "6.14.0"

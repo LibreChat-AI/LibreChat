@@ -1,13 +1,20 @@
 /* eslint-disable @typescript-eslint/no-namespace */
 import { z } from 'zod';
 import type {
+  TPlugin,
+  TAttachment,
+  MemoryScope,
+  SkillsScope,
+  AgentProvider,
+  TMessageTrigger,
+} from 'src/schemas';
+import type {
   FunctionTool,
   ToolResources,
   AgentToolOptions,
   ToolApprovalGrantBinding,
 } from './tools';
 import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection } from '../types';
-import type { TAttachment, TPlugin, AgentProvider, MemoryScope, SkillsScope } from 'src/schemas';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
@@ -23,6 +30,14 @@ export {
 export type { StatefulCodeEnvironment } from '../stateful-code';
 
 export namespace Agents {
+  export interface TerminalOutcome {
+    createdAt: number;
+    status: 'complete' | 'aborted' | 'error';
+    userMessageId: string;
+    responseMessageId: string;
+    clientRequestId?: string;
+  }
+
   export type MessageType = 'human' | 'ai' | 'generic' | 'system' | 'function' | 'tool' | 'remove';
 
   export type ImageDetail = 'auto' | 'low' | 'high';
@@ -148,6 +163,12 @@ export namespace Agents {
     inputValidationError?: true;
     /** Server-stamped provenance; see `PartMetadata.executor`. */
     executor?: 'attached_workspace';
+    /**
+     * Server-stamped id of the skill a `skill` call loaded. Names are unique only per author,
+     * so this is what names the skill that ran; a call saved without it can vouch only for its
+     * output. Public share links leave it out.
+     */
+    skillId?: string;
     /** Auth URL */
     auth?: string;
     /** Expiration time */
@@ -345,6 +366,8 @@ export namespace Agents {
      *  until reload). */
     manualSkills?: string[];
     alwaysAppliedSkills?: string[];
+    /** What started the turn, when no person sent it. */
+    trigger?: TMessageTrigger;
   }
 
   /** Client-safe state for one MCP authorization prompt that remains actionable. */
@@ -1029,6 +1052,8 @@ export type AgentSubagentGraph = {
 
 export type AgentSubagentsConfig = {
   enabled?: boolean;
+  /** Enables saved graph teams independently. Omitted legacy records follow enabled. */
+  graphsEnabled?: boolean;
   /** When true (default), the agent may spawn itself in an isolated context. */
   allowSelf?: boolean;
   /** Share current-turn files with authorized descendants. Off unless explicitly enabled. */
@@ -1155,6 +1180,9 @@ export type Agent = {
   edges?: GraphEdge[];
   end_after_tools?: boolean;
   hide_sequential_outputs?: boolean;
+  /** Treats the agent's model as unable to read images, so the run gives it a short text note
+   *  in place of each image. Off leaves the decision to librechat.yaml. */
+  text_only?: boolean;
   /** Per-agent opt-in for stateful code sessions (requires the app-level capability). */
   stateful_code_sessions?: boolean;
   /** Stateful workspace sharing scope. Defaults to one workspace per user. */
@@ -1249,6 +1277,7 @@ export type AgentCreateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'text_only'
 >;
 
 export type AgentUpdateParams = {
@@ -1290,6 +1319,7 @@ export type AgentUpdateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'text_only'
 >;
 
 /**
@@ -1342,3 +1372,10 @@ export type AgentFile = {
   object: string;
   purpose: 'fine-tune' | 'fine-tune-results' | 'agents' | 'agents_output';
 };
+
+/** Display identity shared by saved agents and model-spec transcript targets. */
+export type AgentDisplay = Pick<
+  Agent,
+  'id' | 'name' | 'provider' | 'model' | 'avatar' | 'is_official'
+>;
+export type ModelSpecHandoffTarget = AgentDisplay;

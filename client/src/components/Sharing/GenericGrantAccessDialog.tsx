@@ -458,7 +458,10 @@ export default function GenericGrantAccessDialog({
                     className={cn('shrink-0', isCopying ? 'cursor-default' : '')}
                     aria-label={localize('com_ui_copy_url_to_clipboard')}
                   >
-                    <MorphIcon icon={isCopying ? CopyCheck : Link} className="size-4" />
+                    <MorphIcon
+                      icon={isCopying ? CopyCheck : Link}
+                      size="var(--theme-icon-size, 1rem)"
+                    />
                     {isCopying
                       ? config?.getCopyUrlMessage()
                       : localize('com_ui_copy_url_to_clipboard')}

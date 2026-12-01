@@ -24,14 +24,17 @@ module.exports = {
          *  `max()` so a stored theme that names less still loads and draws a reachable control. */
         'theme-button': 'max(var(--theme-button-height, 2.5rem), 24px)',
         'theme-button-sm': 'max(var(--theme-button-height-sm, 2.25rem), 24px)',
-        'theme-button-xs': 'var(--theme-button-height-xs, 1.75rem)',
-        'theme-button-lg': 'var(--theme-button-height-lg, 2.75rem)',
-        'theme-button-compact': 'var(--theme-button-height-compact, 2rem)',
-        /** A form field's height, and the large `title` field's. */
-        'theme-field': 'var(--theme-field-height, 2.5rem)',
-        'theme-field-lg': 'var(--theme-field-height-lg, 3rem)',
-        /** The sign-in form's floating-label field and submit button. */
-        'theme-auth-field': 'var(--theme-auth-field-height, 2.75rem)',
+        'theme-button-xs': 'max(var(--theme-button-height-xs, 1.75rem), 24px)',
+        'theme-button-lg': 'max(var(--theme-button-height-lg, 2.75rem), 24px)',
+        'theme-button-compact': 'max(var(--theme-button-height-compact, 2rem), 24px)',
+        /** A form field's height, and the large `title` field's. Held at `--lc-field-floor`, which
+         *  the package's field stylesheet sets on touch devices only, so text floored at 16px there
+         *  keeps a line of room at a small UI scale. */
+        'theme-field': 'max(var(--theme-field-height, 2.5rem), var(--lc-field-floor, 0px))',
+        'theme-field-lg': 'max(var(--theme-field-height-lg, 3rem), var(--lc-field-floor, 0px))',
+        /** The sign-in form's floating-label field, held at the same floor, and submit button. */
+        'theme-auth-field':
+          'max(var(--theme-auth-field-height, 2.75rem), var(--lc-field-floor, 0px))',
         'theme-auth-button': 'var(--theme-auth-button-height, 3rem)',
         'theme-auth-action': 'var(--theme-auth-action-height, 2.5rem)',
         /** WCAG 2.5.8's 24px target minimum, fixed so a theme can draw controls larger, never
@@ -52,7 +55,7 @@ module.exports = {
          *  smaller. */
         'theme-target': '24px',
         /** The narrowest a tab trigger draws. */
-        'theme-tab': 'var(--theme-tab-min-width, 100px)',
+        'theme-tab': 'max(var(--theme-tab-min-width, 100px), 24px)',
         /** The narrowest a field Dropdown's list draws. */
         'theme-list': 'var(--theme-list-min-width, 8rem)',
       },
@@ -74,14 +77,15 @@ module.exports = {
           'max(var(--theme-switch-width, 2.75rem), var(--theme-switch-height, 1.5rem))',
       },
       spacing: {
+        'theme-icon-button-xs': 'max(calc(var(--spacing, 0.25rem) * 6), 24px)',
         'theme-compact': 'var(--theme-space-compact, 0.375rem)',
         'theme-normal': 'var(--theme-space-normal, 0.75rem)',
         'theme-control': 'var(--theme-control-height, 2.25rem)',
         /** Square sizes: icon buttons as wide as their row is tall (never under the 24px target
          *  floor, like the height they follow), the checkbox, and icons. */
         'theme-button': 'max(var(--theme-button-height, 2.5rem), 24px)',
-        'theme-button-xs': 'var(--theme-button-height-xs, 1.75rem)',
-        'theme-icon-button-sm': 'var(--theme-icon-button-size-sm, 2rem)',
+        'theme-button-xs': 'max(var(--theme-button-height-xs, 1.75rem), 24px)',
+        'theme-icon-button-sm': 'max(var(--theme-icon-button-size-sm, 2rem), 24px)',
         'theme-checkbox': 'var(--theme-checkbox-size, 1rem)',
         'theme-icon': 'var(--theme-icon-size, 1rem)',
         'theme-icon-md': 'var(--theme-icon-size-md, 1.25rem)',

@@ -7,6 +7,9 @@
     ],
     "api/server/experimental.spec.js": ["api/server/experimental.js", "api/server/index.js"],
     "api/server/index.spec.js": ["api/server/index.js", "api/server/experimental.js"],
+    "api/server/middleware/accessResources/canAccessResource.model.spec.js": [
+      "formal/authz/vectors/"
+    ],
     "api/server/persistence.spec.js": ["api/server/index.js", "api/server/experimental.js"],
     "api/server/routes/agents/__tests__/openapi.contract.spec.js": [
       "packages/api/openapi/agents.openapi.json"
@@ -28,10 +31,6 @@
       "client/src/components/Chat/Presentation.tsx",
       "client/src/routes/ShareRoute.tsx",
       "client/src/routes/Search.tsx"
-    ],
-    "client/src/__tests__/messageContentCascade.spec.ts": [
-      "client/src/style.css",
-      "packages/client/src/theme/parts.css"
     ],
     "client/src/__tests__/loadingCanvas.spec.ts": ["client/index.html"],
     "client/src/__tests__/loadingSpinner.spec.tsx": ["client/index.html"],
@@ -59,11 +58,20 @@
       "package-lock.json"
     ],
     "client/src/utils/__tests__/mcpSandbox.spec.ts": ["client/public/mcp-sandbox.html"],
+    "packages/api/src/acl/bits.test.ts": [
+      "api/",
+      "packages/api/src/",
+      "packages/data-schemas/src/"
+    ],
     "packages/api/src/admin/meta.spec.ts": ["packages/data-provider/package.json"],
     "packages/api/src/admin/secrets.runtime.spec.ts": [
       "packages/api/src/app/",
       "packages/api/src/langfuse/utils.ts",
       "packages/api/src/web/web.ts"
+    ],
+    "packages/api/src/agents/events/boundary.spec.ts": [
+      "packages/api/src/admin/connections.ts",
+      "packages/api/src/agents/events/"
     ],
     "packages/api/src/agents/tools.spec.ts": ["e2e/setup/fake-model.js"],
     "packages/api/src/channels/deployment.spec.ts": [".env.example"],
@@ -73,6 +81,7 @@
     "packages/api/src/files/documents/libreoffice.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/spreadsheet.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/mcp/__tests__/sandbox.test.ts": ["client/public/mcp-sandbox.html"],
+    "packages/api/src/shared-links/access.model.test.ts": ["formal/authz/vectors/"],
     "packages/client/src/components/Progress.spec.tsx": ["packages/client/src/theme/tokens.css"],
     "packages/client/src/components/SegmentedMeter.spec.tsx": [
       "packages/client/src/theme/tokens.css"
@@ -89,6 +98,10 @@
       "client/src/main.jsx"
     ],
     "packages/client/src/theme/defaults.spec.ts": ["packages/client/src/theme/defaults.css"],
+    "packages/client/src/theme/prose.spec.ts": [
+      "client/src/style.css",
+      "packages/client/src/theme/"
+    ],
     "packages/client/src/theme/parts.spec.ts": [
       "client/src/style.css",
       "packages/client/src/theme/parts.css",
@@ -109,7 +122,8 @@
     "packages/client/src/theme/semanticTokens.spec.ts": [
       "client/src/style.css",
       "packages/client/src/components/",
-      "packages/client/src/theme/defaults.css"
+      "packages/client/src/theme/defaults.css",
+      "packages/client/src/theme/syntax.css"
     ],
     "packages/client/src/theme/tailwind.spec.js": [
       "client/src/style.css",

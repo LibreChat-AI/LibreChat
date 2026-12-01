@@ -1,0 +1,130 @@
+import type { TMessage } from 'librechat-data-provider';
+import { hasEventOrigin, parseEventOrigin, parsePostedOrigin } from '../origin';
+
+type Row = Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'>;
+
+const detail = {
+  repo: 'acme/widgets',
+  number: 17,
+  actor: 'octocat',
+  url: 'https://github.com/acme/widgets/pull/17#pullrequestreview-1',
+  title: 'Add the widget',
+  text: 'Looks good to me.',
+};
+
+function row(overrides: Partial<Row> = {}, kind = 'subscription'): Row {
+  return {
+    isCreatedByUser: true,
+    trigger: {
+      event: {
+        type: 'github.pull_request_review.submitted',
+        occurredAt: '2025-11-24T16:00:00.000Z',
+      },
+      subject: { kind, id: 'sub_1' },
+      detail,
+    },
+    ...overrides,
+  };
+}
+
+describe('parseEventOrigin', () => {
+  it('reads the event, the pull request, the link and the account', () => {
+    expect(parseEventOrigin(row())).toEqual({
+      type: 'github.pull_request_review.submitted',
+      repo: 'acme/widgets',
+      number: 17,
+      actor: 'octocat',
+      url: 'https://github.com/acme/widgets/pull/17#pullrequestreview-1',
+    });
+  });
+
+  it('carries none of the text the event authors wrote', () => {
+    const origin = parseEventOrigin(row());
+    expect(JSON.stringify(origin)).not.toContain('Add the widget');
+    expect(JSON.stringify(origin)).not.toContain('Looks good');
+  });
+
+  it('counts the events of a turn that answers several, and carries none of their text', () => {
+    const more = [1, 2].map((second) => ({
+      type: 'github.issue_comment.created',
+      occurredAt: `2025-11-24T16:00:0${second}.000Z`,
+      actor: 'mona',
+      text: 'Another comment.',
+    }));
+    const origin = parseEventOrigin(
+      row({ trigger: { ...row().trigger!, detail: { ...detail, more } } }),
+    );
+    expect(origin).toMatchObject({ repo: 'acme/widgets', number: 17, count: 3 });
+    expect(JSON.stringify(origin)).not.toContain('Another comment');
+    expect(JSON.stringify(origin)).not.toContain('mona');
+  });
+
+  it('counts nothing for a single event', () => {
+    expect(parseEventOrigin(row())).not.toHaveProperty('count');
+    const empty = row({ trigger: { ...row().trigger!, detail: { ...detail, more: [] } } });
+    expect(parseEventOrigin(empty)).not.toHaveProperty('count');
+  });
+
+  it('links only a plain web address', () => {
+    const unsafe = row({
+      trigger: { ...row().trigger!, detail: { ...detail, url: 'javascript:alert(1)' } },
+    });
+    expect(parseEventOrigin(unsafe)).not.toHaveProperty('url');
+  });
+
+  it('is null for a message an event subscription did not start', () => {
+    expect(parseEventOrigin(undefined)).toBeNull();
+    expect(parseEventOrigin(row({ isCreatedByUser: false }))).toBeNull();
+    expect(parseEventOrigin(row({ isUserSubmitted: true }))).toBeNull();
+    expect(parseEventOrigin(row({}, 'schedule'))).toBeNull();
+    expect(parseEventOrigin(row({ trigger: { ...row().trigger!, detail: undefined } }))).toBeNull();
+    expect(parseEventOrigin({ isCreatedByUser: true })).toBeNull();
+  });
+});
+
+describe('parsePostedOrigin', () => {
+  const posted = (
+    notice: { kind?: string; text?: string; bytes?: number },
+    overrides: Partial<Row> = {},
+    kind = 'subscription',
+  ): Row => ({
+    isCreatedByUser: true,
+    trigger: {
+      event: { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' },
+      subject: { kind, id: 'sub_1' },
+      notice,
+    },
+    ...overrides,
+  });
+
+  it("names the event's type and the sender's own name for it", () => {
+    expect(parsePostedOrigin(posted({ kind: 'invoice.paid', text: 'BODY', bytes: 4 }))).toEqual({
+      type: 'webhook.received',
+      kind: 'invoice.paid',
+    });
+    expect(parsePostedOrigin(posted({ bytes: 4 }))).toEqual({ type: 'webhook.received' });
+  });
+
+  it('has none for a message a subscription did not start, or one about a pull request', () => {
+    expect(parsePostedOrigin(undefined)).toBeNull();
+    expect(parsePostedOrigin(posted({ bytes: 1 }, { isCreatedByUser: false }))).toBeNull();
+    expect(parsePostedOrigin(posted({ bytes: 1 }, { isUserSubmitted: true }))).toBeNull();
+    expect(parsePostedOrigin(posted({ bytes: 1 }, {}, 'schedule'))).toBeNull();
+    expect(parsePostedOrigin(row())).toBeNull();
+    // A turn about a pull request shows that origin, even beside a notice.
+    const both = row();
+    expect(
+      parsePostedOrigin({ ...both, trigger: { ...both.trigger!, notice: { bytes: 1 } } }),
+    ).toBeNull();
+  });
+});
+
+describe('hasEventOrigin', () => {
+  it('holds for a turn about a pull request or about no item, and for nothing else', () => {
+    expect(hasEventOrigin(row())).toBe(true);
+    const event = { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' };
+    expect(hasEventOrigin({ trigger: { event, notice: { bytes: 0 } } })).toBe(true);
+    expect(hasEventOrigin({ trigger: { event } })).toBe(false);
+    expect(hasEventOrigin({})).toBe(false);
+  });
+});

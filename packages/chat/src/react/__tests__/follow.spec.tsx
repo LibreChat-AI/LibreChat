@@ -9,7 +9,7 @@ import type { ReactNode } from 'react';
 import type { ChatStream, ChatTransport, ChatStreamStatus } from '../../core';
 import type { FollowChatOptions } from '../follow';
 import { MAX_RETRIES, getReconnectDelay } from '../../core';
-import { useFollowChat } from '../follow';
+import { ABSENT_RETRIES, useFollowChat } from '../follow';
 
 type TestStream = ChatStream & { push(event: ChatEvent): void; closed: boolean };
 
@@ -208,6 +208,99 @@ describe('useFollowChat', () => {
     expect(textOf(result.current.messages)).toEqual(['Hello, stored']);
   });
 
+  it('says when the list is settled: after a read, and with the frame a generation ended on', async () => {
+    const { transport, streams, setStatus } = createTransport(running);
+    const onSettled = jest.fn();
+    /** What the list held each time, to show it is told after the rows are in, not before. */
+    const held: Array<string[]> = [];
+    const { result, loadMessages } = setup({
+      transport,
+      beside: {
+        onSettled: (frame) => {
+          held.push(result.current.chat?.messages.map((message) => message.messageId) ?? []);
+          onSettled(frame);
+        },
+      },
+    });
+    await waitFor(() => expect(streams).toHaveLength(1));
+
+    /** The stored rows it opened with: no generation has ended yet, so no frame. */
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onSettled).toHaveBeenLastCalledWith(undefined);
+    expect(held[0]).toEqual(['task-1:user']);
+
+    act(() => streams[0].push(snapshot('Hel')));
+    await settle();
+    loadMessages.mockResolvedValue([brief, answer('Hello, stored')]);
+    setStatus(idle);
+    const ending = final('Hello');
+    act(() => streams[0].push(ending));
+    await waitFor(() => expect(loadMessages).toHaveBeenCalledTimes(2));
+    await settle();
+
+    /** Once the stored rows are read back, with the frame the generation ended on. */
+    expect(onSettled).toHaveBeenCalledTimes(2);
+    expect(onSettled).toHaveBeenLastCalledWith((ending as { data: unknown }).data);
+    expect(held[1]).toEqual(['task-1:user', 'task-1:assistant']);
+  });
+
+  it('says a turn to a screen reader: started, still being written, done, and what it says', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const announce = jest.fn();
+    const { transport, streams } = createTransport(running);
+    setup({ transport, beside: { announce } });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const step = (): ChatEvent =>
+      ({
+        type: 'step',
+        data: {
+          event: StepEvents.ON_RUN_STEP,
+          data: {
+            id: 's0',
+            runId: 'task-1:assistant',
+            index: 0,
+            type: StepTypes.MESSAGE_CREATION,
+            stepDetails: {
+              type: StepTypes.MESSAGE_CREATION,
+              message_creation: { message_id: 's0' },
+            },
+            usage: null,
+          },
+        },
+      }) as ChatEvent;
+
+    act(() =>
+      streams[0].push({
+        type: 'created',
+        data: {
+          created: true,
+          message: brief,
+          turn: { responseMessageId: 'task-1:assistant' },
+        },
+      } as ChatEvent),
+    );
+    await settle();
+    expect(announce.mock.calls).toEqual([[{ message: 'start', isStatus: true }]]);
+
+    /** Soon after the start nothing more is said; later, that the reply is still being written. */
+    act(() => streams[0].push(step()));
+    await settle();
+    expect(announce).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(1_008_000);
+    act(() => streams[0].push(token('Hel')));
+    act(() => streams[0].push(token('lo')));
+    await settle();
+    expect(announce.mock.calls.slice(1)).toEqual([[{ message: 'composing', isStatus: true }]]);
+
+    act(() => streams[0].push(final('Hello')));
+    await settle();
+    expect(announce.mock.calls.slice(2)).toEqual([
+      [{ message: 'end', isStatus: true }],
+      [{ message: 'Hello' }],
+    ]);
+    clock.mockRestore();
+  });
+
   it('reads again when the generation ended between the status answer and the attach', async () => {
     const { transport } = createTransport(running);
     (transport.reconnectToStream as jest.Mock).mockResolvedValue(null);
@@ -263,7 +356,7 @@ describe('useFollowChat', () => {
     expect(result.current.isUnattached).toBe(false);
   });
 
-  it('says a run the caller knows of has no stream only once an attachment found none', async () => {
+  it('says a run the caller knows of has no stream only after looking for it again', async () => {
     const { transport } = createTransport(idle);
     let release: (messages: TMessage[]) => void = () => undefined;
     const loadMessages = jest.fn(
@@ -277,10 +370,47 @@ describe('useFollowChat', () => {
     expect(result.current.isUnattached).toBe(false);
 
     loadMessages.mockResolvedValue([brief]);
-    await act(async () => release([brief]));
+    jest.useFakeTimers();
+    try {
+      await act(async () => {
+        release([brief]);
+        await jest.advanceTimersByTimeAsync(getReconnectDelay(1));
+      });
+      /** Not found once is not yet nothing to attach to. */
+      expect(result.current.isUnattached).toBe(false);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(60_000);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
     await waitFor(() => expect(result.current.isUnattached).toBe(true));
     expect(result.current.isFollowing).toBe(false);
-    expect(transport.reconnectToStream).toHaveBeenCalledTimes(1);
+    expect(transport.reconnectToStream).toHaveBeenCalledTimes(1 + ABSENT_RETRIES);
+  });
+
+  it('follows a run whose stream opens a moment after the caller learns of it', async () => {
+    const { transport, streams, setStatus } = createTransport(idle);
+    const { result } = setup({ transport, live: true });
+    await waitFor(() => expect(transport.reconnectToStream).toHaveBeenCalledTimes(1));
+    expect(streams).toHaveLength(0);
+
+    /** The run was announced first; its generation opens now. */
+    setStatus(running);
+    jest.useFakeTimers();
+    try {
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(getReconnectDelay(1));
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => streams[0].push(snapshot('Late start')));
+    await settle();
+
+    expect(textOf(result.current.messages)).toEqual(['Late start']);
+    expect(result.current.isUnattached).toBe(false);
   });
 
   it('says the stream is gone once a dropped one could not be attached again', async () => {
@@ -527,6 +657,31 @@ describe('useFollowChat', () => {
     expect(streams).toHaveLength(1);
   });
 
+  it("hands what the stream changes beside the list to the caller's handlers, as they are now", async () => {
+    const { transport, streams } = createTransport(running);
+    const first = jest.fn();
+    const second = jest.fn();
+    const { rerender, loadMessages } = setup({ transport, beside: { onAttachment: first } });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => streams[0].push(snapshot('Partial')));
+    await settle();
+
+    const file = { messageId: 'task-1:assistant', file_id: 'file-1', filename: 'chart.png' };
+    act(() => streams[0].push({ type: 'attachment', data: file } as ChatEvent));
+    await settle();
+    expect(first).toHaveBeenCalledWith(expect.objectContaining({ data: file }));
+
+    rerender({ id: 'thread-1', transport, loadMessages, beside: { onAttachment: second } });
+    act(() =>
+      streams[0].push({ type: 'attachment', data: { ...file, file_id: 'file-2' } } as ChatEvent),
+    );
+    await settle();
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ file_id: 'file-2' }) }),
+    );
+  });
+
   it('leaves the conversation it was following when the id changes', async () => {
     const { transport, streams } = createTransport(running);
     const { result, rerender, loadMessages } = setup({ transport });
@@ -577,5 +732,160 @@ describe('useFollowChat', () => {
 
     expect(result.current.error).toBeInstanceOf(Error);
     expect(result.current.isLoadError).toBe(false);
+  });
+
+  describe('a conversation read a page at a time', () => {
+    const row = (index: number): TMessage => ({
+      messageId: `row-${index}`,
+      conversationId: 'thread-1',
+      parentMessageId: index === 0 ? (Constants.NO_PARENT as string) : `row-${index - 1}`,
+      isCreatedByUser: index % 2 === 0,
+      text: `Row ${index}`,
+    });
+    const rows = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, offset) => row(from + offset));
+    const ids = (messages: TMessage[]) => messages.map((message) => message.messageId);
+    /** A store of ten rows that serves the newest four, then four before a cursor, and so on. */
+    const paged = (stored: TMessage[] = rows(0, 9)) =>
+      jest.fn(async (cursor?: string) => {
+        const end = cursor == null ? stored.length : Number(cursor);
+        const start = Math.max(0, end - 4);
+        return { messages: stored.slice(start, end), earlier: start > 0 ? String(start) : null };
+      });
+
+    it('shows the newest page and says older rows exist', async () => {
+      const { transport } = createTransport(idle);
+      const loadMessages = paged();
+      const { result } = setup({ transport, loadMessages });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      expect(ids(result.current.messages)).toEqual(ids(rows(6, 9)));
+      expect(result.current.hasEarlier).toBe(true);
+      expect(loadMessages).toHaveBeenCalledWith();
+    });
+
+    it('puts each earlier page ahead of the list until the first row is in', async () => {
+      const { transport } = createTransport(idle);
+      const loadMessages = paged();
+      const { result } = setup({ transport, loadMessages });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      act(() => result.current.loadEarlier());
+      expect(result.current.isLoadingEarlier).toBe(true);
+      await waitFor(() => expect(ids(result.current.messages)).toEqual(ids(rows(2, 9))));
+      expect(loadMessages).toHaveBeenLastCalledWith('6');
+      expect(result.current.isLoadingEarlier).toBe(false);
+      expect(result.current.hasEarlier).toBe(true);
+
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(ids(result.current.messages)).toEqual(ids(rows(0, 9))));
+      expect(result.current.hasEarlier).toBe(false);
+
+      /** Nothing is before the first row, so nothing more is read. */
+      act(() => result.current.loadEarlier());
+      await settle();
+      expect(loadMessages).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps the earlier rows it paged back to when the newest page is read again', async () => {
+      const { transport, streams, setStatus } = createTransport(idle);
+      const stored = rows(0, 9);
+      const loadMessages = paged(stored);
+      const { result, rerender } = setup({ transport, loadMessages });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(result.current.messages).toHaveLength(8));
+
+      /** A run adds a row and ends; the newest page now starts one row later. */
+      stored.push(row(10));
+      setStatus(running);
+      rerender({ id: 'thread-1', transport, loadMessages, live: true });
+      await waitFor(() => expect(streams).toHaveLength(1));
+      setStatus(idle);
+      act(() =>
+        streams[0].push({
+          type: 'final',
+          data: {
+            final: true,
+            conversation: { conversationId: 'thread-1' },
+            requestMessage: row(9),
+            responseMessage: row(10),
+          },
+        } as ChatEvent),
+      );
+
+      await waitFor(() => expect(ids(result.current.messages)).toEqual(ids(rows(2, 10))));
+      /** Still two rows short of the start, and the cursor for them still stands. */
+      expect(result.current.hasEarlier).toBe(true);
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(ids(result.current.messages)).toEqual(ids(rows(0, 10))));
+    });
+
+    it('starts over from a newest page that does not join the rows it holds', async () => {
+      const { transport } = createTransport(idle);
+      const stored = rows(0, 9);
+      const loadMessages = paged(stored);
+      const { result } = setup({ transport, loadMessages });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(result.current.messages).toHaveLength(8));
+
+      /** More than a page was written since: what is held ends before the new page begins. */
+      stored.push(...rows(10, 19));
+      act(() => result.current.retry());
+
+      await waitFor(() => expect(ids(result.current.messages)).toEqual(ids(rows(16, 19))));
+      /** No silent gap: the rows between are older rows still to be read. */
+      expect(result.current.hasEarlier).toBe(true);
+    });
+
+    it('offers the earlier rows again to a follower that starts on rows another one left', async () => {
+      const { transport } = createTransport(idle);
+      const loadMessages = paged();
+      const { result } = setup({ transport, loadMessages });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(result.current.messages).toHaveLength(8));
+
+      /** A new follower of the same conversation: the cache still holds those eight rows. */
+      act(() => result.current.retry());
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      /** It knows where its own page begins, not where the rows it inherited did. */
+      await waitFor(() => expect(ids(result.current.messages)).toEqual(ids(rows(6, 9))));
+      expect(result.current.hasEarlier).toBe(true);
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(ids(result.current.messages)).toEqual(ids(rows(2, 9))));
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(ids(result.current.messages)).toEqual(ids(rows(0, 9))));
+      expect(result.current.hasEarlier).toBe(false);
+    });
+
+    it('says when an earlier page could not be read, and reads it when asked again', async () => {
+      const { transport } = createTransport(idle);
+      const loadMessages = paged();
+      const { result } = setup({ transport, loadMessages });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      loadMessages.mockRejectedValueOnce(new Error('offline'));
+
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(result.current.isEarlierError).toBe(true));
+      expect(result.current.isLoadingEarlier).toBe(false);
+      expect(result.current.hasEarlier).toBe(true);
+      expect(ids(result.current.messages)).toEqual(ids(rows(6, 9)));
+
+      act(() => result.current.loadEarlier());
+      await waitFor(() => expect(ids(result.current.messages)).toEqual(ids(rows(2, 9))));
+      expect(result.current.isEarlierError).toBe(false);
+    });
+
+    it('takes a plain list as the whole conversation', async () => {
+      const { transport } = createTransport(idle);
+      const { result } = setup({ transport, loadMessages: jest.fn(async () => rows(0, 3)) });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      expect(ids(result.current.messages)).toEqual(ids(rows(0, 3)));
+      expect(result.current.hasEarlier).toBe(false);
+    });
   });
 });

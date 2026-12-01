@@ -2,13 +2,18 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { useSearchParams, useParams, useNavigate } from 'react-router-dom';
 import type t from 'librechat-data-provider';
+import {
+  useGetStartupConfig,
+  useGetEndpointsQuery,
+  useGetAgentCategoriesQuery,
+} from '~/data-provider';
 import { useAgentOfficialStatus, useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
-import { useGetEndpointsQuery, useGetAgentCategoriesQuery } from '~/data-provider';
 import SortDropdown, { SORT_OPTIONS, DEFAULT_SORT_OPTION } from './SortDropdown';
 import MarketplaceAdminSettings from './MarketplaceAdminSettings';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import OfficialAgentsFilter from './OfficialAgentsFilter';
+import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import { SidePanelGroup } from '~/components/SidePanel';
 import MineFilterToggle from './MineFilterToggle';
 import CategoryTabs from './CategoryTabs';
@@ -38,7 +43,10 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
   /** A shared `?is_official=true` link keeps nothing filtered once the feature is off. */
   const official = officialStatusEnabled && searchParams.get('is_official') === 'true';
 
-  useDocumentTitle(`${localize('com_agents_marketplace')} | LibreChat`);
+  const { data: config } = useGetStartupConfig();
+  useDocumentTitle(
+    `${localize('com_agents_marketplace')} | ${config?.appTitle || DEFAULT_APP_TITLE}`,
+  );
   useGetEndpointsQuery();
   const categoriesQuery = useGetAgentCategoriesQuery({
     staleTime: 1000 * 60 * 15,

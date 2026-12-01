@@ -48,7 +48,8 @@ export type SubagentTaskContent = {
   isError: boolean;
   /** The task predates content recovery, so there is nothing to retry. */
   isUnavailable: boolean;
-  refetch: () => void;
+  /** Reads the content again, settling once that read has. */
+  refetch: () => Promise<void>;
 };
 
 /** A child thread's durable view, read through the parent conversation. */
@@ -109,6 +110,11 @@ export type SubagentNavigation = {
   openConversation: (conversation: TConversation) => void;
   /** Opens a conversation by id. */
   openConversationId: (conversationId: string) => void;
+  /**
+   * Opens a conversation beside the one on screen, with words the reader wrote for it as its
+   * next turn. Absent where the app has no place beside the conversation, or keeps it closed.
+   */
+  openBeside?: (conversation: TConversation, text?: string) => void;
 };
 
 /**
@@ -208,7 +214,7 @@ const idleControl: SubagentRetainedControl = {
 const idleContent: SubagentTaskContent = {
   isError: false,
   isUnavailable: false,
-  refetch: () => undefined,
+  refetch: () => Promise.resolve(),
 };
 
 const idleThread: SubagentThreadRead = {

@@ -4,8 +4,10 @@ import { useLocalize } from '@librechat/client';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactElement, RefObject } from 'react';
 import { hasRevealSuccessor, buildRevealedMessage } from '../../react/steering/useQueuedTurnReveal';
+import { renderMessageIcon as defaultRenderMessageIcon } from '../icons/MessageIcon';
 import { getHeaderPrefixForScreenReader, getMessageAriaLabel } from './labels';
 import { useQueuedTurnPortal } from '../composer/steering/QueuedTurnPortal';
+import { renderMarkdown as defaultRenderMarkdown } from '../renderers';
 import { revealedQueuedTurnFamily } from '../../react/steer/rows';
 import { useMessagesHost } from '../../react/messages/host';
 import { useChatContext } from '../../react/chat/context';
@@ -41,8 +43,12 @@ export default function PendingTurn({
   const localize = useLocalize();
   const { conversation, latestMessageId } = useChatContext();
   const conversationId = conversation?.conversationId ?? '';
-  const { useUser, useUserTextPreferences, renderMarkdown } = useMessagePartsHost();
-  const renderMessageIcon = useMessagesHost().renderMessageIcon;
+  const {
+    useUser,
+    useUserTextPreferences,
+    renderMarkdown = defaultRenderMarkdown,
+  } = useMessagePartsHost();
+  const { renderMessageIcon = defaultRenderMessageIcon } = useMessagesHost();
   const user = useUser();
   const { usernameDisplay, enableUserMsgMarkdown } = useUserTextPreferences();
   const reveal = useAtomValue(revealedQueuedTurnFamily(conversationId));

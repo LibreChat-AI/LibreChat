@@ -4,6 +4,7 @@ import type { LeaseHarness } from '~/contracts/lease';
 import { createResourceLockModel } from '~/models/resourceLock';
 import { describeLeaseConformance } from '~/contracts/lease';
 import { createResourceLockMethods } from './resourceLock';
+import logger from '~/config/winston';
 
 const instances = Array.from({ length: 3 }, () => new mongoose.Mongoose());
 const models = instances.map((instance) => {
@@ -12,6 +13,8 @@ const models = instances.map((instance) => {
   return createResourceLockModel(instance);
 });
 let server: MongoMemoryServer;
+let time: Date;
+const readTime = async () => time;
 
 const harness: LeaseHarness = {
   name: 'mongoose',
@@ -20,9 +23,9 @@ const harness: LeaseHarness = {
     await Promise.all(instances.map((instance) => instance.connect(server.getUri())));
     await models[0].createIndexes();
     return [
-      createResourceLockMethods(instances[0]),
-      createResourceLockMethods(instances[1]),
-      createResourceLockMethods(instances[2]),
+      createResourceLockMethods(instances[0], readTime),
+      createResourceLockMethods(instances[1], readTime),
+      createResourceLockMethods(instances[2], readTime),
     ];
   },
   async teardown() {
@@ -37,22 +40,7 @@ const harness: LeaseHarness = {
     await models[0].deleteMany({});
   },
   setTime(now) {
-    // Freeze Date only. Mongo's network, readiness deadlines, and cleanup timers stay real.
-    jest.useFakeTimers({
-      doNotFake: [
-        'hrtime',
-        'nextTick',
-        'performance',
-        'queueMicrotask',
-        'setImmediate',
-        'clearImmediate',
-        'setTimeout',
-        'clearTimeout',
-        'setInterval',
-        'clearInterval',
-      ],
-    });
-    jest.setSystemTime(now);
+    time = now;
   },
   async seed(record) {
     await models[0].create(record);
@@ -82,6 +70,37 @@ describe('resource lease Mongo adapter', () => {
   afterAll(() => harness.teardown());
   beforeEach(() => harness.reset());
 
+  it('honors stored legacy expiry and dates new leases from the database @scenario:database-clock', async () => {
+    const methods = createResourceLockMethods(instances[0]);
+    const clock = () => instances[0].connection.db!.command({ hello: 1 });
+    const before = (await clock()).localTime as Date;
+    const legacy = { key: 'legacy', ownerId: 'old', expiresAt: new Date(+before + 60_000) };
+    await harness.seed(legacy);
+    jest.useFakeTimers({
+      now: new Date('2100-01-01'),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+      ],
+    });
+    const lock = { key: 'current', ownerId: 'new', ttlMs: 30_000 };
+    expect(await methods.acquireResourceLock(lock)).toBe(true);
+    expect(await methods.renewResourceLock(lock)).toBe(true);
+    expect(await methods.acquireResourceLock({ ...lock, key: legacy.key })).toBe(false);
+    expect(await harness.read(legacy.key)).toEqual(legacy);
+    const expiry = (await harness.read(lock.key))!.expiresAt.getTime();
+    expect(expiry).toBeGreaterThanOrEqual(+before + lock.ttlMs);
+    expect(expiry).toBeLessThanOrEqual(+(await clock()).localTime + lock.ttlMs);
+  });
+
   it('enforces unique keys and retains TTL cleanup configuration', async () => {
     const record = { key: 'unique', ownerId: 'a', expiresAt: new Date('2100-01-01') };
     await models[0].create(record);
@@ -97,7 +116,7 @@ describe('resource lease Mongo adapter', () => {
   });
 
   it('propagates an expired-takeover driver failure without replacing the owner', async () => {
-    const methods = createResourceLockMethods(instances[0]);
+    const methods = createResourceLockMethods(instances[0], readTime);
     const record = { key: 'takeover', ownerId: 'a', expiresAt: new Date('2100-01-01') };
     await harness.seed(record);
     harness.setTime(record.expiresAt);
@@ -171,8 +190,13 @@ describe('resource lease Mongo adapter', () => {
     const lock = { key: 'peer-build', ownerId: 'a', ttlMs: 30_000, readyWaitMs: 25 };
     try {
       const attempt = methods.acquireResourceLock(lock);
-      await jest.advanceTimersByTimeAsync(25);
-      expect(await attempt).toBe(false);
+      await Promise.all([
+        expect(attempt).rejects.toMatchObject({
+          code: 'RESOURCE_LOCK_INDEXES_NOT_READY',
+          waitMs: 25,
+        }),
+        jest.advanceTimersByTimeAsync(25),
+      ]);
       // The retry helper polls every five seconds; the second conflict is past the lease deadline.
       await jest.advanceTimersByTimeAsync(5_000);
       expect(build).toHaveBeenCalledTimes(2);
@@ -181,11 +205,11 @@ describe('resource lease Mongo adapter', () => {
       jest.useRealTimers();
     }
     expect(await harness.read(lock.key)).toBeNull();
-    expect(await methods.acquireResourceLock(lock)).toBe(true);
+    expect(await methods.acquireResourceLock({ ...lock, readyWaitMs: 2_000 })).toBe(true);
     expect(build).toHaveBeenCalledTimes(3);
   });
 
-  it('returns false at the readiness deadline without writing, then can acquire after readiness', async () => {
+  it('reports a readiness timeout without writing, then can acquire after readiness', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     let finish!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -194,17 +218,30 @@ describe('resource lease Mongo adapter', () => {
     jest.spyOn(models[0], 'createIndexes').mockReturnValueOnce(gate);
     const methods = createResourceLockMethods(instances[0]);
     const lock = { key: 'deadline', ownerId: 'a', ttlMs: 30_000, readyWaitMs: 25 };
+    const log = jest.spyOn(logger, 'error');
+    const insert = jest.spyOn(models[0].collection, 'insertOne');
     const attempt = methods.acquireResourceLock(lock);
+    let settled = false;
+    const settle = () => {
+      settled = true;
+    };
+    void attempt.then(settle, settle);
     try {
       await jest.advanceTimersByTimeAsync(24);
-      let settled = false;
-      void attempt.then(() => {
-        settled = true;
-      });
-      await Promise.resolve();
       expect(settled).toBe(false);
-      await jest.advanceTimersByTimeAsync(1);
-      expect(await attempt).toBe(false);
+      await Promise.all([
+        expect(attempt).rejects.toMatchObject({
+          code: 'RESOURCE_LOCK_INDEXES_NOT_READY',
+          waitMs: 25,
+        }),
+        jest.advanceTimersByTimeAsync(1),
+      ]);
+      expect(insert).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('25ms'), {
+        code: 'RESOURCE_LOCK_INDEXES_NOT_READY',
+        waitMs: 25,
+      });
+      expect(jest.getTimerCount()).toBe(0);
     } finally {
       finish();
       jest.useRealTimers();
@@ -213,23 +250,38 @@ describe('resource lease Mongo adapter', () => {
     expect(await methods.acquireResourceLock(lock)).toBe(true);
   });
 
-  it('caps the readiness wait at two seconds even when the caller asks for longer', async () => {
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-    let finish!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    jest.spyOn(models[0], 'createIndexes').mockReturnValueOnce(gate);
-    const methods = createResourceLockMethods(instances[0]);
-    const lock = { key: 'bounded', ownerId: 'a', ttlMs: 30_000, readyWaitMs: 60_000 };
-    try {
-      const attempt = methods.acquireResourceLock(lock);
-      await jest.advanceTimersByTimeAsync(2_000);
-      expect(await attempt).toBe(false);
-    } finally {
-      finish();
-      jest.useRealTimers();
-    }
-    expect(await harness.read(lock.key)).toBeNull();
-  });
+  it.each([undefined, 4_000])(
+    '@scenario:index-wait caps readiness at the configured or default deadline (%s)',
+    async (indexBuildWaitMs) => {
+      const expected = indexBuildWaitMs ?? 2_000;
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      jest.spyOn(models[0], 'createIndexes').mockReturnValueOnce(gate);
+      const methods = createResourceLockMethods(instances[0]);
+      const lock = {
+        key: 'bounded',
+        ownerId: 'a',
+        ttlMs: 30_000,
+        readyWaitMs: 60_000,
+        indexBuildWaitMs,
+      };
+      try {
+        const attempt = methods.acquireResourceLock(lock);
+        await Promise.all([
+          expect(attempt).rejects.toMatchObject({
+            code: 'RESOURCE_LOCK_INDEXES_NOT_READY',
+            waitMs: expected,
+          }),
+          jest.advanceTimersByTimeAsync(expected),
+        ]);
+      } finally {
+        finish();
+        jest.useRealTimers();
+      }
+      expect(await harness.read(lock.key)).toBeNull();
+    },
+  );
 });
