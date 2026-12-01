@@ -383,7 +383,13 @@ test('the keyboard adds a turn from the gap and deletes it from the row @scenari
   await open(page);
   await enterPlayground(page);
   const add = messagesView(page).locator('[id^="playground-add-"]').last();
-  await add.focus();
+  await messagesView(page)
+    .locator('.message-render')
+    .last()
+    .getByRole('button', { name: 'Delete message' })
+    .focus();
+  await page.keyboard.press('Tab');
+  await expect(add).toBeFocused();
   await expect(add.locator('xpath=..')).toHaveCSS('opacity', '1');
   await page.keyboard.press('Enter');
   const editor = page.getByRole('form', { name: 'Add message' });
@@ -406,6 +412,10 @@ test('the add control hides again after Cancel once the pointer leaves @scenario
   page,
 }) => {
   await open(page);
+  test.skip(
+    await page.evaluate(() => matchMedia('(hover: none)').matches),
+    'A touch screen has no hover to leave',
+  );
   await enterPlayground(page);
   const add = messagesView(page).locator('[id^="playground-add-"]').first();
   const wrapper = add.locator('xpath=..');
@@ -424,6 +434,10 @@ test('the add control hides again after Save once the pointer leaves @scenario:p
   page,
 }) => {
   await open(page);
+  test.skip(
+    await page.evaluate(() => matchMedia('(hover: none)').matches),
+    'A touch screen has no hover to leave',
+  );
   await enterPlayground(page);
   const add = messagesView(page).locator('[id^="playground-add-"]').first();
   await add.click();
