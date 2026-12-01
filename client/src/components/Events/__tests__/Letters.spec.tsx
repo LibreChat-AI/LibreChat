@@ -289,6 +289,53 @@ describe('Letters', () => {
     expect(await screen.findAllByTestId('event-dead-letter')).toHaveLength(10);
   });
 
+  it('keeps a move forward while the page it opens is still being read again', async () => {
+    const first = Array.from({ length: 10 }, (_, index) =>
+      letter({ id: String(index).padStart(24, '0') }),
+    );
+    let total = 11;
+    let release: () => void = () => {};
+    let hold = false;
+    service.getAgentEventDeadLetters.mockImplementation(async (params) => {
+      if (params?.offset === 10) {
+        if (hold) {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return total > 10
+          ? page([letter({ id: 'c'.repeat(24), code: 'SECOND_PAGE' })], total, 10)
+          : page([], total, 10);
+      }
+      return page(first, total, 0);
+    });
+    const { client } = renderLetters();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_next' }));
+    expect(await screen.findByText('SECOND_PAGE')).toBeInTheDocument();
+
+    // The second page empties under the reader, who is sent back to the first.
+    total = 10;
+    await client.invalidateQueries();
+    await waitFor(() =>
+      expect(service.getAgentEventDeadLetters).toHaveBeenLastCalledWith({ limit: 10, offset: 0 }),
+    );
+
+    // The queue grows again; the first page's next read says so.
+    total = 11;
+    await client.invalidateQueries();
+    expect(await screen.findByText('com_ui_events_dead_range:1,10,11')).toBeInTheDocument();
+
+    // Forward again: the cached second page still says 10 while its new read is pending.
+    hold = true;
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_next' }));
+    await waitFor(() =>
+      expect(service.getAgentEventDeadLetters).toHaveBeenLastCalledWith({ limit: 10, offset: 10 }),
+    );
+    release();
+    expect(await screen.findByText('SECOND_PAGE')).toBeInTheDocument();
+    expect(service.getAgentEventDeadLetters).toHaveBeenLastCalledWith({ limit: 10, offset: 10 });
+  });
+
   it('formats when a delivery was given up on with the clock the host passes in', async () => {
     const shown = async (hour12: boolean) => {
       const { unmount } = renderLetters(MANAGE, hour12);

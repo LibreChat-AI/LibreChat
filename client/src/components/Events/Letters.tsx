@@ -44,13 +44,16 @@ export default function Letters({
   const letters = page?.letters ?? [];
 
   // Another reader can requeue or dismiss rows while this page is open, so a refreshed total
-  // can end before this offset; step back to the last page that still holds rows.
+  // can end before this offset; step back to the last page that still holds rows. Only a
+  // finished read of this very page counts: a page kept from before, or a cached total that is
+  // being read again, can be older than the queue and would undo a valid move forward.
+  const settled = page != null && page.offset === offset && !list.isFetching;
   useEffect(() => {
-    if (page == null || offset === 0 || offset < page.total) {
+    if (!settled || page == null || offset === 0 || offset < page.total) {
       return;
     }
     setOffset(Math.max(0, Math.floor((page.total - 1) / PAGE) * PAGE));
-  }, [page, offset]);
+  }, [settled, page, offset]);
 
   if (!access.read) {
     return null;
