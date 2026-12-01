@@ -118,6 +118,14 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
     },
     {
+      path: 'channels/discord/install',
+      lazy: () =>
+        importWithRecovery(() => import('./DiscordInstall')).then((m) => ({
+          Component: m.default,
+        })),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
       path: 'channels/link',
       element: <ChannelLinkRoute />,
       errorElement: <RouteErrorBoundary />,
