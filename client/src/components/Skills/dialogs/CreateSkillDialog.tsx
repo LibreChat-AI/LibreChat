@@ -1,5 +1,5 @@
 import { useForm } from 'react-hook-form';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Input,
   Label,
@@ -62,6 +62,7 @@ export default function CreateSkillDialog({
 }: CreateSkillDialogProps) {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const { search } = useLocation();
   const workspace = useWorkspace();
   const { showToast } = useToastContext();
 
@@ -84,7 +85,7 @@ export default function CreateSkillDialog({
         onCreated(skill);
         return;
       }
-      navigate(skillHref(workspace, skill._id));
+      navigate(skillHref(workspace, skill._id, null, search));
     },
     onError: (error: unknown) => {
       const response = (

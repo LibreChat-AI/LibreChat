@@ -11,6 +11,7 @@ let mockOnError: ((error: unknown) => void) | undefined;
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useNavigate: () => mockNavigate,
+  useLocation: () => ({ search: '' }),
 }));
 
 jest.mock('@librechat/client', () => {

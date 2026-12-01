@@ -1,7 +1,7 @@
 import { memo, useState, useMemo, useCallback } from 'react';
 import { FixedSizeTree } from 'react-vtree';
-import { useNavigate } from 'react-router-dom';
 import { useRemScale } from '@librechat/client';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ScrollText, ChevronDown, ChevronRight, Folder, Pin } from 'lucide-react';
 import type { FixedSizeNodeData, TreeWalkerValue, TreeWalker } from 'react-vtree';
 import type { TSkillSummary, TSkillFile } from 'librechat-data-provider';
@@ -222,6 +222,7 @@ function SkillListItem({
   onToggleExpand,
 }: SkillListItemProps) {
   const navigate = useNavigate();
+  const { search } = useLocation();
   const localize = useLocalize();
 
   // Fetch files for active skill (always, since cached fileCount may be stale)
@@ -234,11 +235,11 @@ function SkillListItem({
   const expanded = hasFiles && isExpanded;
 
   const handleSkillClick = useCallback(() => {
-    navigate(skillHref(false, skill._id), { replace: true });
+    navigate(skillHref(false, skill._id, null, search), { replace: true });
     if (hasFiles && !isExpanded) {
       onToggleExpand(skill._id);
     }
-  }, [navigate, skill._id, hasFiles, isExpanded, onToggleExpand]);
+  }, [navigate, search, skill._id, hasFiles, isExpanded, onToggleExpand]);
 
   const handleChevronClick = useCallback(
     (e: React.MouseEvent) => {
@@ -250,9 +251,9 @@ function SkillListItem({
 
   const handleFileClick = useCallback(
     (path: string) => {
-      navigate(skillHref(false, skill._id, path), { replace: true });
+      navigate(skillHref(false, skill._id, path, search), { replace: true });
     },
-    [navigate, skill._id],
+    [navigate, search, skill._id],
   );
 
   return (

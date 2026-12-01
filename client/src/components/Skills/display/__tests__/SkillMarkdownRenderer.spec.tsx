@@ -59,7 +59,7 @@ describe('SkillMarkdownRenderer', () => {
     );
     expect(screen.getByRole('link', { name: 'encoded' })).toHaveAttribute(
       'href',
-      '/skills/skill-id?skill=skill-id&file=references%2Fsource%20selection.md#details',
+      '/skills/skill-id?skill=skill-id&file=references%2Fsource+selection.md#details',
     );
   });
 

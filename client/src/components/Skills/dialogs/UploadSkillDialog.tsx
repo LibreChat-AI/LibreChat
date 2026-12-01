@@ -1,6 +1,6 @@
 import { useRef, useCallback, useState } from 'react';
 import { Upload } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { OGDialog, OGDialogContent, Spinner, useToastContext } from '@librechat/client';
 import {
   megabyte,
@@ -90,6 +90,7 @@ function failureHeadingKey(code: ImportFailure['code']): TranslationKeys {
 export default function UploadSkillDialog({ isOpen, setIsOpen }: UploadSkillDialogProps) {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const { search } = useLocation();
   const workspace = useWorkspace();
   const { showToast } = useToastContext();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -127,7 +128,7 @@ export default function UploadSkillDialog({ isOpen, setIsOpen }: UploadSkillDial
       setFailure(null);
       showToast({ status: 'success', message: localize('com_ui_skill_created') });
       setIsOpen(false);
-      navigate(skillHref(workspace, skill._id));
+      navigate(skillHref(workspace, skill._id, null, search));
     },
     onError: (error: unknown) => {
       if (requestSessionRef.current !== dialogSessionRef.current) {

@@ -1,5 +1,6 @@
 import { InvocationMode } from 'librechat-data-provider';
 import type { TSkill } from 'librechat-data-provider';
+import { promptHref } from '~/components/Prompts/utils/links';
 import { skillHref } from '~/components/Skills/utils/links';
 import { modeOf, toPayload, toValues } from '../values';
 
@@ -57,5 +58,13 @@ describe('skillHref', () => {
     expect(skillHref(true, 'a b')).toBe('/workspace/skills?skill=a%20b');
     expect(skillHref(true, 'x', 'r/f.md')).toBe('/workspace/skills?skill=x&file=r%2Ff.md');
     expect(skillHref(false, 'x', 'r/f.md')).toBe('?skill=x&file=r%2Ff.md');
+  });
+
+  it('keeps the chat route search beside the sidebar, replacing only the editor params', () => {
+    expect(skillHref(false, 'x', null, '?projectId=p1&skill=old&file=a.md')).toBe(
+      '?projectId=p1&skill=x',
+    );
+    expect(promptHref(false, 'g1', '?projectId=p1&skill=old')).toBe('?projectId=p1&promptId=g1');
+    expect(promptHref(true, 'g1', '?projectId=p1')).toBe('/workspace/prompts?prompt=g1');
   });
 });

@@ -7,6 +7,7 @@ const mockOnOpenChange = jest.fn();
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useNavigate: () => mockNavigate,
+  useLocation: () => ({ search: '' }),
 }));
 
 /** The dialog is exercised by its own spec; this isolates the wrapper's contract */

@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { promptHref } from '../utils/links';
 import PromptDialog from './PromptDialog';
@@ -12,6 +12,7 @@ interface CreatePromptDialogProps {
  *  prompt once it is created. */
 export default function CreatePromptDialog({ open, onOpenChange }: CreatePromptDialogProps) {
   const navigate = useNavigate();
+  const { search } = useLocation();
   const workspace = useWorkspace();
 
   if (!open) {
@@ -22,7 +23,7 @@ export default function CreatePromptDialog({ open, onOpenChange }: CreatePromptD
       onClose={() => onOpenChange(false)}
       onCreated={(groupId) => {
         onOpenChange(false);
-        navigate(promptHref(workspace, groupId), { replace: !workspace });
+        navigate(promptHref(workspace, groupId, search), { replace: !workspace });
       }}
     />
   );

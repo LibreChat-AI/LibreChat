@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { useNavigate } from 'react-router-dom';
 import { Plus, PenLine, Upload } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { DropdownPopup, TooltipAnchor } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
 import { NEW_SKILL, skillHref } from '~/components/Skills/utils/links';
@@ -12,6 +12,7 @@ import { useLocalize } from '~/hooks';
 export default function CreateSkillMenu() {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const { search } = useLocation();
   const workspace = useWorkspace();
   const [isOpen, setIsOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -22,7 +23,8 @@ export default function CreateSkillMenu() {
     () => [
       {
         label: localize('com_ui_skill_new'),
-        onClick: () => navigate(skillHref(workspace, NEW_SKILL), { replace: !workspace }),
+        onClick: () =>
+          navigate(skillHref(workspace, NEW_SKILL, null, search), { replace: !workspace }),
         icon: <PenLine className="icon-md" aria-hidden="true" />,
       },
       {
@@ -31,7 +33,7 @@ export default function CreateSkillMenu() {
         icon: <Upload className="icon-md" aria-hidden="true" />,
       },
     ],
-    [localize, navigate, workspace],
+    [localize, navigate, search, workspace],
   );
 
   return (

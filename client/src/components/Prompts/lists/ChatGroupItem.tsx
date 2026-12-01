@@ -1,6 +1,6 @@
 import { useState, memo, useRef, useCallback, useId, useMemo } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Ellipsis, Eye, SquarePen, Trash, EarthIcon, User } from 'lucide-react';
 import {
   Label,
@@ -45,6 +45,7 @@ function ChatGroupItem({
   const localize = useLocalize();
   const workspace = useWorkspace();
   const navigate = useNavigate();
+  const { search } = useLocation();
   const [params] = useSearchParams();
   const { user } = useAuthContext();
   const { submitPrompt } = useSubmitMessage();
@@ -103,7 +104,7 @@ function ChatGroupItem({
 
   const onCardClick = useCallback(async () => {
     if (!isChatRoute) {
-      navigate(promptHref(false, group._id ?? ''), { replace: true });
+      navigate(promptHref(false, group._id ?? '', search), { replace: true });
       return;
     }
 
@@ -153,6 +154,7 @@ function ChatGroupItem({
     recordUsage,
     isChatRoute,
     navigate,
+    search,
     isResolving,
     isExternal,
     resolvePromptContent,
@@ -187,7 +189,7 @@ function ChatGroupItem({
     if (canEdit) {
       items.push({
         label: localize('com_ui_edit'),
-        onClick: () => navigate(promptHref(false, group._id ?? ''), { replace: true }),
+        onClick: () => navigate(promptHref(false, group._id ?? '', search), { replace: true }),
         icon: <SquarePen className="icon-sm text-text-primary me-2" aria-hidden="true" />,
       });
     }
@@ -199,7 +201,7 @@ function ChatGroupItem({
       });
     }
     return items;
-  }, [localize, canEdit, canDelete, group._id, navigate]);
+  }, [localize, canEdit, canDelete, group._id, navigate, search]);
 
   return (
     <>

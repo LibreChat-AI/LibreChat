@@ -2,7 +2,7 @@ import { memo, useMemo } from 'react';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import supersub from 'remark-supersub';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import type { AnchorHTMLAttributes } from 'react';
 import type { PluggableList } from 'unified';
@@ -74,6 +74,7 @@ function getSkillFileRoute(
   skillId: string,
   currentFilePath: string,
   href: string,
+  search = '',
 ): string | null {
   if (!skillId || !isRelativeFileLink(href)) {
     return null;
@@ -88,7 +89,7 @@ function getSkillFileRoute(
     return null;
   }
 
-  const route = skillHref(workspace, skillId, relativePath);
+  const route = skillHref(workspace, skillId, relativePath, search);
   return suffix.startsWith('?') ? `${route}&${suffix.slice(1)}` : `${route}${suffix}`;
 }
 
@@ -101,7 +102,10 @@ function SkillMarkdownLink({
   ...props
 }: SkillMarkdownLinkProps) {
   const workspace = useWorkspace();
-  const fileRoute = href ? getSkillFileRoute(workspace, skillId, currentFilePath, href) : null;
+  const { search } = useLocation();
+  const fileRoute = href
+    ? getSkillFileRoute(workspace, skillId, currentFilePath, href, search)
+    : null;
 
   if (!fileRoute) {
     return (
