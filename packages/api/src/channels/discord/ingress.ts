@@ -19,6 +19,7 @@ export function createDiscordIngressRuntime(deps: {
     key: Buffer,
     readPolicy: () => Promise<DiscordChannelConfig['inbox']>,
   ) => ReturnType<typeof createDiscordInboxStorage>;
+  markFlushed: (applicationId: string, eventId: string) => Promise<void>;
   credentialKey: () => string | undefined;
 }): ReturnType<typeof createDiscordControl> {
   let inbox: ReturnType<typeof createDiscordInboxStorage> | undefined;
@@ -26,6 +27,8 @@ export function createDiscordIngressRuntime(deps: {
     serviceToken: deps.serviceToken,
     slackToken: deps.slackToken,
     security: deps.security,
+    flushed: (app, event, security) =>
+      tenantStorage.run({ tenantId: security.tenantId }, () => deps.markFlushed(app, event)),
     policy: async () => {
       const config = await deps.readSettings();
       return config.enabled ? config.ingress : null;
@@ -63,6 +66,7 @@ export function createDiscordIngressRuntime(deps: {
             channelId: event.channelId,
             eventId: event.eventId,
             bodyHash,
+            confirmation: event.command === 'confirm',
             expiresAt,
             encryptedPayload: await encryptCredential(
               JSON.stringify({

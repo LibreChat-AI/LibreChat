@@ -51,8 +51,13 @@ export function createDiscordControl(deps: {
     security: DiscordApplicationAuthority,
     bodyHash: string,
   ) => Promise<DiscordAdmission>;
+  flushed: (
+    applicationId: string,
+    eventId: string,
+    security: DiscordApplicationAuthority,
+  ) => Promise<void>;
   now?: () => number;
-}): { bootstrap: RequestHandler; interaction: RequestHandler } {
+}): { bootstrap: RequestHandler; interaction: RequestHandler; flushed: RequestHandler } {
   const authorize: (header: string | undefined) => boolean = (header) => {
     const expected = deps.serviceToken();
     return (
@@ -61,6 +66,22 @@ export function createDiscordControl(deps: {
     );
   };
   return {
+    flushed: async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (!authorize(req.get('authorization'))) return void res.sendStatus(401);
+      const application = channelSnowflakeSchema.safeParse(req.params.applicationId);
+      const event = channelSnowflakeSchema.safeParse(req.params.eventId);
+      if (!application.success || !event.success) return void res.sendStatus(400);
+      try {
+        if (!(await deps.policy())) return void res.sendStatus(404);
+        const security = await deps.security(application.data);
+        if (!security) return void res.sendStatus(404);
+        await deps.flushed(application.data, event.data, security);
+        res.sendStatus(204);
+      } catch {
+        res.sendStatus(503);
+      }
+    },
     bootstrap: async (req, res) => {
       res.set('Cache-Control', 'no-store');
       if (!authorize(req.get('authorization'))) {
@@ -192,6 +213,7 @@ export function createDiscordControl(deps: {
           res.sendStatus(statuses[result]);
           return;
         }
+        if (command === 'confirm') res.set('X-Discord-Admission', value.id);
         res.json({ type: 5, data: { flags: 64 } });
       } catch {
         res.sendStatus(503);

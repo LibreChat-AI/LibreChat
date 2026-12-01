@@ -5,6 +5,7 @@ import type { DiscordChannelConfig } from 'librechat-data-provider';
 import { discordInboxCiphertext, discordInboxRelease } from './inbox';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
+import { runAsSystem } from '~/config/tenantContext';
 import { readServerTime } from './clock';
 import { tenant } from './authority';
 
@@ -23,6 +24,8 @@ export interface DiscordEffectClaim extends DiscordEffectLease {
   stage: 'processing' | 'reply';
   leaseUntil: Date;
   encryptedPayload: string;
+  expiresAt: Date;
+  attempts: number;
   encryptedReply?: string;
 }
 
@@ -31,6 +34,7 @@ function due(now: Date) {
     expiresAt: { $gt: now },
     $and: [
       { $or: [{ availableAt: null }, { availableAt: { $lte: now } }] },
+      { $or: [{ ackReadyAt: null }, { ackReadyAt: { $lte: now } }] },
       { $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }] },
     ],
   };
@@ -54,6 +58,31 @@ export function createDiscordEffectStorage(
     };
   }
   return {
+    async discover(after?: string): Promise<{ applicationId: string; tenantId?: string } | null> {
+      const now = await readServerTime(db);
+      const row = await runAsSystem(() =>
+        model
+          .findOne({
+            state: { $in: ['queued', 'processing', 'reply'] },
+            ...due(now),
+            ...(after ? { applicationId: { $gt: channelSnowflakeSchema.parse(after) } } : {}),
+          })
+          .select('applicationId tenantId')
+          .sort({ applicationId: 1 })
+          .read('primary')
+          .lean()
+          .exec(),
+      );
+      return row ? { applicationId: row.applicationId, tenantId: row.tenantId ?? undefined } : null;
+    },
+    async discard(fence: DiscordEffectLease): Promise<boolean> {
+      const now = await readServerTime(db);
+      const result = await model.updateOne(
+        { ...owned(fence, now), state: { $in: ['processing', 'reply'] } },
+        { $set: { state: 'expired' }, $unset: discordInboxRelease },
+      );
+      return result.modifiedCount === 1;
+    },
     async claim(applicationId: string): Promise<DiscordEffectClaim | null> {
       const partition = {
         tenantId: tenant() ?? null,
@@ -91,6 +120,7 @@ export function createDiscordEffectStorage(
               createdAt: 1,
               leaseUntil: 1,
               availableAt: 1,
+              ackReadyAt: 1,
               expiresAt: 1,
               processing: { $eq: ['$state', 'processing'] },
             },
@@ -159,6 +189,8 @@ export function createDiscordEffectStorage(
             stage,
             leaseUntil,
             encryptedPayload: row.encryptedPayload,
+            expiresAt: row.expiresAt,
+            attempts: row.attempts ?? 0,
             encryptedReply: row.encryptedReply,
           };
         } catch (error) {
@@ -186,6 +218,7 @@ export function createDiscordEffectStorage(
         { ...owned(fence, now), state: { $in: ['processing', 'reply'] } },
         {
           $set: { availableAt: nextAvailableAt },
+          $inc: { attempts: 1 },
           $unset: { leaseId: '', leaseUntil: '' },
         },
       );

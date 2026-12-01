@@ -16,6 +16,7 @@ export interface DiscordInboxSubmission {
   channelId: string;
   actorId: string;
   bodyHash: string;
+  confirmation?: boolean;
   encryptedPayload: string;
   expiresAt: Date;
 }
@@ -31,6 +32,7 @@ const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   channelId: channelSnowflakeSchema,
   actorId: channelSnowflakeSchema,
   /** Digest of the authenticated Discord request body, independent of encryption randomness. */
+  confirmation: z.boolean().optional(),
   bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
   encryptedPayload: discordInboxCiphertext,
   expiresAt: z.date(),
@@ -199,6 +201,7 @@ export function createDiscordInboxStorage(
             actorSlot,
             channelSlot,
             encryptedPayload: parsed.encryptedPayload,
+            ...(parsed.confirmation ? { ackReadyAt: new Date(time + 3000) } : {}),
             expiresAt: parsed.expiresAt,
             purgeAt: new Date(time + limits.retentionMs),
             state: 'queued',
@@ -213,5 +216,22 @@ export function createDiscordInboxStorage(
       }
       return { ok: false, code: 'busy' };
     },
+  };
+}
+
+/** The public gateway finished writing the deferred response. Discord receipt is verified separately. */
+export function createDiscordAckMarker(db: typeof import('mongoose')) {
+  const model = createDiscordInboxModel(db);
+  return async (applicationId: string, eventId: string): Promise<void> => {
+    await model.updateOne(
+      {
+        tenantId: tenant() ?? null,
+        applicationId: channelSnowflakeSchema.parse(applicationId),
+        eventId: channelSnowflakeSchema.parse(eventId),
+        ackReadyAt: { $exists: true },
+        state: 'queued',
+      },
+      { $unset: { ackReadyAt: '' } },
+    );
   };
 }
