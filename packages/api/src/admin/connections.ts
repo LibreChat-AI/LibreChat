@@ -60,7 +60,7 @@ export interface AdminConnectionDeps {
 /** Where a provider posts its app's deliveries, below the deployment's public origin. */
 export const ingressPath = (provider: string): string => `/api/agents/events/in/${provider}`;
 /** Where GitHub posts the app's deliveries, below the deployment's public origin. */
-export const INGRESS_PATH = ingressPath('github');
+export const INGRESS_PATH: string = ingressPath('github');
 /** Binds a state to installs of the events app, so no other signed token is accepted as one. */
 const AUDIENCE = 'agent-events-install';
 /** How long an install link stays good: enough to pick an account and approve the app. */
