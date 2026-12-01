@@ -28,11 +28,15 @@ export async function reconcileCommands(options: Options): Promise<Result> {
   let token = previous?.token;
   let state: DiscordRegistration = {
     token: token ?? '',
+    generation:
+      previous?.status.state === 'registered' && previous.revision !== revision
+        ? randomUUID()
+        : (previous?.generation ?? previous?.token ?? randomUUID()),
     revision,
     version: manifestVersion,
     owned: previous?.owned ?? {},
     intents: previous?.revision === revision ? previous.intents : {},
-    status: { state: 'pending' },
+    status: previous?.revision === revision ? previous.status : { state: 'pending' },
   };
   const changed = { ok: false, error: { code: 'changed' } } as const;
   const forbidden = { ok: false, error: { code: 'forbidden' } } as const;
@@ -40,7 +44,11 @@ export async function reconcileCommands(options: Options): Promise<Result> {
     status: DiscordRegistrationStatus,
     intent?: { name: DiscordCommandName; oldId: string },
   ): Promise<boolean> {
-    state = { ...state, token: randomUUID(), status };
+    const generation =
+      state.status.state === 'registered' && status.state !== 'registered'
+        ? randomUUID()
+        : state.generation;
+    state = { ...state, generation, token: randomUUID(), status };
     if (
       !(await storage.saveRegistration({
         applicationId,
