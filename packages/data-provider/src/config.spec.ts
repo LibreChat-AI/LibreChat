@@ -375,6 +375,19 @@ describe('inactive history payload budget', () => {
   );
 });
 
+describe('shared-link QR configuration', () => {
+  it('defaults QR sharing to enabled', () => {
+    expect(interfaceSchema.parse(undefined).sharedLinks).toMatchObject({ qrCode: true });
+  });
+
+  it.each([true, false])('accepts qrCode: %s alongside other shared-link options', (qrCode) => {
+    expect(interfaceSchema.parse({ sharedLinks: { share: true, qrCode } }).sharedLinks).toEqual({
+      share: true,
+      qrCode,
+    });
+  });
+});
+
 describe('steer escalation confirmation timeout', () => {
   it('defaults to the existing ten-second confirmation window', () => {
     expect(interfaceSchema.parse({}).steerArmConfirmationTimeoutMs).toBe(
