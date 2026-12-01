@@ -454,7 +454,7 @@ export interface EventActivity {
   /** For an event a condition turned away: the index of the rule it failed. */
   rule?: number;
   /** The run it started, once one is on record. */
-  run?: Pick<SubscriptionRun, 'status' | 'reason' | 'conversationId'>;
+  run?: Pick<SubscriptionRun, 'status' | 'reason' | 'conversationId' | 'reply'>;
   /** In a list across subscriptions: the subscription the event was for. */
   subscription?: string;
   /** In a list across subscriptions: that subscription's agent. */

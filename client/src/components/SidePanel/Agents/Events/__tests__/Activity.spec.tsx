@@ -108,6 +108,32 @@ describe('ActivityList', () => {
     expect(screen.queryByRole('link', { name: 'com_ui_events_activity_open' })).toBeNull();
   });
 
+  it("says how posting a run's answer back went, beside the run", async () => {
+    service.getAgentEventSubscriptionActivity.mockResolvedValue({
+      activity: [
+        entry({
+          id: 'evl_replied',
+          run: { status: 'success', conversationId: 'convo_1', reply: { status: 'sent' } },
+        }),
+        entry({
+          id: 'evl_refused_reply',
+          run: {
+            status: 'success',
+            conversationId: 'convo_2',
+            reply: { status: 'failed', code: 'reply_forbidden' },
+          },
+        }),
+        entry({ id: 'evl_plain' }),
+      ],
+    });
+    renderWith(<ActivityList id="sub_1" />);
+    const replies = await screen.findAllByTestId('event-activity-reply');
+    expect(replies.map((reply) => reply.textContent)).toEqual([
+      'com_ui_events_reply_sent',
+      'com_ui_events_reply_failed_forbidden',
+    ]);
+  });
+
   it('says nothing has arrived when the subscription has no activity', async () => {
     service.getAgentEventSubscriptionActivity.mockResolvedValue({ activity: [] });
     renderWith(<ActivityList id="sub_1" />);
