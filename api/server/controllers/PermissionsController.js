@@ -2,7 +2,6 @@
  * @import { TUpdateResourcePermissionsRequest, TUpdateResourcePermissionsResponse } from 'librechat-data-provider'
  */
 
-const mongoose = require('mongoose');
 const { logger, getTenantId, SYSTEM_TENANT_ID } = require('@librechat/data-schemas');
 const { ResourceType, PrincipalType, PermissionBits } = require('librechat-data-provider');
 const {
@@ -18,11 +17,10 @@ const {
 } = require('@librechat/api');
 const {
   bulkUpdateResourcePermissions,
-  ensureGroupPrincipalExists,
+  preparePermissionPrincipals,
   getResourcePermissionsMap,
   findAccessibleResources,
   getEffectivePermissions,
-  ensurePrincipalExists,
   getAvailableRoles,
 } = require('~/server/services/PermissionService');
 const {
@@ -117,45 +115,11 @@ const updateResourcePermissions = async (req, res) => {
           }
         : null;
 
-    // Ensure updated principals exist in the database before processing permissions
-    const validatedPrincipals = [];
-    for (const principal of updatedPrincipals) {
-      try {
-        let principalId;
-
-        if (principal.type === PrincipalType.PUBLIC) {
-          principalId = null; // Public principals don't need database records
-        } else if (principal.type === PrincipalType.ROLE) {
-          principalId = principal.id; // Role principals use role name as ID
-        } else if (principal.type === PrincipalType.USER) {
-          principalId = await ensurePrincipalExists(principal);
-        } else if (principal.type === PrincipalType.GROUP) {
-          // Pass authContext to enable member fetching for Entra ID groups when available
-          principalId = await ensureGroupPrincipalExists(principal, authContext);
-        } else {
-          logger.error(`Unsupported principal type: ${principal.type}`);
-          continue; // Skip invalid principal types
-        }
-
-        // Update the principal with the validated ID for ACL operations
-        validatedPrincipals.push({
-          ...principal,
-          id: principalId,
-        });
-      } catch (error) {
-        logger.error('Error ensuring principal exists:', {
-          principal: {
-            type: principal.type,
-            id: principal.id,
-            name: principal.name,
-            source: principal.source,
-          },
-          error: error.message,
-        });
-        // Continue with other principals instead of failing the entire operation
-        continue;
-      }
-    }
+    const validatedPrincipals = await preparePermissionPrincipals(
+      updatedPrincipals,
+      authContext,
+      req.config,
+    );
 
     // Add removed principals
     if (removedList.length > 0) {
@@ -174,7 +138,12 @@ const updateResourcePermissions = async (req, res) => {
       req,
       resourceType,
       resourceId,
-      deps: { recordAuditEntry: db.recordAuditEntry, getAgent: db.getAgent, logger },
+      deps: {
+        recordAuditEntries: db.recordAuditEntries,
+        recordAuditEntry: db.recordAuditEntry,
+        getAgent: db.getAgent,
+        logger,
+      },
       update: (beforeWrite, afterWrite) =>
         bulkUpdateResourcePermissions({
           resourceType,
@@ -182,6 +151,8 @@ const updateResourcePermissions = async (req, res) => {
           maxWriteAttempts: req.config?.config?.permissions?.maxWriteAttempts,
           leaseTtlMs: req.config?.config?.permissions?.leaseTtlMs,
           leaseWaitMs: req.config?.config?.permissions?.leaseWaitMs,
+          leasePollMs: req.config?.config?.permissions?.leasePollMs,
+          leaseIndexBuildWaitMs: req.config?.config?.permissions?.leaseIndexBuildWaitMs,
           updatedPrincipals: validatedPrincipals,
           revokedPrincipals,
           grantedBy: userId,
@@ -238,7 +209,7 @@ const updateResourcePermissions = async (req, res) => {
 
 /**
  * Get principals with their permission roles for a resource (UI-friendly format)
- * Uses efficient aggregation pipeline to join User/Group data in single query
+ * Joins role, user and group data in a single aggregation
  * @route GET /api/permissions/{resourceType}/{resourceId}
  */
 const getResourcePermissions = async (req, res) => {
@@ -247,55 +218,7 @@ const getResourcePermissions = async (req, res) => {
     validateResourceType(resourceType);
     const tenantId = getTenantId();
 
-    const results = await db.aggregateAclEntries([
-      // Match ACL entries for this resource
-      {
-        $match: {
-          resourceType,
-          resourceId: mongoose.Types.ObjectId.isValid(resourceId)
-            ? mongoose.Types.ObjectId.createFromHexString(resourceId)
-            : resourceId,
-        },
-      },
-      // Lookup AccessRole information
-      {
-        $lookup: {
-          from: 'accessroles',
-          localField: 'roleId',
-          foreignField: '_id',
-          as: 'role',
-        },
-      },
-      // Lookup User information (for user principals)
-      {
-        $lookup: {
-          from: 'users',
-          localField: 'principalId',
-          foreignField: '_id',
-          as: 'userInfo',
-        },
-      },
-      // Lookup Group information (for group principals)
-      {
-        $lookup: {
-          from: 'groups',
-          localField: 'principalId',
-          foreignField: '_id',
-          as: 'groupInfo',
-        },
-      },
-      // Project final structure
-      {
-        $project: {
-          principalType: 1,
-          principalId: 1,
-          accessRoleId: { $arrayElemAt: ['$role.accessRoleId', 0] },
-          userInfo: { $arrayElemAt: ['$userInfo', 0] },
-          groupInfo: { $arrayElemAt: ['$groupInfo', 0] },
-          permBits: 1,
-        },
-      },
-    ]);
+    const results = await db.findResourcePermissionEntries(resourceType, resourceId);
 
     let principals = [];
     let publicPermission = null;

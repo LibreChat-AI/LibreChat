@@ -108,3 +108,110 @@ describe('createAgentTriggerBatchEnvelope', () => {
     );
   });
 });
+
+describe('createAgentTriggerBatchEnvelope for a subscription window', () => {
+  const windowed = (
+    index: number,
+    overrides: {
+      mode?: 'fire' | 'continue';
+      user?: string;
+      tenantId?: string;
+      agentId?: string;
+      conversationId?: string;
+      source?: string;
+      input?: string;
+      revision?: number;
+    } = {},
+  ) => {
+    const shared = {
+      requestId: `request-${index}`,
+      deliveryId: `delivery-${index}`,
+      receivedAt: 100 + index,
+      principal: {
+        id: overrides.user ?? '507f1f77bcf86cd799439011',
+        tenantId: overrides.tenantId ?? 'tenant-1',
+      },
+      event: {
+        id: `event-${index}`,
+        type: index === 1 ? 'pr.review' : 'pr.comment',
+        occurredAt: index === 1 ? 30 : index * 10,
+        source: { id: overrides.source ?? 'sub_1', type: 'subscription' },
+        payload: { item: { key: 'pr#1' }, text: `event ${index}` },
+      },
+      input: overrides.input ?? 'Read the event.',
+    };
+    const agentId = overrides.agentId ?? 'reviewer';
+    if (overrides.mode === 'continue') {
+      return createAgentTriggerEnvelope({
+        ...shared,
+        mode: 'continue',
+        target: {
+          agentId,
+          conversationId: overrides.conversationId ?? 'watching',
+          parentMessageId: 'placeholder',
+        },
+      });
+    }
+    return createAgentTriggerEnvelope({
+      ...shared,
+      mode: 'fire',
+      target: { agentId },
+      run: { metadata: { revision: overrides.revision ?? 0 } },
+    });
+  };
+
+  const row = (index: number, envelope = windowed(index)) =>
+    delivery(index, { envelope, status: index === 1 ? 'leased' : 'batched' });
+
+  it('keeps the root turn and lists the other events in its payload, oldest first', () => {
+    const first = windowed(1);
+    const envelope = createAgentTriggerBatchEnvelope(row(1, first), [row(4), row(2)]);
+    expect(envelope).toEqual({
+      ...first,
+      event: {
+        ...first.event,
+        payload: {
+          item: { key: 'pr#1' },
+          text: 'event 1',
+          more: [
+            { item: { key: 'pr#1' }, text: 'event 2' },
+            { item: { key: 'pr#1' }, text: 'event 4' },
+          ],
+        },
+      },
+    });
+    // The prompt is the subscription's alone: nothing an outsider wrote is put into it.
+    expect(envelope.input).toBe('Read the event.');
+  });
+
+  it('gathers a continuation into a watching conversation the same way', () => {
+    const root = row(1, windowed(1, { mode: 'continue' }));
+    const envelope = createAgentTriggerBatchEnvelope(root, [
+      row(2, windowed(2, { mode: 'continue' })),
+    ]);
+    expect(envelope.mode).toBe('continue');
+    expect(envelope.event.payload).toMatchObject({ more: [{ text: 'event 2' }] });
+  });
+
+  it.each([
+    ['another subscription', { source: 'sub_2' }],
+    ['another owner', { user: '507f1f77bcf86cd799439012' }],
+    ['another tenant', { tenantId: 'tenant-2' }],
+    ['another agent', { agentId: 'other' }],
+    ['another prompt', { input: 'Summarise the event.' }],
+    ['another revision', { revision: 1 }],
+    ['another kind of turn', { mode: 'continue' as const }],
+  ])('refuses a member of %s', (_name, overrides) => {
+    expect(() => createAgentTriggerBatchEnvelope(row(1), [row(2, windowed(2, overrides))])).toThrow(
+      'do not share one destination',
+    );
+  });
+
+  it('refuses a member that continues another conversation', () => {
+    const root = row(1, windowed(1, { mode: 'continue' }));
+    const stray = row(2, windowed(2, { mode: 'continue', conversationId: 'elsewhere' }));
+    expect(() => createAgentTriggerBatchEnvelope(root, [stray])).toThrow(
+      'do not share one destination',
+    );
+  });
+});

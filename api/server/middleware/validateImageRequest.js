@@ -6,6 +6,7 @@ const {
   isEnabled,
 } = require('@librechat/api');
 const {
+  isTrashedImagePath,
   findSession,
   getAgent,
   getAssistant,
@@ -40,6 +41,7 @@ function createValidateImageRequest(config = {}) {
 
   const deps = {
     parseCookies: cookie.parse,
+    isTrashedImagePath,
     isOpenIdReuseEnabled: () => isEnabled(process.env.OPENID_REUSE_TOKENS),
     getBasePath,
     findSession,

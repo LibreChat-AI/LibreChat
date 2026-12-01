@@ -26,6 +26,7 @@ export interface ArtifactDownload {
 export interface Artifact {
   id: string;
   lastUpdateTime: number;
+  revision?: number;
   index?: number;
   messageId?: string;
   identifier?: string;
