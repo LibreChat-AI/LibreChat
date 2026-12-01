@@ -327,7 +327,7 @@ test.describe('agent events that start runs', () => {
     await settled(request, token, subscription.id, ['success']);
     expect(await conversationIds(staged.userId)).toHaveLength(before.length + 1);
     const region = await openEvents(page, staged.agent.name);
-    await expect(region.getByTestId('event-conditions')).toHaveText(
+    await expect(region.locator('[data-step="conditions"]')).toContainText(
       'Runs only when its condition holds',
     );
   });

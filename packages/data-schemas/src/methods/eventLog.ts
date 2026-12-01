@@ -2,6 +2,7 @@ import type { EventActivityOutcome } from 'librechat-data-provider';
 import type { FilterQuery } from 'mongoose';
 import type { EventLogRecord } from '~/models/eventLog';
 import { EVENT_LOG_LABEL_MAX_LENGTH, EVENT_LOG_URL_MAX_LENGTH } from '~/models/eventLog';
+import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createAgentEventLogModel } from '~/models/eventLog';
@@ -56,11 +57,15 @@ export interface EventLogCursor {
   key: string;
 }
 
-export interface EventLogScope {
-  subscription: string;
-  /** The subscription's owner; absent for a reader allowed every owner's entries. */
-  owner?: string;
-}
+/**
+ * Whose entries a read covers: one subscription's (its owner's, or every owner's for a reader
+ * allowed them), every subscription of one owner, or every entry of the caller's tenant
+ * partition for a reader allowed all of them. There is no scope with nothing named.
+ */
+export type EventLogScope =
+  | { subscription: string; owner?: string }
+  | { owner: string; subscription?: undefined }
+  | { tenant: true };
 
 export type EventLogs = {
   /**
@@ -229,8 +234,12 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
   ): Promise<EventLogEntry[]> {
     const { before } = page;
     const filter: FilterQuery<EventLogRecord> = {
-      subscription: scope.subscription,
-      ...(scope.owner != null && { user: scope.owner }),
+      ...('tenant' in scope
+        ? tenantPartitionFilter('eventLog.list')
+        : {
+            ...(scope.subscription != null && { subscription: scope.subscription }),
+            ...(scope.owner != null && { user: scope.owner }),
+          }),
       ...(before != null && {
         $or: [{ at: { $lt: before.at } }, { at: before.at, key: { $lt: before.key } }],
       }),

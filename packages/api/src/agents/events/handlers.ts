@@ -119,6 +119,13 @@ export interface SubscriptionHandlers {
   connections: (req: ServerRequest, res: Response) => Promise<void>;
   /** What the caller's subscription's latest events did, the latest first. */
   activity: (req: ServerRequest, res: Response) => Promise<void>;
+  /** What the latest events did across every subscription the caller owns, the latest first. */
+  feed: (req: ServerRequest, res: Response) => Promise<void>;
+  /**
+   * What the latest events did across every subscription of the caller's tenant partition. Only
+   * whoever manages events there is routed to it.
+   */
+  tenantFeed: (req: ServerRequest, res: Response) => Promise<void>;
   /** A sample of one event type run through the caller's subscription's rules; runs nothing. */
   test: (req: ServerRequest, res: Response) => Promise<void>;
   /** The grant of the caller's subscription in the request's path: read, confirm, revoke. */
@@ -162,13 +169,15 @@ function shown(run: Awaited<ReturnType<TriggerRuns['recent']>>[number]): Subscri
   ];
 }
 
-/** One log entry as its owner is shown it, with the run it started where one is on record. */
-function activityOf(
-  entry: EventLogEntry,
-  runs: ReadonlyMap<string, Awaited<ReturnType<TriggerRuns['delivered']>>[number]['run']>,
-): EventActivity {
-  const run = entry.delivery != null ? runs.get(entry.delivery) : undefined;
+type DeliveredRun = Awaited<ReturnType<TriggerRuns['delivered']>>[number]['run'];
+
+/**
+ * One log entry as its reader is shown it, with the run it started where one is on record. A
+ * list across subscriptions also names the subscription and its agent.
+ */
+function activityOf(entry: EventLogEntry, run?: DeliveredRun, across = false): EventActivity {
   return {
+    ...(across && { subscription: entry.subscription, agentId: entry.agentId }),
     id: entry.key,
     type: entry.type,
     ...(entry.occurredAt != null && { occurredAt: new Date(entry.occurredAt).toISOString() }),
@@ -359,6 +368,59 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       }
     };
 
+  /**
+   * A page of log entries across subscriptions, each with the run it started. A run is kept
+   * under its subscription and owner, so runs are read once per pair on the page, in parallel.
+   */
+  const across = async (
+    req: ServerRequest & { user: IUser },
+    res: Response,
+    scope: { owner: string } | { tenant: true },
+  ): Promise<void> => {
+    const before = startOf((req.query as { before?: unknown }).before);
+    const size = (await deps.bounds?.())?.activity ?? RUN_DEFAULTS.activity;
+    const entries =
+      (await deps.log?.list(scope, { ...(before != null && { before }), limit: size + 1 })) ?? [];
+    const page = entries.slice(0, size);
+    const pairs = new Map<string, { subscription: string; owner: string; keys: string[] }>();
+    for (const entry of page) {
+      if (entry.delivery == null) continue;
+      const pair = `${entry.subscription}\u0000${entry.user}`;
+      const found = pairs.get(pair) ?? {
+        subscription: entry.subscription,
+        owner: entry.user,
+        keys: [],
+      };
+      found.keys.push(entry.delivery);
+      pairs.set(pair, found);
+    }
+    const tenantId = req.user.tenantId ?? null;
+    const read = await Promise.all(
+      [...pairs.entries()].map(async ([pair, { subscription, owner, keys }]) => {
+        const runs =
+          (await deps.runs?.delivered?.(
+            { subject: { kind: 'subscription', id: subscription }, owner, tenantId },
+            keys,
+          )) ?? [];
+        return runs.map(({ key, run }) => [`${pair}\u0000${key}`, run] as const);
+      }),
+    );
+    const byKey = new Map(read.flat());
+    const next = entries.length > size ? page[page.length - 1] : undefined;
+    res.json({
+      activity: page.map((entry) =>
+        activityOf(
+          entry,
+          entry.delivery != null
+            ? byKey.get(`${entry.subscription}\u0000${entry.user}\u0000${entry.delivery}`)
+            : undefined,
+          true,
+        ),
+      ),
+      ...(next != null && { next: cursorOf(next) }),
+    });
+  };
+
   return {
     list: handler(async (req, res) => {
       const { agentId } = req.query as { agentId?: unknown };
@@ -501,9 +563,19 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const byKey = new Map(runs.map(({ key, run }) => [key, run] as const));
       const next = entries.length > size ? page[page.length - 1] : undefined;
       res.json({
-        activity: page.map((entry) => activityOf(entry, byKey)),
+        activity: page.map((entry) =>
+          activityOf(entry, entry.delivery != null ? byKey.get(entry.delivery) : undefined),
+        ),
         ...(next != null && { next: cursorOf(next) }),
       });
+    }),
+
+    feed: handler(async (req, res) => {
+      await across(req, res, { owner: req.user.id });
+    }),
+
+    tenantFeed: handler(async (req, res) => {
+      await across(req, res, { tenant: true });
     }),
 
     test: handler(async (req, res) => {

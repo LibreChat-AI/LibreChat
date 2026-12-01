@@ -606,6 +606,10 @@ export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
 export const agentEventSubscriptionActivity = (id: string, before?: string) =>
   `${agentEventSubscription(id)}/activity${buildQuery({ before })}`;
 export const agentEventSubscriptionTest = (id: string) => `${agentEventSubscription(id)}/test`;
+export const agentEventActivity = (before?: string) =>
+  `${agentEvents()}/activity${buildQuery({ before })}`;
+export const agentEventSetupActivity = (before?: string) =>
+  `${agentEvents()}/setup/activity${buildQuery({ before })}`;
 export const agentEventSetup = () => `${agentEvents()}/setup`;
 export const agentEventSetupAccess = () => `${agentEventSetup()}/access`;
 export const agentEventSetupConnections = () => `${agentEventSetup()}/connections`;

@@ -1,0 +1,205 @@
+import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
+import { render, screen, within } from '@testing-library/react';
+import type { EventActivity, Subscription, TSchedule } from 'librechat-data-provider';
+import AutomationsBody, { scheduleActivity } from '../Page';
+
+const mockSchedule = {
+  id: 'sch_1',
+  name: 'Morning digest',
+  agent_id: 'agent-1',
+  enabled: true,
+  prompt: 'Summarize.',
+  cadence: { kind: 'daily', hour: 9, minute: 0 },
+  timezone: 'UTC',
+  target: 'new',
+  runCount: 1,
+  failureCount: 0,
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-01T00:00:00.000Z',
+  user: 'user-1',
+  lastRun: {
+    status: 'success',
+    firedAt: '2026-12-01T09:00:00.000Z',
+    conversationId: 'convo_sched',
+  },
+} as unknown as TSchedule;
+
+const mockSubscription = {
+  id: 'sub_1',
+  agentId: 'agent-2',
+  connection: 'conn_1',
+  enabled: false,
+  events: ['github.pull_request_review.submitted'],
+} as unknown as Subscription;
+
+const mockEvent: EventActivity = {
+  id: 'evl_1',
+  type: 'github.pull_request_review.submitted',
+  receivedAt: '2026-12-01T10:00:00.000Z',
+  outcome: 'queued',
+  agentId: 'agent-2',
+};
+
+let mockManage = false;
+let mockCanEvents = true;
+
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, values?: Record<string, string>) =>
+    values ? `${key}:${Object.values(values).join(',')}` : key,
+  useClockFormat: () => true,
+  useAuthContext: () => ({ isAuthenticated: true }),
+  useHasAccess: ({ permissionType }: { permissionType: string }) =>
+    permissionType === 'AGENT_EVENTS' ? mockCanEvents : true,
+}));
+jest.mock('~/hooks/Agents/useAgentsMap', () => () => ({
+  'agent-1': { name: 'Digest agent' },
+  'agent-2': { name: 'Review agent' },
+}));
+jest.mock('~/data-provider', () => ({
+  useSchedulesQuery: () => ({
+    data: { schedules: [mockSchedule], limits: { mcpConsent: false } },
+    isLoading: false,
+    isError: false,
+  }),
+}));
+jest.mock('~/data-provider/Events', () => ({
+  useAllEventSubscriptions: () => ({
+    data: { subscriptions: [mockSubscription], actors: ['write'], placeholders: true },
+    isLoading: false,
+    isError: false,
+  }),
+  useEventConnections: () => ({
+    data: [{ id: 'conn_1', provider: 'github', account: 'acme', status: 'active' }],
+    isLoading: false,
+    isError: false,
+  }),
+  useEventSetupAccess: () => ({
+    data: { read: true, manage: mockManage, use: true },
+    isLoading: false,
+  }),
+  useEventActivity: () => ({ isLoading: false, isError: false, data: { pages: [] } }),
+  useEventActivityFeed: () => ({
+    isLoading: false,
+    isError: false,
+    data: { pages: [{ activity: [mockEvent] }] },
+  }),
+}));
+jest.mock('~/components/SidePanel/Schedules/useScheduleProjects', () => ({
+  useChatProjectNames: () => new Map(),
+}));
+jest.mock('~/components/SidePanel/Schedules/ScheduleCard', () => ({
+  __esModule: true,
+  default: ({ schedule: row, pipeline }: { schedule: TSchedule; pipeline: boolean }) => (
+    <div data-testid="schedule-row" data-pipeline={pipeline}>
+      {row.name}
+    </div>
+  ),
+}));
+jest.mock('~/components/SidePanel/Schedules/ScheduleDialog', () => ({
+  __esModule: true,
+  default: () => <div data-testid="schedule-dialog" />,
+}));
+jest.mock('~/components/SidePanel/Agents/Events/EventCard', () => ({
+  __esModule: true,
+  default: ({ subscription: row }: { subscription: Subscription }) => (
+    <li data-testid="subscription-row">{row.id}</li>
+  ),
+}));
+jest.mock('~/components/SidePanel/Agents/Events/EventDialog', () => ({
+  __esModule: true,
+  default: () => <div data-testid="event-dialog" />,
+}));
+jest.mock('~/components/Events/Connections', () => () => <div data-testid="connections" />);
+jest.mock('~/components/Events/Sources', () => () => <div />);
+jest.mock('~/components/Events/Letters', () => () => <div />);
+
+function renderPage(path = '/automations') {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <AutomationsBody />
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  mockManage = false;
+  mockCanEvents = true;
+});
+
+describe('Automations', () => {
+  it('lists schedules and event subscriptions together, under their agents, as pipelines', () => {
+    renderPage();
+    const digest = screen.getByRole('region', { name: 'Digest agent' });
+    expect(within(digest).getByTestId('schedule-row')).toHaveAttribute('data-pipeline', 'true');
+    const review = screen.getByRole('region', { name: 'Review agent' });
+    expect(within(review).getByTestId('subscription-row')).toHaveTextContent('sub_1');
+  });
+
+  it('narrows the list to one trigger', async () => {
+    renderPage();
+    await userEvent.click(screen.getByTestId('automations-filter-trigger'));
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'com_ui_automations_trigger_schedule' }),
+    );
+    expect(screen.getByTestId('schedule-row')).toBeInTheDocument();
+    expect(screen.queryByTestId('subscription-row')).not.toBeInTheDocument();
+  });
+
+  it('lists a schedule run among the events, the latest first, each naming its agent', async () => {
+    renderPage('/automations?tab=activity');
+    const entries = await screen.findAllByTestId('event-activity-entry');
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toHaveTextContent('com_ui_events_activity_for:Review agent');
+    expect(entries[1]).toHaveTextContent('com_ui_automations_schedule_ran');
+    expect(entries[1]).toHaveTextContent('com_ui_events_activity_for:Digest agent');
+  });
+
+  it('offers the activity of every owner only to whoever manages events', () => {
+    renderPage();
+    expect(
+      screen.queryByRole('tab', { name: 'com_ui_automations_all_activity' }),
+    ).not.toBeInTheDocument();
+    mockManage = true;
+    renderPage();
+    expect(
+      screen.getByRole('tab', { name: 'com_ui_automations_all_activity' }),
+    ).toBeInTheDocument();
+  });
+
+  it('hides the connections where the caller cannot use events', () => {
+    mockCanEvents = false;
+    renderPage();
+    expect(
+      screen.queryByRole('tab', { name: 'com_ui_events_connections' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('starts a schedule from New automation', async () => {
+    renderPage();
+    await userEvent.click(screen.getByTestId('automations-new'));
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_automations_trigger_schedule' }),
+    );
+    expect(await screen.findByTestId('schedule-dialog')).toBeInTheDocument();
+  });
+
+  it('starts an event subscription from New automation once an agent is chosen', async () => {
+    renderPage();
+    await userEvent.click(screen.getByTestId('automations-new'));
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_events_provider_github' }),
+    );
+    expect(
+      await screen.findByRole('dialog', { name: 'com_ui_automations_pick_agent' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('event-dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('scheduleActivity', () => {
+  it('reads a schedule with no run as nothing', () => {
+    expect(scheduleActivity({ ...mockSchedule, lastRun: undefined })).toBeNull();
+  });
+});

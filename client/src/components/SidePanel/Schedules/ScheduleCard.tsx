@@ -3,7 +3,7 @@ import * as Ariakit from '@ariakit/react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import { Play, Trash, Pencil, Ellipsis, TriangleAlert } from 'lucide-react';
+import { Play, Clock, Trash, Pencil, Ellipsis, TriangleAlert } from 'lucide-react';
 import {
   Label,
   Chip,
@@ -15,6 +15,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { TSchedule, ScheduleDisabledReason } from 'librechat-data-provider';
+import type { StepSummary } from '~/components/SidePanel/Agents/Events/steps';
 import type { ImmediateScheduleMCPFailure } from './errors';
 import type { TranslationKeys } from '~/hooks';
 import type { ScheduleRowTone } from './state';
@@ -32,6 +33,7 @@ import {
   useRunScheduleNowMutation,
 } from '~/data-provider';
 import { useLocalize, useHasAccess, useClockFormat, useWeekStart } from '~/hooks';
+import Pipeline from '~/components/SidePanel/Agents/Events/Pipeline';
 import { cn, getMessageTimestamp, rowActionClasses } from '~/utils';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
 import { useAgentsMapContext } from '~/Providers';
@@ -46,6 +48,39 @@ interface ScheduleCardProps {
   /** Resolved by the panel, which holds ONE project-name lookup for the whole list —
    *  deriving it per card is O(schedules x projects) on every project-list refresh. */
   projectName?: string | null;
+  /**
+   * Draws the schedule as its pipeline, the way Automations lists every kind of automation:
+   * the trigger (its cadence), what it asks, where it goes, and what its runs may use. Each
+   * step opens the dialog that changes it.
+   */
+  pipeline?: boolean;
+}
+
+/**
+ * A schedule's pipeline: its cadence is the trigger, its prompt the input, its project (or a
+ * new chat each time) the conversation, and its authorization what its runs may use.
+ */
+export function scheduleSteps(
+  schedule: Pick<TSchedule, 'hasMCPConsent'>,
+  cadence: string,
+  projectName: string | null | undefined,
+  consentEnabled: boolean,
+): StepSummary[] {
+  let tools: StepSummary = { step: 'tools', key: 'com_ui_events_step_tools_agent' };
+  if (consentEnabled) {
+    tools =
+      schedule.hasMCPConsent === true
+        ? { step: 'tools', key: 'com_ui_events_step_tools_allowed' }
+        : { step: 'tools', key: 'com_ui_events_needs_grant', warning: true };
+  }
+  return [
+    { step: 'source', text: cadence },
+    { step: 'input', key: 'com_ui_events_step_input_plain' },
+    projectName
+      ? { step: 'conversation', text: projectName }
+      : { step: 'conversation', key: 'com_ui_automations_schedule_new_chat' },
+    tools,
+  ];
 }
 
 const DISABLED_REASON_LABELS: Record<ScheduleDisabledReason, TranslationKeys> = {
@@ -154,7 +189,12 @@ function TrailingState({
   );
 }
 
-export default function ScheduleCard({ schedule, projectName, consentEnabled }: ScheduleCardProps) {
+export default function ScheduleCard({
+  schedule,
+  projectName,
+  consentEnabled,
+  pipeline = false,
+}: ScheduleCardProps) {
   const localize = useLocalize();
   const navigate = useNavigate();
   const lastRunKey = scheduleLastRunKey(schedule);
@@ -418,6 +458,26 @@ export default function ScheduleCard({ schedule, projectName, consentEnabled }: 
               </div>
             )}
           </div>
+          {pipeline && (
+            <Pipeline
+              name={schedule.name}
+              steps={scheduleSteps(schedule, cadenceText, projectName, consentEnabled === true)}
+              source={
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="size-3 shrink-0" aria-hidden="true" />
+                  {localize('com_ui_automations_trigger_schedule')}
+                </span>
+              }
+              onStep={
+                canWrite || canInspectConsent
+                  ? (step) => {
+                      if (step === 'tools' && canInspectConsent) setConsentOpen(true);
+                      else if (canWrite) setEditOpen(true);
+                    }
+                  : undefined
+              }
+            />
+          )}
           {/* Only what the two lines above cannot say: why the clock stopped, and how
               to get an MCP server back. A healthy schedule shows neither. */}
           {schedule.disabledReason != null && (

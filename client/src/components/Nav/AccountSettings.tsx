@@ -189,7 +189,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
         </Menu.MenuItem>
         {setsUpEvents && (
           <Menu.MenuItem
-            onClick={() => navigate('/events/connect')}
+            onClick={() => navigate('/automations')}
             className="select-item text-sm"
             data-testid="nav-event-connections"
           >

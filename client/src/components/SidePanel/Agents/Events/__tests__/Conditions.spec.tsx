@@ -304,10 +304,11 @@ describe('the card of a subscription with conditions', () => {
       ],
     });
     renderEvents();
-    const lines = await screen.findAllByTestId('event-conditions');
-    expect(lines.map((line) => line.textContent)).toEqual([
-      'com_ui_events_conditions_all:2',
-      'com_ui_events_conditions_any:2',
+    const rows = await screen.findAllByTestId('event-pipeline');
+    expect(rows.map((row) => row.querySelector('[data-step="conditions"]')?.textContent)).toEqual([
+      'com_ui_events_step_conditions: com_ui_events_conditions_all:2',
+      'com_ui_events_step_conditions: com_ui_events_conditions_any:2',
+      'com_ui_events_step_conditions: com_ui_events_step_conditions_none',
     ]);
   });
 });

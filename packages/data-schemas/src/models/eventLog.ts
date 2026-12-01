@@ -79,6 +79,9 @@ export function createAgentEventLogModel(
   schema.index({ pair: 1 });
   // An owner's read of one subscription's entries, the latest first, ties in key order.
   schema.index({ subscription: 1, at: -1, key: -1 });
+  // An owner's read across their subscriptions, and a manager's across the tenant's.
+  schema.index({ user: 1, at: -1, key: -1 });
+  schema.index({ tenantId: 1, at: -1, key: -1 });
   schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   applyTenantIsolation(schema);
   return mongoose.model<EventLogRecord>('AgentEventLog', schema, 'agenteventlogs');

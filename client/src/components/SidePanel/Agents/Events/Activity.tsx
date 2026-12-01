@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Chip, Button, OGDialog, OGDialogTemplate } from '@librechat/client';
-import type { EventActivity, AgentEventType } from 'librechat-data-provider';
+import type { EventActivityPage, EventActivity, AgentEventType } from 'librechat-data-provider';
+import type { UseInfiniteQueryResult } from '@tanstack/react-query';
 import type { MutableRefObject } from 'react';
 import {
   CHAT_RUNS,
@@ -11,7 +12,7 @@ import {
   outcomeLabels,
   activityRunLabels,
 } from './labels';
-import { useEventActivity } from '~/data-provider/Events';
+import { useEventActivity, useEventActivityFeed } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
 import { getMessageTimestamp } from '~/utils';
 
@@ -41,13 +42,23 @@ function useReason() {
   };
 }
 
-function Entry({ entry }: { entry: EventActivity }) {
+/** What an entry is, in words. A schedule's run is listed among events by the host. */
+function nameOfEntry(type: string, localize: ReturnType<typeof useLocalize>): string {
+  if (type === 'schedule') return localize('com_ui_automations_schedule_ran');
+  if (type in eventLabels) return localize(eventLabels[type as AgentEventType]);
+  return type;
+}
+
+/**
+ * One event. In a list across subscriptions, `source` says which one it was for, as its host
+ * names it (the agent's name).
+ */
+function Entry({ entry, source }: { entry: EventActivity; source?: string }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   const hour12 = useClockFormat();
   const reasonOf = useReason();
-  const name =
-    entry.type in eventLabels ? localize(eventLabels[entry.type as AgentEventType]) : entry.type;
+  const name = nameOfEntry(entry.type, localize);
   const received = getMessageTimestamp(entry.receivedAt, i18n.language, hour12);
   const run = entry.run;
   const status =
@@ -76,6 +87,11 @@ function Entry({ entry }: { entry: EventActivity }) {
           </time>
         )}
       </div>
+      {source != null && (
+        <p data-testid="event-activity-source" className="text-text-secondary truncate text-xs">
+          {localize('com_ui_events_activity_for', { 0: source })}
+        </p>
+      )}
       <p className="text-text-secondary truncate text-xs">
         {entry.url != null && entry.label != null ? (
           <a
@@ -119,11 +135,88 @@ function Entry({ entry }: { entry: EventActivity }) {
   );
 }
 
+function Entries({
+  entries,
+  nameOf,
+}: {
+  entries: EventActivity[];
+  nameOf?: (agentId: string) => string | undefined;
+}) {
+  const localize = useLocalize();
+  if (entries.length === 0) {
+    return (
+      <p className="text-text-secondary text-sm">{localize('com_ui_events_activity_empty')}</p>
+    );
+  }
+  return (
+    <ul data-testid="event-activity" aria-label={localize('com_ui_events_activity')}>
+      {entries.map((entry) => (
+        <Entry
+          key={entry.id}
+          entry={entry}
+          source={
+            nameOf != null && entry.agentId != null
+              ? (nameOf(entry.agentId) ?? entry.agentId)
+              : undefined
+          }
+        />
+      ))}
+    </ul>
+  );
+}
+
 /** What a subscription's events did, the latest first, a page at a time. */
 export function ActivityList({ id }: { id: string }) {
+  return <Listing activity={useEventActivity(id)} />;
+}
+
+/**
+ * What the latest events did across the caller's subscriptions, or across the tenant's for
+ * whoever manages events, each naming the agent it was for.
+ */
+export function ActivityFeed({
+  scope,
+  nameOf,
+  enabled = true,
+  extra,
+}: {
+  scope: 'mine' | 'tenant';
+  /** The name the host knows an agent by; an agent it cannot name is shown by its id. */
+  nameOf: (agentId: string) => string | undefined;
+  /** Whether events are read at all; without them only `extra` is listed. */
+  enabled?: boolean;
+  /**
+   * Entries the host holds already, such as each schedule's latest run, listed among the
+   * events in time order.
+   */
+  extra?: readonly EventActivity[];
+}) {
+  return (
+    <Listing
+      activity={useEventActivityFeed(scope, enabled)}
+      nameOf={nameOf}
+      enabled={enabled}
+      extra={extra}
+    />
+  );
+}
+
+function Listing({
+  activity,
+  nameOf,
+  enabled = true,
+  extra,
+}: {
+  activity: UseInfiniteQueryResult<EventActivityPage>;
+  nameOf?: (agentId: string) => string | undefined;
+  enabled?: boolean;
+  extra?: readonly EventActivity[];
+}) {
   const localize = useLocalize();
-  const activity = useEventActivity(id);
   const line = 'text-text-secondary text-sm';
+  if (!enabled) {
+    return <Entries entries={[...(extra ?? [])]} nameOf={nameOf} />;
+  }
   if (activity.isLoading) {
     return (
       <p role="status" className={line}>
@@ -147,17 +240,14 @@ export function ActivityList({ id }: { id: string }) {
       </p>
     );
   }
-  const entries = activity.data?.pages.flatMap((page) => page.activity) ?? [];
-  if (entries.length === 0) {
-    return <p className={line}>{localize('com_ui_events_activity_empty')}</p>;
-  }
+  const loaded = activity.data?.pages.flatMap((page) => page.activity) ?? [];
+  const entries =
+    extra == null || extra.length === 0
+      ? loaded
+      : [...loaded, ...extra].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
   return (
     <div>
-      <ul data-testid="event-activity" aria-label={localize('com_ui_events_activity')}>
-        {entries.map((entry) => (
-          <Entry key={entry.id} entry={entry} />
-        ))}
-      </ul>
+      <Entries entries={entries} nameOf={nameOf} />
       {activity.hasNextPage === true && (
         <Button
           type="button"

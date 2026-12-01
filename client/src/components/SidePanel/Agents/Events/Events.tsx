@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
-import { Info, Plug, Plus } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Info, LayoutList, Plug, Plus } from 'lucide-react';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
 import {
   useEventPlaceholders,
@@ -116,6 +117,14 @@ export default function Events({
             <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
           </InfoHoverCard>
         </div>
+        <Link
+          to="/automations"
+          aria-label={localize('com_ui_automations_open')}
+          title={localize('com_ui_automations_open')}
+          className="text-text-secondary hover:text-text-primary focus-visible:ring-text-primary inline-flex size-7 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-hidden"
+        >
+          <LayoutList className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+        </Link>
         {access?.read && !none && (
           <Button
             ref={manageRef}

@@ -1,5 +1,6 @@
 import { useState, type ReactNode, useId } from 'react';
-import { Plus } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { LayoutList, Plus } from 'lucide-react';
 import { Button, FilterInput, TooltipAnchor } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { PanelContent, PanelFooter, PanelHeader } from '~/components/ui';
@@ -90,24 +91,39 @@ export default function SchedulePanel() {
         title={localize('com_ui_schedules')}
         titleId={headingId}
         action={
-          hasCreateAccess && (
+          <>
             <TooltipAnchor
-              description={localize('com_ui_schedule_new')}
+              description={localize('com_ui_automations_open')}
               side="bottom"
               render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0"
-                  aria-label={localize('com_ui_schedule_new')}
-                  disabled={atLimit || isError || isLoading}
-                  onClick={() => setCreateOpen(true)}
+                <Link
+                  to="/automations"
+                  aria-label={localize('com_ui_automations_open')}
+                  className="text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-text-primary inline-flex size-8 shrink-0 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-hidden"
                 >
-                  <Plus className="size-4" aria-hidden="true" />
-                </Button>
+                  <LayoutList className="size-4" aria-hidden="true" />
+                </Link>
               }
             />
-          )
+            {hasCreateAccess && (
+              <TooltipAnchor
+                description={localize('com_ui_schedule_new')}
+                side="bottom"
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 shrink-0"
+                    aria-label={localize('com_ui_schedule_new')}
+                    disabled={atLimit || isError || isLoading}
+                    onClick={() => setCreateOpen(true)}
+                  >
+                    <Plus className="size-4" aria-hidden="true" />
+                  </Button>
+                }
+              />
+            )}
+          </>
         }
         search={
           <>

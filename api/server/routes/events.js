@@ -90,6 +90,7 @@ router.post('/setup/connections', requireManageEvents, connections.bind);
 router.get('/setup/connections/:id/usage', requireReadEvents, setup.usage);
 router.patch('/setup/connections/:id', requireManageEvents, connections.mark);
 router.delete('/setup/connections/:id', requireManageEvents, connections.remove);
+router.get('/setup/activity', requireManageEvents, handlers.tenantFeed);
 router.get('/setup/sources', setup.listable, sources.list);
 router.post('/setup/sources', requireManageEvents, sources.create);
 router.post('/setup/sources/:id/rotate', requireManageEvents, sources.rotate);
@@ -97,6 +98,7 @@ router.post('/setup/sources/:id/retire', requireManageEvents, sources.retire);
 router.delete('/setup/sources/:id', requireManageEvents, sources.remove);
 
 router.get('/connections', checkUse, handlers.connections);
+router.get('/activity', checkUse, handlers.feed);
 router.get('/subscriptions', checkUse, handlers.list);
 router.post('/subscriptions', checkCreate, handlers.create);
 router.patch('/subscriptions/:id', checkCreate, handlers.update);

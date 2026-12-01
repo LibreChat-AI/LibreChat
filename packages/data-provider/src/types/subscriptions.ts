@@ -401,6 +401,10 @@ export interface EventActivity {
   rule?: number;
   /** The run it started, once one is on record. */
   run?: Pick<SubscriptionRun, 'status' | 'reason' | 'conversationId'>;
+  /** In a list across subscriptions: the subscription the event was for. */
+  subscription?: string;
+  /** In a list across subscriptions: that subscription's agent. */
+  agentId?: string;
 }
 
 export interface EventActivityPage {

@@ -2501,6 +2501,14 @@ export function getAgentEventSubscriptionActivity(
 ): Promise<EventActivityPage> {
   return request.get(endpoints.agentEventSubscriptionActivity(id, before));
 }
+/** What the latest events did across every subscription the caller owns; `before` pages back. */
+export function getAgentEventActivity(before?: string): Promise<EventActivityPage> {
+  return request.get(endpoints.agentEventActivity(before));
+}
+/** What the latest events did across the tenant's subscriptions, for whoever manages events. */
+export function getAgentEventSetupActivity(before?: string): Promise<EventActivityPage> {
+  return request.get(endpoints.agentEventSetupActivity(before));
+}
 /** Runs a sample of one event type through the subscription's rules; nothing is started. */
 export function testAgentEventSubscription(
   id: string,
