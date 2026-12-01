@@ -74,6 +74,8 @@ const setup = createSetupHandlers({
   watches: createWatches(mongoose),
   usable: (connection, user) =>
     require('~/server/services/Events/sharing').usable(connection, user),
+  describe: (connections, user) =>
+    require('~/server/services/Events/sharing').describe(connections, user),
 });
 
 // The dead letters of the agent trigger queue, for the caller's tenant. Requeueing one runs an
@@ -91,7 +93,9 @@ router.delete('/setup/dead/:id', requireManageEvents, dead.dismiss);
 router.get('/setup/connections', setup.listable, connections.list);
 router.post('/setup/connections/install', requireManageEvents, connections.install);
 router.post('/setup/connections', requireManageEvents, connections.bind);
-router.get('/setup/connections/:id/usage', requireReadEvents, setup.usage);
+// A token connection's owner is told what removing it stops; the handler holds anyone without
+// `read:events` to the token connections they may remove.
+router.get('/setup/connections/:id/usage', setup.listable, setup.usage);
 router.patch('/setup/connections/:id', requireManageEvents, connections.mark);
 router.delete('/setup/connections/:id', requireManageEvents, connections.remove);
 router.get('/setup/activity', requireManageEvents, handlers.tenantFeed);

@@ -69,7 +69,13 @@ describe('eventSettings', () => {
       limits: LIMITS,
       maxBodyBytes: MAX_BODY_BYTES,
       // With no app, GitHub still serves token connections; new ones are not offered.
-      github: { accessTtlMs: 300_000, host: 'github.com', timeoutMs: 10_000, tokens: false },
+      github: {
+        accessTtlMs: 300_000,
+        host: 'github.com',
+        timeoutMs: 10_000,
+        tokens: false,
+        hookPages: 10,
+      },
       // Webhook sources hold their own secrets, so their block resolves with events on.
       webhook: { toleranceMs: 300_000, maxBodyBytes: 262_144, maxSources: 50 },
       linear: null,
@@ -114,6 +120,7 @@ describe('eventSettings', () => {
       host: 'github.com',
       timeoutMs: 10_000,
       tokens: false,
+      hookPages: 10,
     });
   });
 
@@ -124,14 +131,27 @@ describe('eventSettings', () => {
       host: 'github.com',
       timeoutMs: 10_000,
       tokens: false,
+      hookPages: 10,
     });
     expect(
       eventSettings({ enabled: true, connections: { kinds: ['github_token'] } }, env)?.github,
-    ).toEqual({ accessTtlMs: 300_000, host: 'github.com', timeoutMs: 10_000, tokens: true });
+    ).toEqual({
+      accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: true,
+      hookPages: 10,
+    });
     expect(
       eventSettings({ enabled: true, github, connections: { kinds: ['github_token'] } }, env)
         ?.github?.tokens,
     ).toBe(true);
+  });
+
+  it('reads as many pages of webhooks per target as the deployment sets, with or without an app', () => {
+    const connections = { kinds: ['github_token' as const], hookPages: 25 };
+    expect(eventSettings({ enabled: true, connections }, env)?.github?.hookPages).toBe(25);
+    expect(eventSettings({ enabled: true, github, connections }, env)?.github?.hookPages).toBe(25);
   });
 
   it.each([

@@ -2684,8 +2684,8 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** Which kinds of connection may be made: `github_app` and `linear_app` (an
                *  install of the deployment's app), `webhook` (a webhook source) and
                *  `github_token` (a GitHub account's own token, whose repository and organization
-               *  webhooks the deployment creates and keeps in line with its subscriptions on
-               *  each `renew` pass). Default `[github_app, linear_app, webhook]`: token
+               *  webhooks the deployment creates and keeps in line with its subscriptions by
+               *  the leader's reconcile job). Default `[github_app, linear_app, webhook]`: token
                *  connections are off until listed. A connection of a kind taken off the list
                *  keeps working; only new ones of that kind are refused. */
               kinds: z.array(z.enum(connectionKinds)).optional(),
@@ -2700,6 +2700,10 @@ export const agentsEndpointSchema = baseEndpointSchema
                *  it is checked against GitHub again, which repairs a webhook deleted or changed
                *  there. Default 360. */
               refreshMinutes: z.number().int().min(10).max(10_080).optional(),
+              /** Most pages of 100 webhooks read from one repository or organization when a
+               *  token connection looks for its own; past it the rest are not seen, and that is
+               *  logged. Default 10. */
+              hookPages: z.number().int().min(1).max(100).optional(),
             })
             .optional(),
         })

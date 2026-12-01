@@ -143,6 +143,7 @@ function settings(
       host: 'github.com',
       timeoutMs: 10_000,
       tokens: false,
+      hookPages: 10,
     },
     linear: null,
     window: WINDOW_DEFAULTS,

@@ -12,8 +12,11 @@ const SEGMENT = /^[A-Za-z0-9_.-]{1,100}$/;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 /** Webhooks listed per page, the most GitHub gives. */
 const PAGE = 100;
-/** Pages of webhooks read at most for one target; past it the rest are not seen, and it is logged. */
-const MAX_PAGES = 10;
+/**
+ * Pages of webhooks read at most for one target when none is configured
+ * (`connections.hookPages`); past it the rest are not seen, and it is logged.
+ */
+export const DEFAULT_HOOK_PAGES = 10;
 
 /** The account a token belongs to, as GitHub names it. */
 export interface TokenAccount {
@@ -50,6 +53,8 @@ export interface TokenClientConfig {
   /** The GitHub host the token belongs to: `github.com`, a `*.ghe.com` tenant or a GHES host. */
   host: string;
   timeoutMs: number;
+  /** Most pages of webhooks read for one target; `DEFAULT_HOOK_PAGES` when absent. */
+  pages?: number;
 }
 
 /**
@@ -82,6 +87,7 @@ export function createTokenClient(
   remove: (token: string, target: string, id: number) => Promise<Reply<true>>;
 } {
   const api = gitHubApiBase(config.host);
+  const pages = config.pages ?? DEFAULT_HOOK_PAGES;
 
   async function request(
     token: string,
@@ -215,11 +221,11 @@ export function createTokenClient(
         // GitHub names the next page in `Link`; a short page is the last one either way.
         const more = /rel="next"/.test(response.headers.get('link') ?? '');
         if (!more || found.length < PAGE) break;
-        if (page >= MAX_PAGES) {
+        if (page >= pages) {
           logger.warn(
             '[events] a target holds more webhooks than are read; the rest are not seen',
             {
-              pages: MAX_PAGES,
+              pages,
             },
           );
           break;

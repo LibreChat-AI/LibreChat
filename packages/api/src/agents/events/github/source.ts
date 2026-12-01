@@ -154,7 +154,11 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
     });
   const store = deps.tokens;
   const client =
-    store && createTokenClient({ host: settings.host, timeoutMs: settings.timeoutMs }, deps);
+    store &&
+    createTokenClient(
+      { host: settings.host, timeoutMs: settings.timeoutMs, pages: settings.hookPages },
+      deps,
+    );
   const hooks = client && store && gitHubTokenHooks(client, store);
   const byToken = client && store && tokenAccess(client, store, settings.accessTtlMs, deps);
   const tokenWatch = client && store && tokenWatching(client, store);

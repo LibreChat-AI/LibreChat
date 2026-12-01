@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import type { Connection } from 'librechat-data-provider';
 import type { StoredHook } from '@librechat/data-schemas';
 import type { TokenStore } from '../provider';
@@ -174,8 +175,14 @@ function store(
   return { tokens, saved };
 }
 
-const open = (github: ReturnType<typeof fakeGitHub>, tokens: TokenStore) =>
-  gitHubTokenHooks(createTokenClient({ host: 'github.com', timeoutMs: 1_000 }, github), tokens);
+const open = (github: ReturnType<typeof fakeGitHub>, tokens: TokenStore, pages?: number) =>
+  gitHubTokenHooks(
+    createTokenClient(
+      { host: 'github.com', timeoutMs: 1_000, ...(pages != null && { pages }) },
+      github,
+    ),
+    tokens,
+  );
 
 describe('what a token connection needs webhooks for', () => {
   it('reads repositories and organizations from the repository filter, and events from the types', () => {
@@ -461,6 +468,16 @@ describe('reconciling a token connection webhooks', () => {
     await open(github, tokens).reconcile(ID);
     expect(github.calls.filter((call) => call.method === 'POST')).toEqual([]);
     expect(github.calls.filter((call) => call.method === 'GET')).toHaveLength(2);
+
+    // A deployment that reads only one page stops there, and says so.
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    github.calls.length = 0;
+    await open(github, tokens, 1).reconcile(ID);
+    expect(github.calls.filter((call) => call.method === 'GET')).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('more webhooks than are read'), {
+      pages: 1,
+    });
+    warn.mockRestore();
   });
 
   it('makes one webhook per target with the events its subscriptions need, signed and addressed', async () => {

@@ -5,6 +5,7 @@ import type { AppConfig } from './app';
 import { resolvePullRequestHost, resolveTokenReference } from '~/pulls/settings';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '~/pulls/shared';
 import { DEFAULT_GITHUB_HOST } from '~/pulls/github';
+import { DEFAULT_HOOK_PAGES } from './token';
 
 /** How long an answer about an account's write access is reused when none is set: 5 minutes. */
 export const ACCESS_TTL_MS = 300_000;
@@ -26,6 +27,8 @@ export interface GitHubSettings {
   timeoutMs: number;
   /** Whether a GitHub token connection may be added: the deployment lists `github_token`. */
   tokens: boolean;
+  /** Most pages of webhooks a token connection reads from one target. */
+  hookPages: number;
 }
 
 /** A PEM kept on one line in an environment variable writes its line breaks as `\n`. */
@@ -40,6 +43,7 @@ function pem(value: string): string {
 export function resolveGitHub(config: Partial<EventConfig>, env: Env): GitHubSettings | null {
   const github = config.github;
   const tokens = (config.connections?.kinds ?? DEFAULT_CONNECTION_KINDS).includes('github_token');
+  const hookPages = config.connections?.hookPages ?? DEFAULT_HOOK_PAGES;
   if (github == null) {
     // Token connections need no app: each signs its own webhooks with a secret of its own. They
     // keep working when the kind is taken off the list; only new ones are refused (`tokens`).
@@ -48,6 +52,7 @@ export function resolveGitHub(config: Partial<EventConfig>, env: Env): GitHubSet
       host: DEFAULT_GITHUB_HOST,
       timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
       tokens,
+      hookPages,
     };
   }
   const id = resolveTokenReference(github.appId, env);
@@ -75,6 +80,7 @@ export function resolveGitHub(config: Partial<EventConfig>, env: Env): GitHubSet
     host,
     timeoutMs,
     tokens,
+    hookPages,
   };
 }
 
@@ -96,6 +102,7 @@ export function gitHubKey(settings: GitHubSettings): string {
         settings.secret ?? null,
         settings.accessTtlMs,
         settings.tokens,
+        settings.hookPages,
       ]),
     )
     .digest('hex');

@@ -4,6 +4,7 @@ import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   Permissions,
+  PermissionBits,
   ResourceType,
   AccessRoleIds,
   PrincipalType,
@@ -75,6 +76,18 @@ function share(): ConnectionSharing {
     release: (id) => connections.release(id),
     removeAllPermissions: async () => undefined,
     owners: async () => new Map(),
+    permissionsMap: async ({ userId, resourceIds }) =>
+      new Map(
+        resourceIds.map((resource) => [
+          resource,
+          entries
+            .filter(
+              (e) =>
+                e.resource === resource && (e.type === PrincipalType.PUBLIC || e.id === userId),
+            )
+            .reduce((bits, e) => bits | e.bits, 0),
+        ]),
+      ),
   } as ConnectionSharingDeps;
   return createConnectionSharing(deps);
 }
@@ -147,6 +160,7 @@ function build(
     subscriptions,
     watches,
     usable: (connection, user) => sharing.usable(connection, user),
+    describe: (listed, user) => sharing.describe(listed, user),
     now: () => NOW,
     ...(eventsUse != null && {
       getRoleByName: async () =>
@@ -251,6 +265,9 @@ describe('access', () => {
 });
 
 describe('usage', () => {
+  // The route lets in a holder of `read:events`, or of the agent events permission.
+  beforeEach(() => held.add(SystemCapabilities.READ_EVENTS));
+
   it("counts every owner's subscriptions and live watches on the connection", async () => {
     const connection = await bound('4400');
     const elsewhere = await bound('4401');
@@ -351,6 +368,59 @@ describe('usage', () => {
 
       expect(res.status).toBe(404);
       expect(res.body.code).toBe('CONNECTION_NOT_FOUND');
+    });
+  });
+
+  describe('for one who sets events up through the agent events permission alone', () => {
+    const member = { id: OTHER, role: 'USER', tenantId: TENANT };
+    beforeEach(() => held.delete(SystemCapabilities.READ_EVENTS));
+    /** Makes the connection a token connection, as adding one with a token does. */
+    const tokened = (connection: Connection) =>
+      mongoose.models.AgentEventConnection.updateOne(
+        { id: connection.id },
+        { $set: { kind: 'github_token' } },
+      );
+
+    it('counts for a token connection they may remove, before they remove it', async () => {
+      const connection = await bound('4400');
+      await tokened(connection);
+      await subscribed(connection.id, OTHER);
+      await narrow(connection);
+      entries.push({
+        type: PrincipalType.USER,
+        id: OTHER,
+        resource: connection.resourceId as string,
+        bits: PermissionBits.VIEW | PermissionBits.DELETE,
+      });
+
+      const res = await request(build(member, true)).get(`/connections/${connection.id}/usage`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ subscriptions: 1, watches: 0 });
+    });
+
+    it('tells nothing of one they may only use, or of an install shared with them', async () => {
+      const token = await bound('4400');
+      await tokened(token);
+      const install = await bound('4401');
+      for (const connection of [token, install]) {
+        await narrow(connection);
+        entries.push({
+          type: PrincipalType.USER,
+          id: OTHER,
+          resource: connection.resourceId as string,
+          bits: connection === install ? 15 : PermissionBits.VIEW,
+        });
+      }
+      const count = jest.spyOn(subscriptions, 'count');
+
+      for (const connection of [token, install]) {
+        const res = await request(build(member, true)).get(`/connections/${connection.id}/usage`);
+        expect(res.status).toBe(404);
+        expect(res.body.code).toBe('CONNECTION_NOT_FOUND');
+      }
+      expect(count).not.toHaveBeenCalled();
+      count.mockRestore();
     });
   });
 

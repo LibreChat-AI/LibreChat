@@ -122,6 +122,7 @@ const settings = (overrides: Partial<EventSettings> = {}): EventSettings => ({
     host: 'github.com',
     timeoutMs: 10_000,
     tokens: false,
+    hookPages: 10,
   },
   linear: null,
   window: WINDOW_DEFAULTS,
@@ -1118,7 +1119,13 @@ describe('a GitHub token connection', () => {
   /** A deployment that allows token connections and has no app of its own. */
   const tokenOnly = () =>
     settings({
-      github: { accessTtlMs: 300_000, host: 'github.com', timeoutMs: 10_000, tokens: true },
+      github: {
+        accessTtlMs: 300_000,
+        host: 'github.com',
+        timeoutMs: 10_000,
+        tokens: true,
+        hookPages: 10,
+      },
     });
 
   it('takes a delivery at its own address, checked with its own secret, for its subscriptions', async () => {

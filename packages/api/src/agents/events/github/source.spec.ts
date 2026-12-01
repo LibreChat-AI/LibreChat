@@ -29,6 +29,7 @@ function open(id: string, answer: (url: string, init?: RequestInit) => Response)
       host: 'github.com',
       timeoutMs: 10_000,
       tokens: true,
+      hookPages: 10,
     },
     { fetch, now: () => START },
   );
@@ -104,7 +105,7 @@ describe("a token connection's own comments", () => {
 
   it("has no own comments without an app, and posts no reply in a token connection's name", async () => {
     const tokenOnly = openGitHub(
-      { accessTtlMs: 0, host: 'github.com', timeoutMs: 10_000, tokens: true },
+      { accessTtlMs: 0, host: 'github.com', timeoutMs: 10_000, tokens: true, hookPages: 10 },
       { fetch: async () => Response.json({}) },
     );
     await expect(tokenOnly.own?.(TOKEN_CONNECTION, comment('app:123456'))).resolves.toBe(false);
