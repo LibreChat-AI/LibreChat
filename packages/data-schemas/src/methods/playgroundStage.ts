@@ -29,7 +29,7 @@ type Record = Scope & {
 };
 interface Stage {
   prepare(scope: Scope, turn: StagedTurn): Promise<string>;
-  retain(scope: Scope, operation: string, owner: string): Promise<boolean>;
+  retain(scope: Scope, operation: string, owner: string, expires?: Date | null): Promise<boolean>;
   read(scope: Scope, operation: string): Promise<StagedTurn | null>;
   expire(scope: Scope, operation: string): Promise<void>;
   visitOrphans(
@@ -79,7 +79,7 @@ export function playgroundStage(connection: Connection): Stage {
     });
     return operation;
   }
-  async function retain(scope: Scope, operation: string, owner: string) {
+  async function retain(scope: Scope, operation: string, owner: string, expires?: Date | null) {
     const result = await records.updateOne(
       {
         ...scope,
@@ -88,15 +88,7 @@ export function playgroundStage(connection: Connection): Stage {
         owner: { $exists: false },
         deadline: { $gt: new Date() },
       },
-      [
-        {
-          $set: {
-            owner: { $literal: owner },
-            checkAt: new Date(Date.now() + LEASE_TTL_MS),
-            deadline: { $ifNull: ['$turn.expiredAt', null] },
-          },
-        },
-      ],
+      { $set: { owner, checkAt: new Date(Date.now() + LEASE_TTL_MS), deadline: expires ?? null } },
     );
     return result.matchedCount === 1;
   }

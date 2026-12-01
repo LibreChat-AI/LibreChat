@@ -116,7 +116,8 @@ export function playgroundHistory(
     const ticket = await publication.claim(scope, turn.base, operation);
     if (!ticket) return { code: 'playground_stale' };
     try {
-      if (!(await stage.retain(scope, operation, ticket.owner))) throw new PlaygroundHistoryBusy();
+      if (!(await stage.retain(scope, operation, ticket.owner, turn.expiredAt)))
+        throw new PlaygroundHistoryBusy();
       if (
         !(await rows.reserve(
           scope,
