@@ -266,6 +266,11 @@ export type ScheduleMethods = {
     userId: string | Types.ObjectId,
     statuses?: readonly ScheduleRunStatus[],
   ) => Promise<IScheduleRun[]>;
+  /** One page of an owner's fired schedule runs, newest first, after `before` when given. */
+  listScheduleRunHistory: (
+    userId: string | Types.ObjectId,
+    page: { before?: { firedAt: Date; id: string }; limit: number },
+  ) => Promise<IScheduleRun[]>;
   suspendUserSchedulesForDeletion: (
     userId: string | Types.ObjectId,
     token: string,
@@ -1673,6 +1678,47 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * globally by the capacity slots while `requires_action` rows can accumulate for as
    * long as an approval waits. Schedule rows only: the callers read each row's `scheduleId`.
    */
+  /**
+   * One page of an owner's schedule runs across all their schedules, newest fired first,
+   * after `before` when given. Schedule rows only, and only rows that fired: a reserved
+   * occurrence that never started has nothing to show. The tenant comes from the request's
+   * tenant scope, which the model applies to every read.
+   */
+  async function listScheduleRunHistory(
+    userId: string | Types.ObjectId,
+    page: { before?: { firedAt: Date; id: string }; limit: number },
+  ): Promise<IScheduleRun[]> {
+    const scoped = {
+      user: userId,
+      kind: null,
+      scheduleId: { $exists: true },
+      firedAt: { $ne: null },
+    };
+    const { before } = page;
+    // Joined, never spread together: a tenant scope can add its own `$or`, which the
+    // cursor's `$or` would otherwise replace.
+    const filter =
+      before == null
+        ? scoped
+        : {
+            $and: [
+              scoped,
+              {
+                $or: [
+                  { firedAt: { $lt: before.firedAt } },
+                  { firedAt: before.firedAt, _id: { $lt: new mongoose.Types.ObjectId(before.id) } },
+                ],
+              },
+            ],
+          };
+    return ScheduleRun()
+      .find(filter)
+      .sort({ firedAt: -1, _id: -1 })
+      .limit(page.limit)
+      .select('scheduleId scheduledFor firedAt status conversationId durationMs')
+      .lean<IScheduleRun[]>();
+  }
+
   async function getActiveRunsForUser(
     userId: string | Types.ObjectId,
     statuses: readonly ScheduleRunStatus[] = ACTIVE_RUN_STATUSES,
@@ -2048,6 +2094,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     markScheduleDeleting,
     getActiveRunsForSchedule,
     getActiveRunsForUser,
+    listScheduleRunHistory,
     suspendUserSchedulesForDeletion,
     restoreUserSchedulesFromDeletion,
     getDeletingSchedules,

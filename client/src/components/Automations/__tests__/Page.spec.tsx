@@ -62,6 +62,10 @@ const mockLaterSchedule = {
   lastRun: { status: 'success', firedAt: '2026-12-01T08:00:00.000Z' },
 } as unknown as TSchedule;
 const mockRefetchSchedules = jest.fn();
+let mockHistoryFail = false;
+let mockHistoryMore = false;
+const mockFetchHistory = jest.fn();
+const mockRefetchHistory = jest.fn();
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
@@ -101,6 +105,49 @@ jest.mock('~/data-provider', () => ({
     isError: mockSchedulesFail,
     isFetching: false,
     refetch: mockRefetchSchedules,
+  }),
+  // The full run history, read only while the activity list is shown.
+  useScheduleRunHistory: (enabled: boolean) => ({
+    data:
+      enabled && !mockHistoryFail
+        ? {
+            pages: [
+              {
+                runs: [
+                  {
+                    id: 'run_1',
+                    scheduleId: 'sch_1',
+                    scheduledFor: '2026-12-01T09:00:00.000Z',
+                    firedAt: '2026-12-01T09:00:00.000Z',
+                    status: 'success',
+                    conversationId: 'convo_sched',
+                  },
+                  {
+                    id: 'run_2',
+                    scheduleId: 'sch_2',
+                    scheduledFor: '2026-12-01T08:00:00.000Z',
+                    firedAt: '2026-12-01T08:00:00.000Z',
+                    status: 'success',
+                  },
+                  {
+                    id: 'run_0',
+                    scheduleId: 'sch_gone',
+                    scheduledFor: '2026-11-30T08:00:00.000Z',
+                    firedAt: '2026-11-30T08:00:00.000Z',
+                    status: 'error',
+                  },
+                ],
+              },
+            ],
+          }
+        : undefined,
+    isLoading: false,
+    isError: enabled && mockHistoryFail,
+    isFetching: false,
+    hasNextPage: mockHistoryMore,
+    isFetchingNextPage: false,
+    fetchNextPage: mockFetchHistory,
+    refetch: mockRefetchHistory,
   }),
 }));
 jest.mock('~/data-provider/Events', () => ({
@@ -201,6 +248,10 @@ beforeEach(() => {
   mockMaxPerUser = undefined;
   mockAccessFail = false;
   mockRunSync.mockClear();
+  mockHistoryFail = false;
+  mockHistoryMore = false;
+  mockFetchHistory.mockClear();
+  mockRefetchHistory.mockClear();
 });
 
 describe('Automations', () => {
@@ -228,10 +279,35 @@ describe('Automations', () => {
   it('lists a schedule run among the events, the latest first, each naming its agent', async () => {
     renderPage('/automations?tab=activity');
     const entries = await screen.findAllByTestId('event-activity-entry');
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(4);
     expect(entries[0]).toHaveTextContent('com_ui_events_activity_for:Review agent');
     expect(entries[1]).toHaveTextContent('com_ui_automations_schedule_ran');
     expect(entries[1]).toHaveTextContent('com_ui_events_activity_for:Digest agent');
+  });
+
+  it('lists every schedule run from the history, also of a schedule since deleted', async () => {
+    mockCanEvents = false;
+    renderPage('/automations?tab=activity');
+    const entries = await screen.findAllByTestId('event-activity-entry');
+    expect(entries).toHaveLength(3);
+    expect(entries[2]).toHaveTextContent('com_ui_automations_schedule_deleted');
+  });
+
+  it('pages back through the run history with the events', async () => {
+    mockHistoryMore = true;
+    renderPage('/automations?tab=activity');
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_activity_more' }),
+    );
+    expect(mockFetchHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the run history could not be read, with a way to try again', async () => {
+    mockHistoryFail = true;
+    renderPage('/automations?tab=activity');
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+    expect(mockRefetchHistory).toHaveBeenCalledTimes(1);
+    expect(mockRefetchSchedules).not.toHaveBeenCalled();
   });
 
   it('offers the activity of every owner only to whoever manages events', () => {
@@ -377,7 +453,26 @@ describe('Automations', () => {
 });
 
 describe('scheduleActivity', () => {
-  it('reads a schedule with no run as nothing', () => {
-    expect(scheduleActivity({ ...mockSchedule, lastRun: undefined })).toBeNull();
+  const run = {
+    id: 'run_9',
+    scheduleId: 'sch_1',
+    scheduledFor: '2026-12-01T09:00:00.000Z',
+    status: 'success',
+  } as const;
+
+  it('reads a run that never fired as nothing', () => {
+    expect(scheduleActivity(run, mockSchedule, 'gone')).toBeNull();
+  });
+
+  it('names a run by its schedule and agent, or as deleted when the schedule is gone', () => {
+    const fired = { ...run, firedAt: run.scheduledFor };
+    expect(scheduleActivity(fired, mockSchedule, 'gone')).toMatchObject({
+      id: 'schedule:run_9',
+      label: 'Morning digest',
+      agentId: 'agent-1',
+    });
+    const orphan = scheduleActivity(fired, undefined, 'gone');
+    expect(orphan?.label).toBe('gone');
+    expect(orphan).not.toHaveProperty('agentId');
   });
 });

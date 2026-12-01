@@ -39,6 +39,7 @@ import {
   eReasoningResponseKeySchema,
 } from './schemas';
 import { runGrantResourceBindingSchema } from './types/runGrant';
+import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
 
 export const tenantIdSchema = z
@@ -2687,6 +2688,29 @@ export const agentsEndpointSchema = baseEndpointSchema
           connections: z
             .object({
               accessTtlSeconds: z.number().int().min(0).max(3600).optional(),
+              /** Which kinds of connection may be made: `github_app` and `linear_app` (an
+               *  install of the deployment's app), `webhook` (a webhook source) and
+               *  `github_token` (a GitHub account's own token, whose repository and organization
+               *  webhooks the deployment creates and keeps in line with its subscriptions by
+               *  the leader's reconcile job). Default `[github_app, linear_app, webhook]`: token
+               *  connections are off until listed. A connection of a kind taken off the list
+               *  keeps working; only new ones of that kind are refused. */
+              kinds: z.array(z.enum(connectionKinds)).optional(),
+              /** How often, in seconds, the leader brings token connections' webhooks in line
+               *  with their subscriptions when no change wakes it sooner, and finishes removing
+               *  withdrawn ones. Default 60. */
+              reconcileSeconds: z.number().int().min(10).max(3600).optional(),
+              /** Most token connections one reconcile pass takes; the rest wait for the next.
+               *  Default 50. */
+              reconcileBatch: z.number().int().min(1).max(1000).optional(),
+              /** How long, in minutes, a token connection whose webhooks are in line goes before
+               *  it is checked against GitHub again, which repairs a webhook deleted or changed
+               *  there. Default 360. */
+              refreshMinutes: z.number().int().min(10).max(10_080).optional(),
+              /** Most pages of 100 webhooks read from one repository or organization when a
+               *  token connection looks for its own; past it the rest are not seen, and that is
+               *  logged. Default 10. */
+              hookPages: z.number().int().min(1).max(100).optional(),
             })
             .optional(),
         })
@@ -4040,6 +4064,14 @@ export const interfaceSchema = z
            *  schedule's owner, so a deployment-wide value only makes sense with
            *  a per-user/per-role config override. */
           projectId: z.string().trim().min(1).optional(),
+          /** Run history in Automations' activity list: runs per page when the client does
+           *  not ask (default 20), and the most one page may hold (default 50). */
+          history: z
+            .object({
+              pageSize: z.number().int().min(1).max(200).optional(),
+              maxPageSize: z.number().int().min(1).max(500).optional(),
+            })
+            .optional(),
         }),
       ])
       .optional(),

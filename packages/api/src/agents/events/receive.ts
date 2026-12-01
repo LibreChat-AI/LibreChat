@@ -244,7 +244,11 @@ export function createReceive(deps: ReceiveDeps) {
     const provider = deps.providers.describe(name);
     // A provider whose installs name a delivery's connection is posted to one address; only
     // one without installs is posted to one address per connection.
-    if (settings == null || provider == null || (inbound.address != null && provider.installs)) {
+    if (
+      settings == null ||
+      provider == null ||
+      (inbound.address != null && provider.installs != null && provider.addressed !== true)
+    ) {
       return reply(404, { code: 'not_found' });
     }
     if (inbound.body.byteLength > settings.maxBodyBytes) {

@@ -225,6 +225,14 @@ function holds(
 
 const exact = (entry: string, value: string) => entry === value;
 const folded = (entry: string, value: string) => entry.toLowerCase() === value.toLowerCase();
+/**
+ * A repository entry: `owner/name` compared without case, or `owner/*` for every repository
+ * of that owner, as an organization's webhook delivers them.
+ */
+const repository = (entry: string, value: string) =>
+  entry.endsWith('/*')
+    ? value.toLowerCase().startsWith(entry.slice(0, -1).toLowerCase())
+    : folded(entry, value);
 
 /**
  * The rules a subscription holds an event to that need nothing but the two of them: that it is
@@ -232,7 +240,7 @@ const folded = (entry: string, value: string) => entry.toLowerCase() === value.t
  * then that its conditions hold. `null` when the event passes; otherwise the first rule it fails.
  *
  * A repository filter entry is the repository's `owner/name`, compared without case as GitHub
- * compares it, or its numeric id. A branch is compared exactly, as Git does. A label is
+ * compares it, `owner/*` for every repository of that owner, or its numeric id. A branch is compared exactly, as Git does. A label is
  * compared without case, as GitHub and Linear keep one label per name whatever its case. A team
  * entry is the team's key, compared without case, or its id. A state is compared exactly, by
  * the name the workspace gave it. A type is the sender's own name for the event, compared
@@ -244,7 +252,7 @@ export function match(subscription: Subscription, occurrence: Occurrence): Skip 
   if (subscription.target !== 'new') return 'target';
   const filters = subscription.filters;
   const { repo, team } = occurrence;
-  if (!holds(filters?.repositories, repo == null ? [] : [repo.name], folded)) {
+  if (!holds(filters?.repositories, repo == null ? [] : [repo.name], repository)) {
     if (!holds(filters?.repositories, repo == null ? [] : [String(repo.id)], exact)) {
       return 'repository';
     }

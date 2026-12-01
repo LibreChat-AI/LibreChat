@@ -1,6 +1,6 @@
 import { z } from 'zod';
+import type { ConnectionProvider, ConnectionKind } from './connections';
 import type { SubscriptionWhen } from '../events/fields';
-import type { ConnectionProvider } from './connections';
 import type { ScheduleRunStatus } from './schedules';
 import { subscriptionWhenSchema } from '../events/fields';
 import { partialWithoutDefaults } from '../zod';
@@ -185,6 +185,19 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     reply: true,
   },
 };
+
+/**
+ * What a subscription on this connection may set: its provider's shape, less what the
+ * connection's kind cannot do. A GitHub token connection posts no replies: a comment made in
+ * the token's account would read as that person's own, and would wake their own subscriptions.
+ */
+export function subscriptionShape(connection: {
+  provider: ConnectionProvider;
+  kind?: ConnectionKind;
+}): SubscriptionShape {
+  const shape = SUBSCRIPTION_SHAPES[connection.provider];
+  return connection.kind === 'github_token' ? { ...shape, reply: false } : shape;
+}
 
 /** Event types, as the provider's catalog names them. */
 export const subscriptionEventsSchema = z

@@ -3,7 +3,7 @@ import {
   Permissions,
   PermissionTypes,
   readScheduleMCPOutcomes,
-  SUBSCRIPTION_SHAPES,
+  subscriptionShape,
   SUBSCRIPTION_APPROVAL_REASON,
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
 } from 'librechat-data-provider';
@@ -515,7 +515,7 @@ export function createSubscriptionHost(deps: {
     };
     const target = replyTarget(body?.agentTrigger?.detail ?? body?.agentEvent?.detail);
     if (target == null) return {};
-    const asked = replies(subscription) && SUBSCRIPTION_SHAPES[connection.provider]?.reply === true;
+    const asked = replies(subscription) && subscriptionShape(connection).reply === true;
     const awaited =
       !asked && (await deps.reply.source(connection))?.reply?.awaits?.(target) === true;
     return asked || awaited ? { reply: target } : {};

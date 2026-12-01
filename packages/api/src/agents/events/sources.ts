@@ -18,9 +18,9 @@ import type { ServerRequest } from '~/types/http';
 import type { Env, Sourced } from './provider';
 import type { Providers } from './providers';
 import { createAdminAuditEmitter } from '~/admin/audit';
+import { allowsKind, eventSettings } from './settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createProviders } from './providers';
-import { eventSettings } from './settings';
 
 /** The provider whose connections are sources this deployment makes. */
 const PROVIDER = 'webhook';
@@ -229,6 +229,9 @@ export function createSourceHandlers(deps: SourceHandlersDeps): {
     const made = await setup();
     if (made == null) {
       return refuse(res, 409, ConnectionError.unconfigured, 'Agent events are not configured');
+    }
+    if (!allowsKind((await deps.getAppConfig())?.endpoints?.agents?.events, 'webhook')) {
+      return refuse(res, 403, ConnectionError.kind, 'Webhook sources are not allowed');
     }
     const secret = made.mint();
     const done = await audited(

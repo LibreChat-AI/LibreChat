@@ -55,7 +55,10 @@ export type {
   ConnectionBound,
   ConnectionBinding,
   ConnectionView,
+  TokenDraft,
+  HeldToken,
 } from './methods/connection';
+export type { StoredHook } from './models/connection';
 export { createSubscriptions } from './methods/subscription';
 export type {
   Subscriptions,

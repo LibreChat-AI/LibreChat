@@ -19,6 +19,7 @@ import type { RunGrantStorage, Subscriptions, Connections, IUser } from '@librec
 import type { NextFunction, Request, Response } from 'express';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { AgentAccess } from '~/schedules/access';
+import type { TokenUpkeep } from './handlers';
 import { createSubscriptionHandlers } from './handlers';
 import { ACTOR_RULES } from './controls';
 
@@ -44,7 +45,7 @@ let usable: jest.Mock<Promise<boolean>, [Connection, IUser]>;
 let app: express.Express;
 
 /** Each request acts as the user its headers name, in that user's tenant as the app scopes it. */
-function build(rules?: number): express.Express {
+function build(rules?: number, tokens?: TokenUpkeep): express.Express {
   const handlers = createSubscriptionHandlers({
     subscriptions,
     connections,
@@ -52,6 +53,7 @@ function build(rules?: number): express.Express {
     grants: () => ({ view }) as unknown as RunGrantService<SubscriptionIdentity>,
     ...(rules != null && { bounds: async () => ({ listed: 20, rules }) }),
     usable,
+    ...(tokens && { tokens }),
   });
   const server = express();
   server.use(express.json());
@@ -870,5 +872,103 @@ describe('a connection that is not shared with the owner', () => {
     const off = await request(app).patch(`/subscriptions/${made.id}`).send({ enabled: false });
     expect(off.status).toBe(200);
     expect(off.body.enabled).toBe(false);
+  });
+});
+
+describe('a subscription on a GitHub token connection', () => {
+  const token = async () =>
+    (
+      await connections.token({
+        account: { id: '42', name: 'octocat' },
+        token: 'github_pat_example',
+        secret: 'token-connection-hook-secret',
+        createdBy: OWNER,
+      })
+    ).id;
+  const upkeep = (answer: Awaited<ReturnType<TokenUpkeep['check']>>) => ({
+    check: jest.fn(async () => answer),
+    changed: jest.fn(async () => undefined),
+  });
+
+  it("offers no reply back, and refuses one: nothing is posted in a token's name", async () => {
+    const connection = await token();
+    const app = build(undefined, upkeep('ok'));
+    const listed = await request(app).get('/connections');
+    expect(listed.body.connections).toEqual([
+      expect.objectContaining({
+        id: connection,
+        kind: 'github_token',
+        shape: { ...SUBSCRIPTION_SHAPES.github, reply: false },
+      }),
+    ]);
+    const res = await request(app)
+      .post('/subscriptions')
+      .send(
+        body(connection, {
+          filters: { repositories: ['octo/widgets'] },
+          after: [{ kind: 'reply' }],
+        }),
+      );
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ code: 'subscription_invalid' });
+  });
+
+  it('is saved only where its token may make its webhooks, and makes them at once', async () => {
+    const connection = await token();
+    const ok = upkeep('ok');
+    const res = await request(build(undefined, ok))
+      .post('/subscriptions')
+      .send(body(connection, { filters: { repositories: ['octo/widgets'] } }));
+    expect(res.status).toBe(201);
+    expect(ok.check).toHaveBeenCalledWith(
+      expect.objectContaining({ id: connection, kind: 'github_token' }),
+      { repositories: ['octo/widgets'] },
+    );
+    expect(ok.changed).toHaveBeenCalledWith(connection);
+    // Removing it brings the webhooks in line again.
+    const removed = await request(build(undefined, ok)).delete(`/subscriptions/${res.body.id}`);
+    expect(removed.status).toBe(204);
+    expect(ok.changed).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses one naming no repository, one the token may not hook, and when GitHub is down', async () => {
+    const connection = await token();
+    const before = await stored();
+    for (const [answer, status, code] of [
+      ['repositories', 400, 'subscription_repositories'],
+      ['forbidden', 403, 'subscription_hooks'],
+      ['unavailable', 503, 'connection_unavailable'],
+    ] as const) {
+      const refused = upkeep(answer);
+      const res = await request(build(undefined, refused))
+        .post('/subscriptions')
+        .send(body(connection));
+      expect(res.status).toBe(status);
+      expect(res.body).toEqual({ code });
+      expect(refused.changed).not.toHaveBeenCalled();
+    }
+    expect(await stored()).toBe(before);
+  });
+
+  it('fails a save whose change of webhooks could not be recorded', async () => {
+    const connection = await token();
+    const failing = upkeep('ok');
+    failing.changed.mockRejectedValueOnce(new Error('store down'));
+    const res = await request(build(undefined, failing))
+      .post('/subscriptions')
+      .send(body(connection, { filters: { repositories: ['octo/widgets'] } }));
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ code: 'subscription_unavailable' });
+  });
+
+  it('asks nothing of an install of the app', async () => {
+    const connection = await bind();
+    const never = upkeep('forbidden');
+    const res = await request(build(undefined, never))
+      .post('/subscriptions')
+      .send(body(connection));
+    expect(res.status).toBe(201);
+    expect(never.check).not.toHaveBeenCalled();
+    expect(never.changed).not.toHaveBeenCalled();
   });
 });

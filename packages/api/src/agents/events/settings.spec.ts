@@ -50,7 +50,7 @@ describe('eventSettings', () => {
     };
     expect(
       eventSettings({ enabled: true, github: { ...github, ...client } }, withClient)?.github?.app
-        .client,
+        ?.client,
     ).toEqual({ id: 'Iv23.client', secret: 'cs' });
     // Deliveries are verified without the client; only binding needs it.
     const partial = eventSettings(
@@ -68,7 +68,14 @@ describe('eventSettings', () => {
     expect(eventSettings({ enabled: true }, env)).toEqual({
       limits: LIMITS,
       maxBodyBytes: MAX_BODY_BYTES,
-      github: null,
+      // With no app, GitHub still serves token connections; new ones are not offered.
+      github: {
+        accessTtlMs: 300_000,
+        host: 'github.com',
+        timeoutMs: 10_000,
+        tokens: false,
+        hookPages: 10,
+      },
       // Webhook sources hold their own secrets, so their block resolves with events on.
       webhook: { toleranceMs: 300_000, maxBodyBytes: 262_144, maxSources: 50 },
       linear: null,
@@ -110,7 +117,41 @@ describe('eventSettings', () => {
       app: { id: '123456', key: PEM.trim(), host: 'github.com', timeoutMs: 10_000 },
       secret: 'whsec-example-0123456789abcdef',
       accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: false,
+      hookPages: 10,
     });
+  });
+
+  it('resolves no app, only token connections, offered where the deployment lists the kind', () => {
+    // Taking the kind off the list keeps existing token connections working.
+    expect(eventSettings({ enabled: true }, env)?.github).toEqual({
+      accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: false,
+      hookPages: 10,
+    });
+    expect(
+      eventSettings({ enabled: true, connections: { kinds: ['github_token'] } }, env)?.github,
+    ).toEqual({
+      accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: true,
+      hookPages: 10,
+    });
+    expect(
+      eventSettings({ enabled: true, github, connections: { kinds: ['github_token'] } }, env)
+        ?.github?.tokens,
+    ).toBe(true);
+  });
+
+  it('reads as many pages of webhooks per target as the deployment sets, with or without an app', () => {
+    const connections = { kinds: ['github_token' as const], hookPages: 25 };
+    expect(eventSettings({ enabled: true, connections }, env)?.github?.hookPages).toBe(25);
+    expect(eventSettings({ enabled: true, github, connections }, env)?.github?.hookPages).toBe(25);
   });
 
   it.each([
@@ -161,8 +202,8 @@ describe('eventSettings', () => {
       { enabled: true, github },
       { ...env, GITHUB_APP_PRIVATE_KEY: escaped },
     );
-    expect(settings?.github?.app.key).toBe(PEM.trim());
-    if (settings?.github == null) {
+    expect(settings?.github?.app?.key).toBe(PEM.trim());
+    if (settings?.github?.app == null) {
       throw new Error('expected a resolved app');
     }
     let token = '';

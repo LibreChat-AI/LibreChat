@@ -1,4 +1,5 @@
-import { SUBSCRIPTION_RULES_DEFAULT } from 'librechat-data-provider';
+import { SUBSCRIPTION_RULES_DEFAULT, DEFAULT_CONNECTION_KINDS } from 'librechat-data-provider';
+import type { ConnectionKind } from 'librechat-data-provider';
 import type { EventConfig, Env } from './provider';
 import type { Resolved } from './providers';
 import type { Limits } from './occurrence';
@@ -49,6 +50,47 @@ export interface EventSettings extends Resolved {
  * are off, which they are unless `enabled` is true. The config holds only the names of the
  * variables; the values are read here and go no further than the returned object.
  */
+/**
+ * Whether the deployment lets a connection of this kind be made now. A connection of a kind
+ * taken off the list keeps working; only new ones are refused.
+ */
+export function allowsKind(
+  config: Partial<EventConfig> | null | undefined,
+  kind: ConnectionKind,
+): boolean {
+  return (config?.connections?.kinds ?? DEFAULT_CONNECTION_KINDS).includes(kind);
+}
+
+/**
+ * The token connection reconcile job's defaults: a pass a minute, at most 50 connections a pass,
+ * and every connection checked again against GitHub every six hours whatever changed.
+ */
+export const CONNECTION_DEFAULTS: Readonly<{
+  reconcileMs: number;
+  batch: number;
+  refreshMs: number;
+}> = {
+  reconcileMs: 60_000,
+  batch: 50,
+  refreshMs: 6 * 60 * 60 * 1000,
+};
+
+/** `endpoints.agents.events.connections` as the reconcile job reads it, defaults applied. */
+export function connectionSettings(config: Partial<EventConfig> | null | undefined): {
+  reconcileMs: number;
+  batch: number;
+  refreshMs: number;
+} {
+  const set = config?.connections;
+  return {
+    reconcileMs:
+      set?.reconcileSeconds == null ? CONNECTION_DEFAULTS.reconcileMs : set.reconcileSeconds * 1000,
+    batch: set?.reconcileBatch ?? CONNECTION_DEFAULTS.batch,
+    refreshMs:
+      set?.refreshMinutes == null ? CONNECTION_DEFAULTS.refreshMs : set.refreshMinutes * 60_000,
+  };
+}
+
 export function eventSettings(
   config: Partial<EventConfig> | null | undefined,
   env: Env,

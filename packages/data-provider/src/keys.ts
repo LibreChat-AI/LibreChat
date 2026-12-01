@@ -125,6 +125,7 @@ export enum QueryKeys {
   favorites = 'favorites',
   /* Scheduled chats */
   schedules = 'schedules',
+  scheduleRuns = 'scheduleRuns',
   scheduleMCPConsent = 'scheduleMCPConsent',
   scheduleMCPOffer = 'scheduleMCPOffer',
   /* Agent event subscriptions */
@@ -222,6 +223,8 @@ export enum MutationKeys {
   rotateAgentEventSource = 'rotateAgentEventSource',
   retireAgentEventSource = 'retireAgentEventSource',
   removeAgentEventSource = 'removeAgentEventSource',
+  createAgentEventToken = 'createAgentEventToken',
+  removeAgentEventToken = 'removeAgentEventToken',
   requeueAgentEventDeadLetter = 'requeueAgentEventDeadLetter',
   dismissAgentEventDeadLetter = 'dismissAgentEventDeadLetter',
   deleteAgentApiKey = 'deleteAgentApiKey',

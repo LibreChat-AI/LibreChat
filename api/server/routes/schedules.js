@@ -105,6 +105,7 @@ router.post('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.confi
 router.delete('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.revoke);
 
 router.get('/', checkSchedulesAccess, handlers.listSchedules);
+router.get('/runs', checkSchedulesAccess, handlers.listRunHistory);
 router.get('/:id', checkSchedulesAccess, handlers.getSchedule);
 router.post('/', checkSchedulesCreate, handlers.createSchedule);
 router.patch('/:id', checkSchedulesCreate, handlers.updateSchedule);

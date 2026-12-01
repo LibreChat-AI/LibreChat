@@ -17,7 +17,9 @@ export const sourceLabels: Record<ConnectionProvider, TranslationKeys> = {
  * A kind's qualifier beside its provider's name, for the kinds that are not the provider's
  * default. A connection kind without an entry reads as its provider alone.
  */
-const kindLabels: Partial<Record<ConnectionKind, TranslationKeys>> = {};
+const kindLabels: Partial<Record<ConnectionKind, TranslationKeys>> = {
+  github_token: 'com_ui_events_connection_token',
+};
 
 /** What a label needs of a connection: its provider and the account or source it stands for. */
 export type LabelledConnection = {

@@ -177,6 +177,15 @@ describe('connection sharing', () => {
     expect(h.deps.grantPermission).not.toHaveBeenCalled();
   });
 
+  it("shares someone's own token connection with nobody but its owner, at start or migration", async () => {
+    const item = { resourceId: RESOURCE, createdBy: OWNER, kind: 'github_token' as const };
+    const h = harness({ unowned: [item] });
+    await h.sharing.adopt(item);
+    expect(h.entries).toEqual([
+      expect.objectContaining({ type: PrincipalType.USER, id: OWNER, bits: 15 }),
+    ]);
+  });
+
   it('gives no owner to a connection made by something that is not a user', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: 'system' }] });
     await h.sharing.adopt({ resourceId: RESOURCE, createdBy: 'system' });

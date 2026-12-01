@@ -22,6 +22,7 @@ const { requireCapability, hasCapability } = require('~/server/middleware/roles/
 const { agentTriggerDeadLetters } = require('~/server/services/Agents/triggers');
 const connections = require('~/server/services/Events/connections');
 const sources = require('~/server/services/Events/sources');
+const tokens = require('~/server/services/Events/tokens');
 const { requireJwtAuth } = require('~/server/middleware');
 const { getRoleByName, recordAuditEntry } = require('~/models');
 
@@ -51,6 +52,7 @@ const handlers = createSubscriptionHandlers({
   bounds: () => require('~/server/services/Events/subject').bounds(),
   usable: (connection, user) =>
     require('~/server/services/Events/sharing').usable(connection, user),
+  tokens: tokens.upkeep,
 });
 
 const watches = createWatchHandlers({
@@ -72,6 +74,8 @@ const setup = createSetupHandlers({
   watches: createWatches(mongoose),
   usable: (connection, user) =>
     require('~/server/services/Events/sharing').usable(connection, user),
+  describe: (connections, user) =>
+    require('~/server/services/Events/sharing').describe(connections, user),
 });
 
 // The dead letters of the agent trigger queue, for the caller's tenant. Requeueing one runs an
@@ -89,7 +93,9 @@ router.delete('/setup/dead/:id', requireManageEvents, dead.dismiss);
 router.get('/setup/connections', setup.listable, connections.list);
 router.post('/setup/connections/install', requireManageEvents, connections.install);
 router.post('/setup/connections', requireManageEvents, connections.bind);
-router.get('/setup/connections/:id/usage', requireReadEvents, setup.usage);
+// A token connection's owner is told what removing it stops; the handler holds anyone without
+// `read:events` to the token connections they may remove.
+router.get('/setup/connections/:id/usage', setup.listable, setup.usage);
 router.patch('/setup/connections/:id', requireManageEvents, connections.mark);
 router.delete('/setup/connections/:id', requireManageEvents, connections.remove);
 router.get('/setup/activity', requireManageEvents, handlers.tenantFeed);
@@ -98,6 +104,10 @@ router.post('/setup/sources', requireManageEvents, sources.create);
 router.post('/setup/sources/:id/rotate', requireManageEvents, sources.rotate);
 router.post('/setup/sources/:id/retire', requireManageEvents, sources.retire);
 router.delete('/setup/sources/:id', requireManageEvents, sources.remove);
+// A GitHub token connection is someone's own credential: whoever may set events up adds one,
+// owns it, and may remove it; the handlers check the owner's delete bit.
+router.post('/setup/tokens', setup.listable, tokens.create);
+router.delete('/setup/tokens/:id', setup.listable, tokens.remove);
 
 router.get('/connections', checkUse, handlers.connections);
 router.get('/activity', checkUse, handlers.feed);

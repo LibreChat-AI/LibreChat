@@ -276,6 +276,9 @@ const errorLabels: Record<string, TranslationKeys> = {
   subscription_conflict: 'com_ui_events_error_conflict',
   agent_unavailable: 'com_ui_events_error_agent',
   connection_not_found: 'com_ui_events_error_connection',
+  subscription_repositories: 'com_ui_events_error_repositories',
+  subscription_hooks: 'com_ui_events_error_hooks',
+  connection_unavailable: 'com_ui_events_error_connection_unavailable',
 };
 
 /** Only the server's stable codes are shown; its text never is. */

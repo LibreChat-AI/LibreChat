@@ -10,6 +10,7 @@ const {
 const {
   createCancel,
   createProviders,
+  createTokenStore,
   GenerationJobManager,
   deleteAgentCheckpoint,
   createIngressHandler,
@@ -59,6 +60,7 @@ const receive = createIngressHandler({
     fetch: createProxyAwareFetch(),
     secrets: connections.secrets,
     credentials: connections,
+    tokens: createTokenStore({ connections, subscriptions, watches, env: process.env }),
   }),
   // A person asking an item to stop ends its running turn, as the owner's Stop in the chat does.
   cancel: createCancel({
