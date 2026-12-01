@@ -392,7 +392,14 @@ export function playgroundHistory(
     )
       .select('conversationId messageHistoryRevision +playgroundPublication +playgroundSequence')
       .lean();
-    if (!current) return row;
+    if (!current) {
+      if (row) return null;
+      // A newer publication may have replaced the receipt after the requested row materialized.
+      const materialized = await load();
+      return materialized
+        ? read({ user: identity.user, conversationId: materialized.conversationId }, load)
+        : null;
+    }
     if (row && !current.playgroundSequence && !current.playgroundPublication) return row;
     return read({ user: identity.user, conversationId: current.conversationId }, load, {
       enabled: true,

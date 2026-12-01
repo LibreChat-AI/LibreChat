@@ -311,6 +311,21 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     expect((await pending)?.parentMessageId).toBe('manual');
   });
 
+  it('discovers a materialized direct row after a successor replaces its receipt', async () => {
+    const identity = { user: scope.user, messageId: 'published' };
+    const load = () => Message.findOne(identity).lean().exec();
+    const started = jest.fn(load).mockImplementationOnce(async () => {
+      await Message.create({ ...scope, messageId: 'published', playgroundSequence: 1 });
+      await Conversation.updateOne(scope, {
+        playgroundSequence: 2,
+        messageHistoryRevision: 'next',
+        playgroundReceipt: { messageId: 'successor', requestId: 'later' },
+      });
+      return null;
+    });
+    expect(await history.readMessage(identity, started)).toMatchObject({ messageId: 'published' });
+  });
+
   it('counts message and ownership queries against the ordinary reader', async () => {
     await Message.create({ ...scope, messageId: 'parent' });
     const baseline = createMessageMethods(instance);
