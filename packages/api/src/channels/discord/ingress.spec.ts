@@ -96,6 +96,20 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         },
       });
       if (!configured.ok) throw new Error(configured.code);
+      await applications.saveRegistration({
+        applicationId,
+        value: {
+          token: randomUUID(),
+          revision,
+          version: 1,
+          status: { state: 'registered' },
+          intents: {},
+          owned: {
+            link: { id: '431', definition: 'test' },
+            status: { id: '432', definition: 'test' },
+          },
+        },
+      });
       const installed = await guilds.connect({
         actorId: String(actor),
         applicationId,
@@ -180,6 +194,22 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
 
   it('persists only verified guild interactions before an ephemeral acknowledgement and converges on replay', async () => {
     const command = event(2, Date.now() + 1000);
+    await submit(envelope({ ...command, data: { ...command.data, id: '999' } })).expect(409);
+    const model = db.models.DiscordApplication;
+    await tenantStorage.run({ tenantId }, () =>
+      model
+        .updateOne({ _id: applicationId }, { $set: { 'registration.status.state': 'pending' } })
+        .exec(),
+    );
+    await submit(envelope(command)).expect(409);
+    await submit(envelope({ ...command, data: { name: 'status', id: '432', type: 1 } })).expect(
+      409,
+    );
+    await tenantStorage.run({ tenantId }, () =>
+      model
+        .updateOne({ _id: applicationId }, { $set: { 'registration.status.state': 'registered' } })
+        .exec(),
+    );
     const message = envelope(command);
     await submit(message)
       .set('X-Tenant-Id', 'wrong')

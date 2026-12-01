@@ -1,4 +1,5 @@
 import { channelSnowflakeSchema } from 'librechat-data-provider';
+import type { DiscordRegistration } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
 import { createApplicationModel } from '~/models/discord/application';
@@ -97,6 +98,63 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         encryptedBotToken: row.encryptedBotToken,
         encryptedClientSecret: row.encryptedClientSecret,
       };
+    },
+    async registration(
+      applicationId: string,
+      revision: string,
+    ): Promise<DiscordRegistration | null> {
+      const row = await applications
+        .findOne({
+          _id: applicationId,
+          tenantId: tenant() ?? null,
+          revision,
+          pendingUntil: { $exists: false },
+        })
+        .select('createdBy tenantId +registration')
+        .read('primary')
+        .lean();
+      return row && (await active(db, row.createdBy, row.tenantId))
+        ? (row.registration ?? null)
+        : null;
+    },
+    async saveRegistration(input: {
+      applicationId: string;
+      expectedToken?: string;
+      value: DiscordRegistration;
+      intent?: { name: 'link' | 'status'; oldId: string };
+    }): Promise<boolean> {
+      const { applicationId, expectedToken, value, intent } = input;
+      const partition = {
+        _id: applicationId,
+        tenantId: tenant() ?? null,
+        revision: value.revision,
+        pendingUntil: { $exists: false },
+      };
+      const row = await applications
+        .findOne(partition)
+        .select('createdBy tenantId')
+        .read('primary')
+        .lean();
+      if (!row || !(await active(db, row.createdBy, row.tenantId))) return false;
+      const field = intent && 'registration.intents.' + intent.name;
+      const result = await applications.updateOne(
+        {
+          ...partition,
+          createdBy: row.createdBy,
+          'registration.token': expectedToken ?? { $exists: false },
+          ...(field && intent
+            ? {
+                [field + '.oldId']: intent.oldId,
+                [field + '.revision']: value.revision,
+                [field + '.version']: value.version,
+                $expr: { $gt: [{ $toDate: '$' + field + '.expiresAt' }, '$$NOW'] },
+              }
+            : {}),
+        },
+        { $set: { registration: value } },
+        { writeConcern: { w: 'majority', j: true } },
+      );
+      return result.modifiedCount === 1;
     },
     async configure(input: {
       applicationId: string;
