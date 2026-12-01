@@ -82,6 +82,7 @@ export function playgroundPublication(
           ...(published !== undefined && { 'playgroundPublication.published': published }),
         },
         {
+          $inc: { playgroundSequence: 1 },
           $set: {
             'playgroundPublication.owner': owner,
             'playgroundPublication.until': expires(date),

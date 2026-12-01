@@ -45,6 +45,11 @@ export interface ISharedLink {
   shareId?: string;
   targetMessageId?: string;
   fixedMessageSet?: boolean;
+  playgroundFence?: number;
+  playgroundSnapshot?: {
+    operation: string;
+    parents: { messageId: string; parentMessageId: string }[];
+  };
   publicParents?: { messageId: string; parentMessageId: string }[];
   expiredAt?: Date;
   createdAt?: Date;

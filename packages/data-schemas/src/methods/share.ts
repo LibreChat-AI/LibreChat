@@ -1620,7 +1620,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           .lean() as Promise<t.ISharedLink | null>,
         Conversation.findOne({ conversationId, user })
           .select(
-            'title spec messageHistoryRevision +messageDeletionInProgress +playgroundPublication -_id',
+            'title spec messageHistoryRevision +messageDeletionInProgress +playgroundPublication +playgroundSequence -_id',
           )
           .lean(),
       ]);
@@ -1697,6 +1697,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           shareId,
           conversationId,
           messages: conversationMessages,
+          ...(conversation.playgroundSequence && {
+            playgroundFence: conversation.playgroundSequence,
+          }),
           title,
           spec: conversation.spec || undefined,
           user,
@@ -1712,6 +1715,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         user,
         conversationId,
         messageHistoryRevision: conversation.messageHistoryRevision ?? null,
+        playgroundSequence: conversation.playgroundSequence ?? null,
         messageDeletionInProgress: null,
         playgroundPublication: null,
       });
@@ -1891,6 +1895,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const unset = {
         fixedMessageSet: 1,
         publicParents: 1,
+        playgroundSnapshot: 1,
         ...(expiredAt === null ? { expiredAt: 1 } : {}),
         ...(snapshotFiles ? {} : { fileSnapshots: 1 }),
         ...(spec ? {} : { spec: 1 }),

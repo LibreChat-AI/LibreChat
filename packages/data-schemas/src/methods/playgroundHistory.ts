@@ -45,13 +45,19 @@ export interface PlaygroundHistory {
 
 export class PlaygroundHistoryBusy extends Error {}
 
-/** The physical row and child updates can be repeated after publication. A
- * history reader that crosses publication reloads from the committed revision,
- * including on standalone Mongo where reads cannot request a transaction. */
+/**
+ * A stale writer must have no visible effects. Staging is private to its token,
+ * one lease-checked conversation update publishes it, and materialization
+ * matches the committed token on each target, including shares and recovery.
+ * Histories proven untouched by existing projections keep their ordinary reads.
+ * Other readers compare publication state across the row read and retry on
+ * change before reporting a busy history.
+ */
 export function playgroundHistory(
   Conversation: Model<IConversation>,
   Message: Model<IMessage>,
 ): PlaygroundHistory {
+  const shares = Message.db.models.SharedLink as Model<ISharedLink>;
   const stage = playgroundStage(Message.db);
   const rows = playgroundRows(Message);
   const publication = playgroundPublication(Conversation);
@@ -61,10 +67,24 @@ export function playgroundHistory(
       .lean();
 
   async function finish(scope: Scope, operation: string, turn: StagedTurn) {
+    // Existing public branches must be pinned before private child edges move.
+    await shares.updateMany(
+      { ...scope, 'playgroundSnapshot.operation': operation },
+      [
+        {
+          $set: {
+            publicParents: '$playgroundSnapshot.parents',
+            __v: { $add: [{ $ifNull: ['$__v', 0] }, 1] },
+          },
+        },
+        { $unset: 'playgroundSnapshot' },
+      ],
+      { timestamps: false },
+    );
     if (!(await rows.materialize(scope, operation, turn))) {
       // A retention cleanup can remove a reserved row. Preserve surviving
       // edges and finish the operation without recreating expired content.
-      await rows.abandon(scope, operation, turn);
+      await abandon(scope, operation, turn);
       await stage.expire(scope, operation);
       return false;
     }
@@ -97,7 +117,7 @@ export function playgroundHistory(
     if (active && active.until <= new Date()) {
       const ticket = await publication.takeover(scope, active.operation, active.published);
       if (ticket) {
-        await recover(scope, active.operation, active.published);
+        await recover(scope, active.operation, active.published, ticket.sequence);
         await publication.release(scope, ticket, active.published);
       }
       current = await state(scope);
@@ -162,12 +182,23 @@ export function playgroundHistory(
       // A delayed share refresh or compaction save must compare a token that
       // predates the new eligibility scan. Readers of existing shares use their
       // fixed membership throughout preparation.
-      const shares = Message.db.models.SharedLink as Model<ISharedLink>;
+      const checkpoint = {
+        'checkpointReservation.scope': historyLeaseKey(scope.user, scope.conversationId),
+      };
+      const tokens = await Message.distinct('checkpointReservation.token', checkpoint);
+      if (!(await publication.renew(scope, ticket))) throw new PlaygroundHistoryBusy();
       await Promise.all([
-        shares.updateMany(scope, { $inc: { __v: 1 } }, { timestamps: false }),
+        shares.updateMany(
+          {
+            ...scope,
+            $or: [{ playgroundFence: null }, { playgroundFence: { $lt: ticket.sequence } }],
+          },
+          { $set: { playgroundFence: ticket.sequence }, $inc: { __v: 1 } },
+          { timestamps: false },
+        ),
         withoutMeiliIndexing(
           Message.updateMany(
-            { 'checkpointReservation.scope': historyLeaseKey(scope.user, scope.conversationId) },
+            { ...checkpoint, 'checkpointReservation.token': { $in: tokens } },
             { $unset: { checkpointReservation: 1 } },
             { timestamps: false },
           ),
@@ -189,9 +220,14 @@ export function playgroundHistory(
             return messageId ? [{ messageId, parentMessageId: turn.target }] : [];
           });
           const saved = await shares.updateOne(
-            { ...scope, _id: link._id, __v: link.__v },
+            { ...scope, _id: link._id, __v: link.__v, playgroundFence: ticket.sequence },
             {
-              $set: { publicParents: retainSharedParents(link.publicParents ?? [], edges) },
+              $set: {
+                playgroundSnapshot: {
+                  operation,
+                  parents: retainSharedParents(link.publicParents ?? [], edges),
+                },
+              },
               $inc: { __v: 1 },
             },
             { timestamps: false },
@@ -213,7 +249,7 @@ export function playgroundHistory(
       // A network failure during publish can have an ambiguous outcome.
       // Only a writer whose revision is still unpublished may abandon it.
       if (await publication.renew(scope, ticket, false)) {
-        await rows.abandon(scope, operation, turn);
+        await abandon(scope, operation, turn);
         await stage.expire(scope, operation);
         if (await publication.release(scope, ticket, false))
           await stage.discard(scope, operation, ticket.owner);
@@ -246,26 +282,45 @@ export function playgroundHistory(
     throw new PlaygroundHistoryBusy();
   }
 
-  async function recover(scope: Scope, operation: string, published: boolean) {
+  async function abandon(scope: Scope, operation: string, turn: StagedTurn) {
+    await rows.abandon(scope, operation, turn);
+    await shares.updateMany(
+      { ...scope, 'playgroundSnapshot.operation': operation },
+      { $unset: { playgroundSnapshot: 1 } },
+      { timestamps: false },
+    );
+  }
+
+  async function recover(scope: Scope, operation: string, published: boolean, sequence: number) {
+    await shares.updateMany(scope, { $max: { playgroundFence: sequence } }, { timestamps: false });
     const turn = await stage.read(scope, operation);
     if (!turn) return;
     if (published) await finish(scope, operation, turn);
     else {
-      await rows.abandon(scope, operation, turn);
+      await withoutMeiliIndexing(
+        Message.updateMany(
+          turn.action === 'insert'
+            ? { ...scope, parentMessageId: turn.target }
+            : { ...scope, _id: turn.rowId },
+          { $max: { playgroundSequence: sequence } },
+          { timestamps: false },
+        ),
+      );
+      await abandon(scope, operation, turn);
       await stage.expire(scope, operation);
     }
   }
 
   async function repair(limit: number) {
     const repaired = await publication.repair(limit, (scope, ticket, published) =>
-      recover(scope, ticket.operation, published),
+      recover(scope, ticket.operation, published, ticket.sequence),
     );
     await stage.visitOrphans(limit, async (scope, operation, turn) => {
       const conversation = await state(scope);
       if (conversation?.playgroundPublication?.operation === operation) return false;
       if (!conversation && turn.action === 'insert')
         await Message.deleteOne({ ...scope, _id: turn.rowId, playgroundOrigin: true });
-      await rows.abandon(scope, operation, turn);
+      await abandon(scope, operation, turn);
       return true;
     });
     return repaired;
