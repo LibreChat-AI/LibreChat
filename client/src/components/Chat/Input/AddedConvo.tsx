@@ -41,7 +41,6 @@ export default function AddedConvo({
     <HeaderChip
       icon={
         <div className="icon-md">
-          {' '}
           <EndpointIcon
             conversation={addedConvo}
             endpointsConfig={endpointsConfig}

@@ -1,10 +1,11 @@
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useEffect } from 'react';
 import { FlaskConical } from 'lucide-react';
 import { useAtom, useStore, useSetAtom } from 'jotai';
 import { useBlocker, useBeforeUnload } from 'react-router-dom';
 import { Button, OGDialog, OGDialogTemplate, useLocalize } from '@librechat/client';
 import { playgroundSession, exitPlayground, hasUnsavedChanges } from './state';
 import { playgroundReason, usePlaygroundState } from './usePlayground';
+import { useLiveAnnouncer } from '~/Providers';
 import HeaderChip from '../Input/HeaderChip';
 
 function Bar({ conversationId }: { conversationId?: string | null }) {
@@ -13,6 +14,11 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
   const exit = useSetAtom(exitPlayground);
   const open = !!session && session.conversationId === conversationId;
   const { data, isError, refetch } = usePlaygroundState(conversationId, open);
+  const { announcePolite } = useLiveAnnouncer();
+  useEffect(() => {
+    if (open) announcePolite({ message: localize('com_ui_playground'), isStatus: true });
+  }, [announcePolite, localize, open]);
+  if (!open) return null;
   return (
     <>
       <HeaderChip
@@ -22,11 +28,15 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
         disabled={session?.saving}
         onClose={exit}
       />
-      {data?.reason && <p role="status">{localize(playgroundReason(data.reason))}</p>}
-      {(isError || data?.reason === 'conversation_busy') && (
-        <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
+      {(data?.reason || isError) && (
+        <div className="flex items-center justify-between gap-2 px-3 py-2">
+          <span role="status">{data?.reason && localize(playgroundReason(data.reason))}</span>
+          {(isError || data?.reason === 'conversation_busy') && (
+            <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
+              {localize('com_ui_retry')}
+            </Button>
+          )}
+        </div>
       )}
       {open && (session.saving || hasUnsavedChanges(session)) && <Discard />}
     </>

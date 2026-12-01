@@ -277,6 +277,14 @@ const ChatForm = memo(function ChatForm({
     textAreaRef.current?.focus();
   }, []);
 
+  const previousPlayground = useRef(playground);
+  useEffect(() => {
+    if (previousPlayground.current && !playground && document.activeElement === document.body) {
+      focusTextArea();
+    }
+    previousPlayground.current = playground;
+  }, [playground, focusTextArea]);
+
   /** The welcome screen hands the composer its focus once the greeting has finished
    * landing, so the caret arrives as the screen settles rather than before it. The cue
    * is a timer, so it is honoured only while nothing else holds focus or has a popup
