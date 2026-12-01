@@ -57,10 +57,10 @@ import {
 
 import type { Dirent } from 'node:fs';
 import type { LintReport, SuppressionsFile } from './diagnostics.mts';
+import { crashMessage, findCrash, resolveTypecheck } from './typecheck.mts';
 import { isTranslationReferenced, referenceIn } from './i18n.mts';
 import { introducedViolations, isDesignRule } from './diagnostics.mts';
 import { findCasingCollisions, trackedPaths } from './casing.mts';
-import { resolveTypecheck } from './typecheck.mts';
 import { importedPackages } from './imports.mts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -2015,20 +2015,23 @@ function runTypecheck(context: CheckContext): CheckOutcome {
   if (buildFailure) return buildFailure;
 
   const failures: string[] = [];
+  let crash: string | null = null;
   for (const entry of selected) {
     const result = runCommand(typecheck, ['-p', entry.project]);
-    if (result.status !== 0) {
-      failures.push(`${entry.project}:\n${result.output.trim()}`);
-    }
+    if (result.status === 0) continue;
+    failures.push(`${entry.project}:\n${result.output.trim()}`);
+    if (typecheck.checker === 'tsc') crash ??= findCrash(result.output);
   }
 
   return {
     ok: failures.length === 0,
     output: failures.join('\n\n'),
-    hints: [
-      'Missing properties on a workspace type usually mean a stale build: run npm run build:packages.',
-      'In a git worktree, librechat-data-provider resolves to the main checkout, whose dist may predate your branch.',
-    ],
+    hints: crash
+      ? [crashMessage(crash)]
+      : [
+          'Missing properties on a workspace type usually mean a stale build: run npm run build:packages.',
+          'In a git worktree, librechat-data-provider resolves to the main checkout, whose dist may predate your branch.',
+        ],
   };
 }
 
