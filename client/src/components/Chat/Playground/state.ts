@@ -71,7 +71,10 @@ export const runPlaygroundAction = atom(
   },
 );
 
-export const playgroundEditing = atom((get) => !!get(playgroundSession)?.editor);
+export const playgroundEditing = atom((get) => {
+  const session = get(playgroundSession);
+  return !!(session?.editor || session?.messageEdit);
+});
 
 export function usePlaygroundMessageEdit(
   id: string | null | undefined,

@@ -8,13 +8,9 @@ import type { PlaygroundChange, PlaygroundState, TMessage } from 'librechat-data
 import { siblingIdxFamily } from '~/components/Chat/Messages/Thread/state';
 import { getResponseErrorCode } from '~/utils/errors';
 import { playgroundReason } from './usePlayground';
-import { playgroundSession } from './state';
+import { playgroundSession, playgroundEditing } from './state';
 import Reveal from './Reveal';
 import Editor from './Editor';
-
-const editorOpen = atom(
-  (get) => !!(get(playgroundSession)?.editor || get(playgroundSession)?.messageEdit),
-);
 
 export default function Gap({
   message,
@@ -40,7 +36,7 @@ export default function Gap({
     [message.messageId],
   );
   const session = useAtomValue(ownSession);
-  const editing = useAtomValue(editorOpen);
+  const editing = useAtomValue(playgroundEditing);
   const localize = useLocalize();
   const client = useQueryClient();
   const { showToast } = useToastContext();
