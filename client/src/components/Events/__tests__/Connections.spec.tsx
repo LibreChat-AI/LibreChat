@@ -16,6 +16,7 @@ jest.mock('librechat-data-provider', () => ({
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
     getAgentEventSetupConnections: jest.fn(),
+    getAgentEventSubscriptions: jest.fn(),
     getAgentEventConnectionUsage: jest.fn(),
     startAgentEventInstall: jest.fn(),
     markAgentEventConnection: jest.fn(),
@@ -445,13 +446,11 @@ describe('Connections with Linear', () => {
     });
     const { go } = renderConnections();
 
-    const section = await screen.findByRole('region', {
-      name: 'com_ui_events_connect_provider:com_ui_events_provider_linear',
-    });
+    // Two providers are listed as rows; Linear's details open from its row.
+    await userEvent.click(await screen.findByTestId('event-provider-row-linear'));
+    const section = await screen.findByRole('region', { name: 'com_ui_events_provider_linear' });
     expect(
-      within(section).getByRole('heading', {
-        name: 'com_ui_events_connect_provider:com_ui_events_provider_linear',
-      }),
+      within(section).getByRole('heading', { name: 'com_ui_events_provider_linear' }),
     ).toBeInTheDocument();
     expect(within(section).getByText(LINEAR_INGRESS)).toBeInTheDocument();
     expect(within(section).getByText(LINEAR_CALLBACK)).toBeInTheDocument();
@@ -508,6 +507,7 @@ describe('Connections with Linear', () => {
     service.startAgentEventInstall.mockRejectedValue(refused('CONNECTION_GITHUB_UNAVAILABLE', 503));
     renderConnections();
 
+    await userEvent.click(await screen.findByTestId('event-provider-row-linear'));
     const listing = await screen.findByRole('region', { name: 'com_ui_events_provider_linear' });
     expect(within(listing).getByTestId('event-connection')).toHaveTextContent('Example workspace');
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_connect_linear' }));
@@ -516,5 +516,112 @@ describe('Connections with Linear', () => {
         'com_ui_events_connect_error_unavailable:com_ui_events_provider_linear',
       ),
     ).toBeInTheDocument();
+  });
+});
+
+describe('Connections as providers', () => {
+  const USE: EventSetupAccess = { read: true, manage: true, use: true };
+  const LINEAR_INGRESS = 'https://chat.example.com/api/agents/events/in/linear';
+  const providers = (connections: AdminConnection[], extra: Record<string, unknown> = {}) =>
+    service.getAgentEventSetupConnections.mockResolvedValue({
+      connections,
+      ingress: INGRESS,
+      configured: true,
+      providers: [
+        { provider: 'github', configured: true, ingress: INGRESS },
+        { provider: 'linear', configured: true, ingress: LINEAR_INGRESS },
+      ],
+      ...extra,
+    });
+
+  function renderWithWebhooks(access: EventSetupAccess = USE, go = jest.fn()) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <Connections access={access} go={go} webhooks={<p data-testid="webhook-sources-form" />} />
+      </QueryClientProvider>,
+    );
+    return { go };
+  }
+
+  it('lists each provider as a row with what uses it, and connects one with nothing connected from its row', async () => {
+    providers([connection()]);
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [
+        { id: 's1', connection: 'conn_1' },
+        { id: 's2', connection: 'conn_1' },
+      ],
+    } as never);
+    service.startAgentEventInstall.mockResolvedValue({
+      url: 'https://linear.app/oauth/authorize?state=s1',
+      authorize: 'https://linear.app/oauth/authorize?state=s1',
+    });
+    const { go } = renderWithWebhooks();
+
+    const first = await screen.findByTestId('event-provider-row-github');
+    await waitFor(() => expect(first).toHaveTextContent('com_ui_events_provider_used_by:2'));
+    expect(first).toHaveTextContent('com_ui_events_provider_connected:1');
+    const rows = screen.getByRole('list', { name: 'com_ui_events_providers' });
+    // The first provider has a connection, so its row offers no connect; Linear has none.
+    expect(within(rows).queryByRole('button', { name: /com_ui_events_connect_github/ })).toBeNull();
+    expect(screen.getByTestId('event-provider-row-linear')).toHaveTextContent(
+      'com_ui_events_provider_not_connected',
+    );
+    await userEvent.click(
+      within(rows).getByRole('button', { name: /com_ui_events_connect_linear/ }),
+    );
+    await waitFor(() =>
+      expect(go).toHaveBeenCalledWith('https://linear.app/oauth/authorize?state=s1'),
+    );
+
+    // Webhooks open their own form as that provider's details, with a way back to the list.
+    await userEvent.click(screen.getByTestId('event-provider-row-webhook'));
+    expect(screen.getByTestId('webhook-sources-form')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_all_providers' }));
+    expect(screen.getByTestId('event-provider-row-github')).toBeInTheDocument();
+  });
+
+  it('names each connection by its kind, and offers the account way as a token where sign-in is not offered', async () => {
+    providers(
+      [
+        connection(),
+        connection({
+          id: 'conn_tok',
+          kind: 'github_token',
+          account: { id: 'acct-2', name: 'octo' },
+        } as Partial<AdminConnection>),
+      ],
+      { tokens: true },
+    );
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] } as never);
+    renderWithWebhooks();
+
+    await userEvent.click(await screen.findByTestId('event-provider-row-github'));
+    const rows = await screen.findAllByTestId('event-connection');
+    expect(rows[0]).toHaveTextContent('com_ui_events_kind_github_app');
+    expect(rows[1]).toHaveTextContent('com_ui_events_kind_github_account');
+    expect(
+      screen.getByRole('button', { name: 'com_ui_events_way_github_token' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_events_way_github_sign_in' })).toBeNull();
+  });
+
+  it('puts sign-in first where the server offers it, with the token as the other way', async () => {
+    providers([connection()], {
+      tokens: true,
+      tokenSignIn: 'https://github.com/login/oauth/authorize?state=t1',
+    });
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] } as never);
+    const { go } = renderWithWebhooks();
+
+    await userEvent.click(await screen.findByTestId('event-provider-row-github'));
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_events_way_github_token_instead' }),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_way_github_sign_in' }));
+    expect(go).toHaveBeenCalledWith('https://github.com/login/oauth/authorize?state=t1');
   });
 });
