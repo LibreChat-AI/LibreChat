@@ -5,6 +5,7 @@ const {
   createProxyAwareFetch,
 } = require('@librechat/api');
 const {
+  createDiscordDirectoryStorage,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   createDiscordInstallStorage,
@@ -16,6 +17,7 @@ const { getAppConfig } = require('~/server/services/Config');
 const db = require('~/models');
 
 module.exports = createDiscordManagementRuntime({
+  directory: createDiscordDirectoryStorage(mongoose),
   applications: createDiscordApplicationStorage(mongoose),
   guilds: createDiscordGuildStorage(mongoose),
   states: createDiscordInstallStorage(mongoose),

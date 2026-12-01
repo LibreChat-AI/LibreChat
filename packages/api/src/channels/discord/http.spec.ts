@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
 import {
   createModels,
+  createDiscordDirectoryStorage,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   createDiscordInstallStorage,
@@ -144,6 +145,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     });
     settings = {
       enabled: true,
+      managementPageSize: 50,
       flowLifetimeMs: 60000,
       applicationClaimTtlMs: 60000,
       requestTimeoutMs: 1000,
@@ -184,6 +186,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     });
 
     const handlers = createDiscordManagementRuntime({
+      directory: createDiscordDirectoryStorage(db),
       applications: createDiscordApplicationStorage(db),
       guilds: createDiscordGuildStorage(db),
       states: createDiscordInstallStorage(db),
@@ -228,6 +231,9 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       tenantStorage.run({ tenantId }, () => next());
     });
     const origin = createSameOriginGuard({ trustedOrigins: [publicBaseUrl, clientBaseUrl] });
+    app.get(`${base}/apps`, handlers.applications);
+    app.get(`${base}/guilds`, handlers.guilds);
+    app.delete(`${base}/guilds/:installationId`, origin, handlers.disconnect);
     app.put(`${base}/apps`, origin, handlers.configure);
     app.post(`${base}/connect`, origin, setOAuthSession, handlers.connect);
     app.delete(`${base}/attempts/:flowId`, origin, handlers.cancel);
@@ -490,6 +496,47 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     const state = new URL(started.body.url).searchParams.get('state')!;
     expect((await callback(state, cookies(started))).headers.location).toContain('/oauth/success');
     expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
+  });
+
+  it('lists only published metadata and allows authorized cleanup while disabled', async () => {
+    const flow = await connect();
+    await callback(flow.state, flow.cookies).expect(302);
+    settings = settings && { ...settings, enabled: false };
+    const get = (path: string) =>
+      request(app)
+        .get(base + path)
+        .set('Authorization', 'Bearer admin');
+    const apps = await get('/apps').expect(200);
+    expect(apps.body).toMatchObject({
+      applications: [{ applicationId }],
+      setup: { oauthCallbackUrl: publicBaseUrl + base + '/oauth/callback' },
+    });
+    expect(JSON.stringify(apps.body)).not.toMatch(
+      /encrypted|credentialEpoch|createdBy|generation|private-bot-token/,
+    );
+    const listed = await get('/guilds').expect(200);
+    expect(listed.body.guilds).toHaveLength(1);
+    const guild = listed.body.guilds[0];
+    const remove = (revision: string) =>
+      request(app)
+        .delete(base + '/guilds/' + guild.installationId)
+        .set('Authorization', 'Bearer admin')
+        .set('Origin', clientBaseUrl)
+        .send({ revision });
+    providerFetch.mockClear();
+    await remove(guild.revision).expect(200);
+    await remove(guild.revision).expect(409);
+    expect((await get('/guilds')).body.guilds[0].state).toBe('disconnected');
+    await get('/guilds?cursor=abc').expect(400);
+    await get('/apps?cursor=abc').expect(400);
+    await request(app)
+      .get(base + '/guilds')
+      .expect(401);
+    await scoped(() => models.User.updateOne({ _id: userId }, { $set: { role: 'USER' } }));
+    await get('/guilds').expect(403);
+    await get('/apps').expect(403);
+    await remove(guild.revision).expect(403);
+    expect(providerFetch).not.toHaveBeenCalled();
   });
 
   it('cancels the active session flow', async () => {

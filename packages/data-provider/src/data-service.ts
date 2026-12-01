@@ -67,6 +67,11 @@ import type {
   ChannelIdentityResult,
   ChannelLinkView,
 } from './types/channelIdentity';
+import type {
+  DiscordApplicationsPage,
+  DiscordGuildsPage,
+  DiscordGuildSummary,
+} from './types/discord';
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
@@ -279,6 +284,23 @@ export function removeSlackApp(appId: string, revision: string): Promise<void> {
   return request.post(`${endpoints.slackWorkspaces()}/apps/${encodeURIComponent(appId)}/remove`, {
     revision,
   });
+}
+
+export function getDiscordApplications(cursor?: string): Promise<DiscordApplicationsPage> {
+  return request.get(
+    endpoints.discordApplications() + (cursor ? '?' + new URLSearchParams({ cursor }) : ''),
+  );
+}
+export function getDiscordGuilds(cursor?: string): Promise<DiscordGuildsPage> {
+  return request.get(
+    endpoints.discordGuilds() + (cursor ? '?' + new URLSearchParams({ cursor }) : ''),
+  );
+}
+export function disconnectDiscordGuild(
+  installationId: string,
+  revision: string,
+): Promise<DiscordGuildSummary> {
+  return request.deleteWithOptions(endpoints.discordGuilds(installationId), { data: { revision } });
 }
 
 export function connectDiscordGuild(input: {

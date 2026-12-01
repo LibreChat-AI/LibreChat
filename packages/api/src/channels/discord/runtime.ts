@@ -2,6 +2,7 @@ import { channelConfigSchema, discordChannelConfigSchema } from 'librechat-data-
 import type {
   AppConfig,
   DiscordBrowserSessionStorage,
+  createDiscordDirectoryStorage,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   DiscordInstallStorage,
@@ -45,6 +46,7 @@ const disabledProvider: DiscordProviderClient = {
 export function createDiscordManagementRuntime(
   deps: Omit<SlackWorkspaceAdminDependencies, 'findUser'> & {
     findUser: (filter: { _id: string }) => ReturnType<SlackWorkspaceAdminDependencies['findUser']>;
+    directory: ReturnType<typeof createDiscordDirectoryStorage>;
     applications: ReturnType<typeof createDiscordApplicationStorage>;
     guilds: ReturnType<typeof createDiscordGuildStorage>;
     states: DiscordInstallStorage;
@@ -71,7 +73,7 @@ export function createDiscordManagementRuntime(
       res.set('Cache-Control', 'no-store');
       try {
         const config = (await deps.readSettings()) ?? discordChannelConfigSchema.parse({});
-        const cleanup = method === 'cancel';
+        const cleanup = ['cancel', 'disconnect', 'applications', 'guilds'].includes(method);
         if (!config.enabled && !cleanup) {
           if (method === 'callback') {
             res.redirect(
@@ -93,6 +95,8 @@ export function createDiscordManagementRuntime(
           ...deps,
           provider,
           canManage,
+          directory: deps.directory,
+          pageSize: config.managementPageSize,
           encrypt: encryptCredential,
           decrypt: decryptCredential,
           settings: async () => {
@@ -124,6 +128,9 @@ export function createDiscordManagementRuntime(
       }
     };
   return {
+    applications: handle('applications'),
+    guilds: handle('guilds'),
+    disconnect: handle('disconnect'),
     configure: handle('configure'),
     connect: handle('connect'),
     cancel: handle('cancel'),

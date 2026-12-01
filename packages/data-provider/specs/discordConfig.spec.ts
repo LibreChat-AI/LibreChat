@@ -21,6 +21,7 @@ describe('Discord deployment policy', () => {
       enabled,
       requestTimeoutMs: 10_000,
       maxResponseBytes: 4_194_304,
+      managementPageSize: 50,
       flowLifetimeMs: 600_000,
       botPermissions: '0',
       applicationClaimTtlMs: 60_000,
