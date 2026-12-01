@@ -37,6 +37,7 @@ export function createApplicationModel(db: typeof import('mongoose')): Model<App
   });
   schema.index({ pendingUntil: 1 }, { expireAfterSeconds: 0 });
   schema.index({ tenantId: 1, createdBy: 1 });
+  schema.index({ tenantId: 1, _id: 1 });
   applyTenantIsolation(schema);
   return db.model<ApplicationRecord>('DiscordApplication', schema);
 }
