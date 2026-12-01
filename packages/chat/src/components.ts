@@ -168,6 +168,7 @@ export type { RunStepDurationLabels } from './components/messages/duration';
 export { default as MessageFiles } from './components/messages/Files';
 export { default as MessageRow } from './components/messages/MessageRow';
 export { default as WakeupRow } from './components/messages/WakeupRow';
+export { default as Wakeup, renderWakeup } from './components/messages/Wakeup';
 export { default as PendingTurn } from './components/messages/PendingTurn';
 export type { PendingTurnProps } from './components/messages/PendingTurn';
 export { default as PendingSteers } from './components/messages/PendingSteers';
