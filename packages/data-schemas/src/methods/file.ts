@@ -26,12 +26,14 @@ import type {
   DeleteFilesOptions,
   DeleteFilesResult,
 } from '~/types/file';
+import type { ReleaseResult } from './retentionFiles';
 import type { IChatProjectDocument } from '~/types';
 import { fileContentUpdate, writesFileContent } from './fileContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { readResponseArtifactCatalog } from './artifacts';
 import { detachPurgedMessageFile } from './messageFiles';
 import { createFileTrashMethods } from './fileTrash';
+import { releaseHeldFiles } from './retentionFiles';
 import { escapeRegExp } from '~/utils/string';
 import logger from '../config/winston';
 
@@ -460,6 +462,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   getExpiredFiles: (limit?: number, options?: ExpiredFileQueryOptions) => Promise<IMongoFile[]>;
   incrementFileDeletionAttempts: (file_id: string) => Promise<number>;
   deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
+  releaseHeldFiles: (limit?: number, options?: ExpiredFileQueryOptions) => Promise<ReleaseResult>;
   getToolFilesByIds: (
     fileIds: string[],
     toolResourceSet?: Set<EToolResources>,
@@ -2118,6 +2121,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     getExpiredFiles,
     incrementFileDeletionAttempts,
     deferExpiredFile,
+    releaseHeldFiles: (limit, options) => releaseHeldFiles(mongoose, { limit, now: options?.now }),
     getToolFilesByIds,
     getCodeGeneratedFiles,
     getUserCodeFiles,

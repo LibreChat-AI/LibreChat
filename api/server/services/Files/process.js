@@ -322,6 +322,7 @@ async function sweepExpiredFiles(options = {}) {
     processDeleteRequest,
     incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
     deferExpiredFile: db.deferExpiredFile,
+    releaseHeldFiles: db.releaseHeldFiles,
     logger,
   });
 }

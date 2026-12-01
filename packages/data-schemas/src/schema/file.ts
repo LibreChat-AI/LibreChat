@@ -319,5 +319,6 @@ file.index(
   { partialFilterExpression: { trashedAt: { $exists: true } } },
 );
 file.index({ purgeAfter: 1 }, { partialFilterExpression: { purgeAfter: { $exists: true } } });
+file.index({ retentionHold: 1 }, { partialFilterExpression: { retentionHold: { $exists: true } } });
 
 export default file;
