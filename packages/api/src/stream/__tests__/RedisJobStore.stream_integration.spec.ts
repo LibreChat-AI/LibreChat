@@ -639,6 +639,56 @@ describe('RedisJobStore Integration Tests', () => {
     },
   );
 
+  it('accepts and claims queued compaction atomically across replicas', async () => {
+    if (ioredisClient == null) return;
+    const { RedisJobStore } = await import('../implementations/RedisJobStore');
+    const owner = new RedisJobStore(ioredisClient);
+    const route = new RedisJobStore(ioredisClient);
+    const id = 'queued-compaction';
+    const providerExecutionId = 'owner-segment';
+    const { createdAt } = await owner.createJob(id, 'owner', id, undefined, {
+      providerExecutionId,
+    });
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'enable', providerExecutionId)).toBe(
+      true,
+    );
+    expect(
+      await route.updateQueuedCompaction(id, createdAt - 1, 'queue', providerExecutionId),
+    ).toBe(false);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
+      true,
+    );
+    await route.updateJob(id, { providerExecutionId: 'old-resume-worker' }, createdAt);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue', 'old-resume-worker')).toBe(
+      false,
+    );
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'claim', providerExecutionId)).toBe(
+      false,
+    );
+    await route.updateJob(id, { providerExecutionId }, createdAt);
+    const claims = await Promise.all([
+      owner.updateQueuedCompaction(id, createdAt, 'claim', providerExecutionId),
+      route.updateQueuedCompaction(id, createdAt, 'close', providerExecutionId),
+    ]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
+      true,
+    );
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'claim', providerExecutionId)).toBe(
+      false,
+    );
+    const replacement = await owner.createJob(id, 'owner', id, undefined, { providerExecutionId });
+    expect(
+      await owner.updateQueuedCompaction(id, replacement.createdAt, 'enable', providerExecutionId),
+    ).toBe(true);
+    expect(
+      await owner.updateQueuedCompaction(id, replacement.createdAt, 'close', providerExecutionId),
+    ).toBe(false);
+    expect(
+      await route.updateQueuedCompaction(id, replacement.createdAt, 'queue', providerExecutionId),
+    ).toBe(false);
+  });
+
   describe('Job CRUD Operations', () => {
     test('should create and retrieve a job', async () => {
       if (!ioredisClient) {

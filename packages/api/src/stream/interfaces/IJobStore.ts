@@ -127,7 +127,13 @@ export type GenerationSettlementState = Pick<
 >;
 
 /** Serializable job data without object references, suitable for external storage. */
+export type QueuedCompactionState = 'open' | 'queued' | 'claimed' | 'closed';
+export type QueuedCompactionAction = 'enable' | 'queue' | 'claim' | 'close';
+
 export interface SerializableJobData {
+  queuedCompaction?: QueuedCompactionState;
+  /** An older resume owner rotates providerExecutionId without inheriting this assertion. */
+  queuedCompactionExecutionId?: string;
   streamId: string;
   userId: string;
   tenantId?: string;
@@ -1043,6 +1049,13 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  /** Only an active exact generation can enable, accept, or claim this one-shot request. */
+  updateQueuedCompaction?(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+    providerExecutionId: string,
+  ): Promise<boolean>;
   readonly detachedAgentEventActionStoreMode?: DetachedAgentEventActionStoreMode;
   /** Receipt evidence survives loss of the generation worker; absent is volatile. */
   readonly durableScheduleReceipts?: boolean;

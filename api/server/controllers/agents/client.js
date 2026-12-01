@@ -228,6 +228,7 @@ const {
   createTerminalRunErrorObserver,
   isAgentRunCancellation,
   markCompactionOutcome,
+  createQueuedCompactionControl,
   resolvePersistableCodeEnvironmentDecision,
   getChatProjectContextKey,
   isTemporaryTurn,
@@ -5052,6 +5053,12 @@ class AgentClient extends BaseClient {
           // boundary and inject them into graph state. The offset wrapper
           // shifts SDK content indices past any spliced steer parts.
           steering: this.buildSteerWiring(streamId),
+          queuedCompaction: createQueuedCompactionControl({
+            streamId,
+            createdAt: this.jobCreatedAt,
+            providerExecutionId: this.providerExecutionId,
+            store: GenerationJobManager.getJobStore(),
+          }),
           activityLabel,
           activityPhase,
           eventActorCheckpointing: this.eventActorInvocationId != null,
@@ -5872,6 +5879,12 @@ class AgentClient extends BaseClient {
         // Steering stays live across a pause/resume cycle: steers queued while
         // the resumed segment runs drain at its tool-batch boundaries.
         steering: this.buildSteerWiring(streamId),
+        queuedCompaction: createQueuedCompactionControl({
+          streamId,
+          createdAt: this.jobCreatedAt,
+          providerExecutionId: this.providerExecutionId,
+          store: GenerationJobManager.getJobStore(),
+        }),
         // Activity labels likewise survive pause/resume: post-resume tool
         // batches keep claiming slots and generating group headers.
         activityLabel,

@@ -2002,6 +2002,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       // the paused job's createdAt, used by the re-pause CAS pre-check + checkpoint prune to
       // avoid acting on a job a newer request has since replaced.
       client.jobCreatedAt = job.createdAt;
+      client.providerExecutionId = providerExecutionId;
       client.checkpointNamespace = checkpointNamespace;
       client.responseMessageId = job.metadata.responseMessageId;
       client.parentMessageId = job.metadata.userMessage?.messageId ?? Constants.NO_PARENT;

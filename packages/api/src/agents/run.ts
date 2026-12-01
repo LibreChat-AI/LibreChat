@@ -65,6 +65,7 @@ import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
+import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
 import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
 import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
@@ -2455,6 +2456,7 @@ export async function createRun({
   initialSessions,
   summarizationConfig,
   summarizeOnly = false,
+  queuedCompaction,
   compactionSemanticIndex,
   initialSummary,
   modelCallbacks,
@@ -2543,6 +2545,7 @@ export async function createRun({
    * primary agent only; a chained or delegated agent never runs.
    */
   summarizeOnly?: boolean;
+  queuedCompaction?: ReturnType<typeof createQueuedCompactionControl>;
   /** Bounded, source-addressed navigation guidance derived with provider messages. */
   compactionSemanticIndex?: CompactionSemanticIndex;
   /** Cross-run summary from formatAgentMessages, forwarded to AgentContext */
@@ -3475,7 +3478,15 @@ export async function createRun({
     protection == null
       ? undefined
       : createAssistantModel(agentInputs, graphConfig.type !== 'standard');
+  const compactionControl =
+    registration == null &&
+    graphConfig.type === 'standard' &&
+    !summarizeOnly &&
+    agentInputs[0].summarizationEnabled === true
+      ? queuedCompaction
+      : undefined;
   const runConfig = {
+    claimQueuedCompaction: compactionControl?.claim,
     runId: resolvedRunId,
     graphConfig,
     tokenCounter,
@@ -3615,6 +3626,13 @@ export async function createRun({
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
   runMCPToolAliases.set(run, mcpToolAliases);
 
+  if (compactionControl != null) {
+    try {
+      await compactionControl.enable();
+    } catch {
+      logger.warn('[createRun] Could not enable queued compaction');
+    }
+  }
   applyCustomHandoffPromptKeyCompatibility(run, runConfig.graphConfig);
   applyTestRunHook(run, {
     messages,
