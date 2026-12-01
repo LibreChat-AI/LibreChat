@@ -323,6 +323,7 @@ describe('who the app is in a workspace', () => {
     data({
       viewer: {
         id: APP_USER.toUpperCase(),
+        app: true,
         organization: { id: WORKSPACE.toUpperCase(), name: 'Example Workspace' },
         ...overrides,
       },
@@ -342,6 +343,11 @@ describe('who the app is in a workspace', () => {
     });
     expect(host.calls[0].headers.Authorization).toBe(`Bearer ${ACCESS}`);
     expect(get).not.toHaveBeenCalled();
+  });
+
+  it('refuses a user actor even when it identifies a workspace', async () => {
+    const { app } = client(linear(viewer({ app: false })));
+    expect(code(await app.identify(ACCESS))).toBe('forbidden');
   });
 
   it('keeps at most a hundred characters of a workspace’s name', async () => {

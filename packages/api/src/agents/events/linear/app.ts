@@ -208,7 +208,7 @@ const GRAPHQL = 'https://api.linear.app/graphql';
  * What an agent needs: read and write as the app, and to be assigned and mentioned. `admin`
  * cannot be asked for by an app actor.
  */
-const SCOPES = ['read', 'write', 'app:assignable', 'app:mentionable'];
+export const LINEAR_EVENT_SCOPES = ['read', 'write', 'app:assignable', 'app:mentionable'];
 /** Linear asks for at least this when it limits without naming a wait. */
 const LIMIT_WAIT_MS = 60_000;
 /** Linear's limits are hourly, so a longer wait is a header that did not read. */
@@ -241,7 +241,7 @@ const MEMBER = `query Member($id: String!) {
   user(id: $id) { id active guest app }
 }`;
 const IDENTIFY = `query Identify {
-  viewer { id organization { id name } }
+  viewer { id app organization { id name } }
 }`;
 
 type Failure = Extract<Reply<never>, { ok: false }>;
@@ -397,7 +397,7 @@ export function createLinearApp(config: AppConfig, deps: AppDeps): LinearApp {
       response_type: 'code',
       client_id: config.id,
       redirect_uri: callback(),
-      scope: SCOPES.join(','),
+      scope: LINEAR_EVENT_SCOPES.join(','),
       state,
       actor: 'app',
       /** Linear then asks which workspace every time, so a second one can be connected. */
@@ -488,6 +488,12 @@ export function createLinearApp(config: AppConfig, deps: AppDeps): LinearApp {
     const organization = isRecord(viewer.organization) ? viewer.organization : {};
     if (!isUuid(viewer.id) || !isUuid(organization.id) || typeof organization.name !== 'string') {
       throw new LinearError('upstream', 200);
+    }
+    if (typeof viewer.app !== 'boolean') {
+      throw new LinearError('upstream', 200);
+    }
+    if (!viewer.app) {
+      return fail('forbidden');
     }
     return {
       ok: true,

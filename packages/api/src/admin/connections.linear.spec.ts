@@ -69,19 +69,26 @@ function json(body: unknown, status = 200): globalThis.Response {
 }
 
 /** Linear as the application sees it: the token endpoint, and the viewer a token names. */
-function linearApi(workspace = WORKSPACE, name = 'Example workspace') {
+function linearApi(
+  workspace = WORKSPACE,
+  name = 'Example workspace',
+  app = true,
+  scope = 'read,write,app:assignable,app:mentionable',
+) {
   return (url: string): globalThis.Response => {
     if (url === 'https://api.linear.app/oauth/token') {
       return json({
         access_token: ACCESS,
         refresh_token: REFRESH,
         expires_in: 86_399,
-        scope: 'read,write,app:assignable,app:mentionable',
+        scope,
         token_type: 'Bearer',
       });
     }
     if (url === 'https://api.linear.app/graphql') {
-      return json({ data: { viewer: { id: APP_USER, organization: { id: workspace, name } } } });
+      return json({
+        data: { viewer: { id: APP_USER, app, organization: { id: workspace, name } } },
+      });
     }
     return json({ error: 'not found' }, 404);
   };
@@ -231,6 +238,17 @@ describe('starting a Linear install', () => {
 });
 
 describe('finishing a Linear install', () => {
+  it.each([
+    [false, 'read,write,app:assignable,app:mentionable'],
+    [true, 'read,write'],
+  ])('refuses an unsuitable grant (%s, %s) without binding', async (actor, scopes) => {
+    linear.mockImplementation(linearApi(WORKSPACE, 'Example workspace', actor, scopes));
+    const app = build();
+    const res = await finish(app, await start(app));
+    expect(res.status).toBe(400);
+    expect(await mongoose.models.AgentEventConnection.countDocuments()).toBe(0);
+  });
+
   it("binds the workspace the code redeems to the caller's tenant, with its tokens sealed", async () => {
     const app = build();
     const res = await finish(app, await start(app));
