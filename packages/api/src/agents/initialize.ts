@@ -1,5 +1,5 @@
-import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
+import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
 import {
   Tools,
   resolveSubagents,
@@ -83,6 +83,18 @@ import {
   MAX_PRIMED_SKILLS_PER_TURN,
 } from './skills';
 import {
+  isCodeFileToolName,
+  registerCodeExecutionTools,
+  registerFileAuthoringTools,
+  isFileAuthoringToolDefinition,
+  workspaceFileOperation,
+} from './tools';
+import {
+  resolveAttachedWorkspaceCommandTimeoutMax,
+  resolveAttachedWorkspaceCommandTimeoutDefault,
+  workspaceTargetParameter,
+} from '~/code/command';
+import {
   resolveChatProjectFiles,
   resolveChatProjectPolicyFiles,
   toCanonicalProjectResource,
@@ -101,21 +113,11 @@ import {
   getThreadData,
 } from '~/utils';
 import {
-  isCodeFileToolName,
-  registerCodeExecutionTools,
-  registerFileAuthoringTools,
-  isFileAuthoringToolDefinition,
-} from './tools';
-import {
   normalizeServerName,
   requiresEphemeralUserConnection,
   splitMCPToolKey,
   normalizeAgentToolKeys,
 } from '~/mcp/utils';
-import {
-  resolveAttachedWorkspaceCommandTimeoutMax,
-  resolveAttachedWorkspaceCommandTimeoutDefault,
-} from '~/code/command';
 import {
   resolveAgentInferenceParameters,
   restoreAgentInferenceInput,
@@ -2404,9 +2406,24 @@ export async function initializeAgent(
     repositoryInstructionSource: undefined,
   };
   const trustedCodeExecutionContext = loadedCodeExecutionContext ?? codeExecutionContext;
+  const primaryWorkspace = trustedCodeExecutionContext.codeWorkspace;
+  const additionalWorkspaces = trustedCodeExecutionContext.additionalCodeWorkspaces ?? [];
+  const workspaces = primaryWorkspace ? [primaryWorkspace, ...additionalWorkspaces] : [];
+  const requiresEditPreview = hasActiveFileFieldPolicy(appConfig?.filters, [
+    'content',
+    'extracted_text',
+  ]);
+  const allowsEdit = ({ operations }: (typeof workspaces)[number]) =>
+    !requiresEditPreview || operations.includes('preview_edit');
   const attachedWorkspaceOperations =
     trustedCodeExecutionContext.environmentType === 'attached'
-      ? new Set(trustedCodeExecutionContext.codeWorkspace?.operations ?? [])
+      ? new Set(
+          workspaces.flatMap((workspace) =>
+            allowsEdit(workspace)
+              ? workspace.operations
+              : workspace.operations.filter((operation) => operation !== 'edit_file'),
+          ),
+        )
       : undefined;
   const attachedWorkspaceCommandTimeoutMaxMs =
     trustedCodeExecutionContext.environmentType === 'attached'
@@ -2428,14 +2445,6 @@ export async function initializeAgent(
           trustedCodeExecutionContext.codeEnvironmentConfigSchema,
         )
       : undefined;
-  if (
-    attachedWorkspaceOperations &&
-    !attachedWorkspaceOperations.has('preview_edit') &&
-    hasActiveFileFieldPolicy(appConfig?.filters, ['content', 'extracted_text'])
-  ) {
-    attachedWorkspaceOperations.delete('edit_file');
-  }
-
   let toolDefinitions = loadedToolDefinitions;
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
@@ -2515,7 +2524,9 @@ export async function initializeAgent(
       workspaceCommandTimeoutMaxMs: attachedWorkspaceCommandTimeoutMaxMs,
       workspaceCommandTimeoutDefaultMs: attachedWorkspaceCommandTimeoutDefaultMs,
       workspaceReadFileDefaultLines: attachedWorkspaceReadFileDefaultLines,
-      workspaceEnvironment: trustedCodeExecutionContext.codeWorkspace?.environment,
+      workspaceEnvironment: primaryWorkspace?.operations.includes('execute_command')
+        ? primaryWorkspace.environment
+        : undefined,
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
@@ -2800,7 +2811,9 @@ export async function initializeAgent(
       workspaceCommandTimeoutMaxMs: attachedWorkspaceCommandTimeoutMaxMs,
       workspaceCommandTimeoutDefaultMs: attachedWorkspaceCommandTimeoutDefaultMs,
       workspaceReadFileDefaultLines: attachedWorkspaceReadFileDefaultLines,
-      workspaceEnvironment: trustedCodeExecutionContext.codeWorkspace?.environment,
+      workspaceEnvironment: primaryWorkspace?.operations.includes('execute_command')
+        ? primaryWorkspace.environment
+        : undefined,
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
@@ -2853,6 +2866,38 @@ export async function initializeAgent(
   }
   if (intentSanitized.semanticIntentBlockedToolNames.length > 0) {
     semanticIntentBlockedToolNames = intentSanitized.semanticIntentBlockedToolNames;
+  }
+
+  if (primaryWorkspace && additionalWorkspaces.length && toolDefinitions) {
+    toolDefinitions = toolDefinitions.map((definition) => {
+      const operation =
+        definition.name === BashExecutionToolDefinition.name
+          ? 'execute_command'
+          : workspaceFileOperation(definition.name);
+      if (!operation || !definition.parameters) {
+        return definition;
+      }
+      const targets = workspaces.filter(
+        (workspace) =>
+          workspace.operations.includes(operation) &&
+          (operation !== 'edit_file' || allowsEdit(workspace)),
+      );
+      if (!targets.some(({ workspaceId }) => workspaceId !== primaryWorkspace.workspaceId)) {
+        return definition;
+      }
+      const updated = {
+        ...definition,
+        parameters: {
+          ...definition.parameters,
+          properties: {
+            ...definition.parameters.properties,
+            workspace: workspaceTargetParameter(targets.map(({ workspaceId }) => workspaceId)),
+          },
+        },
+      };
+      toolRegistry?.set(updated.name, updated);
+      return updated;
+    });
   }
 
   /**

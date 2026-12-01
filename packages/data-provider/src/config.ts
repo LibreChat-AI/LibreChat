@@ -1836,6 +1836,8 @@ export const codeEnvironmentUserConfigSchema = z
         /** Permit explicit per-conversation checkout choices after every API replica supports
          * them. Omission preserves automatic worker isolation and hides the selector. */
         allowCheckoutSelection: z.boolean().optional().default(false),
+        /** Permit a conversation to attach additional roots on this worker. */
+        allowAdditionalWorkspaces: z.boolean().optional(),
       })
       .strict()
       .optional(),

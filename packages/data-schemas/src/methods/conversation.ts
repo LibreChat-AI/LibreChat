@@ -3,6 +3,7 @@ import {
   RetentionMode,
   isForcedTemporaryRetention,
   UNSEEN_REPLY_WATERMARK,
+  canonicalizeCodeWorkspaceSelections,
 } from 'librechat-data-provider';
 import type {
   AnyBulkWriteOperation,
@@ -3579,6 +3580,16 @@ export function createConversationMethods(
   )) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
+      const primary = (selections: NonNullable<IConversation['codeWorkspaces']>): string =>
+        JSON.stringify(
+          canonicalizeCodeWorkspaceSelections(selections).map(
+            ({ additionalWorkspaceIds: _additionalWorkspaceIds, ...selection }) => selection,
+          ),
+        );
+      const preserveLane =
+        codeEnvironmentMode === 'attached' &&
+        expected.codeWorkspaces?.length &&
+        primary(expected.codeWorkspaces) === primary(codeWorkspaces);
       return await Conversation.findOneAndUpdate(
         {
           conversationId,
@@ -3591,7 +3602,7 @@ export function createConversationMethods(
         codeEnvironmentMode === 'attached'
           ? {
               $set: { codeEnvironmentMode, codeWorkspaces },
-              $unset: { laneGit: 1 },
+              ...(preserveLane ? {} : { $unset: { laneGit: 1 } }),
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             }
           : {

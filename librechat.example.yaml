@@ -1063,6 +1063,11 @@ endpoints:
   #         owner: deployment
   #         # Optionally expose only these bounded preferences to environment owners.
   #         configSchema:
+  #           workspaces:
+  #             # Allow explicit secondary workspaces on the same worker in a saved chat.
+  #             # Requires the environment decision protocol and conversation moves above.
+  #             # Update all API replicas before enabling. Omit to keep one root per worker.
+  #             allowAdditionalWorkspaces: true
   #           limits:
   #             # Maximum Bash execution budget the model may request per call.
   #             # Omit to preserve the historical 30-second limit. Hard cap: 300000.
