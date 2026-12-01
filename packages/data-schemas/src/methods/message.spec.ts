@@ -252,6 +252,60 @@ describe('Message Operations', () => {
     });
   });
 
+  it.each([false, true])(
+    'inherits the deleted public parent for ordinary shared children (fixed=%s)',
+    async (fixedMessageSet) => {
+      const scope = { user: 'owner', conversationId: uuidv4() };
+      await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+      const rows = await Message.insertMany([
+        { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+        { ...scope, messageId: 'private', parentMessageId: 'root', playgroundOrigin: true },
+        { ...scope, messageId: 'middle', parentMessageId: 'private' },
+        { ...scope, messageId: 'child', parentMessageId: 'middle' },
+      ]);
+      const link = await mongoose.models.SharedLink.create({
+        ...scope,
+        shareId: uuidv4(),
+        targetMessageId: 'child',
+        fixedMessageSet,
+        messages: [rows[0]._id, rows[2]._id, rows[3]._id],
+        publicParents: [{ messageId: 'middle', parentMessageId: 'root' }],
+      });
+      await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'middle' });
+      expect(await mongoose.models.SharedLink.findById(link._id).lean()).toMatchObject({
+        messages: [rows[0]._id, rows[3]._id],
+        publicParents: [{ messageId: 'child', parentMessageId: 'root' }],
+      });
+    },
+  );
+
+  it('keeps deletion retryable for a published insertion that is not materialized', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({
+      ...scope,
+      endpoint: EModelEndpoint.agents,
+      playgroundPublication: {
+        operation: 'published',
+        owner: 'writer',
+        until: new Date(),
+        published: true,
+      },
+      playgroundReceipt: {
+        operation: 'published',
+        action: 'insert',
+        messageId: 'manual',
+        target: 'parent',
+        requestId: 'request',
+        base: null,
+      },
+    });
+    const methods = createMessageMethods(mongoose);
+    expect(await methods.deleteMessage({ ...scope, messageId: 'manual' })).toBe(
+      'conversation_busy',
+    );
+    expect(await methods.deleteMessage({ ...scope, messageId: 'absent' })).toBeUndefined();
+  });
+
   it('expires temporary deletion journal entries with the conversation', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     const expiredAt = new Date(Date.now() + 86_400_000);

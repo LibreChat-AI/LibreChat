@@ -19,6 +19,7 @@ import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
+import { applySharedParents, retainSharedParents } from './shareParents';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
@@ -31,7 +32,6 @@ import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { tenantStorage } from '~/config/tenantContext';
 import { referencedFileIds } from './fileReferences';
-import { applySharedParents } from './shareParents';
 import { createAclEntryMethods } from './aclEntry';
 import { historyLeaseKey } from '~/utils/lease';
 import logger from '~/config/winston';
@@ -4616,7 +4616,9 @@ export function createMessageMethods(
         .select('parentMessageId endpoint files attachments content expiredAt')
         .lean(),
       Conversation.findOne(scope)
-        .select('+messageDeletionInProgress expiredAt endpoint endpointType')
+        .select(
+          '+messageDeletionInProgress +playgroundPublication +playgroundReceipt expiredAt endpoint endpointType',
+        )
         .lean<IConversation>(),
     ]);
     if (
@@ -4656,6 +4658,12 @@ export function createMessageMethods(
       stored ??
       (entry?.source && !entry.done ? { _id: entry.source, parentMessageId: entry.parent } : null);
     if (!row) {
+      if (
+        conversation?.playgroundPublication?.published &&
+        conversation.playgroundReceipt?.messageId === messageId
+      ) {
+        return 'conversation_busy' as const;
+      }
       if (interrupted === messageId) await release();
       return;
     }
@@ -4749,20 +4757,31 @@ export function createMessageMethods(
           : published;
       const surviving = visible.filter((item) => item.messageId !== messageId);
       const publicParent = published.find((item) => item.messageId === messageId)?.parentMessageId;
-      const publicParents = link.publicParents?.flatMap(
+      const overrides = (link.publicParents ?? []).flatMap(
         (edge: { messageId: string; parentMessageId: string }) =>
           edge.messageId === messageId
             ? []
             : [
                 {
-                  ...edge,
+                  messageId: edge.messageId,
                   parentMessageId:
                     edge.parentMessageId === messageId
-                      ? (publicParent ?? parentMessageId)
+                      ? (publicParent ?? parent)
                       : edge.parentMessageId,
                 },
               ],
       );
+      const publicParents =
+        publicParent && publicParent !== parent
+          ? retainSharedParents(
+              overrides,
+              surviving.flatMap((item) =>
+                item.parentMessageId === messageId
+                  ? [{ messageId: item.messageId, parentMessageId: publicParent }]
+                  : [],
+              ),
+            )
+          : overrides;
       const retained = [...sharedFileIds(surviving)];
       await fence?.();
       const changed = await Share.updateOne(
@@ -4777,7 +4796,7 @@ export function createMessageMethods(
           $set: {
             messages: surviving.map((item) => item._id),
             fixedMessageSet: true,
-            ...(publicParents && { publicParents }),
+            ...((link.publicParents?.length || publicParents.length) && { publicParents }),
           },
           $pull: { fileSnapshots: { file_id: { $nin: retained } } },
         },
