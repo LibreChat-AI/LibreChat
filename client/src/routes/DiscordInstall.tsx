@@ -23,6 +23,7 @@ function Install() {
   const destination = installDestination(location.search);
   const resumed = location.pathname.endsWith('/resume');
   const attempted = useRef(false);
+  const deadline = useRef<number>();
   const returning = useRef<{ id: string; tenantId?: string }>();
   const [storageFailed, setStorageFailed] = useState(false);
   const login = buildLoginRedirectUrl(location.pathname, destination ? location.search : '', '');
@@ -42,7 +43,8 @@ function Install() {
   useEffect(() => {
     if (!resumed || !isAuthReady || !isAuthenticated || !user || attempted.current) return;
     attempted.current = true;
-    if (!takeInstall(location.pathname + location.search + location.hash, user) || !destination) {
+    deadline.current = takeInstall(location.pathname + location.search + location.hash, user);
+    if (!deadline.current || !destination) {
       navigate('/c/new', { replace: true });
       return;
     }
@@ -76,16 +78,17 @@ function Install() {
         type="button"
         disabled={install.isLoading}
         onClick={() => {
-          if (!reauthenticate) {
+          if (deadline.current !== undefined && deadline.current <= Date.now()) {
+            navigate('/c/new', { replace: true });
+          } else if (!reauthenticate) {
             mutate({ ...destination.input, returning: returning.current });
           } else if (
-            Number.isFinite(reauthentication.expiresAt) &&
-            reauthentication.expiresAt <= Date.now()
-          ) {
-            navigate('/c/new', { replace: true });
-          } else if (
             user &&
-            rememberInstall(destination.path, returning.current ?? user, reauthentication.expiresAt)
+            rememberInstall(
+              destination.path,
+              returning.current ?? user,
+              deadline.current ?? Date.now() + reauthentication.lifetimeMs,
+            )
           ) {
             window.location.assign((config?.serverDomain ?? apiBaseUrl()) + '/oauth/openid');
           } else {

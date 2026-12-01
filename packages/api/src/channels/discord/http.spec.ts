@@ -403,7 +403,6 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
           openidIssuer: 'https://id.example',
           expiresAt: Date.now() + 60000,
         };
-      const before = Date.now();
       const res = await authorize(base + '/connect')
         .set('Cookie', 'token_provider=openid; refreshToken=idp')
         .send({ applicationId });
@@ -414,8 +413,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       } else if (kind === 'cookie-only') {
         expect(res.status).toBe(409);
         expect(res.body.error.code).toBe('reauthenticate');
-        expect(res.body.error.expiresAt).toBeGreaterThanOrEqual(before + 60000);
-        expect(res.body.error.expiresAt).toBeLessThanOrEqual(Date.now() + 60000);
+        expect(res.body.error.lifetimeMs).toBe(60000);
         expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
       } else expect(res.status).toBe(403);
     },

@@ -10,7 +10,6 @@ for (const mode of [
 ]) {
   test(`OpenID Discord install recovery: ${mode}`, async ({ page, baseURL }) => {
     const now = new Date();
-    if (mode === 'expired') await page.clock.setFixedTime(now);
     const operator = {
       id: '000000000000000000000001',
       name: 'Owner',
@@ -41,7 +40,7 @@ for (const mode of [
                 status: 409,
                 json: {
                   ok: false,
-                  error: { code: 'reauthenticate', expiresAt: Date.now() + 60000 },
+                  error: { code: 'reauthenticate', lifetimeMs: 60000 },
                 },
               },
         );
@@ -66,7 +65,7 @@ for (const mode of [
     const callback = new URL('/oauth/openid/callback', baseURL).href;
     await page.route('https://id.example.test/authorize', (route) =>
       route.fulfill(
-        mode === 'interactive'
+        mode === 'interactive' || mode === 'expired'
           ? {
               contentType: 'text/html',
               body: '<form action="' + callback + '"><button>Sign in</button></form>',
@@ -79,7 +78,6 @@ for (const mode of [
     );
     await page.route('**/oauth/openid/callback*', async (route) => {
       active = true;
-      if (mode === 'expired') await page.clock.setFixedTime(new Date(now.getTime() + 120000));
       if (mode === 'different user') user = { ...operator, id: '000000000000000000000002' };
       if (mode === 'different tenant') user = { ...operator, tenantId: 'other' };
       const html =
@@ -97,7 +95,12 @@ for (const mode of [
       'Sign in again to continue this Discord installation.',
     );
     await page.getByRole('button', { name: 'Login', exact: true }).click();
-    if (mode === 'interactive') await page.getByRole('button', { name: 'Sign in' }).click();
+    if (mode === 'interactive' || mode === 'expired') {
+      const signIn = page.getByRole('button', { name: 'Sign in' });
+      await expect(signIn).toBeVisible();
+      if (mode === 'expired') await page.clock.setFixedTime(new Date(now.getTime() + 120000));
+      await signIn.click();
+    }
     if (mode === 'silent' || mode === 'interactive') {
       await expect(page).toHaveURL('https://discord.com/oauth2/authorize?state=fresh');
       const input = {
