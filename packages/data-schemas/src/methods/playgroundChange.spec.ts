@@ -219,7 +219,9 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
       const result = await publish();
       if (!result || !('messageId' in result)) throw new Error('Expected inserted row');
       const read = () =>
-        mongoose.models.Message.findOne({ ...scope, messageId: result.messageId }).lean();
+        mongoose.models.Message.findOne({ ...scope, messageId: result.messageId })
+          .lean<{ isTemporary: boolean; expiredAt: Date }>()
+          .orFail();
       const row = await read();
       const ttl = (temporary ? 4 : 72) * 3600000;
       expect(row.isTemporary).toBe(temporary);
