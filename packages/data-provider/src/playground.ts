@@ -33,14 +33,11 @@ export type PlaygroundState = {
   revision: string | null;
   reason?: 'agent_history_locked' | 'assistants_history_locked' | 'conversation_busy';
   covered: string[];
-  manual: string[];
-  shared: string[];
 };
 
 export type PlaygroundFailure =
   | NonNullable<PlaygroundState['reason']>
   | 'compaction_history_locked'
-  | 'playground_stale'
-  | 'playground_shared';
+  | 'playground_stale';
 
 export type PlaygroundResult = { messageId: string } | { code: PlaygroundFailure } | null;

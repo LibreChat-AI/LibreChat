@@ -146,7 +146,8 @@ it('stamps forced retention before staging an insert', async () => {
 
 it('derives identity from configured models or a viewable agent and rejects hosted Assistants', async () => {
   const sources = {
-    canUseAgent: jest.fn().mockResolvedValue(true),
+    checkAccess: jest.fn().mockResolvedValue(true),
+    getRoleByName: jest.fn(),
     getEndpointsConfig: jest
       .fn()
       .mockResolvedValue({ agents: {}, openAI: { modelDisplayLabel: 'Trail' }, assistants: {} }),

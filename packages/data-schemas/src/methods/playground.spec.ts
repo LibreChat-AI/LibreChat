@@ -54,7 +54,7 @@ it('reads an untouched direct row without probes and fences a touched row when d
     expect(pointRead).not.toHaveBeenCalled();
     await mongoose.models.Conversation.updateOne(scope, { playgroundSequence: 1 });
     await mongoose.models.Message.updateOne(identity, { playgroundSequence: 1 });
-    await message.getMessage(identity, { enabled: false });
+    await message.getMessage(identity);
     expect(pointRead).toHaveBeenCalledTimes(2);
   } finally {
     pointRead.mockRestore();
@@ -87,7 +87,7 @@ it('reports only the ancestry of a persisted summary as covered', async () => {
   expect(state?.covered.sort()).toEqual(['checkpoint', 'root']);
 });
 
-it('distinguishes a published manually added turn from an unshared one', async () => {
+it('keeps message provenance and public share membership out of eligibility', async () => {
   const [shared] = await mongoose.models.Message.insertMany([
     { ...scope, messageId: 'shared', playgroundOrigin: true },
     { ...scope, messageId: 'private', playgroundOrigin: true },
@@ -98,8 +98,7 @@ it('distinguishes a published manually added turn from an unshared one', async (
     messages: [shared._id],
   });
   const state = await methods.getPlayground(scope);
-  expect(state?.manual.sort()).toEqual(['private', 'shared']);
-  expect(state?.shared).toEqual(['shared']);
+  expect(state).toEqual({ revision: null, covered: [] });
 });
 
 it('does not trust manually added provenance from a normal message save', async () => {

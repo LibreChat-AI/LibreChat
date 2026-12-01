@@ -1,15 +1,9 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { logger, CLIENT_MESSAGE_SELECT, MEILI_SEARCH_LIMIT } = require('@librechat/data-schemas');
-const {
-  feedbackSchema,
-  isAssistantsEndpoint,
-  PermissionTypes,
-  Permissions,
-} = require('librechat-data-provider');
+const { feedbackSchema, isAssistantsEndpoint } = require('librechat-data-provider');
 const {
   historyOwnership,
-  requestHistoryOptions,
   handleArtifactEdit,
   handleDeleteMessage,
   playgroundHandler,
@@ -101,13 +95,8 @@ const storedMessageMutationMiddleware = [
 router.use(requireJwtAuth);
 const playground = {
   resolveAuthor: createPlaygroundAuthor({
-    canUseAgent: (user) =>
-      checkAccess({
-        user,
-        permissionType: PermissionTypes.AGENTS,
-        permissions: [Permissions.USE],
-        getRoleByName: db.getRoleByName,
-      }),
+    checkAccess,
+    getRoleByName: db.getRoleByName,
     getEndpointsConfig,
     getModelsConfig: (...args) =>
       require('~/server/controllers/ModelController').getModelsConfig(...args),
@@ -350,10 +339,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'messageId and agentId are required' });
     }
 
-    const sourceMessage = await db.getMessage(
-      { user: userId, messageId },
-      requestHistoryOptions(req),
-    );
+    const sourceMessage = await db.getMessage({ user: userId, messageId });
     if (!sourceMessage) {
       return res.status(404).json({ error: 'Source message not found' });
     }

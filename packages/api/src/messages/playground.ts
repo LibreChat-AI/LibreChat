@@ -3,6 +3,8 @@ import {
   resolveModelSpecEndpoint,
   ResourceType,
   PermissionBits,
+  Permissions,
+  PermissionTypes,
   isAgentsEndpoint,
   isAssistantsEndpoint,
   resolveModelCatalogKey,
@@ -21,6 +23,7 @@ import type {
 import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { ForcedRetentionStore } from '../conversations/retention';
+import type { CheckAccessParams } from '../middleware/access';
 import type { LeaseDeps } from '../admin/lease';
 import {
   ResourcePermissionsBusyError,
@@ -146,7 +149,12 @@ export function playgroundHandler(
 type Selection = Parameters<Dependencies['resolveAuthor']>[1];
 
 export function createPlaygroundAuthor(deps: {
-  canUseAgent: (user: Request['user']) => Promise<boolean>;
+  getRoleByName: CheckAccessParams['getRoleByName'];
+  checkAccess: (
+    input: Pick<CheckAccessParams, 'getRoleByName' | 'permissions' | 'permissionType'> & {
+      user: Request['user'];
+    },
+  ) => Promise<boolean>;
   getEndpointsConfig: (req: Request) => Promise<TEndpointsConfig>;
   getModelsConfig: (req: Request) => Promise<TModelsConfig>;
   getAgentWithVersionCount: (filter: {
@@ -181,7 +189,15 @@ export function createPlaygroundAuthor(deps: {
     const configuredModel = agentSelection ? preset?.preset?.agent_id : preset?.preset?.model;
     if (configuredModel && configuredModel !== model) return null;
     if (agentSelection) {
-      if (!(await deps.canUseAgent(req.user))) return null;
+      if (
+        !(await deps.checkAccess({
+          user: req.user,
+          getRoleByName: deps.getRoleByName,
+          permissionType: PermissionTypes.AGENTS,
+          permissions: [Permissions.USE],
+        }))
+      )
+        return null;
       const agent = await deps.getAgentWithVersionCount({ id: model });
       if (
         !agent ||
