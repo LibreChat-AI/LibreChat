@@ -5762,6 +5762,8 @@ export const configSchema = z.object({
   violationLog: violationLogSchema.optional(),
   messages: z
     .object({
+      /** Maximum operations visited per playground recovery batch. */
+      playgroundRepairBatchSize: z.number().int().min(1).max(1000).optional(),
       /** Largest `pageSize` accepted by `GET /api/messages`. Defaults to 1000. */
       maxPageSize: z.number().int().min(1).max(10000).optional(),
     })

@@ -7,11 +7,12 @@ import { LEASE_TTL_MS } from '~/utils/lease';
 export function startPlaygroundRepair(
   history: Pick<PlaygroundHistory, 'repair'>,
   onError: () => void,
+  batchSize = 32,
 ): () => Promise<void> {
   let running: Promise<void> | undefined;
   function tick() {
     if (running) return;
-    running = runAsSystem(() => history.repair(32))
+    running = runAsSystem(() => history.repair(batchSize))
       .then(() => undefined, onError)
       .finally(() => {
         running = undefined;

@@ -229,6 +229,29 @@ describe('Message Operations', () => {
     },
   );
 
+  it('preserves the published branch when deletion crosses a private insertion', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    const rows = await Message.insertMany([
+      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+      { ...scope, messageId: 'parent', parentMessageId: 'root' },
+      { ...scope, messageId: 'private', parentMessageId: 'parent', playgroundOrigin: true },
+      { ...scope, messageId: 'child', parentMessageId: 'private' },
+    ]);
+    const link = await mongoose.models.SharedLink.create({
+      ...scope,
+      shareId: uuidv4(),
+      targetMessageId: 'child',
+      messages: [rows[0]._id, rows[1]._id, rows[3]._id],
+      publicParents: [{ messageId: 'child', parentMessageId: 'parent' }],
+    });
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'root' });
+    expect(await mongoose.models.SharedLink.findById(link._id)).toMatchObject({
+      messages: [rows[1]._id, rows[3]._id],
+      publicParents: [{ messageId: 'child', parentMessageId: 'parent' }],
+    });
+  });
+
   it('expires temporary deletion journal entries with the conversation', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     const expiredAt = new Date(Date.now() + 86_400_000);
