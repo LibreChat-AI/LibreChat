@@ -1,0 +1,202 @@
+import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { eraseChannelPersistenceForUser } from '../channelErasure';
+import { createDiscordApplicationStorage } from './application';
+import { createBindingModel } from '~/models/discord/binding';
+import { createDiscordBindingStorage } from './binding';
+import { tenantStorage } from '~/config/tenantContext';
+import { createDiscordGuildStorage } from './guild';
+import { createModels } from '~/models';
+
+describe.each(['standalone', 'replica set'])('Discord destination bindings on %s', (topology) => {
+  const tenantId = 'acme';
+  const tenant = <T>(run: () => Promise<T>) => tenantStorage.run({ tenantId }, run);
+  const db = new mongoose.Mongoose();
+  let server: MongoMemoryServer | MongoMemoryReplSet;
+  let storage: ReturnType<typeof createDiscordBindingStorage>;
+  let guilds: ReturnType<typeof createDiscordGuildStorage>;
+  let actorId: string;
+  let owner: string;
+  let installer: string;
+  let applicationId: string;
+  let installationId: string;
+  let applicationRevision: string;
+  let installationRevision: string;
+
+  const assignment = () => ({
+    applicationId,
+    installationId,
+    applicationRevision,
+    installationRevision,
+    guildId: '44',
+    externalChannelId: '55',
+    operationId: randomUUID(),
+    agentId: 'agent',
+    actorId,
+  });
+
+  beforeAll(async () => {
+    server =
+      topology === 'standalone'
+        ? await MongoMemoryServer.create()
+        : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    db.set('strictQuery', true);
+    await db.connect(server.getUri(), { autoIndex: false });
+    createModels(db);
+    storage = createDiscordBindingStorage(db);
+    guilds = createDiscordGuildStorage(db);
+  }, 60000);
+
+  beforeEach(() =>
+    tenant(async () => {
+      const users = Array.from({ length: 3 }, () => new mongoose.Types.ObjectId());
+      [owner, installer, actorId] = users.map(String);
+      await db.models.User.collection.insertMany(users.map((_id) => ({ _id, tenantId })));
+      applicationId = String(BigInt('0x' + owner.slice(-12)));
+      applicationRevision = randomUUID();
+      installationRevision = randomUUID();
+      const app = await createDiscordApplicationStorage(db).configure({
+        applicationId,
+        actorId: owner,
+        operationId: applicationRevision,
+        claimTtlMs: 60000,
+        credentials: {
+          botUserId: '22',
+          publicKey: 'ad'.repeat(32),
+          encryptedBotToken: 'cipher',
+          encryptedClientSecret: 'cipher',
+        },
+      });
+      if (!app.ok) throw Error(app.code);
+      const guild = await guilds.connect({
+        applicationId,
+        applicationRevision,
+        guildId: '44',
+        actorId: installer,
+        name: 'Guild',
+        operationId: installationRevision,
+        claimTtlMs: 60000,
+      });
+      if (!guild.ok) throw Error(guild.code);
+      installationId = guild.guild.installationId;
+    }),
+  );
+  afterAll(async () => {
+    await db.disconnect();
+    await server?.stop();
+  });
+
+  it('elects one binding, replaces it at its revision and rejects a delayed unbind', () =>
+    tenant(async () => {
+      const candidates = [assignment(), assignment()];
+      const results = await Promise.all(candidates.map((input) => storage.assign(input)));
+      expect(results.filter((result) => result.ok)).toHaveLength(1);
+      const winner = candidates[results[0].ok ? 0 : 1];
+      await expect(storage.assign(winner)).resolves.toEqual({
+        ok: true,
+        revision: winner.operationId,
+      });
+      const next = { ...assignment(), agentId: 'next', expectedRevision: winner.operationId };
+      await expect(storage.assign(next)).resolves.toEqual({ ok: true, revision: next.operationId });
+      await expect(storage.read(winner, winner.operationId)).resolves.toBeNull();
+      await expect(storage.read(next, next.operationId)).resolves.toMatchObject({
+        agentId: 'next',
+      });
+      await expect(storage.remove({ ...next, operationId: randomUUID() })).resolves.toEqual({
+        ok: false,
+        code: 'binding_changed',
+      });
+      const removal = { ...next, expectedRevision: next.operationId, operationId: randomUUID() };
+      await expect(storage.remove(removal)).resolves.toEqual({
+        ok: true,
+        revision: removal.operationId,
+      });
+      await expect(storage.remove(removal)).resolves.toEqual({
+        ok: true,
+        revision: removal.operationId,
+      });
+      await expect(storage.assign(winner)).resolves.toEqual({ ok: false, code: 'binding_changed' });
+      await expect(storage.read(winner)).resolves.toBeNull();
+    }));
+
+  it('hides an interrupted first publication and allows retry with the same operation', () =>
+    tenant(async () => {
+      const input = assignment();
+      const model = createBindingModel(db);
+      const failure = jest.spyOn(model, 'updateOne');
+      failure.mockImplementation((...args) => {
+        failure.mockRestore();
+        const stage = model.updateOne(...args);
+        jest.spyOn(model, 'updateOne').mockImplementationOnce(() => {
+          throw Error('interrupted');
+        });
+        return stage;
+      });
+      try {
+        await expect(storage.assign(input)).rejects.toThrow('interrupted');
+      } finally {
+        jest.restoreAllMocks();
+      }
+      await expect(storage.read(input)).resolves.toBeNull();
+      await expect(storage.assign(input)).resolves.toEqual({
+        ok: true,
+        revision: input.operationId,
+      });
+    }));
+
+  it('rejects a grant when an unbind finishes during the authority read', () =>
+    tenant(async () => {
+      const input = assignment();
+      const saved = await storage.assign(input);
+      if (!saved.ok) throw Error(saved.code);
+      const model = createBindingModel(db);
+      const check = jest.spyOn(model, 'exists').mockImplementationOnce((...args) => {
+        check.mockRestore();
+        return model.exists(...args).pre(async () => {
+          const removal = await storage.remove({
+            ...input,
+            expectedRevision: input.operationId,
+            operationId: randomUUID(),
+          });
+          if (!removal.ok) throw Error(removal.code);
+        });
+      });
+      await expect(storage.read(input, input.operationId)).resolves.toBeNull();
+    }));
+
+  it('isolates tenants and suppresses disconnected guild grants', () =>
+    tenant(async () => {
+      const input = assignment();
+      await storage.assign(input);
+      await expect(
+        tenantStorage.run({ tenantId: 'other' }, () => storage.read(input)),
+      ).resolves.toBeNull();
+      await expect(storage.read({ ...input, externalChannelId: '56' })).resolves.toBeNull();
+      await guilds.disconnect(applicationId, input.guildId, installationRevision, randomUUID());
+      await expect(storage.read(input)).resolves.toBeNull();
+      await expect(
+        storage.assign({ ...assignment(), expectedRevision: input.operationId }),
+      ).resolves.toEqual({ ok: false, code: 'installation_changed' });
+      await expect(
+        storage.remove({
+          ...input,
+          expectedRevision: input.operationId,
+          operationId: randomUUID(),
+        }),
+      ).resolves.toMatchObject({ ok: true });
+    }));
+
+  it.each(['owner', 'installer', 'actor'] as const)('erases the binding for a deleted %s', (role) =>
+    tenant(async () => {
+      const input = assignment();
+      await storage.assign(input);
+      const userId = { owner, installer, actor: actorId }[role];
+      await eraseChannelPersistenceForUser(db, { userId, tenantId });
+      await expect(storage.read(input)).resolves.toBeNull();
+      await expect(
+        createBindingModel(db).exists({ installationId, 'current.createdBy': actorId }),
+      ).resolves.toBeNull();
+    }),
+  );
+});
