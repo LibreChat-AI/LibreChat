@@ -107,8 +107,7 @@ export function playgroundHandler(
         role: change.role,
       });
       assertChatMutationAllowed(req.config.filters, { text: change.text });
-      const selection =
-        change.action === 'insert' && change.role === 'assistant' ? change.selection : undefined;
+      const selection = change.role === 'assistant' ? change.selection : undefined;
       const author = selection ? await deps.resolveAuthor(req, selection) : undefined;
       if (author === null) return res.sendStatus(403);
       const tokenCount = await countTokens(change.text);
@@ -124,7 +123,7 @@ export function playgroundHandler(
                 applyForcedRetention(deps.retentionStore, {
                   ctx: { userId: scope.user, interfaceConfig: config },
                   conversationId: scope.conversationId,
-                  messageId: change.action === 'insert' ? change.parentMessageId : change.messageId,
+                  messageId: change.parentMessageId,
                 })
             : undefined;
           return deps.changePlayground(scope, change, tokenCount, fence, retain, author, config);

@@ -59,6 +59,27 @@ it('refuses tool and accounting fields before acquiring a lease', async () => {
   expect(deps.changePlayground).not.toHaveBeenCalled();
 });
 
+it('rejects role correction before acquiring a lease', async () => {
+  const res = response();
+  await playgroundHandler(true, deps)(
+    {
+      ...req,
+      config: { interfaceConfig: { playground: true } },
+      body: {
+        action: 'correct',
+        messageId: 'target',
+        requestId: '78ebd2a3-b7cd-45fd-b5b9-ba3ddbd629cc',
+        revision: null,
+        role: 'user',
+        text: 'Manual text',
+      },
+    },
+    res,
+  );
+  expect(res.sendStatus).toHaveBeenCalledWith(400);
+  expect(deps.lease.acquireResourceLock).not.toHaveBeenCalled();
+});
+
 it('returns a busy reason for a running conversation', async () => {
   deps.jobs.getCleanupBlockingJobIdsForConversations.mockResolvedValueOnce(['job']);
   const res = response();
@@ -83,10 +104,7 @@ it('keeps unexpected read diagnostics out of the response', () => {
   expect(res.json).toHaveBeenCalledWith({ error: 'Internal server error' });
 });
 
-it.each([
-  { action: 'insert', parentMessageId: 'target' },
-  { action: 'correct', messageId: 'target' },
-])('stamps forced retention before staging a $action', async (action) => {
+it('stamps forced retention before staging an insert', async () => {
   deps.lease.acquireResourceLock.mockResolvedValue(true);
   deps.lease.renewResourceLock.mockResolvedValue(true);
   deps.lease.releaseResourceLock.mockResolvedValue(true);
@@ -108,7 +126,8 @@ it.each([
       ...req,
       config: { interfaceConfig: { playground: true, retentionMode: RetentionMode.EPHEMERAL } },
       body: {
-        ...action,
+        action: 'insert',
+        parentMessageId: 'target',
         requestId: '78ebd2a3-b7cd-45fd-b5b9-ba3ddbd629cc',
         revision: null,
         role: 'user',

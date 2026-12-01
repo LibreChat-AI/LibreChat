@@ -115,34 +115,6 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
     expect((await methods.getPlayground(scope))?.revision).toBeNull();
   });
 
-  it('allows role correction only on an unshared manually added turn', async () => {
-    const row = await mongoose.models.Message.create({
-      ...scope,
-      messageId: 'root',
-      playgroundOrigin: true,
-      isUserSubmitted: true,
-    });
-    const share = await mongoose.models.SharedLink.create({
-      ...scope,
-      shareId: 'existing',
-      messages: [row._id],
-    });
-    const edit: PlaygroundChange = {
-      ...insert(),
-      action: 'correct',
-      messageId: 'root',
-      role: 'user',
-    };
-    expect(await change(edit)).toEqual({ code: 'playground_shared' });
-    await share.deleteOne();
-    expect(await change(edit)).toEqual({ messageId: 'root' });
-    expect(await mongoose.models.Message.findById(row._id)).toMatchObject({
-      sender: 'User',
-      isCreatedByUser: true,
-      text: 'Manual text',
-    });
-  });
-
   it('appends at a leaf without changing its parent or neighboring branch', async () => {
     await mongoose.models.Message.insertMany([
       { ...scope, messageId: 'root' },
@@ -160,9 +132,8 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
     ).toBe(2);
   });
 
-  it('refuses attempts to correct an ordinary message or insert after a missing or expired parent', async () => {
+  it('refuses insertion after a missing or expired parent', async () => {
     await mongoose.models.Message.create({ ...scope, messageId: 'root' });
-    expect(await change({ ...insert(), action: 'correct', messageId: 'root' })).toBeNull();
     expect(await change({ ...insert(), action: 'insert', parentMessageId: 'unknown' })).toBeNull();
     await mongoose.models.Message.updateOne(scope, { expiredAt: new Date(0) });
     expect(await change(insert())).toBeNull();
@@ -229,27 +200,6 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
       expect(row.expiredAt.getTime()).toBeLessThanOrEqual(Date.now() + ttl);
       expect(await publish()).toEqual(result);
       expect((await read()).expiredAt).toEqual(row.expiredAt);
-      const revision = (await methods.getPlayground(scope))?.revision ?? null;
-      const correction = {
-        action: 'correct' as const,
-        messageId: result.messageId,
-        revision,
-        requestId: randomUUID(),
-        role: 'user' as const,
-        text: 'Corrected text',
-      };
-      expect(
-        await methods.changePlayground(
-          scope,
-          correction,
-          2,
-          async () => {},
-          undefined,
-          undefined,
-          config,
-        ),
-      ).toEqual(result);
-      expect(await read()).toMatchObject({ sender: 'User', expiredAt: row.expiredAt });
     },
   );
 

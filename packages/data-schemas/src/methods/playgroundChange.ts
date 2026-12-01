@@ -32,7 +32,7 @@ export async function writePlayground(
 ): Promise<PlaygroundResult> {
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
-  const target = change.action === 'insert' ? change.parentMessageId : change.messageId;
+  const target = change.parentMessageId;
   const [conversation, existing] = await Promise.all([
     Conversation.findOne({ ...scope, ...activeExpirationFilter<IConversation>() })
       .select(
@@ -42,11 +42,10 @@ export async function writePlayground(
       )
       .lean(),
     Message.findOne({ ...scope, messageId: target, ...activeExpirationFilter<IMessage>() })
-      .select('expiredAt endpoint playgroundOrigin')
+      .select('expiredAt endpoint')
       .lean(),
   ]);
-  if (!conversation || !existing || (change.action === 'correct' && !existing.playgroundOrigin))
-    return null;
+  if (!conversation || !existing) return null;
   const deadlines = [conversation.expiredAt, existing.expiredAt].filter(
     (date): date is Date => date instanceof Date,
   );
@@ -56,8 +55,6 @@ export async function writePlayground(
     if (current.reason) throw new Refusal(current.reason);
     if (current.revision !== change.revision) throw new Refusal('playground_stale');
     if (current.covered.includes(target)) throw new Refusal('compaction_history_locked');
-    if (change.action === 'correct' && current.shared.includes(target))
-      throw new Refusal('playground_shared');
     await fence();
   };
   await fence();
@@ -68,7 +65,7 @@ export async function writePlayground(
       forced = await retain();
     }
     if (forced) deadlines.push(forced);
-    if (change.action === 'insert' && config?.retentionMode === RetentionMode.ALL) {
+    if (config?.retentionMode === RetentionMode.ALL) {
       deadlines.push(createChatExpirationDate(config, conversation.isTemporary === true));
     }
     return await playgroundHistory(Conversation, Message).write(
@@ -77,14 +74,14 @@ export async function writePlayground(
         action: change.action,
         base: change.revision,
         requestId: change.requestId,
-        messageId: change.action === 'insert' ? randomUUID() : target,
-        rowId: change.action === 'insert' ? new mongoose.Types.ObjectId() : existing._id,
+        messageId: randomUUID(),
+        rowId: new mongoose.Types.ObjectId(),
         target,
         text: change.text,
         role: change.role,
         tokenCount,
         endpoint: conversation.endpoint ?? existing.endpoint ?? undefined,
-        ...(change.action === 'insert' && change.role === 'assistant' && author),
+        ...(change.role === 'assistant' && author),
         isTemporary: forced ? true : conversation.isTemporary,
         expiredAt: deadlines.length
           ? new Date(Math.min(...deadlines.map((date) => date.getTime())))
