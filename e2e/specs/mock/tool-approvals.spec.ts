@@ -32,15 +32,19 @@ async function expectSavedApproval(
 ) {
   const token = await getAccessToken(page);
   type Message = { content?: Array<{ tool_call?: { id?: string; approval?: typeof expected } }> };
-  const messages = await requestJson<Message[]>(page, {
-    path: `/api/messages/${encodeURIComponent(conversationId)}`,
-    token,
-  });
-  const call = messages
-    .flatMap((message) => message.content ?? [])
-    .find((part) => part.tool_call?.id === callId)?.tool_call;
-  expect(call?.approval).toMatchObject(expected);
-  expect(call?.approval?.reason).toBe(expected.reason);
+  // The streamed tool result can arrive before the saved message is updated.
+  await expect
+    .poll(async () => {
+      const messages = await requestJson<Message[]>(page, {
+        path: `/api/messages/${encodeURIComponent(conversationId)}`,
+        token,
+      });
+      const approval = messages
+        .flatMap((message) => message.content ?? [])
+        .find((part) => part.tool_call?.id === callId)?.tool_call?.approval;
+      return approval && { decision: approval.decision, reason: approval.reason };
+    })
+    .toEqual({ decision: expected.decision, reason: expected.reason });
 }
 
 test.describe('tool approvals', () => {
@@ -539,7 +543,7 @@ test.describe('tool approvals', () => {
       await expect(approvalCards(page)).toHaveCount(0);
     } finally {
       if (statusHandler) {
-        await page.unroute('**/api/agents/chat/status/**', statusHandler);
+        await unroute(page, '**/api/agents/chat/status/**', statusHandler);
       }
       clearApprovalInvocations(originalValue);
       await cleanupAgent(page, agentId);

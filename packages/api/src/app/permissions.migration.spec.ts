@@ -161,6 +161,18 @@ describe('updateInterfacePermissions - one-time MCP_SERVERS.CREATE correction', 
     expect((await storedUser())?.migrations).toEqual(['mcpServers.create']);
   });
 
+  it('leaves the correction to startup when a reload skips migrations', async () => {
+    await seedStaleUser();
+
+    await start({}, { migrate: false, markRoleMigration: undefined });
+    expect(await mcpCreate()).toBe(true);
+    expect((await storedUser())?.migrations).toBeUndefined();
+
+    await start();
+    expect(await mcpCreate()).toBe(false);
+    expect((await storedUser())?.migrations).toEqual(['mcpServers.create']);
+  });
+
   it('records the migration per tenant role', async () => {
     await start();
     await grantCreate();

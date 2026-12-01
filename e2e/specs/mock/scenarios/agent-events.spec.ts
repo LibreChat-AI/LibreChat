@@ -121,7 +121,7 @@ test.describe('agent events', () => {
     await access.getByRole('checkbox', { name: 'Run the whole agent' }).check();
     await access.getByRole('button', { name: 'Confirm authorization' }).click();
     await expect(access.getByText('Tool access recorded.')).toBeVisible();
-    await page.keyboard.press('Escape');
+    await access.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(access).toBeHidden();
     await expect(card.getByText('Runs without tools')).toBeHidden();
 

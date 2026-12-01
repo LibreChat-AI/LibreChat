@@ -314,7 +314,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * Explicitly builds the Schedule/ScheduleRun indexes. Required because
    * `MONGO_AUTO_INDEX=false` disables Mongoose's automatic index creation —
    * without this the unique idempotency index and the TTL retention index would
-   * never exist. Called once before the engine starts.
+   * never exist. Called once before the engine starts. It leaves the run indexes earlier
+   * releases declared: a replica still on one reads its overlaps by them, and nothing needs
+   * them gone until an event subscription writes a run (see `createTriggerRuns`).
    */
   async function ensureScheduleIndexes(): Promise<void> {
     await createIndexesWithRetry(Schedule());

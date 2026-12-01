@@ -251,7 +251,7 @@ describe('whether a run can be put on record here', () => {
     expect(res.body).toMatchObject({ recorded: true, subscriptions: [expect.anything()] });
   });
 
-  it('is false while an index that covers every row is still there', async () => {
+  it('is true while only an index earlier releases declared is left: the first write drops it', async () => {
     const collection = mongoose.models.ScheduleRun.collection;
     await collection.createIndex(
       { scheduleId: 1, scheduledFor: 1 },
@@ -261,9 +261,24 @@ describe('whether a run can be put on record here', () => {
       // A record built anew, as at startup: nothing is remembered from before.
       app = build(createTriggerRuns(mongoose));
       const res = await request(app).get('/subscriptions').set('x-user', OWNER);
-      expect(res.body).toEqual({ subscriptions: [], recorded: false, actors: ['write', 'any'] });
+      expect(res.body).toEqual({ subscriptions: [], recorded: true, actors: ['write', 'any'] });
+      // Reading it drops nothing.
+      const names = (await collection.indexes()).map((index) => index.name);
+      expect(names).toContain(LEGACY[0]);
     } finally {
       await collection.dropIndex(LEGACY[0]);
+    }
+  });
+
+  it('is false while another index holds every row to a schedule rule', async () => {
+    const collection = mongoose.models.ScheduleRun.collection;
+    await collection.createIndex({ scheduleId: 1, user: 1 }, { name: 'held', unique: true });
+    try {
+      app = build(createTriggerRuns(mongoose));
+      const res = await request(app).get('/subscriptions').set('x-user', OWNER);
+      expect(res.body).toEqual({ subscriptions: [], recorded: false, actors: ['write', 'any'] });
+    } finally {
+      await collection.dropIndex('held');
     }
   });
 });

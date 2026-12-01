@@ -371,9 +371,10 @@ it('contains a sink that throws', async () => {
 
 it('reports on pagehide in the same task when locks are granted in a later task', async () => {
   /** Browsers grant a Web Lock in a queued task, which an unloading page may never run. */
+  const grants: Array<() => void> = [];
   const request = jest.fn(
     (_name: string, work: () => unknown) =>
-      new Promise((resolve) => setTimeout(() => resolve(work()), 0)),
+      new Promise((resolve) => void grants.push(() => resolve(work()))),
   );
   Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
   try {
@@ -383,13 +384,16 @@ it('reports on pagehide in the same task when locks are granted in a later task'
         <span />
       </TrackingProvider>,
     );
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(request).toHaveBeenCalled();
+    /** Granted by hand: two zero-delay timers do not fire in a fixed order under load. */
+    await act(async () => {});
+    await act(async () => grants.shift()?.());
+    expect(request).toHaveBeenCalledTimes(1);
     expect(activityFacts(track)).toEqual([]);
     act(() => {
       window.dispatchEvent(new Event('pagehide'));
     });
     expect(activityFacts(track)).toHaveLength(1);
+    expect(request).toHaveBeenCalledTimes(1);
   } finally {
     delete (navigator as { locks?: unknown }).locks;
   }
