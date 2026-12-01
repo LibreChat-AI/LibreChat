@@ -78,6 +78,18 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
         .lean();
       return row && (await active(db, row.createdBy, row.tenantId)) ? view(row) : null;
     },
+    async identify(installationId: string): Promise<Guild | null> {
+      z.uuid().parse(installationId);
+      const row = await guilds
+        .findOne({ _id: installationId, tenantId: tenant() ?? null, state: { $ne: 'pending' } })
+        .read('primary')
+        .lean();
+      if (!row) return null;
+      const app = await apps.read(row.applicationId);
+      return app?.generation === row.generation && (await active(db, row.createdBy, row.tenantId))
+        ? view(row)
+        : null;
+    },
     async connect(input: Installation): Promise<Result> {
       const command = installation.parse(input);
       if (command.expectedRevision === command.operationId)

@@ -75,6 +75,27 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         .lean();
       return row && (await active(db, row.createdBy, row.tenantId)) ? metadata(row) : null;
     },
+    /** Internal operator service only. The caller authorizes the principal before and after network work. */
+    async credentials(applicationId: string): Promise<(Application & Credentials) | null> {
+      channelSnowflakeSchema.parse(applicationId);
+      const row = await applications
+        .findOne({
+          _id: applicationId,
+          tenantId: tenant() ?? null,
+          pendingUntil: { $exists: false },
+        })
+        .select('+encryptedBotToken +encryptedClientSecret')
+        .read('primary')
+        .lean();
+      if (!row || !(await active(db, row.createdBy, row.tenantId))) return null;
+      if (!row.encryptedBotToken || !row.encryptedClientSecret)
+        throw new Error('Published Discord credentials missing');
+      return {
+        ...metadata(row),
+        encryptedBotToken: row.encryptedBotToken,
+        encryptedClientSecret: row.encryptedClientSecret,
+      };
+    },
     async configure(input: {
       applicationId: string;
       actorId: string;
