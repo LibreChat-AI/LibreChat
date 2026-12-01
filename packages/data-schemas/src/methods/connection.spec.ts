@@ -256,7 +256,7 @@ describe('the collection', () => {
 });
 
 describe('indexes', () => {
-  it('are the ones the reads, the bind and the source limit rely on', async () => {
+  it('are the ones the reads, the bind, the source limit and the token renewal rely on', async () => {
     await Connection.createIndexes();
     const indexes = await Connection.listIndexes();
 
@@ -277,6 +277,13 @@ describe('indexes', () => {
         key: { tenantId: 1, slot: 1 },
         unique: true,
         partialFilterExpression: { slot: { $exists: true } },
+      },
+      { key: { provider: 1, 'credentials.expiresAt': 1 }, unique: false },
+      // Installs recovering a renewal whose answer was lost, by when each is tried again.
+      {
+        key: { provider: 1, 'credentials.retryAt': 1 },
+        unique: false,
+        partialFilterExpression: { 'credentials.lostAt': { $exists: true } },
       },
     ]);
   });

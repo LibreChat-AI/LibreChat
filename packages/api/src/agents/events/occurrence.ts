@@ -80,6 +80,11 @@ export interface Occurrence {
   label?: string;
   /** The team an issue belongs to, for a provider whose items are filed by team. */
   team?: { id: string; key?: string };
+  /**
+   * The account a comment was written as, where the provider names it apart from the actor.
+   * Used to recognise the deployment's own app; never shown.
+   */
+  author?: string;
   /** Unix time in milliseconds, from the payload. */
   occurredAt: number;
   /** The pull request's title, at most 256 characters. */

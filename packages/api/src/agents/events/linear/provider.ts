@@ -181,7 +181,7 @@ function read(_event: string, json: unknown, limits?: Limits): Outcome {
  * answered 200. Every event names a person or an app as its actor, so none is actorless.
  */
 type Linear = Provider<LinearSettings> &
-  Required<Pick<Provider, 'installs'>> & { entries: typeof entries; accepted: 200 };
+  Required<Pick<Provider, 'installs' | 'lifecycle'>> & { entries: typeof entries; accepted: 200 };
 
 export const linear: Linear = {
   name: 'linear',
@@ -192,6 +192,7 @@ export const linear: Linear = {
   verify,
   read,
   parse,
+  lifecycle,
   /** Who is asked about an actor: the workspace the event came through, by the actor's id. */
   subject: (occurrence) =>
     typeof occurrence.installation === 'string' && typeof occurrence.actor?.id === 'string'

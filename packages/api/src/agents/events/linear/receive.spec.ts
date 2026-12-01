@@ -42,7 +42,13 @@ const settings = (): EventSettings => ({
   limits: { excerpt: 2000, fanout: 10 },
   maxBodyBytes: MAX_BODY_BYTES,
   github: null,
-  linear: { secret: SECRET, toleranceMs: 60_000, timeoutMs: 10_000 },
+  linear: {
+    secret: SECRET,
+    toleranceMs: 60_000,
+    timeoutMs: 10_000,
+    paused: 10_000,
+    accessTtlMs: 300_000,
+  },
   webhook: null,
   window: WINDOW_DEFAULTS,
 });
@@ -295,6 +301,8 @@ describe("Linear's settings", () => {
             clientSecret: '${LINEAR_CLIENT}',
             toleranceSeconds: 90,
             requestTimeoutSeconds: 5,
+            pausedWorkspaces: 500,
+            accessTtlSeconds: 0,
           },
         },
         env,
@@ -303,6 +311,8 @@ describe("Linear's settings", () => {
       secret: 'resolved-secret',
       toleranceMs: 90_000,
       timeoutMs: 5_000,
+      paused: 500,
+      accessTtlMs: 0,
       client: { id: 'client-id', secret: 'client-secret' },
     });
   });
@@ -312,6 +322,8 @@ describe("Linear's settings", () => {
       secret: 'resolved-secret',
       toleranceMs: 60_000,
       timeoutMs: 10_000,
+      paused: 10_000,
+      accessTtlMs: 300_000,
     });
     expect(resolveLinear({ linear: { webhookSecret: '${MISSING}' } }, env)).toBeNull();
     expect(resolveLinear({}, env)).toBeNull();

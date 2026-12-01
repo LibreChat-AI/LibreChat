@@ -23,7 +23,11 @@ const receive = createIngressHandler({
   match: subscriptions.match,
   watches: { following: createWatches(mongoose).following, subscription: subscriptions.get },
   enqueue: enqueueAgentTrigger,
-  providers: createProviders({ fetch: createProxyAwareFetch(), secrets: connections.secrets }),
+  providers: createProviders({
+    fetch: createProxyAwareFetch(),
+    secrets: connections.secrets,
+    credentials: connections,
+  }),
 });
 
 router.post('/:provider', receive);

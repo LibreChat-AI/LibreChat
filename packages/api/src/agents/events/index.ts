@@ -4,6 +4,7 @@ export * from './item';
 export * from './provider';
 export * from './providers';
 export * from './receive';
+export * from './renew';
 export * from './route';
 export * from './settings';
 export * from './watch';

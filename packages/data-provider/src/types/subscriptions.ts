@@ -144,10 +144,10 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     watch: false,
   },
   // An issue tracker's events name a team, labels and a workflow state, and the member or app
-  // that caused them. Nothing yet asks Linear who may write, so only `any` is accepted.
+  // that caused them. `write` is a full member of the workspace, as Linear answers it.
   linear: {
     filters: ['teams', 'labels', 'states'],
-    actors: ['any'],
+    actors: ['write', 'any'],
     bots: true,
     window: false,
     watch: false,

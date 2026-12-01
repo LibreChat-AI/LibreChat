@@ -1,6 +1,7 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import type { EventConfig } from './settings';
 import {
+  renewSettings,
   redeliverSettings,
   MAX_BODY_BYTES,
   eventSettings,
@@ -248,6 +249,17 @@ describe('redeliverSettings', () => {
       lookbackMs: 604_800_000,
       perPass: 5,
       attempts: 1,
+    });
+  });
+});
+
+describe('renewSettings', () => {
+  it('renews up to 50 installs every 15 minutes unless the deployment sets otherwise', () => {
+    expect(renewSettings(undefined)).toEqual({ intervalMs: 900_000, perPass: 50 });
+    expect(renewSettings({ renew: {} })).toEqual({ intervalMs: 900_000, perPass: 50 });
+    expect(renewSettings({ renew: { intervalMinutes: 30, maxPerPass: 5 } })).toEqual({
+      intervalMs: 1_800_000,
+      perPass: 5,
     });
   });
 });
