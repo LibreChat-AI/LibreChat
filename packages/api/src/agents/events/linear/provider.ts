@@ -200,6 +200,14 @@ export const linear: Linear = {
     typeof occurrence.installation === 'string' && typeof occurrence.actor?.id === 'string'
       ? { scope: occurrence.installation, actor: occurrence.actor.id }
       : null,
+  /** An issue tracker's repository is the team: by its id, which a renamed key does not change. */
+  group: (occurrence, by) =>
+    by === 'repository' && occurrence.team != null
+      ? {
+          key: `linear:team:${occurrence.team.id}`,
+          label: occurrence.team.key ?? occurrence.team.id,
+        }
+      : null,
   settings: resolveLinear,
   key: linearKey,
   /**

@@ -20,6 +20,22 @@ export interface WatchBounds {
 }
 
 /**
+ * The watch a subscription makes for the conversation the first event of a group starts: the
+ * owner and tenant are the subscription's, `item` is the group's key, and `origin` is the
+ * delivery that starts it.
+ */
+export type WatchClaimDraft = WatchDraft & Pick<Watch, 'user' | 'tenantId'> & { origin: string };
+
+/**
+ * `won` is true when this call made the claim, so its delivery starts the conversation; false
+ * when the subscription already held one on the item that has not ended, which is returned.
+ */
+export interface WatchClaim {
+  won: boolean;
+  value: Watch;
+}
+
+/**
  * `created` is false when the conversation already followed the item; its watch then lasts
  * from now again. `limit`: the conversation already follows as many items as it may.
  */
@@ -53,6 +69,13 @@ export type Watches = {
    * the connection's own tenant whatever scope the caller is in.
    */
   count: (connection: Pick<Connection, 'id' | 'tenantId'>, now?: Date) => Promise<number>;
+  /**
+   * Claims a group key (the draft's `item`) for a subscription that groups its runs: at most
+   * one claim on a key per subscription has not ended, on any server, so two events with a new
+   * key arriving together start one conversation. A claim that has ended is replaced. Like
+   * `following`, it writes in the draft's own tenant whatever scope the caller is in.
+   */
+  claim: (draft: WatchClaimDraft, ttlMs: number, now?: Date) => Promise<WatchClaim>;
 };
 
 function view(row: WatchRecord): Watch {
@@ -67,6 +90,7 @@ function view(row: WatchRecord): Watch {
     item: row.item,
     label: row.label,
     ...(row.url != null && { url: row.url }),
+    ...(row.origin != null && { origin: row.origin }),
     createdAt: new Date(row.createdAt).toISOString(),
     expiresAt: new Date(row.expiresAt).toISOString(),
   };
@@ -221,5 +245,55 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     );
   }
 
-  return { add, get, list, remove, drop, following, count };
+  async function claim(
+    draft: WatchClaimDraft,
+    ttlMs: number,
+    now = new Date(),
+  ): Promise<WatchClaim> {
+    await indexed();
+    const held = {
+      subscription: draft.subscription,
+      item: draft.item,
+      origin: { $type: 'string' },
+      ...(draft.tenantId ? { tenantId: draft.tenantId } : tenantPartitionFilter('Watch claim')),
+    };
+    // The write names its tenant itself: a delivery arrives before any tenant is in scope.
+    return runAsSystem(async () => {
+      // Two tries: the second follows the removal of a claim that had ended but that the TTL
+      // monitor had not removed yet, which still held the item.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const doc = await Model.create({
+            id: `watch_${randomUUID()}`,
+            user: draft.user,
+            ...(draft.tenantId != null && { tenantId: draft.tenantId }),
+            conversationId: draft.conversationId,
+            agentId: draft.agentId,
+            subscription: draft.subscription,
+            connection: draft.connection,
+            item: draft.item,
+            // The conversation is new, so it holds no other watch yet.
+            slot: 0,
+            label: draft.label,
+            ...(draft.url != null && { url: draft.url }),
+            origin: draft.origin,
+            expiresAt: new Date(now.getTime() + ttlMs),
+          });
+          return { won: true, value: view(doc.toObject()) };
+        } catch (error) {
+          if (!duplicate(error)) throw error;
+        }
+        const existing = await Model.findOne(held).lean<WatchRecord>();
+        if (existing != null && existing.expiresAt > now) {
+          return { won: false, value: view(existing) };
+        }
+        if (existing != null) {
+          await Model.deleteOne({ id: existing.id, expiresAt: { $lte: now } });
+        }
+      }
+      throw new Error('An item could not be claimed for a subscription');
+    });
+  }
+
+  return { add, get, list, remove, drop, following, count, claim };
 }

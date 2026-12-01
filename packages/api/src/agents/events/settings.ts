@@ -31,6 +31,11 @@ export interface EventSettings extends Resolved {
   maxBodyBytes: number;
   /** How long events about one pull request are gathered into a single turn. */
   window: WindowSettings;
+  /**
+   * How long a conversation follows an item. A subscription whose runs go to one conversation
+   * per item holds its claim on the item this long, as a watch the agent makes does.
+   */
+  watch: WatchSettings;
 }
 
 /**
@@ -53,6 +58,7 @@ export function eventSettings(
     maxBodyBytes: config.maxBodyBytes ?? MAX_BODY_BYTES,
     ...resolveProviders(config, env),
     window: windowSettings(config),
+    watch: watchSettings(config),
   };
 }
 

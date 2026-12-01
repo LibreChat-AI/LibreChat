@@ -279,6 +279,36 @@ describe('watch', () => {
   });
 });
 
+describe('group', () => {
+  it('stores how runs are grouped, and none for a subscription that does not say', async () => {
+    const grouped = await made(owner, { group: { by: 'item', only: true } });
+    expect(grouped.group).toEqual({ by: 'item', only: true });
+    expect((await read(grouped.id))?.group).toEqual({ by: 'item', only: true });
+    const plain = await made();
+    expect(plain.group).toBeUndefined();
+    expect('group' in ((await stored()).find((row) => row.id === plain.id) ?? {})).toBe(false);
+  });
+
+  it('lets the owner change the grouping, and clear it so each event has its own', async () => {
+    const subscription = await made(owner, { group: { by: 'item' } });
+    const moved = await edit(subscription.id, { group: { by: 'repository' } });
+    if (!moved.ok) throw new Error('expected the edit to apply');
+    expect(moved.value.group).toEqual({ by: 'repository' });
+    const cleared = await edit(subscription.id, { group: null });
+    if (!cleared.ok) throw new Error('expected the edit to apply');
+    expect(cleared.value.group).toBeUndefined();
+    expect(cleared.value.revision).toBe(2);
+  });
+
+  it('refuses a grouping by a key it does not know, written around the request schemas', async () => {
+    const row = { id: 'sub_1', user: owner, ...draft(), revision: 0 };
+    await expect(new Rows({ ...row, group: { by: 'item' } }).validate()).resolves.toBeUndefined();
+    await expect(new Rows({ ...row, group: { by: 'branch' } }).validate()).rejects.toThrow(
+      /\bgroup\b/,
+    );
+  });
+});
+
 describe('the collection', () => {
   const row = {
     id: 'sub_1',

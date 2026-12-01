@@ -15,9 +15,9 @@ import type { ReceiveDeps, Received } from './receive';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { EventSettings } from './settings';
 import { createProviders, describe as described, openProviders, providers } from './providers';
+import { MAX_BODY_BYTES, WATCH_DEFAULTS, WINDOW_DEFAULTS } from './settings';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { createIngressHandler, createReceive } from './receive';
-import { MAX_BODY_BYTES, WINDOW_DEFAULTS } from './settings';
 import { reviewSubmitted } from './fixtures.helper';
 
 const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -143,6 +143,7 @@ function settings(
     },
     linear: null,
     window: WINDOW_DEFAULTS,
+    watch: WATCH_DEFAULTS,
     hook: SOURCES,
     ...overrides,
   };

@@ -176,8 +176,18 @@ export function createWatchTools(deps: WatchToolDeps): GenericTool[] | undefined
 
 type ContinueResolver = NonNullable<AgentTriggerExecutionHostDeps['prepareContinue']>;
 
+/**
+ * How long a group's conversation may hold no reply before its claim is given up. The turn that
+ * starts it is dispatched before any turn that continues it, as they share a lane, so a
+ * continuation finds no reply and no running turn only once the first turn ended without one,
+ * as a refused or failed run does. The wait covers that turn's own retries; after it the claim
+ * is released, so the next event of the group starts a conversation again. A bound on recovery
+ * from a run that never started, not a setting an operator tunes.
+ */
+export const CLAIM_PENDING_MS: number = 10 * 60 * 1000;
+
 export interface WatchContinueResolverDeps {
-  watches: Pick<Watches, 'get'>;
+  watches: Pick<Watches, 'get' | 'remove'>;
   /** The governing subscription as it stands, read again for every turn. */
   subscriptions: Pick<Subscriptions, 'get'>;
   getMessages: (
@@ -188,6 +198,7 @@ export interface WatchContinueResolverDeps {
   getGenerationJob?: (
     conversationId: string,
   ) => Promise<ContinueGenerationState | null | undefined>;
+  now?: () => number;
 }
 
 function refused(message: string, retryable: boolean, code: string): AgentTriggerExecutionError {
@@ -279,6 +290,26 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
       );
     } catch {
       throw refused('Conversation history is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+    }
+    if (latest == null && watch.origin != null) {
+      // A group's conversation whose first turn has not answered yet: it may still be retried.
+      const age = (deps.now ?? Date.now)() - Date.parse(watch.createdAt);
+      if (age < CLAIM_PENDING_MS) {
+        throw new AgentTriggerExecutionError('The conversation has not been started yet.', {
+          mode: 'continue',
+          certainty: 'definite',
+          retryable: true,
+          deferWithoutAttempt: true,
+          code: 'WATCH_CONVERSATION_PENDING',
+          status: 409,
+        });
+      }
+      // Its first turn never started it: the claim is given up, so the next event starts one.
+      try {
+        await deps.watches.remove(watch.id, user);
+      } catch {
+        throw refused('Watch state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+      }
     }
     if (latest == null) {
       throw refused('The watching conversation has no reply to continue.', false, 'WATCH_GONE');

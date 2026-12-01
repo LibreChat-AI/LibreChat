@@ -26,6 +26,7 @@ import {
   actorLabels,
   eventLabels,
   grantLabels,
+  groupWords,
   runLabels,
 } from './labels';
 import { useEventGrant, useEventRuns, useEventSubscriptionMutations } from '~/data-provider/Events';
@@ -156,6 +157,17 @@ export default function EventCard({
           items={items}
         />
       </div>
+      <p data-testid="event-group-summary" className="text-text-secondary mt-1 text-xs">
+        {localize(
+          groupWords(subscription.group?.by ?? 'event', connection?.provider ?? 'github').summary,
+        )}
+        {subscription.group?.only === true && (
+          <>
+            <span aria-hidden="true"> · </span>
+            {localize('com_ui_events_group_only_summary')}
+          </>
+        )}
+      </p>
       {grantState && (
         <div className="mt-1">
           <Chip tone="warning">{localize(grantState)}</Chip>

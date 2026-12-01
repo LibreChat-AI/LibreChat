@@ -16,6 +16,7 @@ import type {
   SubscriptionFilters,
   SubscriptionActors,
   SubscriptionWindow,
+  SubscriptionGroup,
   SubscriptionWhen,
   ConnectionChoice,
   SubscriptionRun,
@@ -150,14 +151,17 @@ interface Shaped {
   watch?: boolean;
   prompt?: string;
   when?: SubscriptionWhen | null;
+  group?: SubscriptionGroup | null;
 }
 
 /**
  * What a subscription may set depends on what its connection's provider sends, as its shape
  * says: a filter dimension its events do not carry, an actor rule it does not accept, or bots,
- * a window or following where its events have no account, burst or item is refused, not
- * stored. A webhook source's subscription therefore narrows on the sender's types alone,
- * follows and gathers nothing, and lets anyone in: holding the source's secret is the trust.
+ * a window or following where its events have no account, burst or item, or a grouping by a
+ * key its events do not name, is refused, not stored. A webhook source's subscription
+ * therefore narrows on the sender's types alone, follows and gathers nothing, puts each event
+ * or all of them in one conversation, and lets anyone in: holding the source's secret is the
+ * trust.
  *
  * Instructions that place one of the provider's text fields are refused too: whoever wrote
  * that text outside the deployment would then be writing the agent's instructions.
@@ -171,7 +175,8 @@ function fits(shaped: Shaped, connection: Connection): void {
     (shaped.bots === true && !shape.bots) ||
     (shaped.window != null && !shape.window) ||
     (shaped.watch === true && !shape.watch) ||
-    (shaped.when != null && shape.conditions !== true)
+    (shaped.when != null && shape.conditions !== true) ||
+    (shaped.group != null && !(shape.groups ?? []).includes(shaped.group.by))
   ) {
     throw new Refusal('subscription_invalid');
   }
@@ -198,11 +203,20 @@ function preferred(connection: Connection, fallback: SubscriptionActors): Subscr
 }
 
 /**
+ * How a subscription created without saying groups its runs: the provider's first grouping,
+ * which for a provider whose events name an item is one conversation per item.
+ */
+function grouping(connection: Connection): SubscriptionGroup | undefined {
+  const by = SUBSCRIPTION_SHAPES[connection.provider].groups?.[0];
+  return by == null ? undefined : { by };
+}
+
+/**
  * Whether an edit changes anything whose meaning depends on the connection's provider:
  * instructions only when they place a field, since which fields are text is the provider's.
  */
 const shapes = (patch: Shaped & { events?: unknown }): boolean =>
-  ['events', 'filters', 'actors', 'bots', 'window', 'watch', 'when'].some(
+  ['events', 'filters', 'actors', 'bots', 'window', 'watch', 'when', 'group'].some(
     (key) => patch[key as keyof typeof patch] !== undefined,
   ) ||
   (patch.prompt != null && placeholders(patch.prompt).length > 0);
@@ -324,7 +338,12 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       if (input.when != null) conditions(input.when, input.events, await rules());
       const actors =
         input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
-      const subscription = await deps.subscriptions.create(req.user.id, { ...input, actors });
+      const group = input.group ?? grouping(target);
+      const subscription = await deps.subscriptions.create(req.user.id, {
+        ...input,
+        actors,
+        ...(group != null && { group }),
+      });
       res.status(201).json(subscription);
     }),
 

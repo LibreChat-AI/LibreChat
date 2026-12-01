@@ -4,17 +4,18 @@ import type { Connection, Subscription, Watch } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
 import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import type { WatchSettings, WindowSettings } from './settings';
 import type { Actor, Occurrence } from './occurrence';
-import type { WindowSettings } from './settings';
+import type { Group, Verified } from './provider';
 import type { Described } from './providers';
 import type { AccessCheck } from './access';
-import type { Verified } from './provider';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { describe } from './providers';
 import { windowOf } from './settings';
 import { governs } from './controls';
 import { fields } from './fields';
+import { groupOf } from './group';
 import { itemKey } from './item';
 
 /**
@@ -22,6 +23,8 @@ import { itemKey } from './item';
  * - `off`, `event`: the subscription is turned off, or does not listen for the event.
  * - `connection`: it belongs to another connection or tenant than the delivery's.
  * - `target`: it targets something other than a new conversation, which nothing runs yet.
+ * - `unfollowed`: it starts no conversation of its own (`group.only`), and none follows the
+ *   event's group key under it, nor watches the item.
  * - `repository`, `branch`, `label`, `team`, `state`, `type`: a filter it sets does not hold.
  *   An event that does not name what a filter is on, such as a comment in a pull request's
  *   conversation for a branch filter, or a delivery whose sender named no type for a filter on
@@ -61,6 +64,7 @@ export type Skip =
   | 'installation'
   | 'watch'
   | 'watched'
+  | 'unfollowed'
   | 'own';
 
 /** One verified delivery, read into events, and the connection its installation is bound to. */
@@ -73,6 +77,28 @@ export interface Delivery {
    * gathered: every event starts its own turn at once.
    */
   window?: WindowSettings;
+  /**
+   * How long a conversation follows an item, and a group's conversation its key. Absent, a
+   * subscription that groups its runs starts a new conversation for every event.
+   */
+  watch?: Pick<WatchSettings, 'ttlMs'>;
+}
+
+/**
+ * The watch a subscription makes for the conversation the first event of a group starts, as
+ * the router asks the store for it: `item` is the group's key. See `Watches['claim']`.
+ */
+export interface ClaimDraft {
+  user: string;
+  tenantId?: string;
+  conversationId: string;
+  agentId: string;
+  subscription: string;
+  connection: string;
+  item: string;
+  label: string;
+  url?: string;
+  origin: string;
 }
 
 export interface Routed {
@@ -108,7 +134,9 @@ export interface RouteDeps {
    */
   describe?: (
     name: string,
-  ) => Pick<Described, 'actorless' | 'itemless' | 'installs' | 'subject'> | undefined;
+  ) =>
+    | Pick<Described, 'title' | 'actorless' | 'itemless' | 'installs' | 'subject' | 'group'>
+    | undefined;
   /** Whether an event is the deployment's own app acting. Absent, none is. */
   own?: (installation: string, occurrence: Occurrence) => Promise<boolean>;
   /**
@@ -123,6 +151,12 @@ export interface RouteDeps {
     ) => Promise<readonly Watch[]>;
     /** A subscription by id in any tenant, or `null`: the router checks whose it is. */
     subscription: (id: string) => Promise<Subscription | null>;
+    /**
+     * Claims a group key for a subscription that groups its runs: `won` when this call made the
+     * claim, or else the claim already held on it. Absent, such a subscription starts a new
+     * conversation for every event.
+     */
+    claim?: (draft: ClaimDraft, ttlMs: number) => Promise<{ won: boolean; value: Watch }>;
   };
   now?: () => number;
 }
@@ -233,6 +267,28 @@ function gathered(
   return ms > 0 ? { window: { key: hash([...parts, ms]), ms } } : {};
 }
 
+/**
+ * The id of the delivery that starts a conversation with one event. Each subscription queues
+ * its own delivery under it, so it names the event, not the subscription.
+ */
+function fireId(occurrence: Occurrence, digest: string): string {
+  return `${occurrence.item.provider}_${hash([digest, occurrence.type, itemKey(occurrence.item)])}`;
+}
+
+/** The lane a conversation's event turns run in, in order, however many items it follows. */
+function lane(user: string, conversationId: string): string {
+  return `watch_${hash([user, conversationId])}`;
+}
+
+/** Longest page address a claim stores, as the watch store bounds it. */
+const URL_MAX = 2048;
+
+/** The event's page, when it is an http(s) address the watch store keeps. */
+function pageOf(occurrence: Occurrence): string | undefined {
+  const { url } = occurrence;
+  return url != null && url.length <= URL_MAX && /^https?:\/\//i.test(url) ? url : undefined;
+}
+
 /** True for an enqueue refused because the same delivery is already queued with other content. */
 function conflicted(error: unknown): boolean {
   return error instanceof Error && error.name === 'AgentTriggerDeliveryConflictError';
@@ -249,6 +305,16 @@ function conflicted(error: unknown): boolean {
  * actor and bot rules, and the same subscription starts no new conversation for it. Its event
  * types and filters are not applied to a watch: the agent asked to follow the item, so every
  * catalog event about it arrives. Other subscriptions still start their own runs.
+ *
+ * Where a subscription's own run goes is its `group`. With none, or `by: 'event'`, every event
+ * starts a conversation. Otherwise the event's group key (its item, its repository, or the
+ * subscription itself) is claimed for the subscription by the first event with it, which starts
+ * a conversation under an id reserved with the claim. The claim is a watch on the key, so a
+ * later event with the key continues that conversation, held to the events and filters the
+ * subscription listens for. Two events with a new key arriving together make one claim, so one
+ * conversation: the store refuses a second, and the event that loses continues the winner's.
+ * An event that names no key for the grouping starts a conversation of its own. With `only`,
+ * the subscription starts none: an event no claimed or watching conversation takes is skipped.
  *
  * A delivery's identity is the digest of its signed body, or the id the provider signs where
  * it signs one, and never the provider's unsigned delivery id: GitHub's own redelivery, and
@@ -291,14 +357,21 @@ export function createRoute(deps: RouteDeps): Route {
     return answer === 'none' ? 'actor' : 'unknown';
   };
 
+  /**
+   * Starts a new conversation with one event under a subscription. `into` is the id reserved
+   * for that conversation by the subscription's claim on the event's group: the run then shares
+   * the lane of the claim's conversation, so a later event of the group that continues it is
+   * dispatched after the turn that starts it.
+   */
   const enqueue = async (
     subscription: Subscription,
     occurrence: Occurrence,
     digest: string,
     ms: number,
+    into?: string,
   ): Promise<boolean> => {
     const key = itemKey(occurrence.item);
-    const id = `${occurrence.item.provider}_${hash([digest, occurrence.type, key])}`;
+    const id = fireId(occurrence, digest);
     const envelope = createAgentTriggerEnvelope({
       mode: 'fire',
       requestId: randomUUID(),
@@ -317,12 +390,16 @@ export function createRoute(deps: RouteDeps): Route {
         payload: payload(occurrence, key),
       },
       input: subscription.prompt,
-      run: { metadata: { revision: subscription.revision } },
+      run: {
+        metadata: { revision: subscription.revision },
+        ...(into != null && { conversationId: into }),
+      },
     });
     try {
       // One lane per subscription and item: runs about one pull request start in order.
       const receipt = await deps.enqueue(envelope, {
-        orderingKey: `event_${hash([subscription.id, key])}`,
+        orderingKey:
+          into == null ? `event_${hash([subscription.id, key])}` : lane(subscription.user, into),
         ...gathered([key, subscription.revision], ms),
       });
       return !receipt.replayed;
@@ -373,7 +450,7 @@ export function createRoute(deps: RouteDeps): Route {
     });
     try {
       const receipt = await deps.enqueue(envelope, {
-        orderingKey: `watch_${hash([watch.user, watch.conversationId])}`,
+        orderingKey: lane(watch.user, watch.conversationId),
         ...gathered([key, subscription.revision, watch.id], ms),
       });
       return !receipt.replayed;
@@ -393,7 +470,7 @@ export function createRoute(deps: RouteDeps): Route {
     watch.connection === connection.id &&
     (watch.tenantId ?? null) === (connection.tenantId ?? null);
 
-  return async ({ verified, occurrences, connection, window }) => {
+  return async ({ verified, occurrences, connection, window, watch: follow }) => {
     const routed: Routed = { enqueued: 0, duplicates: 0, skipped: {} };
     /** Whether an event is about no item, so nothing gathers or follows it. */
     const alone = (occurrence: Occurrence) =>
@@ -427,13 +504,26 @@ export function createRoute(deps: RouteDeps): Route {
       ),
     );
 
-    // An event about no item has nothing to follow, so a delivery of only those reads no watch.
-    const followable = occurrences.filter((occurrence) => !alone(occurrence));
-    const keys = Array.from(new Set(followable.map((occurrence) => itemKey(occurrence.item))));
+    /** The key a subscription groups an event's run under, or `null` for a run of its own. */
+    const groupFor = (subscription: Subscription, occurrence: Occurrence): Group | null => {
+      const by = subscription.group?.by ?? 'event';
+      return by === 'event' ? null : groupOf(occurrence, by, known(occurrence.item.provider));
+    };
+    // The items the events are about, which a conversation may follow from a chat, and the keys
+    // the subscriptions listening for them group by, which their own conversations follow. An
+    // event about no item, under a subscription that groups nothing, reads no watch.
+    const keys = new Set<string>();
+    for (const occurrence of occurrences) {
+      if (!alone(occurrence)) keys.add(itemKey(occurrence.item));
+      for (const subscription of listening.get(occurrence.type) ?? []) {
+        const grouped = groupFor(subscription, occurrence);
+        if (grouped != null) keys.add(grouped.key);
+      }
+    }
     const watching =
-      deps.watches == null || keys.length === 0
+      deps.watches == null || keys.size === 0
         ? []
-        : await deps.watches.following(connection, keys);
+        : await deps.watches.following(connection, Array.from(keys));
     /**
      * Each watch's subscription, read once per delivery however many events name its item, and
      * the watches it still lets continue. Only those win over their subscription's own run: a
@@ -447,9 +537,13 @@ export function createRoute(deps: RouteDeps): Route {
       ),
     );
     const eligible = new Map<Watch, Subscription>();
+    /** The conversations subscriptions started for a group, by subscription and key. */
+    const claimed = new Map<string, Watch>();
     for (const watch of watching) {
       const subscription = governing.get(watch.subscription) ?? null;
-      if (binds(watch, subscription, connection)) eligible.set(watch, subscription);
+      if (!binds(watch, subscription, connection)) continue;
+      eligible.set(watch, subscription);
+      if (watch.origin != null) claimed.set(hash([watch.subscription, watch.item]), watch);
     }
 
     /** The first enqueue that failed, held in a box so a rejection with no reason still counts. */
@@ -476,7 +570,9 @@ export function createRoute(deps: RouteDeps): Route {
       /** The subscriptions whose watches on this item continue a conversation instead. */
       const watched = new Set<string>();
       for (const watch of watching) {
-        if (watch.item !== key) continue;
+        // A conversation a subscription started for a group is that subscription's own run,
+        // routed with it below; here are the conversations the agent follows from a chat.
+        if (watch.item !== key || watch.origin != null) continue;
         if (installation == null) {
           skip('installation');
           continue;
@@ -527,6 +623,17 @@ export function createRoute(deps: RouteDeps): Route {
           skip(missed);
           continue;
         }
+        const grouped = groupFor(subscription, occurrence);
+        // The conversation the subscription started for the event's group, which it continues.
+        const held =
+          grouped == null ? undefined : claimed.get(hash([subscription.id, grouped.key]));
+        // One that starts none of its own has nowhere to go without one, or a watching chat.
+        if (held == null && subscription.group?.only === true) {
+          skip('unfollowed');
+          continue;
+        }
+        const claims = deps.watches?.claim;
+        const ttlMs = follow?.ttlMs;
         // Each enqueue is settled where it starts: one that fails while another subscription is
         // still waiting on GitHub is recorded, never left as a rejection nothing handles yet.
         tasks.push(
@@ -536,9 +643,47 @@ export function createRoute(deps: RouteDeps): Route {
               skip(refused);
               return;
             }
-            await settle(() =>
-              enqueue(subscription, occurrence, identity, span(subscription, occurrence)),
-            );
+            const ms = span(subscription, occurrence);
+            const origin = fireId(occurrence, identity);
+            if (held != null) {
+              // The event that started the conversation, delivered again, is the same start.
+              await settle(() =>
+                held.origin === origin
+                  ? enqueue(subscription, occurrence, identity, ms, held.conversationId)
+                  : continueWatch(held, subscription, occurrence, identity, ms),
+              );
+              return;
+            }
+            // An event of no group has a conversation of its own, and so has every event while
+            // there is no store to hold a group's claim in.
+            if (grouped == null || claims == null || ttlMs == null) {
+              await settle(() => enqueue(subscription, occurrence, identity, ms));
+              return;
+            }
+            await settle(async () => {
+              const page = subscription.group?.by === 'item' ? pageOf(occurrence) : undefined;
+              const claim = await claims(
+                {
+                  user: subscription.user,
+                  ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
+                  conversationId: randomUUID(),
+                  agentId: subscription.agentId,
+                  subscription: subscription.id,
+                  connection: connection.id,
+                  item: grouped.key,
+                  label: grouped.label,
+                  ...(page != null && { url: page }),
+                  origin,
+                },
+                ttlMs,
+              );
+              const first = claim.value;
+              // This event made the claim, or is the one that did, delivered again: it starts
+              // the conversation. Any other continues the one the claim started.
+              return claim.won || first.origin === origin
+                ? enqueue(subscription, occurrence, identity, ms, first.conversationId)
+                : continueWatch(first, subscription, occurrence, identity, ms);
+            });
           })(),
         );
       }

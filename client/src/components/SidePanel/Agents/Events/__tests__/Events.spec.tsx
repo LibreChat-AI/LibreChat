@@ -11,7 +11,7 @@ import type {
   Subscription,
   RunGrantView,
 } from 'librechat-data-provider';
-import { changes, filtersFrom, offeredRules, seconds, windowFrom } from '../EventDialog';
+import { seconds, changes, groupFrom, windowFrom, filtersFrom, offeredRules } from '../EventDialog';
 import { eventsFocusAtom } from '../focus';
 import { runLabels } from '../labels';
 import Events from '../Events';
@@ -386,6 +386,98 @@ describe('Events', () => {
     );
     // Saving the subscription is not saving the agent around it.
     expect(onAgentSave).not.toHaveBeenCalled();
+    // This server says nothing about grouping, so nothing about it is shown or sent.
+    expect(within(dialog).queryByTestId('event-group')).not.toBeInTheDocument();
+  });
+
+  describe('grouping runs into conversations', () => {
+    const shaped: ConnectionChoice = { ...connection, shape: SUBSCRIPTION_SHAPES.github };
+
+    async function opened(subscriptions: Subscription[] = []) {
+      service.getAgentEventConnections.mockResolvedValue({ connections: [shaped] });
+      service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions });
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      service.updateAgentEventSubscription.mockResolvedValue(subscription);
+      renderEvents();
+      if (subscriptions.length > 0) {
+        await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
+      } else {
+        await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+      }
+      const dialog = await screen.findByRole('dialog');
+      return { dialog, group: within(dialog).getByTestId('event-group') };
+    }
+
+    it("groups a new subscription's runs by pull request, and sends what the owner picked", async () => {
+      const { dialog, group } = await opened();
+      expect(
+        within(group).getByRole('radio', { name: 'com_ui_events_group_item_github' }),
+      ).toHaveAttribute('aria-checked', 'true');
+      expect(group).toHaveAccessibleDescription('com_ui_events_group_item_note');
+      await userEvent.click(
+        within(group).getByRole('radio', { name: 'com_ui_events_group_repository_github' }),
+      );
+      expect(group).toHaveAccessibleDescription('com_ui_events_group_repository_note');
+      await userEvent.click(
+        within(group).getByRole('checkbox', { name: 'com_ui_events_group_only' }),
+      );
+      await userEvent.click(
+        within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_review' }),
+      );
+      await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Read it.');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() =>
+        expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+          expect.objectContaining({ group: { by: 'repository', only: true } }),
+        ),
+      );
+    });
+
+    it('shows a subscription stored before grouping as one chat per event, and leaves it so', async () => {
+      const { dialog, group } = await opened([subscription]);
+      expect(
+        within(group).getByRole('radio', { name: 'com_ui_events_group_event' }),
+      ).toHaveAttribute('aria-checked', 'true');
+      await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), ' Then reply.');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() =>
+        expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+          prompt: 'Review the feedback. Then reply.',
+          expectedRevision: 3,
+        }),
+      );
+    });
+
+    it('sends a grouping the owner changed', async () => {
+      const { dialog, group } = await opened([{ ...subscription, group: { by: 'item' } }]);
+      await userEvent.click(
+        within(group).getByRole('radio', { name: 'com_ui_events_group_single' }),
+      );
+      await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() =>
+        expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+          group: { by: 'single' },
+          expectedRevision: 3,
+        }),
+      );
+    });
+
+    it('says on the card where runs go, and that it starts none of its own', async () => {
+      service.getAgentEventConnections.mockResolvedValue({ connections: [shaped] });
+      service.getAgentEventSubscriptions.mockResolvedValue({
+        subscriptions: [
+          { ...subscription, group: { by: 'item', only: true } },
+          { ...subscription, id: 'sub_2' },
+        ],
+      });
+      renderEvents();
+      const [grouped, plain] = await screen.findAllByTestId('event-group-summary');
+      expect(grouped).toHaveTextContent(
+        'com_ui_events_group_summary_item_github · com_ui_events_group_only_summary',
+      );
+      expect(plain).toHaveTextContent('com_ui_events_group_summary_event');
+    });
   });
 
   it('creates a subscription that gathers events for the seconds the owner typed', async () => {
@@ -907,6 +999,46 @@ describe('changes', () => {
     } as unknown as NonNullable<Subscription['when']>;
     expect(changes(stored, { ...fields, when: drafted })).toBeNull();
   });
+
+  it('sends a grouping only when it differs from how the subscription runs now', () => {
+    // Stored before grouping, it runs one conversation per event: the same choice sends nothing.
+    expect(changes(subscription, { ...fields, group: { by: 'event' } })).toBeNull();
+    expect(changes(subscription, { ...fields, group: { by: 'item' } })).toEqual({
+      group: { by: 'item' },
+    });
+    const grouped = { ...subscription, group: { by: 'item' as const } };
+    expect(changes(grouped, { ...fields, group: { by: 'item', only: true } })).toEqual({
+      group: { by: 'item', only: true },
+    });
+    // A server that offers no grouping gets none.
+    expect(changes(grouped, { ...fields, group: undefined })).toBeNull();
+  });
+});
+
+describe('groupFrom', () => {
+  const offered = SUBSCRIPTION_SHAPES.github.groups;
+
+  it("starts a new subscription on the provider's first grouping, and a stored one on its own", () => {
+    expect(groupFrom(offered, undefined, false)).toEqual({ by: 'item' });
+    expect(groupFrom(offered, undefined, false, subscription)).toEqual({ by: 'event' });
+    expect(groupFrom(offered, undefined, true, { group: { by: 'repository' } })).toEqual({
+      by: 'repository',
+      only: true,
+    });
+  });
+
+  it('keeps a stored grouping it cannot name, and moves a new choice the connection lacks', () => {
+    const unknown = { group: { by: 'custom' } } as unknown as Pick<Subscription, 'group'>;
+    expect(groupFrom(offered, undefined, false, unknown)).toEqual({ by: 'custom' });
+    expect(groupFrom(SUBSCRIPTION_SHAPES.webhook.groups, 'repository', false)).toEqual({
+      by: 'event',
+    });
+  });
+
+  it('is nothing where the server offers no grouping', () => {
+    expect(groupFrom(undefined, 'item', true)).toBeUndefined();
+    expect(groupFrom([], undefined, false)).toBeUndefined();
+  });
 });
 
 describe('windowFrom', () => {
@@ -1271,6 +1403,8 @@ describe('a subscription on a Linear connection', () => {
         bots: false,
         watch: false,
         filters: { teams: ['ENG'] },
+        // An issue tracker's runs share one conversation per issue unless the owner says not.
+        group: { by: 'item' },
       }),
     );
   });

@@ -21,10 +21,12 @@ import {
 } from 'librechat-data-provider';
 import type {
   SubscriptionFilterKey,
+  SubscriptionGroupBy,
   SubscriptionFilters,
   SubscriptionActors,
   SubscriptionWindow,
   SubscriptionShape,
+  SubscriptionGroup,
   SubscriptionWhen,
   ConnectionChoice,
   AgentEventType,
@@ -32,7 +34,14 @@ import type {
 } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
-import { actorLabels, eventErrorLabel, eventLabels, filterLabels, filterNotes } from './labels';
+import {
+  groupWords,
+  actorLabels,
+  eventLabels,
+  filterNotes,
+  filterLabels,
+  eventErrorLabel,
+} from './labels';
 import { useEventSubscriptionMutations, useEventRuleLimit } from '~/data-provider/Events';
 import Conditions, { draftFrom, whenFrom } from './Conditions';
 import Placeholders from './Placeholders';
@@ -152,7 +161,40 @@ type Fields = Pick<Subscription, 'events' | 'prompt' | 'actors' | 'bots' | 'watc
   filters: SubscriptionFilters | null;
   window: SubscriptionWindow | null;
   when: SubscriptionWhen | null;
+  group?: SubscriptionGroup | null;
 };
+
+/**
+ * How a subscription's runs are grouped before the owner picks: a new one the provider's
+ * first grouping, and a stored one what it stores, which for one stored before grouping is one
+ * conversation per event, as it runs.
+ */
+export function groupedBy(
+  offered: readonly SubscriptionGroupBy[],
+  subscription?: Pick<Subscription, 'group'>,
+): SubscriptionGroupBy {
+  if (subscription == null) return offered[0] ?? 'event';
+  return subscription.group?.by ?? 'event';
+}
+
+/**
+ * The grouping a save stands for, or `undefined` where the server offers none, which then is
+ * neither shown nor sent. A grouping the owner did not pick keeps what is stored, even one the
+ * dialog cannot name, so a save that never touched it does not rewrite it.
+ */
+export function groupFrom(
+  offered: readonly SubscriptionGroupBy[] | undefined,
+  picked: SubscriptionGroupBy | undefined,
+  only: boolean,
+  subscription?: Pick<Subscription, 'group'>,
+): SubscriptionGroup | undefined {
+  if (offered == null || offered.length === 0) return undefined;
+  const preferred = picked ?? groupedBy(offered, subscription);
+  // A new subscription's choice its connection does not offer, as after picking another
+  // connection, gives way to the first one it does.
+  const by = subscription == null && !offered.includes(preferred) ? offered[0] : preferred;
+  return only ? { by, only: true } : { by };
+}
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
@@ -190,6 +232,10 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   if (!same(ordered(current.filters), ordered(next.filters))) patch.filters = next.filters;
   if (!same(current.window, next.window)) patch.window = next.window;
   if (!same(canonical(current.when), canonical(next.when))) patch.when = next.when;
+  // A stored subscription with no grouping has one conversation per event, and the dialog
+  // shows it as such: saving that unchanged writes nothing.
+  const grouped = current.group ?? { by: 'event' };
+  if (next.group != null && !same(grouped, next.group)) patch.group = next.group;
   return Object.keys(patch).length ? patch : null;
 }
 
@@ -230,6 +276,8 @@ export default function EventDialog({
   const [wait, setWait] = useState(() => seconds(subscription?.window));
   const [conditions, setConditions] = useState(() => draftFrom(subscription?.when));
   const limit = useEventRuleLimit(agentId);
+  const [by, setBy] = useState<SubscriptionGroupBy | undefined>();
+  const [only, setOnly] = useState(subscription?.group?.only === true);
   const [filters, setFilters] = useState<FilterText>(
     () =>
       Object.fromEntries(
@@ -270,6 +318,9 @@ export default function EventDialog({
   // them refuses a subscription that sets any. Where they are not offered, what is stored stays.
   const conditional = shape.conditions === true;
   const when = conditional ? whenFrom(conditions, events) : (subscription?.when ?? null);
+  // A server that offers no grouping predates it: nothing about it is shown or sent.
+  const groups = shape.groups;
+  const group = groupFrom(groups, by, only, subscription);
   const ready =
     connection !== '' &&
     events.length > 0 &&
@@ -307,6 +358,7 @@ export default function EventDialog({
         filters: filtersFrom(filters, shape.filters, subscription.filters),
         window: span,
         when,
+        group,
       });
       if (!patch) {
         onSuccess();
@@ -327,6 +379,7 @@ export default function EventDialog({
         ...(chosen && { filters: chosen }),
         ...(span && { window: span }),
         ...(when && { when }),
+        ...(group != null && { group }),
       },
       { onSuccess },
     );
@@ -467,6 +520,45 @@ export default function EventDialog({
                 </div>
               )}
             </div>
+            {groups != null && group != null && (
+              <fieldset
+                data-testid="event-group"
+                className="space-y-2"
+                aria-describedby={`${id}-group-note`}
+              >
+                <legend className="text-sm font-medium">{localize('com_ui_events_group')}</legend>
+                <span id={`${id}-group-by`} className="text-text-secondary text-xs">
+                  {localize('com_ui_events_group_by')}
+                </span>
+                <Radio
+                  aria-labelledby={`${id}-group-by`}
+                  value={group.by}
+                  onChange={(value) => setBy(value as SubscriptionGroupBy)}
+                  options={groups.map((value) => ({
+                    value,
+                    label: localize(groupWords(value, provider).label),
+                  }))}
+                  wrap
+                />
+                {/* A stored grouping the dialog cannot name is kept, with no words for it. */}
+                {groups.includes(group.by) && (
+                  <p id={`${id}-group-note`} className="text-text-secondary text-xs">
+                    {localize(groupWords(group.by, provider).note)}
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id={`${id}-only`}
+                    checked={only}
+                    aria-labelledby={`${id}-only-label`}
+                    onCheckedChange={(checked) => setOnly(checked === true)}
+                  />
+                  <Label id={`${id}-only-label`} htmlFor={`${id}-only`} className="text-sm">
+                    {localize('com_ui_events_group_only')}
+                  </Label>
+                </div>
+              </fieldset>
+            )}
             {shape.filters.length > 0 && (
               <fieldset className="space-y-2">
                 <legend className="text-sm font-medium">{localize('com_ui_events_filters')}</legend>

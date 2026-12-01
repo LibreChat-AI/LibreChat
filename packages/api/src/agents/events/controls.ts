@@ -24,6 +24,10 @@ export const WATCH_TOOLS: readonly string[] = [WATCH_TOOL, UNWATCH_TOOL];
  * Why the subscription does not let the watch continue its conversation now, or `undefined`
  * when it does: it must be the same one, for the same owner, agent, connection and tenant
  * (`unbound` otherwise), on (`subscription_off`), and still allow watching (`watching_off`).
+ *
+ * A watch the subscription made for the conversation the first event of a group started (one
+ * with an `origin`) is allowed by the subscription's grouping instead: while it still groups
+ * its runs into conversations, whatever it lets the agent follow from a chat.
  */
 export function pauseOf(
   watch: Watch,
@@ -39,6 +43,10 @@ export function pauseOf(
   )
     return 'unbound';
   if (!subscription.enabled) return 'subscription_off';
+  if (watch.origin != null) {
+    const by = subscription.group?.by ?? 'event';
+    return by === 'event' ? 'watching_off' : undefined;
+  }
   if (!subscription.watch) return 'watching_off';
   return undefined;
 }

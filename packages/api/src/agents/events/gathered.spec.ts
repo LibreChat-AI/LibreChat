@@ -502,7 +502,7 @@ describe('a batch that continues a watching conversation', () => {
           [
             SUBSCRIPTION_SOURCE,
             createWatchContinueResolver({
-              watches: { get: reads.watch },
+              watches: { get: reads.watch, remove: watches.remove },
               subscriptions: { get: reads.subscription },
               getMessages: reads.messages,
               getGenerationJob: answering,

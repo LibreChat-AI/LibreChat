@@ -6,6 +6,7 @@ import {
   subscriptionCapSchema,
   subscriptionEventsSchema,
   subscriptionWindowSchema,
+  subscriptionGroupSchema,
   subscriptionFiltersSchema,
   subscriptionWhenSchema,
   subscriptionEnrollmentSchema,
@@ -71,6 +72,12 @@ export function createAgentEventSubscriptionModel(
         validate: within(subscriptionWhenSchema),
       },
       target: { type: String, enum: subscriptionTargets, required: true },
+      /** Absent on a subscription stored before grouping, which starts one per event. */
+      group: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionGroupSchema),
+      },
       prompt: { type: String, required: true, maxlength: SUBSCRIPTION_PROMPT_MAX_LENGTH },
       actors: { type: String, enum: subscriptionActors, required: true },
       bots: { type: Boolean, required: true },

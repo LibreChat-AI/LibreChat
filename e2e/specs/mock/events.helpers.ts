@@ -199,7 +199,11 @@ export async function listSubscriptions(
   return listed.body;
 }
 
-/** Subscribes the agent to reviews, review comments and finished checks, over the REST route. */
+/**
+ * Subscribes the agent to reviews, review comments and finished checks, over the REST route.
+ * Each event starts its own conversation unless `group` says otherwise, as every scenario
+ * written before grouping expects.
+ */
 export async function subscribe(
   request: APIRequestContext,
   token: string,
@@ -212,6 +216,7 @@ export async function subscribe(
     prompt?: string;
     /** Conditions an event has to meet, as the subscription stores them. */
     when?: { match: 'all' | 'any'; rules: Record<string, unknown>[] };
+    group?: { by: 'item' | 'event' | 'repository' | 'single'; only?: boolean };
   },
 ): Promise<StoredSubscription> {
   const created = await json<StoredSubscription>(request, token, 'POST', SUBSCRIPTIONS, {
@@ -222,6 +227,7 @@ export async function subscribe(
     ],
     prompt: EVENT_PROMPT,
     actors: 'write',
+    group: { by: 'event' },
     ...input,
   });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
