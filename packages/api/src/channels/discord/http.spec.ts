@@ -3,6 +3,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
 import { ResourceType, PrincipalType, PermissionBits } from 'librechat-data-provider';
 import {
@@ -10,6 +11,7 @@ import {
   createMethods,
   createDiscordDirectoryStorage,
   createDiscordBindingStorage,
+  createDiscordConsentStorage,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   createDiscordInstallStorage,
@@ -579,8 +581,66 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     });
     expect((await write().expect(200)).body).toMatchObject({ state: 'registered' });
     expect(writes).toEqual([]);
+    const storedGeneration = async () =>
+      (
+        await scoped(() =>
+          createDiscordApplicationStorage(db).registration(applicationId, revision),
+        )
+      )?.generation;
+    const generation = await storedGeneration();
+    expect(generation).toBeDefined();
+    if (!generation) throw new Error('registration generation missing');
+    const storage = createDiscordConsentStorage(db);
+    const fence = { eventId: '51', leaseUntil: new Date(Date.now() + 60000) };
+    const prepareButton = async (actorId: string, hash: string) => {
+      const target = {
+        applicationId,
+        installationId: randomUUID(),
+        guildId,
+        channelId: '30',
+        actorId,
+        bindingRevision: randomUUID(),
+        registrationGeneration: generation,
+      };
+      const ticket = {
+        linkId: randomUUID(),
+        ticketHash: hash.repeat(64),
+        expiresAt: fence.leaseUntil,
+      };
+      const pending = await scoped(() => storage.issue(target, fence, ticket));
+      if (!pending) throw new Error('pending consent missing');
+      const referenceHash = 'f'.repeat(64);
+      const accepted = await scoped(() =>
+        storage.accept(
+          {
+            ...ticket,
+            revision: pending.revision,
+            userId,
+            label: 'Display',
+            confirmationHash: referenceHash,
+          },
+          async () => true,
+        ),
+      );
+      if (!accepted) throw new Error('accepted consent missing');
+      return () =>
+        scoped(() =>
+          storage.confirm(
+            target,
+            { ...fence, eventId: '52' },
+            { revision: accepted.revision, referenceHash, expiresAt: fence.leaseUntil },
+          ),
+        );
+    };
+    const kept = await prepareButton('40', 'a');
+    const cancelled = await prepareButton('41', 'b');
+    await write().expect(200);
+    expect(await storedGeneration()).toBe(generation);
+    expect((await kept())?.state).toBe('active');
     remote = [item('status', '202')];
     expect((await read().expect(200)).body).toMatchObject({ state: 'missing', command: 'link' });
+    const invalidated = await storedGeneration();
+    expect(invalidated).not.toBe(generation);
     expect(writes).toEqual([]);
     remote.push(item('link', '203'));
     expect((await write().expect(200)).body).toMatchObject({ state: 'conflict', command: 'link' });
@@ -594,6 +654,8 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     const stored = await scoped(() =>
       createDiscordApplicationStorage(db).registration(applicationId, revision),
     );
+    expect(stored?.generation).toBe(invalidated);
+    expect(await cancelled()).toBeNull();
     expect(stored?.owned.link?.id).toBe('300');
     expect(stored?.intents.link).toBeUndefined();
   });

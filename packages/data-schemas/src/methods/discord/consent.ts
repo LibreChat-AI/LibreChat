@@ -13,9 +13,18 @@ const destination = z.strictObject({
   channelId: channelSnowflakeSchema,
   actorId: channelSnowflakeSchema,
   bindingRevision: z.uuid(),
+  registrationGeneration: z.uuid(),
 });
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-export type DiscordConsentDestination = z.infer<typeof destination>;
+export interface DiscordConsentDestination {
+  applicationId: string;
+  guildId: string;
+  installationId: string;
+  channelId: string;
+  actorId: string;
+  bindingRevision: string;
+  registrationGeneration: string;
+}
 interface Worker {
   eventId: string;
   leaseUntil: Date;
@@ -37,10 +46,19 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
   });
   return {
     async actor(value: DiscordConsentDestination): Promise<ConsentRecord | null> {
-      return model
-        .findOne({ ...locate(value), $expr: live })
+      const { registrationGeneration, ...key } = locate(value);
+      const row = await model
+        .findOne({
+          ...key,
+          $or: [
+            { state: 'active' },
+            { state: { $in: ['pending', 'accepted'] }, registrationGeneration },
+          ],
+          $expr: live,
+        })
         .read('primary')
         .lean();
+      return row && (!row.userId || (await active(db, row.userId, tenant()))) ? row : null;
     },
     async ticket(ticketHash: string): Promise<ConsentRecord | null> {
       return model
@@ -59,7 +77,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       input: { ticketHash: string; linkId: string; expiresAt: Date },
     ): Promise<ConsentRecord | null> {
       const current = locate(value);
-      const { bindingRevision, ...key } = current;
+      const { bindingRevision, registrationGeneration, ...key } = current;
       const ticketHash = digest.parse(input.ticketHash);
       const linkId = z.uuid().parse(input.linkId);
       const expiresAt = z.date().parse(input.expiresAt);
@@ -71,6 +89,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           {
             $setOnInsert: {
               bindingRevision,
+              registrationGeneration,
               linkId,
               state: 'empty',
               ticketHash,
@@ -87,7 +106,11 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       const row = await model.findOne(key).read('primary').lean();
       if (!row) return null;
       if (row.issuedBy === fence.eventId && row.state !== 'empty')
-        return row.bindingRevision === bindingRevision && row.state !== 'revoked' ? row : null;
+        return row.bindingRevision === bindingRevision &&
+          row.registrationGeneration === registrationGeneration &&
+          row.state !== 'revoked'
+          ? row
+          : null;
       return model
         .findOneAndUpdate(
           {
@@ -97,6 +120,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
             $or: [
               { state: { $in: ['empty', 'pending', 'revoked'] } },
               { bindingRevision: { $ne: bindingRevision } },
+              { state: { $ne: 'active' }, registrationGeneration: { $ne: registrationGeneration } },
               { $expr: { $lte: ['$expiresAt', '$$NOW'] } },
             ],
           },
@@ -104,6 +128,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
             $set: {
               state: 'pending',
               bindingRevision,
+              registrationGeneration,
               ticketHash,
               issuedBy: fence.eventId,
               expiresAt,

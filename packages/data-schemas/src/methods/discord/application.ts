@@ -4,6 +4,7 @@ import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
 import { createApplicationModel } from '~/models/discord/application';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { createConsentModel } from '~/models/discord/consent';
 import { createChannelIndexGate } from '../channelIndexes';
 import { createGuildModel } from '~/models/discord/guild';
 import { active, tenant } from './authority';
@@ -133,7 +134,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       };
       const row = await applications
         .findOne(partition)
-        .select('createdBy tenantId')
+        .select('createdBy tenantId +registration')
         .read('primary')
         .lean();
       if (!row || !(await active(db, row.createdBy, row.tenantId))) return false;
@@ -156,7 +157,24 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         { $set: { registration: value } },
         { writeConcern: { w: 'majority', j: true } },
       );
-      return result.modifiedCount === 1;
+      if (!result.modifiedCount) return false;
+      const previous = row.registration;
+      if (
+        previous?.status.state === 'registered' &&
+        (previous.generation ?? previous.token) !== value.generation
+      ) {
+        await createConsentModel(db).updateMany(
+          {
+            tenantId: partition.tenantId,
+            applicationId,
+            registrationGeneration: previous.generation ?? previous.token,
+            state: { $in: ['pending', 'staged', 'accepted'] },
+          },
+          { $set: { state: 'revoked' }, $unset: { label: '', confirmationHash: '' } },
+          { writeConcern: { w: 'majority', j: true } },
+        );
+      }
+      return true;
     },
     async configure(input: {
       applicationId: string;

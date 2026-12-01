@@ -10,6 +10,7 @@ export interface ConsentRecord {
   channelId: string;
   actorId: string;
   bindingRevision: string;
+  registrationGeneration: string;
   linkId: string;
   revision: string;
   state: 'empty' | 'pending' | 'staged' | 'accepted' | 'active' | 'revoked';
@@ -33,6 +34,7 @@ export function createConsentModel(db: typeof import('mongoose')): Model<Consent
     channelId: { type: String, required: true, immutable: true },
     actorId: { type: String, required: true, immutable: true },
     bindingRevision: { type: String, required: true },
+    registrationGeneration: { type: String, required: true },
     linkId: { type: String, required: true, immutable: true },
     revision: { type: String, required: true },
     state: {
@@ -52,6 +54,7 @@ export function createConsentModel(db: typeof import('mongoose')): Model<Consent
   schema.index({ tenantId: 1, ticketHash: 1 }, { unique: true });
   schema.index({ tenantId: 1, linkId: 1 }, { unique: true });
   schema.index({ tenantId: 1, userId: 1 });
+  schema.index({ tenantId: 1, applicationId: 1, registrationGeneration: 1, state: 1 });
   schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   applyTenantIsolation(schema);
   return db.model<ConsentRecord>('DiscordConsent', schema);
