@@ -1,0 +1,183 @@
+import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
+import { createApplicationModel } from '~/models/discord/application';
+import { eraseChannelPersistenceForUser } from '../channelErasure';
+import { createDiscordApplicationStorage } from './application';
+import { tenantStorage } from '~/config/tenantContext';
+import { closeResponseScopes } from '../responseScope';
+import { createModels } from '~/models';
+
+describe.each(['standalone', 'replica set'])(
+  'Discord application publication on %s',
+  (topology) => {
+    const db = new mongoose.Mongoose();
+    let server: MongoMemoryServer | MongoMemoryReplSet;
+    const tenantId = 'acme';
+    const tenant = <T>(run: () => Promise<T>, id = tenantId) =>
+      tenantStorage.run({ tenantId: id }, run);
+    let owner: string;
+    let storage: ReturnType<typeof createDiscordApplicationStorage>;
+    const request = () => ({
+      applicationId: '12345',
+      actorId: owner,
+      operationId: randomUUID(),
+      claimTtlMs: 60000,
+      credentials: {
+        botUserId: '789',
+        publicKey: 'ad'.repeat(32),
+        encryptedBotToken: 'ciphertext-bot',
+        encryptedClientSecret: 'ciphertext-client',
+      },
+    });
+    beforeAll(async () => {
+      server =
+        topology === 'standalone'
+          ? await MongoMemoryServer.create()
+          : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+      db.set('strictQuery', true);
+      await db.connect(server.getUri(), { autoIndex: false });
+      createModels(db);
+      storage = createDiscordApplicationStorage(db);
+    }, 60000);
+    beforeEach(async () => {
+      await createApplicationModel(db).collection.deleteMany({});
+      owner = String(new mongoose.Types.ObjectId());
+      await db.models.User.collection.insertOne({
+        _id: new mongoose.Types.ObjectId(owner),
+        tenantId,
+      });
+    });
+    afterAll(async () => {
+      await db.disconnect();
+      await server?.stop();
+    });
+
+    it('reserves one global application and safely replays its publication', () =>
+      tenant(async () => {
+        const input = request();
+        const [a, b] = await Promise.all([storage.configure(input), storage.configure(input)]);
+        expect(a).toEqual(b);
+        expect(a).toMatchObject({
+          ok: true,
+          application: { applicationId: input.applicationId, revision: input.operationId },
+        });
+        expect(await storage.read(input.applicationId)).toEqual(a.ok ? a.application : undefined);
+        expect(JSON.stringify(a)).not.toContain('ciphertext');
+        await expect(storage.configure(request())).resolves.toEqual({ ok: false, code: 'changed' });
+        await tenant(async () => {
+          const other = new mongoose.Types.ObjectId();
+          await db.models.User.collection.insertOne({ _id: other, tenantId: 'other' });
+          await expect(
+            storage.configure({ ...request(), actorId: String(other) }),
+          ).resolves.toEqual({ ok: false, code: 'changed' });
+          await expect(storage.read(input.applicationId)).resolves.toBeNull();
+        }, 'other');
+      }));
+
+    it('allows one rotation at the expected revision and rejects stale updates', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const candidates = [request(), request()].map((input) => ({
+          ...input,
+          expectedRevision: first.operationId,
+        }));
+        const results = await Promise.all(candidates.map((input) => storage.configure(input)));
+        expect(results.filter((result) => result.ok)).toHaveLength(1);
+        const winner = results.findIndex((result) => result.ok);
+        await expect(storage.configure(candidates[winner])).resolves.toEqual(results[winner]);
+        await expect(
+          storage.configure({ ...request(), expectedRevision: first.operationId }),
+        ).resolves.toEqual({ ok: false, code: 'changed' });
+      }));
+
+    it('resumes an unpublished reservation without exposing it through reads', () =>
+      tenant(async () => {
+        const input = request();
+        const model = createApplicationModel(db);
+        await model.create({
+          _id: input.applicationId,
+          tenantId,
+          createdBy: owner,
+          revision: input.operationId,
+          pendingUntil: new Date(Date.now() + 60000),
+        });
+        await expect(storage.read(input.applicationId)).resolves.toBeNull();
+        await expect(storage.configure(input)).resolves.toMatchObject({
+          ok: true,
+          application: { revision: input.operationId },
+        });
+      }));
+
+    it('reports an active competing claim and lets its owner recover an expired claim', () =>
+      tenant(async () => {
+        const input = request();
+        const model = createApplicationModel(db);
+        const previous = randomUUID();
+        await model.create({
+          _id: input.applicationId,
+          tenantId,
+          createdBy: owner,
+          revision: previous,
+          pendingUntil: new Date(Date.now() + 60_000),
+        });
+        await expect(storage.configure(input)).resolves.toEqual({
+          ok: false,
+          code: 'claim_pending',
+        });
+        await model.updateOne(
+          { _id: input.applicationId, revision: previous },
+          { $set: { pendingUntil: new Date(0) } },
+        );
+        await expect(storage.configure(input)).resolves.toMatchObject({
+          ok: true,
+          application: { revision: input.operationId },
+        });
+      }));
+
+    it('prevents a delayed publication from restoring a deleted owner grant', () =>
+      tenant(async () => {
+        const input = request();
+        const model = createApplicationModel(db);
+        const spy = jest.spyOn(model, 'findOneAndUpdate').mockImplementationOnce((...args) => {
+          spy.mockRestore();
+          // Simulate the account-erasure sweep after admission and before the publication write.
+          const query = model.findOneAndUpdate(...args);
+          return query.pre(async () => {
+            await closeResponseScopes(db, { userId: owner, tenantId });
+            await eraseChannelPersistenceForUser(db, { userId: owner, tenantId });
+          });
+        });
+        await expect(storage.configure(input)).resolves.toEqual({
+          ok: false,
+          code: 'owner_unavailable',
+        });
+        expect(await model.exists({ _id: input.applicationId })).toBeNull();
+      }));
+    it('erases an unpartitioned installation when the owner tenant is an empty string', async () => {
+      const user = new mongoose.Types.ObjectId();
+      await db.models.User.collection.insertOne({ _id: user });
+      await tenantStorage.run({ tenantId: undefined }, async () => {
+        const input = { ...request(), actorId: String(user) };
+        await expect(storage.configure(input)).resolves.toMatchObject({ ok: true });
+        await eraseChannelPersistenceForUser(db, { userId: String(user), tenantId: '' });
+        await expect(storage.read(input.applicationId)).resolves.toBeNull();
+      });
+    });
+
+    it('hides grants on owner closure and erases their credentials', () =>
+      tenant(async () => {
+        const input = request();
+        await storage.configure(input);
+        await closeResponseScopes(db, { userId: owner, tenantId });
+        await expect(storage.read(input.applicationId)).resolves.toBeNull();
+        await eraseChannelPersistenceForUser(db, { userId: owner, tenantId });
+        expect(await createApplicationModel(db).exists({ _id: input.applicationId })).toBeNull();
+        await expect(storage.configure(input)).resolves.toEqual({
+          ok: false,
+          code: 'owner_unavailable',
+        });
+      }));
+  },
+);
