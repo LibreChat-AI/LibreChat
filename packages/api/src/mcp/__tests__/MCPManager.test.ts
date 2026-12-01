@@ -55,7 +55,6 @@ jest.mock('@librechat/data-schemas', () => ({
     error: jest.fn(),
     debug: jest.fn(),
   },
-  getTenantId: jest.fn(() => undefined),
 }));
 
 jest.mock('~/utils/graph', () => ({
