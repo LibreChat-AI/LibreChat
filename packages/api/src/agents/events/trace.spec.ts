@@ -240,6 +240,7 @@ describe("a subscription's latest runs", () => {
     expect((await request(app).get('/subscriptions').set('x-user', OWNER)).body).toEqual({
       subscriptions: [expect.objectContaining({ id: subscription.id })],
       actors: ['write', 'any'],
+      placeholders: true,
     });
   });
 });
@@ -261,7 +262,12 @@ describe('whether a run can be put on record here', () => {
       // A record built anew, as at startup: nothing is remembered from before.
       app = build(createTriggerRuns(mongoose));
       const res = await request(app).get('/subscriptions').set('x-user', OWNER);
-      expect(res.body).toEqual({ subscriptions: [], recorded: true, actors: ['write', 'any'] });
+      expect(res.body).toEqual({
+        subscriptions: [],
+        recorded: true,
+        actors: ['write', 'any'],
+        placeholders: true,
+      });
       // Reading it drops nothing.
       const names = (await collection.indexes()).map((index) => index.name);
       expect(names).toContain(LEGACY[0]);
@@ -276,7 +282,12 @@ describe('whether a run can be put on record here', () => {
     try {
       app = build(createTriggerRuns(mongoose));
       const res = await request(app).get('/subscriptions').set('x-user', OWNER);
-      expect(res.body).toEqual({ subscriptions: [], recorded: false, actors: ['write', 'any'] });
+      expect(res.body).toEqual({
+        subscriptions: [],
+        recorded: false,
+        actors: ['write', 'any'],
+        placeholders: true,
+      });
     } finally {
       await collection.dropIndex('held');
     }

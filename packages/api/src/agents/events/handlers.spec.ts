@@ -466,6 +466,56 @@ describe("a subscription's filters and its connection's provider", () => {
   });
 });
 
+describe('placeholders in the instructions', () => {
+  it('says beside the list that it fills placeholders in', async () => {
+    const res = await request(app).get('/subscriptions');
+    expect(res.body.placeholders).toBe(true);
+  });
+
+  it("keeps safe fields and unknown names, and refuses a text field on the provider's terms", async () => {
+    const github = await bind();
+    const safe = await create(github, { prompt: 'Look at {{repo}}#{{number}} by {{actor}}.' });
+    expect(safe.status).toBe(201);
+    expect(safe.body.prompt).toBe('Look at {{repo}}#{{number}} by {{actor}}.');
+    expect((await create(github, { prompt: 'Keep {{ nonsense }} as written.' })).status).toBe(201);
+    for (const prompt of ['Title: {{title}}', 'Said: {{ body }}', '{{labels}}']) {
+      const res = await create(github, { prompt });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code: 'subscription_placeholder' });
+    }
+    // A Linear member's name is text people choose, unlike a GitHub login.
+    const linear = await bindLinear();
+    const named = await create(linear, { events: ['linear.issue.create'], prompt: '{{actor}}' });
+    expect(named.status).toBe(400);
+    expect(named.body).toEqual({ code: 'subscription_placeholder' });
+    expect(await stored()).toBe(2);
+  });
+
+  it('refuses an edit that places a text field, and reads the connection only for one with fields', async () => {
+    const made = await create(await bind());
+    const get = jest.spyOn(connections, 'get');
+    const plain = await request(app)
+      .patch(`/subscriptions/${made.body.id}`)
+      .send({ prompt: 'Just look at it.' });
+    expect(plain.status).toBe(200);
+    expect(get).not.toHaveBeenCalled();
+
+    const refused = await request(app)
+      .patch(`/subscriptions/${made.body.id}`)
+      .send({ prompt: 'Title: {{title}}' });
+    expect(refused.status).toBe(400);
+    expect(refused.body).toEqual({ code: 'subscription_placeholder' });
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const placed = await request(app)
+      .patch(`/subscriptions/${made.body.id}`)
+      .send({ prompt: 'Look at {{repo}}.' });
+    expect(placed.status).toBe(200);
+    expect(placed.body.prompt).toBe('Look at {{repo}}.');
+    get.mockRestore();
+  });
+});
+
 describe('a request with no user', () => {
   it('reads nothing and answers as if there were nothing', async () => {
     const res = await request(app).get('/subscriptions').set('x-anonymous', '1');

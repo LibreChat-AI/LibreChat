@@ -3,6 +3,7 @@ import { useAtom } from 'jotai';
 import { Info, Plug, Plus } from 'lucide-react';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
 import {
+  useEventPlaceholders,
   useEventsRecorded,
   useEventActors,
   useEventSetupAccess,
@@ -39,6 +40,7 @@ export default function Events({
   const subscriptions = useEventSubscriptions(agentId);
   const recorded = useEventsRecorded(agentId);
   const decided = useEventActors(agentId);
+  const placeholders = useEventPlaceholders(agentId);
   const connections = useEventConnections(Boolean(agentId));
   const choices = connections.data ?? [];
   const failed = subscriptions.isError || connections.isError;
@@ -194,6 +196,7 @@ export default function Events({
               connections={choices}
               canWrite={canCreate}
               decided={decided}
+              placeholders={placeholders}
             />
           ))}
         </ul>
@@ -215,6 +218,7 @@ export default function Events({
           agentId={agentId}
           connections={choices}
           decided={decided}
+          placeholders={placeholders}
           onOpenChange={setAdding}
           triggerRef={addRef}
         />

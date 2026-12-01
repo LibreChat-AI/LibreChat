@@ -1,10 +1,4 @@
-import { useId, useMemo, useState } from 'react';
-import {
-  SUBSCRIPTION_WINDOW_MAX_MS,
-  subscriptionFilterKeys,
-  subscriptionActors,
-  AGENT_EVENT_TYPES,
-} from 'librechat-data-provider';
+import { useId, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Input,
@@ -18,6 +12,13 @@ import {
   ControlCombobox,
   OGDialogTemplate,
 } from '@librechat/client';
+import {
+  SUBSCRIPTION_WINDOW_MAX_MS,
+  subscriptionFilterKeys,
+  refusedPlaceholders,
+  subscriptionActors,
+  AGENT_EVENT_TYPES,
+} from 'librechat-data-provider';
 import type {
   SubscriptionFilterKey,
   SubscriptionFilters,
@@ -32,6 +33,7 @@ import type { MutableRefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { actorLabels, eventErrorLabel, eventLabels, filterLabels, filterNotes } from './labels';
 import { useEventSubscriptionMutations } from '~/data-provider/Events';
+import Placeholders from './Placeholders';
 import { useLocalize } from '~/hooks';
 
 /**
@@ -178,6 +180,7 @@ export default function EventDialog({
   subscription,
   connections,
   decided,
+  placeholders = false,
   onOpenChange,
   triggerRef,
 }: {
@@ -187,6 +190,8 @@ export default function EventDialog({
   connections: ConnectionChoice[];
   /** The actor rules this deployment can hold an event to; every rule where it does not say. */
   decided?: readonly SubscriptionActors[];
+  /** Whether the server fills in `{{field}}` placeholders; one that does not keeps them. */
+  placeholders?: boolean;
   onOpenChange: (open: boolean) => void;
   triggerRef: MutableRefObject<HTMLButtonElement | null>;
 }) {
@@ -199,6 +204,7 @@ export default function EventDialog({
   );
   const [events, setEvents] = useState<string[]>(subscription?.events ?? []);
   const [prompt, setPrompt] = useState(subscription?.prompt ?? '');
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const [picked, setPicked] = useState<SubscriptionActors | undefined>(subscription?.actors);
   const [bots, setBots] = useState(subscription?.bots ?? false);
   const [watch, setWatch] = useState(subscription?.watch ?? false);
@@ -237,8 +243,26 @@ export default function EventDialog({
   const span = shape.window
     ? windowFrom(wait, subscription?.window)
     : (subscription?.window ?? null);
+  // Instructions that place a text field are refused by a server that fills fields in.
+  const refused = placeholders && refusedPlaceholders(prompt, provider).length > 0;
   const ready =
-    connection !== '' && events.length > 0 && prompt.trim() !== '' && span !== undefined;
+    connection !== '' &&
+    events.length > 0 &&
+    prompt.trim() !== '' &&
+    span !== undefined &&
+    !refused;
+
+  /** Puts a placeholder where the caret is, or over the selection, and keeps the caret after it. */
+  const insert = (placeholder: string) => {
+    const field = promptRef.current;
+    const start = field?.selectionStart ?? prompt.length;
+    const end = field?.selectionEnd ?? prompt.length;
+    setPrompt(prompt.slice(0, start) + placeholder + prompt.slice(end));
+    requestAnimationFrame(() => {
+      field?.focus();
+      field?.setSelectionRange(start + placeholder.length, start + placeholder.length);
+    });
+  };
 
   const save = () => {
     if (!ready || span === undefined || mutation.isLoading) return;
@@ -347,6 +371,7 @@ export default function EventDialog({
             <div className="space-y-2">
               <Label htmlFor={`${id}-prompt`}>{localize('com_ui_events_prompt')}</Label>
               <Textarea
+                ref={promptRef}
                 id={`${id}-prompt`}
                 value={prompt}
                 rows={4}
@@ -356,6 +381,15 @@ export default function EventDialog({
               <p id={`${id}-prompt-note`} className="text-text-secondary text-xs">
                 {localize('com_ui_events_prompt_note')}
               </p>
+              {placeholders && (
+                <Placeholders
+                  menuId={`${id}-fields`}
+                  provider={provider}
+                  events={events}
+                  prompt={prompt}
+                  onInsert={insert}
+                />
+              )}
             </div>
             <div className="space-y-2">
               <span id={`${id}-actors`} className="text-sm font-medium">

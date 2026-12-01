@@ -85,6 +85,7 @@ export const reasonLabels: Record<string, TranslationKeys> = {
 
 const errorLabels: Record<string, TranslationKeys> = {
   subscription_invalid: 'com_ui_events_error_invalid',
+  subscription_placeholder: 'com_ui_events_error_placeholder',
   subscription_not_found: 'com_ui_events_error_not_found',
   subscription_conflict: 'com_ui_events_error_conflict',
   agent_unavailable: 'com_ui_events_error_agent',

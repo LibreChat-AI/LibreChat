@@ -188,13 +188,12 @@ export async function listSubscriptions(
   request: APIRequestContext,
   token: string,
   agentId: string,
-): Promise<{ recorded?: boolean; subscriptions: StoredSubscription[] }> {
-  const listed = await json<{ recorded?: boolean; subscriptions: StoredSubscription[] }>(
-    request,
-    token,
-    'GET',
-    `${SUBSCRIPTIONS}?agentId=${encodeURIComponent(agentId)}`,
-  );
+): Promise<{ recorded?: boolean; placeholders?: boolean; subscriptions: StoredSubscription[] }> {
+  const listed = await json<{
+    recorded?: boolean;
+    placeholders?: boolean;
+    subscriptions: StoredSubscription[];
+  }>(request, token, 'GET', `${SUBSCRIPTIONS}?agentId=${encodeURIComponent(agentId)}`);
   expect(listed.status, JSON.stringify(listed.body)).toBe(200);
   return listed.body;
 }
@@ -203,7 +202,14 @@ export async function listSubscriptions(
 export async function subscribe(
   request: APIRequestContext,
   token: string,
-  input: { connection: string; agentId: string; watch?: boolean; window?: { ms: number } },
+  input: {
+    connection: string;
+    agentId: string;
+    watch?: boolean;
+    window?: { ms: number };
+    /** The instructions, in place of the lane's own `EVENT_PROMPT`. */
+    prompt?: string;
+  },
 ): Promise<StoredSubscription> {
   const created = await json<StoredSubscription>(request, token, 'POST', SUBSCRIPTIONS, {
     events: [

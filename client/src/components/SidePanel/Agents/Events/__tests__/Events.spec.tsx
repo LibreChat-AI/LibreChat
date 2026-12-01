@@ -3,8 +3,8 @@ import { getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, focusManager, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import type {
   ConnectionChoice,
   SubscriptionRun,
@@ -1237,5 +1237,99 @@ describe('a subscription on a Linear connection', () => {
         filters: { teams: ['ENG'] },
       }),
     );
+  });
+});
+
+describe('placeholders in the instructions', () => {
+  const adding = async (placeholders?: boolean) => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [],
+      ...(placeholders != null && { placeholders }),
+    });
+    service.createAgentEventSubscription.mockResolvedValue(subscription);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    return screen.findByRole('dialog');
+  };
+  const typed = (dialog: HTMLElement, value: string) =>
+    fireEvent.change(within(dialog).getByLabelText('com_ui_events_prompt'), {
+      target: { value },
+    });
+  const review = (dialog: HTMLElement) =>
+    userEvent.click(within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_review' }));
+
+  it('offers no field to insert where the server does not fill them in', async () => {
+    const dialog = await adding();
+    expect(
+      within(dialog).queryByRole('button', { name: 'com_ui_events_fields_insert' }),
+    ).not.toBeInTheDocument();
+    // Braces typed by hand are saved as written, and nothing warns about them.
+    typed(dialog, 'Keep {{title}} as is.');
+    expect(within(dialog).queryByTestId('event-fields-refused')).not.toBeInTheDocument();
+  });
+
+  it("inserts a chosen event's field at the caret, and saves it as written", async () => {
+    const dialog = await adding(true);
+    const insert = within(dialog).getByRole('button', { name: 'com_ui_events_fields_insert' });
+    expect(insert).toBeDisabled();
+    expect(within(dialog).getByText('com_ui_events_fields_none')).toBeInTheDocument();
+    await review(dialog);
+    expect(insert).toBeEnabled();
+    expect(within(dialog).getByText('com_ui_events_fields_note')).toBeInTheDocument();
+    const prompt = within(dialog).getByLabelText('com_ui_events_prompt') as HTMLTextAreaElement;
+    typed(dialog, 'Review  now.');
+    prompt.setSelectionRange(7, 7);
+    await userEvent.click(insert);
+    const items = await within(dialog).findAllByRole('menuitem');
+    // Only safe fields are offered: no title, body or labels.
+    expect(items.map((item) => item.textContent)).toEqual([
+      'com_ui_events_field_repo {{repo}}',
+      'com_ui_events_field_number {{number}}',
+      'com_ui_events_field_actor {{actor}}',
+      'com_ui_events_field_bot {{bot}}',
+      'com_ui_events_field_url {{url}}',
+      'com_ui_events_field_base {{base}}',
+      'com_ui_events_field_sha {{sha}}',
+      'com_ui_events_field_review_state {{review.state}}',
+    ]);
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(within(dialog).queryAllByRole('menuitem')).toHaveLength(0));
+    // Escape closes the menu alone: the dialog stays open.
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await userEvent.click(insert);
+    await userEvent.click((await within(dialog).findAllByRole('menuitem'))[0]);
+    expect(prompt.value).toBe('Review {{repo}} now.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: 'Review {{repo}} now.' }),
+      ),
+    );
+  });
+
+  it('will not save a text field in the instructions, and names it', async () => {
+    const dialog = await adding(true);
+    await review(dialog);
+    typed(dialog, 'Read {{ title }} and {{body}} on {{repo}}.');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'com_ui_events_fields_refused:{{title}}, {{body}}',
+    );
+    expect(within(dialog).getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+    typed(dialog, 'Read {{repo}}.');
+    expect(within(dialog).queryByTestId('event-fields-refused')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
+  });
+
+  it('tells fields the chosen events lack, filled with nothing, from names left as written', async () => {
+    const dialog = await adding(true);
+    await review(dialog);
+    typed(dialog, 'Act on {{check.conclusion}}, {{outcome}} and {{nonsense}}.');
+    expect(within(dialog).getByTestId('event-fields-empty')).toHaveTextContent(
+      'com_ui_events_fields_empty:{{check.conclusion}}, {{outcome}}',
+    );
+    expect(within(dialog).getByTestId('event-fields-unknown')).toHaveTextContent(
+      'com_ui_events_fields_unknown:{{nonsense}}',
+    );
+    expect(within(dialog).getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
   });
 });
