@@ -116,7 +116,7 @@ export function createDiscordManagementRuntime(
           canShare: async (principal, agentId) => {
             const [user, agent] = await Promise.all([
               deps.findUser({ _id: principal.id }),
-              deps.access.getAgent({ id: agentId }),
+              deps.access.getAgent({ id: agentId }, { _id: 1 }),
             ]);
             if (!user || (user.tenantId || undefined) !== principal.tenantId) return false;
             if (!agent) return null;
