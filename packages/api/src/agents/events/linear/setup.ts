@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import type { Callback, Claim, Install, Refusal, Reply } from '../provider';
 import type { AppFailure, LinearApp } from './app';
 import { ProviderError } from '../provider';
@@ -89,16 +90,29 @@ export function linearSetup(
         };
       }
       const tokens = redeemed.value;
-      const identity = await asked(() => app.identify(tokens.access));
+      /**
+       * The code is spent once redeemed, so nothing after this point can be sent again: an
+       * outage or a refusal naming the workspace is answered as a used code, which a client
+       * meets with a new authorization rather than a resend.
+       */
+      let identity: Awaited<ReturnType<typeof app.identify>>;
+      try {
+        identity = await app.identify(tokens.access);
+      } catch (error) {
+        if (!(error instanceof LinearError)) {
+          throw error;
+        }
+        logger.warn('[linearSetup] the workspace a redeemed code names could not be read', {
+          code: error.code,
+          status: error.status,
+        });
+        return { ok: false, error: { code: 'code' } };
+      }
       if (!identity.ok) {
-        const { retryAfterMs } = identity.error;
-        return {
-          ok: false,
-          error: {
-            code: refusal(identity.error.code),
-            ...(retryAfterMs != null && { retryAfterMs }),
-          },
-        };
+        logger.warn('[linearSetup] Linear refused to name the workspace of a redeemed code', {
+          code: identity.error.code,
+        });
+        return { ok: false, error: { code: 'code' } };
       }
       const { workspace, name, user } = identity.value;
       return {

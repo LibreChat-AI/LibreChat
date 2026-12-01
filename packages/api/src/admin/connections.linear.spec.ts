@@ -347,6 +347,33 @@ describe('finishing a Linear install', () => {
     }
   });
 
+  it.each([
+    [
+      'cannot be reached',
+      () => {
+        throw new Error('connect ECONNRESET');
+      },
+    ],
+    ['answers with a server error', () => json({ errors: [{ message: 'boom' }] }, 500)],
+    [
+      'refuses the fresh token',
+      () => json({ errors: [{ message: 'Authentication required' }] }, 401),
+    ],
+  ])(
+    'answers a spent code, not a retry, when Linear %s after the code was redeemed',
+    async (_label, graphql) => {
+      const tokenOnly = linearApi();
+      linear.mockImplementation((url) =>
+        url === 'https://api.linear.app/graphql' ? graphql() : tokenOnly(url),
+      );
+      const app = build();
+      const res = await finish(app, await start(app));
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('CONNECTION_CODE_INVALID');
+      expect(await mongoose.models.AgentEventConnection.countDocuments()).toBe(0);
+    },
+  );
+
   it('refuses a workspace another tenant holds, leaving its tokens as they are', async () => {
     const app = build();
     expect((await finish(app, await start(app, ADMIN, STRANGER), STRANGER)).status).toBe(201);
