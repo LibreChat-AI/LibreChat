@@ -1,6 +1,7 @@
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
-import { render, screen, cleanup } from '@testing-library/react';
+import { createStore, Provider } from 'jotai';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 
 let mockShowMarketplace = true;
 
@@ -20,6 +21,7 @@ jest.mock('@librechat/client', () => ({
   TooltipAnchor: ({ render: trigger }: { render: React.ReactNode }) => trigger,
 }));
 
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import AgentMarketplaceButton from '../AgentMarketplaceButton';
 
 const renderButton = (layout?: 'icon' | 'row' | 'labels') =>
@@ -29,6 +31,28 @@ describe('AgentMarketplaceButton', () => {
   afterEach(() => {
     mockShowMarketplace = true;
     cleanup();
+  });
+
+  it('asks an editor with unsaved edits before it leaves for the marketplace', () => {
+    const asked: Array<() => void> = [];
+    const store = createStore();
+    store.set(leaveGuardAtom, () => (go: () => void) => asked.push(go));
+    let path = '';
+    function Where() {
+      path = useLocation().pathname;
+      return null;
+    }
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/workspace/schedules']}>
+          <AgentMarketplaceButton />
+          <Where />
+        </MemoryRouter>
+      </Provider>,
+    );
+    fireEvent.click(screen.getByTestId('nav-agents-marketplace-button'));
+    expect(path).toBe('/workspace/schedules');
+    expect(asked).toHaveLength(1);
   });
 
   it('routes to the marketplace', () => {

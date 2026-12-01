@@ -1,6 +1,8 @@
-import { Link } from 'react-router-dom';
+import { useAtomValue } from 'jotai';
 import { LayoutGrid } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
 import { Button, TooltipAnchor } from '@librechat/client';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useLocalize, useShowMarketplace } from '~/hooks';
 import { cn } from '~/utils';
@@ -31,6 +33,8 @@ export default function AgentMarketplaceButton({
 }: AgentMarketplaceButtonProps) {
   const localize = useLocalize();
   const showAgentMarketplace = useShowMarketplace();
+  const guard = useAtomValue(leaveGuardAtom);
+  const navigate = useNavigate();
 
   if (!showAgentMarketplace) {
     return null;
@@ -56,6 +60,15 @@ export default function AgentMarketplaceButton({
         aria-label={isRow ? undefined : localize('com_agents_marketplace')}
         onClick={(event) => {
           if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) {
+            return;
+          }
+          /* An editor with unsaved edits asks first; leaving it here would drop them. */
+          if (guard) {
+            event.preventDefault();
+            guard(() => {
+              navigate('/agents');
+              onNavigate?.();
+            });
             return;
           }
           onNavigate?.();

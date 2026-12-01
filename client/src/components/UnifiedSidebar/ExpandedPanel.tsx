@@ -1,8 +1,9 @@
 import { memo, useCallback, Suspense } from 'react';
+import { useAtomValue } from 'jotai';
 import { SquarePen } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { Skeleton, Sidebar, Button, TooltipAnchor, pxToRem } from '@librechat/client';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, MouseEvent } from 'react';
 import type { NavLink } from '~/common';
 import { COLLAPSED_WIDTH, LABELED_WIDTH, TRANSITION_MS, EASING } from './constants';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
@@ -10,6 +11,7 @@ import { useActivePanel, resolveActivePanel, DEFAULT_PANEL } from '~/Providers';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
@@ -42,6 +44,18 @@ const NewChatButton = memo(function NewChatButton({
   }, [switchToHistory, setActive]);
 
   const { handleNewChatClick } = useNewChat({ onNewChat: handlePanelSwitch });
+  const guard = useAtomValue(leaveGuardAtom);
+  /** A new chat leaves the open editor: with unsaved edits it asks first. A modified click
+   *  opens a tab and leaves this page as it is. */
+  const onNewChat = (event: MouseEvent<HTMLElement>) => {
+    const plain = event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    if (guard && plain) {
+      event.preventDefault();
+      guard(() => handleNewChatClick(event));
+      return;
+    }
+    handleNewChatClick(event);
+  };
 
   return (
     <TooltipAnchor
@@ -59,7 +73,7 @@ const NewChatButton = memo(function NewChatButton({
             data-testid="new-chat-button"
             aria-label={localize('com_ui_new_chat')}
             aria-keyshortcuts={ariaKey}
-            onClick={handleNewChatClick}
+            onClick={onNewChat}
           >
             <SidebarIcon icon={SquarePen} className="h-5 w-5 shrink-0" />
             <span data-sidebar-navigation-label="" aria-hidden={!showLabels}>

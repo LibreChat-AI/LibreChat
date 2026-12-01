@@ -3,9 +3,10 @@ import { getDefaultStore } from 'jotai';
 import '@testing-library/jest-dom/extend-expect';
 import { MemoryRouter } from 'react-router-dom';
 import { MessagesSquare, NotebookPen } from 'lucide-react';
-import { cleanup, render, fireEvent, screen, within } from '@testing-library/react';
+import { act, cleanup, render, fireEvent, screen, within } from '@testing-library/react';
 import type { NavLink } from '~/common';
 import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { createBalanceTestHarness } from 'test/balance';
 
 const mockNewConversation = jest.fn();
@@ -287,6 +288,21 @@ describe('ExpandedPanel', () => {
 
       expect(mockNewConversation).toHaveBeenCalledTimes(1);
       expect(getDefaultStore().get(activePanelAtom)).toBe(DEFAULT_PANEL);
+    });
+
+    it('asks an editor with unsaved edits before a new chat leaves it', () => {
+      const asked: Array<() => void> = [];
+      getDefaultStore().set(leaveGuardAtom, () => (go: () => void) => asked.push(go));
+      try {
+        renderPanel({ expanded: true, initialPanel: 'prompts' });
+        fireEvent.click(screen.getByTestId('new-chat-button'));
+        expect(mockNewConversation).not.toHaveBeenCalled();
+        expect(asked).toHaveLength(1);
+        act(() => asked[0]());
+        expect(mockNewConversation).toHaveBeenCalledTimes(1);
+      } finally {
+        getDefaultStore().set(leaveGuardAtom, null);
+      }
     });
 
     it('does not switch panel on new chat click when setting is disabled', () => {
