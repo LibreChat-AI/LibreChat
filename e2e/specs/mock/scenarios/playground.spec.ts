@@ -26,11 +26,22 @@ test('playground preserves the editor and composer drafts after a write conflict
   page,
 }) => {
   await open(page);
-  await page.route('**/api/messages/playground/*', (route) =>
-    route.request().method() === 'POST'
-      ? route.fulfill({ status: 409, json: { code: 'conversation_busy' } })
-      : route.fulfill({ json: { revision: null, covered: [], manual: [], shared: [] } }),
-  );
+  let busy = false;
+  await page.route('**/api/messages/playground/*', (route) => {
+    if (route.request().method() === 'POST') {
+      busy = true;
+      return route.fulfill({ status: 409, json: { code: 'conversation_busy' } });
+    }
+    return route.fulfill({
+      json: {
+        revision: null,
+        covered: [],
+        manual: [],
+        shared: [],
+        reason: busy ? 'conversation_busy' : undefined,
+      },
+    });
+  });
   const composer = page.locator('#prompt-textarea');
   await composer.fill('Draft for the next send');
   await enterPlayground(page);
@@ -47,11 +58,15 @@ test('playground preserves the editor and composer drafts after a write conflict
   );
   await save.click();
   await conflict;
-  await expect(
-    page.getByText('Wait for the response to finish before changing conversation history.', {
-      exact: true,
-    }),
-  ).toBeVisible();
+  const retry = page.getByRole('button', { name: 'Retry', exact: true });
+  await expect(editor.getByRole('textbox')).toHaveAccessibleDescription(
+    'Wait for the response to finish before changing conversation history.',
+  );
+  await expect(retry).toBeVisible();
+  await expect(save).toBeDisabled();
+  busy = false;
+  await retry.click();
+  await expect(retry).toHaveCount(0);
   await expect(save).toBeEnabled();
   await expect(editor.getByRole('textbox')).toHaveValue('Manually added text');
   const address = page.url();

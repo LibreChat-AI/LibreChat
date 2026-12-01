@@ -21,7 +21,7 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
               {data?.reason
                 ? localize(playgroundReason(data.reason))
                 : localize('com_ui_playground')}
-              {isError && (
+              {(isError || data?.reason === 'conversation_busy') && (
                 <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
                   {localize('com_ui_retry')}
                 </Button>
