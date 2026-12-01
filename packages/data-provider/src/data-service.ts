@@ -26,6 +26,10 @@ import type {
   EventSetupAccess,
   AdminConnection,
   ConnectionUsage,
+  EventSourceCreateRequest,
+  EventSourceSecret,
+  EventSources,
+  EventSource,
 } from './types/connections';
 import type {
   SubscriptionCreateInput,
@@ -2491,6 +2495,26 @@ export function removeAgentEventConnection(id: string): Promise<ConnectionRemove
 }
 export function getAgentEventConnectionUsage(id: string): Promise<ConnectionUsage> {
   return request.get(endpoints.agentEventSetupUsage(id));
+}
+/** The tenant's webhook sources. None of them carries a secret. */
+export function getAgentEventSources(): Promise<EventSources> {
+  return request.get(endpoints.agentEventSetupSources());
+}
+/** Adds a webhook source; the answer holds its secret, the one time it is shown. */
+export function createAgentEventSource(
+  payload: EventSourceCreateRequest,
+): Promise<EventSourceSecret> {
+  return request.post(endpoints.agentEventSetupSources(), payload);
+}
+/** Gives a source a second secret; the answer holds it, the one time it is shown. */
+export function rotateAgentEventSource(id: string): Promise<EventSourceSecret> {
+  return request.post(endpoints.agentEventSetupSourceRotate(id));
+}
+export function retireAgentEventSource(id: string): Promise<EventSource> {
+  return request.post(endpoints.agentEventSetupSourceRetire(id));
+}
+export function removeAgentEventSource(id: string): Promise<ConnectionRemoved> {
+  return request.delete(endpoints.agentEventSetupSource(id));
 }
 /** The tenant's dead letters as whoever holds `read:events` sees them, outside the admin API. */
 export function getAgentEventDeadLetters(params?: DeadLetterParams): Promise<DeadLetterPage> {

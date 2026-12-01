@@ -10,6 +10,7 @@ import Connections from '~/components/Events/Connections';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Callback from '~/components/Events/Callback';
 import Letters from '~/components/Events/Letters';
+import Sources from '~/components/Events/Sources';
 
 function Loading() {
   const localize = useLocalize();
@@ -56,6 +57,7 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
       {unknown && <Alert variant="warning">{localize('com_ui_events_connect_unknown')}</Alert>}
       {pending != null && <Callback pending={pending} access={access.data} />}
       <Connections access={access.data} />
+      <Sources access={access.data} />
       <Letters access={access.data} />
     </>
   );

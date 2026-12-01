@@ -37,7 +37,10 @@ export default function Connections({
   const list = useEventSetupConnections(access.read);
   const { install, mark, remove } = useEventSetupMutations();
   const [blocked, setBlocked] = useState(false);
-  const found = list.data?.connections ?? [];
+  // Webhook sources are connections too; they are listed and made in their own section.
+  const found = (list.data?.connections ?? []).filter((connection) =>
+    (providers as readonly string[]).includes(connection.provider),
+  );
   const failure: unknown = install.error ?? mark.error ?? remove.error;
 
   const connect = (link: 'url' | 'authorize') => {
@@ -247,7 +250,8 @@ function Row({
           />
           <Remove
             open={removing}
-            connection={connection}
+            id={connection.id}
+            name={name}
             onOpenChange={setRemoving}
             onConfirm={() => onRemove(() => setRemoving(false))}
             triggerRef={removeRef}

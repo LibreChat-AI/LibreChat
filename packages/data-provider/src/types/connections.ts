@@ -106,6 +106,12 @@ export const ConnectionError = {
   refused: 'CONNECTION_APP_REFUSED',
   unavailable: 'CONNECTION_GITHUB_UNAVAILABLE',
   audit: 'CONNECTION_AUDIT_UNAVAILABLE',
+  /** The tenant already holds as many webhook sources as the deployment lets it. */
+  limit: 'CONNECTION_SOURCE_LIMIT',
+  /** A source already holds two secrets: the older one has to be retired first. */
+  rotating: 'CONNECTION_SOURCE_ROTATING',
+  /** A source holds one secret, which cannot be retired: with none it would verify nothing. */
+  single: 'CONNECTION_SOURCE_SINGLE',
 } as const;
 export type ConnectionErrorCode = (typeof ConnectionError)[keyof typeof ConnectionError];
 
@@ -161,6 +167,39 @@ export interface EventSetupAccess {
   read: boolean;
   /** `manage:events`: connecting, suspending, resuming, removing and requeueing. */
   manage: boolean;
+}
+
+/** A webhook source as its manager sees it. No secret is ever part of it. */
+export interface EventSource {
+  id: string;
+  name: string;
+  status: ConnectionStatus;
+  /** Where the sender posts its deliveries. */
+  url: string;
+  /** True while it holds two secrets, so the older one can be retired. */
+  rotating: boolean;
+  createdBy: string;
+}
+
+export interface EventSources {
+  sources: EventSource[];
+  /** Whether events are on, so a source can be added and take deliveries. */
+  configured: boolean;
+  /** The most sources the caller's tenant may hold. Absent while events are off. */
+  limit?: number;
+}
+
+export interface EventSourceCreateRequest {
+  name: string;
+}
+
+/**
+ * A source just added, or given a new secret, and that secret: the one time it is shown.
+ * The client keeps it no longer than it is on screen.
+ */
+export interface EventSourceSecret {
+  source: EventSource;
+  secret: string;
 }
 
 /** What stops running when a connection is removed or suspended. */

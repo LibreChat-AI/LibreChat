@@ -39,6 +39,15 @@ export type Retired =
   | { ok: true; value: Connection }
   | { ok: false; error: { code: 'missing' | 'single' } };
 
+/** Whether a source was added: `full` when the caller's side already holds as many as it may. */
+export type Added = { ok: true; value: Connection } | { ok: false; error: { code: 'full' } };
+
+/** One of the caller's webhook sources and how many secrets it holds: two while rotating. */
+export interface Listed {
+  connection: Connection;
+  held: number;
+}
+
 /** A webhook source and the secrets a delivery to it may be signed with, oldest first. */
 export interface Held {
   connection: Connection;
@@ -104,6 +113,17 @@ export type Connections = {
    * one it passed in, and that is the only time it is in hand.
    */
   source: (draft: SourceDraft) => Promise<Connection>;
+  /**
+   * Adds a webhook source like `source`, while the caller's side holds fewer than `limit`.
+   * Each source holds one of its tenant's numbered places and a unique index refuses a second
+   * taker, so adds made at the same time on any servers cannot exceed the limit.
+   */
+  add: (draft: SourceDraft, limit: number) => Promise<Added>;
+  /**
+   * The caller's webhook sources, newest first, each with how many secrets it holds. The
+   * secrets themselves are counted where they are stored and never loaded.
+   */
+  sources: () => Promise<Listed[]>;
   /**
    * Gives one of the caller's sources a second secret, so the sender can change over with no
    * gap: deliveries signed with either pass until the older one is retired.
@@ -237,26 +257,72 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
   /** One of the caller's webhook sources. */
   const sourced = (id: string) => ({ id, provider: 'webhook' as const, ...mine() });
 
-  async function source(draft: SourceDraft): Promise<Connection> {
+  /** The most tries an add makes when other adds keep taking the place it picked. */
+  const TRIES = 8;
+
+  async function add(draft: SourceDraft, limit: number): Promise<Added> {
     if (getTenantId() === SYSTEM_TENANT_ID) {
       throw new Error('Adding a webhook source requires a tenant scope');
     }
     const name = connectionNameSchema.parse(draft.name);
-    const id = `conn_${randomUUID()}`;
+    const sealed = seal(draft.secret);
+    const full: Added = { ok: false, error: { code: 'full' } };
     await indexed();
-    // A source is no install of anything, so it stands in both of an install's places itself:
-    // its own id keeps the install index unique, and its name is what a picker shows.
-    const doc = await Model.create({
-      id,
-      provider: 'webhook',
-      installation: id,
-      account: { id, name },
-      name,
-      status: 'active',
-      createdBy: draft.createdBy,
-      secrets: [seal(draft.secret)],
-    });
-    return view(doc.toObject());
+    // Each try takes the lowest free place; the unique place index refuses a second taker,
+    // so two adds on any servers cannot both take the last one. A lost place is read again.
+    for (let attempt = 0; attempt < TRIES; attempt++) {
+      const held = await Model.find({ provider: 'webhook', ...mine() }, { slot: 1 }).lean<
+        Array<Pick<ConnectionRecord, 'slot'>>
+      >();
+      if (held.length >= limit) {
+        return full;
+      }
+      const taken = new Set(held.map((row) => row.slot));
+      let slot = 0;
+      while (taken.has(slot)) slot += 1;
+      if (slot >= limit) {
+        return full;
+      }
+      const id = `conn_${randomUUID()}`;
+      try {
+        // A source is no install of anything, so it stands in both of an install's places
+        // itself: its own id keeps the install index unique, and its name is what a picker
+        // shows.
+        const doc = await Model.create({
+          id,
+          provider: 'webhook',
+          installation: id,
+          account: { id, name },
+          name,
+          status: 'active',
+          createdBy: draft.createdBy,
+          secrets: [sealed],
+          slot,
+        });
+        return { ok: true, value: view(doc.toObject()) };
+      } catch (error) {
+        if ((error as { code?: number }).code !== DUPLICATE_KEY) throw error;
+      }
+    }
+    throw new Error('Adding a webhook source kept losing its place to other adds');
+  }
+
+  async function source(draft: SourceDraft): Promise<Connection> {
+    const added = await add(draft, Number.POSITIVE_INFINITY);
+    if (!added.ok) {
+      throw new Error('A webhook source was refused with no limit set');
+    }
+    return added.value;
+  }
+
+  async function sources(): Promise<Listed[]> {
+    const rows = await Model.aggregate<ConnectionRecord & { held: number }>([
+      { $match: { provider: 'webhook', ...mine() } },
+      { $sort: { createdAt: -1 } },
+      { $addFields: { held: { $size: { $ifNull: ['$secrets', []] } } } },
+      { $project: { secrets: 0 } },
+    ]);
+    return rows.map((row) => ({ connection: view(row), held: row.held }));
   }
 
   /** Whether the caller's side has that source: asked only when a change did not apply. */
@@ -302,5 +368,19 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     };
   }
 
-  return { bind, get, list, resolve, mark, remove, record, source, rotate, retire, secrets };
+  return {
+    bind,
+    get,
+    list,
+    resolve,
+    mark,
+    remove,
+    record,
+    source,
+    add,
+    sources,
+    rotate,
+    retire,
+    secrets,
+  };
 }

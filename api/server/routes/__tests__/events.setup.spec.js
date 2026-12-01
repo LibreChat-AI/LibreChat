@@ -111,6 +111,11 @@ const mounts = () => [
   ['get', `${SETUP}/dead`, 'read'],
   ['post', `${SETUP}/dead/${LETTER}/requeue`, 'manage'],
   ['delete', `${SETUP}/dead/${LETTER}`, 'manage'],
+  ['get', `${SETUP}/sources`, 'read'],
+  ['post', `${SETUP}/sources`, 'manage'],
+  ['post', `${SETUP}/sources/conn_00000000-0000-4000-8000-000000000000/rotate`, 'manage'],
+  ['post', `${SETUP}/sources/conn_00000000-0000-4000-8000-000000000000/retire`, 'manage'],
+  ['delete', `${SETUP}/sources/conn_00000000-0000-4000-8000-000000000000`, 'manage'],
 ];
 
 describe('agent event setup routes', () => {
@@ -167,6 +172,18 @@ describe('agent event setup routes', () => {
       `${SETUP}/connections/conn_00000000-0000-4000-8000-000000000000`,
     );
     expect([missing.status, missing.body.code]).toEqual([404, 'CONNECTION_NOT_FOUND']);
+
+    // Webhook sources, with events off in this base config: listed as none, and not added.
+    const sources = await as('manager', 'get', `${SETUP}/sources`);
+    expect(sources.body).toEqual({ sources: [], configured: false });
+    const added = await as('manager', 'post', `${SETUP}/sources`).send({ name: 'Billing' });
+    expect([added.status, added.body.code]).toEqual([409, 'CONNECTION_NOT_CONFIGURED']);
+    const gone = await as(
+      'manager',
+      'delete',
+      `${SETUP}/sources/conn_00000000-0000-4000-8000-000000000000`,
+    );
+    expect([gone.status, gone.body.code]).toEqual([404, 'CONNECTION_NOT_FOUND']);
   });
 
   it("reads and acts on the dead letters of the caller's own tenant only", async () => {

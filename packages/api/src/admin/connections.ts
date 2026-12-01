@@ -190,8 +190,9 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
   async function settings(): Promise<{ setup: Install; key: string } | null> {
     const config = await deps.getAppConfig();
     const resolved = eventSettings(config?.endpoints?.agents?.events, env);
-    const setup =
+    const offered =
       flow == null || resolved == null ? undefined : registry.get(flow.name, resolved)?.setup;
+    const setup = offered?.kind === 'install' ? offered : undefined;
     const key = secret();
     return setup != null && key != null ? { setup, key } : null;
   }

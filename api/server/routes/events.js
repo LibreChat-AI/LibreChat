@@ -20,6 +20,7 @@ const { resolveAgentFireAccess } = require('~/server/services/Schedules/access')
 const { requireCapability, hasCapability } = require('~/server/middleware/roles/capabilities');
 const { agentTriggerDeadLetters } = require('~/server/services/Agents/triggers');
 const connections = require('~/server/services/Events/connections');
+const sources = require('~/server/services/Events/sources');
 const { requireJwtAuth } = require('~/server/middleware');
 const { getRoleByName, recordAuditEntry } = require('~/models');
 
@@ -84,6 +85,11 @@ router.post('/setup/connections', requireManageEvents, connections.bind);
 router.get('/setup/connections/:id/usage', requireReadEvents, setup.usage);
 router.patch('/setup/connections/:id', requireManageEvents, connections.mark);
 router.delete('/setup/connections/:id', requireManageEvents, connections.remove);
+router.get('/setup/sources', requireReadEvents, sources.list);
+router.post('/setup/sources', requireManageEvents, sources.create);
+router.post('/setup/sources/:id/rotate', requireManageEvents, sources.rotate);
+router.post('/setup/sources/:id/retire', requireManageEvents, sources.retire);
+router.delete('/setup/sources/:id', requireManageEvents, sources.remove);
 
 router.get('/connections', checkUse, handlers.connections);
 router.get('/subscriptions', checkUse, handlers.list);
