@@ -50,8 +50,6 @@ const {
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
 const { getAppConfig, getEndpointsConfig } = require('~/server/services/Config');
-const { getModelsConfig } = require('~/server/controllers/ModelController');
-const { checkPermission } = require('~/server/services/PermissionService');
 const { findAllArtifacts, replaceArtifactContent } = require('~/server/services/Artifacts/update');
 const {
   requireJwtAuth,
@@ -111,9 +109,11 @@ const playground = {
         getRoleByName: db.getRoleByName,
       }),
     getEndpointsConfig,
-    getModelsConfig,
+    getModelsConfig: (...args) =>
+      require('~/server/controllers/ModelController').getModelsConfig(...args),
     getAgentWithVersionCount: db.getAgentWithVersionCount,
-    checkPermission,
+    checkPermission: (...args) =>
+      require('~/server/services/PermissionService').checkPermission(...args),
   }),
   retentionStore,
   lease: db,
