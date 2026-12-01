@@ -128,6 +128,8 @@ const roleSchema: Schema<IRole> = new Schema({
   permissions: {
     type: rolePermissionsSchema,
   },
+  /** One-time role migrations already applied, so a start never repeats one. */
+  migrations: { type: [String], default: undefined },
   tenantId: {
     type: String,
     index: true,

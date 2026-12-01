@@ -85,6 +85,7 @@ const { connectDb, indexSync } = require('~/db');
 const {
   updateAccessPermissions,
   sweepOrphanedPreviews,
+  markRoleMigration,
   getPartitionRole,
   getRoleByName,
   seedDatabase,
@@ -342,6 +343,7 @@ const startServer = async () => {
       appConfig,
       getRoleByName,
       updateAccessPermissions,
+      markRoleMigration,
       recordAuditEntry,
       getPartitionRole,
     });

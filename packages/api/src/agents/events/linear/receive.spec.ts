@@ -313,8 +313,28 @@ describe("Linear's settings", () => {
       timeoutMs: 5_000,
       paused: 500,
       accessTtlMs: 0,
-      client: { id: 'client-id', secret: 'client-secret' },
+      client: {
+        id: 'client-id',
+        secret: 'client-secret',
+        redirect: 'http://localhost:3080/events/connect/linear',
+      },
     });
+  });
+
+  it("send Linear back to this app's connect page below DOMAIN_CLIENT", () => {
+    const settings = resolveLinear(
+      {
+        linear: {
+          webhookSecret: '${LINEAR_SECRET}',
+          clientId: '${LINEAR_ID}',
+          clientSecret: '${LINEAR_CLIENT}',
+        },
+      },
+      { ...env, DOMAIN_CLIENT: 'https://chat.example.com/librechat/' },
+    );
+    expect(settings?.client?.redirect).toBe(
+      'https://chat.example.com/librechat/events/connect/linear',
+    );
   });
 
   it("keep Linear's minute and no client where none is set, and resolve to nothing without a secret", () => {

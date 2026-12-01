@@ -142,12 +142,16 @@ describe('Callback', () => {
       </QueryClientProvider>
     );
     const first = render(tree);
-    expect(await screen.findByText('com_ui_events_connect_error_code')).toBeInTheDocument();
+    expect(
+      await screen.findByText('com_ui_events_connect_error_code:com_ui_events_provider_github'),
+    ).toBeInTheDocument();
     first.unmount();
 
     render(tree);
 
-    expect(screen.getByText('com_ui_events_connect_error_code')).toBeInTheDocument();
+    expect(
+      screen.getByText('com_ui_events_connect_error_code:com_ui_events_provider_github'),
+    ).toBeInTheDocument();
     // Long enough for a refetch on mount to have gone out.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(service.bindAgentEventConnection).toHaveBeenCalledTimes(1);
@@ -158,18 +162,32 @@ describe('Callback', () => {
     renderCallback(arrive());
 
     expect(
-      await screen.findByText('com_ui_events_connect_done_suspended:acme'),
+      await screen.findByText(
+        'com_ui_events_connect_done_suspended:acme,com_ui_events_provider_github',
+      ),
     ).toBeInTheDocument();
   });
 
   it.each([
     ['CONNECTION_STATE_INVALID', 403, 'com_ui_events_connect_error_state'],
-    ['CONNECTION_CODE_INVALID', 400, 'com_ui_events_connect_error_code'],
-    ['CONNECTION_NOT_ACCESSIBLE', 403, 'com_ui_events_connect_error_inaccessible'],
+    [
+      'CONNECTION_CODE_INVALID',
+      400,
+      'com_ui_events_connect_error_code:com_ui_events_provider_github',
+    ],
+    [
+      'CONNECTION_NOT_ACCESSIBLE',
+      403,
+      'com_ui_events_connect_error_inaccessible:com_ui_events_provider_github',
+    ],
     ['CONNECTION_INSTALLATION_NOT_FOUND', 404, 'com_ui_events_connect_error_installation'],
     ['CONNECTION_TAKEN', 409, 'com_ui_events_connect_error_taken'],
     ['CONNECTION_NOT_CONFIGURED', 409, 'com_ui_events_connect_error_unconfigured'],
-    ['CONNECTION_APP_REFUSED', 502, 'com_ui_events_connect_error_refused'],
+    [
+      'CONNECTION_APP_REFUSED',
+      502,
+      'com_ui_events_connect_error_refused:com_ui_events_provider_github',
+    ],
     ['CONNECTION_AUDIT_UNAVAILABLE', 500, 'com_ui_events_connect_error_audit'],
     ['CONNECTION_INVALID', 400, 'com_ui_events_connect_error_invalid'],
     ['FORBIDDEN', 403, 'com_ui_events_connect_error_forbidden'],
@@ -193,7 +211,11 @@ describe('Callback', () => {
       .mockResolvedValueOnce(bound());
     renderCallback(arrive());
 
-    expect(await screen.findByText('com_ui_events_connect_error_unavailable')).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'com_ui_events_connect_error_unavailable:com_ui_events_provider_github',
+      ),
+    ).toBeInTheDocument();
     expect(kept()).not.toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
 
@@ -231,7 +253,9 @@ describe('Callback', () => {
   it('says a cancelled authorization connected nothing, and posts nothing', async () => {
     renderCallback(arrive(`?error=access_denied&state=${STATE}`));
 
-    expect(screen.getByText('com_ui_events_connect_cancelled')).toBeInTheDocument();
+    expect(
+      screen.getByText('com_ui_events_connect_cancelled:com_ui_events_provider_github'),
+    ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_events_connect_again' })).toBeEnabled();
     expect(service.bindAgentEventConnection).not.toHaveBeenCalled();
     await waitFor(() => expect(kept()).toBeNull());
@@ -269,5 +293,62 @@ describe('Callback', () => {
       state: STATE,
       code: 'abc123',
     });
+  });
+});
+
+describe('Callback from Linear', () => {
+  function fromLinear(query = `?code=lin_code_1&state=${STATE}`): Pending {
+    window.history.replaceState(null, '', `/events/connect/linear${query}`);
+    const pending = take('linear');
+    if (pending == null) {
+      throw new Error('the query was not a callback');
+    }
+    return pending;
+  }
+
+  it('posts the code for Linear without asking for an installation, and names the workspace', async () => {
+    service.bindAgentEventConnection.mockResolvedValue(
+      bound({ provider: 'linear', account: { id: 'ws-1', name: 'Example workspace' } }),
+    );
+    renderCallback(fromLinear());
+
+    expect(
+      await screen.findByText('com_ui_events_connect_done:Example workspace'),
+    ).toBeInTheDocument();
+    expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
+      provider: 'linear',
+      state: STATE,
+      code: 'lin_code_1',
+    });
+    expect(screen.queryByLabelText('com_ui_events_connect_installation')).toBeNull();
+    expect(kept()).toBeNull();
+  });
+
+  it('names Linear when it was cancelled there, and starts again at Linear', async () => {
+    service.startAgentEventInstall.mockResolvedValue({
+      url: 'https://linear.app/oauth/authorize?state=s2',
+      authorize: 'https://linear.app/oauth/authorize?state=s2',
+    });
+    const { go } = renderCallback(fromLinear(`?error=access_denied&state=${STATE}`));
+
+    expect(
+      screen.getByText('com_ui_events_connect_cancelled:com_ui_events_provider_linear'),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_connect_again' }));
+
+    await waitFor(() =>
+      expect(go).toHaveBeenCalledWith('https://linear.app/oauth/authorize?state=s2'),
+    );
+    expect(service.startAgentEventInstall).toHaveBeenCalledWith({ provider: 'linear' });
+    expect(service.bindAgentEventConnection).not.toHaveBeenCalled();
+  });
+
+  it('names Linear when Linear does not take the code', async () => {
+    service.bindAgentEventConnection.mockRejectedValue(refused('CONNECTION_CODE_INVALID', 400));
+    renderCallback(fromLinear());
+
+    expect(
+      await screen.findByText('com_ui_events_connect_error_code:com_ui_events_provider_linear'),
+    ).toBeInTheDocument();
   });
 });

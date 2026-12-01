@@ -2,23 +2,45 @@ import { useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { Ellipsis, Pause, Play, Trash } from 'lucide-react';
 import { Alert, Button, Chip, DropdownPopup, Spinner } from '@librechat/client';
-import type { AdminConnection, EventSetupAccess } from 'librechat-data-provider';
+import type {
+  AdminConnections,
+  ConnectionSetup,
+  AdminConnection,
+  EventSetupAccess,
+} from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import type { SetupProvider } from './pending';
 import { useEventSetupConnections, useEventSetupMutations } from '~/data-provider/Events';
-import { callbackUrl, providers, leave } from './pending';
-import { setupErrorLabel } from './errors';
+import { callbackUrl, isProvider, providerLabels, providers, leave } from './pending';
 import { rowActionClasses } from '~/utils';
+import { setupErrorText } from './errors';
 import { useLocalize } from '~/hooks';
 import Remove from './Remove';
 
-const providerLabels: Record<SetupProvider, TranslationKeys> = {
-  github: 'com_ui_events_provider_github',
-};
-
 const connectLabels: Record<SetupProvider, TranslationKeys> = {
   github: 'com_ui_events_connect_github',
+  linear: 'com_ui_events_connect_linear',
 };
+
+/** What each provider's install starts from and returns to, as this app knows the provider. */
+type Offer = ConnectionSetup & { provider: SetupProvider };
+
+/**
+ * The providers to offer a connection to: those set up on the deployment, or, while none is,
+ * GitHub alone so the operator sees what is missing. A server that predates the list describes
+ * GitHub alone.
+ */
+function offers(data: AdminConnections): Offer[] {
+  const listed: ConnectionSetup[] = data.providers ?? [
+    { provider: 'github', configured: data.configured, ingress: data.ingress },
+  ];
+  const known = listed.filter((setup): setup is Offer => isProvider(setup.provider));
+  const ready = known.filter((setup) => setup.configured);
+  if (ready.length > 0) {
+    return ready;
+  }
+  return known.filter((setup) => setup.provider === 'github');
+}
 
 /**
  * The provider installs connected to this tenant, for whoever holds the events grants: the
@@ -42,10 +64,15 @@ export default function Connections({
     (providers as readonly string[]).includes(connection.provider),
   );
   const failure: unknown = install.error ?? mark.error ?? remove.error;
+  const offered = list.data == null ? [] : offers(list.data);
+  const configured = offered.some((setup) => setup.configured);
+  /** The provider the last install asked; a refusal is worded with its name. */
+  const asked = install.variables ?? 'github';
+  const title = localize(providerLabels[isProvider(asked) ? asked : 'github']);
 
-  const connect = (link: 'url' | 'authorize') => {
+  const connect = (provider: SetupProvider, link: 'url' | 'authorize') => {
     setBlocked(false);
-    install.mutate(undefined, {
+    install.mutate(provider, {
       onSuccess: (links) => setBlocked(!leave(links[link], go)),
     });
   };
@@ -75,7 +102,7 @@ export default function Connections({
           </Button>
         </div>
       )}
-      {list.data != null && !list.data.configured && (
+      {list.data != null && !configured && (
         <Alert variant="warning">{localize('com_ui_events_connections_unconfigured')}</Alert>
       )}
       {list.data != null && found.length === 0 && (
@@ -102,6 +129,7 @@ export default function Connections({
                 <Row
                   key={connection.id}
                   connection={connection}
+                  provider={localize(providerLabels[provider])}
                   canManage={access.manage}
                   busy={mark.isLoading || remove.isLoading}
                   onMark={(status) => mark.mutate({ id: connection.id, status })}
@@ -112,55 +140,70 @@ export default function Connections({
           </section>
         );
       })}
-      {failure != null && <Alert variant="error">{localize(setupErrorLabel(failure))}</Alert>}
+      {failure != null && <Alert variant="error">{setupErrorText(localize, failure, title)}</Alert>}
       {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
-      {access.manage && list.data != null && (
-        <div className="flex flex-col gap-2">
-          {providers.map((provider) => (
-            <div key={provider} className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                disabled={!list.data.configured || install.isLoading}
-                onClick={() => connect('url')}
-              >
-                {install.isLoading ? (
-                  <Spinner className="size-4" />
-                ) : (
-                  localize(connectLabels[provider])
+      {access.manage &&
+        offered.map((setup) => {
+          const name = localize(providerLabels[setup.provider]);
+          const busy = install.isLoading && install.variables === setup.provider;
+          const github = setup.provider === 'github';
+          return (
+            <section
+              key={setup.provider}
+              aria-label={localize('com_ui_events_connect_provider', { 0: name })}
+              className="flex flex-col gap-2"
+            >
+              {offered.length > 1 && (
+                <h3 className="text-text-secondary text-2xs font-medium tracking-wide uppercase">
+                  {localize('com_ui_events_connect_provider', { 0: name })}
+                </h3>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  disabled={!setup.configured || install.isLoading}
+                  onClick={() => connect(setup.provider, 'url')}
+                >
+                  {busy ? <Spinner className="size-4" /> : localize(connectLabels[setup.provider])}
+                </Button>
+                {github && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!setup.configured || install.isLoading}
+                    onClick={() => connect(setup.provider, 'authorize')}
+                  >
+                    {localize('com_ui_events_connect_installed')}
+                  </Button>
                 )}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={!list.data.configured || install.isLoading}
-                onClick={() => connect('authorize')}
-              >
-                {localize('com_ui_events_connect_installed')}
-              </Button>
-            </div>
-          ))}
-          <p className="text-text-secondary text-xs">
-            {localize('com_ui_events_connect_installed_hint')}
-          </p>
-          <p className="text-text-secondary text-xs">
-            {localize('com_ui_events_connect_urls_hint')}
-          </p>
-          <dl className="text-text-secondary flex flex-col gap-1 text-xs">
-            <div>
-              <dt className="font-medium">{localize('com_ui_events_connect_webhook')}</dt>
-              <dd className="text-text-primary break-all">
-                <code>{list.data.ingress}</code>
-              </dd>
-            </div>
-            <div>
-              <dt className="font-medium">{localize('com_ui_events_connect_callback')}</dt>
-              <dd className="text-text-primary break-all">
-                <code>{callbackUrl('github')}</code>
-              </dd>
-            </div>
-          </dl>
-        </div>
-      )}
+              </div>
+              <p className="text-text-secondary text-xs">
+                {localize(
+                  github
+                    ? 'com_ui_events_connect_installed_hint'
+                    : 'com_ui_events_connect_linear_hint',
+                )}
+              </p>
+              <p className="text-text-secondary text-xs">
+                {localize('com_ui_events_connect_urls_hint', { 0: name })}
+              </p>
+              <dl className="text-text-secondary flex flex-col gap-1 text-xs">
+                <div>
+                  <dt className="font-medium">{localize('com_ui_events_connect_webhook')}</dt>
+                  <dd className="text-text-primary break-all">
+                    <code>{setup.ingress}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium">{localize('com_ui_events_connect_callback')}</dt>
+                  <dd className="text-text-primary break-all">
+                    <code>{setup.callback ?? callbackUrl(setup.provider)}</code>
+                  </dd>
+                </div>
+              </dl>
+            </section>
+          );
+        })}
     </div>
   );
 }
@@ -168,12 +211,15 @@ export default function Connections({
 /** One connection: the account, whether its events arrive, and what a manager can do with it. */
 function Row({
   connection,
+  provider,
   canManage,
   busy,
   onMark,
   onRemove,
 }: {
   connection: AdminConnection;
+  /** The provider's name, as the removal note words it. */
+  provider: string;
   canManage: boolean;
   busy: boolean;
   onMark: (status: AdminConnection['status']) => void;
@@ -252,6 +298,7 @@ function Row({
             open={removing}
             id={connection.id}
             name={name}
+            provider={provider}
             onOpenChange={setRemoving}
             onConfirm={() => onRemove(() => setRemoving(false))}
             triggerRef={removeRef}

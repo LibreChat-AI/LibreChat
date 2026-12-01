@@ -6,6 +6,7 @@ import type { LinearApp, Tokens } from './app';
 import { createLinearApp, LinearError } from './app';
 import { createAccessCheck } from '../access';
 import { ProviderError } from '../provider';
+import { linearSetup } from './setup';
 
 /** How long the app's own user in a workspace is remembered; it changes only on reinstall. */
 const USER_TTL_MS = 300_000;
@@ -45,31 +46,38 @@ const STALLED = 3;
  * so one signing secret checks every delivery and the verified body names the workspace. The
  * deployment's tolerance for the signed time is applied by the provider's `open`.
  *
- * What is asked in a workspace's name (whether someone is a full member, whether the install
- * still holds, renewing its tokens) needs the application's OAuth client and the workspace's
- * stored tokens. Without them, a subscription that lets in only people who may write starts
- * nothing, and an install change is answered as an outage.
+ * Connecting a workspace (`setup`) needs only the application's OAuth client. What is asked in
+ * a workspace's name (whether someone is a full member, whether the install still holds,
+ * renewing its tokens) needs the client and the workspace's stored tokens too. Without them, a
+ * subscription that lets in only people who may write starts nothing, and an install change is
+ * answered as an outage.
  */
 export function openLinear(settings: LinearSettings, deps: SourceDeps): Source {
   const admission: Admission = { secrets: [settings.secret] };
   const store = deps.credentials;
   const client = settings.client;
-  if (store == null || client == null) {
+  if (client == null) {
     return { admit: () => admission };
   }
   const now = deps.now ?? Date.now;
-  const held = (workspace: string) =>
-    store.credentials({ provider: 'linear', installation: workspace });
+  const held = async (workspace: string) =>
+    store == null ? null : store.credentials({ provider: 'linear', installation: workspace });
   const tokens: Tokens = { get: async (workspace) => (await held(workspace))?.access ?? null };
   const app = createLinearApp(
     {
       id: client.id,
       secret: client.secret,
+      redirect: client.redirect,
       timeoutMs: settings.timeoutMs,
       capacity: settings.paused,
     },
     { fetch: deps.fetch, tokens, ...(deps.now && { now: deps.now }) },
   );
+  /** Connecting a workspace needs only the OAuth client; its tokens are saved by the caller. */
+  const setup = linearSetup(app, client.redirect);
+  if (store == null) {
+    return { admit: () => admission, setup };
+  }
 
   /**
    * `write` is a full member: an active account that is neither a guest nor an application's
@@ -100,6 +108,7 @@ export function openLinear(settings: LinearSettings, deps: SourceDeps): Source {
 
   return {
     admit: () => admission,
+    setup,
     install: (workspace) => installState(app, held, workspace, now),
     actors,
     async own(workspace, occurrence) {

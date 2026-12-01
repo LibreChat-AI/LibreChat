@@ -9,6 +9,10 @@ import type { SubscriptionShape } from './subscriptions';
 export const connectionProviders = ['github', 'linear', 'webhook'] as const;
 export type ConnectionProvider = (typeof connectionProviders)[number];
 
+/** Providers a connection is made to by installing the deployment's app and returning to it. */
+export const installProviders = ['github', 'linear'] as const;
+export type InstallProvider = (typeof installProviders)[number];
+
 /** `suspended` is the provider's own hold on an install; a removed install has no record. */
 export const connectionStatuses = ['active', 'suspended'] as const;
 export type ConnectionStatus = (typeof connectionStatuses)[number];
@@ -124,12 +128,37 @@ export type ConnectionErrorCode = (typeof ConnectionError)[keyof typeof Connecti
 /** A connection as the admin API describes it: everything but the tenant, which is the caller's. */
 export type AdminConnection = Omit<Connection, 'tenantId'>;
 
+/** One provider a connection can be made to by installing the deployment's app. */
+export interface ConnectionSetup {
+  provider: InstallProvider;
+  /** Whether events are on and the provider's app settings resolve, so an install can start. */
+  configured: boolean;
+  /** The webhook URL to register on the provider's app: where its signed deliveries are posted. */
+  ingress: string;
+  /**
+   * The callback URL to register on the provider's app, when the deployment sends it with the
+   * install (Linear). Absent where only the app knows it (GitHub): it is then this app's own
+   * `/events/connect/<provider>` page.
+   */
+  callback?: string;
+}
+
 export interface AdminConnections {
   connections: AdminConnection[];
   /** The webhook URL to register on the GitHub App: where its signed deliveries are posted. */
   ingress: string;
   /** Whether events are on and the GitHub App's settings resolve, so an install can start. */
   configured: boolean;
+  /**
+   * Every provider a connection can be made to, in the order the deployment lists them. Absent
+   * from a server that predates it: `ingress` and `configured` then describe GitHub alone.
+   */
+  providers?: ConnectionSetup[];
+}
+
+/** Which provider's install to start; GitHub when absent. */
+export interface ConnectionInstallRequest {
+  provider?: InstallProvider;
 }
 
 /**
@@ -145,12 +174,14 @@ export interface ConnectionInstall {
 }
 
 /**
- * What the app's Callback URL received: the installation's id, the authorization `code` GitHub
- * issued for the admin, and the `state` the link carried. The code proves which installations
- * the admin can access.
+ * What the app's Callback URL received: the authorization `code` the provider issued for the
+ * admin and the `state` the link carried, with GitHub also the installation's id. The code
+ * proves which installs the admin can access; Linear names the workspace only once it is
+ * redeemed. `provider` is GitHub when absent.
  */
 export interface ConnectionBindRequest {
-  installation: string;
+  provider?: InstallProvider;
+  installation?: string;
   state: string;
   code: string;
 }

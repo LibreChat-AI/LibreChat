@@ -2,9 +2,9 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { Alert, Button, Input, Label, Spinner } from '@librechat/client';
 import type { EventSetupAccess } from 'librechat-data-provider';
 import type { Pending } from './pending';
+import { clear, isInstallation, leave, providerLabels, returnPath } from './pending';
 import { useEventBind, useEventSetupMutations } from '~/data-provider/Events';
-import { clear, isInstallation, leave, returnPath } from './pending';
-import { canRetry, setupErrorLabel } from './errors';
+import { canRetry, setupErrorText } from './errors';
 import { useLocalize } from '~/hooks';
 
 /**
@@ -28,12 +28,17 @@ export default function Callback({
   const [installation, setInstallation] = useState(pending.installation);
   const [blocked, setBlocked] = useState(false);
   const back = returnPath();
-  const { code, state } = pending;
+  const { code, state, provider } = pending;
+  const title = localize(providerLabels[provider]);
   const usable = access.manage && !pending.cancelled && code != null;
-  const payload = useMemo(
-    () => (usable && installation != null ? { installation, state, code } : undefined),
-    [usable, installation, state, code],
-  );
+  /** GitHub names the installation, or the admin does; Linear's code names the workspace. */
+  const named = provider !== 'github' || installation != null;
+  const payload = useMemo(() => {
+    if (!usable || !named) {
+      return undefined;
+    }
+    return provider === 'github' ? { installation, state, code } : { provider, state, code };
+  }, [usable, named, provider, installation, state, code]);
   const bind = useEventBind(payload, pending.savedAt);
   const spent = !usable || bind.isSuccess || (bind.isError && !canRetry(bind.error));
 
@@ -45,7 +50,7 @@ export default function Callback({
 
   const again = () => {
     setBlocked(false);
-    install.mutate(undefined, { onSuccess: (links) => setBlocked(!leave(links.url, go)) });
+    install.mutate(provider, { onSuccess: (links) => setBlocked(!leave(links.url, go)) });
   };
   const restart = (
     <Button type="button" variant="outline" disabled={install.isLoading} onClick={again}>
@@ -53,7 +58,7 @@ export default function Callback({
     </Button>
   );
   const stuck = (install.isError || blocked) && (
-    <Alert variant="error">{localize(setupErrorLabel(install.error))}</Alert>
+    <Alert variant="error">{setupErrorText(localize, install.error, title)}</Alert>
   );
 
   if (!access.manage) {
@@ -62,7 +67,7 @@ export default function Callback({
   if (pending.cancelled) {
     return (
       <div className="flex flex-col items-start gap-3">
-        <Alert variant="warning">{localize('com_ui_events_connect_cancelled')}</Alert>
+        <Alert variant="warning">{localize('com_ui_events_connect_cancelled', { 0: title })}</Alert>
         {restart}
         {stuck}
       </div>
@@ -73,12 +78,12 @@ export default function Callback({
     return (
       <div className="flex flex-col items-start gap-3">
         <Alert variant={active ? 'success' : 'warning'}>
-          {localize(
-            active ? 'com_ui_events_connect_done' : 'com_ui_events_connect_done_suspended',
-            {
-              0: bind.data.account.name,
-            },
-          )}
+          {active
+            ? localize('com_ui_events_connect_done', { 0: bind.data.account.name })
+            : localize('com_ui_events_connect_done_suspended', {
+                0: bind.data.account.name,
+                1: title,
+              })}
         </Alert>
         {back != null && (
           <a className="text-text-primary text-sm underline" href={back}>
@@ -91,7 +96,7 @@ export default function Callback({
   if (bind.isError && !bind.isFetching) {
     return (
       <div className="flex flex-col items-start gap-3">
-        <Alert variant="error">{localize(setupErrorLabel(bind.error))}</Alert>
+        <Alert variant="error">{setupErrorText(localize, bind.error, title)}</Alert>
         <div className="flex flex-wrap gap-2">
           {canRetry(bind.error) && (
             <Button type="button" onClick={() => void bind.refetch()}>

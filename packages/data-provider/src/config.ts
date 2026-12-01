@@ -2580,7 +2580,9 @@ export const agentsEndpointSchema = baseEndpointSchema
                *  signing secret on the application's page; deliveries are checked with it. */
               webhookSecret: agentEventReferenceSchema,
               /** The application's client ID and client secret, as environment variable
-               *  references. Connecting a workspace needs both; deliveries do not. */
+               *  references. Connecting a workspace needs both; deliveries do not. The
+               *  application's callback URL is `<DOMAIN_CLIENT>/events/connect/linear`, which
+               *  the Event connections dialog shows. */
               clientId: agentEventReferenceSchema.optional(),
               clientSecret: agentEventReferenceSchema.optional(),
               /** How far the time Linear signed into a delivery may be from this server's

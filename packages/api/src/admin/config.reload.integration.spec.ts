@@ -110,7 +110,13 @@ async function reload(
 async function start(config: TCustomConfig): Promise<void> {
   file = config;
   const appConfig = await build(config);
-  await runAsSystem(() => updateInterfacePermissions({ ...startupDeps(), appConfig }));
+  await runAsSystem(() =>
+    updateInterfacePermissions({
+      ...startupDeps(),
+      markRoleMigration: methods.markRoleMigration,
+      appConfig,
+    }),
+  );
 }
 
 /** What a request reads: the cached role, as permission checks do. */
