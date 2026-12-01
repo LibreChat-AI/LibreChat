@@ -212,6 +212,12 @@ export async function updateInterfacePermissions(
      * When omitted or SYSTEM_TENANT_ID, uses the caller's existing ALS context.
      */
     tenantId?: string;
+    /**
+     * Runs the startup corrections that rewrite a stored value the file does not name (the
+     * `USER` `MCP_SERVERS.CREATE` correction). Defaults to true; a reload passes false so it
+     * keeps every value an admin set that the file leaves alone.
+     */
+    migrate?: boolean;
   } & InterfacePermissionDeps,
 ): Promise<void> {
   const { tenantId } = params;
@@ -220,8 +226,14 @@ export async function updateInterfacePermissions(
       updateInterfacePermissions({ ...params, tenantId: undefined }),
     );
   }
-  const { appConfig, getRoleByName, updateAccessPermissions, recordAuditEntry, getPartitionRole } =
-    params;
+  const {
+    appConfig,
+    migrate = true,
+    getRoleByName,
+    getPartitionRole,
+    recordAuditEntry,
+    updateAccessPermissions,
+  } = params;
 
   const loadedInterface = appConfig?.interfaceConfig;
   if (!loadedInterface) {
@@ -904,7 +916,7 @@ export async function updateInterfacePermissions(
      * for all roles. ADMIN should keep CREATE: true, but USER should have CREATE: false
      * unless explicitly configured otherwise in librechat.yaml.
      */
-    if (roleName === SystemRoles.USER) {
+    if (migrate && roleName === SystemRoles.USER) {
       const existingMcpPerms = existingPermissions?.[PermissionTypes.MCP_SERVERS];
       const mcpCreateExplicit =
         typeof interfaceConfig?.mcpServers === 'object' && 'create' in interfaceConfig.mcpServers;
@@ -995,7 +1007,8 @@ type SetRolePermissions = (
  * with the one it read and logs a failed write instead of rejecting. A reload runs while admins
  * edit roles, so it writes each flag by its own path instead (`setRolePermissions`): an edit to
  * another flag between the read and the write is kept, and a write that fails or finds no role
- * rejects, so the caller can report the reload as failed.
+ * rejects, once every write settled, so the caller can report the reload as failed. It skips the
+ * startup corrections (`migrate: false`), which would rewrite values the file does not name.
  */
 export function createInterfacePermissionSync(
   deps: {
@@ -1025,11 +1038,23 @@ export function createInterfacePermissionSync(
         throw new Error(`Role '${roleName}' was not found while applying '${type}'`);
       }
     });
-    await Promise.all(writes);
+    /** Every write settles before a failure is reported, so none lands after a retry. */
+    const results = await Promise.allSettled(writes);
+    const failed = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (failed) {
+      throw failed.reason;
+    }
   };
   return () =>
     runAsSystem(async () => {
       const appConfig = await getAppConfig({ baseOnly: true });
-      await updateInterfacePermissions({ ...roles, appConfig, updateAccessPermissions });
+      await updateInterfacePermissions({
+        ...roles,
+        appConfig,
+        migrate: false,
+        updateAccessPermissions,
+      });
     });
 }

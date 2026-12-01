@@ -3572,4 +3572,31 @@ describe('createInterfacePermissionSync', () => {
       'write refused',
     );
   });
+
+  it('reports a failed write only after every other write of the role settled', async () => {
+    const appConfig = await appConfigFor();
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const setRolePermissions = jest.fn(async (name: string, type: string) => {
+      if (type === PermissionTypes.PROMPTS) {
+        throw new Error('write refused');
+      }
+      await pending;
+      return role(name);
+    });
+    let settled = false;
+
+    const sync = createInterfacePermissionSync({
+      getAppConfig: async () => appConfig,
+      getRoleByName: async (name) => role(name),
+      setRolePermissions,
+    })().finally(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(settled).toBe(false);
+    release();
+    await expect(sync).rejects.toThrow('write refused');
+  });
 });

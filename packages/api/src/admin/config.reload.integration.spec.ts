@@ -288,4 +288,19 @@ describe('POST /api/admin/config/reload applies interface permissions', () => {
       });
     }
   });
+
+  it('keeps a USER MCP create grant an admin set, which only startup corrects', async () => {
+    await start(base);
+    /** What PUT /api/roles/USER/mcp-servers writes. */
+    await methods.setRolePermissions(SystemRoles.USER, PermissionTypes.MCP_SERVERS, {
+      [Permissions.CREATE]: true,
+    });
+
+    file = { ...base, interface: { agentEvents: { use: true, create: true } } } as TCustomConfig;
+    expect((await reload()).statusCode).toBe(200);
+
+    const user = await stored(SystemRoles.USER);
+    expect(user?.[PermissionTypes.MCP_SERVERS]?.[Permissions.CREATE]).toBe(true);
+    expect(user?.[PermissionTypes.AGENT_EVENTS]?.[Permissions.USE]).toBe(true);
+  });
 });
