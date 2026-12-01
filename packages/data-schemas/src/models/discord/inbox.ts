@@ -13,7 +13,12 @@ export interface DiscordOccurrence {
   applicationSlot?: number;
   actorSlot?: number;
   channelSlot?: number;
-  state: 'queued' | 'processing' | 'completed' | 'expired';
+  state: 'queued' | 'processing' | 'reply' | 'completed' | 'expired';
+  createdAt: Date;
+  leaseId?: string;
+  leaseUntil?: Date;
+  availableAt?: Date;
+  encryptedReply?: string;
   expiresAt: Date;
   purgeAt: Date;
 }
@@ -33,9 +38,13 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       applicationSlot: Number,
       actorSlot: Number,
       channelSlot: Number,
+      leaseId: { type: String, select: false },
+      leaseUntil: Date,
+      availableAt: Date,
+      encryptedReply: { type: String, select: false },
       state: {
         type: String,
-        enum: ['queued', 'processing', 'completed', 'expired'],
+        enum: ['queued', 'processing', 'reply', 'completed', 'expired'],
         required: true,
       },
       expiresAt: { type: Date, required: true, immutable: true },
@@ -60,6 +69,12 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
   schema.index(
     { tenantId: 1, applicationId: 1, expiresAt: 1 },
     { partialFilterExpression: { applicationSlot: { $exists: true } } },
+  );
+  schema.index({ tenantId: 1, applicationId: 1, state: 1, createdAt: 1, _id: 1 });
+  schema.index({ tenantId: 1, applicationId: 1, actorKey: 1, channelKey: 1, createdAt: 1, _id: 1 });
+  schema.index(
+    { tenantId: 1, applicationId: 1, actorKey: 1, channelKey: 1 },
+    { unique: true, partialFilterExpression: { state: 'processing' } },
   );
   applyTenantIsolation(schema);
   return db.model<DiscordOccurrence>('DiscordInbox', schema);
