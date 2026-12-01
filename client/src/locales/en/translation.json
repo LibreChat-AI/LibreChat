@@ -4258,7 +4258,7 @@
   "com_ui_events_actors": "Who can start a run",
   "com_ui_events_actors_any": "Anyone",
   "com_ui_events_actors_linked": "Linked users",
-  "com_ui_events_actors_undecided": "No event starts a run yet: this server cannot check \"{{0}}\". Choose another rule to start runs.",
+  "com_ui_events_actors_undecided": "Events caused by people do not start a run: this server cannot check \"{{0}}\" yet. Events no person causes, such as finished checks, and bot events you allow still start runs. Choose another rule if events from people should start runs too.",
   "com_ui_events_actors_write": "People with write access",
   "com_ui_events_add": "Add event subscription",
   "com_ui_events_allow_watch": "Let the agent follow pull requests it works on from its conversation",
