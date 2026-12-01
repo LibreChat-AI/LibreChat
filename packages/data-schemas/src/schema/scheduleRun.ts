@@ -178,7 +178,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
         {
           item: { type: String, required: true, maxlength: 256 },
           thread: { type: String, maxlength: 64 },
-          state: { type: String, enum: ['sending', 'sent', 'failed'] },
+          state: { type: String, enum: ['sending', 'stopping', 'sent', 'failed'] },
           code: { type: String, maxlength: 64 },
           at: { type: Date },
         },

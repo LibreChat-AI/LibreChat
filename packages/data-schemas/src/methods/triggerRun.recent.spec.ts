@@ -268,11 +268,30 @@ describe('stopping the runs answering an item', () => {
         jobCreatedAt: at,
       },
     ]);
+    // Held while the stop is under way: neither its own end nor another stop takes it.
+    expect(await runs.stopping(session.item)).toEqual([]);
+    await runs.stopped(claimed[0].ref, 'stopped');
     await runs.finish(ref('s1'), { status: 'interrupted' });
     expect(await runs.answering(ref('s1'))).toBeNull();
     const [shown] = await runs
       .recent(scope(), 3)
       .then((rows) => rows.filter((row) => row.delivery.key === 's1'));
     expect(shown.reply).toEqual({ state: 'sent', code: 'stopped' });
+  });
+});
+
+describe('a stop that could not end its run', () => {
+  it("hands the reply back, to the run's own end and to a later stop", async () => {
+    const session = { item: 'linear:session:s-2' };
+    await runs.reserve(ref('r1'), fired(1, { reply: session }));
+    const [claimed] = await runs.stopping(session.item);
+    await runs.stopped(claimed.ref, 'released');
+    // A later stop claims it again.
+    const [again] = await runs.stopping(session.item);
+    expect(again.ref.delivery.key).toBe('r1');
+    await runs.stopped(again.ref, 'released');
+    // And the run's own end posts its reply.
+    await runs.finish(ref('r1'), { status: 'success' });
+    expect(await runs.answering(ref('r1'))).toMatchObject({ status: 'success' });
   });
 });

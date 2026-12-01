@@ -61,7 +61,7 @@ module.exports = createSubscriptionHost({
   readiness: readinessDeps,
   // Posting a run's answer back where its event came from, in the install's name.
   reply: {
-    answer: createAnswerReader(methods.getMessages),
+    answer: createAnswerReader(methods.getRunAnswer),
     source: createReplySources({
       getAppConfig,
       env: process.env,

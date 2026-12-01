@@ -126,24 +126,19 @@ describe('the helpers a reply is made with', () => {
     expect(answerText(null)).toBe('');
   });
 
-  it("reads the latest answer the agent left in the owner's conversation", async () => {
-    const getMessages = jest.fn(async () => [{ content: [{ type: 'text', text: 'Done.' }] }]);
-    const read = createAnswerReader(getMessages);
-    await expect(read('convo-1', 'user-1')).resolves.toBe('Done.');
-    expect(getMessages).toHaveBeenCalledWith(
-      { conversationId: 'convo-1', user: 'user-1', isCreatedByUser: false },
-      'text content',
-      { sort: { createdAt: -1 }, limit: 1 },
-    );
-    // Within the run's own generation, so a later turn's answer is never read.
+  it("reads the answer the run left, through the database's own read, within the run's span", async () => {
+    const getRunAnswer = jest.fn(async () => ({ content: [{ type: 'text', text: 'Done.' }] }));
+    const read = createAnswerReader(getRunAnswer);
     const from = new Date(1);
     const to = new Date(2);
-    await read('convo-1', 'user-1', { from, to });
-    expect(getMessages).toHaveBeenLastCalledWith(
-      expect.objectContaining({ createdAt: { $gte: from, $lte: to } }),
-      'text content',
-      { sort: { createdAt: -1 }, limit: 1 },
-    );
+    await expect(read('convo-1', 'user-1', { from, to })).resolves.toBe('Done.');
+    expect(getRunAnswer).toHaveBeenCalledWith({
+      user: 'user-1',
+      conversationId: 'convo-1',
+      from,
+      to,
+    });
+    await expect(createAnswerReader(async () => null)('c', 'u')).resolves.toBe('');
   });
 });
 

@@ -161,7 +161,7 @@ export interface IScheduleRunReply {
   /** The comment thread a reply goes under, by the provider's id, when there is one. */
   thread?: string;
   /** Absent until someone claims the reply; then `sending`, and `sent` or `failed`. */
-  state?: 'sending' | 'sent' | 'failed';
+  state?: 'sending' | 'stopping' | 'sent' | 'failed';
   /** For `failed`, a stable code: see `SubscriptionRunReply`. */
   code?: string;
   /** When the state last moved. */

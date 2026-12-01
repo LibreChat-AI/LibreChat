@@ -54,44 +54,29 @@ export function answerText(message: { text?: unknown; content?: unknown } | null
   return typeof message.text === 'string' ? message.text.trim() : '';
 }
 
-type GetMessages = (
-  filter: Record<string, unknown>,
-  select?: string,
-  options?: { sort?: Record<string, 1 | -1>; limit?: number },
-) => Promise<Array<{ text?: unknown; content?: unknown }>>;
+/**
+ * Reads the answer a run left in its conversation, for its owner: the latest message the agent
+ * wrote within the run's own generation (`getRunAnswer`, a database method). A grouped or
+ * watched conversation takes later turns, so the conversation's latest message can be a later
+ * run's; a turn saves its answer before its run ends, and the next generation starts after,
+ * so the window holds only this run's. Only the text is read here.
+ */
+export function createAnswerReader(
+  getRunAnswer: (params: {
+    user: string;
+    conversationId: string;
+    from?: Date;
+    to?: Date;
+  }) => Promise<{ text?: unknown; content?: unknown } | null>,
+): (conversationId: string, user: string, window?: AnswerWindow) => Promise<string> {
+  return async (conversationId, user, window = {}) =>
+    answerText(await getRunAnswer({ user, conversationId, ...window }));
+}
 
 /** The span a run's own generation wrote in: from its creation to the run's end. */
 export interface AnswerWindow {
   from?: Date;
   to?: Date;
-}
-
-/**
- * Reads the answer a run left in its conversation, for its owner: the latest message the agent
- * wrote within the run's own generation. A grouped or watched conversation takes later turns,
- * so the conversation's latest message can be a later run's; a turn saves its answer before
- * its run ends, and the next generation starts after, so the window holds only this run's.
- */
-export function createAnswerReader(
-  getMessages: GetMessages,
-): (conversationId: string, user: string, window?: AnswerWindow) => Promise<string> {
-  return async (conversationId, user, window = {}) => {
-    const createdAt = {
-      ...(window.from != null && { $gte: window.from }),
-      ...(window.to != null && { $lte: window.to }),
-    };
-    const [latest] = await getMessages(
-      {
-        conversationId,
-        user,
-        isCreatedByUser: false,
-        ...(Object.keys(createdAt).length > 0 && { createdAt }),
-      },
-      'text content',
-      { sort: { createdAt: -1 }, limit: 1 },
-    );
-    return answerText(latest ?? null);
-  };
 }
 
 /** The stable code each provider refusal is recorded as on the run. */

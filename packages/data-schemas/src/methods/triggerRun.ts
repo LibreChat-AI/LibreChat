@@ -209,7 +209,11 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   reply: (row) =>
     row.reply?.state == null
       ? undefined
-      : { state: row.reply.state, ...(row.reply.code != null && { code: row.reply.code }) },
+      : {
+          // A stop under way reads as a reply under way.
+          state: row.reply.state === 'stopping' ? 'sending' : row.reply.state,
+          ...(row.reply.code != null && { code: row.reply.code }),
+        },
 };
 
 function set<K extends Field>(run: Partial<TriggerRun>, field: K, row: Row): void {
@@ -440,11 +444,17 @@ export type TriggerRuns = {
    */
   answering: (ref: TriggerRunRef) => Promise<TriggerRunAnswering | null>;
   /**
-   * Claims the reply of every run still answering `item`, which a person asked to stop: the
-   * claim records it as answered by the stop, so the run's own end posts nothing after. Each
-   * run is claimed by one caller only. Reads every tenant's rows the caller's scope lets it.
+   * Claims the reply of every run still answering `item`, which a person asked to stop, as
+   * `stopping`: neither another stop nor the run's own end posts while it is held. Each run is
+   * claimed by one caller only. Reads every tenant's rows the caller's scope lets it.
    */
   stopping: (item: string) => Promise<TriggerRunStopping[]>;
+  /**
+   * Ends a stop's claim: `stopped` once the run's generation is over, which records its reply
+   * as answered by the stop; `released` when it could not be stopped, which hands the reply back
+   * to the run's own end and to a later stop. Only a claim still `stopping` moves.
+   */
+  stopped: (ref: TriggerRunRef, outcome: 'stopped' | 'released') => Promise<void>;
   /** Records how posting a claimed reply went. Only a record still `sending` moves. */
   answered: (
     ref: TriggerRunRef,
@@ -1266,7 +1276,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       const row = await Run()
         .findOneAndUpdate(
           { _id, ...live },
-          { $set: { 'reply.state': 'sent', 'reply.code': 'stopped', 'reply.at': new Date() } },
+          { $set: { 'reply.state': 'stopping', 'reply.at': new Date() } },
           { new: true, timestamps: false },
         )
         .lean<Row>();
@@ -1283,6 +1293,18 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       });
     }
     return claimed;
+  }
+
+  async function stopped(ref: TriggerRunRef, outcome: 'stopped' | 'released'): Promise<void> {
+    const at = where(ref);
+    if (at == null) return;
+    await Run().updateOne(
+      { ...at, 'reply.state': 'stopping' },
+      outcome === 'stopped'
+        ? { $set: { 'reply.state': 'sent', 'reply.code': 'stopped', 'reply.at': new Date() } }
+        : { $unset: { 'reply.state': 1, 'reply.at': 1 } },
+      { timestamps: false },
+    );
   }
 
   async function answered(
@@ -1308,6 +1330,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     answering,
     answered,
     stopping,
+    stopped,
     stranded,
     count,
     get,

@@ -34,7 +34,7 @@ function setup(running: TriggerRunStopping[], result: StopGenerationResult) {
   const job = { createdAt: 1_000, metadata: { userId: 'user_1', tenantId: 'tenant_a' } };
   const stopGeneration = jest.fn(async () => result);
   const deps: CancelDeps = {
-    runs: { stopping: jest.fn(async () => running) },
+    runs: { stopping: jest.fn(async () => running), stopped: jest.fn(async () => undefined) },
     jobs: { getJob: jest.fn(async (id: string) => (id === 'convo_1' ? job : undefined)) } as never,
     stop: {} as never,
     getAppConfig: async () =>
@@ -67,6 +67,8 @@ describe('stopping an item a person asked to stop', () => {
       },
       expect.objectContaining({ jobs: deps.jobs }),
     );
+    // The stop is confirmed only once the generation is over.
+    expect(deps.runs.stopped).toHaveBeenCalledWith(run().ref, 'stopped');
     expect(post).toHaveBeenCalledWith(
       'ws_1',
       { item: ITEM },
@@ -109,17 +111,21 @@ describe('stopping an item a person asked to stop', () => {
     expect(gone.stopGeneration).not.toHaveBeenCalled();
   });
 
-  it('counts a stop that could not be done, and never throws', async () => {
-    const refused = setup([run()], { ok: false, error: { code: 'stop_in_progress' } });
+  it('hands a run it could not stop back, says nothing stopped, and never throws', async () => {
+    const refused = setup([run()], { ok: false, error: { code: 'run_still_active' } });
     await expect(refused.cancel(connection, stop, refused.source)).resolves.toEqual({
       stopped: 0,
       over: 0,
       failed: 1,
     });
+    // Released, so its own end answers the item and a later stop can try again.
+    expect(refused.deps.runs.stopped).toHaveBeenCalledWith(run().ref, 'released');
+    expect(refused.post).not.toHaveBeenCalled();
     const thrown = setup([run()], { ok: true, value: { streamId: 'x', persistenceFailed: false } });
     thrown.stopGeneration.mockRejectedValueOnce(new Error('down'));
     await expect(thrown.cancel(connection, stop, thrown.source)).resolves.toMatchObject({
       failed: 1,
     });
+    expect(thrown.deps.runs.stopped).toHaveBeenCalledWith(run().ref, 'released');
   });
 });
