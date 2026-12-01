@@ -122,9 +122,11 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
    * binding the caller just checked: the subscription, connection and agent that allow it now,
    * which can differ from the ones that allowed it first.
    *
-   * A group's claim on the item is renewed in place and keeps its binding: the claim is its
-   * subscription's, which holds one per item, so moving it to another subscription could take
-   * that one's place, and would leave its own subscription without one.
+   * A group's claim on the item, renewed under its own subscription, is renewed in place and
+   * stays the claim. Renewed under another, it becomes that subscription's watch like any other,
+   * no longer a claim: the agent asked to follow the item here through that subscription, and a
+   * claim moved to it could collide with the claim it holds elsewhere. Its own subscription has
+   * then given the item up, and its next event about it claims afresh.
    */
   async function renew(owner: string, draft: WatchDraft, expiresAt: Date, now: Date) {
     const mine = {
@@ -133,8 +135,14 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
       item: draft.item,
       expiresAt: { $gt: now },
     };
-    const renewed = await Model.findOneAndUpdate(
-      { ...mine, origin: { $exists: false } },
+    const claimed = await Model.findOneAndUpdate(
+      { ...mine, origin: { $type: 'string' }, subscription: draft.subscription },
+      { $set: { expiresAt } },
+      { new: true },
+    ).lean<WatchRecord>();
+    if (claimed != null) return claimed;
+    return Model.findOneAndUpdate(
+      mine,
       {
         $set: {
           expiresAt,
@@ -144,13 +152,8 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
           label: draft.label,
           ...(draft.url != null && { url: draft.url }),
         },
+        $unset: { origin: 1, pending: 1 },
       },
-      { new: true },
-    ).lean<WatchRecord>();
-    if (renewed != null) return renewed;
-    return Model.findOneAndUpdate(
-      { ...mine, origin: { $type: 'string' } },
-      { $set: { expiresAt } },
       { new: true },
     ).lean<WatchRecord>();
   }

@@ -285,15 +285,15 @@ function lane(user: string, conversationId: string): string {
 }
 
 /**
- * The lane of every turn continuing a group's conversation, apart from the lane its start runs
- * in. A lane runs its deliveries in the order they were queued, so a continuation that reached
- * the conversation's own lane before its start, as one routed while the start was still being
- * queued can, would hold the start back, waiting for a conversation only the start can make.
- * On one lane of their own, the continuations run in the order they came, each waiting for the
- * conversation without holding its start.
+ * The lane the start of a group's conversation runs in, apart from the lane every turn that
+ * continues the conversation runs in. A lane runs its deliveries in the order they were queued,
+ * so a start sharing the continuations' lane could be queued behind one routed while it was
+ * still being queued, which waits for a conversation only the start can make. Apart, the start
+ * runs whatever is queued for the conversation, and the continuations keep one order however
+ * they reach it: through the group's claim or through a watch the agent made.
  */
-function claimLane(user: string, conversationId: string): string {
-  return `group_${hash([user, conversationId])}`;
+function startLane(user: string, conversationId: string): string {
+  return `start_${hash([user, conversationId])}`;
 }
 
 /** Longest page address a claim stores, as the watch store bounds it. */
@@ -375,9 +375,9 @@ export function createRoute(deps: RouteDeps): Route {
 
   /**
    * Starts a new conversation with one event under a subscription. `into` is the id reserved
-   * for that conversation by the subscription's claim on the event's group: the run then shares
-   * the lane of the claim's conversation, so a later event of the group that continues it is
-   * dispatched after the turn that starts it.
+   * for that conversation by the subscription's claim on the event's group: the run then runs on
+   * the start lane of that conversation, apart from the turns that continue it, which wait for
+   * the conversation it makes.
    */
   const enqueue = async (
     subscription: Subscription,
@@ -428,7 +428,9 @@ export function createRoute(deps: RouteDeps): Route {
       // One lane per subscription and item: runs about one pull request start in order.
       const receipt = await deps.enqueue(envelope, {
         orderingKey:
-          into == null ? `event_${hash([subscription.id, key])}` : lane(subscription.user, into),
+          into == null
+            ? `event_${hash([subscription.id, key])}`
+            : startLane(subscription.user, into),
         ...gathered([key, subscription.revision], ms),
       });
       return receipt.replayed ? 'again' : 'fresh';
@@ -443,8 +445,8 @@ export function createRoute(deps: RouteDeps): Route {
    * Continues a watching conversation with one event, under the watch's subscription. The turn
    * is appended below the conversation's latest reply when it runs, so the parent here is only
    * a placeholder the continuation resolver replaces. One lane per conversation keeps its
-   * turns in order however many items it follows; a group's conversation is continued on a lane
-   * apart from its start, so no continuation can come before that start.
+   * turns in order however many items it follows, and whether a group's claim or a watch the
+   * agent made brought the event; a group's start runs on a lane apart, so none comes before it.
    */
   const continueWatch = async (
     watch: Watch,
@@ -480,10 +482,7 @@ export function createRoute(deps: RouteDeps): Route {
     });
     try {
       const receipt = await deps.enqueue(envelope, {
-        orderingKey:
-          watch.origin != null
-            ? claimLane(watch.user, watch.conversationId)
-            : lane(watch.user, watch.conversationId),
+        orderingKey: lane(watch.user, watch.conversationId),
         ...gathered([key, subscription.revision, watch.id], ms),
       });
       return !receipt.replayed;

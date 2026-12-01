@@ -664,9 +664,24 @@ describe('claim', () => {
     expect(await stored()).toHaveLength(1);
   });
 
-  it("renews a group's claim from its own chat without moving it to another subscription", async () => {
+  it("renews a group's claim in place under its own subscription", async () => {
     const mine = await watches.claim(claimDraft(), DAY, NOW);
-    // Another subscription's claim on the same pull request, in its own conversation.
+    const renewed = await as(TENANT_A, () =>
+      watches.add(owner, draft({ conversationId: mine.value.conversationId }), bounds()),
+    );
+    if (!renewed.ok) throw new Error('expected the watch to be renewed');
+    expect(renewed).toMatchObject({ created: false });
+    expect(renewed.value).toMatchObject({
+      id: mine.value.id,
+      subscription: 'sub_1',
+      origin: 'github_origin_1',
+      expiresAt: new Date(NOW.getTime() + 14 * DAY).toISOString(),
+    });
+  });
+
+  it('makes a claim renewed under another subscription that one’s watch, without a collision', async () => {
+    const mine = await watches.claim(claimDraft(), DAY, NOW);
+    // The other subscription holds its own claim on the same pull request, elsewhere.
     await watches.claim(claimDraft({ subscription: 'sub_2' }), DAY, NOW);
     const renewed = await as(TENANT_A, () =>
       watches.add(
@@ -675,10 +690,14 @@ describe('claim', () => {
         bounds(),
       ),
     );
-    expect(renewed).toMatchObject({ ok: true, created: false });
     if (!renewed.ok) throw new Error('expected the watch to be renewed');
-    expect(renewed.value).toMatchObject({ id: mine.value.id, subscription: 'sub_1' });
-    expect(renewed.value.expiresAt).toBe(new Date(NOW.getTime() + 14 * DAY).toISOString());
+    expect(renewed).toMatchObject({ created: false });
+    expect(renewed.value).toMatchObject({ id: mine.value.id, subscription: 'sub_2' });
+    expect(renewed.value).not.toHaveProperty('origin');
+    expect(renewed.value).not.toHaveProperty('pending');
+    // sub_1 has given the item up, so its next event claims afresh.
+    const again = await watches.claim(claimDraft({ origin: 'github_origin_9' }), DAY, NOW);
+    expect(again.won).toBe(true);
   });
 
   it('gives the claim already held to a second event, which starts nothing of its own', async () => {

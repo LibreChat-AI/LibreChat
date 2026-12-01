@@ -298,6 +298,34 @@ describe('a subscription that groups its runs into conversations', () => {
     expect(later).toEqual({ mode: 'continue', lane: early.lane });
   });
 
+  it('runs every turn continuing a grouped chat on one lane, whatever brought the event', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { group: { by: 'item' }, watch: true });
+    await route()(delivery(connection, review(42)));
+    const [start] = await queued();
+    const chat = conversationOf(start) as string;
+    // The agent in that chat follows another pull request as well.
+    const added = await watches.add(
+      OWNER,
+      {
+        conversationId: chat,
+        agentId: AGENT,
+        subscription: subscription.id,
+        connection: connection.id,
+        item: `github:pr:${REPOSITORY_ID}#43`,
+        label: 'example-org/widgets#43',
+      },
+      { max: 5, ttlMs: DAY },
+    );
+    expect(added.ok).toBe(true);
+    await route()(delivery(connection, suite(), 'b'));
+    await route()(delivery(connection, review(43), 'c'));
+    const [fire, claimed, watched] = await lanes();
+    expect([fire.mode, claimed.mode, watched.mode]).toEqual(['fire', 'continue', 'continue']);
+    expect(claimed.lane).toBe(watched.lane);
+    expect(fire.lane).not.toBe(claimed.lane);
+  });
+
   it('gives up a new claim when the event already started a chat whose claim is gone', async () => {
     const connection = await bind();
     await subscribe(connection, { group: { by: 'item' } });
