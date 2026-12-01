@@ -39,7 +39,7 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
       />
       {(data?.reason || isError) && (
         <div className="flex items-center justify-between gap-2 px-3 py-2">
-          <span role="status">{data?.reason && localize(playgroundReason(data.reason))}</span>
+          {data?.reason && <span>{localize(playgroundReason(data.reason))}</span>}
           {(isError || data?.reason === 'conversation_busy') && (
             <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
               {localize('com_ui_retry')}
