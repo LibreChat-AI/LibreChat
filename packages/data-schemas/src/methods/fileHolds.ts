@@ -14,7 +14,18 @@ export const UNHELD_CONTEXTS: string[] = [
 /** What references an upload: a holder that never ends has no `expiredAt`. */
 export type FileHolder = { expiredAt?: Date | null };
 
-/** Most times a hold that never ends reads the deadlines again after a concurrent change. */
+/** Most files one hold lookup carries, which bounds the size of Mongo's `$in` predicate. */
+const BATCH = 256;
+
+/**
+ * Most times a hold that never ends reads the deadlines again after a concurrent change. Like the
+ * other compare-and-set loops in this package it is a termination bound, not a tuning knob: it is
+ * only reached when another writer changes one file's deadline between every read and write of one
+ * call, which load alone does not produce, so raising it changes nothing a deployment could see and
+ * lowering it only fails that case sooner. It stays a constant rather than a `configSchema` field
+ * because every persistence method that holds would otherwise need the app config passed in, only
+ * to tune a loop that runs once in practice.
+ */
 const SETTLE = 8;
 
 /**
@@ -43,18 +54,31 @@ export async function holdFiles(
   const unique = [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))];
   if (unique.length === 0 || !mongoose.isObjectIdOrHexString(scope.user)) return 0;
   const File = mongoose.models.File as Model<IMongoFile>;
-  const base = {
-    user: scope.user,
-    tenantId: scope.tenantId ?? null,
-    file_id: { $in: unique },
-    context: { $nin: UNHELD_CONTEXTS },
-    trashedAt: null,
-    'storageOperations.deleting': { $exists: false },
-    'storageOperations.deletionPending': { $ne: true },
-  };
   const options = { timestamps: false as const, session };
   const until = holder.expiredAt;
-  if (until == null) {
+  const hold = async (batch: string[]): Promise<number> => {
+    const base = {
+      user: scope.user,
+      tenantId: scope.tenantId ?? null,
+      file_id: { $in: batch },
+      context: { $nin: UNHELD_CONTEXTS },
+      trashedAt: null,
+      'storageOperations.deleting': { $exists: false },
+      'storageOperations.deletionPending': { $ne: true },
+    };
+    if (until != null) {
+      const dated = await File.updateMany(
+        { ...base, expiredAt: { $ne: null, $lt: until } },
+        { $set: { expiredAt: until } },
+        options,
+      );
+      const held = await File.updateMany(
+        { ...base, expiredAt: null, retentionHold: { $ne: null, $lt: until } },
+        { $max: { retentionHold: until } },
+        options,
+      );
+      return dated.modifiedCount + held.modifiedCount;
+    }
     /**
      * The deadline has to be read to be copied into the mark, so each write is guarded on the value
      * that was read. A concurrent hold can raise it in between and leave the guard unmatched, so
@@ -67,6 +91,7 @@ export async function holdFiles(
         .session(session ?? null)
         .lean<Pick<IMongoFile, '_id' | 'expiredAt'>[]>();
       if (dated.length === 0) return changed;
+      let settled = true;
       for (const [time, group] of bucket(dated, (file) => file.expiredAt?.getTime() ?? 0)) {
         const deadline = new Date(time);
         const result = await File.updateMany(
@@ -75,19 +100,15 @@ export async function holdFiles(
           options,
         );
         changed += result.modifiedCount;
+        if (result.modifiedCount < group.length) settled = false;
       }
+      if (settled) return changed;
     }
     throw new Error('File holds did not settle: the deadlines kept changing');
+  };
+  let changed = 0;
+  for (let start = 0; start < unique.length; start += BATCH) {
+    changed += await hold(unique.slice(start, start + BATCH));
   }
-  const dated = await File.updateMany(
-    { ...base, expiredAt: { $ne: null, $lt: until } },
-    { $set: { expiredAt: until } },
-    options,
-  );
-  const held = await File.updateMany(
-    { ...base, expiredAt: null, retentionHold: { $ne: null, $lt: until } },
-    { $max: { retentionHold: until } },
-    options,
-  );
-  return dated.modifiedCount + held.modifiedCount;
+  return changed;
 }

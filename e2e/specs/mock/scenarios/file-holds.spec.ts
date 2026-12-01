@@ -88,6 +88,10 @@ test.describe('uploads held by what references them', () => {
     expectPassed('permanent-hold-survives-a-concurrent-deadline-raise');
   });
 
+  test('a long list of uploads is held in batches @scenario:large-hold-reads-the-uploads-in-batches', () => {
+    expectPassed('large-hold-reads-the-uploads-in-batches');
+  });
+
   test('an upload that expired but was not swept yet is kept by a later hold @scenario:attach-after-expiry-before-the-sweep-keeps-the-upload', () => {
     expectPassed('attach-after-expiry-before-the-sweep-keeps-the-upload');
   });

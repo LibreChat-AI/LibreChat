@@ -126,6 +126,35 @@ describe('a holder that never ends', () => {
     expect(await state(file)).toEqual({ expiredAt: null, retentionHold: raised });
   });
 
+  it('holds a long list in batches and reads each batch once @scenario:large-hold-reads-the-uploads-in-batches', async () => {
+    const early = new Date(Date.now() + DAY);
+    const ids = Array.from({ length: 600 }, () => randomUUID());
+    await File.insertMany(
+      ids.map((file_id) => ({
+        user,
+        file_id,
+        context: 'message_attachment',
+        filename: 'upload',
+        filepath: 'upload.txt',
+        type: 'text/plain',
+        bytes: 1,
+        expiredAt: early,
+      })),
+    );
+    const find = jest.spyOn(File, 'find');
+
+    expect(await hold(ids, permanent)).toBe(600);
+
+    expect(find).toHaveBeenCalledTimes(3);
+    const lookups = find.mock.calls as unknown as Array<[{ file_id: { $in: string[] } }]>;
+    for (const [filter] of lookups) {
+      expect(filter.file_id.$in.length).toBeLessThanOrEqual(256);
+    }
+    expect(
+      await File.countDocuments({ file_id: { $in: ids }, expiredAt: null, retentionHold: early }),
+    ).toBe(600);
+  });
+
   it('fails instead of leaving a file unprotected when its deadline never stops changing', async () => {
     const file = await upload({ expiredAt: new Date(Date.now() + DAY) });
     const updateMany = File.updateMany.bind(File);
