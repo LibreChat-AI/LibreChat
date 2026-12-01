@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Workflow } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   Tabs,
   Alert,
   Button,
-  Spinner,
   TabsList,
+  Skeleton,
   Dropdown,
   TabsContent,
   TabsTrigger,
@@ -18,6 +19,7 @@ import type {
   TSchedule,
   TScheduleRunEntry,
 } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import {
   useEventConnections,
   useEventSetupAccess,
@@ -31,6 +33,8 @@ import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import ScheduleCard from '~/components/SidePanel/Schedules/ScheduleCard';
 import EventCard from '~/components/SidePanel/Agents/Events/EventCard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { sourceLabels } from '~/components/Events/Provider';
 import Connections from '~/components/Events/Connections';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
@@ -49,10 +53,53 @@ function isTab(value: string | null): value is Tab {
 function Loading() {
   const localize = useLocalize();
   return (
-    <p role="status" className="text-text-secondary flex items-center gap-2 text-sm">
-      <Spinner className="size-4" />
-      <span>{localize('com_ui_loading')}</span>
-    </p>
+    <div role="status" aria-label={localize('com_ui_loading')} className="flex flex-col gap-3">
+      {Array.from({ length: 3 }, (_, index) => (
+        <div key={index} className="bg-surface-secondary flex flex-col gap-2 rounded-2xl p-4">
+          <Skeleton className="h-4 w-1/3" />
+          <Skeleton className="h-9 w-full" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A titled panel, drawn as the Projects page draws its sections. */
+function Panel({
+  title,
+  action,
+  children,
+}: {
+  title?: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="border-border-light bg-surface-secondary flex min-w-0 flex-col rounded-2xl border p-4">
+      {(title != null || action != null) && (
+        <div className="mb-3 flex min-h-8 items-center justify-between gap-2">
+          {title != null && <h2 className="text-text-primary text-sm font-semibold">{title}</h2>}
+          {action}
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
+
+/** An empty tab, drawn as the Projects page draws having no project. */
+function Empty({ title, note, action }: { title: string; note?: string; action?: ReactNode }) {
+  return (
+    <div className="bg-surface-secondary flex flex-col items-center justify-center rounded-2xl px-6 py-16 text-center">
+      <span className="bg-surface-tertiary text-text-secondary flex size-14 items-center justify-center rounded-2xl">
+        <Workflow className="size-7" aria-hidden="true" />
+      </span>
+      <h3 className="text-text-primary mt-4 text-base font-semibold text-balance">{title}</h3>
+      {note != null && (
+        <p className="text-text-secondary mt-1 max-w-sm text-sm text-pretty">{note}</p>
+      )}
+      {action != null && <div className="mt-5">{action}</div>}
+    </div>
   );
 }
 
@@ -99,15 +146,12 @@ export function scheduleActivity(
 function Automations({
   focus,
   nameOf,
-  pickable,
   canSchedules,
   canEvents,
   canChangeEvents,
 }: {
   focus?: string;
   nameOf: (agentId: string) => string | undefined;
-  /** Every agent the caller can reach, for a new automation: not only those with one already. */
-  pickable: { id: string; name: string }[];
   canSchedules: boolean;
   canEvents: boolean;
   /** Whether the caller may change a subscription: switch it, edit it, allow its tools. */
@@ -173,45 +217,49 @@ function Automations({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Create agents={pickable} />
-        <Dropdown
-          value={agent}
-          onChange={setAgent}
-          ariaLabel={localize('com_ui_automations_filter_agent')}
-          testId="automations-filter-agent"
-          options={[
-            { value: 'all', label: localize('com_ui_automations_all_agents') },
-            ...agents.map((id) => ({ value: id, label: nameOf(id) ?? id })),
-          ]}
-        />
-        <Dropdown
-          value={trigger}
-          onChange={setTrigger}
-          ariaLabel={localize('com_ui_automations_filter_trigger')}
-          testId="automations-filter-trigger"
-          options={[
-            { value: 'all', label: localize('com_ui_automations_all_triggers') },
-            ...kinds.map((kind) => ({
-              value: kind,
-              label:
-                kind === 'schedule'
-                  ? localize('com_ui_automations_trigger_schedule')
-                  : localize(sourceLabels[kind as keyof typeof sourceLabels]),
-            })),
-          ]}
-        />
-        <Dropdown
-          value={state}
-          onChange={(value) => setState(value as State)}
-          ariaLabel={localize('com_ui_automations_filter_state')}
-          testId="automations-filter-state"
-          options={[
-            { value: 'all', label: localize('com_ui_automations_all_states') },
-            { value: 'on', label: localize('com_ui_automations_state_on') },
-            { value: 'off', label: localize('com_ui_automations_state_off') },
-          ]}
-        />
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+        <h2 className="text-text-primary text-sm font-medium">
+          {localize('com_ui_automations_yours')}
+        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <Dropdown
+            value={agent}
+            onChange={setAgent}
+            ariaLabel={localize('com_ui_automations_filter_agent')}
+            testId="automations-filter-agent"
+            options={[
+              { value: 'all', label: localize('com_ui_automations_all_agents') },
+              ...agents.map((id) => ({ value: id, label: nameOf(id) ?? id })),
+            ]}
+          />
+          <Dropdown
+            value={trigger}
+            onChange={setTrigger}
+            ariaLabel={localize('com_ui_automations_filter_trigger')}
+            testId="automations-filter-trigger"
+            options={[
+              { value: 'all', label: localize('com_ui_automations_all_triggers') },
+              ...kinds.map((kind) => ({
+                value: kind,
+                label:
+                  kind === 'schedule'
+                    ? localize('com_ui_automations_trigger_schedule')
+                    : localize(sourceLabels[kind as keyof typeof sourceLabels]),
+              })),
+            ]}
+          />
+          <Dropdown
+            value={state}
+            onChange={(value) => setState(value as State)}
+            ariaLabel={localize('com_ui_automations_filter_state')}
+            testId="automations-filter-state"
+            options={[
+              { value: 'all', label: localize('com_ui_automations_all_states') },
+              { value: 'on', label: localize('com_ui_automations_state_on') },
+              { value: 'off', label: localize('com_ui_automations_state_off') },
+            ]}
+          />
+        </div>
       </div>
       {canEvents && listed.data?.recorded === false && (
         <Alert variant="warning">{localize('com_ui_events_not_recorded')}</Alert>
@@ -228,18 +276,20 @@ function Automations({
           }}
         />
       )}
-      {!failed && agents.length === 0 && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_automations_empty')}</p>
-      )}
+      {!failed && agents.length === 0 && <Empty title={localize('com_ui_automations_empty')} />}
       {!failed && agents.length > 0 && shownAgents.length === 0 && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_automations_none_match')}</p>
+        <Empty title={localize('com_ui_automations_none_match')} />
       )}
       {shownAgents.length > 0 &&
         shownAgents.map((agentId) => (
-          <section key={agentId} aria-labelledby={`automations-agent-${agentId}`}>
+          <section
+            key={agentId}
+            aria-labelledby={`automations-agent-${agentId}`}
+            className="border-border-light bg-surface-secondary flex min-w-0 flex-col rounded-2xl border p-3"
+          >
             <h2
               id={`automations-agent-${agentId}`}
-              className="text-text-primary mb-1 text-sm font-semibold"
+              className="text-text-primary mb-2 px-1 text-sm font-semibold"
             >
               {nameOf(agentId) ?? agentId}
             </h2>
@@ -323,13 +373,15 @@ function Activity({
     );
   }
   return (
-    <ActivityFeed
-      scope="mine"
-      nameOf={nameOf}
-      enabled={canEvents}
-      extra={scheduleRuns}
-      more={canSchedules ? history : undefined}
-    />
+    <Panel title={localize('com_ui_automations_recent_activity')}>
+      <ActivityFeed
+        scope="mine"
+        nameOf={nameOf}
+        enabled={canEvents}
+        extra={scheduleRuns}
+        more={canSchedules ? history : undefined}
+      />
+    </Panel>
   );
 }
 
@@ -345,10 +397,16 @@ function Setup({
     return <Failed busy={access.isFetching} onRetry={() => void access.refetch()} />;
   }
   return (
-    <div className="flex flex-col gap-6">
-      <Connections access={access.data} />
-      <Sources access={access.data} />
-      <Letters access={access.data} hour12={hour12} />
+    <div className="flex flex-col gap-4">
+      <Panel>
+        <Connections access={access.data} />
+      </Panel>
+      <Panel>
+        <Sources access={access.data} />
+      </Panel>
+      <Panel>
+        <Letters access={access.data} hour12={hour12} />
+      </Panel>
     </div>
   );
 }
@@ -362,6 +420,7 @@ function Setup({
 export default function AutomationsBody() {
   const localize = useLocalize();
   const hour12 = useClockFormat();
+  const isSmallScreen = useDrawerViewport();
   const { isAuthenticated } = useAuthContext();
   const [params, setParams] = useSearchParams();
   const { data: startupConfig } = useGetStartupConfig();
@@ -400,56 +459,83 @@ export default function AutomationsBody() {
   const history = useScheduleRunHistory(canSchedules && tab === 'activity' && focus == null);
 
   return (
-    <Tabs
-      value={tab}
-      onValueChange={(value) => setParams(value === 'automations' ? {} : { tab: value })}
-    >
-      <TabsList aria-label={localize('com_ui_automations')} className="flex-wrap">
-        <TabsTrigger value="automations">{localize('com_ui_automations')}</TabsTrigger>
-        <TabsTrigger value="activity">{localize('com_ui_events_activity')}</TabsTrigger>
-        {setup && (
-          <TabsTrigger value="connections">{localize('com_ui_events_connections')}</TabsTrigger>
-        )}
-        {manage && (
-          <TabsTrigger value="all">{localize('com_ui_automations_all_activity')}</TabsTrigger>
-        )}
-      </TabsList>
-      <TabsContent value="automations">
-        <Automations
-          focus={focus}
-          nameOf={nameOf}
-          pickable={pickable}
-          canSchedules={canSchedules}
-          canEvents={canEvents}
-          canChangeEvents={canChangeEvents}
-        />
-      </TabsContent>
-      <TabsContent value="activity">
-        {focus != null ? (
-          <ActivityList id={focus} />
-        ) : (
-          <Activity
-            schedules={schedules}
-            history={history}
-            canSchedules={canSchedules}
-            canEvents={canEvents}
-            nameOf={nameOf}
-          />
-        )}
-      </TabsContent>
-      {setup && (
-        <TabsContent value="connections">
-          <Setup access={access} hour12={hour12} />
-        </TabsContent>
-      )}
-      {manage && (
-        <TabsContent value="all">
-          <p className="text-text-secondary mb-2 text-sm">
-            {localize('com_ui_automations_all_activity_note')}
+    <main className="bg-surface-primary-alt text-text-primary flex h-full min-h-0 flex-col overflow-auto">
+      <Tabs
+        value={tab}
+        onValueChange={(value) => setParams(value === 'automations' ? {} : { tab: value })}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <header className="border-border-light bg-surface-primary-alt sticky top-0 z-10 border-b">
+          <div className="flex min-h-14 w-full flex-wrap items-center gap-3 px-4 py-2.5 md:flex-nowrap md:px-6">
+            {isSmallScreen ? <OpenSidebar className="size-9 shrink-0" /> : null}
+            <h1 className="text-text-primary shrink-0 text-base font-semibold">
+              {localize('com_ui_automations')}
+            </h1>
+            <TabsList
+              aria-label={localize('com_ui_automations')}
+              className="order-last w-full flex-wrap justify-start md:order-none md:w-auto"
+            >
+              <TabsTrigger value="automations">{localize('com_ui_automations')}</TabsTrigger>
+              <TabsTrigger value="activity">{localize('com_ui_events_activity')}</TabsTrigger>
+              {setup && (
+                <TabsTrigger value="connections">
+                  {localize('com_ui_events_connections')}
+                </TabsTrigger>
+              )}
+              {manage && (
+                <TabsTrigger value="all">{localize('com_ui_automations_all_activity')}</TabsTrigger>
+              )}
+            </TabsList>
+            <div className="ms-auto flex shrink-0 items-center gap-2">
+              <Create agents={pickable} />
+            </div>
+          </div>
+        </header>
+        <div className="flex w-full flex-1 flex-col px-4 pt-3 pb-10 md:px-6 md:pt-4">
+          <p className="text-text-secondary mb-4 max-w-3xl text-sm text-pretty">
+            {localize('com_ui_automations_description')}
           </p>
-          <ActivityFeed scope="tenant" nameOf={nameOf} />
-        </TabsContent>
-      )}
-    </Tabs>
+          <TabsContent value="automations" flush>
+            <Automations
+              focus={focus}
+              nameOf={nameOf}
+              canSchedules={canSchedules}
+              canEvents={canEvents}
+              canChangeEvents={canChangeEvents}
+            />
+          </TabsContent>
+          <TabsContent value="activity" flush>
+            {focus != null ? (
+              <Panel>
+                <ActivityList id={focus} />
+              </Panel>
+            ) : (
+              <Activity
+                schedules={schedules}
+                history={history}
+                canSchedules={canSchedules}
+                canEvents={canEvents}
+                nameOf={nameOf}
+              />
+            )}
+          </TabsContent>
+          {setup && (
+            <TabsContent value="connections" flush>
+              <Setup access={access} hour12={hour12} />
+            </TabsContent>
+          )}
+          {manage && (
+            <TabsContent value="all" flush>
+              <Panel title={localize('com_ui_automations_all_activity')}>
+                <p className="text-text-secondary mb-2 text-sm">
+                  {localize('com_ui_automations_all_activity_note')}
+                </p>
+                <ActivityFeed scope="tenant" nameOf={nameOf} />
+              </Panel>
+            </TabsContent>
+          )}
+        </div>
+      </Tabs>
+    </main>
   );
 }
