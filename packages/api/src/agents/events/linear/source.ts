@@ -15,6 +15,30 @@ const USER_TTL_MS = 300_000;
  * longer between tries of an install that keeps failing.
  */
 const MOST_DOUBLINGS = 5;
+/**
+ * How long the same refresh token can still recover the tokens a refresh issued when its answer
+ * was lost. Linear's OAuth guide (https://linear.app/developers/oauth-2-0-authentication): "If
+ * a refresh succeeds but its response is lost, retry with the same refresh token within 30
+ * minutes of the original successful refresh to recover the replacement credentials. Retrying
+ * does not extend this window."
+ */
+export const RECOVERY_MS = 30 * 60_000;
+/**
+ * How soon a renewal whose outcome was lost is tried again, with the same refresh token, by a
+ * pass the renewer runs for it whatever the interval: well inside `RECOVERY_MS`, so up to five
+ * tries land in the window. No doubling.
+ */
+export const RECOVERY_RETRY_MS = 5 * 60_000;
+/** The waits before one renewal is asked again within the call when its outcome was lost. */
+export const AGAIN_MS: readonly number[] = [2_000, 5_000];
+/**
+ * Installs in a row whose renewal outcome was lost after which a pass asks no more: Linear is
+ * likely unreachable, and the installs not yet asked still hold a refresh token nothing spent.
+ * Only the first lost renewal of a pass is asked again within the call, so with Linear down a
+ * pass takes at most five request timeouts and seven seconds of waits, and at worst (limit + 2)
+ * timeouts and seven seconds.
+ */
+const STALLED = 3;
 
 /**
  * Linear as a deployment with these settings can ask it. One application serves every tenant,
@@ -85,7 +109,7 @@ export function openLinear(settings: LinearSettings, deps: SourceDeps): Source {
         typeof occurrence.actor?.id === 'string' ? occurrence.actor.id.toLowerCase() : '';
       return ids.includes(actor) || (user != null && occurrence.author === user);
     },
-    renew: renewing(app, store, now),
+    renew: renewing(app, store, now, deps.sleep ?? wait),
   };
 }
 
@@ -142,32 +166,61 @@ export function retryTime(
   return new Date(Math.max(now + 1, Math.min(now + wait, lapses - intervalMs)));
 }
 
+const wait = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms).unref?.();
+  });
+
+/**
+ * How one renewal ended: saved, refused by Linear in so many words (or not saved because
+ * another renewal saved first), or `lost`: the request may have reached Linear, which may then
+ * have replaced the tokens, and no answer said so (no reply, a timeout, a server error, or a
+ * reply that does not read).
+ */
+type Outcome = 'renewed' | 'refused' | 'lost';
+
 /**
  * Refreshes the tokens of the workspaces whose access token lapses before the time asked about.
  * A refresh token works once, so a pass already under way in this process is joined rather
  * than started again, and a renewal is saved only while the stored refresh token is still the
- * one spent. A refusal or an outage puts that workspace off by `retryTime`. Only counts and
- * codes are logged.
+ * one spent. Only counts and codes are logged.
+ *
+ * A refusal puts the workspace off by `retryTime`. A lost outcome is different: Linear lets the
+ * same refresh token recover what a lost refresh issued for `RECOVERY_MS`, so it is asked again
+ * within the call after the `AGAIN_MS` waits, then every `RECOVERY_RETRY_MS` by a pass the
+ * renewer runs for it, while that still lands inside the window counted from the first lost
+ * try. Past the window, the token is put off by `retryTime` like a refusal. If Linear had
+ * replaced the tokens, it then refuses the token and the workspace has to be connected again;
+ * if the request never reached Linear, the token still works.
  */
-function renewing(app: LinearApp, store: Credentials, now: () => number) {
+function renewing(
+  app: LinearApp,
+  store: Credentials,
+  now: () => number,
+  sleep: (ms: number) => Promise<void>,
+) {
   let running: Promise<Renewal> | undefined;
 
-  async function one(id: string): Promise<boolean> {
+  async function one(id: string, waits: readonly number[]): Promise<Outcome> {
     const before = await store.credentials({ id });
-    if (before == null) return false;
+    if (before == null) return 'refused';
     let reply: Awaited<ReturnType<LinearApp['refresh']>>;
-    try {
-      reply = await app.refresh(before.refresh);
-    } catch (error) {
-      if (error instanceof LinearError) {
-        logger.warn(`[events] a Linear token renewal failed: ${error.code}`);
-        return false;
+    for (let tried = 0; ; tried += 1) {
+      try {
+        reply = await app.refresh(before.refresh);
+        break;
+      } catch (error) {
+        if (!(error instanceof LinearError)) throw error;
+        if (tried >= waits.length) {
+          logger.warn(`[events] a Linear token renewal was lost: ${error.code}`);
+          return 'lost';
+        }
+        await sleep(waits[tried]);
       }
-      throw error;
     }
     if (!reply.ok) {
       logger.warn(`[events] a Linear token renewal was refused: ${reply.error.code}`);
-      return false;
+      return 'refused';
     }
     const next: HeldCredentials = {
       ...reply.value,
@@ -175,18 +228,35 @@ function renewing(app: LinearApp, store: Credentials, now: () => number) {
       ...(before.user != null && { user: before.user }),
     };
     const saved = await store.renew(id, before.refresh, next);
-    return saved.ok;
+    return saved.ok ? 'renewed' : 'refused';
   }
 
   async function pass({ before, intervalMs, limit }: Renewing): Promise<Renewal> {
     const lapsing = await store.lapsing('linear', before, limit, new Date(now()));
     const renewal: Renewal = { renewed: 0, failed: 0 };
-    for (const { id, expiresAt, failures } of lapsing) {
-      if (await one(id)) {
+    let stalled = 0;
+    let retried = false;
+    for (const { id, expiresAt, failures, lostAt } of lapsing) {
+      if (stalled >= STALLED) break;
+      const sent = now();
+      const outcome = await one(id, retried ? [] : AGAIN_MS);
+      retried ||= outcome === 'lost';
+      if (outcome === 'renewed') {
         renewal.renewed += 1;
+        stalled = 0;
         continue;
       }
       renewal.failed += 1;
+      stalled = outcome === 'lost' ? stalled + 1 : 0;
+      const first = lostAt?.getTime() ?? sent;
+      const retry = now() + RECOVERY_RETRY_MS;
+      if (outcome === 'lost' && retry < first + RECOVERY_MS) {
+        await store.defer(id, new Date(retry), new Date(first));
+        if (renewal.soonest == null || retry < renewal.soonest.getTime()) {
+          renewal.soonest = new Date(retry);
+        }
+        continue;
+      }
       await store.defer(id, retryTime(now(), intervalMs, failures + 1, expiresAt));
     }
     return renewal;

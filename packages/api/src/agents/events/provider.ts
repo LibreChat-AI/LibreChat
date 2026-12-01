@@ -291,6 +291,11 @@ export interface Renewal {
   renewed: number;
   /** Installs whose renewal was refused or failed; each is tried again on a later pass. */
   failed: number;
+  /**
+   * The soonest a renewal must be tried again sooner than the next pass would come, such as
+   * one whose outcome was lost while the provider still lets the same token recover it.
+   */
+  soonest?: Date;
 }
 
 /** What a provider's own client is built with. */
@@ -304,6 +309,8 @@ export interface SourceDeps {
   credentials?: Credentials;
   /** Unix time in milliseconds; the system clock when omitted. */
   now?: () => number;
+  /** How a provider waits before asking again within one call; a timer when omitted. */
+  sleep?: (ms: number) => Promise<void>;
   /**
    * The connection an address names and the secrets a delivery to it may be signed with, in
    * the clear, whichever tenant holds it; `null` when nothing is known by that id. For a

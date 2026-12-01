@@ -12,12 +12,16 @@ const FIRST_MS = 60_000;
  * last four passes before it lapses, so one failed pass, or two, still leaves time.
  */
 const AHEAD = 4;
+/** The least time between passes when a provider asks for one sooner than the interval. */
+const SOONEST_MS = 30_000;
 
 export interface RenewPass {
   /** Per provider that renews tokens, by its title. */
   renewed: number;
   failed: number;
   end: 'done' | 'follower' | 'off';
+  /** The soonest a provider asked to be tried again, when sooner than the next pass. */
+  soonest?: Date;
 }
 
 export interface Renewer {
@@ -86,6 +90,9 @@ export function createRenewer(deps: RenewerDeps): Renewer {
       });
       total.renewed += done.renewed;
       total.failed += done.failed;
+      if (done.soonest != null && (total.soonest == null || done.soonest < total.soonest)) {
+        total.soonest = done.soonest;
+      }
       if (done.failed > 0) {
         logger.warn(`[events] ${title} tokens: ${done.renewed} renewed, ${done.failed} failed`);
       }
@@ -93,20 +100,31 @@ export function createRenewer(deps: RenewerDeps): Renewer {
     return total;
   }
 
+  /**
+   * The wait before the next pass: the interval, or sooner when a provider asked for a try
+   * before then, as a renewal whose outcome was lost does, but never under `SOONEST_MS`.
+   */
+  function next(done: RenewPass | undefined, intervalMs: number): number {
+    if (done?.soonest == null) return intervalMs;
+    return Math.min(intervalMs, Math.max(SOONEST_MS, done.soonest.getTime() - now()));
+  }
+
   function arm(wait: number, intervalMs: number): void {
     if (stopped) return;
     timer = setTimeout(() => {
       running = pass()
         .then(
-          () => undefined,
-          (error: unknown) =>
+          (done) => done,
+          (error: unknown) => {
             logger.error('[events] token renewal pass failed', {
               error: error instanceof Error ? error.name : 'unknown',
-            }),
+            });
+            return undefined;
+          },
         )
-        .finally(() => {
+        .then((done) => {
           running = undefined;
-          arm(intervalMs, intervalMs);
+          arm(next(done, intervalMs), intervalMs);
         });
     }, wait);
     timer.unref?.();

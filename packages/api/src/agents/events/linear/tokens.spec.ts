@@ -46,14 +46,20 @@ let connectionId: string;
  * new pair for the refresh token it was given, `Member` says whether a user is a full member,
  * and `Identify` answers for the workspace while its token is accepted.
  */
-function linearHost(options: { revoked?: boolean; refused?: string[] } = {}) {
+function linearHost(options: { revoked?: boolean; refused?: string[]; lose?: number } = {}) {
   const refreshed: string[] = [];
   let issued = 0;
+  /** How many refresh requests are still to fail with no answer that says what happened. */
+  let losing = options.lose ?? 0;
   const fetch = jest.fn(async (url: string, init?: RequestInit) => {
     const body = typeof init?.body === 'string' ? init.body : '';
     if (url.endsWith('/oauth/token')) {
       const refresh = new URLSearchParams(body).get('refresh_token') ?? '';
       refreshed.push(refresh);
+      if (losing > 0) {
+        losing -= 1;
+        return Response.json({}, { status: 503 });
+      }
       if (options.refused?.includes(refresh)) {
         return Response.json({ error: 'invalid_grant' }, { status: 400 });
       }
@@ -284,8 +290,11 @@ describe('an install change in a Linear workspace', () => {
 describe("renewing a Linear workspace's tokens", () => {
   const INTERVAL = 900_000;
   let clock = SENT_AT;
+  /** The waits a renewal asked for within one call; none is really waited. */
+  let slept: number[] = [];
   beforeEach(() => {
     clock = SENT_AT;
+    slept = [];
   });
 
   const renewer = (host: ReturnType<typeof linearHost>, leads = true, maxPerPass?: number) =>
@@ -310,6 +319,9 @@ describe("renewing a Linear workspace's tokens", () => {
         fetch: host.fetch,
         credentials: connections,
         now: () => clock,
+        sleep: async (ms) => {
+          slept.push(ms);
+        },
       }),
       leads: async () => leads,
       now: () => clock,
@@ -426,6 +438,98 @@ describe("renewing a Linear workspace's tokens", () => {
     clock += INTERVAL;
     expect(await job.pass()).toMatchObject({ failed: 1 });
     expect(host.refreshed).toEqual([REFRESH, REFRESH]);
+  });
+
+  describe('when Linear may have replaced the tokens but its answer was lost', () => {
+    const MINUTE = 60_000;
+    /** Lapses 3.9 passes out: chosen by the first pass, and a backoff would wait 30 minutes. */
+    const lapses = () => new Date(SENT_AT + 3.9 * INTERVAL);
+
+    it('asks again with the same refresh token within the call, and saves what it recovers', async () => {
+      await connections.grant(connectionId, held({ expiresAt: lapses() }));
+      const host = linearHost({ lose: 2 });
+      const done = await renewer(host).pass();
+      expect(done).toEqual({ renewed: 1, failed: 0, end: 'done' });
+      expect(host.refreshed).toEqual([REFRESH, REFRESH, REFRESH]);
+      expect(slept).toEqual([2_000, 5_000]);
+      expect((await connections.credentials({ id: connectionId }))?.refresh).toBe(
+        `lin_refresh_${'1'.repeat(40)}`,
+      );
+    });
+
+    it('tries the same refresh token again minutes later, not passes later, and saves the recovery', async () => {
+      await connections.grant(connectionId, held({ expiresAt: lapses() }));
+      const host = linearHost({ lose: 3 });
+      const job = renewer(host);
+      const first = await job.pass();
+      expect(first).toMatchObject({ renewed: 0, failed: 1 });
+      expect(first.soonest).toEqual(new Date(SENT_AT + 5 * MINUTE));
+      // A pass at the same moment asks nothing; the one the renewer runs five minutes on does.
+      expect(await job.pass()).toMatchObject({ renewed: 0, failed: 0 });
+      clock += 5 * MINUTE;
+      expect(await job.pass()).toMatchObject({ renewed: 1, failed: 0 });
+      expect(host.refreshed).toEqual([REFRESH, REFRESH, REFRESH, REFRESH]);
+      expect((await connections.credentials({ id: connectionId }))?.refresh).toBe(
+        `lin_refresh_${'1'.repeat(40)}`,
+      );
+    });
+
+    it('still backs off from a refusal, with nothing to run sooner', async () => {
+      await connections.grant(connectionId, held({ expiresAt: lapses() }));
+      const host = linearHost({ refused: [REFRESH] });
+      const job = renewer(host);
+      const first = await job.pass();
+      expect(first).toMatchObject({ renewed: 0, failed: 1 });
+      expect(first.soonest).toBeUndefined();
+      expect(slept).toEqual([]);
+      clock += 5 * MINUTE;
+      expect(await job.pass()).toMatchObject({ failed: 0 });
+      expect(host.refreshed).toEqual([REFRESH]);
+    });
+
+    it('stops trying every few minutes once the window has passed, and backs off as for a refusal', async () => {
+      await connections.grant(connectionId, held({ expiresAt: lapses() }));
+      const host = linearHost({ lose: 1_000 });
+      const job = renewer(host);
+      // Tries at 0, 5, 10, 15 and 20 minutes are each followed by one five minutes on.
+      for (let minute = 0; minute <= 20; minute += 5) {
+        clock = SENT_AT + minute * MINUTE;
+        expect((await job.pass()).soonest).toEqual(new Date(clock + 5 * MINUTE));
+      }
+      // At 25 minutes a try five minutes on would fall outside the 30 that Linear allows.
+      clock = SENT_AT + 25 * MINUTE;
+      const last = await job.pass();
+      expect(last).toMatchObject({ failed: 1 });
+      expect(last.soonest).toBeUndefined();
+      const asked = host.refreshed.length;
+      clock = SENT_AT + 30 * MINUTE;
+      expect(await job.pass()).toMatchObject({ renewed: 0, failed: 0 });
+      expect(host.refreshed).toHaveLength(asked);
+      // The backoff still ends an interval before the token lapses, where the token is asked
+      // again: Linear refuses it if it had replaced the tokens, and honours it if it had not.
+      clock = lapses().getTime() - INTERVAL;
+      expect(await job.pass()).toMatchObject({ failed: 1 });
+      expect(host.refreshed.length).toBeGreaterThan(asked);
+    });
+
+    it('asks no more installs in a pass after three lost in a row, leaving the rest unspent', async () => {
+      await connections.grant(connectionId, held({ expiresAt: lapses() }));
+      const others = ['2', '3', '4'].map((n) => `${REFRESH}_${n}`);
+      for (const [index, refresh] of others.entries()) {
+        await another(
+          `f3d2c1b0-0000-4000-8000-00000000001${index}`,
+          held({ refresh, expiresAt: new Date(lapses().getTime() + (index + 1) * 10_000) }),
+        );
+      }
+      const host = linearHost({ lose: 1_000 });
+      const job = renewer(host);
+      expect(await job.pass()).toMatchObject({ renewed: 0, failed: 3 });
+      // Only the first is asked again within the call; the fourth is not asked at all.
+      expect(host.refreshed).toEqual([REFRESH, REFRESH, REFRESH, others[0], others[1]]);
+      expect(slept).toEqual([2_000, 5_000]);
+      expect(await job.pass()).toMatchObject({ failed: 1 });
+      expect(host.refreshed.slice(5)).toEqual([others[2], others[2], others[2]]);
+    });
   });
 });
 

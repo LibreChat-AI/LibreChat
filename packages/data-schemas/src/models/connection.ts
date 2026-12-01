@@ -60,6 +60,12 @@ export interface StoredCredentials {
   retryAt?: Date;
   /** Renewals in a row that failed since the tokens were last saved; it times the next try. */
   failures?: number;
+  /**
+   * When the first of the renewals in a row whose outcome was lost was sent: the request may
+   * have reached the provider and replaced the tokens. A provider that lets the same refresh
+   * token recover them for a while after (Linear: 30 minutes) times its tries from it.
+   */
+  lostAt?: Date;
 }
 
 export function createAgentEventConnectionModel(
@@ -109,6 +115,7 @@ export function createAgentEventConnectionModel(
             user: String,
             retryAt: Date,
             failures: { type: Number, min: 0 },
+            lostAt: Date,
           },
           { _id: false },
         ),

@@ -256,15 +256,30 @@ describe('an install whose renewal failed', () => {
     expect(await failures()).toEqual([2]);
   });
 
+  it('keeps the first of a run of lost outcomes, apart from the failure count', async () => {
+    const connection = await linear();
+    await as('tenant-a', () => connections.grant(connection.id, pair({ expiresAt: at(9) })));
+    const row = async () => (await connections.lapsing('linear', at(13), 10, at(23)))[0];
+    expect(await connections.defer(connection.id, at(10), at(8))).toBe(true);
+    expect(await connections.defer(connection.id, at(11), at(9))).toBe(true);
+    expect(await row()).toMatchObject({ failures: 0, lostAt: at(8) });
+    // A refusal counts as a failure and ends the run.
+    expect(await connections.defer(connection.id, at(12))).toBe(true);
+    const refused = await row();
+    expect(refused.failures).toBe(1);
+    expect(refused.lostAt).toBeUndefined();
+  });
+
   it('is listed again as usual, its failures cleared, once a renewal saves new tokens', async () => {
     const connection = await linear();
     await as('tenant-a', () => connections.grant(connection.id, pair({ expiresAt: at(9) })));
     expect(await connections.defer(connection.id, at(20))).toBe(true);
+    expect(await connections.defer(connection.id, at(20), at(8))).toBe(true);
     const next = pair({ refresh: 'lin_oauth_refresh_two', expiresAt: at(10) });
     expect(await connections.renew(connection.id, pair().refresh, next)).toEqual({ ok: true });
-    expect(await connections.lapsing('linear', at(13), 10, at(8))).toMatchObject([
-      { id: connection.id, failures: 0 },
-    ]);
+    const [row] = await connections.lapsing('linear', at(13), 10, at(8));
+    expect(row).toMatchObject({ id: connection.id, failures: 0 });
+    expect(row.lostAt).toBeUndefined();
   });
 
   it('cannot be deferred when it is gone or holds no tokens', async () => {

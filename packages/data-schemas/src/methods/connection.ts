@@ -94,6 +94,8 @@ export interface Lapsing {
   expiresAt: Date;
   /** Renewals in a row that failed since its tokens were last saved. */
   failures: number;
+  /** When the first renewal in a row whose outcome was lost was sent, if the last one was. */
+  lostAt?: Date;
 }
 
 /**
@@ -194,10 +196,14 @@ export type Connections = {
   ) => Promise<Lapsing[]>;
   /**
    * Puts off renewing a connection's tokens until `until`, after a renewal that failed, so it
-   * does not take a place in every pass, and counts the failure. Saving new tokens ends both.
-   * `false` when the connection is gone or holds no tokens. Whichever tenant holds it.
+   * does not take a place in every pass. A refusal (no `lost`) counts as a failure and ends any
+   * run of lost outcomes. A renewal whose outcome was lost, as when the request may have
+   * reached the provider and its answer did not come back, passes when it was sent as `lost`:
+   * the earliest of a run is kept and the failure count is left alone. Saving new tokens ends
+   * all of it. `false` when the connection is gone or holds no tokens. Whichever tenant holds
+   * it.
    */
-  defer: (id: string, until: Date) => Promise<boolean>;
+  defer: (id: string, until: Date, lost?: Date) => Promise<boolean>;
 };
 
 const digest = (token: string): string => createHash('sha256').update(token).digest('hex');
@@ -502,7 +508,13 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
             { 'credentials.retryAt': { $lte: now } },
           ],
         },
-        { id: 1, installation: 1, 'credentials.expiresAt': 1, 'credentials.failures': 1 },
+        {
+          id: 1,
+          installation: 1,
+          'credentials.expiresAt': 1,
+          'credentials.failures': 1,
+          'credentials.lostAt': 1,
+        },
       )
         .sort({ 'credentials.expiresAt': 1 })
         .limit(limit)
@@ -517,17 +529,23 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
               installation: row.installation,
               expiresAt: row.credentials.expiresAt,
               failures: row.credentials.failures ?? 0,
+              ...(row.credentials.lostAt != null && { lostAt: row.credentials.lostAt }),
             },
           ],
     );
   }
 
-  async function defer(id: string, until: Date): Promise<boolean> {
+  async function defer(id: string, until: Date, lost?: Date): Promise<boolean> {
+    const update =
+      lost == null
+        ? {
+            $set: { 'credentials.retryAt': until },
+            $inc: { 'credentials.failures': 1 },
+            $unset: { 'credentials.lostAt': 1 },
+          }
+        : { $set: { 'credentials.retryAt': until }, $min: { 'credentials.lostAt': lost } };
     const { matchedCount } = await runAsSystem(async () =>
-      Model.updateOne(
-        { id, credentials: { $exists: true } },
-        { $set: { 'credentials.retryAt': until }, $inc: { 'credentials.failures': 1 } },
-      ),
+      Model.updateOne({ id, credentials: { $exists: true } }, update),
     );
     return matchedCount === 1;
   }
