@@ -1,0 +1,214 @@
+import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import { channelSnowflakeSchema } from 'librechat-data-provider';
+import type { ConsentRecord } from '~/models/discord/consent';
+import { createConsentModel } from '~/models/discord/consent';
+import { createChannelIndexGate } from '../channelIndexes';
+import { active, tenant } from './authority';
+
+const destination = z.strictObject({
+  applicationId: channelSnowflakeSchema,
+  guildId: channelSnowflakeSchema,
+  installationId: z.uuid(),
+  channelId: channelSnowflakeSchema,
+  actorId: channelSnowflakeSchema,
+  bindingRevision: z.uuid(),
+});
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+export type DiscordConsentDestination = z.infer<typeof destination>;
+interface Worker {
+  eventId: string;
+  leaseUntil: Date;
+}
+function lease(fence: Worker) {
+  channelSnowflakeSchema.parse(fence.eventId);
+  return { $gt: [z.date().parse(fence.leaseUntil), '$$NOW'] };
+}
+const live = { $gt: ['$expiresAt', '$$NOW'] };
+const majority = { w: 'majority', j: true } as const;
+
+export function createDiscordConsentStorage(db: typeof import('mongoose')) {
+  const model = createConsentModel(db);
+  const ready = createChannelIndexGate(() => [model]);
+  const scope = () => ({ tenantId: tenant() ?? null });
+  const locate = (value: DiscordConsentDestination) => ({
+    ...scope(),
+    ...destination.parse(value),
+  });
+  return {
+    async actor(value: DiscordConsentDestination): Promise<ConsentRecord | null> {
+      return model
+        .findOne({ ...locate(value), $expr: live })
+        .read('primary')
+        .lean();
+    },
+    async ticket(ticketHash: string): Promise<ConsentRecord | null> {
+      return model
+        .findOne({
+          ...scope(),
+          ticketHash: digest.parse(ticketHash),
+          state: { $in: ['pending', 'accepted', 'staged'] },
+          $expr: live,
+        })
+        .read('primary')
+        .lean();
+    },
+    async issue(
+      value: DiscordConsentDestination,
+      fence: Worker,
+      input: { ticketHash: string; linkId: string; expiresAt: Date },
+    ): Promise<ConsentRecord | null> {
+      const current = locate(value);
+      const { bindingRevision, ...key } = current;
+      const ticketHash = digest.parse(input.ticketHash);
+      const linkId = z.uuid().parse(input.linkId);
+      const expiresAt = z.date().parse(input.expiresAt);
+      await ready();
+      // Insert only an empty, expiring slot. Publication checks database time even for the first ticket.
+      try {
+        await model.updateOne(
+          key,
+          {
+            $setOnInsert: {
+              bindingRevision,
+              linkId,
+              state: 'empty',
+              ticketHash,
+              revision: randomUUID(),
+              issuedBy: fence.eventId,
+              expiresAt,
+            },
+          },
+          { upsert: true, writeConcern: majority },
+        );
+      } catch (error) {
+        if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
+      }
+      const row = await model.findOne(key).read('primary').lean();
+      if (!row) return null;
+      if (row.issuedBy === fence.eventId && row.state !== 'empty')
+        return row.bindingRevision === bindingRevision && row.state !== 'revoked' ? row : null;
+      return model
+        .findOneAndUpdate(
+          {
+            ...key,
+            revision: row.revision,
+            $expr: { $and: [lease(fence), { $gt: [expiresAt, '$$NOW'] }] },
+            $or: [
+              { state: { $in: ['empty', 'pending', 'revoked'] } },
+              { bindingRevision: { $ne: bindingRevision } },
+              { $expr: { $lte: ['$expiresAt', '$$NOW'] } },
+            ],
+          },
+          {
+            $set: {
+              state: 'pending',
+              bindingRevision,
+              ticketHash,
+              issuedBy: fence.eventId,
+              expiresAt,
+              revision: randomUUID(),
+            },
+            $unset: { userId: '', label: '', confirmationHash: '', confirmedBy: '' },
+          },
+          { returnDocument: 'after', writeConcern: majority },
+        )
+        .lean();
+    },
+    async accept(
+      input: {
+        ticketHash: string;
+        revision: string;
+        userId: string;
+        label: string;
+        confirmationHash: string;
+      },
+      permitted: () => Promise<boolean>,
+    ): Promise<ConsentRecord | null> {
+      const key = {
+        ...scope(),
+        ticketHash: digest.parse(input.ticketHash),
+        revision: z.uuid().parse(input.revision),
+      };
+      if (!db.isValidObjectId(input.userId)) return null;
+      const confirmationHash = digest.parse(input.confirmationHash);
+      const label = z.string().min(1).max(200).parse(input.label);
+      const stage = await model
+        .findOneAndUpdate(
+          {
+            ...key,
+            state: { $in: ['pending', 'staged'] },
+            $or: [{ state: 'pending' }, { userId: input.userId }],
+            $expr: live,
+          },
+          { $set: { state: 'staged', userId: input.userId } },
+          { returnDocument: 'after', writeConcern: majority },
+        )
+        .lean();
+      if (!stage) return null;
+      const staged = { ...key, state: 'staged', userId: input.userId };
+      if (!(await active(db, input.userId, tenant())) || !(await permitted())) {
+        await model.updateOne(
+          staged,
+          { $set: { state: 'pending' }, $unset: { userId: '' } },
+          { writeConcern: majority },
+        );
+        return null;
+      }
+      return model
+        .findOneAndUpdate(
+          { ...staged, $expr: live },
+          { $set: { state: 'accepted', label, confirmationHash, revision: randomUUID() } },
+          { returnDocument: 'after', writeConcern: majority },
+        )
+        .lean();
+    },
+    async confirm(
+      value: DiscordConsentDestination,
+      fence: Worker,
+      input: { referenceHash: string; revision: string; expiresAt: Date },
+    ): Promise<ConsentRecord | null> {
+      const current = locate(value);
+      const referenceHash = digest.parse(input.referenceHash);
+      const row = await model
+        .findOne({ ...current, confirmationHash: referenceHash, $expr: live })
+        .read('primary')
+        .lean();
+      if (!row?.userId || !(await active(db, row.userId, tenant()))) return null;
+      if (row.state === 'active' && row.confirmedBy === fence.eventId) return row;
+      const expiresAt = z.date().parse(input.expiresAt);
+      return model
+        .findOneAndUpdate(
+          {
+            ...current,
+            userId: row.userId,
+            confirmationHash: referenceHash,
+            state: 'accepted',
+            revision: z.uuid().parse(input.revision),
+            $expr: { $and: [lease(fence), live, { $gt: [expiresAt, '$$NOW'] }] },
+          },
+          {
+            $set: {
+              state: 'active',
+              confirmedBy: fence.eventId,
+              revision: randomUUID(),
+              expiresAt,
+            },
+          },
+          { returnDocument: 'after', writeConcern: majority },
+        )
+        .lean();
+    },
+    async revoke(userId: string, linkId: string, revision: string): Promise<boolean> {
+      const result = await model.updateOne(
+        { ...scope(), linkId: z.uuid().parse(linkId), userId, revision: z.uuid().parse(revision) },
+        {
+          $set: { state: 'revoked', revision: randomUUID() },
+          $unset: { confirmationHash: '', confirmedBy: '', label: '' },
+        },
+        { writeConcern: majority },
+      );
+      return result.modifiedCount === 1;
+    },
+  };
+}
