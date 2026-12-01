@@ -52,8 +52,8 @@ test.describe('Messaging suite', () => {
     test.setTimeout(120000);
     const message = 'hi';
     await page.goto(initialUrl, { timeout: 5000 });
-    await page.locator('#new-conversation-menu').click();
-    await page.locator(`#${endpoint}`).click();
+    await page.getByTestId('model-selector-button').click();
+    await page.locator(`#endpoint-${endpoint}-menu`).click();
     await page.locator('form').getByRole('textbox').click();
     await page.locator('form').getByRole('textbox').fill(message);
 
@@ -77,7 +77,7 @@ test.describe('Messaging suite', () => {
     expect(currentUrl).toBe(initialUrl);
 
     //cleanup the conversation
-    await page.getByTestId('nav-new-chat-button').click();
+    await page.getByTestId('new-chat-button').click();
     expect(page.url()).toBe(initialUrl);
 
     // Click on the first conversation
@@ -119,8 +119,8 @@ test.describe('Messaging suite', () => {
     const message = 'write me a 10 stanza poem about space';
     await page.goto(initialUrl, { timeout: 5000 });
 
-    await page.locator('#new-conversation-menu').click();
-    await page.locator(`#${endpoint}`).click();
+    await page.getByTestId('model-selector-button').click();
+    await page.locator(`#endpoint-${endpoint}-menu`).click();
     await page.click('button[data-testid="select-dropdown-button"]:has-text("Model:")');
     await page.getByRole('option', { name: 'gpt-3.5-turbo', exact: true }).click();
     await page.locator('form').getByRole('textbox').click();
@@ -158,7 +158,7 @@ test.describe('Messaging suite', () => {
     const currentUrl = page.url();
     const conversationId = currentUrl.split(basePath).pop() ?? '';
     expect(isUUID(conversationId)).toBeTruthy();
-    await page.getByTestId('nav-new-chat-button').click();
+    await page.getByTestId('new-chat-button').click();
     expect(page.url()).toBe(initialUrl);
   });
 });

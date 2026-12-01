@@ -2,12 +2,13 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
 const enterTestKey = async (page: Page, endpoint: string) => {
-  await page.getByTestId('new-conversation-menu').click();
-  await page.getByTestId(`endpoint-item-${endpoint}`).hover({ force: true });
-  await page.getByRole('button', { name: 'Set API Key' }).click();
-  await page.getByTestId(`input-${endpoint}`).fill('test');
+  await page.getByTestId('model-selector-button').click();
+  await page.locator(`#endpoint-${endpoint}-menu`).hover({ force: true });
+  await page.locator(`#endpoint-${endpoint}-settings`).click();
+  const inputTestId = endpoint === 'openAI' ? 'input-apiKey' : `input-${endpoint}`;
+  await page.getByTestId(inputTestId).fill('test');
   await page.getByRole('button', { name: 'Submit' }).click();
-  await page.getByTestId(`endpoint-item-${endpoint}`).click();
+  await page.locator(`#endpoint-${endpoint}-menu`).click();
 };
 
 test.describe('Key suite', () => {
@@ -16,10 +17,10 @@ test.describe('Key suite', () => {
     await page.goto('/', { timeout: 5000 });
     const endpoint = 'openAI';
 
-    const newTopicButton = page.getByTestId('new-conversation-menu');
+    const newTopicButton = page.getByTestId('model-selector-button');
     await newTopicButton.click();
 
-    const endpointItem = page.getByTestId(`endpoint-item-${endpoint}`);
+    const endpointItem = page.locator(`#endpoint-${endpoint}-menu`);
     await endpointItem.click();
 
     let setKeyButton = page.getByRole('button', { name: 'Set API key first' });
@@ -36,7 +37,7 @@ test.describe('Key suite', () => {
 
     await endpointItem.hover({ force: true });
 
-    await page.getByRole('button', { name: 'Set API Key' }).click();
+    await page.locator(`#endpoint-${endpoint}-settings`).click();
     await page.getByRole('button', { name: 'Revoke' }).click();
     await page.getByRole('button', { name: 'Confirm Action' }).click();
     await page
@@ -53,10 +54,10 @@ test.describe('Key suite', () => {
     await page.goto('/', { timeout: 5000 });
     const endpoint = 'openAI';
 
-    const newTopicButton = page.getByTestId('new-conversation-menu');
+    const newTopicButton = page.getByTestId('model-selector-button');
     await newTopicButton.click();
 
-    const endpointItem = page.getByTestId(`endpoint-item-${endpoint}`);
+    const endpointItem = page.locator(`#endpoint-${endpoint}-menu`);
     await endpointItem.click();
 
     let setKeyButton = page.getByRole('button', { name: 'Set API key first' });
