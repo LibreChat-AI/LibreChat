@@ -361,6 +361,15 @@ is signed in. The icons a deployment configured per endpoint come from the endpo
 a host supplies with the optional `useEndpointsConfig` member of its messages host. A host with
 icons of its own names them with `renderMessageIcon`.
 
+### Wake-up turns
+
+When a background tool or a detached subagent finishes, the server posts a turn that wakes the
+agent with the task's result. A row draws such a turn as the package's `Wakeup` card rather than
+the prompt the model reads: a header naming the outcome and the tools that ran, which opens on
+each task's result. A subagent's result also offers "View activity" where a `ChatSurfaceProvider`
+can open the activity panel. A host with a card of its own names it with `renderWakeup` on the
+messages host.
+
 ### An app outside LibreChat, checked
 
 [`e2e/outside-host`](../../e2e/outside-host) is such an app: a page built with plain Vite that

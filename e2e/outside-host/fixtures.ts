@@ -307,4 +307,74 @@ export const FIXTURES: Record<string, Fixture> = {
   ]),
 };
 
+/**
+ * A run woken twice: a background tool's result, then a detached subagent's report. Each wake-up
+ * is a turn the server posts, with the model-facing prompt as its text; a reader sees a task card.
+ */
+function wakeups(): Fixture {
+  const { conversation, messages } = exchange(
+    'wakeup',
+    'turns a background tool and a subagent posted when they finished',
+    'Run the checks in the background.',
+    [text('Started the checks; I will pick them up when they finish.')],
+  );
+  const conversationId = String(conversation.conversationId);
+  const tool = [
+    {
+      background_task_id: 'outside-host-task',
+      tool_call_id: 'outside-host-call',
+      tool: 'bash_tool',
+      status: 'completed',
+      result: 'stdout:\nall 12 checks passed\n[exit code: 0]',
+    },
+  ];
+  const subagent = {
+    background_task_id: 'outside-host-subtask',
+    subagent_thread_id: 'outside-host-thread',
+    subagent_type: 'self',
+    status: 'completed',
+    result: 'The release notes are ready for review.',
+  };
+  const turn = (id: string, parent: string, body: Record<string, unknown>) => ({
+    messageId: `${conversationId}-${id}`,
+    conversationId,
+    parentMessageId: `${conversationId}-${parent}`,
+    createdAt: AT,
+    updatedAt: AT,
+    ...body,
+  });
+  const reply = (id: string, parent: string, answer: string) =>
+    turn(id, parent, {
+      isCreatedByUser: false,
+      sender: 'Mock Provider A',
+      endpoint: 'Mock Provider A',
+      model: 'mock-model-a',
+      text: '',
+      content: [text(answer)],
+    });
+  const wake = (id: string, parent: string, prompt: string) =>
+    turn(id, parent, { isCreatedByUser: true, sender: 'User', text: prompt });
+  return {
+    covers: 'turns a background tool and a subagent posted when they finished',
+    conversation,
+    messages: [
+      ...messages,
+      wake(
+        'tool-wake',
+        'reply',
+        `A background tool task has finished. Continue using its durable result below.\n${JSON.stringify(tool)}`,
+      ),
+      reply('tool-reply', 'tool-wake', 'All checks passed.'),
+      wake(
+        'subagent-wake',
+        'tool-reply',
+        `A detached subagent task has completed. Continue the parent task using its durable result below.\n${JSON.stringify(subagent)}`,
+      ),
+      reply('subagent-reply', 'subagent-wake', 'The notes are ready.'),
+    ],
+  };
+}
+
+FIXTURES.wakeup = wakeups();
+
 export const FIXTURE_NAMES = Object.keys(FIXTURES);

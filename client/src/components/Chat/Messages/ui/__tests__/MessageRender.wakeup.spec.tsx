@@ -45,9 +45,10 @@ jest.mock('@librechat/chat/dist/react/messages/host.cjs', () => ({
     <span data-testid="author-face" data-agent={agent?.name ?? ''} data-icon={iconData.iconURL} />
   ),
 }));
-jest.mock('~/components/Chat/Messages/Content/Wakeup', () => ({
-  __esModule: true,
-  default: () => <div data-testid="wakeup-card" />,
+/** The wake-up card is the chat package's, drawn by default; this stands in for its module. */
+jest.mock('@librechat/chat/dist/components/messages/Wakeup.cjs', () => ({
+  ...jest.requireActual('@librechat/chat/dist/components/messages/Wakeup.cjs'),
+  renderWakeup: () => <div data-testid="wakeup-card" />,
 }));
 /** A row's body is the chat package's now; this stands in for its module. */
 jest.mock('@librechat/chat/dist/components/messages/MessageBody.cjs', () => ({

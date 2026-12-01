@@ -9,11 +9,13 @@ import type {
   TConversation,
   SearchResultData,
 } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { MessageIconData } from '../../react/messages/host';
+import type { WakeupTask } from '../../core/parts/wakeup';
 import type { TAskFunction } from '../../core';
 import { getHeaderPrefixForScreenReader, getMessageAriaLabel } from './labels';
 import { ErrorSourceProvider } from '../../react/messages/error';
+import { parseWakeupMessage } from '../../core/parts/wakeup';
 import { useMessagesHost } from '../../react/messages/host';
 import { AuthorContext } from '../../react/messages/author';
 import { renderMessageIcon } from '../icons/MessageIcon';
@@ -22,13 +24,16 @@ import { useMessagePartsHost } from '../../react/host';
 import { getHeaderHoverLabel } from './HeaderLabel';
 import { renderMessageBody } from './MessageBody';
 import MessageFooter from './MessageFooter';
+import { renderWakeup } from './Wakeup';
 import MessageRow from './MessageRow';
+import WakeupRow from './WakeupRow';
 
 /**
  * A message row whose body is its content parts: what the app's row hooks resolved for it. A
  * message with no content parts, such as a prompt, draws its text with the messages host's body
  * (the package's `MessageBody` by default), read-only: editing one needs the chat's `ask`, which
- * the thread's own row supplies.
+ * the thread's own row supplies. A wake-up turn a finished task posted draws its card (the
+ * package's `Wakeup` by default) in the row the thread gives it.
  */
 export type ContentRowProps = {
   message: TMessage;
@@ -78,6 +83,14 @@ export type ContentRowProps = {
 /** A row drawn outside the chat's context cannot resubmit; its text body is read-only. */
 const noAsk: TAskFunction = () => undefined;
 const noSiblings = (): void => undefined;
+
+/** A subagent's wake-up row, named and drawn as the subagent; only such a row reads the agents. */
+function SubagentWakeupRow(
+  props: Omit<ComponentProps<typeof WakeupRow>, 'agentsMap'> & { task: WakeupTask },
+): ReactNode {
+  const agentsMap = useMessagesHost().useAgentsMap();
+  return <WakeupRow {...props} agentsMap={agentsMap} />;
+}
 
 /** Whether a response came from the conversation's own selection: the saved agent the selector
  *  shows, or, with no saved agent, the spec or endpoint and model it runs, under the sender that
@@ -166,8 +179,17 @@ export default function ContentRow({
 }: ContentRowProps): ReactNode {
   const localize = useLocalize();
   const host = useMessagePartsHost();
-  const { renderMessageBody: renderBody = renderMessageBody, renderMessageIcon: renderIcon } =
-    useMessagesHost();
+  const {
+    renderMessageBody: renderBody = renderMessageBody,
+    renderMessageIcon: renderIcon,
+    renderWakeup: renderWakeupCard = renderWakeup,
+  } = useMessagesHost();
+  const textOnly = body == null && message.content == null;
+  /** Only a row with no content parts can be a wake-up, so a parts row parses nothing. */
+  const wakeup = useMemo(
+    () => (textOnly ? parseWakeupMessage(message) : null),
+    [textOnly, message],
+  );
   const showThinking = host.useShowThinking();
   const autoExpandTools = host.useAutoExpandTools();
   const isCreatedByUser = message.isCreatedByUser === true;
@@ -191,41 +213,68 @@ export default function ContentRow({
     [renderIcon, iconData, assistant, agent, label],
   );
 
+  const subagentTask = wakeup?.kind === 'subagent' ? wakeup.tasks[0] : undefined;
+  /** A background task's wake-up has no author to name: it reads as a system turn. */
+  const isUserSide = isCreatedByUser && (wakeup == null || subagentTask != null);
+  const rowProps: Omit<ComponentProps<typeof MessageRow>, 'children'> = {
+    message: wakeup == null ? message : undefined,
+    id: message.messageId,
+    icon: author.icon,
+    label: author.label,
+    hoverLabel: getHeaderHoverLabel(
+      hasConfiguredSender,
+      agent?.model,
+      assistant?.model,
+      message.model,
+      conversation?.model,
+    ),
+    authorHidden,
+    timestamp: message.createdAt ?? message.clientTimestamp,
+    ariaLabel: getMessageAriaLabel(message, localize),
+    headerPrefix: getHeaderPrefixForScreenReader(message, localize),
+    isCreatedByUser,
+    hasParallelContent,
+    fullWidth,
+    isEditing: edit,
+    systemLabel:
+      wakeup != null && subagentTask == null ? localize('com_ui_system_event') : undefined,
+    footer: (
+      <MessageFooter
+        index={index}
+        isSubmitting={isSubmitting}
+        isLatestMessage={isLatestMessage}
+        isCreatedByUser={message.isCreatedByUser}
+        isUserSide={isUserSide}
+        siblingsLast={wakeup == null ? undefined : isUserSide}
+        siblingIdx={siblingIdx}
+        siblingCount={siblingCount}
+        setSiblingIdx={setSiblingIdx}
+        toolbar={toolbar}
+      />
+    ),
+  };
+
+  if (wakeup != null) {
+    const card = renderWakeupCard({
+      display: wakeup,
+      conversationId: conversation?.conversationId,
+    });
+    const conversationId = message.conversationId ?? conversation?.conversationId ?? '';
+    return subagentTask == null ? (
+      <MessageRow {...rowProps}>
+        {card}
+        {notice}
+      </MessageRow>
+    ) : (
+      <SubagentWakeupRow {...rowProps} task={subagentTask} conversationId={conversationId}>
+        {card}
+        {notice}
+      </SubagentWakeupRow>
+    );
+  }
+
   return (
-    <MessageRow
-      message={message}
-      id={message.messageId}
-      icon={author.icon}
-      label={author.label}
-      hoverLabel={getHeaderHoverLabel(
-        hasConfiguredSender,
-        agent?.model,
-        assistant?.model,
-        message.model,
-        conversation?.model,
-      )}
-      authorHidden={authorHidden}
-      timestamp={message.createdAt ?? message.clientTimestamp}
-      ariaLabel={getMessageAriaLabel(message, localize)}
-      headerPrefix={getHeaderPrefixForScreenReader(message, localize)}
-      isCreatedByUser={isCreatedByUser}
-      hasParallelContent={hasParallelContent}
-      fullWidth={fullWidth}
-      isEditing={edit}
-      footer={
-        <MessageFooter
-          index={index}
-          isSubmitting={isSubmitting}
-          isLatestMessage={isLatestMessage}
-          isCreatedByUser={message.isCreatedByUser}
-          isUserSide={isCreatedByUser}
-          siblingIdx={siblingIdx}
-          siblingCount={siblingCount}
-          setSiblingIdx={setSiblingIdx}
-          toolbar={toolbar}
-        />
-      }
-    >
+    <MessageRow {...rowProps}>
       <AuthorContext.Provider value={author}>
         <ErrorSourceProvider message={message}>
           {body ??

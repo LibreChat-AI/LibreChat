@@ -39,7 +39,6 @@ import DeleteDialog from '~/components/Chat/Messages/DeleteDialog';
 import MessageAudio from '~/components/Chat/Messages/MessageAudio';
 import MessageUsage from '~/components/Chat/Input/TokenUsage/Turn';
 import { useAssistantsMapContext } from './AssistantsMapContext';
-import Wakeup from '~/components/Chat/Messages/Content/Wakeup';
 import { useFileMapContext } from '~/Providers/FileMapContext';
 import Files from '~/components/Chat/Messages/Content/Files';
 import { useScreenshot } from '~/hooks/ScreenshotContext';
@@ -192,7 +191,6 @@ export const appMessagesHost: MessagesHost = {
   useSelectedSender,
   useAgentsMap: useAgentsMapContext,
   renderMessageEditor: (props) => <EditMessage {...props} />,
-  renderWakeup: (props) => <Wakeup {...props} />,
   renderPrivateText: (props) => <PrivateText {...props} />,
   renderEventSubscription: (props) => <EventSubscription {...props} />,
   renderActivity: (props) => <EventSubagentActivityGroup {...props} />,

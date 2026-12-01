@@ -305,8 +305,11 @@ export interface MessagesHost {
    * asked to edit reads as it is.
    */
   renderMessageEditor?: (props: MessageBodySlotProps) => ReactNode;
-  /** Renders the card of a wake-up turn a background task posted. */
-  renderWakeup: (props: WakeupSlotProps) => ReactNode;
+  /**
+   * Renders the card of a wake-up turn a background task or subagent posted, for a host with a
+   * card of its own. Without it a row draws the package's `Wakeup`.
+   */
+  renderWakeup?: (props: WakeupSlotProps) => ReactNode;
   /** Renders the owner's original text of a message stored with a privacy revision. */
   renderPrivateText: (props: MessageSlotProps) => ReactNode;
   /**
@@ -373,7 +376,6 @@ const fallbackHost: MessagesHost = {
   useHideSelectedAuthor: () => false,
   useSelectedSender: () => undefined,
   useAgentsMap: () => undefined,
-  renderWakeup: () => null,
   renderPrivateText: () => null,
   renderActivity: () => null,
   useFileMap: () => undefined,
