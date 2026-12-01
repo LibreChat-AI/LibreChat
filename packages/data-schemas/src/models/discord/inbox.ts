@@ -19,6 +19,8 @@ export interface DiscordOccurrence {
 }
 
 export function createDiscordInboxModel(db: typeof import('mongoose')): Model<DiscordOccurrence> {
+  const existing = db.models.DiscordInbox;
+  if (existing) return existing;
   const schema = new Schema<DiscordOccurrence>(
     {
       tenantId: { type: String, immutable: true },
@@ -60,5 +62,5 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
     { partialFilterExpression: { applicationSlot: { $exists: true } } },
   );
   applyTenantIsolation(schema);
-  return db.models.DiscordInbox ?? db.model<DiscordOccurrence>('DiscordInbox', schema);
+  return db.model<DiscordOccurrence>('DiscordInbox', schema);
 }
