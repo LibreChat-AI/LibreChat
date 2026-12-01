@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type {
   DiscordDestination as Destination,
@@ -23,6 +24,7 @@ interface Assignment extends Destination {
   applicationRevision: string;
   installationRevision: string;
   expectedRevision?: string;
+  claimTtlMs?: number;
   operationId: string;
 }
 
@@ -107,6 +109,12 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
       z.uuid().parse(input.installationRevision);
       z.string().min(1).max(256).parse(input.agentId);
       z.string().min(1).parse(input.actorId);
+      const lease = z
+        .number()
+        .int()
+        .min(1000)
+        .max(3_600_000)
+        .parse(input.claimTtlMs ?? 60_000);
       await ready();
       const [guild, actor] = await Promise.all([
         installation(input, input.installationRevision, input.applicationRevision),
@@ -121,6 +129,7 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
         installationRevision: input.installationRevision,
       };
       const previous = { ...partition, revision: expected ?? { $exists: false } };
+      const leaseId = randomUUID();
       let staged = false;
       try {
         const result = await bindings.updateOne(
@@ -131,7 +140,7 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
               applicationOwner: guild.applicationOwner,
               installationOwner: guild.createdBy,
             },
-            $set: { pending: next },
+            $set: { pending: { ...next, leaseId, expiresAt: new Date(Date.now() + lease) } },
           },
           { upsert: expected === undefined },
         );
@@ -143,6 +152,7 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
         const candidate = {
           ...previous,
           'pending.token': token,
+          'pending.leaseId': leaseId,
           'pending.createdBy': input.actorId,
           'pending.agentId': input.agentId,
           'pending.installationRevision': input.installationRevision,
@@ -156,10 +166,10 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
           else await bindings.updateOne(candidate, { $unset: { pending: '' } });
           return { ok: false, code: owner ? 'installation_changed' : 'owner_unavailable' };
         }
-        const published = await bindings.updateOne(candidate, {
-          $set: { current: next, revision: token },
-          $unset: { pending: '' },
-        });
+        const published = await bindings.updateOne(
+          { ...candidate, $expr: { $gt: ['$pending.expiresAt', '$$NOW'] } },
+          { $set: { current: next, revision: token }, $unset: { pending: '' } },
+        );
         if (published.matchedCount === 1) return { ok: true, revision: token };
       }
       const replay = await bindings
@@ -172,36 +182,6 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
         })
         .read('primary');
       return replay ? { ok: true, revision: token } : { ok: false, code: 'binding_changed' };
-    },
-    /** Management has authorized both sides of this exact slot revision. */
-    async replace(input: Assignment & { expectedRevision: string }): Promise<Mutation> {
-      const partition = key(input);
-      const expected = z.uuid().parse(input.expectedRevision);
-      const token = z.uuid().parse(input.operationId);
-      if (token === expected) throw new TypeError('Discord replacement needs a fresh revision');
-      const [guild, actor] = await Promise.all([
-        installation(
-          input,
-          z.uuid().parse(input.installationRevision),
-          z.uuid().parse(input.applicationRevision),
-        ),
-        active(db, input.actorId, tenant()),
-      ]);
-      if (!actor) return { ok: false, code: 'owner_unavailable' };
-      if (!guild) return { ok: false, code: 'installation_changed' };
-      const current: Grant = {
-        agentId: z.string().min(1).max(256).parse(input.agentId),
-        createdBy: input.actorId,
-        installationRevision: input.installationRevision,
-        token,
-      };
-      const published = await bindings.updateOne(
-        { ...partition, revision: expected },
-        { $set: { current, revision: token }, $unset: { pending: '' } },
-      );
-      return published.matchedCount
-        ? { ok: true, revision: token }
-        : { ok: false, code: 'binding_changed' };
     },
     async remove(input: Removal): Promise<Mutation> {
       const partition = key(input);
