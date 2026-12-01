@@ -187,6 +187,57 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
       ).resolves.toMatchObject({ ok: true });
     }));
 
+  it('cancels a replacement that resumes between the erasure sweeps', () =>
+    tenant(async () => {
+      const first = { ...assignment(), actorId: installer };
+      const prior = await storage.assign(first);
+      if (!prior.ok) throw Error(prior.code);
+      const next = { ...assignment(), expectedRevision: first.operationId };
+      const model = createBindingModel(db);
+      let resume!: () => void;
+      let notify!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        notify = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const intercept = jest.spyOn(model, 'updateOne').mockImplementationOnce((...args) => {
+        intercept.mockRestore();
+        const stage = model.updateOne(...args);
+        const publish = jest.spyOn(model, 'updateOne').mockImplementationOnce((...params) => {
+          publish.mockRestore();
+          return model.updateOne(...params).pre(async () => {
+            notify();
+            await gate;
+          });
+        });
+        return stage;
+      });
+      const writing = storage.assign(next);
+      await paused;
+      const sweep = jest.spyOn(model, 'updateMany').mockImplementationOnce((...args) => {
+        sweep.mockRestore();
+        return model.updateMany(...args).post(async () => {
+          resume();
+          await writing;
+        });
+      });
+      try {
+        await eraseChannelPersistenceForUser(db, { userId: actorId, tenantId });
+      } finally {
+        resume();
+        jest.restoreAllMocks();
+      }
+      await expect(writing).resolves.toEqual({ ok: false, code: 'binding_changed' });
+      await expect(storage.read(first)).resolves.toMatchObject({
+        createdBy: installer,
+        token: first.operationId,
+      });
+      await expect(
+        model.exists({ installationId, 'current.createdBy': actorId }),
+      ).resolves.toBeNull();
+    }));
   it.each(['owner', 'installer', 'actor'] as const)('erases the binding for a deleted %s', (role) =>
     tenant(async () => {
       const input = assignment();
