@@ -454,6 +454,26 @@ it('rejects unsafe configuration and invalid input without calling Discord', asy
   expect(fetchProvider).not.toHaveBeenCalled();
 });
 
+it.each(['token\0suffix', 'token with spaces', 'token\u007f'])(
+  'rejects an invalid credential before performing I/O',
+  async (value) => {
+    await expect(client.verifyApplication({ applicationId, botToken: value })).resolves.toEqual({
+      ok: false,
+      error: { code: 'invalid_input' },
+    });
+    expect(fetchProvider).not.toHaveBeenCalled();
+  },
+);
+
+it('suppresses bearer authentication failures and never publishes unverified guild metadata', async () => {
+  overrides.set('/oauth2/@me', () => json({ detail: accessToken }, 403));
+  const result = await client.exchangeGuild(exchange());
+  expect(result).toEqual({ ok: false, error: { code: 'provider_refused' } });
+  expect(fetchProvider.mock.calls.map(([url]) => url)).not.toContain(
+    'https://discord.com/api/v10/guilds/' + guildId,
+  );
+});
+
 it('rejects a refused one-time code without continuing installation or exposing diagnostics', async () => {
   overrides.set('/oauth2/token', () =>
     json({ error: 'invalid_grant', error_description: `private ${clientSecret}` }, 400),

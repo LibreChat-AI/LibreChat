@@ -122,7 +122,8 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   return result.success ? result.data : failure('malformed_response');
 }
 function credential(value: string): void {
-  if (!value || value.length > 4096 || /[\r\n]/.test(value)) failure('invalid_input');
+  if (typeof value !== 'string' || value.length > 4096 || !/^[!-~]+$/.test(value))
+    failure('invalid_input');
 }
 function snowflake(value: string): void {
   if (!channelSnowflakeSchema.safeParse(value).success) failure('invalid_input');
