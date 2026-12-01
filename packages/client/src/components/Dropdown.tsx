@@ -187,13 +187,24 @@ const Dropdown: React.FC<DropdownProps> = ({
     </div>
   );
 
+  const isOpen = selectProps.useState('open');
+
   return (
-    <div className={cn('relative max-w-full min-w-0', variant === 'field' && 'w-full', className)}>
+    <div
+      className={cn(
+        'relative max-w-full min-w-0',
+        variant === 'field' && 'w-full',
+        className,
+        /* A caller's `z-50` makes every dropdown its own stacking context at one level, where a
+           later sibling's trigger paints over an earlier one's open list. The open one lifts above. */
+        isOpen && 'z-[60]',
+      )}
+    >
       <Select.Select
         store={selectProps}
         disabled={disabled}
         className={cn(
-          'border-border-control text-text-primary hover:bg-surface-hover relative inline-flex items-center justify-between border bg-transparent py-2 text-sm transition-all duration-200 ease-in-out',
+          'border-border-control text-text-primary hover:bg-surface-hover min-h-theme-target min-w-theme-target relative inline-flex items-center justify-between border bg-transparent py-2 text-sm transition-all duration-200 ease-in-out',
           /** A field-variant trigger keeps the field ink from `fieldControl` in every state. */
           variant !== 'field' && [
             shapeClasses[shape],
@@ -203,9 +214,7 @@ const Dropdown: React.FC<DropdownProps> = ({
           'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',
           disabledFillClasses,
           /** Horizontal padding would squeeze the icon, which flex-shrinks to fit */
-          iconOnly
-            ? 'size-theme-button min-h-theme-target min-w-theme-target justify-center px-0'
-            : 'w-fit max-w-full gap-2 px-3',
+          iconOnly ? 'size-theme-button justify-center px-0' : 'w-fit max-w-full gap-2 px-3',
           variant === 'field' && [fieldControl, fieldInvalid],
           variant === 'compact' && 'h-theme-button-compact px-2.5 py-0 text-xs transition-none',
           triggerClassName,
@@ -252,6 +261,17 @@ const Dropdown: React.FC<DropdownProps> = ({
         portal={portal ?? (portalElement != null || !inDialog)}
         portalElement={portalElement}
         store={selectProps}
+        /* Escape belongs to the list while it is open. Marking it handled is how a container
+           that also closes on Escape, such as a Headless UI dialog, knows to stay open. A list
+           still animating closed after a pick is no longer open, so that Escape is left for
+           the container. */
+        hideOnEscape={(event) => {
+          if (!selectProps.getState().open) {
+            return false;
+          }
+          event.preventDefault();
+          return true;
+        }}
         /* Inside a dialog the list layers over it; elsewhere `z-40` applies. Pointer
            events are already re-enabled by the class below. */
         style={{

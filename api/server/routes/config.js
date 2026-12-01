@@ -1,6 +1,7 @@
 const express = require('express');
 const {
   isEnabled,
+  isRagEnabled,
   resolveEmailChangeSettings,
   checkEmailConfig,
   isLangfuseSettingsAvailable,
@@ -25,7 +26,9 @@ const {
   resolveCodeEnvironmentTransitionVersion,
   getPromptCategoriesStartupConfig,
   loadConversationListLimits,
+  getClientLimits,
   resolvePullRequestCapabilities,
+  eventsCapabilities,
   resolvePreLoginAppConfig,
   withSafePolicyLinks,
 } = require('@librechat/api');
@@ -33,6 +36,7 @@ const {
   DEFAULT_MCP_APP_CSP_LIMITS,
   EModelEndpoint,
   defaultSocialLogins,
+  nameChangeEnabled,
   resolveMCPAppsPolicy,
 } = require('librechat-data-provider');
 const { logger, SystemCapabilities, configCapability } = require('@librechat/data-schemas');
@@ -165,11 +169,12 @@ function buildPostLoginPayload(appConfig) {
     sharedLinksEnabled,
     publicSharedLinksEnabled,
     openidReuseTokens,
-    ragEnabled: Boolean(process.env.RAG_API_URL?.trim()),
+    ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     /** Read inline (not module-level) for per-request evaluation and test isolation */
     allowAccountDeletion:
       process.env.ALLOW_ACCOUNT_DELETION === undefined ||
       isEnabled(process.env.ALLOW_ACCOUNT_DELETION),
+    allowNameChange: nameChangeEnabled(appConfig?.nameChange),
     allowEmailChange: resolveEmailChangeSettings(appConfig?.emailChange).enabled,
     maxPasskeysPerUser: resolveMaxPasskeysPerUser(appConfig?.passkeys),
   };
@@ -242,7 +247,9 @@ router.get('/', async function (req, res) {
         ...preLoginPayload,
         socialLogins: baseConfig?.registration?.socialLogins ?? defaultSocialLogins,
         turnstile: baseConfig?.turnstileConfig,
+        productTracking: req.productTracking,
         rum: getRumConfig(baseConfig?.config?.telemetry),
+        clientLimits: getClientLimits(baseConfig?.config?.clientLimits),
       };
 
       const interfaceConfig = baseConfig?.interfaceConfig;
@@ -344,6 +351,8 @@ router.get('/', async function (req, res) {
       insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
       /** Lets the client skip the pull request lookup entirely when the feature is off. */
       ...resolvePullRequestCapabilities(appConfig, process.env),
+      /** Lets the client skip asking who may set agent events up when they are off. */
+      ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
       compactionEnabled: appConfig?.summarization?.enabled !== false,
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
       mcpApps: resolveMCPAppsPolicy(
@@ -360,7 +369,9 @@ router.get('/', async function (req, res) {
       ...resolveCodeWorkspaceInheritanceCapability(process.env.CODE_ENVIRONMENT_DECISION_VERSION),
       ...(codeEnvironmentTransitionVersion != null ? { codeEnvironmentTransitionVersion } : {}),
       ...(cloudFront ? { cloudFront } : {}),
+      productTracking: req.productTracking,
       rum: getRumConfig(appConfig?.config?.telemetry),
+      clientLimits: getClientLimits(appConfig?.config?.clientLimits),
       fileUploadSseEnabled: isEnabled(process.env.FILE_UPLOAD_SSE_ENABLED),
       endpointsDropParamsMap: endpointsDropParamsMap,
     };

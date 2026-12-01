@@ -1,0 +1,234 @@
+import { GraphNodeKeys } from '@librechat/agents';
+import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
+
+/**
+ * Gemini's raw finish reasons for a call that stopped at its output budget. `CONTINUATION` ends a
+ * segment the provider expects the caller to continue, which this host cannot do yet.
+ */
+const TRUNCATED_FINISH_REASONS: ReadonlySet<string> = new Set(['MAX_TOKENS', 'CONTINUATION']);
+
+interface ContentBlock {
+  type?: string;
+  text?: unknown;
+}
+
+export interface ModelOutputWithFinishReason {
+  content?: string | readonly ContentBlock[];
+  tool_calls?: readonly unknown[];
+  tool_call_chunks?: readonly unknown[];
+  invalid_tool_calls?: readonly unknown[];
+  /**
+   * Vertex AI (`@langchain/google-common`) reports `finish_reason` and stamps `finishReason: 'stop'`
+   * at stream end; Google AI Studio (the `@librechat/agents` genai stream) reports `finishReason`.
+   */
+  response_metadata?: Record<string, unknown>;
+}
+
+/**
+ * Gemini's raw finish reasons that end a call without an answer for a known cause: a tool call it
+ * could not form, or a content policy. A finish the stock parsers already throw on never gets here.
+ */
+const TOOL_CALL_FINISH_REASONS: ReadonlySet<string> = new Set([
+  'MALFORMED_FUNCTION_CALL',
+  'UNEXPECTED_TOOL_CALL',
+  'TOO_MANY_TOOL_CALLS',
+]);
+const POLICY_FINISH_REASONS: ReadonlySet<string> = new Set([
+  'SAFETY',
+  'RECITATION',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'SPII',
+  'IMAGE_SAFETY',
+  'IMAGE_PROHIBITED_CONTENT',
+  'IMAGE_RECITATION',
+]);
+/** Finish reasons that mean the call ended normally. */
+const NORMAL_FINISH_REASONS: ReadonlySet<string> = new Set(['STOP', 'FINISH_REASON_UNSPECIFIED']);
+/** A raw Gemini finish reason; Vertex's lowercase stream-end `stop` stamp never matches. */
+const GEMINI_FINISH_REASON = /^[A-Z][A-Z_]{0,63}$/;
+
+/**
+ * How an answer call ended: `exhausted` hit the output budget before any answer text, and the
+ * remaining endings are a call Gemini stopped for another reason before writing any answer.
+ */
+export type ModelCallEnding =
+  | 'complete'
+  | 'partial'
+  | 'exhausted'
+  | 'tool_call_failed'
+  | 'refused'
+  | 'no_answer';
+
+/** The code-only error part each answerless ending settles into. */
+const ENDING_ERRORS: Partial<Record<ModelCallEnding, ErrorTypes>> = {
+  exhausted: ErrorTypes.OUTPUT_BUDGET_EXHAUSTED,
+  tool_call_failed: ErrorTypes.MODEL_TOOL_CALL_FAILED,
+  refused: ErrorTypes.REFUSAL,
+  no_answer: ErrorTypes.MODEL_NO_ANSWER,
+};
+
+/** The latest answer call's ending per agent node, filled at model end. */
+export interface OutputTruncationSink {
+  calls?: Record<string, ModelCallEnding>;
+}
+
+/** A response content part as far as settling needs to write one. */
+export interface TruncationContentPart {
+  type?: string;
+  [key: string]: unknown;
+}
+
+function isTruncatedFinishReason(value: unknown): boolean {
+  return typeof value === 'string' && TRUNCATED_FINISH_REASONS.has(value.trim());
+}
+
+/** Graph metadata of a model call, as far as recording needs it. */
+export interface ModelCallMetadata {
+  langgraph_node?: unknown;
+  last_agent_id?: unknown;
+  hide_sequential_outputs?: unknown;
+}
+
+/** Summarization calls, and non-final sequential agents whose output the user never sees. */
+function isUnseenCall(metadata?: ModelCallMetadata | null): boolean {
+  const node = metadata?.langgraph_node;
+  if (typeof node === 'string' && node.startsWith(GraphNodeKeys.SUMMARIZE)) {
+    return true;
+  }
+  const last = metadata?.last_agent_id;
+  return (
+    metadata?.hide_sequential_outputs === true &&
+    !(typeof node === 'string' && typeof last === 'string' && node.endsWith(last))
+  );
+}
+
+/**
+ * Whether a Gemini call ended at its output budget instead of finishing. A call with tool calls is
+ * not an answer (Gemini sends function calls whole), so it never counts.
+ */
+export function isModelTruncated(output?: ModelOutputWithFinishReason | null): boolean {
+  const meta = output?.response_metadata;
+  if (
+    !isTruncatedFinishReason(meta?.finish_reason) &&
+    !isTruncatedFinishReason(meta?.finishReason)
+  ) {
+    return false;
+  }
+  return !hasToolCalls(output);
+}
+
+function hasToolCalls(output?: ModelOutputWithFinishReason | null): boolean {
+  return (
+    (output?.tool_calls?.length ?? 0) > 0 ||
+    (output?.tool_call_chunks?.length ?? 0) > 0 ||
+    (output?.invalid_tool_calls?.length ?? 0) > 0
+  );
+}
+
+/** The raw Gemini reason a call stopped for, when that was not a normal finish or truncation. */
+function getStopReason(output?: ModelOutputWithFinishReason | null): string | undefined {
+  const meta = output?.response_metadata;
+  for (const value of [meta?.finish_reason, meta?.finishReason]) {
+    if (
+      typeof value === 'string' &&
+      GEMINI_FINISH_REASON.test(value) &&
+      !NORMAL_FINISH_REASONS.has(value) &&
+      !TRUNCATED_FINISH_REASONS.has(value)
+    ) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function getStopEnding(reason: string): ModelCallEnding {
+  if (TOOL_CALL_FINISH_REASONS.has(reason)) {
+    return 'tool_call_failed';
+  }
+  return POLICY_FINISH_REASONS.has(reason) ? 'refused' : 'no_answer';
+}
+
+function getAnswerText(content: ModelOutputWithFinishReason['content']): string {
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return '';
+  }
+  let text = '';
+  for (const block of content) {
+    if (block?.type === 'text' && typeof block.text === 'string') {
+      text += block.text;
+    }
+  }
+  return text;
+}
+
+/**
+ * How one model call ended, judged from that call's own output. A call that stopped for an
+ * unusual reason still counts as complete when it wrote an answer or asked for a tool.
+ */
+export function getModelCallEnding(output?: ModelOutputWithFinishReason | null): ModelCallEnding {
+  const blank = getAnswerText(output?.content).trim() === '';
+  if (isModelTruncated(output)) {
+    return blank ? 'exhausted' : 'partial';
+  }
+  const reason = getStopReason(output);
+  if (reason == null || !blank || hasToolCalls(output)) {
+    return 'complete';
+  }
+  return getStopEnding(reason);
+}
+
+/**
+ * Records a model call's ending under its agent node, so each agent keeps only its latest call: a
+ * later call that completes clears that agent's earlier truncation, parallel agents do not
+ * overwrite each other, and summarization calls and hidden sequential agents are skipped. Recording never fails the run, so a
+ * truncated agent cannot cut off the agents running beside or after it.
+ */
+export function recordModelTruncation(
+  sink: OutputTruncationSink | null | undefined,
+  output: ModelOutputWithFinishReason | null | undefined,
+  metadata?: ModelCallMetadata | null,
+): void {
+  if (sink == null || isUnseenCall(metadata)) {
+    return;
+  }
+  const node = typeof metadata?.langgraph_node === 'string' ? metadata.langgraph_node : '';
+  sink.calls = { ...sink.calls, [node]: getModelCallEnding(output) };
+}
+
+/**
+ * Settles a finished run's output truncation into its response, returning the fields the response
+ * row persists. An agent whose latest call wrote no answer text adds an error part carrying only
+ * the code for why (`output_budget_exhausted`, or a Gemini stop such as a malformed tool call),
+ * one per distinct code, after the reasoning already in `contentParts`. Otherwise an answer cut off
+ * mid-way finishes as `length`, which offers Continue. A continued row finishes as `stop` in every
+ * other case, so a finish reason stored by the segment it continues does not survive the
+ * continuation.
+ */
+export function settleOutputTruncation(
+  sink: OutputTruncationSink | null | undefined,
+  contentParts: TruncationContentPart[],
+  { continued = false }: { continued?: boolean } = {},
+): { finish_reason: string } | undefined {
+  const endings = Object.values(sink?.calls ?? {});
+  const codes = new Set<ErrorTypes>();
+  for (const ending of endings) {
+    const code = ENDING_ERRORS[ending];
+    if (code != null) {
+      codes.add(code);
+    }
+  }
+  for (const code of codes) {
+    contentParts.push({
+      type: ContentTypes.ERROR,
+      [ContentTypes.ERROR]: JSON.stringify({ type: code }),
+    });
+  }
+  if (codes.size === 0 && endings.includes('partial')) {
+    return { finish_reason: 'length' };
+  }
+  return continued ? { finish_reason: 'stop' } : undefined;
+}

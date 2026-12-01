@@ -386,6 +386,8 @@ export type TAgentApiKeyListItem = {
   id: string;
   name: string;
   keyPrefix: string;
+  /** Issued to an integration, not the owner's personal key. It holds no MCP grants. */
+  bound?: boolean;
   lastUsedAt?: string;
   expiresAt?: string;
   createdAt: string;
@@ -393,6 +395,13 @@ export type TAgentApiKeyListItem = {
 
 export type TAgentApiKeyListResponse = {
   keys: TAgentApiKeyListItem[];
+  /** Runs started with a key may use only the MCP tools its owner granted it. */
+  grants?: boolean;
+};
+
+/** The agents an API key can be granted for: the ones its owner may run remotely. */
+export type TApiKeyAgentsResponse = {
+  agents: { id: string; name: string | null }[];
 };
 
 export type TUpdateConversationRequest = {
@@ -578,6 +587,17 @@ export type TForkConvoRequest = {
   excludeFiles?: boolean;
 };
 
+/** The files a conversation leaves out of later turns: not sent to the model or its tools. */
+export type TFileExclusion = {
+  excludedFiles: string[];
+};
+
+/** Leaves `fileIds` out (`excluded: true`) or takes them back in, one direction per request. */
+export type TFileExclusionRequest = {
+  fileIds: string[];
+  excluded: boolean;
+};
+
 export type TForkConvoResponse = {
   conversation: TConversation;
   messages: TMessage[];
@@ -670,6 +690,7 @@ export type TCodeEnvironmentMoveResponse = {
 
 /** Sanitized results of server request shaping for each saved toggle state. */
 export type ResponsesApiRoute = {
+  firstPartyEndpoint?: boolean;
   default: boolean;
   on: boolean;
   off: boolean;
@@ -679,6 +700,8 @@ export type ResponsesApiRouting = Record<string, ResponsesApiRoute>;
 
 export type TConfig = {
   responsesApiRouting?: ResponsesApiRouting;
+  /** Azure model name -> the `reasoning_effort` values its deployment declares. */
+  modelReasoningEfforts?: Record<string, string[]>;
   order: number;
   type?: EModelEndpoint;
   azure?: boolean;
@@ -714,6 +737,10 @@ export type TConfig = {
   /** Effective subagents-per-agent cap served from `endpoints.agents.maxSubagents`. */
   maxSubagents?: number;
   fileSharing?: TAgentsEndpoint['fileSharing'];
+  /** Rollout switches served to the Builder from `endpoints.agents.linkedInstructions`. */
+  linkedInstructions?: {
+    langfuse?: { enabled?: boolean };
+  };
   /** Concurrent Code API uploads allowed per route and authenticated principal. */
   codeApiUploadConcurrency?: number;
   /** Milliseconds one operation may spend waiting on Code API rate limits. */
@@ -851,10 +878,24 @@ export type TFinalize2FASetupResponse = {
   user: TUser;
 };
 
+export type TCancel2FASetupRequest = {
+  tempToken: string;
+};
+
+export type TCancel2FASetupResponse = {
+  message: string;
+};
+
 export type TVerify2FARequest = TOTPVerificationPayload;
 
 export type TVerify2FAResponse = {
   message: string;
+};
+
+/** Opt-in confirmation retires every earlier session and hands back the one that replaces them. */
+export type TConfirm2FAResponse = {
+  token: string;
+  user: TUser;
 };
 
 /** For verifying 2FA during login with a temporary token. */
@@ -1119,6 +1160,8 @@ export type TPrompt = {
   createdAt: string;
   updatedAt: string;
   _id?: string;
+  /** The current content policy blocked this prompt; `prompt` is then empty. */
+  contentFilterBlocked?: boolean;
 };
 
 export const PromptGroupSources = {
@@ -1135,7 +1178,7 @@ export type TPromptGroup = {
   oneliner?: string;
   category?: string;
   productionId?: string | null;
-  productionPrompt?: Pick<TPrompt, 'prompt'> | null;
+  productionPrompt?: Pick<TPrompt, 'prompt' | 'contentFilterBlocked'> | null;
   author: string;
   authorName: string;
   isPublic?: boolean;
@@ -1251,6 +1294,12 @@ export type TGetRandomPromptsRequest = {
   skip: number;
 };
 
+export type NativePromptSelection = { type: 'production' } | { type: 'exact'; promptId: string };
+
+export type LangfusePromptSelection = { type: 'production' } | { type: 'exact'; version: number };
+
+export type PromptSelection = NativePromptSelection | LangfusePromptSelection;
+
 /** `GET /api/prompts/groups/:groupId/resolve`. Native resolves the group's
  *  production; Langfuse fetches text content live, by label `production` or
  *  an exact `version`, with no cache. */
@@ -1276,6 +1325,18 @@ export type TResolvedLangfusePrompt = {
 
 export type TResolvedPromptResponse = TResolvedNativePrompt | TResolvedLangfusePrompt;
 
+/** One revision choice: metadata only, no prompt content. */
+export type TPromptRevisionChoice =
+  | { source: 'native'; promptId: string; version: number; isProduction: boolean }
+  | { source: 'langfuse'; version: number };
+
+/** Only a native revision marks `isProduction`; Langfuse resolves Production live. */
+export type TPromptRevisionChoicesResponse = {
+  source: TPromptGroupSource;
+  groupId: string;
+  revisions: TPromptRevisionChoice[];
+};
+
 /** `code` values the `/resolve` route returns, including the Langfuse request
  *  failure codes relayed through `toLangfusePromptErrorResponse` (`unauthorized`,
  *  `timeout`, `upstream`, `invalid_response`). A `blocked_content` rejection uses
@@ -1295,7 +1356,12 @@ export type TPromptResolveErrorCode =
   | 'upstream'
   | 'invalid_response';
 
-export type TCustomConfigSpeechResponse = { [key: string]: string };
+export type TCustomConfigSpeechResponse = {
+  [key: string]: string | number | boolean | undefined;
+  cacheMaxEntries?: number;
+  engineTTS?: string;
+  engineSTT?: string;
+};
 
 export type TUserTermsResponse = {
   termsAccepted: boolean;
@@ -1307,7 +1373,7 @@ export type TAcceptTermsResponse = {
   termsAcceptedAt: Date | string;
 };
 
-export type TBannerResponse = TBanner | null;
+export type TBannerResponse = Pick<TBanner, 'bannerId' | 'message' | 'persistable'> | null;
 
 export type TUpdateFeedbackRequest = {
   feedback?: TMinimalFeedback;
@@ -1328,6 +1394,12 @@ export type TBalanceResponse = {
   lastRefill?: Date | string;
   refillAmount?: number;
   refillMode?: BalanceRefillMode;
+  /** ISO timestamp with offset that periods are aligned to; null or absent for rolling periods. */
+  refillAnchor?: string | null;
+  /** Credits granted at the start of the current period; absent on records not yet granted one. */
+  allotment?: number;
+  /** When `allotment` was granted; a later `lastRefill` means a writer replaced the period without it. */
+  allottedAt?: Date | string;
 };
 
 /* -------------------------------------------------------------------------- */

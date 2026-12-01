@@ -17,6 +17,7 @@ export interface IUser extends Document {
    */
   id: string;
   name?: string;
+  nameUserSet?: boolean;
   username?: string;
   email: string;
   emailVerified: boolean;
@@ -25,6 +26,8 @@ export interface IUser extends Document {
   avatar?: string;
   provider: string;
   role?: string;
+  /** See the `roleToken` path of the user schema; not selected by default. */
+  roleToken?: string;
   googleId?: string;
   facebookId?: string;
   openidId?: string;
@@ -69,6 +72,8 @@ export interface IUser extends Document {
   termsAcceptedSource?: 'migration';
   /** Internal fence that prevents agent-trigger admission during account deletion. */
   agentTriggerDeletionStartedAt?: Date;
+  /** Durable identity shared by every offline recovery of this erasure attempt. */
+  agentTriggerDeletionAttemptId?: string;
   /** Expiring fences closing subagent admission while bulk deletions drain. */
   subagentAdmissionFences?: Array<{
     token: string;
@@ -136,6 +141,7 @@ export interface BalanceConfig {
   refillIntervalUnit?: RefillIntervalUnit;
   refillAmount?: number;
   refillMode?: BalanceRefillMode;
+  refillAnchor?: string;
   reservationTtlMs?: number;
 }
 

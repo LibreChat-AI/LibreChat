@@ -118,7 +118,7 @@ export async function provisionSamlUser({
   claimSamlIdentity: (
     userId: string,
     samlId: string,
-    profile: { username: string; name: string },
+    profile: { username: string; name?: string },
   ) => Promise<UserRecord | null>;
 }): Promise<ProvisionedUser> {
   let account = user;
@@ -140,7 +140,10 @@ export async function provisionSamlUser({
     accountConfig = result.appConfig;
   }
 
-  const claimed = await claimSamlIdentity(account._id.toString(), nameID, { username, name });
+  const claimed = await claimSamlIdentity(account._id.toString(), nameID, {
+    username,
+    ...(account.nameUserSet ? {} : { name }),
+  });
   if (!claimed) {
     logger.warn('[samlStrategy] Refused a concurrent SAML identity binding');
     return { user: null, error: ErrorTypes.AUTH_FAILED };

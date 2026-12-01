@@ -1,0 +1,154 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { Model } from 'mongoose';
+import type { IScheduleRun, IScheduleRunDocument } from '~/types/schedule';
+import type { RecordedRunRef } from '~/types/triggerRun';
+import type { TriggerRuns } from './triggerRun';
+import { createTriggerRuns } from './triggerRun';
+import { createModels } from '../models';
+
+jest.mock('~/config/winston', () => ({
+  error: jest.fn(),
+  warn: jest.fn(),
+  info: jest.fn(),
+  debug: jest.fn(),
+}));
+
+const DB_SETUP_TIMEOUT_MS = 60_000;
+const LEGACY = 'scheduleId_1_scheduledFor_1';
+
+let server: MongoMemoryServer;
+let ScheduleRun: Model<IScheduleRunDocument>;
+let runs: TriggerRuns;
+
+const legacy = async (present: boolean) => {
+  const names = (await ScheduleRun.collection.indexes()).map((index) => index.name);
+  if (present && !names.includes(LEGACY))
+    await ScheduleRun.collection.createIndex(
+      { scheduleId: 1, scheduledFor: 1 },
+      { name: LEGACY, unique: true },
+    );
+  if (!present && names.includes(LEGACY)) await ScheduleRun.collection.dropIndex(LEGACY);
+};
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+  ScheduleRun = mongoose.models.ScheduleRun as Model<IScheduleRunDocument>;
+  await ScheduleRun.init();
+  await legacy(false);
+  await ScheduleRun.collection.dropIndex('scheduleId_1').catch(() => undefined);
+}, DB_SETUP_TIMEOUT_MS);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server?.stop();
+}, DB_SETUP_TIMEOUT_MS);
+
+beforeEach(async () => {
+  await ScheduleRun.deleteMany({});
+  runs = createTriggerRuns(mongoose);
+});
+
+const owner = new mongoose.Types.ObjectId();
+const other = new mongoose.Types.ObjectId();
+const at = new Date('2026-11-29T08:00:00.000Z');
+
+const ref = (key: string, id = 'sub_a'): RecordedRunRef => ({
+  subject: { kind: 'subscription', id },
+  delivery: { key, event: { occurredAt: at.getTime() } },
+});
+
+const fired = (minutes: number, row: Partial<IScheduleRun> = {}): Partial<IScheduleRun> => ({
+  user: owner,
+  firedAt: new Date(at.getTime() + minutes * 60_000),
+  ...row,
+});
+
+const scope = (id = 'sub_a', user = owner, tenantId: string | null = null) => ({
+  subject: { kind: 'subscription', id },
+  owner: String(user),
+  tenantId,
+});
+
+const keys = async (...args: Parameters<TriggerRuns['recent']>) =>
+  (await runs.recent(...args)).map((run) => run.delivery.key);
+
+describe("a subscription's latest runs", () => {
+  it('are the latest fired first, at most as many as asked, with nothing but what is shown', async () => {
+    await runs.reserve(ref('d1'), fired(1, { conversationId: 'conversation-1' }));
+    await runs.reserve(ref('d2'), fired(2));
+    await runs.reserve(ref('d3'), fired(3));
+    await runs.finish(ref('d1'), { status: 'error', error: 'run_failed' });
+    expect(await keys(scope(), 2)).toEqual(['d3', 'd2']);
+    const [, , oldest] = await runs.recent(scope(), 10);
+    expect(oldest).toEqual({
+      delivery: { at, key: 'd1' },
+      status: 'error',
+      firedAt: fired(1).firedAt,
+      error: 'run_failed',
+      conversationId: 'conversation-1',
+    });
+    expect(await runs.recent(scope(), 0)).toEqual([]);
+  });
+
+  it('lists a delivery refused before its run began, with why', async () => {
+    const written = await runs.skip(ref('refused'), {
+      user: owner,
+      status: 'refused',
+      error: 'provider_missing',
+      configRevision: 4,
+    });
+    expect(written).toMatchObject({ revision: 4 });
+    expect(await runs.recent(scope(), 5)).toEqual([
+      expect.objectContaining({ status: 'refused', error: 'provider_missing' }),
+    ]);
+    // The same refusal again is answered from its row; a run that started is never one.
+    expect(await runs.skip(ref('refused'), { user: owner, status: 'refused' })).not.toBeNull();
+    await runs.reserve(ref('ran'), fired(1));
+    expect(await runs.skip(ref('ran'), { user: owner, status: 'refused' })).toBeNull();
+  });
+
+  it("are one owner's, of one subscription, in one tenant, and never a schedule's", async () => {
+    await runs.reserve(ref('mine'), fired(1));
+    await runs.reserve(ref('theirs'), fired(2, { user: other }));
+    await runs.reserve(ref('elsewhere', 'sub_b'), fired(3));
+    await runs.reserve(ref('tenanted'), fired(4, { tenantId: 'tenant-a' }));
+    await ScheduleRun.create({
+      scheduleId: 'sub_a',
+      scheduledFor: at,
+      user: owner,
+      firedAt: at,
+      status: 'success',
+    });
+    expect(await keys(scope(), 10)).toEqual(['mine']);
+    expect(await keys(scope('sub_a', owner, 'tenant-a'), 10)).toEqual(['tenanted']);
+    expect(await keys(scope('sub_a', other), 10)).toEqual(['theirs']);
+    expect(
+      await runs.recent({ subject: { kind: 'schedule', id: 'sub_a' }, owner: String(owner) }, 10),
+    ).toEqual([]);
+  });
+
+  it('are read through the index that holds only subscription rows', async () => {
+    const indexes = await ScheduleRun.collection.indexes();
+    expect(indexes.find((index) => index.name === 'subscription_recent')).toMatchObject({
+      key: { subject: 1, firedAt: -1 },
+      partialFilterExpression: { kind: 'subscription' },
+    });
+  });
+});
+
+describe('whether a subscription row can be written', () => {
+  it('is true once no index covers every row, and remembered', async () => {
+    expect(await runs.recorded()).toBe(true);
+    await legacy(true);
+    try {
+      expect(await runs.recorded()).toBe(true);
+      // A record built anew asks again.
+      expect(await createTriggerRuns(mongoose).recorded()).toBe(false);
+    } finally {
+      await legacy(false);
+    }
+  });
+});
