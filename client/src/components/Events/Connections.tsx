@@ -153,6 +153,11 @@ export default function Connections({
               aria-label={localize('com_ui_events_connect_provider', { 0: name })}
               className="flex flex-col gap-2"
             >
+              {offered.length > 1 && (
+                <h3 className="text-text-secondary text-2xs font-medium tracking-wide uppercase">
+                  {localize('com_ui_events_connect_provider', { 0: name })}
+                </h3>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"

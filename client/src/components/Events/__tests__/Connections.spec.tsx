@@ -361,6 +361,11 @@ describe('Connections with Linear', () => {
     const section = await screen.findByRole('region', {
       name: 'com_ui_events_connect_provider:com_ui_events_provider_linear',
     });
+    expect(
+      within(section).getByRole('heading', {
+        name: 'com_ui_events_connect_provider:com_ui_events_provider_linear',
+      }),
+    ).toBeInTheDocument();
     expect(within(section).getByText(LINEAR_INGRESS)).toBeInTheDocument();
     expect(within(section).getByText(LINEAR_CALLBACK)).toBeInTheDocument();
     expect(
