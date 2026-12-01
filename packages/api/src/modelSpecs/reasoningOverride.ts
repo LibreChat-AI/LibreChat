@@ -14,10 +14,10 @@ import {
   type TReasoningOverride,
   type TReasoningCapabilityMap,
 } from 'librechat-data-provider';
+import type { BranchLinkRow, BranchLinks, BranchLinksCarrier } from '~/messages/history';
 import type { AgentContinuationAdmissionSource } from '~/agents/triggers/host';
-import type { BranchLinkRow, BranchLinks } from '~/messages/history';
 import type { ReasoningCapabilityResult } from '~/types';
-import { walkBranch } from '~/messages/history';
+import { walkBranch, requestHistoryOptions } from '~/messages/history';
 
 /** Override keys whose level also turns thinking on. */
 const THINKING_LEVEL_KEYS: ReadonlySet<string> = new Set([
@@ -244,13 +244,16 @@ export type RequestReasoningOverrideInput = Omit<
    * fresh turn extends last ran at is found in them. They stay on the request, so the turn's
    * history read can fetch that branch alone instead of reading the conversation again.
    */
-  getBranchLinks?: (params: {
-    user: string;
-    conversationId: string;
-  }) => Promise<readonly BranchLinkRow[]>;
+  getBranchLinks?: (
+    params: {
+      user: string;
+      conversationId: string;
+    },
+    options?: { enabled: boolean },
+  ) => Promise<readonly BranchLinkRow[]>;
 };
 
-type BranchReasoningRequest = {
+type BranchReasoningRequest = Pick<BranchLinksCarrier, 'config'> & {
   resumeReplayed?: boolean;
   branchLinks?: BranchLinks;
   user?: { id?: string };
@@ -293,7 +296,9 @@ async function loadBranchReasoningOverride(
     return undefined;
   }
   const user = req.user.id;
-  const rows = await getBranchLinks({ user, conversationId });
+  const scope = { user, conversationId };
+  const options = requestHistoryOptions(req);
+  const rows = options ? await getBranchLinks(scope, options) : await getBranchLinks(scope);
   req.branchLinks = { user, conversationId, parentMessageId, rows };
   const nearest = walkBranch(rows, parentMessageId).find(
     (row) => row.isCreatedByUser === true && row.reasoningOverride != null,

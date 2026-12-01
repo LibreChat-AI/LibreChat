@@ -57,6 +57,7 @@ export interface PlaygroundHistory {
   readMessage<T extends Pick<IMessage, 'conversationId'>>(
     identity: { user: string; messageId: string },
     load: (witness?: RowWitness) => Promise<T | null>,
+    options?: PublicationRead,
   ): Promise<T | null>;
   repair(limit: number): Promise<number>;
 }

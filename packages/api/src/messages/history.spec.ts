@@ -124,6 +124,24 @@ describe('walkBranch', () => {
 });
 
 describe('loadHistoryRows', () => {
+  it.each([false, true])(
+    'passes the resolved playground setting (%s) to generation history',
+    async (enabled) => {
+      const getMessages = jest.fn().mockResolvedValue([]);
+      await loadHistoryRows({
+        getMessages,
+        user: USER,
+        conversationId: CONVERSATION,
+        request: { config: { interfaceConfig: { playground: enabled } } },
+      });
+      expect(getMessages).toHaveBeenCalledWith(
+        { user: USER, conversationId: CONVERSATION },
+        SELECT,
+        { enabled },
+      );
+    },
+  );
+
   it('reads the whole conversation when the request carries no links', async () => {
     const store = createStore(branched());
 

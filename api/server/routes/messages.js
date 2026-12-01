@@ -4,6 +4,7 @@ const { logger, CLIENT_MESSAGE_SELECT, MEILI_SEARCH_LIMIT } = require('@librecha
 const { feedbackSchema, isAssistantsEndpoint } = require('librechat-data-provider');
 const {
   historyOwnership,
+  requestHistoryOptions,
   handleArtifactEdit,
   handleDeleteMessage,
   playgroundHandler,
@@ -327,7 +328,10 @@ router.post('/branch', configMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'messageId and agentId are required' });
     }
 
-    const sourceMessage = await db.getMessage({ user: userId, messageId });
+    const sourceMessage = await db.getMessage(
+      { user: userId, messageId },
+      requestHistoryOptions(req),
+    );
     if (!sourceMessage) {
       return res.status(404).json({ error: 'Source message not found' });
     }

@@ -42,6 +42,20 @@ it('repairs expired publications even when the deployment default is off', async
   expect(await Conversation.exists({ ...scope, playgroundPublication: { $ne: null } })).toBeNull();
 });
 
+it('uses the request setting for a direct read when the deployment default is off', async () => {
+  const identity = { user: scope.user, messageId: 'message' };
+  const load = async () => ({ conversationId: scope.conversationId });
+  const pointRead = jest.spyOn(mongoose.models.Conversation, 'findOne');
+  try {
+    await methods.readPlaygroundMessage(identity, load);
+    expect(pointRead).not.toHaveBeenCalled();
+    await methods.readPlaygroundMessage(identity, load, { enabled: true });
+    expect(pointRead).toHaveBeenCalledTimes(1);
+  } finally {
+    pointRead.mockRestore();
+  }
+});
+
 it('limits the state to the owner and live conversation', async () => {
   expect(await methods.getPlayground({ ...scope, user: 'someone-else' })).toBeNull();
   await mongoose.models.Conversation.updateOne(scope, { expiredAt: new Date(0) });

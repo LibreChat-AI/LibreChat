@@ -40,8 +40,16 @@ export interface BranchLinks {
 
 /** The part of a request the history read consumes. */
 export interface BranchLinksCarrier {
+  config?: { interfaceConfig?: { playground?: boolean } };
   user?: { id?: string };
   branchLinks?: BranchLinks;
+}
+
+export function requestHistoryOptions(
+  request?: Pick<BranchLinksCarrier, 'config'> | null,
+): { enabled: boolean } | undefined {
+  const enabled = request?.config?.interfaceConfig?.playground;
+  return enabled == null ? undefined : { enabled };
 }
 
 export function historyOwner(
@@ -171,7 +179,11 @@ export async function loadHistoryRows<T extends StoredRow>({
   request,
   reusedUserMessage,
 }: {
-  getMessages: (filter: HistoryFilter, select: string) => Promise<T[] | null | undefined>;
+  getMessages: (
+    filter: HistoryFilter,
+    select: string,
+    options?: { enabled: boolean },
+  ) => Promise<T[] | null | undefined>;
   user?: string | null;
   conversationId: string;
   parentMessageId?: string | null;
@@ -199,7 +211,11 @@ export async function loadHistoryRows<T extends StoredRow>({
   }
   const filter: HistoryFilter =
     ids == null ? { conversationId, user } : { conversationId, user, messageId: { $in: ids } };
-  return (await getMessages(filter, HISTORY_SELECT)) ?? [];
+  const options = requestHistoryOptions(request);
+  const rows = options
+    ? await getMessages(filter, HISTORY_SELECT, options)
+    : await getMessages(filter, HISTORY_SELECT);
+  return rows ?? [];
 }
 
 class ManualMessageEdit extends Error {}
