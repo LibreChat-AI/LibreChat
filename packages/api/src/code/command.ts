@@ -322,6 +322,23 @@ export function workspaceTargetParameter(ids: string[]): {
   };
 }
 
+export function resolveBashWorkspaceCapabilities(context: CodeExecutionContext): {
+  available: boolean;
+  defaultCanExecute: boolean;
+} {
+  const defaultCanExecute =
+    context.environmentType !== 'attached' ||
+    context.codeWorkspace?.operations.includes('execute_command') === true;
+  return {
+    defaultCanExecute,
+    available:
+      defaultCanExecute ||
+      context.additionalCodeWorkspaces?.some(({ operations }) =>
+        operations.includes('execute_command'),
+      ) === true,
+  };
+}
+
 /**
  * This definition is shared with agent metadata. LangChain's JSON Schema
  * dereferencer annotates schemas during validation, so each tool receives an

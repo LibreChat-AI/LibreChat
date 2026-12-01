@@ -24,6 +24,7 @@ import {
   resolveAttachedWorkspaceProgrammaticTimeout,
   resolveAttachedWorkspaceQueueWaitMs,
   resolveAttachedWorkspaceRequestTimeoutMs,
+  resolveBashWorkspaceCapabilities,
 } from './command';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from '~/agents/invocation';
 
@@ -498,19 +499,34 @@ function commandResponse(overrides: Record<string, unknown> = {}): Response {
 
 describe('createAttachedWorkspaceBashTool', () => {
   test('runs commands on an explicitly selected writable target when the default cannot execute', async () => {
+    const context: CodeExecutionContext = {
+      baseUrl: 'https://code.example.com/v1',
+      codeSessionKey: 'test',
+      executionProfile: 'stateful',
+      statefulSessions: true,
+      environmentType: 'attached',
+      codeWorkspace: {
+        environmentId: 'machine',
+        workspaceId: 'project-a',
+        operations: ['read_file'],
+      },
+      additionalCodeWorkspaces: [
+        { environmentId: 'machine', workspaceId: 'secondary', operations: ['execute_command'] },
+      ],
+    };
+    const capabilities = resolveBashWorkspaceCapabilities(context);
+    expect(capabilities).toEqual({ available: true, defaultCanExecute: false });
+    expect(resolveBashWorkspaceCapabilities({ ...context, additionalCodeWorkspaces: [] })).toEqual({
+      available: false,
+      defaultCanExecute: false,
+    });
     const fetchImpl = jest.fn(async () => commandResponse({ workspaceId: 'secondary' }));
     const bash = createAttachedWorkspaceBashTool({
       baseUrl: 'https://code.example.com/v1',
       authHeaders: () => ({}),
       workspaceId: 'project-a',
-      defaultCanExecute: false,
-      additionalWorkspaces: [
-        {
-          environmentId: 'machine',
-          workspaceId: 'secondary',
-          operations: ['execute_command'],
-        },
-      ],
+      defaultCanExecute: capabilities.defaultCanExecute,
+      additionalWorkspaces: context.additionalCodeWorkspaces,
       fetchImpl,
     });
 
