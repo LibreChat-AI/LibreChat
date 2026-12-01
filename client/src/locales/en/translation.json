@@ -4380,7 +4380,6 @@
   "com_ui_events_connect_github": "Connect GitHub",
   "com_ui_events_connect_linear": "Connect Linear",
   "com_ui_events_connect_linear_hint": "Connecting opens Linear in this tab. An admin of the workspace approves the app there, and Linear returns here.",
-  "com_ui_events_connect_provider": "{{0}} app",
   "com_ui_events_connect_installation": "Installation ID",
   "com_ui_events_connect_installation_hint": "GitHub did not say which installation to connect. Open the installation in GitHub's settings: its ID is the number at the end of the address.",
   "com_ui_events_connect_installed": "The app is already installed",
