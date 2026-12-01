@@ -88,6 +88,9 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       ).toBeNull();
       const active = await storage.confirm(scope, worker('52'), confirm);
       expect(active?.state).toBe('active');
+      expect(
+        (await storage.actor({ ...scope, registrationGeneration: randomUUID() }))?.revision,
+      ).toBe(active?.revision);
       expect((await storage.confirm(scope, worker('52'), confirm))?.revision).toBe(
         active?.revision,
       );
@@ -158,6 +161,23 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       expect(await createConsentModel(db).countDocuments({ userId })).toBe(0);
       expect(await storage.actor(scope)).toBeNull();
     }));
+  it.each(['installationOwner', 'applicationOwner'] as const)(
+    'purges pending tickets by %s even after the grant is gone',
+    (field) =>
+      scoped(async () => {
+        const scope = destination();
+        const owner = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: owner, tenantId });
+        const row = await storage.issue(
+          { ...scope, [field]: String(owner) },
+          worker('74'),
+          ticket(),
+        );
+        if (!row) throw new Error('expected pending ticket');
+        await eraseChannelPersistenceForUser(db, { userId: String(owner), tenantId });
+        expect(await createConsentModel(db).exists({ linkId: row.linkId })).toBeNull();
+      }),
+  );
   it('resumes dependent erasure and preserves personal revocation during ordinary loss of visibility', () =>
     scoped(async () => {
       const operator = String(new mongoose.Types.ObjectId());
@@ -232,6 +252,11 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       if (!newer) throw new Error('new ticket missing');
       expect(await storage.issue(scope, worker('81'), first)).toBeNull();
       expect(await storage.ticket(second.ticketHash, async () => false)).toBeNull();
+      await expect(
+        storage.ticket(second.ticketHash, async () => {
+          throw new Error('permission read unavailable');
+        }),
+      ).rejects.toThrow('permission read unavailable');
       const input = {
         ticketHash: second.ticketHash,
         revision: newer.revision,
@@ -246,5 +271,10 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       ).rejects.toThrow('unavailable');
       expect((await storage.ticket(second.ticketHash, async () => true))?.state).toBe('pending');
       expect((await storage.ticket(second.ticketHash, async () => true))?.userId).toBeUndefined();
+      await createConsentModel(db).updateOne(
+        { revision: newer.revision },
+        { $set: { expiresAt: new Date(0) } },
+      );
+      expect(await storage.issue(scope, worker('82'), second)).toBeNull();
     }));
 });
