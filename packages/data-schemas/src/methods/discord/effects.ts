@@ -21,6 +21,7 @@ export interface DiscordEffectLease {
 }
 export interface DiscordEffectClaim extends DiscordEffectLease {
   stage: 'processing' | 'reply';
+  leaseUntil: Date;
   encryptedPayload: string;
   encryptedReply?: string;
 }
@@ -156,6 +157,7 @@ export function createDiscordEffectStorage(
             eventId: row.eventId,
             leaseId,
             stage,
+            leaseUntil: candidate.leaseUntil,
             encryptedPayload: row.encryptedPayload,
             encryptedReply: row.encryptedReply,
           };
