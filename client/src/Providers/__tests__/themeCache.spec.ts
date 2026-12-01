@@ -217,14 +217,14 @@ describe('theme cache storage', () => {
  *   beside each known source and beside all of them, so a source that acts only beside another
  *   joins too; each is generated in every scope with all of its sources named and with every pair
  *   of them, each with and without the role named as well, every named role taking its own value,
- *   so fallback precedence and opting out are covered without listing the chains by hand;
+ *   with each accepted special appearance sample also named beside its peers;
  * - every brand set theme-wide, in light and in dark with conflicting values;
  * - every pair of candidates for roles validated together, the pairs found by validating every
  *   pair of accepted candidates, theme-wide, in light only and in dark only;
  * - definitions with one or both mode blocks absent.
  * A new role, or a new fallback, joins by construction.
  */
-const PIN = { fingerprint: '1.5.1ln9dy9', digest: '1ohs8yp' };
+const PIN = { fingerprint: '1.7.yvfxk0', digest: '1naccui' };
 
 const digestOf = (text: string): string => {
   let hash = 5381;
@@ -250,6 +250,7 @@ const SPECIAL_CANDIDATES = [
   'inherit',
   'ring',
   'border',
+  'dots',
   'none',
   'None',
   ' none ',
@@ -382,10 +383,37 @@ const colorOverrides = (tokens: readonly string[], mode: Mode): Record<string, s
  * `fontFamily` and `displayFontFamily`, carry distinct values and a role inheriting one of them
  * shows which it read.
  */
-const appearanceOverrides = (tokens: readonly string[]): Record<string, string> =>
-  Object.fromEntries(
+const appearanceOverrides = (tokens: readonly string[]): Record<string, string> => {
+  const chosen: Record<string, string> = Object.fromEntries(
     tokens.map((token, index) => [token, ACCEPTED[token][index % ACCEPTED[token].length]]),
   );
+  /**
+   * Positions are chosen per role, so a jointly validated pair can land on two values the
+   * validator accepts alone and rejects together (`switchWidth` and `switchHeight` on the same
+   * length). Repair those from the pairs the validator does accept, so that adding a role, which
+   * shifts the position of every role after it in each probe, cannot generate a fixture the
+   * resolver refuses. Repairing one pair can disturb another when a role sits in two, so this
+   * settles rather than passing once.
+   */
+  for (let pass = 0; pass < JOINTLY_VALIDATED.length; pass++) {
+    const broken = JOINTLY_VALIDATED.filter(
+      ([first, second]) =>
+        chosen[first] !== undefined &&
+        chosen[second] !== undefined &&
+        !isValidAppearance({ [first]: chosen[first], [second]: chosen[second] }),
+    );
+    if (broken.length === 0) {
+      break;
+    }
+    broken.forEach(([first, second]) => {
+      const accepted = ACCEPTED_PAIRS[`${first}+${second}`]?.[0];
+      if (accepted) {
+        [chosen[first], chosen[second]] = accepted;
+      }
+    });
+  }
+  return chosen;
+};
 
 const OVERRIDES: Record<Kind, (tokens: readonly string[], mode: Mode) => Overrides> = {
   colors: (tokens, mode) => ({ colors: colorOverrides(tokens, mode) }),
@@ -550,32 +578,43 @@ function derivedFixtures(): Fixture[] {
   const roles = derivedRoles();
   return (['colors', 'appearance'] as const).flatMap((kind) =>
     [...roles[kind]].flatMap(([target, sources]) => {
-      const named = (tokens: string[], scope: Scope) =>
-        define(target, (mode) => OVERRIDES[kind](tokens, mode), scope);
-      const pairs = sources.flatMap((first, index) =>
-        sources.slice(index + 1).flatMap((second) =>
-          SCOPES.flatMap((scope) => [
-            {
-              key: `derived:${kind}:${target}:pair:${first}+${second}:${scope}`,
-              theme: named([first, second], scope),
-            },
-            {
-              key: `derived:${kind}:${target}:pair-named:${first}+${second}:${scope}`,
-              theme: named([first, second, target], scope),
-            },
-          ]),
+      const contexts = [
+        { key: 'sources', tokens: sources },
+        ...sources.flatMap((first, index) =>
+          sources.slice(index + 1).map((second) => ({
+            key: `pair:${first}+${second}`,
+            tokens: [first, second],
+          })),
         ),
-      );
-      return [
-        ...SCOPES.flatMap((scope) => [
-          { key: `derived:${kind}:${target}:sources:${scope}`, theme: named(sources, scope) },
-          {
-            key: `derived:${kind}:${target}:named:${scope}`,
-            theme: named([...sources, target], scope),
-          },
-        ]),
-        ...pairs,
       ];
+      return contexts.flatMap(({ key, tokens }) =>
+        [false, true].flatMap((explicit) => {
+          const named = explicit ? [...tokens, target] : tokens;
+          const prefix = `derived:${kind}:${target}:${key}:${explicit ? 'named' : 'inherited'}`;
+          const fixtures = SCOPES.map((scope) => ({
+            key: `${prefix}:${scope}`,
+            theme: define(target, (mode) => OVERRIDES[kind](named, mode), scope),
+          }));
+          if (kind === 'appearance') {
+            const defaults = appearanceOverrides(named);
+            for (const source of tokens) {
+              for (const value of SAMPLES[source]) {
+                const appearance = { ...defaults, [source]: value };
+                if (value === defaults[source] || !isValidAppearance(appearance)) {
+                  continue;
+                }
+                for (const scope of SCOPES) {
+                  fixtures.push({
+                    key: `${prefix}:${source}:${value}:${scope}`,
+                    theme: define(target, () => ({ appearance }), scope),
+                  });
+                }
+              }
+            }
+          }
+          return fixtures;
+        }),
+      );
     }),
   );
 }
@@ -666,6 +705,27 @@ describe('resolver output pin', () => {
     expect(derivedRoles().colors.get('rgb-series-8')).toEqual(
       expect.arrayContaining(['rgb-series-1', 'rgb-text-secondary']),
     );
+  });
+
+  // @scenario:derived-samples
+  it('pins each accepted corner sample beside the other sign-in action corner source', () => {
+    const fixtures = derivedFixtures();
+    for (const scope of SCOPES) {
+      for (const value of SAMPLES.radiusLg) {
+        const matching = fixtures.filter(
+          ({ theme }) =>
+            theme.name === 'authActionRadius' &&
+            MODES.every((mode) => {
+              if (scope !== 'both' && scope !== mode) {
+                return theme.modes[mode] === undefined;
+              }
+              const appearance = theme.modes[mode]?.appearance;
+              return appearance?.radiusLg === value && appearance.authControlRadius !== undefined;
+            }),
+        );
+        expect(matching.length).toBeGreaterThan(0);
+      }
+    }
   });
 
   it('generates derived fixtures the validator accepts, joint rules included', () => {

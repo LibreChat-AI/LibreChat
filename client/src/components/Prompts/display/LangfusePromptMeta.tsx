@@ -4,6 +4,8 @@ import { useLocalize } from '~/hooks';
 
 interface LangfusePromptMetaProps {
   resolved: TResolvedLangfusePrompt;
+  /** False leaves out the Langfuse link, for a surface that shows it elsewhere. */
+  showLink?: boolean;
 }
 
 /**
@@ -13,9 +15,9 @@ interface LangfusePromptMetaProps {
  * non-admin requester (`toResolveResponse` in `packages/api/src/prompts/handlers.ts`),
  * so the link renders here whenever it is present.
  */
-const LangfusePromptMeta = ({ resolved }: LangfusePromptMetaProps) => {
+const LangfusePromptMeta = ({ resolved, showLink = true }: LangfusePromptMetaProps) => {
   const localize = useLocalize();
-  const hasSourceUrl = Boolean(resolved.sourceUrl);
+  const hasSourceUrl = showLink && Boolean(resolved.sourceUrl);
 
   return (
     <div className="text-text-secondary flex flex-wrap items-center gap-3 text-xs">

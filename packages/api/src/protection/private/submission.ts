@@ -490,11 +490,11 @@ export function bindPrivateTextPersistenceAbort(
 }
 
 /** Recovery may retain ordinary failures, but cannot revive an unadmitted protected turn. */
-export async function savePrivateTextErrorTurn(
+export async function savePrivateTextErrorTurn<T>(
   req: object | undefined,
   error: unknown,
-  save: () => Promise<void>,
-): Promise<void> {
+  save: () => Promise<T>,
+): Promise<T | undefined> {
   const capture = req == null ? undefined : captures.get(req);
   if (capture != null) {
     if (capture.admissionState() !== true && isContentFilterError(error)) {
@@ -504,7 +504,7 @@ export async function savePrivateTextErrorTurn(
       return;
     }
   }
-  await save();
+  return save();
 }
 
 /** Ordinary startup stays immediate; protected revisions are announced only after admission. */

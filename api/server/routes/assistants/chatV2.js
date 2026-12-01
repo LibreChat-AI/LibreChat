@@ -2,7 +2,9 @@ const express = require('express');
 const {
   createMessageFilterPii,
   reportLocatorTraversalFailure,
+  validateAssistantAttachments,
   validateAssistantId,
+  rejectLegacyAssistantOutput,
 } = require('@librechat/api');
 
 const router = express.Router();
@@ -10,7 +12,8 @@ const { handleAbort, validateModel, buildEndpointOption } = require('~/server/mi
 const validateConvoAccess = require('~/server/middleware/validate/convoAccess');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
 const validateAssistant = require('~/server/middleware/assistants/validate');
-const chatController = require('~/server/controllers/assistants/chatV2');
+const enrollAssistantRun = require('~/server/middleware/assistants/run');
+const chatController = enrollAssistantRun(require('~/server/controllers/assistants/chatV2'));
 const { getFiles } = require('~/models');
 
 router.post('/abort', handleAbort());
@@ -32,6 +35,7 @@ const filterMessageContent = createMessageFilterPii({
  */
 router.post(
   '/',
+  rejectLegacyAssistantOutput,
   filterMessageContent,
   validateAssistantId,
   validateModel,
@@ -39,6 +43,7 @@ router.post(
   validateAssistant,
   validateConvoAccess,
   guardSubagentThreadTurn,
+  validateAssistantAttachments,
   chatController,
 );
 

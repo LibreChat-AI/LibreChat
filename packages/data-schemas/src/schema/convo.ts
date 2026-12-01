@@ -32,6 +32,8 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },
+    messageHistoryRevision: { type: String },
+    messageDeletionInProgress: { type: String, select: false },
     user: {
       type: String,
       index: true,
@@ -397,6 +399,13 @@ const convoSchema: Schema<IConversation> = new Schema(
     files: {
       type: [String],
     },
+    excludedFiles: {
+      type: [String],
+      default: undefined,
+    },
+    retentionDeadline: { type: Date, select: false },
+    retentionTags: { type: [String], select: false, default: undefined },
+    retentionAligned: { type: Boolean, select: false },
     expiredAt: {
       type: Date,
     },
