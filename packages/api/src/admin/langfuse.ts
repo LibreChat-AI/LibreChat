@@ -54,6 +54,7 @@ import {
 import { redirectPolicyFor, resolveLangfuseHeaders } from '~/langfuse/utils';
 import { decryptConfigSecret, encryptConfigSecretFields } from './secrets';
 import { scopeHeadersToDestination } from '~/langfuse/destinations';
+import { trackLangfuseTransition } from '~/langfuse/tracking';
 import { resolveLangfuseSession } from '~/langfuse/session';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAdminAuditEmitter } from './audit';
@@ -287,21 +288,21 @@ async function verifyLangfuseCredentials(
   try {
     const auth = Buffer.from(`${publicKey}:${secretKey}`).toString('base64');
     const signal = AbortSignal.timeout(LANGFUSE_VERIFICATION_TIMEOUT_MS);
-    const secretResponse = await fetch(`${destination.baseUrl}/api/public/projects`, {
+    const response = await fetch(`${destination.baseUrl}/api/public/projects`, {
       headers: mergeHeaders(headers, { Authorization: `Basic ${auth}` }),
       signal,
       ...redirectPolicyFor(headers),
     });
-    if (!secretResponse.ok) {
+    if (!response.ok) {
       return {
         success: false,
-        ...getLangfuseTestFailure(secretResponse.status),
-        responseStatus: secretResponse.status >= 500 ? 502 : 400,
+        ...getLangfuseTestFailure(response.status),
+        responseStatus: response.status >= 500 ? 502 : 400,
       };
     }
     let projects: unknown;
     try {
-      projects = await secretResponse.json();
+      projects = await response.json();
     } catch {
       return {
         success: false,
@@ -324,25 +325,6 @@ async function verifyLangfuseCredentials(
         errorCode: 'unexpected_response',
         message: 'Langfuse did not return a project identity',
         responseStatus: 400,
-      };
-    }
-
-    const publicResponse = await fetch(`${destination.baseUrl}/api/public/ingestion`, {
-      method: 'POST',
-      headers: mergeHeaders(headers, {
-        Authorization: `Bearer ${publicKey}`,
-        'X-Langfuse-Public-Key': publicKey,
-        'Content-Type': 'application/json',
-      }),
-      body: JSON.stringify({ batch: [] }),
-      signal,
-      ...redirectPolicyFor(headers),
-    });
-    if (!publicResponse.ok) {
-      return {
-        success: false,
-        ...getLangfuseTestFailure(publicResponse.status),
-        responseStatus: publicResponse.status >= 500 ? 502 : 400,
       };
     }
 
@@ -621,6 +603,11 @@ export function createAdminLangfuseHandlers(deps: AdminLangfuseDeps): {
         }
       }
 
+      /** Recorded before the audit and the activation error, since the patch has committed.
+       * Reactivating Base also restores its stored prompt-sync switch. */
+      if (updated) {
+        trackLangfuseTransition(req, existing, updated, isLangfusePromptSyncAvailable());
+      }
       const status = buildStatus(updated ?? existing);
       const changes = getConnectionChanges(
         stored,
@@ -767,6 +754,10 @@ export function createAdminLangfuseHandlers(deps: AdminLangfuseDeps): {
     }
 
     try {
+      /** Read only to compare product facts. A failed read records no fact. */
+      const previous = req.productTracking?.enabled
+        ? await findBaseConfig({ includeInactive: true }).catch(() => undefined)
+        : undefined;
       // Omitting priority preserves the stored value. The patch also keeps
       // an inactive base config inactive.
       const updated = await patchConfigFields(
@@ -775,6 +766,10 @@ export function createAdminLangfuseHandlers(deps: AdminLangfuseDeps): {
         PrincipalModel.ROLE,
         { 'langfuse.promptSync.enabled': parsedBody.data.enabled },
       );
+      /** Recorded before the audit, which can fail closed after the patch has committed. */
+      if (updated && previous !== undefined) {
+        trackLangfuseTransition(req, previous, updated, isLangfusePromptSyncAvailable());
+      }
 
       invalidateConfigCaches?.(getTenantId(req))?.catch((err) =>
         logger.error('[adminLangfuse] Cache invalidation failed after prompt sync update:', err),
@@ -788,8 +783,7 @@ export function createAdminLangfuseHandlers(deps: AdminLangfuseDeps): {
       });
 
       // An inactive config is invisible to `getConnection` (which reads
-      // without `includeInactive`), so report the same empty status here
-      // rather than echoing back fields nobody else can see.
+      // without `includeInactive`), so report the same empty status here.
       return res.status(200).json(buildStatus(updated?.isActive === false ? null : updated));
     } catch (error) {
       logger.error('[adminLangfuse] updatePromptSync error:', error);

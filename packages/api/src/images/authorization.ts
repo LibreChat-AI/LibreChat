@@ -73,6 +73,7 @@ type OpenIdCookieAuthResult =
   | ({ status: 'authenticated'; userId: string } & TokenIssuance);
 
 export interface ImageAuthorizationDeps {
+  isTrashedImagePath?: (ownerId: string, paths: string[]) => Promise<boolean>;
   parseCookies: (cookieHeader: string) => Record<string, string | undefined>;
   isOpenIdReuseEnabled: () => boolean;
   getBasePath: () => string;
@@ -449,8 +450,23 @@ export function createImageAuthorizationMiddleware(
   options: ImageAuthorizationOptions,
   deps: ImageAuthorizationDeps,
 ): RequestHandler {
-  if (!deps.getImageConfig && options.secureImageLinks === false) {
+  if (!deps.getImageConfig && !deps.isTrashedImagePath && options.secureImageLinks === false) {
     return (_req: Request, _res: Response, next: NextFunction): void => next();
+  }
+
+  const queued = new Map<string, Promise<ImageUser | null>>();
+  function readUser(id: string): Promise<ImageUser | null> {
+    const pending = queued.get(id);
+    if (pending) {
+      return pending;
+    }
+    const read = new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
+      // A request arriving after dispatch must see any intervening credential revocation.
+      queued.delete(id);
+      return runAsSystem(() => deps.getUserById(id, IMAGE_USER_PROJECTION));
+    });
+    queued.set(id, read);
+    return read;
   }
 
   return async function authorizeImageRequest(
@@ -462,6 +478,30 @@ export function createImageAuthorizationMiddleware(
       const imagePath = parseImagePath(req.originalUrl, deps.getBasePath());
       if (!imagePath) {
         if (options.secureImageLinks === false) {
+          // Public assets may live outside owner directories. Only forward a path
+          // that the static server will interpret without rewriting its segments.
+          if (deps.isTrashedImagePath) {
+            const raw = req.originalUrl.split(/[?#]/, 1)[0];
+            let decoded: string;
+            try {
+              decoded = decodeURIComponent(raw);
+            } catch {
+              res.sendStatus(404);
+              return;
+            }
+            if (
+              raw.length > MAX_URL_LENGTH ||
+              decoded.includes('\\') ||
+              decoded.includes('\0') ||
+              decoded
+                .slice(1)
+                .split('/')
+                .some((part) => !part || part === '.' || part === '..')
+            ) {
+              res.sendStatus(404);
+              return;
+            }
+          }
           next();
           return;
         }
@@ -470,9 +510,21 @@ export function createImageAuthorizationMiddleware(
         return;
       }
 
-      const owner = await runAsSystem(() =>
-        deps.getUserById(imagePath.ownerId, IMAGE_USER_PROJECTION),
+      const paths = getStoredPathCandidates(imagePath);
+      const basePath = deps.getBasePath();
+      const [owner, trashed] = await runAsSystem(() =>
+        Promise.all([
+          readUser(imagePath.ownerId),
+          deps.isTrashedImagePath?.(
+            imagePath.ownerId,
+            basePath ? [...paths, ...paths.map((path) => basePath + path)] : paths,
+          ),
+        ]),
       );
+      if (trashed) {
+        res.sendStatus(404);
+        return;
+      }
       if (!owner) {
         if (options.secureImageLinks === false) {
           next();
@@ -505,10 +557,7 @@ export function createImageAuthorizationMiddleware(
       let viewer: ImageUser | null = null;
       if (auth.status === 'authenticated') {
         const { userId } = auth;
-        viewer =
-          userId === imagePath.ownerId
-            ? owner
-            : await runAsSystem(() => deps.getUserById(userId, IMAGE_USER_PROJECTION));
+        viewer = userId === imagePath.ownerId ? owner : await readUser(userId);
         if (!viewer || isTokenRetired(auth, viewer) || isTwoFactorEnrollmentRequired(viewer)) {
           auth = { status: 'invalid' };
           viewer = null;

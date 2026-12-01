@@ -32,7 +32,7 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
   createUserIfAbsent: jest.fn(),
-  updateUser: jest.fn(),
+  updateProviderUser: jest.fn(),
   claimSamlIdentity: jest.fn(),
   findBalanceByUser: jest.fn(),
 }));
@@ -267,7 +267,12 @@ describe('setupSaml', () => {
     require('@librechat/api').isEmailDomainAllowed.mockImplementation(() => true);
 
     // Configure mocks
-    const { findUser, createUserIfAbsent, updateUser, claimSamlIdentity } = require('~/models');
+    const {
+      findUser,
+      createUserIfAbsent,
+      updateProviderUser: updateUser,
+      claimSamlIdentity,
+    } = require('~/models');
     findUser.mockResolvedValue(null);
     createUserIfAbsent.mockImplementation(async (userData) => ({
       ok: true,
@@ -495,7 +500,7 @@ u7wlOSk+oFzDIO/UILIA
   });
 
   it('should reject a concurrent first-time binding that loses the atomic claim', async () => {
-    const { findUser, updateUser, claimSamlIdentity } = require('~/models');
+    const { findUser, updateProviderUser: updateUser, claimSamlIdentity } = require('~/models');
     const existingUser = {
       _id: 'legacy-user-id',
       provider: 'saml',
@@ -595,7 +600,7 @@ u7wlOSk+oFzDIO/UILIA
     });
 
     it('fails the login when another provider took the email in the meantime', async () => {
-      const { claimSamlIdentity, updateUser } = require('~/models');
+      const { claimSamlIdentity, updateProviderUser: updateUser } = require('~/models');
       raceCreateWith({ _id: 'local-user-id', provider: 'local', email: baseProfile.email });
 
       const result = await validate(baseProfile);
@@ -654,7 +659,7 @@ u7wlOSk+oFzDIO/UILIA
   });
 
   it('should reject an email match bound to a different NameID', async () => {
-    const { findUser, updateUser, claimSamlIdentity } = require('~/models');
+    const { findUser, updateProviderUser: updateUser, claimSamlIdentity } = require('~/models');
     const existingUser = {
       _id: 'existing-user-id',
       provider: 'saml',
@@ -882,7 +887,7 @@ u7wlOSk+oFzDIO/UILIA
   });
 
   it("should refuse a first sign-in the USER role's domain list excludes, creating nothing", async () => {
-    const { createUserIfAbsent, updateUser } = require('~/models');
+    const { createUserIfAbsent, updateProviderUser: updateUser } = require('~/models');
     require('@librechat/api').isEmailDomainAllowed.mockImplementation(
       jest.requireActual('@librechat/api').isEmailDomainAllowed,
     );
