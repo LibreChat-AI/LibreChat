@@ -281,6 +281,13 @@ export function removeSlackApp(appId: string, revision: string): Promise<void> {
   });
 }
 
+export function connectDiscordGuild(input: {
+  applicationId: string;
+  installationId?: string;
+}): Promise<{ url: string; flowId: string; expiresInSeconds: number }> {
+  return request.post(endpoints.discordConnect(), input);
+}
+
 export function connectSlackWorkspace(
   workspaceId?: string,
   appId?: string,

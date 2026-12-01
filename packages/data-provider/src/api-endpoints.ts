@@ -27,6 +27,8 @@ export const responseReview = (responseId: string): string =>
 export const responseCancel = (responseId: string): string =>
   `${BASE_URL}/api/agents/responses/${encodeURIComponent(responseId)}/cancel`;
 
+export const discordConnect = (): string => `${apiBaseUrl()}/api/channels/discord/connect`;
+
 export const slackWorkspaces = (workspaceId?: string): string =>
   `${apiBaseUrl()}/api/channels/workspaces${workspaceId ? `/${encodeURIComponent(workspaceId)}` : ''}`;
 
