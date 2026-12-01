@@ -28,7 +28,15 @@ export interface Entry {
 
 /** Who caused an event. For a review or a comment this is its author. */
 export interface Actor {
-  id: number;
+  /**
+   * The provider's id of the account: a number for GitHub, the provider's own id for another.
+   * Absent when the provider names an actor without one.
+   */
+  id?: number | string;
+  /**
+   * The account as it is shown: GitHub's login, which is also what its actor rule is asked
+   * about, or the name another provider gives.
+   */
   login: string;
   /** True for an account GitHub types as a bot, such as an app's own. */
   bot: boolean;
@@ -60,8 +68,18 @@ export interface Occurrence {
   actor?: Actor;
   /** The repository it is about; absent for an event about none. */
   repo?: Repo;
-  /** The app installation that delivered the event, when the payload names one. */
-  installation?: number;
+  /**
+   * The install that delivered the event, when the payload names one: GitHub's numeric
+   * installation id, or another provider's own id for the same thing, such as a workspace.
+   */
+  installation?: number | string;
+  /**
+   * The item as its provider spells it where a pull request's `owner/name#123` does not
+   * apply, such as a Linear issue's `ENG-123`. Display text; never an identity.
+   */
+  label?: string;
+  /** The team an issue belongs to, for a provider whose items are filed by team. */
+  team?: { id: string; key?: string };
   /** Unix time in milliseconds, from the payload. */
   occurredAt: number;
   /** The pull request's title, at most 256 characters. */
@@ -69,6 +87,7 @@ export interface Occurrence {
   /**
    * A review's verdict (`approved`, `changes_requested`, `commented`), a check suite's
    * conclusion (`success`, `failure`, ...), or `merged` or `closed` for a closed pull request.
+   * For an issue, its workflow state by the name its workspace gave it.
    */
   state?: string;
   /** The page of the review, the comment or the pull request. */

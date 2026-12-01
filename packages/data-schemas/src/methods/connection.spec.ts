@@ -200,7 +200,7 @@ describe('bind', () => {
   });
 
   it.each([
-    ['a provider it does not know', install({ provider: 'linear' as 'github' }), /provider/],
+    ['a provider it does not know', install({ provider: 'gitlab' as 'github' }), /provider/],
     ['a bind with no provider', install({ provider: undefined }), /provider/],
     ['an install with no id', install({ installation: '' }), /installation/],
     ['an account with no id', install({ account: { id: '', name: 'octo' } }), /account\.id/],

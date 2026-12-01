@@ -4,8 +4,8 @@ import type { Connection, Subscription, Watch } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
 import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import type { Actor, Occurrence } from './occurrence';
 import type { WindowSettings } from './settings';
-import type { Occurrence } from './occurrence';
 import type { Described } from './providers';
 import type { AccessCheck } from './access';
 import type { Verified } from './provider';
@@ -21,10 +21,10 @@ import { itemKey } from './item';
  * - `off`, `event`: the subscription is turned off, or does not listen for the event.
  * - `connection`: it belongs to another connection or tenant than the delivery's.
  * - `target`: it targets something other than a new conversation, which nothing runs yet.
- * - `repository`, `branch`, `label`, `type`: a filter it sets does not hold. An event that
- *   does not name a branch or labels, such as a comment in a pull request's conversation for a
- *   branch filter, does not pass a filter on them; nor does one whose sender named no type
- *   pass a filter on types.
+ * - `repository`, `branch`, `label`, `team`, `state`, `type`: a filter it sets does not hold.
+ *   An event that does not name what a filter is on, such as a comment in a pull request's
+ *   conversation for a branch filter, or a delivery whose sender named no type for a filter on
+ *   types, does not pass it.
  * - `bot`: the actor is a bot and the subscription does not let bots in.
  * - `linked`: it lets in only actors linked to a LibreChat account, which nothing records yet.
  * - `actor`: the provider did not confirm the actor may write, as GitHub does not for an
@@ -47,6 +47,8 @@ export type Skip =
   | 'branch'
   | 'label'
   | 'type'
+  | 'team'
+  | 'state'
   | 'bot'
   | 'linked'
   | 'actor'
@@ -98,7 +100,9 @@ export interface RouteDeps {
    * applies to, those about no item, and how its installs are named. The listed providers when
    * omitted.
    */
-  describe?: (name: string) => Pick<Described, 'actorless' | 'itemless' | 'installs'> | undefined;
+  describe?: (
+    name: string,
+  ) => Pick<Described, 'actorless' | 'itemless' | 'installs' | 'subject'> | undefined;
   /**
    * Conversations following the items an event is about. Absent, every event goes to
    * subscriptions alone.
@@ -141,15 +145,17 @@ const folded = (entry: string, value: string) => entry.toLowerCase() === value.t
  *
  * A repository filter entry is the repository's `owner/name`, compared without case as GitHub
  * compares it, or its numeric id. A branch is compared exactly, as Git does. A label is
- * compared without case, as GitHub keeps one label per name whatever its case. A type is the
- * sender's own name for the event, compared exactly or by a prefix ending in `*`.
+ * compared without case, as GitHub and Linear keep one label per name whatever its case. A team
+ * entry is the team's key, compared without case, or its id. A state is compared exactly, by
+ * the name the workspace gave it. A type is the sender's own name for the event, compared
+ * exactly or by a prefix ending in `*`.
  */
 export function match(subscription: Subscription, occurrence: Occurrence): Skip | null {
   if (!subscription.enabled) return 'off';
   if (!subscription.events.includes(occurrence.type)) return 'event';
   if (subscription.target !== 'new') return 'target';
   const filters = subscription.filters;
-  const repo = occurrence.repo;
+  const { repo, team } = occurrence;
   if (!holds(filters?.repositories, repo == null ? [] : [repo.name], folded)) {
     if (!holds(filters?.repositories, repo == null ? [] : [String(repo.id)], exact)) {
       return 'repository';
@@ -160,7 +166,21 @@ export function match(subscription: Subscription, occurrence: Occurrence): Skip 
   }
   if (!holds(filters?.labels, occurrence.labels ?? [], folded)) return 'label';
   if (!typeHolds(filters?.types, occurrence.kind)) return 'type';
+  if (!holds(filters?.teams, team?.key == null ? [] : [team.key], folded)) {
+    if (!holds(filters?.teams, team == null ? [] : [team.id], folded)) return 'team';
+  }
+  if (!holds(filters?.states, occurrence.state == null ? [] : [occurrence.state], exact)) {
+    return 'state';
+  }
   return null;
+}
+
+/**
+ * Who a provider with no rule of its own is asked about: the event's repository by name and
+ * its actor's login, as GitHub is. `null` for an event that names no repository.
+ */
+function asked(occurrence: Occurrence, actor: Actor): { scope: string; actor: string } | null {
+  return occurrence.repo == null ? null : { scope: occurrence.repo.name, actor: actor.login };
 }
 
 /**
@@ -168,15 +188,15 @@ export function match(subscription: Subscription, occurrence: Occurrence): Skip 
  * delivery. Every field comes from the catalog, which copied each by name and bounded it.
  */
 function payload(occurrence: Occurrence, key: string) {
-  const { type, item, actor, repo, occurredAt, title, state, url, text, sha, branch, labels } =
-    occurrence;
-  const { kind, bytes } = occurrence;
+  const { type, item, actor, repo, label, team, occurredAt } = occurrence;
+  const { title, state, url, text, sha, branch, labels, kind, bytes } = occurrence;
   return {
     provider: item.provider,
     type,
-    item: { ...item, key },
+    item: { ...item, key, ...(label != null && { label }) },
     ...(actor != null && { actor: { ...actor } }),
     ...(repo != null && { repo: { ...repo } }),
+    ...(team != null && { team: { ...team } }),
     occurredAt,
     ...(title != null && { title }),
     ...(state != null && { state }),
@@ -244,15 +264,18 @@ export function createRoute(deps: RouteDeps): Route {
     occurrence: Occurrence,
     installation: number | string,
   ): Promise<Skip | null> => {
-    if (known(occurrence.item.provider)?.actorless?.includes(occurrence.type)) return null;
-    const { actor, repo } = occurrence;
+    const provider = known(occurrence.item.provider);
+    if (provider?.actorless?.includes(occurrence.type)) return null;
+    const { actor } = occurrence;
     // An event that names nobody can only pass a rule that lets anyone in.
     if (actor == null) return subscription.actors === 'any' ? null : 'unknown';
     if (actor.bot) return subscription.bots ? null : 'bot';
     if (subscription.actors === 'any') return null;
     if (subscription.actors === 'linked') return 'linked';
-    if (deps.access == null || repo == null) return 'unknown';
-    const answer = await deps.access(installation, repo.name, actor.login);
+    if (deps.access == null) return 'unknown';
+    const subject = provider?.subject ? provider.subject(occurrence) : asked(occurrence, actor);
+    if (subject == null) return 'unknown';
+    const answer = await deps.access(installation, subject.scope, subject.actor);
     if (answer === 'write') return null;
     return answer === 'none' ? 'actor' : 'unknown';
   };

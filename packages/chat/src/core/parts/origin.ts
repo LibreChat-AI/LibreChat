@@ -4,10 +4,13 @@ import type { TMessage } from 'librechat-data-provider';
 export type EventOrigin = {
   /** The event's type id, such as `github.pull_request_review.submitted`. */
   type: string;
-  /** `owner/name` of the repository. */
-  repo: string;
-  /** The pull request's number. */
-  number: number;
+  /**
+   * What the event is about, as it is shown: a pull request's `owner/name#123`, or another
+   * provider's item as that provider spells it, such as `ENG-123`.
+   */
+  item: string;
+  /** True when the item is a pull request. */
+  pull: boolean;
   /** The account that caused the event. */
   actor: string;
   /** A web address for the review, the comment or the pull request, when there is one. */
@@ -39,12 +42,15 @@ export function parseEventOrigin(
   const trigger = message.trigger;
   const detail = trigger?.detail;
   if (detail == null || trigger?.subject?.kind !== 'subscription') return null;
+  const pull = detail.repo != null && detail.number != null;
+  const item = pull ? `${detail.repo}#${detail.number}` : detail.item;
+  if (item == null) return null;
   const url = web(detail.url);
   const more = Array.isArray(detail.more) ? detail.more.length : 0;
   return {
     type: trigger.event.type,
-    repo: detail.repo,
-    number: detail.number,
+    item,
+    pull,
     actor: detail.actor,
     ...(url != null && { url }),
     ...(more > 0 && { count: more + 1 }),

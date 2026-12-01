@@ -174,7 +174,7 @@ describe('create', () => {
       { events: Array.from({ length: SUBSCRIPTION_EVENTS_MAX + 1 }, (_, index) => `e.${index}`) },
       /events/,
     ],
-    ['a filter dimension there is not', { filters: { teams: ['core'] } }, /filters/],
+    ['a filter dimension there is not', { filters: { owners: ['core'] } }, /filters/],
     ['an empty filter dimension', { filters: { labels: [] } }, /filters/],
     ['a run cap below one', { cap: { perHour: 0 } }, /cap/],
     ['a run cap above the bound', { cap: { perHour: SUBSCRIPTION_CAP_MAX + 1 } }, /cap/],
@@ -562,7 +562,7 @@ describe('update', () => {
 
   it.each<[string, Record<string, unknown>, RegExp]>([
     ['no events', { events: [] }, /events/],
-    ['a filter dimension there is not', { filters: { teams: ['core'] } }, /filters/],
+    ['a filter dimension there is not', { filters: { owners: ['core'] } }, /filters/],
     ['a run cap below one', { cap: { perHour: 0 } }, /cap/],
     ['a negative window', { window: { ms: -1 } }, /window/],
     [

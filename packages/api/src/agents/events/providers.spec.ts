@@ -141,6 +141,7 @@ function settings(
       secret: GITHUB_SECRET,
       accessTtlMs: 300_000,
     },
+    linear: null,
     window: WINDOW_DEFAULTS,
     hook: SOURCES,
     ...overrides,
@@ -219,9 +220,10 @@ function gitHubReview(secret = GITHUB_SECRET): Inbound {
 }
 
 describe('the provider registry', () => {
-  it('lists GitHub and webhook sources, and nothing that is not a provider', () => {
-    expect(Object.keys(providers)).toEqual(['github', 'webhook']);
+  it('lists GitHub, Linear and webhook sources, and nothing that is not a provider', () => {
+    expect(Object.keys(providers)).toEqual(['github', 'linear', 'webhook']);
     expect(described('github')?.title).toBe('GitHub');
+    expect(described('linear')?.title).toBe('Linear');
     expect(described('webhook')?.title).toBe('Webhook');
     expect(described('hook')).toBeUndefined();
     expect(described('toString')).toBeUndefined();
@@ -249,7 +251,7 @@ describe('the provider registry', () => {
     ]);
   });
 
-  it('opens GitHub alone when nothing else is listed', () => {
+  it('opens only the providers whose settings resolve', () => {
     const registry = createProviders({ fetch });
     expect(registry.describe('hook')).toBeUndefined();
     expect(registry.list(settings()).map(({ provider }) => provider.name)).toEqual(['github']);

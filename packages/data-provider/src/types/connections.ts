@@ -6,7 +6,7 @@ import type { SubscriptionShape } from './subscriptions';
  * that signs the Standard Webhooks way: it is no install of anyone's app, and it verifies
  * with secrets of its own.
  */
-export const connectionProviders = ['github', 'webhook'] as const;
+export const connectionProviders = ['github', 'linear', 'webhook'] as const;
 export type ConnectionProvider = (typeof connectionProviders)[number];
 
 /** `suspended` is the provider's own hold on an install; a removed install has no record. */

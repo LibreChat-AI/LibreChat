@@ -83,6 +83,18 @@ const bind = async (tenantId?: string, installation = '4242') => {
   return bound.value.id;
 };
 
+/** A Linear workspace bound to the caller's tenant, as its connection. */
+const bindLinear = async () => {
+  const bound = await connections.bind({
+    provider: 'linear',
+    installation: 'dc844923-f9a4-40a3-825c-dea7747e57d6',
+    account: { id: 'dc844923-f9a4-40a3-825c-dea7747e57d6', name: 'Example workspace' },
+    createdBy: OWNER,
+  });
+  if (!bound.ok) throw new Error('connection was not bound');
+  return bound.value.id;
+};
+
 const body = (connection: string, overrides: Record<string, unknown> = {}) => ({
   connection,
   agentId: AGENT,
@@ -382,6 +394,74 @@ describe('deleting a subscription', () => {
     expect((await request(app).delete(`/subscriptions/${made.id}`)).status).toBe(204);
     expect(await stored()).toBe(0);
     expect((await request(app).delete(`/subscriptions/${made.id}`)).status).toBe(404);
+  });
+});
+
+describe("a subscription's filters and its connection's provider", () => {
+  it('keeps a filter its provider names, and refuses one it never names', async () => {
+    const github = await bind();
+    expect((await create(github, { filters: { labels: ['ready'] } })).status).toBe(201);
+    const teams = await create(github, { filters: { teams: ['ENG'] } });
+    expect(teams.status).toBe(400);
+    expect(teams.body).toEqual({ code: 'subscription_invalid' });
+
+    const linear = await bindLinear();
+    const issues = { events: ['linear.issue.create'] };
+    const made = await create(linear, { ...issues, filters: { teams: ['ENG'], states: ['Todo'] } });
+    expect(made.status).toBe(201);
+    const repositories = await create(linear, { ...issues, filters: { repositories: ['a/b'] } });
+    expect(repositories.status).toBe(400);
+    expect(await stored()).toBe(2);
+
+    const edited = await request(app)
+      .patch(`/subscriptions/${made.body.id}`)
+      .send({ filters: { branches: ['main'] } });
+    expect(edited.status).toBe(400);
+    expect(edited.body).toEqual({ code: 'subscription_invalid' });
+  });
+
+  it("creates what the dialog sends for a Linear connection, as the connection's shape allows", async () => {
+    const linear = await bindLinear();
+    const listed = await request(app).get('/connections');
+    const { shape } = listed.body.connections.find(
+      (choice: { id: string }) => choice.id === linear,
+    );
+    expect(shape).toEqual(SUBSCRIPTION_SHAPES.linear);
+    // The dialog's request for a new subscription on this connection: its first accepted rule,
+    // no bots, no window, no watch, and the filter fields the shape renders.
+    const res = await create(linear, {
+      events: ['linear.issue.create'],
+      actors: shape.actors[0],
+      bots: false,
+      watch: false,
+      filters: { teams: ['ENG'], states: ['In Review'] },
+    });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      actors: 'any',
+      filters: { teams: ['ENG'], states: ['In Review'] },
+    });
+  });
+
+  it('starts a Linear subscription made without a rule on one Linear can decide', async () => {
+    const res = await create(await bindLinear(), { events: ['linear.issue.create'] });
+    expect(res.status).toBe(201);
+    expect(res.body.actors).toBe('any');
+  });
+
+  it('refuses a Linear subscription write access, a window or following, while nothing asks Linear', async () => {
+    const linear = await bindLinear();
+    for (const overrides of [{ actors: 'write' }, { window: { ms: 5000 } }, { watch: true }]) {
+      const res = await create(linear, { events: ['linear.issue.create'], ...overrides });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code: 'subscription_invalid' });
+    }
+    expect(await stored()).toBe(0);
+  });
+
+  it('refuses a Linear connection a GitHub event, and a GitHub connection a Linear one', async () => {
+    expect((await create(await bindLinear())).status).toBe(400);
+    expect((await create(await bind(), { events: ['linear.issue.create'] })).status).toBe(400);
   });
 });
 

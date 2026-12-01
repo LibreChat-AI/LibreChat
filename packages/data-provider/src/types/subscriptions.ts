@@ -85,8 +85,7 @@ export function typeHolds(types: readonly string[] | undefined, kind: string | u
 /**
  * Narrows the events a subscription acts on. A dimension left out does not narrow; one that
  * is given matches an event whose value is any of its entries. Which dimensions a subscription
- * may set depends on its connection's provider: the first three are a repository host's, and
- * `types` is a webhook source's. The server refuses one the provider's events do not have.
+ * may set depends on its connection's provider: see `SUBSCRIPTION_SHAPES`.
  */
 export const subscriptionFiltersSchema = z
   .object({
@@ -94,6 +93,10 @@ export const subscriptionFiltersSchema = z
     branches: subscriptionFilterSchema.optional(),
     labels: subscriptionFilterSchema.optional(),
     types: subscriptionTypesSchema.optional(),
+    /** A team's key, such as `ENG`, or its id. */
+    teams: subscriptionFilterSchema.optional(),
+    /** A workflow state by the name its workspace gave it, such as `In Review`. */
+    states: subscriptionFilterSchema.optional(),
   })
   .strict();
 export type SubscriptionFilters = z.infer<typeof subscriptionFiltersSchema>;
@@ -137,6 +140,15 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     filters: ['types'],
     actors: ['any'],
     bots: false,
+    window: false,
+    watch: false,
+  },
+  // An issue tracker's events name a team, labels and a workflow state, and the member or app
+  // that caused them. Nothing yet asks Linear who may write, so only `any` is accepted.
+  linear: {
+    filters: ['teams', 'labels', 'states'],
+    actors: ['any'],
+    bots: true,
     window: false,
     watch: false,
   },

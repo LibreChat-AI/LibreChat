@@ -140,9 +140,16 @@ describe('subscriptionCreateSchema', () => {
   it('refuses a field it does not know, at every level', () => {
     expect(accepts({ ...base, user: 'someone-else' })).toBe(false);
     expect(accepts({ ...base, revision: 9 })).toBe(false);
-    expect(accepts({ ...base, filters: { teams: ['core'] } })).toBe(false);
+    expect(accepts({ ...base, filters: { projects: ['core'] } })).toBe(false);
     expect(accepts({ ...base, cap: { perHour: 1, perDay: 2 } })).toBe(false);
     expect(accepts({ ...base, window: { ms: 1, s: 2 } })).toBe(false);
+  });
+});
+
+describe('teams and states', () => {
+  it('accepts teams and states as filter dimensions, each a list of names', () => {
+    expect(accepts({ ...base, filters: { teams: ['ENG'], states: ['In Review'] } })).toBe(true);
+    expect(accepts({ ...base, filters: { teams: [] } })).toBe(false);
   });
 });
 
@@ -298,5 +305,17 @@ describe('what each provider lets a subscription set', () => {
       window: false,
       watch: false,
     });
+  });
+
+  it('filters a Linear subscription on teams, labels and states, and lets anyone in while nothing asks Linear who may write', () => {
+    expect(SUBSCRIPTION_SHAPES.linear).toEqual({
+      filters: ['teams', 'labels', 'states'],
+      actors: ['any'],
+      bots: true,
+      window: false,
+      watch: false,
+    });
+    expect(SUBSCRIPTION_SHAPES.github.filters).not.toContain('teams');
+    expect(SUBSCRIPTION_SHAPES.github.filters).not.toContain('states');
   });
 });

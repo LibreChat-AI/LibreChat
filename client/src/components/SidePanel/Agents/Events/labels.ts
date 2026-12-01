@@ -16,6 +16,9 @@ export const eventLabels: Record<AgentEventType, TranslationKeys> = {
   'github.check_suite.completed': 'com_ui_events_type_checks',
   'github.pull_request.closed': 'com_ui_events_type_closed',
   'webhook.received': 'com_ui_events_type_webhook',
+  'linear.issue.create': 'com_ui_events_type_issue_created',
+  'linear.issue.update': 'com_ui_events_type_issue_updated',
+  'linear.comment.create': 'com_ui_events_type_issue_comment',
 };
 
 /** Each filter dimension's field, as an owner reads it. */
@@ -24,11 +27,15 @@ export const filterLabels: Record<SubscriptionFilterKey, TranslationKeys> = {
   branches: 'com_ui_events_filter_branches',
   labels: 'com_ui_events_filter_labels',
   types: 'com_ui_events_filter_types',
+  teams: 'com_ui_events_filter_teams',
+  states: 'com_ui_events_filter_states',
 };
 
 /** How a dimension's entries are written, where that is not a plain list of names. */
 export const filterNotes: Partial<Record<SubscriptionFilterKey, TranslationKeys>> = {
   types: 'com_ui_events_filter_types_note',
+  teams: 'com_ui_events_filter_teams_note',
+  states: 'com_ui_events_filter_states_note',
 };
 
 export const actorLabels: Record<SubscriptionActors, TranslationKeys> = {

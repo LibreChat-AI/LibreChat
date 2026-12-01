@@ -218,8 +218,11 @@ const messageSchema: Schema<IMessage> = new Schema(
         /** What an outside event was about, on a turn an event subscription started. */
         detail: {
           type: {
-            repo: { type: String, required: true },
-            number: { type: Number, required: true },
+            /** A pull request's repository and number; absent on any other item, which has `item`. */
+            repo: String,
+            number: Number,
+            /** The item as its provider spells it, on an event that is not about a pull request. */
+            item: String,
             actor: { type: String, required: true },
             bot: Boolean,
             url: String,

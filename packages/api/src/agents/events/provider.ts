@@ -65,11 +65,19 @@ export interface Verified {
 
 /**
  * Why a delivery is not trusted: no signature, one that does not read, or the wrong one. A
- * provider that signs a time also refuses a right signature made too long ago (`stale`) or
- * dated too far ahead (`early`), and one whose header lists only schemes it does not check
- * says `version`. Every reason is answered the same way; it is for tests and the provider.
+ * provider that signs a time also refuses a right signature that names no time (`undated`),
+ * one made too long ago (`stale`) or one dated too far ahead (`early`), and one whose header
+ * lists only schemes it does not check says `version`. Every reason is answered the same way;
+ * it is for tests and the provider.
  */
-export type Rejected = 'missing' | 'malformed' | 'mismatch' | 'version' | 'stale' | 'early';
+export type Rejected =
+  | 'missing'
+  | 'malformed'
+  | 'mismatch'
+  | 'version'
+  | 'undated'
+  | 'stale'
+  | 'early';
 
 export type Verdict =
   | { ok: true; value: Verified }
@@ -334,6 +342,12 @@ export interface Provider<S = unknown> {
    */
   itemless?: readonly AgentEventType[];
   /**
+   * What the actor rule is asked about for an event: the scope and the actor as the provider's
+   * `Actors` takes them, or `null` when the event names nothing that can be asked. Absent, the
+   * event's repository by name and its actor's login are asked about, as GitHub's are.
+   */
+  subject?(occurrence: Occurrence): { scope: string; actor: string } | null;
+  /**
    * How the provider's installs are named. Absent for a provider with none, whose connection
    * is found by the delivery's address.
    */
@@ -344,9 +358,12 @@ export interface Provider<S = unknown> {
     read(stored: string): number | string | null;
   };
   /**
-   * Checks the signature over the raw bytes, before anything is parsed. A rejection is an
-   * expected outcome and is returned; a missing secret is the caller's error and throws.
-   * Neither a result nor an error carries the secret.
+   * Checks the signature over the raw bytes, before anything is parsed, and the time the
+   * delivery was sent where the provider signs one, against the system clock and the
+   * provider's own tolerance. A deployment's tolerance, clock and connection are applied by
+   * `Source.verify`, which a provider that signs a time offers. A rejection is an expected
+   * outcome and is returned; a missing secret is the caller's error and throws. Neither a
+   * result nor an error carries the secret.
    */
   verify(inbound: Inbound, secret: string): Verdict;
   /**

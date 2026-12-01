@@ -1546,6 +1546,32 @@ describe('agent events config', () => {
     },
   );
 
+  it("keeps a Linear application's block, with every reference an environment variable", () => {
+    const linear = {
+      webhookSecret: '${LINEAR_WEBHOOK_SECRET}',
+      clientId: '${LINEAR_CLIENT_ID}',
+      clientSecret: '${LINEAR_CLIENT_SECRET}',
+      toleranceSeconds: 90,
+      requestTimeoutSeconds: 5,
+    };
+    const parsed = parse({ enabled: true, linear });
+    expect(parsed.success && parsed.data.endpoints?.agents?.events?.linear).toEqual(linear);
+    expect(parse({ linear: { webhookSecret: '${LINEAR_WEBHOOK_SECRET}' } }).success).toBe(true);
+  });
+
+  it.each([
+    ['no signing secret', {}],
+    ['a literal signing secret', { webhookSecret: 'a-literal-value' }],
+    ['a literal client secret', { webhookSecret: '${S}', clientSecret: 'a-literal-value' }],
+    ['a tolerance under five seconds', { webhookSecret: '${S}', toleranceSeconds: 4 }],
+    ['a tolerance over six hours', { webhookSecret: '${S}', toleranceSeconds: 21_601 }],
+    ['a fractional tolerance', { webhookSecret: '${S}', toleranceSeconds: 1.5 }],
+    ['a request timeout of zero', { webhookSecret: '${S}', requestTimeoutSeconds: 0 }],
+    ['a request timeout over a minute', { webhookSecret: '${S}', requestTimeoutSeconds: 61 }],
+  ])('rejects a Linear block with %s', (_case, linear) => {
+    expect(parse({ linear }).success).toBe(false);
+  });
+
   it.each([
     ['a URL as the host', { github: { ...github, host: 'https://github.example.com' } }],
     ['a host with a path', { github: { ...github, host: 'github.example.com/api' } }],
