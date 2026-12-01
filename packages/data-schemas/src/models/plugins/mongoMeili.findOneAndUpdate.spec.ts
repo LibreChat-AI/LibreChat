@@ -78,6 +78,27 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
     await conversationModel.init();
   });
 
+  it('unindexes only the selected message when deleting one turn', async () => {
+    const { createModels } = await import('~/models');
+    const { createMessageMethods } = await import('~/methods/message');
+    createModels(mongoose);
+    const Message = mongoose.models.Message;
+    const scope = { user: 'search-owner', conversationId: 'search-chat' };
+    await Message.collection.insertMany([
+      { ...scope, messageId: 'selected-search', text: 'remove from search' },
+      {
+        ...scope,
+        messageId: 'kept-search',
+        parentMessageId: 'selected-search',
+        text: 'keep indexed',
+      },
+    ]);
+    mockDeleteDocument.mockClear();
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'selected-search' });
+    expect(mockDeleteDocument.mock.calls).toEqual([['selected-search']]);
+    expect(await Message.exists({ ...scope, messageId: 'kept-search' })).toBeTruthy();
+  });
+
   afterAll(async () => {
     await mongoose.disconnect();
     await mongoServer?.stop();

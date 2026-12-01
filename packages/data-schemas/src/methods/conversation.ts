@@ -73,9 +73,10 @@ import logger from '~/config/winston';
 
 const ACTOR_CHECKPOINT_FIELDS = [
   'agentEventActor',
-  'agentEventActorCleanup',
-  'messageHistoryRevision',
   'messageDeletionInProgress',
+  'messageHistoryRevision',
+  'agentEventActorEpoch',
+  'agentEventActorCleanup',
   'agentEventActorReconciliations',
   'agentEventActorSuspension',
 ] as const;
@@ -523,6 +524,10 @@ export interface ConversationMethods {
     convoMap: Record<string, unknown>;
   }>;
   getConvo(user: string, conversationId: string): Promise<IConversation | null>;
+  getConvoForDisplay(
+    user: string,
+    conversationId: string,
+  ): Promise<(IConversation & { messageDeletionLocked?: boolean }) | null>;
   getConvoTitleState(user: string, conversationId: string): Promise<ConversationTitleState | null>;
   getSubagentThreadForParent(input: {
     user: string;
@@ -565,6 +570,7 @@ export interface ConversationMethods {
     settlementAuthority?: AgentEventActorSettlementAuthority;
   }): Promise<AgentEventActorCommitResult>;
   storeAgentEventActorSuspension(input: {
+    expectedEpoch?: number;
     user: string;
     conversationId: string;
     tenantId?: string;
@@ -875,6 +881,23 @@ export function createConversationMethods(
     }
   }
 
+  /** Expose the history-edit capability without returning private actor state to the browser. */
+  async function getConvoForDisplay(user: string, conversationId: string) {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const stored = await Conversation.findOne({ user, conversationId })
+      .select('+agentEventActor +agentEventActorSuspension')
+      .lean<IConversation>();
+    if (!stored) return null;
+    const { agentEventActor, agentEventActorSuspension } = stored;
+    delete stored.agentEventActor;
+    delete stored.agentEventActorSuspension;
+    const locked =
+      agentEventActor?.checkpoint != null ||
+      agentEventActor?.summary != null ||
+      (agentEventActorSuspension != null && agentEventActorSuspension.status !== 'closed');
+    return locked ? Object.assign(stored, { messageDeletionLocked: true }) : stored;
+  }
+
   async function getConvoTitleState(
     user: string,
     conversationId: string,
@@ -1022,6 +1045,7 @@ export function createConversationMethods(
 
   /** Publishes one SDK-issued suspension, or atomically replaces its exact claimed predecessor. */
   async function storeAgentEventActorSuspension(input: {
+    expectedEpoch?: number;
     user: string;
     conversationId: string;
     tenantId?: string;
@@ -1057,6 +1081,8 @@ export function createConversationMethods(
             'agentEventActorSuspension.resumeAttemptId': input.previous.resumeAttemptId,
           };
     const ownership = {
+      messageDeletionInProgress: null,
+      agentEventActorEpoch: input.expectedEpoch || null,
       user: input.user,
       conversationId: input.conversationId,
       subagentThread: { $exists: true },
@@ -1386,6 +1412,7 @@ export function createConversationMethods(
      * epoch observed at preparation. `null` matches a document that has never
      * been invalidated. */
     const expectedFilter: FilterQuery<IConversation> = {
+      messageDeletionInProgress: null,
       agentEventActorEpoch: input.expectedEpoch === 0 ? null : input.expectedEpoch,
       /** A legacy turn in flight has not yet persisted its messages, so no
        * fork rebuild can be complete — refuse the commit outright rather than
@@ -4882,6 +4909,7 @@ export function createConversationMethods(
     getConvosQueried,
     getConvo,
     getConvoTitleState,
+    getConvoForDisplay,
     getSubagentThreadForParent,
     listSubagentThreadsForParent,
     getAgentEventBinding,

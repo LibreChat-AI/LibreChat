@@ -3,12 +3,16 @@ const request = require('supertest');
 
 const mockIsSubagentThreadWriteBlocked = jest.fn();
 
-jest.mock('@librechat/agents', () => ({ sleep: jest.fn() }));
+jest.mock('@librechat/agents', () => ({
+  ...jest.requireActual('@librechat/agents'),
+  sleep: jest.fn(),
+}));
 
 jest.mock('@librechat/api', () => ({
   handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
     .handleArtifactEdit,
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
+  handleDeleteMessage: jest.requireActual('@librechat/api').handleDeleteMessage,
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   rejectToolCallPreviewWrites: (_req, _res, next) => next(),
@@ -53,7 +57,7 @@ jest.mock('~/models', () => ({
   saveConvo: jest.fn(),
   saveMessage: jest.fn(),
   updateMessage: jest.fn(),
-  deleteMessages: jest.fn(),
+  deleteMessage: jest.fn(),
   getConvosQueried: jest.fn(),
   searchMessages: jest.fn(),
   getMessagesByCursor: jest.fn(),
@@ -133,9 +137,10 @@ describe('message mutation policy for durable subagent threads', () => {
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([409, 409, 409, 409, 409]);
-    for (const response of responses) {
+    for (const response of responses.filter((_, index) => index !== 2)) {
       expect(response.body).toEqual({ error: 'This subagent thread is view-only.' });
     }
+    expect(responses[2].body.code).toBe('agent_history_locked');
     expect(mockIsSubagentThreadWriteBlocked).toHaveBeenCalledTimes(5);
     expect(mockIsSubagentThreadWriteBlocked).toHaveBeenCalledWith(
       expect.objectContaining({ getConvo: expect.any(Function) }),
@@ -148,7 +153,7 @@ describe('message mutation policy for durable subagent threads', () => {
     expect(db.saveMessage).not.toHaveBeenCalled();
     expect(db.saveConvo).not.toHaveBeenCalled();
     expect(db.updateMessage).not.toHaveBeenCalled();
-    expect(db.deleteMessages).not.toHaveBeenCalled();
+    expect(db.deleteMessage).not.toHaveBeenCalled();
   });
 
   it('authorizes edits against the message owner conversation, not a writable URL', async () => {

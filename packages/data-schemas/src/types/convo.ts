@@ -268,12 +268,12 @@ export interface ISubagentThreadReservation {
 
 // @ts-ignore
 export interface IConversation extends Document {
+  messageHistoryRevision?: string;
+  messageDeletionInProgress?: string;
   conversationId: string;
   title?: string;
   titleSetByUser?: boolean;
   titleRevision?: number;
-  messageHistoryRevision?: string;
-  messageDeletionInProgress?: string;
   user?: string;
   messages?: Types.ObjectId[];
   isTemporary?: boolean;
