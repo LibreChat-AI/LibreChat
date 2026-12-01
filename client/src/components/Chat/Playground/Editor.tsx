@@ -1,5 +1,7 @@
 import { useId, useRef, useEffect } from 'react';
+import { NAV_CLEARANCE } from '@librechat/chat/components';
 import { Alert, Radio, Button, TextareaAutosize, useLocalize } from '@librechat/client';
+import { cn } from '~/utils';
 
 export type Draft = { role: 'user' | 'assistant'; text: string };
 
@@ -26,7 +28,10 @@ export default function Editor({ draft, saving, reason, notice, onChange, onSave
     <section
       role="form"
       aria-label={localize('com_ui_playground_add')}
-      className="border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2 rounded-2xl border p-3"
+      className={cn(
+        'border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2 rounded-2xl border p-3',
+        NAV_CLEARANCE.pad,
+      )}
     >
       <span id={roleId} className="sr-only">
         {localize('com_ui_role')}
@@ -47,32 +52,34 @@ export default function Editor({ draft, saving, reason, notice, onChange, onSave
           }}
         />
       </div>
-      <TextareaAutosize
-        ref={field}
-        variant="filled"
-        minRows={2}
-        maxRows={12}
-        value={draft.text}
-        disabled={saving}
-        dir="auto"
-        data-testid="playground-text"
-        aria-label={localize('com_ui_message_input')}
-        aria-describedby={reason ? reasonId : undefined}
-        aria-keyshortcuts="Control+Enter Meta+Enter Control+S Meta+S Escape"
-        className="w-full resize-none"
-        onChange={(event) => onChange({ ...draft, text: event.target.value })}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && !saving) {
-            event.preventDefault();
-            onCancel();
-          }
-          const chord = event.ctrlKey || event.metaKey;
-          if (chord && (event.key === 'Enter' || event.key.toLowerCase() === 's')) {
-            event.preventDefault();
-            if (!disabled) onSave();
-          }
-        }}
-      />
+      <div className="message-editor-text">
+        <TextareaAutosize
+          ref={field}
+          variant="framed"
+          minRows={2}
+          maxRows={12}
+          value={draft.text}
+          disabled={saving}
+          dir="auto"
+          data-testid="playground-text"
+          aria-label={localize('com_ui_message_input')}
+          aria-describedby={reason ? reasonId : undefined}
+          aria-keyshortcuts="Control+Enter Meta+Enter Control+S Meta+S Escape"
+          className="w-full resize-none"
+          onChange={(event) => onChange({ ...draft, text: event.target.value })}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !saving) {
+              event.preventDefault();
+              onCancel();
+            }
+            const chord = event.ctrlKey || event.metaKey;
+            if (chord && (event.key === 'Enter' || event.key.toLowerCase() === 's')) {
+              event.preventDefault();
+              if (!disabled) onSave();
+            }
+          }}
+        />
+      </div>
       {notice && (
         <Alert role="status" variant="neutral">
           {notice}

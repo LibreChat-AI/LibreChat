@@ -1,3 +1,4 @@
+import { NAV_CLEARANCE } from '@librechat/chat/components';
 import { fireEvent, render, screen } from '@testing-library/react';
 import Editor from './Editor';
 
@@ -48,4 +49,10 @@ it('lists Assistant before User', () => {
     'com_ui_assistant',
     'com_ui_user',
   ]);
+});
+
+it('keeps the navigation-rail clearance and the phone-safe field size of the message editor', () => {
+  render(<Editor {...props} />);
+  expect(screen.getByRole('form')).toHaveClass(...NAV_CLEARANCE.pad.split(' ').filter(Boolean));
+  expect(screen.getByRole('textbox').parentElement).toHaveClass('message-editor-text');
 });

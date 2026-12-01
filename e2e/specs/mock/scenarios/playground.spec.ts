@@ -487,6 +487,10 @@ test.describe('on a phone', () => {
     await insert.tap();
     const editor = page.getByRole('form', { name: 'Add message' });
     await expect(editor).toBeVisible();
+    const size = await editor
+      .getByRole('textbox')
+      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    expect(size).toBeGreaterThanOrEqual(16);
     const box = await editor.boundingBox();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(390);
