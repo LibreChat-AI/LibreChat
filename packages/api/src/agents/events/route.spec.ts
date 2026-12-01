@@ -219,7 +219,11 @@ describe('createRoute', () => {
         'labels',
       ].sort(),
     );
-    expect(JSON.stringify(envelope)).not.toContain(String(INSTALLATION_ID));
+    /** Ids and digests are random hex, so the number may occur inside one; only a standalone
+     *  value would mean the installation leaked. */
+    const serialized = JSON.stringify(envelope);
+    expect(serialized).not.toMatch(new RegExp(`(?<![\\w-])${INSTALLATION_ID}(?![\\w-])`));
+    expect(serialized).not.toContain('installation');
   });
 
   describe('a delivery seen again', () => {
