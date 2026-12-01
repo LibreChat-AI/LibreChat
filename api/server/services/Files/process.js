@@ -32,6 +32,7 @@ const {
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
   sanitizeFilename,
+  generatedImageNames,
   isMissingStorageError,
   createDeleteFileWithSecondaryStorage,
   finalizeFileDeletion,
@@ -39,6 +40,7 @@ const {
   parseTextNative,
   hasActiveFilePolicy,
   processAudioFile,
+  extractDocumentText,
   extractInspectableFileText,
   assertExtractedTextInspectable,
   getFileExtractionLogDetails,
@@ -57,12 +59,14 @@ const {
   createRecordExists,
   createStoredUploadDelete,
   withStoredUploadCleanup,
+  recordAgentUpload,
   resolveStoredUploadTarget,
-  startExpiredFileSweep: startExpiredFileSweepWithDeps,
+  startFileSweeps,
   resolveToolRoleGrants,
   createCodeApiRateLimitBudget,
   getCodeApiUploadOptions,
   withCodeApiUploadRecovery,
+  failUnresolvedFile,
   isLeader,
 } = require('@librechat/api');
 const {
@@ -328,7 +332,10 @@ async function sweepExpiredFiles(options = {}) {
 }
 
 function startExpiredFileSweep(options = {}) {
-  return startExpiredFileSweepWithDeps(options, {
+  return startFileSweeps(options, {
+    claimTrashedFile: db.claimTrashedFile,
+    retryTrashedFile: db.retryTrashedFile,
+    processDeleteRequest,
     sweepExpiredFiles,
     runAsSystem,
     isLeader,
@@ -371,7 +378,7 @@ const processFileURL = async ({
   req,
 }) => {
   const retentionExpiryPromise = getRetentionExpiry(req);
-  const { saveURL, getFileURL } = getStrategyFunctions(fileStrategy);
+  const { saveURL, getFileURL, deleteByPath } = getStrategyFunctions(fileStrategy);
   try {
     const savedFile = await saveURL({ userId, URL, fileName, basePath, tenantId });
     if (!savedFile) {
@@ -393,7 +400,13 @@ const processFileURL = async ({
         : (savedFile.filepath ??
           (await getFileURL({ userId, fileName: fallbackFileName, basePath, tenantId })));
     if (!filepath) {
-      throw new Error(`Strategy "${fileStrategy}" did not return a file URL for "${fileName}"`);
+      await failUnresolvedFile({
+        source: fileStrategy,
+        remove: deleteByPath,
+        userId,
+        fileName,
+        basePath,
+      });
     }
     const storageMetadata = getStorageMetadata({
       filepath,
@@ -949,6 +962,10 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     messageAttachment,
     tool_resource: effectiveToolResource,
   });
+  const agentFileLink =
+    !messageAttachment && effectiveToolResource
+      ? { file_id, agent_id, tool_resource: effectiveToolResource, updatingUserId: req?.user?.id }
+      : undefined;
 
   const isImage = file.mimetype.startsWith('image');
   let fileInfoMetadata;
@@ -1093,21 +1110,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         ...retentionExpiry,
       };
 
-      const result = await withStoredUploadCleanup(
-        { ...storedCleanup, trackWrite: true },
-        async (beginWrite) => {
-          if (!messageAttachment && effectiveToolResource) {
-            await db.addAgentResourceFile({
-              file_id,
-              agent_id,
-              tool_resource: effectiveToolResource,
-              updatingUserId: req?.user?.id,
-            });
-          }
-          beginWrite();
-          return db.createFile(fileInfo, true);
-        },
-      );
+      const result = await recordAgentUpload({
+        cleanup: storedCleanup,
+        link: agentFileLink,
+        addLink: db.addAgentResourceFile,
+        removeLinks: db.removeAgentResourceFiles,
+        createRecord: () => db.createFile(fileInfo, true),
+      });
       sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
     };
 
@@ -1127,32 +1136,16 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
 
     const shouldUseOCR = shouldUseConfiguredOCR || shouldUseDocumentParser;
 
-    const resolveDocumentText = async () => {
-      if (shouldUseConfiguredOCR) {
-        try {
-          const ocrStrategy = appConfig?.ocr?.strategy ?? FileSources.document_parser;
-          const { handleFileUpload } = getStrategyFunctions(ocrStrategy);
-          return await handleFileUpload({ req, file, loadAuthValues });
-        } catch (err) {
-          const { errorMetadata } = getExtractionLogDetails(err);
-          logger.error(
-            `[processAgentFileUpload] Configured OCR failed for ${extractionFileLabel}, falling back to document_parser:`,
-            errorMetadata,
-          );
-        }
-      }
-      try {
-        const { handleFileUpload } = getStrategyFunctions(FileSources.document_parser);
-        return await handleFileUpload({ req, file, loadAuthValues });
-      } catch (err) {
-        const { errorMetadata } = getExtractionLogDetails(err);
-        logger.error(
-          `[processAgentFileUpload] Document parser failed for ${extractionFileLabel}:`,
-          errorMetadata,
-        );
-        throw err;
-      }
-    };
+    const resolveDocumentText = () =>
+      extractDocumentText({
+        response: res,
+        configured: shouldUseConfiguredOCR,
+        strategy: appConfig?.ocr?.strategy,
+        upload: (strategy, signal) =>
+          getStrategyFunctions(strategy).handleFileUpload({ req, file, loadAuthValues, signal }),
+        log: logger,
+        details: getExtractionLogDetails,
+      });
 
     if (shouldUseConfiguredOCR && !(await checkCapability(req, AgentCapabilities.ocr))) {
       throw new Error('OCR capability is not enabled for Agents');
@@ -1248,6 +1241,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   const fallbackText = codePossible
     ? undefined
     : await resolveUploadFallbackText({
+        req,
         file,
         fileId: file_id,
         deliveryPath: llmDeliveryPath,
@@ -1502,21 +1496,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     ...retentionExpiry,
   };
 
-  const result = await withStoredUploadCleanup(
-    { ...storedCleanup, trackWrite: true },
-    async (beginWrite) => {
-      if (!messageAttachment && effectiveToolResource) {
-        await db.addAgentResourceFile({
-          file_id,
-          agent_id,
-          tool_resource: effectiveToolResource,
-          updatingUserId: req?.user?.id,
-        });
-      }
-      beginWrite();
-      return db.createFile(fileInfo, true);
-    },
-  );
+  const result = await recordAgentUpload({
+    cleanup: storedCleanup,
+    link: agentFileLink,
+    addLink: db.addAgentResourceFile,
+    removeLinks: db.removeAgentResourceFiles,
+    createRecord: () => db.createFile(fileInfo, true),
+  });
 
   sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
 };
@@ -1749,7 +1735,6 @@ async function saveBase64Image(
   const appConfig = req.config;
   const effectiveResolution = resolution ?? appConfig.fileConfig?.imageGeneration ?? 'high';
   const file_id = _file_id ?? v4();
-  let filename = `${file_id}-${_filename}`;
   const { buffer: inputBuffer, type: declaredType } = base64ToBuffer(url);
 
   const image = await resizeImageBuffer(inputBuffer, effectiveResolution, endpoint);
@@ -1758,19 +1743,12 @@ async function saveBase64Image(
    * to describe the bytes, because `file.type` is handed to providers verbatim as `media_type`
    * (Anthropic), `inlineData.mimeType` (Google), and the `data:` prefix (OpenAI). */
   const type = image.type ?? declaredType;
-  if (!path.extname(_filename)) {
-    const extension = mime.getExtension(type);
-    if (extension) {
-      filename += `.${extension}`;
-    } else {
-      throw new Error(`Could not determine file extension from MIME type: ${type}`);
-    }
-  }
+  const { filename, key } = generatedImageNames(file_id, _filename, mime.getExtension(type));
   const source = getFileStrategy(appConfig, { isImage: true });
   const { saveBuffer } = getStrategyFunctions(source);
   const filepath = await saveBuffer({
     userId: req.user.id,
-    fileName: filename,
+    fileName: key,
     buffer: image.buffer,
     tenantId: req.user.tenantId,
   });
@@ -1795,7 +1773,8 @@ async function saveBase64Image(
           file_id,
           filepath,
           ...storageMetadata,
-          filename,
+          filename: key,
+          originalName: filename,
           user: req.user.id,
           bytes: image.bytes,
           width: image.width,

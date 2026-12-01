@@ -2,15 +2,42 @@
 # https://www.librechat.ai/docs/configuration/librechat_yaml
 
 # Configuration version (required)
-version: 1.3.18
+version: 1.3.19
 
 # Cache settings: Set to true to enable caching
 cache: true
 
+# Upgrade every replica before enabling regional role caching, then restart all
+# replicas together with the same setting. Mixed settings use different cache keys.
+# To disable it again, stop all replicas, clear the ROLES namespace in each backing
+# Redis store, then restart with roleCache.enabled set to false.
+# Enable change streams on the roles collection before starting watchers; cold role
+# reads and watchers use the primary database. Cached entries expire even if events
+# are missed. Set changeStreamsEnabled: false to retain TTL-only caching during a
+# source outage. These settings take effect on restart.
+# roleCache:
+#   enabled: true
+#   changeStreamsEnabled: true
+#   ttlMs: 60000
+#   retryDelayMs: 1000
+#   maxAwaitTimeMs: 1000
+
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;
 # omitting them preserves the corresponding environment settings.
+# Product event tracking uses YAML only and is off when omitted.
+# stackTraceLimit (1 to 1000) sets how many frames each error stack records; unset keeps
+# Node's default of 10, or --stack-trace-limit from NODE_OPTIONS.
 # telemetry:
+#   stackTraceLimit: 50
+#   productTracking:
+#     enabled: false # Requires a host-provided sink; without one, startup logs a warning. Off when omitted.
+#                    # Apply with a server restart and browser refresh.
+#     maxPendingDeliveries: 1000 # Unsettled server deliveries before new facts are dropped.
+#     session:
+#       shareAcrossTabs: true # Same browser profile, signed-in user, and tenant.
+#       idleTimeoutMs: 1800000 # 30 minutes without user activity.
+#       activityIntervalMs: 60000 # Timestamp checkpoints; no clicks or text are collected.
 #   rum:
 #     enabled: true
 #     sessionReplay:
@@ -200,12 +227,22 @@ projects:
 interface:
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # What heads the welcome screen when an agent, assistant or model spec is selected (default: entity).
-  # 'entity' shows its name; 'greeting' shows the time-of-day greeting (or customWelcome) with the
-  # user's name, for deployments where the header selector already names the agent.
+  # 'entity' shows its name and icon; 'greeting' shows the time-of-day greeting (or customWelcome) with
+  # the user's name and no icon, for deployments where the header selector already shows the agent.
   # landingHeading: entity
-  # Show the generic disclaimer and policy links beneath the welcome screen's composer (default: true).
-  # When false, a CUSTOM_FOOTER still renders there, as it does in conversations.
+  # Show the generic disclaimer and policy links on the welcome screen (default: true).
+  # true places them at the bottom of the page, 'composer' directly under the composer, and false
+  # hides them. When false, a CUSTOM_FOOTER still renders there, as it does in conversations.
   # landingFooter: true
+  # Which responses show the author's avatar and name above their content (default: always).
+  # 'whenDifferent' drops them when the header's model selector already shows that agent, model
+  # spec or model; a response from another agent or model spec keeps them. The name stays
+  # available to screen readers.
+  # messageAuthor: always
+  # Show the endpoint, agent or assistant icon on each sidebar chat history row (default: true).
+  # Set to false when every chat uses the same agent and the icon is noise. A running or unread
+  # status still shows on the row.
+  # conversationIcons: true
   # Allow renaming a running chat or one with a placeholder title (default: true).
   # Set to false during a rolling upgrade, until ALL API replicas are upgraded and old
   # title-generation jobs have drained. While false, rename is disabled for running chats
@@ -301,6 +338,15 @@ interface:
   # Allow the artifacts pane to be moved into its own browser window
   # (desktop only; the mobile sheet is unaffected). Default: true.
   artifactUndocking: true
+  # Continue a subagent's thread as a chat in the side panel, beside the conversation,
+  # instead of navigating to the new chat. Default: true.
+  sideChat: true
+  # List a conversation's subagents and background tasks in a rail beside the chat, opened
+  # from the chat header. Set false to list them in a header popover instead. Default: true.
+  sessionRail: true
+  # Show the session rail by itself when work starts running in a conversation (desktop only;
+  # closing it keeps it closed for that conversation). Default: true.
+  sessionRailAutoOpen: true
   # Ask each viewer before loading Google Tag Manager (ANALYTICS_GTM_ID).
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
@@ -394,12 +440,21 @@ interface:
   # Tools pinned to the prompt bar by default for all users.
   # Only seeds the initial state — once a user pins/unpins a tool, their choice is kept.
   # Valid tool keys: artifacts, execute_code, web_search, file_search, skills.
-  # Use 'mcp' (or a specific MCP server name) to pin the MCP servers dropdown.
-  # When omitted, tools start unpinned and the MCP dropdown keeps its default (pinned).
+  # Use 'mcp' (or a specific MCP server name) to pin an MCP Servers chip that opens the full server list.
+  # When omitted, tools and the MCP Servers chip start unpinned.
   # defaultPinnedTools:
   #   - 'artifacts'
   #   - 'execute_code'
   #   - 'mcp'
+  # Agent events: who may subscribe an agent to events from a connected app, such as a
+  # review on a GitHub pull request. Off for every role by default. `use` lets a user see
+  # and delete their subscriptions, withdraw tool access and stop a conversation's watches;
+  # `create` lets them add and edit subscriptions and allow tools. The feature itself is
+  # turned on under endpoints.agents.events.
+  # Setup: see the Event Subscriptions page in the LibreChat documentation.
+  # agentEvents:
+  #   use: true
+  #   create: true
   # Remote Agents configuration
   # Controls user permissions for remote agents with external API support
   # remoteAgents:
@@ -414,6 +469,7 @@ interface:
   #   create: false
   #   share: true
   #   public: true # Allows users to toggle "share with everyone" for their links. Whether anonymous access is permitted is controlled by ALLOW_SHARED_LINKS_PUBLIC.
+  #   qrCode: false # Controls QR-code rendering and actions for conversation share links (default: true)
   #   snapshotFiles: true # Snapshot files referenced by a shared chat so viewers can preview/download them via the link. Enabled by default; the SHARED_LINKS_SNAPSHOT_FILES env var overrides this.
   # mcpServers:
   #   # Poll only while MCP controls are visible, in milliseconds (0 disables polling).
@@ -465,12 +521,25 @@ interface:
 #    language: "auto"    # "auto" or an ISO 639-1 language code (e.g. en)
 #    size: "normal"      # Options: "normal", "compact", "flexible", or "invisible"
 
+# Users can edit their display name in Account settings by default, with any login provider.
+# Set enabled to false to disable editing. Saved names survive later logins and disabling
+# editing. Other names continue syncing from their identity provider.
+# nameChange:
+#   enabled: false
+
 # Example Registration Object Structure (optional)
 # Changing the registered email address from Settings > Account.
 # Omitted, these fall back to ALLOW_EMAIL_CHANGE and a 15-minute link.
 # emailChange:
 #   enabled: true
 #   tokenTTLSeconds: 900
+
+# Two-factor credential lifetimes in seconds (positive integers).
+# twoFactor:
+#   setupTtlSeconds: 600
+#   acknowledgementTtlSeconds: 300
+#   finalizationTtlSeconds: 300
+#   loginChallengeTtlSeconds: 300
 
 # Passkey (WebAuthn) enrollment limits.
 # Omitted, perUserMax falls back to MAX_PASSKEYS_PER_USER, then 20.
@@ -498,6 +567,9 @@ registration:
 #   refillAmount: 10000
 #   # Deploy reset-capable servers to every replica before selecting 'reset'.
 #   refillMode: 'add' # 'reset' replaces the allowance each period without rollover
+#   # Align every period to this instant plus whole intervals, e.g. weekly resets every Monday
+#   # at 00:00 UTC. Needs a Z or ±HH:MM offset; omit for periods that run from each user's last refill.
+#   # refillAnchor: '2026-01-05T00:00:00Z'
 #   reservationTtlMs: 1800000  # How long an in-flight request's reserved credits count if never released
 #   display: 'credits'  # credits | currency (uses interface.currency) | percent (share of the allotment used)
 
@@ -525,6 +597,7 @@ registration:
 # connect-time guard only covers direct, non-proxied connections.
 # speech:
 #   tts:
+#     cacheMaxEntries: 50 # recordings retained per browser tab; 0 disables retention (32 MiB ceiling)
 #     maxInputChars: 20000 # longest text one request may synthesize (each 1,000 chars is a provider call)
 #     openai:
 #       url: ''
@@ -568,7 +641,9 @@ registration:
 #   ocrMs: 300000 # each OCR provider call
 #   actionsMs: 300000 # each action (OpenAPI tool) HTTP call
 #   moderationMs: 10000 # the OpenAI moderation check before a chat turn
-#   imageFetchMs: 30000 # fetching a stored image to encode it for a provider
+#   titleMs: 180000 # generating an Agent conversation title, which runs on its own after the reply
+#   imageFetchMs: 30000 # reading a stored image, by URL or from blob storage, to encode it for a provider
+#   fileFetchMs: 300000 # reading a stored document, audio or video file to encode it for a provider
 #   toolsMs: 60000 # each call a built-in tool makes to its API (weather, Wolfram, web search)
 #   speechMs: 300000 # each text-to-speech or speech-to-text provider request
 #   imageGenerationMs: 300000 # each Stable Diffusion image generation request
@@ -584,10 +659,11 @@ registration:
 # Upper bounds on independent lookups a request runs at once (1 to 32). Each omitted key keeps the default shown.
 # concurrency:
 #   connectedAgentLoads: 4 # connected agents initialized together per level of a handoff graph
-#   mcpCatalogLookups: 4 # MCP tool catalog reads when assembling an ephemeral or added agent
+#   mcpCatalogLookups: 4 # MCP tool catalog reads when assembling an agent's tools
 #   skillNameLookups: 8 # model spec skill name resolutions
 #   skillFileInspections: 4 # bundled skill file inspections before a skill is primed
 #   resumeAgentLoads: 4 # agent reads while building the resume snapshot of a paused run
+#   codeOutputDownloads: 4 # generated code output files downloaded at once before the tool result returns; 1 keeps them serial
 
 # rateLimits:
 #   # Per-user MCP App browser-route limits. Each limit uses a fixed one-minute window.
@@ -599,7 +675,8 @@ registration:
 #   # Minimum 3, so enable -> verify -> confirm can complete within one window.
 #   twoFactorManagement:
 #     requestsPerFiveMinutes: 7
-#   # Authenticated agent-event admission has its own API-key-principal bucket.
+#   # Authenticated agent-event admission has its own API-key-principal bucket. It does not
+#   # apply to the signed webhook of endpoints.agents.events, whose signature is its only gate.
 #   agentEvents:
 #     userMax: 40
 #     userWindowInMinutes: 1
@@ -761,6 +838,9 @@ actions:
 #     # a `{{LIBRECHAT_BODY_*}}` placeholder here no longer hides the server's tool list.
 #     requestHeaders:
 #       X-Conversation-Id: "{{LIBRECHAT_BODY_CONVERSATIONID}}"
+#       # Persisted agent that owns the executing tool, including a subagent's own tools.
+#       # Empty for plain chat or an ephemeral agent. Available on operator-defined servers.
+#       X-Agent-Id: "{{LIBRECHAT_AGENT_ID}}"
 #   puppeteer:
 #     type: stdio
 #     command: npx
@@ -804,6 +884,25 @@ endpoints:
   #   # (optional) Assistant Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
   #   capabilities: ["code_interpreter", "retrieval", "actions", "tools", "image_vision"]
   # agents:
+  #   # Optional primary-model execution for remote SDK agents. Budgets are per process.
+  #   # Restart to change budgets; workers must support builderModel: 1.
+  #   # Initial protected-chat admission also requires modelAdmission: 1 on workers.
+  #   # Combined output protection requires modelAdmissionWithProviderText: 1 and an explicit policy service.
+  #   # Local graph tools and provider fallbacks remain gated.
+  #   sdkHostModels:
+  #     maxConcurrentCalls: 32
+  #     maxAdmissionEntries: 4096
+  #     maxBufferedRequestBytes: 67108864
+  #     timeoutMs: 60000
+  #     maxRequestBytes: 4194304
+  #     maxResponseBytes: 4194304
+  #   sdkRuntimes:
+  #     schema-advisor:
+  #       roles: [ADMIN]
+  #       remote:
+  #         url: wss://runtime.example/sdk
+  #         secret: ${SDK_RUNTIME_SECRET}
+  #         hostModel: true
   #   # Maximum provider response-body inactivity for Agent model calls. Defaults to 15 minutes;
   #   # each received chunk resets the timer. Set to 0 to disable the idle timeout.
   #   modelResponseBodyTimeoutMs: 900000
@@ -878,6 +977,9 @@ endpoints:
   #   # (optional) Maximum explicit subagents per agent, for both the flat list and
   #   # graph definitions. Defaults to 10; hard cap 50.
   #   maxSubagents: 20
+  #   # (optional) A self-spawned copy of an agent keeps that agent's subagents and can
+  #   # delegate to them. Defaults to true; false leaves the copy with the agent's tools only.
+  #   subagentSelfNesting: true
   #   # (optional) Shared files during an active agent run. Each delegating agent must
   #   # also opt in with subagents.shareFiles. Inputs are read-only; outputs stay
   #   # private until explicitly published. Published files remain downloadable.
@@ -909,7 +1011,7 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
   #   # (optional) Limit the workspace scopes users may select. Omit to allow all three.
   #   statefulCodeSessions:
@@ -1012,6 +1114,22 @@ endpoints:
   #   # uses its own bound listener; override only for an internal TLS/front-door route.
   #   eventDriven:
   #     # selfUrl: 'https://librechat.internal'
+  #     # Idle polling: the background loops that look for work a crashed process or another replica
+  #     # left behind (agent delivery claims and maintenance, queued-turn recovery, code-environment
+  #     # reconciliation, the MCP authorization retry and the scheduled-chat erasure sweep) back off
+  #     # while they find nothing to do, each up to its own default ceiling of 15 seconds to 20
+  #     # minutes.
+  #     # maxIntervalMs (1000 to 3600000) replaces all of those ceilings with one, for example 900000
+  #     # on a single-instance deployment that wants the fewest idle database reads. A loop never
+  #     # waits less than its own interval, so a low value keeps every loop at its base cadence. A
+  #     # longer ceiling slows the pickup of work another process left behind. Work started in this
+  #     # process still pulls its loop in: agent delivery, queued-turn recovery and maintenance wake
+  #     # at once, while the code-environment reconciler, the MCP authorization retry and the erasure
+  #     # sweep look again within their own base interval. It takes effect on restart and, while
+  #     # set, replaces deliveryMaxIntervalMs, queuedTurnMaxIntervalMs and maintenanceMaxIntervalMs.
+  #     # completionWaitMaxIntervalMs keeps its own cap.
+  #     # idlePolling:
+  #     #   maxIntervalMs: 900000
   #   # (optional) Automatic conversational delivery for supported completed background tasks.
   #   # Enabled by default; set false to keep background tools and subagents poll-only.
   #   backgroundTasks:
@@ -1021,6 +1139,69 @@ endpoints:
   #     completionReceiptBatching: true
   #     # Allow owners to cooperatively cancel ordinary background tools, including BYOM Bash.
   #     ordinaryToolCancellation: false
+  #   # (optional) Agent events: signed deliveries from a GitHub App start agent runs, and an
+  #   # agent can follow a pull request from its conversation. Off unless `enabled` is true, and
+  #   # read from this file only. Setup: see the Event Subscriptions page in the LibreChat documentation.
+  #   # Turn it on only once every replica runs a version that knows event subscriptions. Users
+  #   # also need the interface.agentEvents permission above.
+  #   events:
+  #     enabled: true # default false
+  #     # The GitHub App registered for this deployment: one app, one webhook secret, one webhook
+  #     # URL (<DOMAIN_SERVER>/api/agents/events/in/github). Every credential is an environment
+  #     # variable reference like ${NAME}, never the value; anything else fails validation.
+  #     github:
+  #       appId: "${GITHUB_EVENTS_APP_ID}" # the app's ID or its client ID
+  #       # The PEM from the app's settings page, with its line breaks kept or written as \n.
+  #       privateKey: "${GITHUB_EVENTS_PRIVATE_KEY}"
+  #       webhookSecret: "${GITHUB_EVENTS_WEBHOOK_SECRET}"
+  #       # The app's OAuth client. Needed only to bind an installation to a tenant through the
+  #       # admin API; deliveries are verified and routed without it.
+  #       clientId: "${GITHUB_EVENTS_CLIENT_ID}"
+  #       clientSecret: "${GITHUB_EVENTS_CLIENT_SECRET}"
+  #       # GitHub Enterprise Server host or a *.ghe.com tenant; github.com when omitted.
+  #       # host: "github.example.com"
+  #       # Longest one request to GitHub may take, in seconds (1 to 60). Default 10.
+  #       # requestTimeoutSeconds: 10
+  #       # Seconds GitHub's answer on whether an account may write to a repository is reused
+  #       # (0 to 3600; 0 asks for every event). A collaborator removed meanwhile can still start
+  #       # runs until it lapses. Default 300.
+  #       # accessTtlSeconds: 300
+  #     # Largest webhook body accepted, in bytes (65536 to 26214400); a longer one is refused
+  #     # with 413. Default 1048576 (1 MiB).
+  #     # maxBodyBytes: 1048576
+  #     # Bounds on what one delivery becomes.
+  #     # limits:
+  #     #   excerpt: 2000 # characters of a review's or comment's text kept (16 to 65536)
+  #     #   fanout: 10    # most pull requests one finished check suite becomes events for (1 to 100)
+  #     # How a subscription's runs are bounded and kept.
+  #     # runs:
+  #     #   perHour: 20      # runs per clock hour when the owner set no cap (1 to 1000)
+  #     #   maxPerHour: 100  # the most any subscription may start; an owner's higher cap is held to it
+  #     #   failures: 5      # failed runs in a row before the subscription is turned off; 0 never (0 to 100)
+  #     #   staleMinutes: 30 # a run active this long with no live generation ends as interrupted (5 to 1440)
+  #     #   listed: 20       # most runs one request for a subscription's history may ask for (1 to 100)
+  #     # How agents may follow a pull request from a conversation (the watch and unwatch tools).
+  #     # watch:
+  #     #   maxPerConversation: 5 # pull requests one conversation may follow at once (1 to 50)
+  #     #   ttlDays: 14           # days a watch lasts before it ends on its own (1 to 90)
+  #     # Gathers events about one pull request into a single turn. The window opens with the
+  #     # first event and is not extended; a turn answers at most eight events. Set a window only
+  #     # once every replica runs a version that knows it.
+  #     # window:
+  #     #   defaultMs: 0  # used when the owner set none; 0 starts a turn for every event (0 to 3600000)
+  #     #   maxMs: 300000 # the longest any subscription may use; 0 turns gathering off (0 to 3600000)
+  #     # Asks GitHub to send again the deliveries the webhook failed to take; GitHub never
+  #     # retries one on its own. Runs on one replica at a time, and only with Redis-backed
+  #     # streams or SCHEDULES_SINGLE_PROCESS=true.
+  #     # redeliver:
+  #     #   enabled: true       # on unless set to false
+  #     #   intervalMinutes: 15 # minutes between passes (5 to 1440)
+  #     #   lookbackHours: 72   # how old an event may be and still be asked for again (1 to 168)
+  #     #   maxPerPass: 100     # most deliveries asked for again in one pass (1 to 1000)
+  #     #   maxAttempts: 3      # most times one event is asked for again (1 to 10)
+  #     # Seconds a subscription's check that an MCP server is ready is reused (0 to 3600; 0
+  #     # checks on every delivery). Default 300.
+  #     # readyTtlSeconds: 300
   #   # (optional) Show a conversation's pull request in the chat header and the sidebar. It is on
   #   # as soon as the server has a GitHub token and a repository scope, with no switch needed:
   #   # the token is `token` below, else the first of GITHUB_PULL_REQUEST_TOKEN, GITHUB_TOKEN and
@@ -1149,15 +1330,27 @@ endpoints:
   # (optional) Custom request headers for the built-in OpenAI / Google endpoints.
   # Forwarded on every request to the provider (or an AI gateway / reverse proxy
   # in front of it) while keeping provider-native request shaping intact. Values
-  # support env vars (${VAR}), user fields ({{LIBRECHAT_USER_*}}), and request-body
-  # fields ({{LIBRECHAT_BODY_CONVERSATIONID}}). Set the same `headers:` block under
-  # `endpoints.all` to apply globally across endpoints (endpoint values win on key
-  # collisions). NOTE: send metadata headers like these only behind a gateway that
-  # consumes them — native provider APIs ignore unknown headers.
+  # support env vars (${VAR}), user fields ({{LIBRECHAT_USER_*}}), request-body
+  # fields ({{LIBRECHAT_BODY_CONVERSATIONID}}), and the active agent id
+  # ({{LIBRECHAT_AGENT_ID}}). Set the same `headers:` block under `endpoints.all`
+  # to apply globally across endpoints (endpoint values win on key collisions).
+  # NOTE: send metadata headers like these only behind a gateway that consumes
+  # them — native provider APIs ignore unknown headers.
   # openAI:
   #   headers:
   #     cf-aig-metadata: '{"user_email":"{{LIBRECHAT_USER_EMAIL}}","app":"librechat"}'
+  #   # (optional) Built-in model lists take the same entries as custom endpoints:
+  #   # `vision: false` gives agents on that model a text note in place of each image.
+  #   # `vision` on the endpoint itself covers every model without its own entry.
+  #   models:
+  #     - 'gpt-4o'
+  #     - name: 'gpt-3.5-turbo'
+  #       vision: false
   # google:
+  #   # (optional) Override USD rates per million tokens for your billing tier.
+  #   # Set all three rates to 0 for the Gemini Developer API free tier.
+  #   tokenConfig:
+  #     gemini-2.5-flash: { prompt: 0, completion: 0, cacheRead: 0 }
   #   headers:
   #     cf-aig-metadata: '{"user_email":"{{LIBRECHAT_USER_EMAIL}}","app":"librechat"}'
 
@@ -1325,7 +1518,17 @@ endpoints:
           - 'llama2-70b-4096'
           - 'mixtral-8x7b-32768'
           - 'gemma-7b-it'
+          # (optional) A model entry can declare its own `vision`, which overrides
+          # the endpoint's:
+          # - name: 'your-vision-model'
+          #   vision: true
         fetch: false
+      # (optional) These models cannot read images. An agent on one of them gets a
+      # short text note in place of each image, while vision agents in the same
+      # chain or handoff still get the image. Precedence, first declaration wins:
+      # the agent builder's "Text-only model" switch, the agent's model spec, the
+      # model's entry, then the endpoint.
+      vision: false
       titleConvo: true
       titleModel: 'mixtral-8x7b-32768'
       modelDisplayLabel: 'groq'
@@ -1381,10 +1584,10 @@ endpoints:
       headers:
         x-librechat-body-parentmessageid: '{{LIBRECHAT_BODY_PARENTMESSAGEID}}'
       models:
-        default: ['meta-llama/llama-3-70b-instruct']
+        default: ['meta-llama/llama-3.3-70b-instruct']
         fetch: true
       titleConvo: true
-      titleModel: 'meta-llama/llama-3-70b-instruct'
+      titleModel: 'meta-llama/llama-3.3-70b-instruct'
       # Recommended: Drop the stop parameter from the request as Openrouter models use a variety of stop tokens.
       dropParams: ['stop']
       modelDisplayLabel: 'OpenRouter'
@@ -1456,6 +1659,9 @@ endpoints:
 #       label: "Llama 3 70B"
 #       description: "Fastest inference available - great for quick responses"
 #       group: "groq"  # String value matching your custom endpoint name from endpoints.custom
+#       # Text-only model: the spec's agent gets a short note in place of each image.
+#       # A spec's `vision` outranks the model entry's and the endpoint's.
+#       vision: false
 #       preset:
 #         endpoint: "groq"
 #         model: "llama3-70b-8192"
@@ -1509,6 +1715,23 @@ endpoints:
 #   retainRecent:
 #     turns: 2 # Keep the newest complete user/assistant turns outside the summary
 #     tokens: 2000 # Also preserve up to this many recent tokens
+
+# My Files trash retention, in days (default: 30, range: 1-3650).
+# An earlier staging or file retention deadline takes precedence. At the deadline
+# the file disappears from Trash and can no longer be restored. The daily sweep
+# removes provider objects up to 24 hours later and retries failed removals.
+# While a file is in Trash, LibreChat blocks access through its own routes and tools.
+# Previously issued provider URLs keep their provider-defined lifetime. External
+# vector stores retain their existing membership and may still return file content.
+# fileTrashRetentionDays: 30
+# Purge every 1 to 24 whole hours (default 24). Takes effect at startup.
+# fileTrashPurgeIntervalHours: 24
+# Recovery of abandoned purge claims (1 to 24 whole hours). Provider failures retry on the next sweep.
+# fileTrashPurgeLeaseHours: 24
+# Maximum concurrent database writes per trash or restore request (1-1000).
+# fileTrashWriteConcurrency: 4
+# Maximum files per trash or restore request (1-1000).
+# fileTrashBatchSize: 100
 
 # fileConfig:
 #   skills:
@@ -1588,7 +1811,7 @@ endpoints:
 #   # Keenable (search provider; keyless by default, a key only lifts rate limits)
 #   keenableApiKey: '${KEENABLE_API_KEY}'
 #   # Content scrapers
-#   firecrawlApiKey: '${FIRECRAWL_API_KEY}'
+#   firecrawlApiKey: '${FIRECRAWL_API_KEY}'  # Required by Firecrawl's hosted API; leave it unset for a self-hosted firecrawlApiUrl without authentication
 #   firecrawlApiUrl: '${FIRECRAWL_API_URL}'
 #   # Outbound search and scrape requests are validated at connect time against
 #   # their resolved IP and blocked from reaching private, loopback, link-local,
@@ -1848,8 +2071,32 @@ endpoints:
 #         label: Anthropic API key
 #         regex: "sk-ant-[A-Za-z0-9_-]{20,}"
 
+# audit:
+#   failClosed: true # Override AUDIT_LOG_FAIL_CLOSED for audited routes. Omit to preserve route defaults.
+
 # ACL writes retry only conflicts on an individual document.
 # permissions:
 #   maxWriteAttempts: 3 # Integer 1-100, including the first attempt.
+#   roleRenameLeaseTtlMs: 60000 # Role rename reservation lifetime between renewals, in milliseconds (1000-600000).
 #   leaseTtlMs: 30000 # Integer 1000-600000. Sharing updates on deployments without transactions hold a per-resource lease this long between renewals.
+#   leasePollMs: 50 # Delay between attempts to acquire a contended lease (1-60000 ms).
+#   leaseIndexBuildWaitMs: 2000 # Lock index readiness deadline (1-60000 ms), bounded by the remaining acquisition time.
 #   leaseWaitMs: 3000 # Integer 0-60000. How long an update waits for a contended lease before answering 409.
+
+# Provider presets can be offered as handoff targets in the agent builder:
+# modelSpecs:
+#   list:
+#     - name: research-assistant
+#       label: Research Assistant
+#       handoff: true
+#       showInMenu: false  # independent of handoff availability
+#       webSearch: true
+#       skills: true
+#       preset:
+#         endpoint: openAI
+#         model: gpt-4o
+#         promptPrefix: You are a research assistant. Cite your sources.
+# Handoffs resolve the current user's effective config on every run. Removing
+# the preset or disabling handoff makes existing references unavailable. Saved
+# agents retain their existing ACL checks. Model preset handoffs are available
+# to in-app agent runs; remote APIs require separately shared saved agents.

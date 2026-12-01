@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { JSX } from 'react/jsx-runtime';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
+import { usePortalContainer } from '../Providers/PortalContext';
 import { useDialogDepth } from './OriginalDialog';
 import { cn, disabledFillClasses } from '~/utils';
 
@@ -12,12 +13,17 @@ const AlertDialogTrigger: React.ForwardRefExoticComponent<
 
 type AlertPortalProps = AlertDialogPrimitive.AlertDialogPortalProps & { className?: string };
 
-const AlertDialogPortal = ({ className = '', children, ...props }: AlertPortalProps) => {
+const AlertDialogPortal = ({ className = '', children, container, ...props }: AlertPortalProps) => {
+  const fallback = usePortalContainer();
   const dialogDepth = useDialogDepth();
   const zIndex = dialogDepth > 0 ? 190 + (dialogDepth - 1) * 60 : 50;
 
   return (
-    <AlertDialogPrimitive.Portal className={cn(className)} {...(props as AlertPortalProps)}>
+    <AlertDialogPrimitive.Portal
+      className={cn(className)}
+      container={container ?? fallback}
+      {...(props as AlertPortalProps)}
+    >
       <div
         className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
         style={{ zIndex }}
@@ -68,7 +74,7 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
         className={cn(
           /** The dialog surface is otherwise borderless: in high contrast it sits on
            *  a canvas of its own colour, so it needs a drawn edge. */
-          'bg-surface-dialog animate-in fade-in-90 slide-in-from-bottom-10 high-contrast:border high-contrast:border-solid high-contrast:border-border-medium sm:zoom-in-90 sm:slide-in-from-bottom-0 fixed z-50 grid w-full max-w-lg scale-100 gap-4 p-6 opacity-100 sm:rounded-lg md:w-full',
+          'bg-surface-dialog animate-in fade-in-90 slide-in-from-bottom-10 high-contrast:border high-contrast:border-solid high-contrast:border-border-medium sm:zoom-in-90 sm:slide-in-from-bottom-0 fixed z-50 grid w-full max-w-lg scale-100 gap-4 rounded-t-2xl p-6 opacity-100 max-sm:pb-[calc(--spacing(6)+env(safe-area-inset-bottom,0px))] sm:rounded-lg md:w-full',
           className,
         )}
         style={{ ...style, zIndex }}

@@ -1,16 +1,20 @@
 import { useMemo } from 'react';
-import { useSetAtom } from 'jotai';
+import { SIDE_CHAT_PANE } from '@librechat/chat/react';
 import { Constants, QueryKeys } from 'librechat-data-provider';
 import { hashQueryKey, useQueryClient } from '@tanstack/react-query';
 import type { ChatHost, ChatMessageCache, ChatMessagesQuery } from '@librechat/chat/react';
 import type { TMessage, TAgentQueuedTurnReceipt } from 'librechat-data-provider';
 import type { QueryClient, QueryCacheNotifyEvent } from '@tanstack/react-query';
-import { useLatestMessage, useLatestMessageId } from '~/hooks/Messages/useLatestMessage';
-import { siblingIdxFamily, siblingKey } from '~/components/Chat/Messages/Thread/state';
-import { useAbortStreamMutation, useGetMessagesByConvoId } from '~/data-provider';
+import {
+  fetchConversationMessages,
+  getStableMessages,
+  refetchMessagesOnMount,
+  useAbortStreamMutation,
+  useGetMessagesByConvoId,
+} from '~/data-provider';
 import { agentQueuedTurnsQueryKey } from '~/data-provider/SSE/queuedTurns';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
-import { getMappingOptions } from '~/hooks/Chat/outcomes';
+import { staleEventRuns } from '~/data-provider/Events';
 import useTurnServices from '~/hooks/Chat/services';
 import useNewConvo from '~/hooks/useNewConvo';
 
@@ -18,6 +22,7 @@ import useNewConvo from '~/hooks/useNewConvo';
 const dataEvents = new Set<QueryCacheNotifyEvent['type']>(['added', 'removed', 'updated']);
 
 const messagesHash = (key: string) => hashQueryKey([QueryKeys.messages, key]);
+const statusProps: Array<'isLoading' | 'isFetching'> = ['isLoading', 'isFetching'];
 
 /**
  * The chat's message cache over the app's query cache. A subscription counts only events that
@@ -28,7 +33,9 @@ const messagesHash = (key: string) => hashQueryKey([QueryKeys.messages, key]);
  */
 export function createMessageCache(queryClient: QueryClient): ChatMessageCache {
   return {
-    read: (key) => queryClient.getQueryData<TMessage[]>([QueryKeys.messages, key]),
+    /** By the query's hash: `getQueryData` compares the key against every query in the cache,
+     *  and this is read several times for each frame of a reply. */
+    read: (key) => queryClient.getQueryCache().get<TMessage[]>(messagesHash(key))?.state.data,
     write: (key, messages) => {
       queryClient.setQueryData<TMessage[]>([QueryKeys.messages, key], messages);
     },
@@ -66,14 +73,26 @@ export function createMessageCache(queryClient: QueryClient): ChatMessageCache {
     },
     invalidateMessages: (conversationId) => {
       queryClient.invalidateQueries({ queryKey: [QueryKeys.messages, conversationId] });
+      // A history read again here is a run this pane did not start: an event's turn among them.
+      staleEventRuns(queryClient);
     },
     messagesUpdatedAt: (conversationId) =>
-      queryClient.getQueryState([QueryKeys.messages, conversationId])?.dataUpdatedAt,
+      queryClient.getQueryCache().get(messagesHash(conversationId))?.state.dataUpdatedAt,
     reloadMessages: async (conversationId) => {
-      await queryClient.refetchQueries(
-        { queryKey: [QueryKeys.messages, conversationId], exact: true },
-        { throwOnError: true },
-      );
+      const key = [QueryKeys.messages, conversationId];
+      const before = queryClient.getQueryState<TMessage[]>(key);
+      const rows = await fetchConversationMessages(conversationId);
+      if (before?.data && before === queryClient.getQueryState(key)) {
+        const active = queryClient.getQueryData<{ activeJobIds: string[] }>([QueryKeys.activeJobs]);
+        const display = getStableMessages({
+          pathname: window.location.pathname,
+          result: rows,
+          currentMessages: before.data,
+          isStreaming: active?.activeJobIds.includes(conversationId),
+        });
+        if (display !== before.data) queryClient.setQueryData(key, display);
+      }
+      return rows;
     },
     readQueuedTurns: (conversationId) =>
       queryClient.getQueryData<TAgentQueuedTurnReceipt[]>(agentQueuedTurnsQueryKey(conversationId)),
@@ -87,41 +106,48 @@ function useMessageCache(): ChatMessageCache {
 
 /** The conversation's messages query. Refetches stale caches on mount: navigation invalidates
  *  (not removes) messages, so a warm conversation renders instantly from cache and reconciles in
- *  the background instead of unmounting into a spinner. */
+ *  the background instead of unmounting into a spinner. A payload or failure `ChatRoute` just
+ *  prefetched counts as this mount's own load. With `enabled: false` it is a second reader of
+ *  that query, which never fetches. */
 function useMessages(
   conversationId: string | undefined,
-  { isStreaming }: { isStreaming: boolean },
+  {
+    isStreaming,
+    enabled = true,
+    messages: reads = true,
+  }: { isStreaming: boolean; enabled?: boolean; messages?: boolean },
 ): ChatMessagesQuery {
-  const {
-    data = null,
-    isLoading,
-    isFetching,
-  } = useGetMessagesByConvoId(
+  const query = useGetMessagesByConvoId(
     conversationId ?? '',
     {
-      enabled: !!conversationId && conversationId !== Constants.SEARCH,
-      refetchOnMount: true,
+      enabled: enabled && !!conversationId && conversationId !== Constants.SEARCH,
+      /** A reader that only follows the query leaves its mount, and the prefetch's mark, alone. */
+      ...(enabled && { refetchOnMount: refetchMessagesOnMount }),
+      /** One that asks only whether they are loading is told of that and of nothing else. */
+      ...(!reads && { notifyOnChangeProps: statusProps }),
     },
     { isStreaming },
   );
-  return { messages: data, isLoading, isFetching };
+  return {
+    messages: reads ? (query.data ?? null) : null,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+  };
 }
 
 /** The app's services behind `useChatHelpers`: its pane store, message query cache, turn
  *  services, thread selection, transport and settings. */
 export const appChatHost: ChatHost = {
   usePaneConversation: (index) => useChatSettings().usePaneConversationState(index),
-  useNewConversation: (index) => useNewConvo(index).newConversation,
+  /** A conversation beside the chat has no route: its pane changes it in place or not at all. */
+  useNewConversation: (index) =>
+    useNewConvo(index, { routed: index !== SIDE_CHAT_PANE }).newConversation,
   useTurnServices,
-  useLatestMessage: (index, key) => useLatestMessage(index, key),
-  useLatestMessageId: (index, key) => useLatestMessageId(index, key),
-  useSetSiblingIdx: (parentMessageId) => useSetAtom(siblingIdxFamily(siblingKey(parentMessageId))),
   /** `mutateAsync` is bound once per observer; the mutation result object is fresh every
    *  render and would defeat the contract's memo. */
   useAbortStream: () => useAbortStreamMutation().mutateAsync,
   useMessageCache,
   useFeedbackEnabled: () => useChatSettings().config.feedbackEnabled,
-  getMappingOptions,
   useMessages,
 };
 

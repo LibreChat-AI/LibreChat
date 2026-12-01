@@ -403,11 +403,17 @@ function checkBackgroundTaskDescription(subagentCompletionWakeups: boolean): str
 /**
  * `maxLength` is valid JSON Schema and is honored by providers, but the SDK's
  * `JsonSchemaType` does not declare it, so the model-facing bounds are typed here.
- * Runtime argument validation enforces the same limits as defense in depth.
+ * Runtime argument validation enforces the same limits as defense in depth. The control
+ * `message` limit exceeds `MAX_TOOL_SCHEMA_STRING_LENGTH`, so only the runtime enforces it.
  */
 interface BoundedStringSchema {
   type: 'string';
   maxLength: number;
+  description: string;
+}
+
+interface StringSchema {
+  type: 'string';
   description: string;
 }
 
@@ -416,7 +422,7 @@ interface CheckBackgroundTaskParameters {
   properties: {
     background_task_id: BoundedStringSchema;
     action: { type: 'string'; enum: string[]; description: string };
-    message: BoundedStringSchema;
+    message: StringSchema;
     control_id: BoundedStringSchema;
     since: BoundedStringSchema;
     expand: BoundedStringSchema;
@@ -441,8 +447,7 @@ const CHECK_BACKGROUND_TASK_PARAMETERS = Object.freeze<CheckBackgroundTaskParame
     },
     message: {
       type: 'string',
-      maxLength: MAX_BACKGROUND_CONTROL_MESSAGE_CHARS,
-      description: 'Required for steer, queue, or interrupt.',
+      description: `Required for steer, queue, or interrupt. At most ${MAX_BACKGROUND_CONTROL_MESSAGE_CHARS} characters.`,
     },
     control_id: {
       type: 'string',
@@ -2472,6 +2477,26 @@ function buildSubagentControlCommand(
   return undefined;
 }
 
+/** Why `buildSubagentControlCommand` rejected the arguments of a control action. */
+function describeInvalidControl(args: Record<string, unknown>, action: string): string {
+  const isMessageAction = action === 'steer' || action === 'queue' || action === 'interrupt';
+  if (
+    isMessageAction &&
+    typeof args.message === 'string' &&
+    args.message.length > MAX_BACKGROUND_CONTROL_MESSAGE_CHARS
+  ) {
+    return `A control message cannot exceed ${MAX_BACKGROUND_CONTROL_MESSAGE_CHARS} characters.`;
+  }
+  if (
+    action === 'cancel_message' &&
+    typeof args.control_id === 'string' &&
+    args.control_id.length > MAX_BACKGROUND_CONTROL_ID_CHARS
+  ) {
+    return `A control_id cannot exceed ${MAX_BACKGROUND_CONTROL_ID_CHARS} characters.`;
+  }
+  return 'This subagent control action is unknown or missing its required argument.';
+}
+
 /**
  * One tool call is one invocation, of a control or of the poll that collects a result.
  * A provider tool-call id such as `call_0` repeats across runs and agents, so the
@@ -3056,7 +3081,7 @@ export async function runCheckBackgroundTask(params: {
             return JSON.stringify({
               status: 'invalid',
               background_task_id: taskId,
-              message: 'This subagent control action is unknown or missing its required argument.',
+              message: describeInvalidControl(args, action),
             });
           }
           const result =

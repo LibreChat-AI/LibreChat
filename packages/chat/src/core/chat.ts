@@ -1,4 +1,4 @@
-import { Constants, ContentTypes, ApprovalEvents } from 'librechat-data-provider';
+import { Constants, ApprovalEvents } from 'librechat-data-provider';
 import type {
   Agents,
   TPayload,
@@ -9,7 +9,6 @@ import type {
   ChatFinalFrame,
   ChatSyncFrame,
   ChatErrorData,
-  TMessageContentParts,
   UIMessageMetadata,
 } from 'librechat-data-provider';
 import type {
@@ -28,6 +27,7 @@ import type {
 } from './types';
 import { isRetryableNetworkError } from './resumable/start';
 import { SerialJobExecutor } from './executor';
+import { markApproval } from './pending';
 
 /**
  * Where a chat keeps its messages, status and error. AI SDK: `ChatState`. The app backs it with
@@ -82,6 +82,7 @@ export type ChatPreparedRequest = {
 
 /** The message list as an event handler reads and writes it. */
 export type ChatEventContext = {
+  /** The list as it stands when read, so a write made earlier in the same event is seen. */
   readonly messages: TMessage[];
   write(messages: TMessage[]): void;
 };
@@ -246,6 +247,15 @@ type OptimisticWrite = {
   replaced: Map<string, TMessage>;
   /** The ids of the rows the write removed. */
   removed: Set<string>;
+};
+
+/** An answer in flight, which a later pause or the end of its generation ends. */
+type AnswerClaim = {
+  action: Agents.PendingAction;
+  generationCreatedAt?: number;
+  /** The record of the paused generation, which identifies it when no timestamp does. */
+  generation?: Generation;
+  ended: boolean;
 };
 
 type DetachedGeneration = {
@@ -600,7 +610,8 @@ const mergeById = (
   return next;
 };
 
-const mergeFinal = (data: ChatFinalFrame, context: ChatEventContext) => {
+/** Merges a final frame's request and response onto the rows they name; what `Chat` does alone. */
+export const mergeFinalFrame = (data: ChatFinalFrame, context: ChatEventContext): void => {
   const next = mergeById(context.messages, [data.requestMessage, data.responseMessage]);
   if (next) {
     context.write(next);
@@ -609,84 +620,19 @@ const mergeFinal = (data: ChatFinalFrame, context: ChatEventContext) => {
 
 const defaultApplyEvent = (event: ChatEvent, context: ChatEventContext) => {
   if (event.type === 'final') {
-    mergeFinal(event.data, context);
+    mergeFinalFrame(event.data, context);
   }
 };
 
-/** A tool call that may hold a subagent's own tool calls, where a paused tool can live. */
-type NestedToolCall = Agents.ToolCall & { subagent_content?: TMessageContentParts[] };
-
-/**
- * Writes `decision` onto the tool calls of `actionId` with the given id in `parts`, descending into
- * subagent calls the way the pause was tagged. Returns the new parts, or nothing when none matched.
- */
-const markApprovalIn = (
-  parts: TMessageContentParts[],
-  actionId: string,
-  toolCallId: string,
-  decision: Agents.ToolApprovalResolution,
-): TMessageContentParts[] | undefined => {
-  let next: TMessageContentParts[] | undefined;
-  parts.forEach((part, index) => {
-    if (part?.type !== ContentTypes.TOOL_CALL) {
-      return;
-    }
-    const toolCall = part.tool_call as NestedToolCall | undefined;
-    if (!toolCall) {
-      return;
-    }
-    let marked = toolCall;
-    const nested = Array.isArray(toolCall.subagent_content)
-      ? markApprovalIn(toolCall.subagent_content, actionId, toolCallId, decision)
-      : undefined;
-    if (nested) {
-      marked = { ...marked, subagent_content: nested };
-    }
-    if (
-      'approval' in toolCall &&
-      toolCall.id === toolCallId &&
-      toolCall.approval?.actionId === actionId
-    ) {
-      const approval = {
-        ...toolCall.approval,
-        decision: decision.decision,
-        reason: decision.reason,
-      };
-      if (decision.reason === undefined) {
-        /** A changed decision shows only its own reason. */
-        delete approval.reason;
-      }
-      marked = { ...marked, approval };
-    }
-    if (marked === toolCall) {
-      return;
-    }
-    next ??= [...parts];
-    next[index] = { ...part, tool_call: marked } as TMessageContentParts;
-  });
-  return next;
-};
-
-/** Writes `decision` onto every tool call of `actionId` with the given id. */
-const markApproval = (
-  messages: TMessage[],
-  actionId: string,
-  toolCallId: string,
-  decision: Agents.ToolApprovalResolution,
-): TMessage[] | undefined => {
-  let changed = false;
-  const next = messages.map((message) => {
-    const content = message.content
-      ? markApprovalIn(message.content, actionId, toolCallId, decision)
-      : undefined;
-    if (!content) {
-      return message;
-    }
-    changed = true;
-    return { ...message, content };
-  });
-  return changed ? next : undefined;
-};
+const createEventContext = (
+  read: () => TMessage[],
+  write: (messages: TMessage[]) => void,
+): ChatEventContext => ({
+  get messages() {
+    return read();
+  },
+  write,
+});
 
 /**
  * Where a removed row goes back: after the nearest earlier row of `before` still listed, else
@@ -824,6 +770,10 @@ export class Chat {
   readonly id: string;
   private readonly init: ChatInit;
   private readonly executor = new SerialJobExecutor();
+  private readonly eventContext = createEventContext(
+    () => this.messages,
+    (messages) => this.write(messages),
+  );
   private readonly listeners = new Set<() => void>();
   private releaseState?: () => void;
   private active?: ActiveRequest;
@@ -833,6 +783,13 @@ export class Chat {
   private generationCreatedAt?: number;
   /** The pause whose resume request is in flight, so a second submit cannot send it again. */
   private resuming?: string;
+  /**
+   * The claim of the newest answer in flight: its pause and generation, against which a later pause
+   * is judged to replace it, and whether its generation ended or a newer pause replaced it. Expiry,
+   * a snapshot that releases the pause and a stale replay only hide it, so they leave it live. Each
+   * answer keeps its own claim, so a newer answer never revives an ended one.
+   */
+  private answering?: AnswerClaim;
   private disposed = false;
   /** Set while the chat writes the state, whose own report of that write the chat announces itself. */
   private writing = false;
@@ -889,6 +846,10 @@ export class Chat {
     }
     clearTimeout(this.expiry);
     this.expiry = undefined;
+    if (action && this.answering && action.actionId !== this.answering.action.actionId) {
+      /** A newer pause replaced the one an answer is in flight for. */
+      this.answering.ended = true;
+    }
     this.held = action;
     if (action?.expiresAt != null && !this.disposed) {
       this.armExpiry(action);
@@ -1082,6 +1043,9 @@ export class Chat {
     try {
       if (superseded || (retire != null && this.action?.actionId === retire)) {
         /** A restored pause belongs to the generation it was restored with, not this one. */
+        if (superseded) {
+          this.endAnswer();
+        }
         this.clearAction();
       }
       this.setConnection('reconnecting');
@@ -1246,6 +1210,10 @@ export class Chat {
     const since = this.latestStart;
     const answer = this.abortOnServer(target).then((result) => {
       generation.stopped = true;
+      /** A confirmed stop ends its generation, and with it an answer in flight for that generation's pause. */
+      if (this.isAnsweredGeneration(generation, target.generationCreatedAt)) {
+        this.endAnswer();
+      }
       if (target.generationCreatedAt != null) {
         this.endedGenerations.add(target.generationCreatedAt);
       }
@@ -1680,11 +1648,36 @@ export class Chat {
     return getStopResult(result, generation.stoppedConversationId);
   }
 
+  /** The record of the generation the held pause belongs to, as the request, drop or read keeps it. */
+  private pausedGeneration(): Generation | undefined {
+    return this.active?.generation ?? this.detached?.generation ?? this.restored?.generation;
+  }
+
   /** The conversation the paused generation's record names, which a frame may have assigned. */
   private pausedConversationId(): string | undefined {
-    const generation =
-      this.active?.generation ?? this.detached?.generation ?? this.restored?.generation;
-    return generation?.conversationId;
+    return this.pausedGeneration()?.conversationId;
+  }
+
+  /**
+   * Whether a stopped generation is the one the answer in flight belongs to: the same record, or
+   * the same timestamp when both are known. An unknown timestamp alone matches nothing.
+   */
+  private isAnsweredGeneration(
+    generation: Generation,
+    generationCreatedAt: number | undefined,
+  ): boolean {
+    const answering = this.answering;
+    if (!answering) {
+      return false;
+    }
+    if (answering.generation === generation) {
+      return true;
+    }
+    return (
+      generationCreatedAt != null &&
+      answering.generationCreatedAt != null &&
+      generationCreatedAt === answering.generationCreatedAt
+    );
   }
 
   /** The endpoint a generation this chat did not start runs on, as the host selects it. */
@@ -1706,12 +1699,48 @@ export class Chat {
     }
   }
 
-  /** Whether `action` is the held pause, or the one a snapshot released while nothing replaced it. */
-  private holdsPause(action: Agents.PendingAction): boolean {
-    if (this.action) {
-      return this.action.actionId === action.actionId;
+  /** Ends the claim of an answer in flight: its generation ended, so a continuation has nothing to follow. */
+  private endAnswer(): void {
+    if (this.answering) {
+      this.answering.ended = true;
     }
-    return this.releasedPause === action.actionId;
+  }
+
+  /** A pause belongs to one generation, so the date a source reports for it is the answer's too. */
+  private dateAnswer(action: Agents.PendingAction, generationCreatedAt: number | undefined): void {
+    const answering = this.answering;
+    if (
+      answering &&
+      !answering.ended &&
+      answering.generationCreatedAt == null &&
+      generationCreatedAt != null &&
+      answering.action.actionId === action.actionId
+    ) {
+      answering.generationCreatedAt = generationCreatedAt;
+    }
+  }
+
+  /**
+   * Ends that claim when `next` replaces the pause being answered: a pause of a later generation,
+   * or a later one of the same generation, whether or not the chat still shows the answered one.
+   */
+  private replaceAnswer(next: Agents.PendingAction, generationCreatedAt: number | undefined): void {
+    const answering = this.answering;
+    if (!answering || next.actionId === answering.action.actionId) {
+      return;
+    }
+    const later =
+      generationCreatedAt != null &&
+      answering.generationCreatedAt != null &&
+      generationCreatedAt > answering.generationCreatedAt;
+    /** An undated answer cannot tell its generation apart, so the pauses' own order decides. */
+    const sameGeneration =
+      generationCreatedAt == null ||
+      answering.generationCreatedAt == null ||
+      generationCreatedAt === answering.generationCreatedAt;
+    if (later || (sameGeneration && this.isSupersededBy(answering.action, next))) {
+      answering.ended = true;
+    }
   }
 
   private assertNotResuming(action: Agents.PendingAction): void {
@@ -1782,6 +1811,8 @@ export class Chat {
         this.action != null &&
         (generationCreatedAt !== this.generationCreatedAt ||
           this.isSupersededBy(this.action, action));
+      /** An expired pause of a later generation, or a later one of this generation, replaces it. */
+      this.replaceAnswer(action, generationCreatedAt);
       if (this.action?.actionId === action.actionId || superseded) {
         this.clearAction();
       }
@@ -1849,7 +1880,7 @@ export class Chat {
     };
     this.decisions.set(response.id, decision);
     await this.executor.run(() => {
-      const next = markApproval(this.messages, action.actionId, response.id, decision);
+      const next = markApproval(this.messages, action.actionId, [decision]);
       if (next) {
         this.write(next);
       }
@@ -1961,6 +1992,10 @@ export class Chat {
     }
     if (this.action) {
       throw new Error('A paused generation is waiting for a decision; answer or stop it first');
+    }
+    if (this.answering && !this.answering.ended) {
+      /** An answer the server may accept still owns the generation, even when its pause is hidden. */
+      throw new Error('An answer to the paused generation is still in flight');
     }
     const active = createActiveRequest({ responseless: true });
 
@@ -2190,6 +2225,7 @@ export class Chat {
       this.generationCreatedAt = stream.generationCreatedAt;
       if (this.action && previous != null && previous !== stream.generationCreatedAt) {
         /** A restored pause belongs to the generation it was restored with, not this one. */
+        this.endAnswer();
         this.clearAction();
       }
     }
@@ -2270,10 +2306,7 @@ export class Chat {
     this.reconcilePause(event, older, disconnect);
     if (folded && !this.disposed) {
       const applyEvent = this.init.applyEvent ?? defaultApplyEvent;
-      applyEvent(folded, {
-        messages: this.messages,
-        write: (messages) => this.write(messages),
-      });
+      applyEvent(folded, this.eventContext);
     }
     /** A listener told of that write may have disposed the chat, which then owns no more state. */
     if (this.disposed) {
@@ -2427,6 +2460,7 @@ export class Chat {
       this.action = undefined;
       this.decisions.clear();
       this.releasedPause = undefined;
+      this.endAnswer();
       /** Including an attachment that found its generation already finished. */
       const ended =
         active.stream?.generationCreatedAt ??
@@ -2547,6 +2581,8 @@ export class Chat {
     this.seePause(expired, generation);
     const held = this.action;
     const superseded = held != null && generation != null && this.isSupersededBy(held, expired);
+    /** A later pause of the generation replaces the answered one, even though it already expired. */
+    this.replaceAnswer(expired, generation);
     if (held?.actionId === expired.actionId || superseded) {
       this.clearAction();
     }
@@ -2614,8 +2650,12 @@ export class Chat {
     );
   }
 
-  /** Records a pause of `generationCreatedAt` as the newest seen when no later one was. */
+  /**
+   * Records a pause of `generationCreatedAt` as the newest seen when no later one was, and dates an
+   * undated answer in flight for that same pause, so a stop of the generation it names ends it.
+   */
   private seePause(action: Agents.PendingAction, generationCreatedAt: number | undefined): void {
+    this.dateAnswer(action, generationCreatedAt);
     if (generationCreatedAt == null || this.isOlderPause(action, generationCreatedAt)) {
       return;
     }
@@ -2723,6 +2763,13 @@ export class Chat {
       return;
     }
     this.resuming = action.actionId;
+    const claim: AnswerClaim = {
+      action,
+      generationCreatedAt,
+      generation: this.pausedGeneration(),
+      ended: false,
+    };
+    this.answering = claim;
     /** Read once: the answer and the reattachment that follows it run on the same selection. */
     let selection: ReturnType<NonNullable<ChatInit['resumeSelection']>> | undefined;
     try {
@@ -2747,10 +2794,11 @@ export class Chat {
       /** The answer names the conversation, which a chat started under `new` adopts either way. */
       this.learnConversation(result.conversationId);
       /**
-       * A pause stopped or replaced while the request was in flight is no longer this one's. One a
-       * snapshot only released still is: the server took its answer, so its continuation runs.
+       * A pause stopped, replaced or ended with its generation while the request was in flight is
+       * no longer this one's. One that only expired or that a snapshot released still is: the server
+       * took its answer, so its continuation runs.
        */
-      if (!this.holdsPause(action)) {
+      if (claim.ended) {
         return;
       }
       const reattach = this.active && !this.active.stream ? this.active.reattach : undefined;
@@ -2814,7 +2862,7 @@ export class Chat {
         throw error;
       }
       const ambiguous = isRetryableNetworkError(failure);
-      if (ambiguous && !this.active && !this.disposed && this.holdsPause(action)) {
+      if (ambiguous && !this.active && !this.disposed && !claim.ended) {
         /**
          * The answer may have reached the server, which then runs the generation again. It stays
          * addressable through a reattachment, which finds the continuation, the pause or the end.
@@ -2836,6 +2884,9 @@ export class Chat {
       }
       throw error;
     } finally {
+      if (this.answering === claim) {
+        this.answering = undefined;
+      }
       if (this.resuming === action.actionId) {
         this.resuming = undefined;
         const held = this.action;

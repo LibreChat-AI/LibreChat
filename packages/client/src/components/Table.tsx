@@ -77,16 +77,21 @@ const TableFooter: React.ForwardRefExoticComponent<
 );
 TableFooter.displayName = 'TableFooter';
 
+interface TableRowProps extends React.HTMLAttributes<HTMLTableRowElement> {
+  selectable?: boolean;
+}
+
 const TableRow: React.ForwardRefExoticComponent<
-  React.HTMLAttributes<HTMLTableRowElement> & React.RefAttributes<HTMLTableRowElement>
-> = React.forwardRef<HTMLTableRowElement, React.HTMLAttributes<HTMLTableRowElement>>(
-  ({ className, ...props }, ref) => (
+  TableRowProps & React.RefAttributes<HTMLTableRowElement>
+> = React.forwardRef<HTMLTableRowElement, TableRowProps>(
+  ({ className, selectable = false, ...props }, ref) => (
     <tr
       ref={ref}
       className={cn(
-        /** Rows are separated by their own padding and the hover fill, not by rules:
-         *  a ruled table reads as a grid, and a list of records rarely needs one. */
-        'hover:bg-surface-hover data-[state=selected]:bg-surface-hover transition-colors',
+        'hover:bg-surface-hover transition-colors',
+        selectable
+          ? 'duration-theme-fast data-[state=selected]:bg-surface-active motion-reduce:transition-none'
+          : 'data-[state=selected]:bg-surface-hover',
         focusOutlineRole,
         className,
       )}

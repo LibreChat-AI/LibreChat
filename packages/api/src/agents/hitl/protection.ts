@@ -1,6 +1,7 @@
 import { isMemoryAgentEnabled, isMemoryEnabled } from '@librechat/data-schemas';
 import {
   Constants,
+  ErrorTypes,
   Permissions,
   EModelEndpoint,
   PermissionTypes,
@@ -63,6 +64,7 @@ import { applyCheckpointDelivery } from '../files/delivery';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { parseSkillMarkdown } from '../../skills/parse';
 import { inspectContent } from '~/protection/runtime';
+import { getRunRefusal } from '~/stream/admission';
 import { isSkillPrimeMessage } from '../skills';
 
 const GENERIC_RESUME_ERROR = 'Resume failed';
@@ -781,14 +783,12 @@ async function assertResumeAgentContentAllowed({
     endpointOption,
     dependencies,
   );
-  const subagentsEnabled = new Set(appConfig?.endpoints?.[EModelEndpoint.agents]?.capabilities).has(
-    AgentCapabilities.subagents,
-  );
+  const capabilities = appConfig?.endpoints?.[EModelEndpoint.agents]?.capabilities ?? [];
   const agents = await getResumeAgentSnapshot({
     primaryAgent,
     additionalRoots,
     primaryModelParameters: endpointOption?.model_parameters,
-    subagentsEnabled,
+    capabilities,
     getAgent: async (filter) => (await dependencies.getAgent(filter)) ?? null,
     canAccessAgent: (agent) => dependencies.canAccessAgent(agent, user),
     appConfig,
@@ -1152,10 +1152,21 @@ export async function assertResumeRuntimeContentAllowed(
   return { resolvedFiles, checkpointFiles: applyCheckpointDelivery(checkpointFiles) };
 }
 
+/**
+ * What a reader is told when a paused turn could not be resumed. A resume its subscription's
+ * host refused, such as an approval given after the subscription was turned off or the run
+ * had ended, is told by its own code, which the client has words for: the refusal's message
+ * names a code meant for the run's record. That code is one fixed word, so it is told under a
+ * content policy too. Anything else is the error's own text, or the generic sentence where a
+ * content policy withholds text.
+ */
 export function getUserFacingResumeError(
   error: { readonly message?: string } | null | undefined,
   appConfig: ResumeProtectionConfig | undefined,
 ): string {
+  if (getRunRefusal(error) != null) {
+    return JSON.stringify({ type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED });
+  }
   if (hasResumeContentProtection(appConfig)) {
     return GENERIC_RESUME_ERROR;
   }

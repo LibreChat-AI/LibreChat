@@ -2,6 +2,7 @@ import { TextEncoder } from 'util';
 import { webcrypto } from 'crypto';
 import {
   clearTTSCache,
+  setTTSCacheLimit,
   getTTSCacheKey,
   hasCachedTTSAudio,
   hasLegacyTTSCache,
@@ -16,6 +17,7 @@ const audio = (label: string) => new Blob([label], { type: 'audio/mpeg' });
 
 beforeEach(() => {
   clearTTSCache();
+  setTTSCacheLimit();
 });
 
 describe('getTTSCacheKey', () => {
@@ -57,6 +59,27 @@ describe('in-memory audio cache', () => {
     expect(hasCachedTTSAudio()).toBe(true);
   });
 
+  it('applies a smaller limit to existing recordings and subsequent writes', () => {
+    const generation = getTTSCacheGeneration();
+    for (const key of ['first', 'second', 'third']) {
+      setCachedTTSAudio(key, audio(key), generation);
+    }
+    setTTSCacheLimit(2);
+    expect(getCachedTTSAudio('first')).toBeUndefined();
+    expect(getCachedTTSAudio('second')).toBeDefined();
+    setCachedTTSAudio('fourth', audio('fourth'), generation);
+    expect(getCachedTTSAudio('third')).toBeUndefined();
+    expect(getCachedTTSAudio('fourth')).toBeDefined();
+  });
+
+  it('clears existing recordings at zero and skips subsequent writes', () => {
+    const generation = getTTSCacheGeneration();
+    setCachedTTSAudio('first', audio('first'), generation);
+    setTTSCacheLimit(0);
+    setCachedTTSAudio('late', audio('late'), generation);
+    expect(hasCachedTTSAudio()).toBe(false);
+  });
+
   it('evicts the least recently used entry beyond its cap', () => {
     const generation = getTTSCacheGeneration();
     for (let index = 0; index < 50; index += 1) {
@@ -79,6 +102,20 @@ describe('in-memory audio cache', () => {
     }
     expect(getCachedTTSAudio('long-0')).toBeUndefined();
     expect(getCachedTTSAudio('long-3')).toBeDefined();
+  });
+
+  it('keeps recordings at the exact byte limit after replacing a cached entry', () => {
+    const generation = getTTSCacheGeneration();
+    const halfBudget = new Blob([new Uint8Array(16 * 1024 * 1024)]);
+    setCachedTTSAudio('first', halfBudget, generation);
+    setCachedTTSAudio('second', halfBudget, generation);
+    setCachedTTSAudio('first', halfBudget, generation);
+
+    expect(getCachedTTSAudio('second')).toBe(halfBudget);
+    expect(getCachedTTSAudio('first')).toBe(halfBudget);
+    setCachedTTSAudio('next', audio('x'), generation);
+    expect(getCachedTTSAudio('second')).toBeUndefined();
+    expect(getCachedTTSAudio('first')).toBe(halfBudget);
   });
 
   it('does not keep a single recording larger than the budget', () => {

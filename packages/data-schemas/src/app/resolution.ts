@@ -580,6 +580,78 @@ function hasOwn(target: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(target, key);
 }
 
+/** Apply validation transforms only to values this source supplied. Defaults belong to the
+ * runtime consumers, and unknown fields must survive mixed-version configuration loads. */
+function explicitValues(input: unknown, merged: unknown, parsed: unknown, path: string): unknown {
+  if (merged === parsed || input === undefined) {
+    return input;
+  }
+  if (Array.isArray(input) && Array.isArray(parsed) && Array.isArray(merged)) {
+    const key = ARRAY_MERGE_KEYS[path];
+    let indices: Map<unknown, number> | undefined;
+    if (key && input !== merged) {
+      indices = new Map();
+      for (const [index, item] of merged.entries()) {
+        if (isPlainObject(item)) {
+          indices.set(getMergeKey(item, key, path), index);
+        }
+      }
+    }
+    let result = input;
+    for (const [index, item] of input.entries()) {
+      const position =
+        indices && isPlainObject(item) ? indices.get(getMergeKey(item, key, path)) : index;
+      if (position === undefined) {
+        continue;
+      }
+      const value = explicitValues(item, merged[position], parsed[position], path);
+      if (value !== item) {
+        if (result === input) {
+          result = input.slice();
+        }
+        result[index] = value;
+      }
+    }
+    return result;
+  }
+  if (isPlainObject(input) && isPlainObject(merged) && isPlainObject(parsed)) {
+    let result = input;
+    for (const key of Object.keys(input)) {
+      if (!hasOwn(parsed, key) || !hasOwn(merged, key)) {
+        continue;
+      }
+      const value = explicitValues(input[key], merged[key], parsed[key], `${path}.${key}`);
+      if (value !== input[key]) {
+        if (result === input) {
+          result = { ...input };
+        }
+        result[key] = value;
+      }
+    }
+    return result;
+  }
+  return input === merged ? parsed : input;
+}
+
+/** MCP resolves environment references at use time, and skill sync parses its input paths
+ * (including "." for the root) at use time. Both consumers need the original representation. */
+function normalizedSection(section: string, input: unknown, merged: unknown, parsed: unknown) {
+  return section === 'mcpServers' || section === 'skillSync'
+    ? input
+    : explicitValues(input, merged, parsed, section);
+}
+
+export function normalizeLoadedConfig(input: TCustomConfig, parsed: TCustomConfig): TCustomConfig {
+  return Object.fromEntries(
+    Object.entries(input).map(([section, value]) => [
+      section,
+      hasOwn(parsed, section)
+        ? normalizedSection(section, value, value, parsed[section as keyof TCustomConfig])
+        : value,
+    ]),
+  ) as TCustomConfig;
+}
+
 /**
  * Whether `key` is a top-level section an override may hold: one `configSchema` defines.
  * Anything else names runtime state the merge would otherwise reach (`paths`, the raw-YAML
@@ -1225,6 +1297,15 @@ export function getConfigOverrideIssues(
   base: Partial<TCustomConfig> = {},
   derivation: ConfigDerivation = {},
 ): ConfigOverrideIssue[] {
+  return collectOverrideIssues(overrides, base, derivation);
+}
+
+function collectOverrideIssues(
+  overrides: unknown,
+  base: Partial<TCustomConfig>,
+  derivation: ConfigDerivation,
+  normalized?: AnyObject,
+): ConfigOverrideIssue[] {
   if (!isPlainObject(overrides)) {
     return [toIssue([], 'invalid_document')];
   }
@@ -1264,6 +1345,14 @@ export function getConfigOverrideIssues(
     const schemaIssues = result.success ? [] : expandSchemaIssues(result.error.issues);
     if (result.success && shapeIssues.length === 0) {
       validSections.add(section);
+      if (normalized) {
+        normalized[section] = normalizedSection(
+          section,
+          overrides[section],
+          merged[section],
+          result.data,
+        );
+      }
     }
     for (const issue of shapeIssues) {
       report([section, ...issue.path], issue.code);
@@ -1548,8 +1637,8 @@ function stripInvalidOverrides(
 ): AnyObject {
   const principal = `${config.principalType}/${config.principalId}`;
   let stripped: unknown = combineStoredFoldedItems(config.overrides, principal, sink != null);
-  const getIssues = () =>
-    getConfigOverrideIssues(stripped, base, derivation).filter(
+  const getIssues = (normalized?: AnyObject) =>
+    collectOverrideIssues(stripped, base, derivation, normalized).filter(
       (issue) => !WRITE_ONLY_DERIVED_ISSUES.has(issue.code),
     );
   /**
@@ -1557,9 +1646,10 @@ function stripInvalidOverrides(
    * removals make progress. If they stop, only the sections that still fail are dropped.
    */
   for (let pass = 0; pass < MAX_STRIP_PASSES; pass++) {
-    const issues = getIssues();
+    const normalized: AnyObject = Object.create(null);
+    const issues = getIssues(normalized);
     if (issues.length === 0) {
-      return stripped as AnyObject;
+      return { ...(stripped as AnyObject), ...normalized };
     }
     if (issues.some((issue) => issue.segments.length === 0)) {
       if (sink) {
@@ -1589,8 +1679,9 @@ function stripInvalidOverrides(
       break;
     }
   }
+  const normalized: AnyObject = Object.create(null);
   const failing = new Map<string, string>();
-  for (const issue of getIssues()) {
+  for (const issue of getIssues(normalized)) {
     if (!failing.has(issue.segments[0])) {
       failing.set(issue.segments[0], issue.code);
     }
@@ -1606,7 +1697,9 @@ function stripInvalidOverrides(
     onStripped?.(toIssue([section], code));
   }
   return Object.fromEntries(
-    Object.entries(stripped as AnyObject).filter(([section]) => !failing.has(section)),
+    Object.entries({ ...(stripped as AnyObject), ...normalized }).filter(
+      ([section]) => !failing.has(section),
+    ),
   );
 }
 

@@ -269,7 +269,7 @@ function Passkeys() {
               aria-expanded={isAddDialogOpen}
               aria-controls={ADD_DIALOG_ID}
             >
-              <Plus className="h-4 w-4" aria-hidden="true" />
+              <Plus className="size-theme-icon" aria-hidden="true" />
               {localize('com_ui_passkey_add')}
             </Button>
             {atLimit && (

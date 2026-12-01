@@ -8,6 +8,7 @@ import type {
   SubagentControlReceipt,
   SubagentControlRequest,
   SubagentUpdatePhase,
+  StoredContentPart,
   TMessageContentParts,
   TAttachment,
   SubagentUpdateEvent,
@@ -15,6 +16,7 @@ import type {
 import type { Getter, PrimitiveAtom, WritableAtom } from 'jotai';
 import type { SetStateAction } from 'react';
 import type { SubagentAggregatorState, SubagentContentPart, SubagentTickerState } from '../../core';
+import type { SubagentCaller } from './author';
 import type { Family } from '../steer/family';
 import {
   reconcileSubagentMessagePhases,
@@ -24,6 +26,7 @@ import {
   initSubagentAggregatorState,
   initSubagentTickerState,
 } from '../../core';
+import { REDACTED_REASONING_MARKER } from './redaction';
 
 /**
  * Progress bucket captured per subagent tool call. Populated as
@@ -103,9 +106,6 @@ const MAX_EVICTED_TOOL_CALLS = 500;
 const MAX_LIVE_ACTIVITY_BYTES = 64 * 1024;
 const MAX_SINGLE_ACTIVITY_ENCODED_BYTES = MAX_LIVE_ACTIVITY_BYTES - 2;
 const MAX_SINGLE_ACTIVITY_TEXT_BYTES = 60 * 1024;
-/** Substituted for reasoning text by pre-retention servers; current servers
- *  transport the bounded reasoning text itself. */
-export const REDACTED_REASONING_MARKER: string = '…';
 
 const encodedBytes = (value: unknown): number =>
   new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -318,7 +318,10 @@ export type ActiveSubagentPanel = {
   toolCallId: string;
   partIndex: number;
   subagentType: string;
+  /** The brief as far as it has been written: while `briefing`, it is still streaming. */
   prompt?: string;
+  /** The parent is still writing the call, so the child has not been started. */
+  briefing?: boolean;
   legacyOutput?: string | null;
   persistedContent?: TMessageContentParts[];
   attachments?: TAttachment[];
@@ -333,6 +336,8 @@ export type ActiveSubagentPanel = {
     threadId: string;
     taskId: string;
   };
+  /** The subagent that made this call, when the call sits in a subagent's own thread. */
+  caller?: SubagentCaller;
   event?: {
     actorId: string;
     /** Task-specific live activity identity; the actor thread is reused across turns. */
@@ -359,12 +364,6 @@ export type SubagentControlUiState = {
    * ambiguous delivery. It is never replaced with a fresh invocation id. */
   retry?: SubagentControlRequest;
 };
-
-export const subagentControlStateKey = (
-  parentConversationId: string,
-  threadId: string,
-  taskId: string,
-): string => `${parentConversationId}\u0000${threadId}\u0000${taskId}`;
 
 const SUBAGENT_CONTROL_STORAGE_PREFIX = 'librechat.subagent-control:';
 const CONTROL_ACTIONS = new Set(['steer', 'queue', 'interrupt', 'cancel', 'cancel_message']);
@@ -512,7 +511,7 @@ type NestedToolCallFields = {
 
 /** The tool call of a content part, read with the fields nested runs carry. */
 export const nestedToolCallOf = (
-  part: TMessageContentParts | SubagentContentPart | undefined,
+  part: StoredContentPart | SubagentContentPart | undefined,
 ): NestedToolCallFields | undefined =>
   part?.type === ContentTypes.TOOL_CALL
     ? (part[ContentTypes.TOOL_CALL] as NestedToolCallFields | undefined)
@@ -527,14 +526,14 @@ export const nestedToolCallOf = (
  * `subagentAttachmentCalls`.
  */
 export function collectNestedCalls(
-  parts: ReadonlyArray<TMessageContentParts | SubagentContentPart | undefined> | undefined,
+  parts: ReadonlyArray<StoredContentPart | SubagentContentPart | undefined> | undefined,
   calls: Agents.SubagentAttachmentCall[] = [],
   ownerAgentId?: string,
 ): Agents.SubagentAttachmentCall[] {
   /** An explicit stack, in transcript order: stored chains can nest thousands deep. Each level
    *  carries the agent of the run it belongs to, for parts that do not stamp their own. */
   const stack: Array<
-    [ReadonlyArray<TMessageContentParts | SubagentContentPart | undefined>, number, string?]
+    [ReadonlyArray<StoredContentPart | SubagentContentPart | undefined>, number, string?]
   > = parts == null ? [] : [[parts, 0, ownerAgentId]];
   while (stack.length > 0) {
     const frame = stack[stack.length - 1];
