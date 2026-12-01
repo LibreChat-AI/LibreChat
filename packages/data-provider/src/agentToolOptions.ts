@@ -143,6 +143,20 @@ export function getAgentToolSwitches(agent: SwitchableAgent): AgentToolSwitches 
   return switches;
 }
 
+/** The attached tools a user switch controls: the keys `getAgentToolSwitches` reads. */
+export function pickSwitchableTools(agent: SwitchableAgent): string[] {
+  const options = agent.tool_options ?? {};
+  const serverNames = getMCPSwitchServerNames(options);
+  const keyServerNames = serverNames.map(normalizeServerName);
+  return (agent.tools ?? []).filter((tool) => {
+    const isSwitchedBuiltin =
+      (switchableBuiltinTools as readonly string[]).includes(tool) &&
+      options[tool]?.user_toggle != null;
+    const server = toolServerName(tool, serverNames, keyServerNames);
+    return isSwitchedBuiltin || (server != null && keyServerNames.includes(server));
+  });
+}
+
 /** The agent's tools after applying the chat's untrusted switch state. Only ever removes. */
 export function applyAgentToolSwitches(
   agent: SwitchableAgent,

@@ -1,0 +1,297 @@
+import { z } from 'zod';
+import type { ConnectionProvider } from './connections';
+import type { ScheduleRunStatus } from './schedules';
+import { partialWithoutDefaults } from '../zod';
+
+/** Where a subscription's turn lands: a new conversation for each delivery. */
+export const subscriptionTargets = ['new'] as const;
+export type SubscriptionTarget = (typeof subscriptionTargets)[number];
+
+/**
+ * Whose events may start a run: accounts linked to a user here, accounts with write access
+ * to the item's repository, or anyone.
+ */
+export const subscriptionActors = ['linked', 'write', 'any'] as const;
+export type SubscriptionActors = (typeof subscriptionActors)[number];
+
+/**
+ * Bounds on what one subscription stores. They keep a row and its index entries small; the
+ * limits an operator sets on run volume are applied where runs are admitted.
+ */
+export const SUBSCRIPTION_ID_MAX_LENGTH = 256;
+export const SUBSCRIPTION_EVENTS_MAX = 32;
+export const SUBSCRIPTION_EVENT_MAX_LENGTH = 128;
+export const SUBSCRIPTION_FILTER_MAX = 50;
+export const SUBSCRIPTION_FILTER_MAX_LENGTH = 256;
+export const SUBSCRIPTION_PROMPT_MAX_LENGTH = 32000;
+export const SUBSCRIPTION_CAP_MAX = 1000;
+export const SUBSCRIPTION_WINDOW_MAX_MS = 60 * 60 * 1000;
+
+const unique = (values: string[]): string[] => Array.from(new Set(values));
+
+const subscriptionFilterSchema = z
+  .array(z.string().trim().min(1).max(SUBSCRIPTION_FILTER_MAX_LENGTH))
+  .min(1)
+  .max(SUBSCRIPTION_FILTER_MAX)
+  .transform(unique);
+
+/**
+ * A webhook sender's own name for an event, such as `invoice.paid`: a short plain token. The
+ * same shape is what a delivery's type must have to be matched at all.
+ */
+export const SUBSCRIPTION_TYPE_MAX_LENGTH = 128;
+const TYPE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/;
+
+/** Whether a sender's event name is one a `types` entry can match. */
+export function isSubscriptionType(value: unknown): value is string {
+  return (
+    typeof value === 'string' && value.length <= SUBSCRIPTION_TYPE_MAX_LENGTH && TYPE.test(value)
+  );
+}
+
+/**
+ * The `types` dimension of a webhook subscription's filters: the sender's event names it acts
+ * on. An entry is an exact name, or a name's beginning followed by `*` for every name that
+ * starts so (`invoice.*`).
+ */
+export const subscriptionTypesSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .refine((entry) => isSubscriptionType(entry.endsWith('*') ? entry.slice(0, -1) : entry)),
+  )
+  .min(1)
+  .max(SUBSCRIPTION_FILTER_MAX)
+  .transform(unique);
+
+/**
+ * Whether a delivery of the sender's type `kind` passes a `types` dimension. Like every
+ * dimension, one left out does not narrow. One that is given needs a type to match, so a
+ * delivery that names none does not pass it. Names are compared exactly, case included.
+ */
+export function typeHolds(types: readonly string[] | undefined, kind: string | undefined): boolean {
+  if (types == null) {
+    return true;
+  }
+  if (kind == null) {
+    return false;
+  }
+  return types.some((entry) =>
+    entry.endsWith('*') ? kind.startsWith(entry.slice(0, -1)) : kind === entry,
+  );
+}
+
+/**
+ * Narrows the events a subscription acts on. A dimension left out does not narrow; one that
+ * is given matches an event whose value is any of its entries. Which dimensions a subscription
+ * may set depends on its connection's provider: see `SUBSCRIPTION_SHAPES`.
+ */
+export const subscriptionFiltersSchema = z
+  .object({
+    repositories: subscriptionFilterSchema.optional(),
+    branches: subscriptionFilterSchema.optional(),
+    labels: subscriptionFilterSchema.optional(),
+    types: subscriptionTypesSchema.optional(),
+    /** A team's key, such as `ENG`, or its id. */
+    teams: subscriptionFilterSchema.optional(),
+    /** A workflow state by the name its workspace gave it, such as `In Review`. */
+    states: subscriptionFilterSchema.optional(),
+  })
+  .strict();
+export type SubscriptionFilters = z.infer<typeof subscriptionFiltersSchema>;
+
+/** A dimension a subscription's filters may set. */
+export type SubscriptionFilterKey = keyof SubscriptionFilters;
+
+/** Every filter dimension, in the order an editor lists them. */
+export const subscriptionFilterKeys = Object.keys(
+  subscriptionFiltersSchema.shape,
+) as SubscriptionFilterKey[];
+
+/**
+ * What a subscription on one provider's connection may set: the filter dimensions its events
+ * carry, the rules for who may start a run it accepts, and whether it may let bots in, gather a
+ * burst into one turn, or let the agent follow an item. The server refuses anything else.
+ */
+export interface SubscriptionShape {
+  filters: SubscriptionFilterKey[];
+  actors: SubscriptionActors[];
+  bots: boolean;
+  window: boolean;
+  watch: boolean;
+}
+
+/**
+ * Each provider's shape. A repository host's events name a repository, a branch, labels and
+ * the account that caused them. A webhook source's events are about no item and name nobody:
+ * its subscription narrows on the sender's own types, and holding the source's secret is the
+ * trust, so it lets anyone in and follows and gathers nothing.
+ */
+export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, SubscriptionShape>> = {
+  github: {
+    filters: ['repositories', 'branches', 'labels'],
+    actors: [...subscriptionActors],
+    bots: true,
+    window: true,
+    watch: true,
+  },
+  webhook: {
+    filters: ['types'],
+    actors: ['any'],
+    bots: false,
+    window: false,
+    watch: false,
+  },
+  // An issue tracker's events name a team, labels and a workflow state, and the member or app
+  // that caused them. `write` is a full member of the workspace, as Linear answers it.
+  linear: {
+    filters: ['teams', 'labels', 'states'],
+    actors: ['write', 'any'],
+    bots: true,
+    window: false,
+    watch: false,
+  },
+};
+
+/** Event types, as the provider's catalog names them. */
+export const subscriptionEventsSchema = z
+  .array(z.string().trim().min(1).max(SUBSCRIPTION_EVENT_MAX_LENGTH))
+  .min(1)
+  .max(SUBSCRIPTION_EVENTS_MAX)
+  .transform(unique);
+
+/** Most runs the subscription may start in an hour. */
+export const subscriptionCapSchema = z
+  .object({ perHour: z.number().int().min(1).max(SUBSCRIPTION_CAP_MAX) })
+  .strict();
+export type SubscriptionCap = z.infer<typeof subscriptionCapSchema>;
+
+/** How long deliveries about one item are gathered into a single turn. */
+export const subscriptionWindowSchema = z
+  .object({ ms: z.number().int().min(0).max(SUBSCRIPTION_WINDOW_MAX_MS) })
+  .strict();
+export type SubscriptionWindow = z.infer<typeof subscriptionWindowSchema>;
+
+export const subscriptionCreateSchema = z
+  .object({
+    connection: z.string().trim().min(1).max(SUBSCRIPTION_ID_MAX_LENGTH),
+    agentId: z.string().trim().min(1).max(SUBSCRIPTION_ID_MAX_LENGTH),
+    /** Whether each is a type the connection's provider sends is for the caller to check. */
+    events: subscriptionEventsSchema,
+    filters: subscriptionFiltersSchema.optional(),
+    target: z.enum(subscriptionTargets).default('new'),
+    prompt: z.string().trim().min(1).max(SUBSCRIPTION_PROMPT_MAX_LENGTH),
+    /** Left out, the deployment's rule is stored with the subscription. */
+    actors: z.enum(subscriptionActors).optional(),
+    /** Whether an event caused by a bot account may start a run. */
+    bots: z.boolean().default(false),
+    cap: subscriptionCapSchema.optional(),
+    window: subscriptionWindowSchema.optional(),
+    enabled: z.boolean().default(true),
+    /** Whether the agent may follow a pull request from a conversation under this subscription. */
+    watch: z.boolean().default(false),
+  })
+  .strict();
+export type SubscriptionCreate = z.infer<typeof subscriptionCreateSchema>;
+/** What a client sends to create one: fields with a default may be left out. */
+export type SubscriptionCreateInput = z.input<typeof subscriptionCreateSchema>;
+
+/**
+ * An edit. A subscription stays on the connection and agent it was created for. `null`
+ * clears a field that may be left out, and the deployment's value then applies.
+ */
+export const subscriptionUpdateSchema = partialWithoutDefaults(
+  subscriptionCreateSchema.omit({ connection: true, agentId: true }),
+)
+  .extend({
+    filters: subscriptionFiltersSchema.nullable().optional(),
+    cap: subscriptionCapSchema.nullable().optional(),
+    window: subscriptionWindowSchema.nullable().optional(),
+    /** The revision the edit was made from. A newer one on the server refuses the edit. */
+    expectedRevision: z.number().int().min(0).optional(),
+  })
+  /** The fence alone changes nothing, so it is not an edit. Nor is a field sent as undefined. */
+  .refine((input) =>
+    Object.entries(input).some(([key, value]) => key !== 'expectedRevision' && value !== undefined),
+  );
+export type SubscriptionUpdate = z.infer<typeof subscriptionUpdateSchema>;
+export type SubscriptionUpdateInput = z.input<typeof subscriptionUpdateSchema>;
+
+/** A standing instruction: when these events arrive on a connection, run this agent. */
+/** Why the server turned a subscription off. `failures`: its runs failed too many times in a row. */
+export const subscriptionSuspendReasons = ['failures'] as const;
+export type SubscriptionSuspendReason = (typeof subscriptionSuspendReasons)[number];
+
+/** The server turned the subscription off; its owner turning it back on clears this. */
+export interface SubscriptionSuspension {
+  reason: SubscriptionSuspendReason;
+  /** When it was turned off, as an ISO date. */
+  at: string;
+  /** How many runs in a row had failed when it was turned off. */
+  failures: number;
+}
+
+export interface Subscription {
+  id: string;
+  /** The user who created it. Its runs act as this user. */
+  user: string;
+  tenantId?: string;
+  /** The connection whose deliveries it listens to. */
+  connection: string;
+  agentId: string;
+  events: string[];
+  filters?: SubscriptionFilters;
+  target: SubscriptionTarget;
+  prompt: string;
+  actors: SubscriptionActors;
+  bots: boolean;
+  cap?: SubscriptionCap;
+  window?: SubscriptionWindow;
+  enabled: boolean;
+  /** Whether the agent may follow a pull request from a conversation under this subscription. */
+  watch: boolean;
+  /** Moves forward with every edit, so a run can tell it started under an older one. */
+  revision: number;
+  /** Present while the server holds it turned off. */
+  suspended?: SubscriptionSuspension;
+}
+
+export interface SubscriptionsResponse {
+  subscriptions: Subscription[];
+  /**
+   * Whether this deployment can put a subscription's runs on record. While it cannot, no
+   * delivery starts a run and none leaves a trace. Absent from a server that does not say.
+   */
+  recorded?: boolean;
+  /**
+   * The rules for who may start a run that this deployment can hold an event to. A
+   * subscription stored with any other rule starts no run until the deployment can decide
+   * it. Absent from a server that does not say: every rule is then taken as decided.
+   */
+  actors?: SubscriptionActors[];
+}
+
+/** One run of a subscription as its owner is shown it: codes and times, never an error's text. */
+export interface SubscriptionRun {
+  /** The delivery that started it, or was refused. */
+  key: string;
+  status: ScheduleRunStatus;
+  /** When the delivery fired, as an ISO time. */
+  firedAt: string;
+  /** A stable code for why it ended as it did, where one was kept. */
+  reason?: string;
+  /** The conversation it ran in, when one was created. */
+  conversationId?: string;
+}
+
+export interface SubscriptionRunsResponse {
+  /** The latest first. */
+  runs: SubscriptionRun[];
+}
+
+/**
+ * How many of a subscription's runs one read returns when it asks for no number. The most a
+ * read may ask for is the deployment's: `endpoints.agents.events.runs.listed`.
+ */
+export const SUBSCRIPTION_RUNS_DEFAULT = 5;
