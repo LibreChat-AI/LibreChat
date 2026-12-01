@@ -229,6 +229,27 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
       expect(row.expiredAt.getTime()).toBeLessThanOrEqual(Date.now() + ttl);
       expect(await publish()).toEqual(result);
       expect((await read()).expiredAt).toEqual(row.expiredAt);
+      const revision = (await methods.getPlayground(scope))?.revision ?? null;
+      const correction = {
+        action: 'correct' as const,
+        messageId: result.messageId,
+        revision,
+        requestId: randomUUID(),
+        role: 'user' as const,
+        text: 'Corrected text',
+      };
+      expect(
+        await methods.changePlayground(
+          scope,
+          correction,
+          2,
+          async () => {},
+          undefined,
+          undefined,
+          config,
+        ),
+      ).toEqual(result);
+      expect(await read()).toMatchObject({ sender: 'User', expiredAt: row.expiredAt });
     },
   );
 

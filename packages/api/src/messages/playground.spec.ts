@@ -118,6 +118,10 @@ it.each([
     res,
   );
   expect(res.json).toHaveBeenCalledWith({ messageId: 'manual' });
+  expect(deps.changePlayground.mock.lastCall?.at(-1)).toEqual({
+    playground: true,
+    retentionMode: RetentionMode.EPHEMERAL,
+  });
   deps.retentionStore.stampForcedRetention.mockClear();
 });
 
