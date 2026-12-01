@@ -657,6 +657,32 @@ describe('purge', () => {
   });
 });
 
+describe('count', () => {
+  it("counts every owner's subscriptions on the connection, on or off", async () => {
+    await made();
+    await made(other);
+    await made(owner, { enabled: false });
+    await made(owner, { connection: 'conn_2' });
+
+    expect(await subscriptions.count({ id: 'conn_1', tenantId: TENANT_A })).toBe(3);
+    expect(await subscriptions.count({ id: 'conn_2', tenantId: TENANT_A })).toBe(1);
+    expect(await subscriptions.count({ id: 'conn_3', tenantId: TENANT_A })).toBe(0);
+  });
+
+  it("reads the connection's tenant, whatever scope the caller is in", async () => {
+    await made();
+    // Another tenant's subscription that names this connection's id.
+    await made(other, {}, TENANT_B);
+    const counted = () => subscriptions.count({ id: 'conn_1', tenantId: TENANT_A });
+
+    expect(await counted()).toBe(1);
+    expect(await as(TENANT_B, counted)).toBe(1);
+    expect(await runAsSystem(counted)).toBe(1);
+    // A connection with no tenant counts rows with none, not every tenant's.
+    expect(await subscriptions.count({ id: 'conn_1' })).toBe(0);
+  });
+});
+
 describe('match', () => {
   const CONN_A = { id: 'conn_1', tenantId: TENANT_A };
   const matched = (event: string, connection: { id: string; tenantId?: string } = CONN_A) =>

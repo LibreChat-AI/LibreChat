@@ -1,0 +1,314 @@
+import React from 'react';
+import userEvent from '@testing-library/user-event';
+import { dataService } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import type { AdminConnection, EventSetupAccess } from 'librechat-data-provider';
+import Connections from '../Connections';
+import { returnPath } from '../pending';
+
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, values?: Record<string, string | number>) =>
+    values ? `${key}:${Object.values(values).join(',')}` : key,
+}));
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    ...jest.requireActual('librechat-data-provider').dataService,
+    getAgentEventSetupConnections: jest.fn(),
+    getAgentEventConnectionUsage: jest.fn(),
+    startAgentEventInstall: jest.fn(),
+    markAgentEventConnection: jest.fn(),
+    removeAgentEventConnection: jest.fn(),
+  },
+}));
+
+const service = dataService as jest.Mocked<typeof dataService>;
+const INGRESS = 'https://chat.example.com/api/agents/events/in/github';
+const MANAGE: EventSetupAccess = { read: true, manage: true };
+const READ: EventSetupAccess = { read: true, manage: false };
+const NONE: EventSetupAccess = { read: false, manage: false };
+
+const connection = (overrides: Partial<AdminConnection> = {}): AdminConnection => ({
+  id: 'conn_1',
+  provider: 'github',
+  installation: '4400',
+  account: { id: 'acct-1', name: 'acme' },
+  status: 'active',
+  createdBy: 'user-1',
+  ...overrides,
+});
+
+const listed = (connections: AdminConnection[] = [connection()], configured = true) =>
+  service.getAgentEventSetupConnections.mockResolvedValue({
+    connections,
+    ingress: INGRESS,
+    configured,
+  });
+
+const refused = (code: string, status = 409) =>
+  Object.assign(new Error('refused'), {
+    isAxiosError: true,
+    response: { status, data: { code, error: 'server text that must not be shown' } },
+  });
+
+function renderConnections(access: EventSetupAccess = MANAGE, go = jest.fn()) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <Connections access={access} go={go} />
+    </QueryClientProvider>,
+  );
+  return { go, client };
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  window.sessionStorage.clear();
+  listed();
+  service.getAgentEventConnectionUsage.mockResolvedValue({ subscriptions: 3, watches: 2 });
+});
+
+describe('Connections', () => {
+  it('reads nothing and says so for someone with no events grant', () => {
+    renderConnections(NONE);
+    expect(screen.getByText('com_ui_events_connect_no_grant')).toBeInTheDocument();
+    expect(service.getAgentEventSetupConnections).not.toHaveBeenCalled();
+  });
+
+  it('shows that it is loading', () => {
+    service.getAgentEventSetupConnections.mockReturnValue(new Promise(() => undefined));
+    renderConnections();
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_events_connections_loading');
+  });
+
+  it('shows a failed read with a retry that reads again', async () => {
+    service.getAgentEventSetupConnections.mockRejectedValueOnce(new Error('down'));
+    renderConnections();
+
+    expect(await screen.findByText('com_ui_events_connections_error')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    expect(await screen.findByTestId('event-connection')).toHaveTextContent('acme');
+  });
+
+  it('lists each connection under its provider with whether its events arrive', async () => {
+    listed([
+      connection(),
+      connection({ id: 'conn_2', account: { id: 'acct-2', name: 'widgets' }, status: 'suspended' }),
+    ]);
+    renderConnections();
+
+    const group = await screen.findByRole('region', { name: 'com_ui_events_provider_github' });
+    const rows = within(group).getAllByTestId('event-connection');
+    expect(rows[0]).toHaveTextContent('acme');
+    expect(rows[0]).toHaveTextContent('com_ui_events_connection_active');
+    expect(rows[1]).toHaveTextContent('widgets');
+    expect(rows[1]).toHaveTextContent('com_ui_events_connection_suspended');
+  });
+
+  it('says when nothing is connected, in the words for what the viewer can do about it', async () => {
+    listed([]);
+    renderConnections(MANAGE);
+    expect(await screen.findByText('com_ui_events_connections_empty')).toBeInTheDocument();
+  });
+
+  it('gives someone who may only read the list, and no way to change it', async () => {
+    listed([]);
+    renderConnections(READ);
+    expect(
+      await screen.findByText('com_ui_events_connections_empty_read_only'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_events_connect_github' })).toBeNull();
+    expect(screen.queryByText('com_ui_events_connect_webhook')).toBeNull();
+  });
+
+  it('tells a manager what to register on the app: the webhook and the callback address', async () => {
+    renderConnections();
+
+    expect(await screen.findByText(INGRESS)).toBeInTheDocument();
+    expect(screen.getByText(`${window.location.origin}/events/connect/github`)).toBeInTheDocument();
+  });
+
+  it('offers no connect while the deployment has events unconfigured, and says why', async () => {
+    listed([], false);
+    renderConnections();
+
+    expect(await screen.findByText('com_ui_events_connections_unconfigured')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_events_connect_github' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_events_connect_installed' })).toBeDisabled();
+  });
+
+  it("leaves for the provider's install page in this tab, remembering where from", async () => {
+    window.history.replaceState(null, '', '/c/new?agent_id=agent_1');
+    service.startAgentEventInstall.mockResolvedValue({
+      url: 'https://github.com/apps/example/installations/new?state=s',
+      authorize: 'https://github.com/login/oauth/authorize?client_id=c&state=s',
+    });
+    const { go } = renderConnections();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connect_github' }),
+    );
+
+    await waitFor(() =>
+      expect(go).toHaveBeenCalledWith('https://github.com/apps/example/installations/new?state=s'),
+    );
+    expect(returnPath()).toBe('/c/new?agent_id=agent_1');
+  });
+
+  it('leaves for the authorize page when the app is installed already', async () => {
+    service.startAgentEventInstall.mockResolvedValue({
+      url: 'https://github.com/apps/example/installations/new?state=s',
+      authorize: 'https://github.com/login/oauth/authorize?client_id=c&state=s',
+    });
+    const { go } = renderConnections();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connect_installed' }),
+    );
+
+    await waitFor(() =>
+      expect(go).toHaveBeenCalledWith(
+        'https://github.com/login/oauth/authorize?client_id=c&state=s',
+      ),
+    );
+  });
+
+  it('follows no link that is not an https address, and says something went wrong', async () => {
+    service.startAgentEventInstall.mockResolvedValue({
+      url: 'javascript:alert(1)',
+      authorize: 'javascript:alert(1)',
+    });
+    const { go } = renderConnections();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connect_github' }),
+    );
+
+    expect(await screen.findByText('com_ui_events_error')).toBeInTheDocument();
+    expect(go).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's code as words when an install cannot start, never its text", async () => {
+    service.startAgentEventInstall.mockRejectedValue(refused('CONNECTION_GITHUB_UNAVAILABLE', 503));
+    renderConnections();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connect_github' }),
+    );
+
+    expect(await screen.findByText('com_ui_events_connect_error_unavailable')).toBeInTheDocument();
+    expect(screen.queryByText(/server text/)).toBeNull();
+  });
+
+  it('suspends an active connection and resumes a suspended one from its menu', async () => {
+    service.markAgentEventConnection.mockResolvedValue(connection({ status: 'suspended' }));
+    renderConnections();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connection_options: acme' }),
+    );
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_events_connection_suspend' }),
+    );
+
+    await waitFor(() =>
+      expect(service.markAgentEventConnection).toHaveBeenCalledWith('conn_1', {
+        status: 'suspended',
+      }),
+    );
+    // The list is read again after the change.
+    await waitFor(() => expect(service.getAgentEventSetupConnections).toHaveBeenCalledTimes(2));
+  });
+
+  it('offers resume for a suspended connection', async () => {
+    listed([connection({ status: 'suspended' })]);
+    service.markAgentEventConnection.mockResolvedValue(connection());
+    renderConnections();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connection_options: acme' }),
+    );
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_events_connection_resume' }),
+    );
+
+    await waitFor(() =>
+      expect(service.markAgentEventConnection).toHaveBeenCalledWith('conn_1', { status: 'active' }),
+    );
+  });
+
+  it('asks before removing, saying how many subscriptions and watches stop', async () => {
+    service.removeAgentEventConnection.mockResolvedValue({ id: 'conn_1', removed: true });
+    renderConnections();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connection_options: acme' }),
+    );
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_remove' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText('com_ui_events_connection_remove_confirm:acme'),
+    ).toBeInTheDocument();
+    expect(await within(dialog).findByTestId('connection-usage')).toHaveTextContent(
+      'com_ui_events_connection_usage:3,2',
+    );
+    expect(service.getAgentEventConnectionUsage).toHaveBeenCalledWith('conn_1');
+    expect(service.removeAgentEventConnection).not.toHaveBeenCalled();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_remove' }));
+
+    await waitFor(() => expect(service.removeAgentEventConnection).toHaveBeenCalledWith('conn_1'));
+  });
+
+  it('removes nothing when the question is cancelled, and counts nothing until it is asked', async () => {
+    renderConnections();
+    await screen.findByTestId('event-connection');
+    expect(service.getAgentEventConnectionUsage).not.toHaveBeenCalled();
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'com_ui_events_connection_options: acme' }),
+    );
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_remove' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: /cancel/i }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(service.removeAgentEventConnection).not.toHaveBeenCalled();
+  });
+
+  it('still lets a manager remove when the count cannot be read, and says it could not', async () => {
+    service.getAgentEventConnectionUsage.mockRejectedValue(new Error('down'));
+    renderConnections();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connection_options: acme' }),
+    );
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_remove' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      await within(dialog).findByText('com_ui_events_connection_usage_error'),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'com_ui_remove' })).toBeEnabled();
+  });
+
+  it('says in words when a change is refused', async () => {
+    service.markAgentEventConnection.mockRejectedValue(refused('FORBIDDEN', 403));
+    renderConnections();
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_connection_options: acme' }),
+    );
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_events_connection_suspend' }),
+    );
+
+    expect(await screen.findByText('com_ui_events_connect_error_forbidden')).toBeInTheDocument();
+  });
+});

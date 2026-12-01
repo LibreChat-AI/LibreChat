@@ -5,14 +5,18 @@ const {
   createWatches,
   createTriggerRuns,
   createConnections,
+  SystemCapabilities,
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const {
   generateCheckAccess,
+  createSetupHandlers,
   createWatchHandlers,
   createSubscriptionHandlers,
 } = require('@librechat/api');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
+const { requireCapability, hasCapability } = require('~/server/middleware/roles/capabilities');
+const connections = require('~/server/services/Events/connections');
 const { requireJwtAuth } = require('~/server/middleware');
 const { getRoleByName } = require('~/models');
 
@@ -45,6 +49,27 @@ const watches = createWatchHandlers({
   watches: createWatches(mongoose),
   subscriptions: createSubscriptions(mongoose),
 });
+
+// Setting events up is held by the events system grants alone: neither admin access nor the
+// `AGENT_EVENTS` role permission is asked for, so whoever is given the grant can connect a
+// provider without also being someone who builds agents. Each handler reads and writes the
+// caller's own tenant.
+const requireReadEvents = requireCapability(SystemCapabilities.READ_EVENTS);
+const requireManageEvents = requireCapability(SystemCapabilities.MANAGE_EVENTS);
+const setup = createSetupHandlers({
+  has: hasCapability,
+  connections: createConnections(mongoose),
+  subscriptions: createSubscriptions(mongoose),
+  watches: createWatches(mongoose),
+});
+
+router.get('/setup/access', setup.access);
+router.get('/setup/connections', requireReadEvents, connections.list);
+router.post('/setup/connections/install', requireManageEvents, connections.install);
+router.post('/setup/connections', requireManageEvents, connections.bind);
+router.get('/setup/connections/:id/usage', requireReadEvents, setup.usage);
+router.patch('/setup/connections/:id', requireManageEvents, connections.mark);
+router.delete('/setup/connections/:id', requireManageEvents, connections.remove);
 
 router.get('/connections', checkUse, handlers.connections);
 router.get('/subscriptions', checkUse, handlers.list);

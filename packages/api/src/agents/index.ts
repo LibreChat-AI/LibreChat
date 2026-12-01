@@ -25,6 +25,7 @@ export * from './events/reconcile';
 export { createRedeliverer } from './events/redeliver';
 export type { Redeliverer, RedeliverDeps } from './events/redeliver';
 export * from './events/handlers';
+export * from './events/setup';
 export * from './events/receive';
 export { createProviders } from './events/providers';
 export type { Providers } from './events/providers';

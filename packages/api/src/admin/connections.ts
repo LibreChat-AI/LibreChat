@@ -58,7 +58,9 @@ const AUDIENCE = 'agent-events-install';
 /** How long an install link stays good: enough to pick an account and approve the app. */
 const STATE_LIFETIME_S = 600;
 const STATE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
-const CONNECTION = /^conn_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A connection's id as the store issues it. */
+export const CONNECTION: RegExp =
+  /^conn_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What an install state carries: who started the install, in which tenant. */
 interface InstallState {
@@ -135,8 +137,9 @@ function refused(
  *
  * Binding is a two-step flow. Starting an install signs a short-lived state for the calling
  * admin and tenant into the app's install and authorize links. GitHub returns the admin to the
- * app's Callback URL with an authorization `code`, and the Admin Panel posts the installation's
- * id, the code and the state here with the admin's own bearer token. Three proofs must hold:
+ * app's Callback URL with an authorization `code`, and the page there (the app's own
+ * `/events/connect/github`, or the Admin Panel) posts the installation's id, the code and the
+ * state here with the caller's own bearer token. Three proofs must hold:
  * the state names this admin and tenant, so a link someone else crafted binds nothing; the
  * code, redeemed for the admin's GitHub token, shows the admin can access the installation,
  * since the id alone could be anyone's installation of the app; and the app's own token shows
