@@ -620,6 +620,10 @@ export function getUser(): Promise<t.TUser> {
   return request.get(endpoints.user());
 }
 
+export function updateDisplayName(name: string): Promise<{ name: string }> {
+  return request.patch(endpoints.userName(), { name });
+}
+
 export function updateUserPreferences(
   preferences: t.TUpdateUserPreferencesRequest,
 ): Promise<t.TUpdateUserPreferencesResponse> {

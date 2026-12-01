@@ -71,6 +71,34 @@ afterEach(() => {
   restoreAuthUserCacheEnv();
 });
 
+describe('provider name sync', () => {
+  it('syncs legacy names and preserves a later choice across concurrent identity writes', async () => {
+    const user = await User.create({ email: 'name@example.com', provider: 'saml' });
+    const id = String(user._id);
+    const profile = { username: 'login', name: 'Directory' };
+    expect((await methods.claimSamlIdentity(id, 'subject', profile))?.name).toBe('Directory');
+    await Promise.all([
+      methods.updateUser(id, { name: 'Chosen', nameUserSet: true }),
+      methods.updateProviderUser(id, { name: 'Old snapshot' }),
+    ]);
+    expect(
+      await methods.claimSamlIdentity(id, 'subject', { ...profile, username: 'new' }),
+    ).toMatchObject({ name: 'Chosen', username: 'new' });
+    const snapshot = await methods.findUser({ _id: id });
+    expect(snapshot?.nameUserSet).toBe(true);
+    const writes = jest.spyOn(User, 'findOneAndUpdate');
+    try {
+      expect(
+        await methods.updateProviderUser(id, { ...snapshot, name: 'Directory' }),
+      ).toMatchObject({ name: 'Chosen' });
+      expect(writes).toHaveBeenCalledTimes(1);
+    } finally {
+      writes.mockRestore();
+    }
+    expect(await methods.claimSamlIdentity(id, 'different', profile)).toBeNull();
+  });
+});
+
 describe('consumeBackupCode', () => {
   async function createRecoveryUser() {
     return User.create({

@@ -520,6 +520,12 @@ interface:
 #    language: "auto"    # "auto" or an ISO 639-1 language code (e.g. en)
 #    size: "normal"      # Options: "normal", "compact", "flexible", or "invisible"
 
+# Users can edit their display name in Account settings by default, with any login provider.
+# Set enabled to false to disable editing. Saved names survive later logins and disabling
+# editing. Other names continue syncing from their identity provider.
+# nameChange:
+#   enabled: false
+
 # Example Registration Object Structure (optional)
 # Changing the registered email address from Settings > Account.
 # Omitted, these fall back to ALLOW_EMAIL_CHANGE and a 15-minute link.
