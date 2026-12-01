@@ -107,3 +107,25 @@ describe("a message's trigger detail", () => {
     }
   });
 });
+
+describe("a message's trigger notice", () => {
+  it('keeps what a sender posted for an event about no item, and nothing else', async () => {
+    await Message.create({
+      messageId: 'posted',
+      conversationId: 'convo-1',
+      user: 'user-1',
+      trigger: {
+        event: { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00Z' },
+        subject: { kind: 'subscription', id: 'sub_1' },
+        notice: { kind: 'invoice.paid', text: '{"type":"invoice.paid"}', bytes: 23, extra: 'x' },
+      },
+    });
+    const row = await stored('posted');
+    expect(row?.trigger?.notice).toEqual({
+      kind: 'invoice.paid',
+      text: '{"type":"invoice.paid"}',
+      bytes: 23,
+    });
+    expect(row?.trigger).not.toHaveProperty('detail');
+  });
+});

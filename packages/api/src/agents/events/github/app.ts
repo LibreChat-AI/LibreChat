@@ -101,7 +101,7 @@ export interface Installation {
   suspended: boolean;
 }
 
-/** A repository an installation can read, as GitHub reports it. */
+/** A repository an installation holds, as GitHub reports it. */
 export interface Repository {
   /** GitHub's numeric id, which stays the same through a rename or a transfer. */
   id: number;
@@ -127,7 +127,7 @@ export interface App {
    */
   installation(id: number): Promise<Reply<Installation>>;
   /**
-   * Whether the user who authorized the app with `code` can access installation `id`, which is
+   * Whether the user who authorized the app with `code` administers installation `id`, which is
    * GitHub's proof that the user installed it or administers the account it is on. The code is
    * exchanged for that user's token, the token is used for this one question, and it is then
    * dropped: it is never held, returned or logged. `credential` when no client is configured
@@ -135,9 +135,11 @@ export interface App {
    */
   owns(code: string, id: number): Promise<Reply<boolean>>;
   /**
-   * The repository `repo` (`owner/name`) as installation `installation` sees it. `missing`
-   * when the installation cannot read it, including when it does not exist: GitHub answers
-   * both the same way. Rejects with a `GitHubError` when GitHub cannot be asked.
+   * The repository `repo` (`owner/name`) when installation `installation` holds it, which is
+   * when GitHub sends the app that repository's events. `missing` when another installation or
+   * none holds it, including when it does not exist: an installation's token reads every
+   * public repository, so being readable is not enough. Rejects with a `GitHubError` when
+   * GitHub cannot be asked.
    */
   repository(installation: number, repo: string): Promise<Reply<Repository>>;
   /**
@@ -148,10 +150,10 @@ export interface App {
   deliveries(cursor?: string): Promise<Reply<Attempts>>;
   /**
    * Asks GitHub to attempt delivery `id` again; the new attempt reaches the webhook signed,
-   * like any other. `false` when GitHub will not, as for a delivery it no longer keeps.
-   * Rejects with a `GitHubError` when GitHub cannot be asked.
+   * like any other. `id` is the attempt's decimal digits, as listed. `false` when GitHub will not,
+   * as for a delivery it no longer keeps. Rejects with a `GitHubError` when GitHub cannot be asked.
    */
-  redeliver(id: number): Promise<Reply<boolean>>;
+  redeliver(id: string): Promise<Reply<boolean>>;
 }
 
 const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
@@ -185,6 +187,20 @@ const PAGES = 10;
 const GUID = /^[A-Za-z0-9-]{1,100}$/;
 /** A page's cursor: opaque, taken from GitHub's `Link` header and sent back URL-encoded. */
 const CURSOR = /^[\x21-\x7e]{1,512}$/;
+/** A delivery attempt's id, kept as its digits: GitHub's are past 2^53. */
+const DELIVERY = /^[1-9][0-9]{0,19}$/;
+
+/**
+ * A `JSON.parse` reviver that keeps each `id` as the digits it was written as. GitHub writes it as
+ * a number, so any other kind is dropped. Node 21 and later pass the text as `context.source`;
+ * without it the id is dropped too, so the entry is refused instead of naming a rounded neighbour.
+ */
+function digits(key: string, value: unknown, context?: { source?: string }): unknown {
+  if (key !== 'id') {
+    return value;
+  }
+  return typeof value === 'number' ? context?.source : undefined;
+}
 /** An authorization code as GitHub issues it. */
 const CODE = /^[A-Za-z0-9_-]{1,512}$/;
 /** The token endpoint's refusals of the code itself, which it answers with HTTP 200. */
@@ -286,6 +302,18 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
   /** A reply's JSON, or `null` when it does not parse; the caller rejects both alike. */
   function read(response: Response): Promise<unknown> {
     return response.json().catch(() => null);
+  }
+
+  /**
+   * A reply's JSON with every `id` read as the digits GitHub sent, or `null` when it does not
+   * parse. Delivery ids are past `Number.MAX_SAFE_INTEGER`, which `JSON.parse` rounds to a
+   * neighbouring number; the reviver's `source` is the text before that rounding.
+   */
+  function exact(response: Response): Promise<unknown> {
+    return response
+      .text()
+      .then((text): unknown => JSON.parse(text, digits))
+      .catch(() => null);
   }
 
   /** A limited reply starts a pause for the installation, so a burst does not keep asking. */
@@ -443,6 +471,14 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
       }
       cooldowns.delete(installation);
     }
+    // GitHub names the one installation of this app that holds the repository.
+    const holder = await asApp(`/repos/${owner}/${name}/installation`, holding);
+    if (!holder.ok) {
+      return holder;
+    }
+    if (holder.value !== installation) {
+      return fail('missing');
+    }
     const path = `/repos/${owner}/${name}`;
     return (
       (await read1(installation, path)) ?? (await read1(installation, path)) ?? fail('credential')
@@ -476,6 +512,7 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
   async function asApp<T>(
     path: string,
     parse: (body: unknown, response: Response) => T | null,
+    body: (response: Response) => Promise<unknown> = read,
   ): Promise<Reply<T>> {
     const response = await request(path, jwt(), 'GET');
     if (!response.ok) {
@@ -494,7 +531,7 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
       }
       throw new GitHubError('upstream', response.status);
     }
-    const value = parse(await read(response), response);
+    const value = parse(await body(response), response);
     if (value == null) {
       throw new GitHubError('upstream', response.status);
     }
@@ -503,7 +540,7 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
 
   /** One attempt as GitHub lists it, or `null` when it does not read as one. */
   function attempt(entry: unknown): Attempt | null {
-    if (!isRecord(entry) || !isId(entry.id)) {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || !DELIVERY.test(entry.id)) {
       return null;
     }
     const { guid, delivered_at: delivered, status_code: status } = entry;
@@ -559,11 +596,11 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
       return fail('missing');
     }
     const from = cursor == null ? '' : `&cursor=${encodeURIComponent(cursor)}`;
-    return asApp(`/app/hook/deliveries?per_page=${PAGE}${from}`, listed);
+    return asApp(`/app/hook/deliveries?per_page=${PAGE}${from}`, listed, exact);
   }
 
-  async function redeliver(id: number): Promise<Reply<boolean>> {
-    if (!isId(id)) {
+  async function redeliver(id: string): Promise<Reply<boolean>> {
+    if (!DELIVERY.test(id)) {
       return { ok: true, value: false };
     }
     const response = await request(`/app/hook/deliveries/${id}/attempts`, jwt(), 'POST');
@@ -615,6 +652,12 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
       return null;
     }
     return { account: { id: String(id), name: login }, suspended: body.suspended_at != null };
+  }
+
+  /** The id of the installation a repository's installation lookup names, or `null`. */
+  function holding(body: unknown): number | null {
+    const id = isRecord(body) ? body.id : undefined;
+    return isId(id) ? id : null;
   }
 
   const about = (): Promise<Reply<About>> => asApp('/app', page);
@@ -671,6 +714,64 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
     return { ok: true, value: token };
   }
 
+  async function verifyInstallationAccount(
+    account: unknown,
+    bearer: string,
+  ): Promise<Reply<boolean>> {
+    if (!isRecord(account) || !isId(account.id)) {
+      return { ok: true, value: false };
+    }
+    const personal = account.type === 'User';
+    if (
+      !personal &&
+      (account.type !== 'Organization' ||
+        typeof account.login !== 'string' ||
+        !LOGIN.test(account.login))
+    ) {
+      return { ok: true, value: false };
+    }
+    const path = personal
+      ? '/user'
+      : `/user/memberships/orgs/${encodeURIComponent(String(account.login))}`;
+    const response = await request(path, bearer, 'GET');
+    if (!response.ok) {
+      const limit = await gitHubRateLimit(response);
+      if (limit != null) {
+        return fail('limited', Math.min(limit.waitMs ?? LIMIT_WAIT_MS, MAX_WAIT_MS));
+      }
+      if (response.status === 401) {
+        return fail('credential');
+      }
+      if (response.status === 403 || response.status === 404) {
+        return { ok: true, value: false };
+      }
+      throw new GitHubError('upstream', response.status);
+    }
+    const body = await read(response);
+    if (!isRecord(body)) {
+      throw new GitHubError('upstream', response.status);
+    }
+    if (personal) {
+      if (!isId(body.id)) {
+        throw new GitHubError('upstream', response.status);
+      }
+      return { ok: true, value: body.id === account.id };
+    }
+    if (
+      typeof body.state !== 'string' ||
+      typeof body.role !== 'string' ||
+      !isRecord(body.organization) ||
+      !isId(body.organization.id)
+    ) {
+      throw new GitHubError('upstream', response.status);
+    }
+    return {
+      ok: true,
+      value:
+        body.state === 'active' && body.role === 'admin' && body.organization.id === account.id,
+    };
+  }
+
   async function owns(code: string, id: number): Promise<Reply<boolean>> {
     if (!isId(id)) {
       return fail('missing');
@@ -710,8 +811,9 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
       if (!Array.isArray(listed)) {
         throw new GitHubError('upstream', response.status);
       }
-      if (listed.some((entry) => isRecord(entry) && entry.id === id)) {
-        return { ok: true, value: true };
+      const match = listed.find((entry) => isRecord(entry) && entry.id === id);
+      if (isRecord(match)) {
+        return verifyInstallationAccount(match.account, bearer);
       }
       const total = isRecord(body) && isId(body.total_count) ? body.total_count : 0;
       if (listed.length < PAGE || page * PAGE >= total) {

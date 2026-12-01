@@ -162,6 +162,8 @@ function groupHandlers(overrides: Partial<AdminGroupsDeps>) {
 
 function roleHandlers(overrides: Partial<AdminRolesDeps>) {
   return createAdminRolesHandlers({
+    getMembershipGrants: async () => [],
+    getHeldCapabilities: async () => new Set(),
     listRoles: methods.listRoles,
     countRoles: methods.countRoles,
     getRoleByName: methods.getPartitionRole,

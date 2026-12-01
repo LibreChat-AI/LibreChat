@@ -108,11 +108,13 @@ const github: PullRequestFetch = async (input, init) => {
 const settings = (overrides: Partial<EventSettings> = {}): EventSettings => ({
   limits: { excerpt: 2000, fanout: 10 },
   maxBodyBytes: MAX_BODY_BYTES,
+  webhook: null,
   github: {
     app: { id: '12345', key: KEY, host: 'github.com', timeoutMs: 10_000 },
     secret: SECRET,
     accessTtlMs: 300_000,
   },
+  linear: null,
   window: WINDOW_DEFAULTS,
   ...overrides,
 });

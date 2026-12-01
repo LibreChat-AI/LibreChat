@@ -9,6 +9,7 @@ import {
   CODE_WORKSPACE_ID_PATTERN,
   CODE_WORKSPACE_CHECKOUT_MODES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
 } from './code/workspace';
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
@@ -985,10 +986,18 @@ export const tTriggerDetailEventSchema = tTriggerEventSchema.extend(triggerDetai
 export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
 
 export const tTriggerDetailSchema = z.object({
-  /** `owner/name` of the repository, as it read when the event was sent. */
-  repo: z.string(),
+  /**
+   * `owner/name` of the repository, as it read when the event was sent. With `number`, on an
+   * event about a pull request; absent on one about another kind of item, which has `item`.
+   */
+  repo: z.string().optional(),
   /** The pull request's number in that repository. */
-  number: z.number(),
+  number: z.number().optional(),
+  /**
+   * The item as its provider spells it, such as a Linear issue's `ENG-123`, on an event that
+   * is not about a pull request. Display text; never an identity.
+   */
+  item: z.string().optional(),
   ...triggerDetailFields,
   /**
    * On a turn that answers several events about the pull request at once: the others, oldest
@@ -999,6 +1008,22 @@ export const tTriggerDetailSchema = z.object({
 });
 
 export type TTriggerDetail = z.infer<typeof tTriggerDetailSchema>;
+
+/**
+ * What a sender posted, on the first message of the turn an event about no item started, such
+ * as a delivery from a webhook source. Copied from the verified delivery and bounded. Its text
+ * was written outside the deployment, so a model is given it only as labelled data.
+ */
+export const tTriggerNoticeSchema = z.object({
+  /** The sender's own name for the event, such as `invoice.paid`, when it gave one. */
+  kind: z.string().optional(),
+  /** An excerpt of the body, when it is text short enough to keep. */
+  text: z.string().optional(),
+  /** The body's size in bytes as it arrived. */
+  bytes: z.number().optional(),
+});
+
+export type TTriggerNotice = z.infer<typeof tTriggerNoticeSchema>;
 
 /**
  * What started a turn no person sent, on the turn's first message. The server writes it from
@@ -1015,6 +1040,8 @@ export const tMessageTriggerSchema = z.object({
   origin: z.object({ event: tTriggerEventSchema }).optional(),
   /** On a turn an event subscription started: what the event was about. */
   detail: tTriggerDetailSchema.optional(),
+  /** On a turn an event subscription started from an event about no item: what was posted. */
+  notice: tTriggerNoticeSchema.optional(),
 });
 
 export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
@@ -1226,6 +1253,7 @@ export type TAttachment =
       TAttachmentMetadata);
 
 export type TMessage = z.input<typeof tMessageSchema> & {
+  hasCheckpointSummary?: boolean;
   children?: TMessage[];
   content?: StoredContentPart[];
   files?: Partial<TFile>[];
@@ -1301,6 +1329,11 @@ export const tConversationSchema = z.object({
           environmentId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           workspaceId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           checkout: z.enum(CODE_WORKSPACE_CHECKOUT_MODES).optional(),
+          additionalWorkspaceIds: z
+            .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+            .min(1)
+            .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+            .optional(),
           agentIds: z
             .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
             .min(1)
@@ -1390,6 +1423,7 @@ export const tConversationSchema = z.object({
   agent_id: z.string().optional(),
   /** Durable parent/child navigation for a subagent thread. */
   subagentThread: subagentThreadLineageSchema.optional(),
+  messageDeletionLocked: z.boolean().optional(),
   /* AWS Bedrock */
   region: z.string().optional(),
   maxTokens: coerceNumber.optional(),

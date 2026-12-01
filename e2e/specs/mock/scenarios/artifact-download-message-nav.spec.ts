@@ -444,7 +444,7 @@ test('message actions and editor buttons stay clickable beneath the message navi
       content: [text(lines(30))],
     });
     const prompt = row(page, 'Finish the spreadsheet.');
-    for (const name of ['Copy to clipboard', 'Edit', 'Open Fork Menu']) {
+    for (const name of ['Copy to clipboard', 'Edit', 'More options']) {
       await expectClearOfRail(
         page,
         `user turn ${name}`,

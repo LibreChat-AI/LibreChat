@@ -58,9 +58,9 @@ export function pullRequestLabel(input: string, host?: string): string | null {
 }
 
 /**
- * Following a pull request: the repository is found through the installation, and the watch
- * holds its numeric id, so a rename does not lose it. The label is the repository's name as
- * GitHub spells it now.
+ * Following a pull request: the repository must be one the installation holds, since only those
+ * send the app their events, and the watch holds its numeric id, so a rename does not lose it.
+ * The label is the repository's name as GitHub spells it now.
  */
 export function gitHubWatching(app: Pick<App, 'repository'>): Watching {
   return {

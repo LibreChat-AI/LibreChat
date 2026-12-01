@@ -17,13 +17,20 @@ import type {
   SetSlackWorkspaceRoute,
 } from './types/channels';
 import type {
+  ConnectionInstallRequest,
   ConnectionBindRequest,
   ConnectionMarkRequest,
   ConnectionRemoved,
   ConnectionInstall,
   AdminConnections,
   ConnectionChoicesResponse,
+  EventSetupAccess,
   AdminConnection,
+  ConnectionUsage,
+  EventSourceCreateRequest,
+  EventSourceSecret,
+  EventSources,
+  EventSource,
 } from './types/connections';
 import type {
   SubscriptionCreateInput,
@@ -618,6 +625,10 @@ export function getSearchEnabled(): Promise<boolean> {
 
 export function getUser(): Promise<t.TUser> {
   return request.get(endpoints.user());
+}
+
+export function updateDisplayName(name: string): Promise<{ name: string }> {
+  return request.patch(endpoints.userName(), { name });
 }
 
 export function updateUserPreferences(
@@ -1544,6 +1555,18 @@ export const branchMessage = async (
   return request.post(withToolCallPreviews(endpoints.messagesBranch()), payload);
 };
 
+export function deleteMessage(payload: {
+  conversationId: string;
+  messageId: string;
+}): Promise<void> {
+  return request.delete(
+    endpoints.messages({
+      conversationId: encodeURIComponent(payload.conversationId),
+      messageId: encodeURIComponent(payload.messageId),
+    }),
+  );
+}
+
 export interface OwnerMessageText {
   canonicalText: string;
   messageId: string;
@@ -2460,6 +2483,63 @@ export function getAgentEventSubscriptionRuns(
   limit?: number,
 ): Promise<SubscriptionRunsResponse> {
   return request.get(endpoints.agentEventSubscriptionRuns(id, limit));
+}
+/** The caller's event grants: what the setup surfaces may show them. */
+export function getAgentEventSetupAccess(): Promise<EventSetupAccess> {
+  return request.get(endpoints.agentEventSetupAccess());
+}
+export function getAgentEventSetupConnections(): Promise<AdminConnections> {
+  return request.get(endpoints.agentEventSetupConnections());
+}
+export function startAgentEventInstall(
+  payload: ConnectionInstallRequest = {},
+): Promise<ConnectionInstall> {
+  return request.post(endpoints.agentEventSetupInstall(), payload);
+}
+export function bindAgentEventConnection(payload: ConnectionBindRequest): Promise<AdminConnection> {
+  return request.post(endpoints.agentEventSetupConnections(), payload);
+}
+export function markAgentEventConnection(
+  id: string,
+  payload: ConnectionMarkRequest,
+): Promise<AdminConnection> {
+  return request.patch(endpoints.agentEventSetupConnection(id), payload);
+}
+export function removeAgentEventConnection(id: string): Promise<ConnectionRemoved> {
+  return request.delete(endpoints.agentEventSetupConnection(id));
+}
+export function getAgentEventConnectionUsage(id: string): Promise<ConnectionUsage> {
+  return request.get(endpoints.agentEventSetupUsage(id));
+}
+/** The tenant's webhook sources. None of them carries a secret. */
+export function getAgentEventSources(): Promise<EventSources> {
+  return request.get(endpoints.agentEventSetupSources());
+}
+/** Adds a webhook source; the answer holds its secret, the one time it is shown. */
+export function createAgentEventSource(
+  payload: EventSourceCreateRequest,
+): Promise<EventSourceSecret> {
+  return request.post(endpoints.agentEventSetupSources(), payload);
+}
+/** Gives a source a second secret; the answer holds it, the one time it is shown. */
+export function rotateAgentEventSource(id: string): Promise<EventSourceSecret> {
+  return request.post(endpoints.agentEventSetupSourceRotate(id));
+}
+export function retireAgentEventSource(id: string): Promise<EventSource> {
+  return request.post(endpoints.agentEventSetupSourceRetire(id));
+}
+export function removeAgentEventSource(id: string): Promise<ConnectionRemoved> {
+  return request.delete(endpoints.agentEventSetupSource(id));
+}
+/** The tenant's dead letters as whoever holds `read:events` sees them, outside the admin API. */
+export function getAgentEventDeadLetters(params?: DeadLetterParams): Promise<DeadLetterPage> {
+  return request.get(endpoints.agentEventDeadLetters(params));
+}
+export function requeueAgentEventDeadLetter(id: string): Promise<DeadLetterRequeued> {
+  return request.post(endpoints.agentEventDeadLetterRequeue(id));
+}
+export function dismissAgentEventDeadLetter(id: string): Promise<DeadLetterDismissed> {
+  return request.delete(endpoints.agentEventDeadLetter(id));
 }
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));

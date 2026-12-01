@@ -140,15 +140,57 @@ describe("a subscription's latest runs", () => {
 });
 
 describe('whether a subscription row can be written', () => {
+  afterEach(() => jest.restoreAllMocks());
+
   it('is true once no index covers every row, and remembered', async () => {
     expect(await runs.recorded()).toBe(true);
     await legacy(true);
     try {
       expect(await runs.recorded()).toBe(true);
-      // A record built anew asks again.
-      expect(await createTriggerRuns(mongoose).recorded()).toBe(false);
     } finally {
       await legacy(false);
+    }
+  });
+
+  it('is true where only an index earlier releases declared is left, and drops nothing', async () => {
+    await legacy(true);
+    const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex');
+    try {
+      expect(await createTriggerRuns(mongoose).recorded()).toBe(true);
+      expect(drop).not.toHaveBeenCalled();
+      expect((await ScheduleRun.collection.indexes()).map((index) => index.name)).toContain(LEGACY);
+    } finally {
+      drop.mockRestore();
+      await legacy(false);
+    }
+  });
+
+  it('is false once a write was refused the drop it asked for, and true again once one is made', async () => {
+    await legacy(true);
+    const record = createTriggerRuns(mongoose);
+    const drop = jest
+      .spyOn(ScheduleRun.collection, 'dropIndex')
+      .mockRejectedValueOnce(Object.assign(new Error('not authorized'), { code: 13 }));
+    try {
+      expect(await record.reserve(ref('trigger_a'), { user: owner, firedAt: at })).toEqual({
+        conflict: 'blocked',
+      });
+      expect(await record.recorded()).toBe(false);
+      drop.mockRestore();
+      await legacy(false);
+      expect(await record.recorded()).toBe(true);
+    } finally {
+      drop.mockRestore();
+      await legacy(false);
+    }
+  });
+
+  it('is false while a schedule-only index is not built', async () => {
+    await ScheduleRun.collection.dropIndex('active');
+    try {
+      expect(await createTriggerRuns(mongoose).recorded()).toBe(false);
+    } finally {
+      await ScheduleRun.createIndexes();
     }
   });
 });

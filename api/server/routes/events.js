@@ -5,16 +5,24 @@ const {
   createWatches,
   createTriggerRuns,
   createConnections,
+  SystemCapabilities,
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const {
+  isAuditFailClosed,
   generateCheckAccess,
+  createSetupHandlers,
   createWatchHandlers,
   createSubscriptionHandlers,
+  createAdminDeadLetterHandlers,
 } = require('@librechat/api');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
+const { requireCapability, hasCapability } = require('~/server/middleware/roles/capabilities');
+const { agentTriggerDeadLetters } = require('~/server/services/Agents/triggers');
+const connections = require('~/server/services/Events/connections');
+const sources = require('~/server/services/Events/sources');
 const { requireJwtAuth } = require('~/server/middleware');
-const { getRoleByName } = require('~/models');
+const { getRoleByName, recordAuditEntry } = require('~/models');
 
 const router = express.Router();
 router.use(requireJwtAuth);
@@ -45,6 +53,43 @@ const watches = createWatchHandlers({
   watches: createWatches(mongoose),
   subscriptions: createSubscriptions(mongoose),
 });
+
+// Setting events up is held by the events system grants alone: neither admin access nor the
+// `AGENT_EVENTS` role permission is asked for, so whoever is given the grant can connect a
+// provider without also being someone who builds agents. Each handler reads and writes the
+// caller's own tenant.
+const requireReadEvents = requireCapability(SystemCapabilities.READ_EVENTS);
+const requireManageEvents = requireCapability(SystemCapabilities.MANAGE_EVENTS);
+const setup = createSetupHandlers({
+  has: hasCapability,
+  connections: createConnections(mongoose),
+  subscriptions: createSubscriptions(mongoose),
+  watches: createWatches(mongoose),
+});
+
+// The dead letters of the agent trigger queue, for the caller's tenant. Requeueing one runs an
+// agent as the delivery's owner, so it is held by the manage grant and written to the audit log.
+const dead = createAdminDeadLetterHandlers({
+  letters: agentTriggerDeadLetters,
+  recordAuditEntry,
+  auditFailClosed: isAuditFailClosed(),
+});
+
+router.get('/setup/access', setup.access);
+router.get('/setup/dead', requireReadEvents, dead.list);
+router.post('/setup/dead/:id/requeue', requireManageEvents, dead.requeue);
+router.delete('/setup/dead/:id', requireManageEvents, dead.dismiss);
+router.get('/setup/connections', requireReadEvents, connections.list);
+router.post('/setup/connections/install', requireManageEvents, connections.install);
+router.post('/setup/connections', requireManageEvents, connections.bind);
+router.get('/setup/connections/:id/usage', requireReadEvents, setup.usage);
+router.patch('/setup/connections/:id', requireManageEvents, connections.mark);
+router.delete('/setup/connections/:id', requireManageEvents, connections.remove);
+router.get('/setup/sources', requireReadEvents, sources.list);
+router.post('/setup/sources', requireManageEvents, sources.create);
+router.post('/setup/sources/:id/rotate', requireManageEvents, sources.rotate);
+router.post('/setup/sources/:id/retire', requireManageEvents, sources.retire);
+router.delete('/setup/sources/:id', requireManageEvents, sources.remove);
 
 router.get('/connections', checkUse, handlers.connections);
 router.get('/subscriptions', checkUse, handlers.list);

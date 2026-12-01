@@ -161,6 +161,7 @@ jest.mock('~/hooks', () => ({
   useHasAccess: ({ permissionType }: { permissionType: string }) =>
     mockRolePermissions[permissionType] !== false,
   useAuthContext: () => ({ user: { id: 'user-123', role: mockUserRole } }),
+  useClockFormat: () => true,
 }));
 
 jest.mock('~/hooks/useResourcePermissions', () => ({

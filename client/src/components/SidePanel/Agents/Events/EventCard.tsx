@@ -1,4 +1,5 @@
 import { useRef, useState, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
 import { Ellipsis, Pencil, ShieldCheck, Trash } from 'lucide-react';
@@ -11,10 +12,23 @@ import {
   DropdownPopup,
   OGDialogTemplate,
 } from '@librechat/client';
-import type { ConnectionChoice, AgentEventType, Subscription } from 'librechat-data-provider';
+import type {
+  ScheduleRunStatus,
+  SubscriptionActors,
+  ConnectionChoice,
+  AgentEventType,
+  Subscription,
+} from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
+import {
+  eventErrorLabel,
+  reasonLabels,
+  actorLabels,
+  eventLabels,
+  grantLabels,
+  runLabels,
+} from './labels';
 import { useEventGrant, useEventRuns, useEventSubscriptionMutations } from '~/data-provider/Events';
-import { eventErrorLabel, eventLabels, grantLabels, reasonLabels, runLabels } from './labels';
 import { getMessageTimestamp, rowActionClasses } from '~/utils';
 import { useClockFormat, useLocalize } from '~/hooks';
 import EventDialog from './EventDialog';
@@ -26,12 +40,15 @@ export default function EventCard({
   subscription,
   connections,
   canWrite,
+  decided,
 }: {
   agentId: string;
   subscription: Subscription;
   connections: ConnectionChoice[];
   /** Whether the viewer may edit it, turn it on or off, and allow tools; deleting needs none. */
   canWrite: boolean;
+  /** The actor rules this deployment can hold an event to; every rule where it does not say. */
+  decided?: readonly SubscriptionActors[];
 }) {
   const localize = useLocalize();
   const { update, remove } = useEventSubscriptionMutations(agentId);
@@ -48,6 +65,8 @@ export default function EventCard({
     .join(', ');
   const grantState = grant.data ? grantLabels[grant.data.state] : undefined;
   const failure = [update, remove].find((mutation) => mutation.isError)?.error;
+  // A rule the deployment cannot decide lets no event through, so the card says it stands idle.
+  const undecided = decided != null && !decided.includes(subscription.actors);
 
   const items = useMemo(
     () => [
@@ -91,7 +110,9 @@ export default function EventCard({
   return (
     <li
       data-testid="event-card"
-      className="group hover:bg-surface-secondary rounded-lg px-2 py-1.5"
+      data-subscription={subscription.id}
+      tabIndex={-1}
+      className="group hover:bg-surface-secondary focus:ring-focus-subtle rounded-lg px-2 py-1.5 outline-hidden focus:ring-2"
     >
       <div className="flex items-center gap-2">
         <div className="flex min-w-0 flex-1 flex-col">
@@ -137,6 +158,13 @@ export default function EventCard({
           <Chip tone="warning">{localize(grantState)}</Chip>
         </div>
       )}
+      {undecided && (
+        <p data-testid="event-actors-undecided" className="text-text-secondary mt-1 text-xs">
+          {localize('com_ui_events_actors_undecided', {
+            0: localize(actorLabels[subscription.actors]),
+          })}
+        </p>
+      )}
       <LastRun id={subscription.id} />
       {subscription.suspended != null && (
         <p className="text-text-secondary mt-1 text-xs">
@@ -155,6 +183,7 @@ export default function EventCard({
           agentId={agentId}
           subscription={subscription}
           connections={connections}
+          decided={decided}
           onOpenChange={(open) => !open && setDialog(null)}
           triggerRef={editRef}
         />
@@ -180,8 +209,22 @@ export default function EventCard({
 }
 
 /**
+ * The runs that have a conversation worth opening: one that began. A skipped or refused
+ * delivery ran nothing, so its line leads nowhere even where its row names the conversation
+ * it would have continued.
+ */
+const OPENS: ReadonlySet<ScheduleRunStatus> = new Set([
+  'started',
+  'requires_action',
+  'success',
+  'error',
+  'interrupted',
+]);
+
+/**
  * What the latest event did for a subscription: started a run, waits for the owner, was
  * skipped, or was refused before a run began, with when and, where the server kept one, why.
+ * A run that began leads to its conversation.
  */
 function LastRun({ id }: { id: string }) {
   const localize = useLocalize();
@@ -222,15 +265,27 @@ function LastRun({ id }: { id: string }) {
   // the full date and time are in the title.
   const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
   const status = localize(runLabels[run.status]);
+  const conversation = OPENS.has(run.status) ? run.conversationId : undefined;
   // Laid out as the Schedules card lays out a title and its trailing state: the time keeps
   // its own width and never breaks inside its phrase, and the status gives way by truncating,
   // with all of it in its title. The line holds for any status, time or panel width.
   return (
     <div data-testid="event-last-run" className={line}>
       <p className="flex items-baseline gap-1.5">
-        <span className="text-text-primary min-w-0 flex-1 truncate font-medium" title={status}>
-          {status}
-        </span>
+        {conversation ? (
+          <Link
+            to={`/c/${encodeURIComponent(conversation)}`}
+            title={status}
+            aria-label={`${status}: ${localize('com_ui_events_run_open')}`}
+            className="text-text-primary focus-visible:ring-text-primary min-w-0 flex-1 truncate rounded-sm font-medium hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
+          >
+            {status}
+          </Link>
+        ) : (
+          <span className="text-text-primary min-w-0 flex-1 truncate font-medium" title={status}>
+            {status}
+          </span>
+        )}
         {fired != null && (
           <time dateTime={fired.iso} title={fired.absolute} className="shrink-0 whitespace-nowrap">
             {fired.relative}

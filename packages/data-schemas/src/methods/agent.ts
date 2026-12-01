@@ -34,6 +34,7 @@ import { withCodeEnvironmentReferences } from './codeEnvironment';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS } from './aclEntry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { releaseAgentFavorites } from '~/utils/favorites';
+import { holdFiles, holdScope } from './fileHolds';
 import { filterExistingSkillIds } from './skill';
 import logger from '~/config/winston';
 
@@ -633,13 +634,45 @@ function requiresSkillsDisable(scope: unknown): boolean {
  * `code_interpreter` is excluded (it belongs to the Assistants API, not
  * `AgentToolResources`) to avoid emitting dead MongoDB clauses.
  */
-const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [
+export const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [
   EToolResources.execute_code,
   EToolResources.file_search,
   EToolResources.image_edit,
   EToolResources.context,
   EToolResources.ocr,
 ];
+
+/**
+ * Every file id an agent document, or an update to one, puts in its tool resources: a whole
+ * `tool_resources` value, a `$set` of one, and an `$addToSet` or `$push` of a single id or an
+ * `$each` list, each also by dotted path.
+ */
+export function toolResourceFileIds(update: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') ids.push(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (value != null && typeof value === 'object' && '$each' in value) {
+      collect((value as { $each: unknown }).$each);
+    }
+  };
+  const scan = (fields: unknown): void => {
+    if (fields == null || typeof fields !== 'object') return;
+    for (const [path, value] of Object.entries(fields)) {
+      if (path === 'tool_resources') {
+        for (const key of TOOL_RESOURCE_KEYS) {
+          collect((value as AgentToolResources | null | undefined)?.[key]?.file_ids);
+        }
+      } else if (/^tool_resources\.[^.]+\.file_ids$/.test(path)) {
+        collect(value);
+      } else if (/^tool_resources\.[^.]+$/.test(path)) {
+        collect((value as { file_ids?: unknown } | null | undefined)?.file_ids);
+      }
+    }
+  };
+  for (const fields of [update, update.$set, update.$addToSet, update.$push]) scan(fields);
+  return ids;
+}
 
 /** Graphs read per cleanup pass; bounds application memory the way the server-side update did. */
 export const EDGE_CLEANUP_BATCH = 200;
@@ -1435,6 +1468,15 @@ export function createAgentMethods(
         extractMCPServerNames(agentData.tools as string[] | undefined),
     };
 
+    /** An agent keeps what its tool resources reference for as long as it lives. */
+    if (agentData.author != null) {
+      await holdFiles(
+        mongoose,
+        toolResourceFileIds(agentData),
+        holdScope(String(agentData.author)),
+        {},
+      );
+    }
     return await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(agentData),
@@ -1888,6 +1930,14 @@ export function createAgentMethods(
             : { $or: [{ mcpServerNames: [] }, { mcpServerNames: null }] },
         ],
       };
+    }
+    if (currentAgent?.author != null) {
+      await holdFiles(
+        mongoose,
+        toolResourceFileIds(updateData),
+        holdScope(String(currentAgent.author)),
+        {},
+      );
     }
     const updatedAgent = await withCodeEnvironmentReferences(
       mongoose,
@@ -3249,6 +3299,12 @@ export function createAgentMethods(
       Object.keys(unsetOnRestore).length > 0
         ? { $set: revertToVersion, $unset: unsetOnRestore }
         : { $set: revertToVersion };
+    await holdFiles(
+      mongoose,
+      toolResourceFileIds(revertToVersion),
+      holdScope(String(agent.author)),
+      {},
+    );
     const revertedAgent = await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(revertToVersion),

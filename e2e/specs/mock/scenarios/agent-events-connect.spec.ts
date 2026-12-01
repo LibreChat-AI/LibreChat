@@ -1,0 +1,169 @@
+import { expect, test } from '@playwright/test';
+import type { APIRequestContext } from '@playwright/test';
+import {
+  ACCOUNT,
+  openEvents,
+  undoAfterEach,
+  setRuntimeEvents,
+  restoreRuntimeEvents,
+} from '../events.helpers';
+import { uniqueAgentName } from '../agents.helpers';
+import { getAccessToken } from '../helpers';
+
+/** What the fake GitHub App (`e2e/setup/fake-github-app.js`) holds and redeems. */
+const INSTALLATION = 4400;
+const CODE = 'e2e-events-code';
+const SETUP = '/api/agents/events/setup';
+
+type Listed = { connections: Array<{ id: string; installation: string }> };
+type Failed = { letters: Array<{ id: string }> };
+
+async function connections(request: APIRequestContext, token: string): Promise<Listed> {
+  const response = await request.get(`${SETUP}/connections`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body = (await response.json()) as Listed;
+  await response.dispose();
+  return body;
+}
+
+/**
+ * Failed deliveries belong to the tenant, not to the spec whose run failed, and they outlive it:
+ * a queued turn another spec left dead would otherwise decide what the dialog lists here. This
+ * spec starts from none, dismissing them through the route the dialog dismisses them with.
+ */
+async function dismissFailedDeliveries(request: APIRequestContext, token: string): Promise<void> {
+  const headers = { Authorization: `Bearer ${token}` };
+  const failed = async (): Promise<Failed> => {
+    const response = await request.get(`${SETUP}/dead?limit=200`, { headers });
+    const body = (await response.json()) as Failed;
+    await response.dispose();
+    return body;
+  };
+  for (const { id } of (await failed()).letters) {
+    const response = await request.delete(`${SETUP}/dead/${encodeURIComponent(id)}`, { headers });
+    await response.dispose();
+  }
+  expect((await failed()).letters, 'failed deliveries that could not be dismissed').toEqual([]);
+}
+
+/**
+ * Setting events up from the app itself: whoever holds the events grants connects a provider
+ * account from the agent builder, leaves for the provider in the same tab, and comes back
+ * through the app's own Callback URL. GitHub is the lane's fake app; its install page, which is
+ * not a page the fake serves, is answered here the way GitHub answers an install: by returning
+ * to the Callback URL with a code, the installation and the state it was handed.
+ */
+test.describe('connecting an account for agent events from the app', () => {
+  test.use({ actionTimeout: 15_000 });
+  const undo = undoAfterEach();
+
+  test('a manager connects from the Events section, returns through the callback, and removes it again @scenario:event-connection-from-the-app', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+
+    const name = uniqueAgentName('Events connect');
+    const created = await request.post('/api/agents', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { name, provider: 'Mock Provider A', model: 'mock-model-a', tools: [] },
+    });
+    expect(created.status()).toBe(201);
+    const agent = (await created.json()) as { id: string };
+    await created.dispose();
+    undo.push(async (api) => {
+      const headers = { Authorization: `Bearer ${token}` };
+      for (const connection of (await connections(api, token)).connections) {
+        await api.delete(`${SETUP}/connections/${encodeURIComponent(connection.id)}`, { headers });
+      }
+      await api.delete(`/api/agents/${encodeURIComponent(agent.id)}`, { headers });
+    });
+    expect((await connections(request, token)).connections).toEqual([]);
+    await dismissFailedDeliveries(request, token);
+
+    /** GitHub's side of an install: back to the Callback URL with what it was handed. */
+    const left: string[] = [];
+    await page.route(/^https:\/\/localhost:\d+\/github-apps\//, async (route) => {
+      const url = new URL(route.request().url());
+      left.push(url.pathname);
+      const back = new URL('/events/connect/github', baseURL);
+      back.searchParams.set('code', CODE);
+      back.searchParams.set('installation_id', String(INSTALLATION));
+      back.searchParams.set('setup_action', 'install');
+      back.searchParams.set('state', url.searchParams.get('state') ?? '');
+      await route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><script>location.replace(${JSON.stringify(back.href)})</script>`,
+      });
+    });
+    /** Nothing is connected: a manager is offered the way to connect, not told to ask. */
+    const region = await openEvents(page, name);
+    await expect(
+      region.getByText(
+        'No account is connected to send events yet. Connect one so agents can be subscribed.',
+      ),
+    ).toBeVisible();
+    await expect(region.getByRole('button', { name: 'Add event subscription' })).toHaveCount(0);
+    await region.getByRole('button', { name: 'Manage connections' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Connections' });
+    await expect(dialog.getByText('Nothing is connected yet.')).toBeVisible();
+    await expect(dialog.getByText('No delivery has failed for good.')).toBeVisible();
+    await expect(dialog.getByText(`${baseURL}/events/connect/github`)).toBeVisible();
+    const started = new URL(page.url());
+
+    /** Leaving for the provider in this tab, and landing on the connect page it returns to. */
+    await dialog.getByRole('button', { name: 'Connect GitHub' }).click();
+    await expect(
+      page.getByText(`${ACCOUNT} is connected. Its events can now start agent runs.`),
+    ).toBeVisible({ timeout: 30_000 });
+    expect(left).toHaveLength(1);
+    expect(left[0]).toMatch(/\/installations\/new$/);
+    const landed = new URL(page.url());
+    expect(landed.pathname).toBe('/events/connect/github');
+    expect(landed.search).toBe('');
+    await expect(page.getByTestId('event-connection')).toContainText(ACCOUNT);
+    await expect(page.getByTestId('event-connection')).toContainText('Active');
+    const bound = await connections(request, token);
+    expect(bound.connections.map((entry) => entry.installation)).toEqual([String(INSTALLATION)]);
+    /** The callback is spent: nothing of it is on the address or kept in the tab. */
+    expect(page.url()).not.toContain(CODE);
+    expect(
+      await page.evaluate(() => window.sessionStorage.getItem('events_connect_pending')),
+    ).toBeNull();
+    const back = `${started.pathname}${started.search}`;
+    await expect(page.getByRole('link', { name: 'Back to where you were' })).toHaveAttribute(
+      'href',
+      back,
+    );
+    /** A reload of the connect page binds nothing again: it is the list alone. */
+    await page.reload();
+    await expect(page.getByTestId('event-connection')).toContainText(ACCOUNT);
+    await expect(page.getByText(`${ACCOUNT} is connected`)).toHaveCount(0);
+    expect((await connections(request, token)).connections).toHaveLength(1);
+
+    /** Back where the manager left from, the agent can now be subscribed. */
+    await page.goto(back);
+    const again = await openEvents(page, name);
+    await expect(again.getByRole('button', { name: 'Add event subscription' })).toBeVisible();
+    await expect(again.getByText('This agent is not subscribed to any events.')).toBeVisible();
+
+    /** Removing asks first, and says what would stop. */
+    await again.getByRole('button', { name: 'Manage connections' }).click();
+    await expect(dialog.getByTestId('event-connection')).toContainText(ACCOUNT);
+    await dialog.getByRole('button', { name: `Connection options: ${ACCOUNT}` }).click();
+    await page.getByRole('menuitem', { name: 'Remove' }).click();
+    const ask = page.getByRole('dialog', { name: 'Remove connection' });
+    await expect(ask.getByTestId('connection-usage')).toHaveText(
+      'Event subscriptions that stop: 0. Watched pull requests that stop: 0.',
+    );
+    await ask.getByRole('button', { name: 'Remove' }).click();
+    await expect(dialog.getByText('Nothing is connected yet.')).toBeVisible();
+    expect((await connections(request, token)).connections).toEqual([]);
+  });
+});

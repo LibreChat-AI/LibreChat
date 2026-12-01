@@ -18,6 +18,7 @@ import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import useBackgroundTasks from '../BackgroundTasks/useTasks';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { useTaskExpiry } from '../BackgroundTasks/clock';
+import { useForegroundRows } from './foreground';
 import useSessionFiles from './useFiles';
 import { useLocalize } from '~/hooks';
 import SessionRail from './Rail';
@@ -37,12 +38,14 @@ function Session({
   conversationId,
   agentId,
   isSubmitting,
+  latestMessageId,
   autoOpen = true,
   files: listFiles = true,
 }: {
   conversationId: string;
   agentId?: string | null;
   isSubmitting: boolean;
+  latestMessageId?: string;
   autoOpen?: boolean;
   /**
    * Whether the conversation's files are listed. Off where leaving one out would change nothing:
@@ -81,7 +84,8 @@ function Session({
   useLayoutEffect(() => () => setColumn(false), [setColumn]);
   const target = sheet ? sheetSlot : slot;
   const [now, setNow] = useState(() => Date.now());
-  const view = useBackgroundTasks({ conversationId, isSubmitting, now, details: open });
+  const foreground = useForegroundRows(conversationId, latestMessageId, isSubmitting, open);
+  const view = useBackgroundTasks({ conversationId, isSubmitting, now, details: open, foreground });
   const { activeCount, awaitingCount, failedCount, incomplete } = view;
   useTaskExpiry(view.rows, setNow);
   /** Read only while the rail shows them: a closed rail asks nothing about files. */

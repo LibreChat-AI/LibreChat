@@ -346,6 +346,7 @@ describe('RedisJobStore', () => {
       isTemporary: false,
       isNewConversation: false,
       retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
       responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       agentEventDeliveryKey: 'completion-delivery-1',
       agentEventInvocationKey: 'original-delivery-1',
@@ -467,6 +468,7 @@ describe('RedisJobStore', () => {
       isTemporary: false,
       isNewConversation: false,
       retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
       responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       scheduleId: 'schedule-1',
       scheduleMCPCompletion: {
@@ -538,6 +540,7 @@ describe('RedisJobStore', () => {
       isTemporary: '0',
       isNewConversation: '0',
       retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
       responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       scheduleId: 'schedule-1',
       scheduledFor: '2026-08-17T12:00:00.000Z',

@@ -174,7 +174,7 @@ describe('create', () => {
       { events: Array.from({ length: SUBSCRIPTION_EVENTS_MAX + 1 }, (_, index) => `e.${index}`) },
       /events/,
     ],
-    ['a filter dimension there is not', { filters: { teams: ['core'] } }, /filters/],
+    ['a filter dimension there is not', { filters: { owners: ['core'] } }, /filters/],
     ['an empty filter dimension', { filters: { labels: [] } }, /filters/],
     ['a run cap below one', { cap: { perHour: 0 } }, /cap/],
     ['a run cap above the bound', { cap: { perHour: SUBSCRIPTION_CAP_MAX + 1 } }, /cap/],
@@ -562,7 +562,7 @@ describe('update', () => {
 
   it.each<[string, Record<string, unknown>, RegExp]>([
     ['no events', { events: [] }, /events/],
-    ['a filter dimension there is not', { filters: { teams: ['core'] } }, /filters/],
+    ['a filter dimension there is not', { filters: { owners: ['core'] } }, /filters/],
     ['a run cap below one', { cap: { perHour: 0 } }, /cap/],
     ['a negative window', { window: { ms: -1 } }, /window/],
     [
@@ -654,6 +654,32 @@ describe('purge', () => {
 
     expect(await as(TENANT_B, async () => subscriptions.purge(owner))).toBe(0);
     expect(await stored()).toHaveLength(1);
+  });
+});
+
+describe('count', () => {
+  it("counts every owner's subscriptions on the connection, on or off", async () => {
+    await made();
+    await made(other);
+    await made(owner, { enabled: false });
+    await made(owner, { connection: 'conn_2' });
+
+    expect(await subscriptions.count({ id: 'conn_1', tenantId: TENANT_A })).toBe(3);
+    expect(await subscriptions.count({ id: 'conn_2', tenantId: TENANT_A })).toBe(1);
+    expect(await subscriptions.count({ id: 'conn_3', tenantId: TENANT_A })).toBe(0);
+  });
+
+  it("reads the connection's tenant, whatever scope the caller is in", async () => {
+    await made();
+    // Another tenant's subscription that names this connection's id.
+    await made(other, {}, TENANT_B);
+    const counted = () => subscriptions.count({ id: 'conn_1', tenantId: TENANT_A });
+
+    expect(await counted()).toBe(1);
+    expect(await as(TENANT_B, counted)).toBe(1);
+    expect(await runAsSystem(counted)).toBe(1);
+    // A connection with no tenant counts rows with none, not every tenant's.
+    expect(await subscriptions.count({ id: 'conn_1' })).toBe(0);
   });
 });
 

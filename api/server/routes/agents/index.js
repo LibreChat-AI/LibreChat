@@ -835,6 +835,7 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
             abortPersistencePlan.writeResponseRow
           ) {
             const messageContext = {
+              messageHistoryRevision: jobData?.messageHistoryRevision,
               userId: req?.user?.id,
               // Source from the job: the stop request does not carry the
               // original temporary-chat flag.

@@ -9,6 +9,7 @@ const { PermissionTypes, Permissions } = require('librechat-data-provider');
 jest.mock('~/models', () => ({ getRoleByName: jest.fn() }));
 jest.mock('~/server/services/Schedules/access', () => ({ resolveAgentFireAccess: jest.fn() }));
 jest.mock('~/server/services/Events/subject', () => ({ service: {} }));
+jest.mock('~/server/services/Agents/triggers', () => ({ agentTriggerDeadLetters: {} }));
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (req, _res, next) => {
     req.user = { id: 'owner', role: 'USER' };

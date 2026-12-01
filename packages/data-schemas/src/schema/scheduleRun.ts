@@ -184,13 +184,10 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
   },
 );
 
-// LEGACY, dropped in the release after this one. Covers every row, so a row with no
-// `scheduleId` would be held to it as a null: a subscription's row is not written while it
-// exists (see `triggerRun.ts`). `occurrence` below is its schedule-only successor.
-scheduleRunSchema.index({ scheduleId: 1, scheduledFor: 1 }, { unique: true });
-// One row per occurrence, on schedule rows only. The key pattern differs from the legacy
-// index's so the two can coexist on MongoDB before 5.0, which refuses two indexes on one
-// key pattern; an equality on both fields is unique in either order, so the rule is the same.
+// One row per occurrence, on schedule rows only: a row with no `scheduleId`, as a
+// subscription's is, is not in it. Earlier releases held the rule on every row with
+// {scheduleId, scheduledFor}, which the first subscription write drops; the key order here
+// differs so the two coexist on MongoDB before 5.0, which refuses two indexes on one key pattern.
 scheduleRunSchema.index(
   { scheduledFor: 1, scheduleId: 1 },
   { name: 'occurrence', unique: true, partialFilterExpression: { scheduleId: { $exists: true } } },
@@ -208,14 +205,9 @@ scheduleRunSchema.index({ settledAt: 1 }, { expireAfterSeconds: SCHEDULE_RUN_TTL
 // At most ONE active (`started`) run per schedule, enforced by the DB rather than a
 // read-then-write check: a second occurrence inserting while one is already active
 // fails with a duplicate-key error instead of racing.
-// LEGACY, dropped in the release after this one, for the same reason as the legacy
-// occurrence index: a row with no `scheduleId` would be held to it as a null.
-scheduleRunSchema.index(
-  { scheduleId: 1 },
-  { unique: true, partialFilterExpression: { status: 'started' } },
-);
-// Its schedule-only successor. Every row it holds is `started`, so `status` is one value
-// across it and {scheduleId, status} is unique exactly when `scheduleId` is.
+// On schedule rows only. Every row it holds is `started`, so `status` is one value across
+// it and {scheduleId, status} is unique exactly when `scheduleId` is. Earlier releases held
+// the rule on {scheduleId} for every started row, which the first subscription write drops.
 scheduleRunSchema.index(
   { scheduleId: 1, status: 1 },
   {

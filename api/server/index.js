@@ -85,6 +85,7 @@ const { connectDb, indexSync } = require('~/db');
 const {
   updateAccessPermissions,
   sweepOrphanedPreviews,
+  markRoleMigration,
   getPartitionRole,
   getRoleByName,
   seedDatabase,
@@ -116,6 +117,7 @@ const {
 const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
 const subscriptionRuns = require('./services/Events/reconcile');
 const redeliveries = require('./services/Events/redeliver');
+const renewals = require('./services/Events/renew');
 const { initializeScheduleEngine, recordExpiredScheduleApproval } = require('./services/Schedules');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { startExpiredFileSweep } = require('./services/Files/process');
@@ -341,6 +343,7 @@ const startServer = async () => {
       appConfig,
       getRoleByName,
       updateAccessPermissions,
+      markRoleMigration,
       recordAuditEntry,
       getPartitionRole,
     });
@@ -628,6 +631,8 @@ const startServer = async () => {
       registerShutdownTask('subscription runs', subscriptionRuns.stop, { priority: 100 });
       redeliveries.initialize();
       registerShutdownTask('event redeliveries', redeliveries.stop, { priority: 100 });
+      renewals.initialize();
+      registerShutdownTask('event token renewals', renewals.stop, { priority: 100 });
       await initializeChannelFeedback();
       registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
       registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });

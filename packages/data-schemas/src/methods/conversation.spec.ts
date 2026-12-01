@@ -22,6 +22,7 @@ import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatProjectMethods } from './chatProject';
 import { MAX_EXCLUDED_FILES } from '~/types/convo';
 import { createResponseStorage } from './response';
+import { createMessageMethods } from './message';
 import { waitForPause } from './test-helpers';
 import { createModels } from '../models';
 
@@ -1894,6 +1895,18 @@ describe('Conversation Operations', () => {
       const lane = { branch: 'feat/old', head: 'a'.repeat(40), repo: 'o/old' };
       const stored = (conversationId: string) =>
         methods.getConvoCodeEnvironmentDecision('user123', conversationId);
+
+      it('keeps the primary lane when attaching and detaching a secondary root', async () => {
+        const conversationId = await seedDecision({
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          laneGit: lane,
+        });
+        await moveFromStored(conversationId, [{ ...mac, additionalWorkspaceIds: ['secondary'] }]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+        await moveFromStored(conversationId, [mac]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+      });
 
       it('is cleared when the chat moves to another workspace', async () => {
         const conversationId = await seedDecision({
@@ -6970,7 +6983,7 @@ describe('Conversation Operations', () => {
       );
     });
 
-    it.each(['owned', 'legacy'])(
+    it.each(['owned', 'legacy', 'delete-first', 'publish-first'])(
       'serializes %s suspension ownership through claim, re-pause, and resumed commit',
       async (storage) => {
         const conversationId = uuidv4();
@@ -7049,6 +7062,46 @@ describe('Conversation Operations', () => {
           }),
         ).resolves.toBe(true);
         const first = suspension('first', 0);
+        if (storage === 'delete-first' || storage === 'publish-first') {
+          const messageId = uuidv4();
+          await mongoose.models.Message.create({ ...owner, messageId, text: 'event context' });
+          const remove = () =>
+            createMessageMethods(mongoose).deleteMessage({
+              user: owner.user,
+              conversationId,
+              messageId,
+            });
+          const publish = () =>
+            methods.storeAgentEventActorSuspension({
+              ...owner,
+              expectedEpoch: 0,
+              suspension: first,
+              actionId: 'action-first',
+              jobCreatedAt: 123,
+            });
+          if (storage === 'publish-first') {
+            await expect(publish()).resolves.toEqual({ status: 'stored' });
+            const visible = await methods.getConvoForDisplay(owner.user, conversationId);
+            expect(visible).toMatchObject({ messageDeletionLocked: true });
+            expect(visible).not.toHaveProperty('agentEventActorSuspension');
+            await expect(remove()).resolves.toBe('agent_history_locked');
+            expect(await mongoose.models.Message.exists({ messageId })).toBeTruthy();
+          } else {
+            await remove();
+            expect(await mongoose.models.Message.exists({ messageId })).toBeNull();
+            await expect(publish()).resolves.toEqual({ status: 'stale' });
+            const result = await methods.commitAgentEventActorState({
+              ...owner,
+              invocationId: 'event-pause',
+              expectedEpoch: 0,
+              action: { toolName: 'submit_move' },
+              checkpoint: checkpoint('fork'),
+            });
+            expect(result.status).toBe('stale');
+          }
+          return;
+        }
+
         await expect(
           methods.storeAgentEventActorSuspension({
             ...owner,

@@ -34,7 +34,8 @@ test.describe('fork and feedback actions', () => {
 
     const row = messageRender(page, reply);
     await row.hover();
-    await row.getByRole('button', { name: 'Open Fork Menu' }).click();
+    await row.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitem', { name: 'Open Fork Menu' }).click();
     const popover = page.getByRole('dialog', { name: 'Fork conversation' });
     await popover.getByRole('button', { name: 'More options' }).click();
     await popover.getByRole('radio', { name: 'Visible', exact: true }).click();
@@ -63,7 +64,8 @@ test.describe('fork and feedback actions', () => {
 
     const row = messageRender(page, reply);
     await row.hover();
-    await row.getByRole('button', { name: 'Open Fork Menu' }).click();
+    await row.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitem', { name: 'Open Fork Menu' }).click();
     const popover = page.getByRole('dialog', { name: 'Fork conversation' });
     await expect(popover.getByRole('radio', { name: 'Up to here' })).toBeChecked();
 
@@ -103,9 +105,9 @@ test.describe('fork and feedback actions', () => {
     const latest = messageRender(page, secondReply);
     await earlier.hover();
     const buttons = [
-      earlier.getByRole('button', { name: 'Love this' }),
-      latest.getByRole('button', { name: 'Love this' }),
-      latest.getByRole('button', { name: 'Open Fork Menu' }),
+      earlier.getByRole('button', { name: 'More options' }),
+      latest.getByRole('button', { name: 'More options' }),
+      latest.getByRole('button', { name: 'Copy to clipboard' }),
     ];
     /** A plain button fades its colors; the guard keeps the assertion from passing for nothing. */
     expect(await probeStyle(page, 'transition-colors', 'transition-property')).toMatch(/color/);
@@ -118,6 +120,36 @@ test.describe('fork and feedback actions', () => {
     }
   });
 
+  test('Escape returns focus to the negative rating that opened the feedback dialog', async ({
+    page,
+  }) => {
+    const reply = await replyInNewChat(page, uniqueLabel('actions-negative-feedback'));
+    const row = messageRender(page, reply);
+    await row.hover();
+    await row.getByRole('button', { name: 'More options' }).click();
+    const item = page.getByRole('menuitemcheckbox', { name: 'Needs improvement' });
+    await item.click();
+    await Promise.all([
+      page.waitForResponse(
+        (response) => response.request().method() === 'PUT' && response.url().includes('/feedback'),
+      ),
+      page.getByRole('dialog').getByRole('button').first().click(),
+    ]);
+    await expect(item).toHaveAttribute('aria-checked', 'true');
+    await item.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Provide additional feedback' });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(item).toBeFocused();
+    await item.press('Enter');
+    await dialog.getByRole('button', { name: 'Delete' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(item).toHaveAttribute('aria-checked', 'false');
+    await expect(item).toBeFocused();
+  });
+
   test('a positive rating is saved and survives a reload @scenario:feedback-rating-persists', async ({
     page,
   }) => {
@@ -125,7 +157,8 @@ test.describe('fork and feedback actions', () => {
 
     const row = messageRender(page, reply);
     await row.hover();
-    await row.getByRole('button', { name: 'Love this' }).click();
+    await row.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitemcheckbox', { name: 'Love this' }).click();
     const [response] = await Promise.all([
       page.waitForResponse(
         (res) => res.request().method() === 'PUT' && res.url().includes('/feedback'),
@@ -135,14 +168,15 @@ test.describe('fork and feedback actions', () => {
     ]);
     expect(response.ok()).toBeTruthy();
 
-    const rated = row.getByRole('button', { name: 'Love this' });
-    await expect(rated).toHaveAttribute('aria-pressed', 'true');
+    const rated = page.getByRole('menuitemcheckbox', { name: 'Love this' });
+    await expect(rated).toHaveAttribute('aria-checked', 'true');
 
     await page.reload();
     const reloaded = messageRender(page, reply);
     await reloaded.hover();
-    await expect(reloaded.getByRole('button', { name: 'Love this' })).toHaveAttribute(
-      'aria-pressed',
+    await reloaded.getByRole('button', { name: 'More options' }).click();
+    await expect(page.getByRole('menuitemcheckbox', { name: 'Love this' })).toHaveAttribute(
+      'aria-checked',
       'true',
     );
   });

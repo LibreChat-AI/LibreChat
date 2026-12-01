@@ -1,8 +1,15 @@
 import { z } from 'zod';
 
 /** Providers whose events can start or continue an agent run. */
-export const AGENT_EVENT_PROVIDERS = ['github'] as const;
+export const AGENT_EVENT_PROVIDERS = ['github', 'linear', 'webhook'] as const;
 export type AgentEventProvider = (typeof AGENT_EVENT_PROVIDERS)[number];
+
+/**
+ * The one type every delivery from a webhook source has. A generic sender names its own
+ * events, and those names are open-ended, so they are not ids here: a subscription narrows
+ * on them with its `types` filter instead. A stored value like the ids below, never renamed.
+ */
+export const WEBHOOK_EVENT_TYPE = 'webhook.received';
 
 /**
  * Every event an agent can be subscribed to. These are stored values: a subscription lists
@@ -11,7 +18,11 @@ export type AgentEventProvider = (typeof AGENT_EVENT_PROVIDERS)[number];
  *
  * An id is `<provider>.<event>.<action>`, in the provider's own words: for GitHub, the
  * `X-GitHub-Event` header and the payload's `action`. It therefore also names the webhook
- * event an operator has to enable on the GitHub App.
+ * event an operator has to enable on the GitHub App. For Linear, the body's `type` and `action`
+ * in lower case. A webhook source has the one id above, whatever its sender calls an event.
+ *
+ * Linear's two agent-session events are not listed yet: they are answered through a session,
+ * which nothing runs so far, so an agent cannot be subscribed to them.
  */
 export const AGENT_EVENT_TYPES = [
   'github.pull_request_review.submitted',
@@ -19,6 +30,10 @@ export const AGENT_EVENT_TYPES = [
   'github.issue_comment.created',
   'github.check_suite.completed',
   'github.pull_request.closed',
+  WEBHOOK_EVENT_TYPE,
+  'linear.issue.create',
+  'linear.issue.update',
+  'linear.comment.create',
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 

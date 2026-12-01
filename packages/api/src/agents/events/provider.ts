@@ -5,7 +5,7 @@ import type {
   TAgentsEndpoint,
   Connection,
 } from 'librechat-data-provider';
-import type { InstallState } from '@librechat/data-schemas';
+import type { HeldCredentials, InstallState, Connections, Held } from '@librechat/data-schemas';
 import type { Entry, Limits, Occurrence, Outcome } from './occurrence';
 import type { PullRequestFetch } from '~/pulls/shared';
 
@@ -63,8 +63,21 @@ export interface Verified {
   event?: string;
 }
 
-/** Why a delivery is not trusted: no signature, one that does not read, or the wrong one. */
-export type Rejected = 'missing' | 'malformed' | 'mismatch';
+/**
+ * Why a delivery is not trusted: no signature, one that does not read, or the wrong one. A
+ * provider that signs a time also refuses a right signature that names no time (`undated`),
+ * one made too long ago (`stale`) or one dated too far ahead (`early`), and one whose header
+ * lists only schemes it does not check says `version`. Every reason is answered the same way;
+ * it is for tests and the provider.
+ */
+export type Rejected =
+  | 'missing'
+  | 'malformed'
+  | 'mismatch'
+  | 'version'
+  | 'undated'
+  | 'stale'
+  | 'early';
 
 export type Verdict =
   | { ok: true; value: Verified }
@@ -156,16 +169,20 @@ export interface Followed {
 export interface Watching {
   /**
    * Finds what `reference` names through one install, where `reference` is what the
-   * provider's own `reference` read. `missing` when that install cannot read it, which
-   * includes it not existing. Throws a `ProviderError` when the provider cannot be asked.
+   * provider's own `reference` read. `missing` unless that install would receive the item's
+   * events (being able to read it is not enough), which includes it not existing. Throws a
+   * `ProviderError` when the provider cannot be asked.
    */
   find(installation: string, reference: string): Promise<Reply<Followed>>;
 }
 
 /** One attempt a provider made at delivering an event to the deployment's webhook. */
 export interface Attempt {
-  /** The attempt's own id, by which the provider is asked to make another. */
-  id: number;
+  /**
+   * The attempt's own id, by which the provider is asked to make another, as its decimal digits:
+   * GitHub's exceed `Number.MAX_SAFE_INTEGER`, so a number would name a different attempt.
+   */
+  id: string;
   /** The event's id, which every attempt at delivering it shares. */
   guid: string;
   /** When the attempt was made, in Unix milliseconds. */
@@ -187,13 +204,16 @@ export interface Redelivery {
   /** One page of the attempts the provider made at the webhook, newest first. */
   deliveries(cursor?: string): Promise<Reply<Attempts>>;
   /** Asks for attempt `id` again; `false` when the provider will not, as for one it no longer keeps. */
-  redeliver(id: number): Promise<Reply<boolean>>;
+  redeliver(id: string): Promise<Reply<boolean>>;
 }
 
 /** What a setup's callback handed back, once it reads. Opaque outside the provider. */
 export interface Callback {
-  /** The install the callback names, as it is stored on a connection. */
-  installation: string;
+  /**
+   * The install the callback names, as it is stored on a connection. Absent where the provider
+   * names it only once the callback's code is redeemed, as Linear names its workspace.
+   */
+  installation?: string;
 }
 
 /** An install a caller proved they may bind, as the provider reports it now. */
@@ -203,21 +223,30 @@ export interface Claim {
   account: { id: string; name: string };
   /** True while the provider holds the install suspended. */
   suspended: boolean;
+  /**
+   * The install's tokens, for a provider whose installs act as an app with tokens of their own
+   * (Linear). They are saved with the connection in the same write. Never logged or returned.
+   */
+  credentials?: HeldCredentials;
 }
 
 /**
  * Connecting by installing the deployment's app: an admin follows a link, approves the app at
  * the provider, and is sent back with proof. The provider supplies its half as one unit: the
- * links, how the callback reads, and the proofs that the caller can access the install and
- * that the install is this app's. That the state names this admin and tenant is the
- * deployment's own proof and stays with the caller.
+ * links, how the callback reads (`Provider.callback`, which needs no configuration), and the
+ * proofs that the caller can access the install and that the install is this app's. That the
+ * state names this admin and tenant is the deployment's own proof and stays with the caller.
  */
 export interface Install {
   kind: 'install';
+  /**
+   * The address the provider returns the admin to, when the deployment sends it with the link
+   * and the provider requires it registered on the app (Linear). Absent when only the app's
+   * own registration names it (GitHub).
+   */
+  callback?: string;
   /** The links an install starts from, each carrying `state` back to the callback. */
   start(state: string): Promise<Reply<ConnectionInstall>>;
-  /** The callback's parameters as a request body carries them, or `null` when they do not read. */
-  read(body: Readonly<Record<string, unknown>>): Callback | null;
   /**
    * Proves the callback's install to the caller: `inaccessible` when the provider says the
    * caller's account cannot access it. Throws when the provider cannot be asked.
@@ -226,11 +255,22 @@ export interface Install {
 }
 
 /**
- * How a connection to a provider comes to exist. Only installing an app is listed; a provider
- * with no app, whose setup is creating a source and showing its address and secret once, adds
- * its own kind here and offers it through the same member.
+ * Connecting by creating a source: the deployment makes a connection with an address of its
+ * own and a secret the sender signs with, shown to the person creating it once and never again.
  */
-export type Setup = Install;
+export interface Sourced {
+  kind: 'source';
+  /** A new random secret, in the form the provider's deliveries are signed with. */
+  mint(): string;
+  /** The most sources one tenant may hold. */
+  limit: number;
+}
+
+/**
+ * How a connection to a provider comes to exist: by installing the deployment's app, or by
+ * creating a source with its own address and secret.
+ */
+export type Setup = Install | Sourced;
 
 /** How one delivery is checked, found from how it was addressed and before its body is read. */
 export interface Admission {
@@ -246,12 +286,59 @@ export interface Admission {
   connection?: Connection;
 }
 
+/**
+ * Where installs that act as an app keep their tokens: read one install's, save a renewal only
+ * for the one who spent the refresh token, and list those lapsing soon. Every read here is for
+ * a trusted caller and in system scope.
+ */
+export type Credentials = Pick<
+  Connections,
+  'credentials' | 'renew' | 'lapsing' | 'defer' | 'recovering'
+>;
+
+/** What one pass asks a provider to renew. */
+export interface Renewing {
+  /** Installs whose access lapses before this time. */
+  before: Date;
+  /** How long passes are apart, which a failed renewal's next try is timed by. */
+  intervalMs: number;
+  /** Most installs renewed in this pass, soonest to lapse first. */
+  limit: number;
+  /**
+   * Whether this replica still leads, asked before each install's refresh token is spent, so
+   * a replica that lost the lead during a pass spends no more.
+   */
+  leads: () => Promise<boolean>;
+}
+
+/** What one pass of renewing a provider's tokens did. */
+export interface Renewal {
+  /** Installs whose tokens were renewed and saved. */
+  renewed: number;
+  /** Installs whose renewal was refused or failed; each is tried again on a later pass. */
+  failed: number;
+}
+
 /** What a provider's own client is built with. */
 export interface SourceDeps {
   /** The deployment's HTTP client, so proxying and instrumentation are the caller's choice. */
   fetch: PullRequestFetch;
+  /**
+   * Where installs keep their tokens, for a provider whose installs act as an app. Absent, such
+   * a provider can verify and read deliveries but ask nothing in an install's name.
+   */
+  credentials?: Credentials;
   /** Unix time in milliseconds; the system clock when omitted. */
   now?: () => number;
+  /** How a provider waits before asking again within one call; a timer when omitted. */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * The connection an address names and the secrets a delivery to it may be signed with, in
+   * the clear, whichever tenant holds it; `null` when nothing is known by that id. For a
+   * provider that keeps a secret per connection, and only for the holder that receives
+   * deliveries: absent, such a provider admits nothing.
+   */
+  secrets?: (id: string) => Promise<Held | null>;
 }
 
 /**
@@ -266,6 +353,17 @@ export interface Source {
    */
   admit(inbound: Inbound): Admission | null | Promise<Admission | null>;
   /**
+   * Checks a delivery with what this deployment configured and what its address admitted, such
+   * as a clock tolerance and the connection it was posted to. Absent, the provider's own
+   * `verify` is tried with each admitted secret. Like `verify`, a rejection is returned.
+   */
+  verify?(inbound: Inbound, admission: Admission): Verdict;
+  /**
+   * The largest body this source takes, in bytes, where it is smaller than the deployment's
+   * bound for every provider. A longer one is refused before anything else is read.
+   */
+  maxBodyBytes?: number;
+  /**
    * The state of an install as the provider reports it now; `removed` when the provider has
    * none by that id. Any other refusal, or an outage, is thrown.
    */
@@ -274,6 +372,24 @@ export interface Source {
   actors?: Actors;
   watch?: Watching;
   redelivery?: Redelivery;
+  /**
+   * Whether an event is the deployment's own app acting in the install, such as an agent's
+   * reply coming back as a comment. Such an event wakes no agent, or an agent would answer
+   * itself without end. Absent, no event is.
+   */
+  own?(installation: string, occurrence: Occurrence): Promise<boolean>;
+  /**
+   * Renews the tokens of the installs whose access lapses before `before`, at most `limit`.
+   * Called by one replica at a time, so a refresh token is spent once. A refusal or an outage
+   * counts as `failed` and is not thrown.
+   */
+  renew?(renewing: Renewing): Promise<Renewal>;
+  /**
+   * The soonest stored time an install must be tried again sooner than the next pass would
+   * come, such as one recovering a renewal whose answer was lost; `null` when none must.
+   * Read from storage, so a restarted process or a replica that comes to lead keeps it.
+   */
+  due?(): Promise<Date | null>;
   /** Absent while a connection cannot be made, such as before the app's OAuth client is set. */
   setup?: Setup;
 }
@@ -297,6 +413,17 @@ export interface Provider<S = unknown> {
   /** Its events that report on no one's action, so no actor rule applies to them. */
   actorless?: readonly AgentEventType[];
   /**
+   * Its events about no item a conversation can follow, such as a webhook delivery: each is
+   * its own turn, never gathered by a window and never continued by a watch.
+   */
+  itemless?: readonly AgentEventType[];
+  /**
+   * What the actor rule is asked about for an event: the scope and the actor as the provider's
+   * `Actors` takes them, or `null` when the event names nothing that can be asked. Absent, the
+   * event's repository by name and its actor's login are asked about, as GitHub's are.
+   */
+  subject?(occurrence: Occurrence): { scope: string; actor: string } | null;
+  /**
    * How the provider's installs are named. Absent for a provider with none, whose connection
    * is found by the delivery's address.
    */
@@ -307,9 +434,12 @@ export interface Provider<S = unknown> {
     read(stored: string): number | string | null;
   };
   /**
-   * Checks the signature over the raw bytes, before anything is parsed. A rejection is an
-   * expected outcome and is returned; a missing secret is the caller's error and throws.
-   * Neither a result nor an error carries the secret.
+   * Checks the signature over the raw bytes, before anything is parsed, and the time the
+   * delivery was sent where the provider signs one, against the system clock and the
+   * provider's own tolerance. A deployment's tolerance, clock and connection are applied by
+   * `Source.verify`, which a provider that signs a time offers. A rejection is an expected
+   * outcome and is returned; a missing secret is the caller's error and throws. Neither a
+   * result nor an error carries the secret.
    */
   verify(inbound: Inbound, secret: string): Verdict;
   /**
@@ -328,6 +458,13 @@ export interface Provider<S = unknown> {
    * contains. Absent for a provider with no installs.
    */
   lifecycle?(verified: Verified): Lifecycle | null;
+  /**
+   * What the provider hands back to its setup's callback, as a request body carries it: for
+   * an app install, the install and the proof that came with it. `null` when it does not
+   * read. It needs no configuration, so a body is judged before anything else is. Absent for
+   * a provider whose connections are not made by a callback.
+   */
+  callback?(body: Readonly<Record<string, unknown>>): Callback | null;
   /**
    * Reads what a person or an agent wrote as one of the provider's items that a conversation
    * can follow, and writes it the one way the item is shown and matched, such as

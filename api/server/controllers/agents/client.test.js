@@ -9076,6 +9076,90 @@ describe('AgentClient - titleConvo', () => {
       expect(processedMessage.content).not.toContain('Response 1');
     });
 
+    it('should keep user turns in the window when the history contains tool calls', async () => {
+      const {
+        AIMessage,
+        ToolMessage,
+        HumanMessage,
+      } = require('@librechat/agents/langchain/messages');
+      const toolCall = (id) =>
+        new AIMessage({ content: '', tool_calls: [{ id, name: 'get_query_status', args: {} }] });
+      const messages = [
+        new HumanMessage('Remember that I work on org 499'),
+        toolCall('1'),
+        new ToolMessage({ content: 'QUEUED', tool_call_id: '1' }),
+        toolCall('2'),
+        new ToolMessage({ content: 'FINISHED', tool_call_id: '2' }),
+        new AIMessage('Noted.'),
+      ];
+
+      // Window size is set to 3 in mockReq
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage], inspectionMessages] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: Remember that I work on org 499');
+      expect(processedMessage.content).toContain('AI: Noted.');
+      expect(processedMessage.content).not.toContain('get_query_status');
+      expect(processedMessage.content).not.toContain('Tool:');
+      expect(inspectionMessages).toHaveLength(2);
+    });
+
+    it('should hand the memory agent the newest turn after a formatted tool turn', async () => {
+      const { formatAgentMessages } = jest.requireActual('@librechat/agents');
+      const toolCall = (id, name, output) => ({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id, name, args: '{}', output },
+      });
+      const { messages } = formatAgentMessages([
+        { role: 'user', content: 'How many rows for Canada?' },
+        {
+          role: 'assistant',
+          content: [
+            toolCall('1', 'submit_query', '{"query_id":"q1"}'),
+            toolCall('2', 'get_query_results', '[[95820092]]'),
+            { type: ContentTypes.TEXT, text: 'Canada has 95,820,092 rows.' },
+          ],
+        },
+        { role: 'user', content: 'Remember that I work on org 499' },
+      ]);
+
+      // Window size is set to 3 in mockReq; the tool exchange must not use any of it
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage], inspectionMessages] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: How many rows for Canada?');
+      expect(processedMessage.content).toContain('AI: Canada has 95,820,092 rows.');
+      expect(processedMessage.content).toContain('Human: Remember that I work on org 499');
+      expect(processedMessage.content).not.toContain('submit_query');
+      expect(processedMessage.content).not.toContain('Tool:');
+      expect(inspectionMessages).toHaveLength(3);
+    });
+
+    it('should not let skill primes take a place in the memory window', async () => {
+      const { AIMessage, HumanMessage } = require('@librechat/agents/langchain/messages');
+      const messages = [
+        new HumanMessage('Message 1'),
+        new AIMessage('Response 1'),
+        new HumanMessage('Message 2'),
+        new HumanMessage({
+          content: 'SKILL-BODY-INSTRUCTIONS',
+          additional_kwargs: { source: 'skill' },
+        }),
+      ];
+
+      // Window size is set to 3 in mockReq
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage]] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: Message 1');
+      expect(processedMessage.content).toContain('AI: Response 1');
+      expect(processedMessage.content).toContain('Human: Message 2');
+      expect(processedMessage.content).not.toContain('SKILL-BODY-INSTRUCTIONS');
+    });
+
     it('should cap memory input tokens and preserve recent content', async () => {
       const { HumanMessage, AIMessage } = require('@librechat/agents/langchain/messages');
       mockReq.config.memory.maxInputTokens = 12;

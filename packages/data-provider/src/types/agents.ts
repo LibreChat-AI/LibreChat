@@ -148,6 +148,8 @@ export namespace Agents {
     argsTruncated?: true;
     /** Length of the full serialized `args`, present with `argsTruncated`. */
     argsLength?: number;
+    /** Preserves the requested execution mode if a subagent's argument preview omits it. */
+    subagentBackgroundRequested?: true;
     /** The server left out `subagent_content`; the full value loads on demand. */
     subagentContentOmitted?: true;
     /** Number of top-level parts in the omitted `subagent_content`. */

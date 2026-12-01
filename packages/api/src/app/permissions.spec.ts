@@ -8,10 +8,11 @@ import {
 } from 'librechat-data-provider';
 import type { TConfigDefaults, TCustomConfig } from 'librechat-data-provider';
 import type { AppConfig, IRole } from '@librechat/data-schemas';
-import { updateInterfacePermissions } from './permissions';
+import { updateInterfacePermissions, createInterfacePermissionSync } from './permissions';
 
 const mockUpdateAccessPermissions = jest.fn();
 const mockGetRoleByName = jest.fn();
+const mockMarkRoleMigration = jest.fn().mockResolvedValue(true);
 
 describe('updateInterfacePermissions - permissions', () => {
   beforeEach(() => {
@@ -65,6 +66,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const expectedPermissionsForUser = {
@@ -233,6 +235,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     /** The forced mode is overlaid where the control is rendered; persisting it here would
@@ -293,6 +296,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const expectedPermissionsForUser = {
@@ -477,6 +481,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const expectedPermissionsForUser = {
@@ -674,6 +679,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const expectedPermissionsForUser = {
@@ -858,6 +864,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const expectedPermissionsForUser = {
@@ -1058,6 +1065,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     // Should be called with all permissions EXCEPT prompts and agents (which already exist)
@@ -1248,6 +1256,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     // Should update prompts (explicitly configured) and all other permissions that don't exist
@@ -1407,6 +1416,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -1437,6 +1447,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     expect(mockUpdateAccessPermissions).toHaveBeenCalledTimes(2);
@@ -1479,6 +1490,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     // Should call getRoleByName exactly twice (once for USER, once for ADMIN)
@@ -1524,6 +1536,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -1618,6 +1631,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -1717,6 +1731,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     // Should only update permissions that don't exist
@@ -1790,6 +1805,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -1841,6 +1857,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const expectedMemoryPermissions = {
@@ -1890,6 +1907,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     // Check USER role call - should use role defaults for non-USE permissions
@@ -1968,6 +1986,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     // Check USER role call
@@ -2036,6 +2055,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     // Check USER role call - memory should be re-enabled
@@ -2103,6 +2123,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const expectedMemoryPermissions = {
@@ -2193,6 +2214,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2257,6 +2279,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2323,6 +2346,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2388,6 +2412,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2451,6 +2476,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2502,6 +2528,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2531,6 +2558,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2569,6 +2597,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2597,6 +2626,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2625,6 +2655,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2674,6 +2705,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2712,6 +2744,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2736,6 +2769,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2774,6 +2808,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2821,6 +2856,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2860,6 +2896,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2908,6 +2945,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2945,6 +2983,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -2986,6 +3025,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     const userCall = mockUpdateAccessPermissions.mock.calls.find(
@@ -3009,6 +3049,7 @@ describe('updateInterfacePermissions - permissions', () => {
         appConfig: { config, interfaceConfig } as unknown as AppConfig,
         getRoleByName: mockGetRoleByName,
         updateAccessPermissions: mockUpdateAccessPermissions,
+        markRoleMigration: mockMarkRoleMigration,
       });
       return Object.fromEntries(
         mockUpdateAccessPermissions.mock.calls.map((call) => [
@@ -3050,6 +3091,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     // Schedules must be preserved (omitted from every role update), not silently
@@ -3082,6 +3124,7 @@ describe('updateInterfacePermissions - permissions', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
 
     // The kill switch is runtime-only: SCHEDULES is omitted from every role update,
@@ -3122,6 +3165,7 @@ describe('updateInterfacePermissions - web search recovery', () => {
         appConfig: { config, interfaceConfig } as unknown as AppConfig,
         getRoleByName,
         updateAccessPermissions,
+        markRoleMigration: mockMarkRoleMigration,
       });
     };
     const grants = () =>
@@ -3170,6 +3214,7 @@ describe('updateInterfacePermissions - native web search warning', () => {
       appConfig,
       getRoleByName: mockGetRoleByName,
       updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
     });
   };
 
@@ -3349,6 +3394,7 @@ describe('updateInterfacePermissions - role.synced audit', () => {
       appConfig,
       getRoleByName: store.getRoleByName,
       updateAccessPermissions: store.updateAccessPermissions,
+      markRoleMigration: jest.fn().mockResolvedValue(true),
       recordAuditEntry,
       getPartitionRole: store.getPartitionRole,
     });
@@ -3504,5 +3550,99 @@ describe('updateInterfacePermissions - role.synced audit', () => {
       run({ interface: { bookmarks: false } }, store, recordAuditEntry),
     ).resolves.toBeUndefined();
     expect(recordAuditEntry).toHaveBeenCalled();
+  });
+});
+
+describe('createInterfacePermissionSync', () => {
+  const config = {
+    interface: { agentEvents: { use: true, create: true }, prompts: { use: false } },
+  } as TCustomConfig;
+
+  async function appConfigFor(): Promise<AppConfig> {
+    const configDefaults = { interface: {} } as TConfigDefaults;
+    const interfaceConfig = await loadDefaultInterface({ config, configDefaults });
+    return { config, interfaceConfig } as unknown as AppConfig;
+  }
+
+  const role = (name: string) =>
+    ({
+      _id: `${name}-id`,
+      name,
+      permissions: roleDefaults[name as SystemRoles].permissions,
+    }) as unknown as IRole;
+
+  it('writes each configured type by its own flags, on the role it read, without unset values', async () => {
+    const setRolePermissions = jest.fn(async (name: string) => role(name));
+    const appConfig = await appConfigFor();
+
+    await createInterfacePermissionSync({
+      getAppConfig: async () => appConfig,
+      getRoleByName: async (name) => role(name),
+      setRolePermissions,
+    })();
+
+    expect(setRolePermissions).toHaveBeenCalledWith(
+      SystemRoles.USER,
+      PermissionTypes.AGENT_EVENTS,
+      { [Permissions.USE]: true, [Permissions.CREATE]: true },
+      { id: 'USER-id' },
+    );
+    expect(setRolePermissions).toHaveBeenCalledWith(
+      SystemRoles.ADMIN,
+      PermissionTypes.PROMPTS,
+      { [Permissions.USE]: false },
+      { id: 'ADMIN-id' },
+    );
+    for (const [, , flags] of setRolePermissions.mock.calls as unknown as [
+      string,
+      string,
+      Record<string, unknown>,
+    ][]) {
+      expect(Object.values(flags)).not.toContain(undefined);
+    }
+  });
+
+  it('rejects when a write finds no role, and when a write fails', async () => {
+    const appConfig = await appConfigFor();
+    const sync = (setRolePermissions: jest.Mock) =>
+      createInterfacePermissionSync({
+        getAppConfig: async () => appConfig,
+        getRoleByName: async (name) => role(name),
+        setRolePermissions,
+      })();
+
+    await expect(sync(jest.fn().mockResolvedValue(null))).rejects.toThrow(
+      "Role 'USER' was not found",
+    );
+    await expect(sync(jest.fn().mockRejectedValue(new Error('write refused')))).rejects.toThrow(
+      'write refused',
+    );
+  });
+
+  it('reports a failed write only after every other write of the role settled', async () => {
+    const appConfig = await appConfigFor();
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const setRolePermissions = jest.fn(async (name: string, type: string) => {
+      if (type === PermissionTypes.PROMPTS) {
+        throw new Error('write refused');
+      }
+      await pending;
+      return role(name);
+    });
+    let settled = false;
+
+    const sync = createInterfacePermissionSync({
+      getAppConfig: async () => appConfig,
+      getRoleByName: async (name) => role(name),
+      setRolePermissions,
+    })().finally(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(settled).toBe(false);
+    release();
+    await expect(sync).rejects.toThrow('write refused');
   });
 });

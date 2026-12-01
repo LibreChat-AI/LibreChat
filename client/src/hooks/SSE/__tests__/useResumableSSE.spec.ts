@@ -634,6 +634,9 @@ describe('useResumableSSE', () => {
       });
       expect(store.get(activeUsageResponseIdFamily(CONV_ID))).toBe('server-text-id');
       expect(store.get(pendingUsageFamily(CONV_ID)).eventCount).toBe(1);
+      expect(mockInvalidateQueries).not.toHaveBeenCalledWith([
+        QueryKeys.agentEventSubscriptionRuns,
+      ]);
       await act(async () => {
         sse._emit('message', {
           data: JSON.stringify({
@@ -651,6 +654,9 @@ describe('useResumableSSE', () => {
       });
       expect(store.get(activeUsageResponseIdFamily(CONV_ID))).toBeNull();
       expect(store.get(pendingUsageFamily(CONV_ID)).eventCount).toBe(0);
+      // The turn that just ended may have been an event's run: its card reads the end too.
+      expect(mockFinalHandler).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQueries).toHaveBeenCalledWith([QueryKeys.agentEventSubscriptionRuns]);
       // A finalized legacy stream closes without dispatching cancellation.
       sse.readyState = MOCK_SSE_CLOSED;
       unmount();

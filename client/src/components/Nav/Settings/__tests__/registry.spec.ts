@@ -18,6 +18,7 @@ const settingsContext: SettingsContextValue = {
   hasPrompts: false,
   isLocalProvider: true,
   emailEnabled: true,
+  allowNameChange: true,
   allowEmailChange: true,
   passkeyLoginEnabled: false,
   hasPullRequestConnect: false,
@@ -69,6 +70,12 @@ describe('settings registry', () => {
     for (const entry of registry) {
       expect(isValidElementType(entry.Component)).toBe(true);
     }
+  });
+
+  it('offers display name editing only when enabled', () => {
+    const entry = registry.find((setting) => setting.id === 'displayName');
+    expect(entry?.show?.(settingsContext)).toBe(true);
+    expect(entry?.show?.({ ...settingsContext, allowNameChange: false })).toBe(false);
   });
 
   it('offers the analytics consent toggle only when GTM is configured', () => {

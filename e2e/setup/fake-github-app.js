@@ -10,20 +10,25 @@
  *   GET  /api/v3/app/installations/:id                         the account an install is on
  *   POST /api/v3/app/installations/:id/access_tokens           an installation token
  *   GET  /api/v3/user/installations                            the installs a user can reach
+ *   GET  /api/v3/user/memberships/orgs/:org                     the user’s organization role
  *   GET  /api/v3/repos/:owner/:name                            a repository the install reads
+ *   GET  /api/v3/repos/:owner/:name/installation               the install that holds it, or 404
  *   GET  /api/v3/repos/:owner/:name/collaborators/:login/permission
  *   GET  /api/v3/app/hook/deliveries                           no failed deliveries, ever
  *   POST /login/oauth/access_token                             a user token for `CODE`
  *
- * Everything is fixed: one app, one install on one organization, one repository, and three
- * accounts that may push to it. Any other account only reads, so a scenario picks its actor by
+ * Everything is fixed: one app, one install on one organization, one repository it holds, one
+ * public repository it only reads (so a watch on it is refused, as GitHub sends no events from a
+ * repository the install does not hold), and three accounts that may push to the held one. Any other account only reads, so a scenario picks its actor by
  * login. Nothing here checks the app's JWT: the fixture shows which questions LibreChat asks and
  * what it does with the answers, not GitHub's own authentication.
  */
 const APP_SLUG = 'e2e-events';
 const INSTALLATION = 4400;
-const ACCOUNT = { id: 9001, login: 'example-org' };
+const ACCOUNT = { id: 9001, login: 'example-org', type: 'Organization' };
 const REPOSITORY = { id: 700100, name: 'example-org/widgets' };
+/** Public: every installation token reads it, but no installation of the app holds it. */
+const OUTSIDE = { id: 700200, name: 'example-org/public-docs' };
 /** The accounts with write access; the payloads in `fixtures.helper.ts` name the same ones. */
 const WRITERS = new Set(['example-author', 'example-reviewer', 'example-maintainer']);
 /** The authorization code the fake redeems; any other is refused the way GitHub refuses one. */
@@ -42,6 +47,12 @@ function installationRoute(method, rest) {
 }
 
 function repositoryRoute(host, rest) {
+  if (rest === '/installation') {
+    return [
+      200,
+      { id: INSTALLATION, account: ACCOUNT, repository_selection: 'all', suspended_at: null },
+    ];
+  }
   if (rest === '') {
     return [
       200,
@@ -85,6 +96,9 @@ function appRoute({ host, method, url, form }) {
   if (rest === '/user/installations' && method === 'GET') {
     return [200, { total_count: 1, installations: [{ id: INSTALLATION, account: ACCOUNT }] }];
   }
+  if (rest === `/user/memberships/orgs/${ACCOUNT.login}` && method === 'GET') {
+    return [200, { state: 'active', role: 'admin', organization: ACCOUNT }];
+  }
   const install = `/app/installations/${INSTALLATION}`;
   if (rest.startsWith(install)) {
     return installationRoute(method, rest.slice(install.length));
@@ -93,7 +107,20 @@ function appRoute({ host, method, url, form }) {
   if (rest.startsWith(repo) && method === 'GET') {
     return repositoryRoute(host, rest.slice(repo.length));
   }
+  if (rest === `/repos/${OUTSIDE.name}` && method === 'GET') {
+    const page = `https://${host}/${OUTSIDE.name}`;
+    return [200, { id: OUTSIDE.id, full_name: OUTSIDE.name, private: false, html_url: page }];
+  }
   return null;
 }
 
-module.exports = { appRoute, APP_SLUG, INSTALLATION, ACCOUNT, REPOSITORY, WRITERS, CODE };
+module.exports = {
+  appRoute,
+  APP_SLUG,
+  INSTALLATION,
+  ACCOUNT,
+  REPOSITORY,
+  OUTSIDE,
+  WRITERS,
+  CODE,
+};

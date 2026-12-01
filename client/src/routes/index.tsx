@@ -68,6 +68,10 @@ const loadResponseReview = () =>
     Component: m.default,
   }));
 
+/** Where a provider returns after an install; nothing of it is needed until someone connects. */
+const loadEventsConnect = () =>
+  importWithRecovery(() => import('./EventsConnect')).then((m) => ({ Component: m.default }));
+
 const loadSearch = () =>
   importWithRecovery(() => import('./Search')).then((m) => ({ Component: m.default }));
 
@@ -82,6 +86,11 @@ export const router = createBrowserRouter(
     {
       path: 'responses/:responseId/review',
       lazy: loadResponseReview,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'events/connect/:provider?',
+      lazy: loadEventsConnect,
       errorElement: <RouteErrorBoundary />,
     },
     {

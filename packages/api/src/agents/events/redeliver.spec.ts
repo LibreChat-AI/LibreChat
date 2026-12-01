@@ -5,10 +5,15 @@ import type { PullRequestFetch } from '~/pulls/shared';
 import type { RedeliverDeps, Rule } from './redeliver';
 import type { Attempt } from './github/app';
 import { createRedeliverer, pick } from './redeliver';
+import { createProviders } from './providers';
 
 const START = Date.UTC(2026, 10, 23, 12, 0, 0);
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
+/** Delivery ids the size GitHub issues, past `Number.MAX_SAFE_INTEGER`. */
+const BIG = '3857169343074795521';
+const BIG_NEXT = '3857169343074795523';
+const BIG_OK = '3857168887149756417';
 /** Text a reply or an exception carries that must never reach a log. */
 const MARKER = 'marker-9d2f41';
 const SECRET = 'whsec-example-0123456789abcdef';
@@ -47,8 +52,20 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 
 const RULE: Rule = { now: START, lookbackMs: 72 * HOUR, intervalMs: 15 * MINUTE, attempts: 3 };
 
-function attempt(row: Partial<Attempt> & { id: number }): Attempt {
-  return { guid: `guid-${row.id}`, at: START - HOUR, status: 503, again: false, ...row };
+function attempt(row: Partial<Omit<Attempt, 'id'>> & { id: number }): Attempt {
+  return {
+    guid: `guid-${row.id}`,
+    at: START - HOUR,
+    status: 503,
+    again: false,
+    ...row,
+    id: String(row.id),
+  };
+}
+
+/** `pick`, with the small ids these cases use read back as numbers. */
+function picked(items: Attempt[], rule: Rule): number[] {
+  return pick(items, rule).map(Number);
 }
 
 interface Options {
@@ -141,7 +158,7 @@ function setup(rows: Row[], options: Options = {}) {
   const job = createRedeliverer({
     getAppConfig,
     env,
-    fetch,
+    providers: createProviders({ fetch, now: () => time }),
     leads,
     canArm: options.canArm ?? (() => true),
     now: () => time,
@@ -180,17 +197,17 @@ afterEach(() => {
 
 describe('pick', () => {
   it('asks once for an event whose only attempt the receiver failed', () => {
-    expect(pick([attempt({ id: 1 })], RULE)).toEqual([1]);
+    expect(picked([attempt({ id: 1 })], RULE)).toEqual([1]);
   });
 
   it.each([500, 502, 503, 504, 0])('counts status %i as a failure of the receiver', (status) => {
-    expect(pick([attempt({ id: 1, status })], RULE)).toEqual([1]);
+    expect(picked([attempt({ id: 1, status })], RULE)).toEqual([1]);
   });
 
   it.each([200, 202, 301, 400, 401, 404, 413, 422])(
     'leaves an attempt answered %i alone',
     (status) => {
-      expect(pick([attempt({ id: 1, status })], RULE)).toEqual([]);
+      expect(picked([attempt({ id: 1, status })], RULE)).toEqual([]);
     },
   );
 
@@ -200,8 +217,8 @@ describe('pick', () => {
       attempt({ id: 2, guid: 'a', at: START - 2 * HOUR, status: 200, again: true }),
       attempt({ id: 3, guid: 'a', at: START - HOUR, status: 503, again: true }),
     ];
-    expect(pick(delivered, RULE)).toEqual([]);
-    expect(pick(delivered.slice(0, 2), RULE)).toEqual([]);
+    expect(picked(delivered, RULE)).toEqual([]);
+    expect(picked(delivered.slice(0, 2), RULE)).toEqual([]);
   });
 
   it('lets the newest attempt decide between a failure and a refusal', () => {
@@ -209,12 +226,12 @@ describe('pick', () => {
       attempt({ id: 1, guid: 'a', at: START - 2 * HOUR, status: 503 }),
       attempt({ id: 2, guid: 'a', at: START - HOUR, status: 401, again: true }),
     ];
-    expect(pick(refused, RULE)).toEqual([]);
+    expect(picked(refused, RULE)).toEqual([]);
     const failed = [
       attempt({ id: 3, guid: 'b', at: START - 2 * HOUR, status: 400 }),
       attempt({ id: 4, guid: 'b', at: START - HOUR, status: 503, again: true }),
     ];
-    expect(pick(failed, RULE)).toEqual([4]);
+    expect(picked(failed, RULE)).toEqual([4]);
   });
 
   it('asks for the newest attempt of an event, in whatever order they are listed', () => {
@@ -222,18 +239,18 @@ describe('pick', () => {
       attempt({ id: 2, guid: 'a', at: START - HOUR, again: true }),
       attempt({ id: 1, guid: 'a', at: START - 2 * HOUR }),
     ];
-    expect(pick(rows, RULE)).toEqual([2]);
-    expect(pick([...rows].reverse(), RULE)).toEqual([2]);
+    expect(picked(rows, RULE)).toEqual([2]);
+    expect(picked([...rows].reverse(), RULE)).toEqual([2]);
   });
 
   it('leaves an event older than the lookback alone', () => {
     const edge = START - RULE.lookbackMs;
-    expect(pick([attempt({ id: 1, at: edge })], RULE)).toEqual([1]);
-    expect(pick([attempt({ id: 2, at: edge - 1 })], RULE)).toEqual([]);
+    expect(picked([attempt({ id: 1, at: edge })], RULE)).toEqual([1]);
+    expect(picked([attempt({ id: 2, at: edge - 1 })], RULE)).toEqual([]);
   });
 
   it('leaves an event alone when its first attempt is not in the listing', () => {
-    expect(pick([attempt({ id: 2, guid: 'a', again: true })], RULE)).toEqual([]);
+    expect(picked([attempt({ id: 2, guid: 'a', again: true })], RULE)).toEqual([]);
   });
 
   it('stops asking for an event after the most attempts', () => {
@@ -241,9 +258,9 @@ describe('pick', () => {
       Array.from({ length: count + 1 }, (_, index) =>
         attempt({ id: index + 1, guid: 'a', at: START - (40 - index) * HOUR, again: index > 0 }),
       );
-    expect(pick(tries(2), RULE)).toEqual([3]);
-    expect(pick(tries(3), RULE)).toEqual([]);
-    expect(pick(tries(3), { ...RULE, attempts: 4 })).toEqual([4]);
+    expect(picked(tries(2), RULE)).toEqual([3]);
+    expect(picked(tries(3), RULE)).toEqual([]);
+    expect(picked(tries(3), { ...RULE, attempts: 4 })).toEqual([4]);
   });
 
   it('rests an event twice as long after each failed redelivery', () => {
@@ -253,10 +270,10 @@ describe('pick', () => {
         attempt({ id: index + 2, guid: 'a', at: START - ago - (count - 1 - index), again: true }),
       ),
     ];
-    expect(pick(tries(1, 30 * MINUTE - 1), RULE)).toEqual([]);
-    expect(pick(tries(1, 30 * MINUTE), RULE)).toEqual([2]);
-    expect(pick(tries(2, 60 * MINUTE - 1), RULE)).toEqual([]);
-    expect(pick(tries(2, 60 * MINUTE), RULE)).toEqual([3]);
+    expect(picked(tries(1, 30 * MINUTE - 1), RULE)).toEqual([]);
+    expect(picked(tries(1, 30 * MINUTE), RULE)).toEqual([2]);
+    expect(picked(tries(2, 60 * MINUTE - 1), RULE)).toEqual([]);
+    expect(picked(tries(2, 60 * MINUTE), RULE)).toEqual([3]);
   });
 
   it('answers the oldest event first', () => {
@@ -265,7 +282,55 @@ describe('pick', () => {
       attempt({ id: 1, at: START - 3 * HOUR }),
       attempt({ id: 2, at: START - 2 * HOUR }),
     ];
-    expect(pick(rows, RULE)).toEqual([1, 2, 3]);
+    expect(picked(rows, RULE)).toEqual([1, 2, 3]);
+  });
+
+  it('orders ids past 2^53 by their value, not their text', () => {
+    const at = START - HOUR;
+    const rows: Attempt[] = [
+      { id: BIG, guid: 'a', at, status: 503, again: false },
+      { id: '999', guid: 'b', at, status: 503, again: false },
+      { id: BIG_NEXT, guid: 'a', at, status: 503, again: true },
+    ];
+    expect(pick(rows, { ...RULE, intervalMs: 0 })).toEqual(['999', BIG_NEXT]);
+  });
+});
+
+describe('createRedeliverer with GitHub-sized delivery ids', () => {
+  /** GitHub's listing as it writes it: ids past `Number.MAX_SAFE_INTEGER`, unquoted. */
+  function listing(): Response {
+    const at = new Date(START - HOUR).toISOString();
+    const rows = [
+      `{"id":${BIG},"guid":"a","delivered_at":"${at}","redelivery":false,"status_code":503,"installation_id":4400}`,
+      `{"id":${BIG_OK},"guid":"b","delivered_at":"${at}","redelivery":false,"status_code":200,"installation_id":4400}`,
+    ];
+    return new Response(`[${rows.join(',')}]`, {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+
+  it('lists them and asks GitHub for the exact attempt it failed', async () => {
+    quiet();
+    const { job, calls } = setup([], {
+      answer: (call) => (call.method === 'GET' ? listing() : json({}, 202)),
+    });
+    await expect(job.pass()).resolves.toEqual({ asked: 1, end: 'done' });
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      'GET https://api.github.com/app/hook/deliveries?per_page=100',
+      `POST https://api.github.com/app/hook/deliveries/${BIG}/attempts`,
+    ]);
+    expect(Number(BIG).toString()).not.toBe(BIG);
+  });
+
+  it('does not ask for the same attempt again on the next pass', async () => {
+    quiet();
+    const { job, calls } = setup([], {
+      answer: (call) => (call.method === 'GET' ? listing() : json({}, 202)),
+    });
+    await job.pass();
+    await job.pass();
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
   });
 });
 
@@ -450,7 +515,9 @@ describe('createRedeliverer when GitHub will not answer', () => {
         limited ? json({ message: MARKER }, 429, { 'retry-after': '1800' }) : undefined,
     });
     await expect(job.pass()).resolves.toEqual({ asked: 0, end: 'limited' });
-    expect(warn).toHaveBeenCalledWith('[events] redelivery pass stopped', { code: 'limited' });
+    expect(warn).toHaveBeenCalledWith('[events] redelivery pass stopped: limited', {
+      code: 'limited',
+    });
     expect(calls).toHaveLength(1);
     limited = false;
     advance(15 * MINUTE);
@@ -491,7 +558,7 @@ describe('createRedeliverer when GitHub will not answer', () => {
     const { job, asked } = setup([...failed], { answer });
     await expect(job.pass()).resolves.toEqual({ asked: 0, end: code });
     expect(asked()).toEqual([]);
-    expect(warn).toHaveBeenCalledWith('[events] redelivery pass stopped', { code });
+    expect(warn).toHaveBeenCalledWith(`[events] redelivery pass stopped: ${code}`, { code });
     expect(error).not.toHaveBeenCalled();
     expect(text()).not.toContain(MARKER);
   });
@@ -559,7 +626,7 @@ describe('createRedeliverer on replicas', () => {
     const deps: RedeliverDeps = {
       getAppConfig: async () => config,
       env,
-      fetch: async () => json([]),
+      providers: createProviders({ fetch: async () => json([]) }),
       leads,
     };
     try {

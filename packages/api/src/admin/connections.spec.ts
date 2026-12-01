@@ -8,7 +8,9 @@ import { logger, tenantStorage, createConnections } from '@librechat/data-schema
 import type { RecordAuditEntryInput, Connections, IUser } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { EventsConfigSource } from '~/agents/events/settings';
+import type { Described } from '~/agents/events/providers';
 import type { AdminConnectionDeps } from './connections';
+import type { Install } from '~/agents/events/provider';
 import type { PullRequestFetch } from '~/pulls/shared';
 import { createAdminConnectionHandlers, INGRESS_PATH } from './connections';
 
@@ -74,7 +76,11 @@ function json(body: unknown, status = 200): globalThis.Response {
  * redeems the admin's code, and the installations that admin can access (`mine`), a hundred to
  * a page.
  */
-function gitHub(installations: Record<number, unknown> = {}, mine: number[] = [INSTALLATION]) {
+function gitHub(
+  installations: Record<number, unknown> = {},
+  mine: number[] = [INSTALLATION],
+  role = 'admin',
+) {
   return (url: string): globalThis.Response => {
     const parsed = new URL(url);
     const path = parsed.pathname;
@@ -82,10 +88,19 @@ function gitHub(installations: Record<number, unknown> = {}, mine: number[] = [I
     if (path === '/login/oauth/access_token') {
       return json({ access_token: USER_TOKEN, token_type: 'bearer' });
     }
+    if (path === '/user/memberships/orgs/example-org') {
+      return json({ state: 'active', role, organization: { id: 9001 } });
+    }
     if (path === '/user/installations') {
       const page = Number(parsed.searchParams.get('page'));
       const ids = mine.slice((page - 1) * 100, page * 100);
-      return json({ total_count: mine.length, installations: ids.map((id) => ({ id })) });
+      return json({
+        total_count: mine.length,
+        installations: ids.map((id) => ({
+          id,
+          account: { id: 9001, type: 'Organization', login: 'example-org' },
+        })),
+      });
     }
     const found = /^\/app\/installations\/(\d+)$/.exec(path);
     const installation = found ? installations[Number(found[1])] : undefined;
@@ -431,6 +446,18 @@ describe('listing, suspending and removing', () => {
       connections: [],
       ingress: `https://chat.example.com${INGRESS_PATH}`,
       configured: true,
+      providers: [
+        {
+          provider: 'github',
+          configured: true,
+          ingress: `https://chat.example.com${INGRESS_PATH}`,
+        },
+        {
+          provider: 'linear',
+          configured: false,
+          ingress: 'https://chat.example.com/api/agents/events/in/linear',
+        },
+      ],
     });
     res = await request(build()).get('/connections').set('x-tenant', STRANGER);
     expect(res.body.connections).toEqual([
@@ -521,6 +548,14 @@ describe("GitHub's proof that the admin can access the installation", () => {
     expect(await stored()).toHaveLength(0);
     expect(audit).not.toHaveBeenCalled();
     expect(calls).not.toContain(`https://api.github.com/app/installations/${INSTALLATION}`);
+  });
+
+  it('denies binding when the GitHub account is only an organization member', async () => {
+    github.mockImplementation(gitHub({ [INSTALLATION]: installed() }, [INSTALLATION], 'member'));
+    const res = await bindWith(build());
+    expect(res.status).toBe(403);
+    expect(await stored()).toHaveLength(0);
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it('redeems the code on the app host and asks as that account, page by page', async () => {
@@ -776,5 +811,65 @@ describe('disclosure', () => {
     } finally {
       spies.forEach((spy) => spy.mockRestore());
     }
+  });
+});
+
+describe("a provider of the caller's own listing", () => {
+  /** A provider that is not GitHub, connected by an install and its callback as GitHub is. */
+  const hook = (): Described =>
+    ({
+      name: 'hook',
+      title: 'Hook',
+      entries: {},
+      callback: () => null,
+      verify: () => ({ ok: false, error: { code: 'signature', reason: 'missing' } }),
+      read: () => ({ ok: false, error: { code: 'ignored', reason: 'event' } }),
+      parse: () => ({ ok: false, error: { code: 'ignored', reason: 'event' } }),
+    }) as unknown as Described;
+
+  it("asks that provider for the links, and words its refusal with the provider's name", async () => {
+    const start = jest.fn<ReturnType<Install['start']>, Parameters<Install['start']>>(async () => ({
+      ok: false,
+      error: { code: 'limited', retryAfterMs: 4000 },
+    }));
+    const setup: Install = { kind: 'install', start, claim: jest.fn() };
+    const app = build({
+      providers: { all: [hook()], get: () => ({ admit: () => null, setup }) },
+    });
+    const res = await request(app).post('/connections/install');
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({
+      error: 'Hook is limiting requests',
+      code: 'CONNECTION_GITHUB_UNAVAILABLE',
+    });
+    expect(res.headers['retry-after']).toBe('4');
+    // The state is this deployment's to sign, whoever the provider is.
+    const state = start.mock.calls[0][0];
+    expect(
+      jwt.verify(state, SECRET, {
+        audience: 'agent-events-install',
+        clockTimestamp: Math.floor(time / 1000),
+      }),
+    ).toEqual(expect.objectContaining({ sub: ADMIN, tenant: TENANT }));
+    expect(calls).toHaveLength(0);
+  });
+
+  it('has nothing to set up while that provider cannot be connected to', async () => {
+    const app = build({ providers: { all: [hook()], get: () => ({ admit: () => null }) } });
+    const res = await request(app).post('/connections/install');
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CONNECTION_NOT_CONFIGURED');
+    const list = await request(app).get('/connections');
+    expect(list.body.configured).toBe(false);
+  });
+
+  it('has nothing to set up when no listed provider is connected by a callback', async () => {
+    const app = build({ providers: { all: [], get: () => undefined } });
+    expect((await request(app).post('/connections/install')).status).toBe(409);
+    const bound = await request(app)
+      .post('/connections')
+      .send({ installation: INSTALLATION, state: 'x.y.z', code: CODE });
+    expect(bound.status).toBe(400);
+    expect(calls).toHaveLength(0);
   });
 });

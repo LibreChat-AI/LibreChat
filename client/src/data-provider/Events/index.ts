@@ -1,9 +1,21 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
 import type {
+  EventSourceCreateRequest,
+  ConnectionBindRequest,
+  DeadLetterParams,
+  InstallProvider,
+  EventSources,
+  AdminConnection,
+  DeadLetterPage,
+  ConnectionStatus,
+  EventSetupAccess,
+  AdminConnections,
+  ConnectionUsage,
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
   SubscriptionsResponse,
+  SubscriptionActors,
   ConnectionChoice,
   ConfirmRunGrant,
   SubscriptionRun,
@@ -11,6 +23,7 @@ import type {
   RunGrantView,
   ListedWatch,
 } from 'librechat-data-provider';
+import type { QueryClient } from '@tanstack/react-query';
 
 /** The caller's event subscriptions on one agent. Idle until the agent is saved. */
 export function useEventSubscriptions(agentId?: string) {
@@ -44,13 +57,44 @@ export function useEventsRecorded(agentId?: string): boolean {
   return data !== false;
 }
 
-/** The latest runs of one subscription, the latest first. */
+/**
+ * The rules for who may start a run that this deployment can hold an event to, read from the
+ * same answer as the list. Undefined until that answer is in, and from a server that does not
+ * say: every rule is then taken as decided, as it was before the server said.
+ */
+export function useEventActors(agentId?: string): readonly SubscriptionActors[] | undefined {
+  const { data } = useQuery<SubscriptionsResponse, unknown, SubscriptionActors[] | undefined>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.actors,
+    },
+  );
+  return data;
+}
+
+/**
+ * The latest runs of one subscription, the latest first. Read again whenever a card mounts and
+ * on window focus: a run starts and ends on the server, so a cached answer may be a run behind.
+ */
 export function useEventRuns(id: string, limit = 1) {
   return useQuery<SubscriptionRun[]>(
     [QueryKeys.agentEventSubscriptionRuns, id, limit],
     () => dataService.getAgentEventSubscriptionRuns(id, limit).then((res) => res.runs),
-    { retry: false, refetchOnWindowFocus: true },
+    { retry: false, refetchOnWindowFocus: true, refetchOnMount: 'always' },
   );
+}
+
+/**
+ * Marks every subscription's runs as out of date, so the cards on screen read theirs again and
+ * the rest read on their next mount. Called where the client learns a run moved on: a turn the
+ * server started was found or drawn, or a turn settled. Costs no request while no card shows.
+ */
+export function staleEventRuns(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionRuns]);
 }
 
 /** The connections of the caller's tenant a subscription can listen to. */
@@ -70,6 +114,8 @@ export function useEventSubscriptionMutations(agentId?: string) {
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant]);
     // Whether a watch is live or paused follows its subscription, so every conversation's list is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventWatches]);
+    // An edit can end a run that was waiting, so the cards' last-run lines are read again.
+    staleEventRuns(queryClient);
   };
   const create = useMutation(
     [MutationKeys.createAgentEventSubscription],
@@ -103,6 +149,8 @@ export function useEventGrantMutations(id: string) {
   const queryClient = useQueryClient();
   const refresh = () => {
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant, id]);
+    // Tool access given or taken back decides how a waiting or later run ends.
+    void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionRuns, id]);
   };
   const confirm = useMutation(
     [MutationKeys.confirmAgentEventSubscriptionGrant, id],
@@ -137,4 +185,184 @@ export function useStopWatch(conversationId?: string) {
       },
     },
   );
+}
+
+/**
+ * The caller's event grants. They only decide what is shown: every setup request is checked
+ * again where it is served. Kept for the session, as a grant changes rarely.
+ */
+export function useEventSetupAccess(enabled = true) {
+  return useQuery<EventSetupAccess>(
+    [QueryKeys.agentEventSetupAccess],
+    () => dataService.getAgentEventSetupAccess(),
+    { enabled, retry: false, refetchOnWindowFocus: false, staleTime: 5 * 60 * 1000 },
+  );
+}
+
+/** The tenant's connections as whoever sets events up sees them. Needs `read:events`. */
+export function useEventSetupConnections(enabled = true) {
+  return useQuery<AdminConnections>(
+    [QueryKeys.agentEventSetupConnections],
+    () => dataService.getAgentEventSetupConnections(),
+    { enabled, retry: false, refetchOnWindowFocus: true },
+  );
+}
+
+/** What a connection's removal would stop, read when the question is asked. */
+export function useEventConnectionUsage(id: string, enabled = true) {
+  return useQuery<ConnectionUsage>(
+    [QueryKeys.agentEventConnectionUsage, id],
+    () => dataService.getAgentEventConnectionUsage(id),
+    { enabled, retry: false, refetchOnWindowFocus: false, staleTime: 0 },
+  );
+}
+
+/** Everything a change to a connection can make stale. */
+function refreshConnections(queryClient: QueryClient) {
+  void queryClient.invalidateQueries([QueryKeys.agentEventSetupConnections]);
+  void queryClient.invalidateQueries([QueryKeys.agentEventSources]);
+  // The picker in the Events panel, and what each subscription and watch can still do.
+  void queryClient.invalidateQueries([QueryKeys.agentEventConnections]);
+  void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions]);
+  void queryClient.invalidateQueries([QueryKeys.agentEventWatches]);
+  void queryClient.invalidateQueries([QueryKeys.agentEventConnectionUsage]);
+}
+
+/**
+ * Binds the installation a provider's callback named. The callback carries a code that can be
+ * redeemed once, so the post is held as a query: one request per callback however often its
+ * view mounts, the answer kept for a view that mounts again, and sent again only when asked.
+ * `id` names the callback without holding anything from it.
+ */
+export function useEventBind(payload: ConnectionBindRequest | undefined, id: number) {
+  const queryClient = useQueryClient();
+  return useQuery<AdminConnection>(
+    [QueryKeys.agentEventConnectionBind, id, payload?.provider, payload?.installation],
+    async () => {
+      if (payload == null) {
+        throw new Error('no callback to bind');
+      }
+      try {
+        return await dataService.bindAgentEventConnection(payload);
+      } finally {
+        refreshConnections(queryClient);
+      }
+    },
+    {
+      enabled: payload != null,
+      retry: false,
+      retryOnMount: false,
+      staleTime: Infinity,
+      cacheTime: Infinity,
+      refetchOnMount: false,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+    },
+  );
+}
+
+export function useEventSetupMutations() {
+  const queryClient = useQueryClient();
+  const refresh = () => refreshConnections(queryClient);
+  const install = useMutation([MutationKeys.startAgentEventInstall], (provider: InstallProvider) =>
+    dataService.startAgentEventInstall({ provider }),
+  );
+  const mark = useMutation(
+    [MutationKeys.markAgentEventConnection],
+    ({ id, status }: { id: string; status: ConnectionStatus }) =>
+      dataService.markAgentEventConnection(id, { status }),
+    { onSettled: refresh },
+  );
+  const remove = useMutation(
+    [MutationKeys.removeAgentEventConnection],
+    (id: string) => dataService.removeAgentEventConnection(id),
+    { onSettled: refresh },
+  );
+  return { install, mark, remove };
+}
+
+/** The tenant's webhook sources. None of them carries a secret. Needs `read:events`. */
+export function useEventSources(enabled = true) {
+  return useQuery<EventSources>(
+    [QueryKeys.agentEventSources],
+    () => dataService.getAgentEventSources(),
+    {
+      enabled,
+      retry: false,
+      refetchOnWindowFocus: true,
+    },
+  );
+}
+
+/** The mutations whose answers hold a source's secret. */
+const SECRET_KEYS = [MutationKeys.createAgentEventSource, MutationKeys.rotateAgentEventSource];
+
+/**
+ * Adding a source and rotating its secret answer with the secret, the one time it is shown.
+ * `forget` drops both answers from the page and from the mutation cache at once: a reset
+ * alone only lets go of the component's hold, and the cache would keep the answer while the
+ * component lives. Nothing outlives the component that showed it either (`cacheTime: 0`).
+ */
+export function useEventSourceMutations() {
+  const queryClient = useQueryClient();
+  const refresh = () => refreshConnections(queryClient);
+  const once = { onSettled: refresh, cacheTime: 0 };
+  const create = useMutation(
+    [MutationKeys.createAgentEventSource],
+    (payload: EventSourceCreateRequest) => dataService.createAgentEventSource(payload),
+    once,
+  );
+  const rotate = useMutation(
+    [MutationKeys.rotateAgentEventSource],
+    (id: string) => dataService.rotateAgentEventSource(id),
+    once,
+  );
+  const retire = useMutation(
+    [MutationKeys.retireAgentEventSource],
+    (id: string) => dataService.retireAgentEventSource(id),
+    { onSettled: refresh },
+  );
+  const remove = useMutation(
+    [MutationKeys.removeAgentEventSource],
+    (id: string) => dataService.removeAgentEventSource(id),
+    { onSettled: refresh },
+  );
+  const forget = () => {
+    create.reset();
+    rotate.reset();
+    const cache = queryClient.getMutationCache();
+    for (const key of SECRET_KEYS) {
+      for (const held of cache.findAll({ mutationKey: [key], exact: true })) {
+        if (held.state.status !== 'loading') cache.remove(held);
+      }
+    }
+  };
+  return { create, rotate, retire, remove, forget };
+}
+
+/** The tenant's dead letters, a page at a time. Needs `read:events`. */
+export function useEventDeadLetters(params: DeadLetterParams, enabled = true) {
+  return useQuery<DeadLetterPage>(
+    [QueryKeys.agentEventDeadLetters, params.limit, params.offset],
+    () => dataService.getAgentEventDeadLetters(params),
+    { enabled, retry: false, refetchOnWindowFocus: true, keepPreviousData: true },
+  );
+}
+
+export function useEventDeadLetterMutations() {
+  const queryClient = useQueryClient();
+  const refresh = () => {
+    void queryClient.invalidateQueries([QueryKeys.agentEventDeadLetters]);
+  };
+  const requeue = useMutation(
+    [MutationKeys.requeueAgentEventDeadLetter],
+    (id: string) => dataService.requeueAgentEventDeadLetter(id),
+    { onSettled: refresh },
+  );
+  const dismiss = useMutation(
+    [MutationKeys.dismissAgentEventDeadLetter],
+    (id: string) => dataService.dismissAgentEventDeadLetter(id),
+    { onSettled: refresh },
+  );
+  return { requeue, dismiss };
 }

@@ -9,6 +9,7 @@ export interface ISharedLink extends Document {
   messages?: Types.ObjectId[];
   shareId?: string;
   targetMessageId?: string;
+  fixedMessageSet?: boolean;
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -64,6 +65,7 @@ const shareSchema: Schema<ISharedLink> = new Schema(
       type: String,
       index: true,
     },
+    fixedMessageSet: Boolean,
     targetMessageId: {
       type: String,
       required: false,
