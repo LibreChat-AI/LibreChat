@@ -23,7 +23,7 @@ import {
 } from '../events.helpers';
 import { getAccessToken, sendMessageAndWaitForCompletion } from '../helpers';
 
-/** Every delivery queued for the subscription has fired, run and ended. */
+/** Every delivery queued for the subscription has fired and its turn was admitted; the turn itself may still be running. */
 async function drained(subscriptionId: string) {
   await expect
     .poll(() => pendingDeliveries(subscriptionId), {
@@ -157,9 +157,13 @@ test.describe('agent events that start runs', () => {
     const after = await conversationIds(staged.userId);
     expect(after).toHaveLength(conversations.length + 1);
     const started = after.filter((id) => !conversations.includes(id))[0];
-    expect(await latestRuns(request, token, subscription.id)).toEqual([
-      expect.objectContaining({ status: 'success' }),
-    ]);
+    /** A delivery is done once its turn is admitted; the run row settles when the turn ends. */
+    await expect
+      .poll(async () => (await latestRuns(request, token, subscription.id)).map((r) => r.status), {
+        timeout: 60_000,
+        intervals: [250, 500, 1000],
+      })
+      .toEqual(['success']);
     await page.goto(`/c/${encodeURIComponent(started)}`);
     await expect(page.getByText(`3 events on ${REPO}#50`, { exact: true })).toBeAttached();
     await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(1);
