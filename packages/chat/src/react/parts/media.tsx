@@ -69,7 +69,7 @@ export function ConversationFilesProvider({
 }: {
   messages: ReadonlyArray<TMessage> | null | undefined;
   children: ReactNode;
-}) {
+}): ReactNode {
   const stable = useRef<ReadonlyMap<string, TAttachment> | null>(null);
   const value = useMemo(() => {
     const next = buildConversationFilesByName(messages);
