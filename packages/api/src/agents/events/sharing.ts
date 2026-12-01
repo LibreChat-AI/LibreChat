@@ -60,8 +60,12 @@ export interface ConnectionSharingDeps {
   }) => Promise<Map<string, number>>;
   /** Users' display names by id, for the owners a list shows. */
   names?: (ids: string[]) => Promise<Map<string, string>>;
-  /** The connections nobody owns yet, of every tenant, or of these ids only. */
+  /** The connections never adopted yet, of every tenant, or of these ids only. */
   unowned: (resourceIds?: string[]) => Promise<Unowned[]>;
+  /** Marks connections adopted, once their grants are written; never cleared. */
+  adopted: (resourceIds: string[]) => Promise<void>;
+  /** The user each connection's current owner entry names, by resource id. */
+  owners: (resourceIds: string[]) => Promise<Map<string, string>>;
   /** How long a yes is reused, in seconds; 0 asks every time. Default 60. */
   ttlSeconds?: () => Promise<number | undefined>;
   now?: () => number;
@@ -144,6 +148,9 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
         ),
       );
     await Promise.all(writes);
+    // Marked only once the grants are written: a crash between them leaves it to be adopted
+    // again, which writes the same entries. Once marked, losing its owner never re-shares it.
+    await deps.adopted([item.resourceId]);
   }
 
   async function adopt(connection: Pick<Connection, 'resourceId' | 'createdBy'>): Promise<void> {
@@ -221,8 +228,7 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
       connection.resourceId ? [connection.resourceId] : [],
     );
     const capability = ResourceCapabilityMap[ResourceType.EVENT_CONNECTION];
-    const owners = [...new Set(connections.map((connection) => connection.createdBy))];
-    const [manager, bits, names] = await Promise.all([
+    const [manager, bits, owners] = await Promise.all([
       deps.hasCapability(user, capability).catch(() => false),
       ids.length > 0 && deps.permissionsMap
         ? deps.permissionsMap({
@@ -232,16 +238,23 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
             resourceIds: ids,
           })
         : Promise.resolve(new Map<string, number>()),
-      deps.names ? deps.names(owners).catch(() => new Map<string, string>()) : new Map(),
+      deps.owners(ids),
     ]);
+    const names =
+      deps.names && owners.size > 0
+        ? await deps.names([...new Set(owners.values())]).catch(() => new Map<string, string>())
+        : new Map<string, string>();
     return connections.map((connection) => {
       if (!connection.resourceId) return null;
       const permissions = manager ? ALL : (bits.get(connection.resourceId) ?? 0);
       if ((permissions & PermissionBits.VIEW) === 0) return null;
-      const name = names.get(connection.createdBy);
+      // The owner is whoever the ACL says owns it now, which a transfer changes; none is named
+      // for a connection its owner was deleted from.
+      const owner = owners.get(connection.resourceId);
+      const name = owner != null ? names.get(owner) : undefined;
       return {
         resourceId: connection.resourceId,
-        owner: { id: connection.createdBy, ...(name != null && { name }) },
+        ...(owner != null && { owner: { id: owner, ...(name != null && { name }) } }),
         permissions,
       };
     });

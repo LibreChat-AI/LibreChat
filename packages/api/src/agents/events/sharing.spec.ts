@@ -38,7 +38,6 @@ function harness(options: { unowned?: Unowned[]; manager?: boolean; ttl?: number
       const entry = { type, id, resource, bits, tenant: getTenantId() };
       if (at >= 0) entries[at] = entry;
       else entries.push(entry);
-      if (bits & PermissionBits.SHARE) unowned = unowned.filter((u) => u.resourceId !== resource);
       return entry;
     }),
     checkPermission: jest.fn(async ({ userId, resourceId, requiredPermission }) =>
@@ -62,6 +61,20 @@ function harness(options: { unowned?: Unowned[]; manager?: boolean; ttl?: number
     unowned: jest.fn(async (ids?: string[]) =>
       ids ? unowned.filter((u) => ids.includes(u.resourceId)) : [...unowned],
     ),
+    adopted: jest.fn(async (ids: string[]) => {
+      unowned = unowned.filter((u) => !ids.includes(u.resourceId));
+    }),
+    owners: jest.fn(async (ids: string[]) => {
+      const found = new Map<string, string>();
+      for (const e of entries)
+        if (
+          ids.includes(e.resource) &&
+          e.type === PrincipalType.USER &&
+          e.bits & PermissionBits.SHARE
+        )
+          found.set(e.resource, e.id as string);
+      return found;
+    }),
     ttlSeconds: async () => options.ttl,
     now: () => clock,
   };
@@ -73,6 +86,11 @@ function harness(options: { unowned?: Unowned[]; manager?: boolean; ttl?: number
     revokePublic: () => {
       const at = entries.findIndex((e) => e.type === PrincipalType.PUBLIC);
       if (at >= 0) entries.splice(at, 1);
+    },
+    /** Every entry a user holds goes, as deleting the user does. */
+    deleteUser: (id: string) => {
+      for (let at = entries.length - 1; at >= 0; at--)
+        if (entries[at].id === id) entries.splice(at, 1);
     },
   };
 }
@@ -91,6 +109,17 @@ describe('connection sharing', () => {
     );
     // Every grant asks for one entry per principal, so concurrent adoptions write one each.
     for (const call of (h.deps.grantPermission as jest.Mock).mock.calls) expect(call[9]).toBe(true);
+    expect(h.deps.adopted).toHaveBeenCalledWith([RESOURCE]);
+  });
+
+  it('never shares a narrowed connection out again once its owner is deleted', async () => {
+    const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
+    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    h.revokePublic();
+    h.deleteUser(OWNER);
+    expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(false);
+    expect(await h.sharing.migrate()).toBe(0);
+    expect(h.entries).toEqual([]);
   });
 
   it('leaves an owned connection as its owner shared it', async () => {
@@ -177,6 +206,24 @@ describe('connection sharing', () => {
       { resourceId: RESOURCE, owner: { id: OWNER, name: 'Owner Name' }, permissions: 15 },
     ]);
     expect(await h.sharing.describe(listed, user(OTHER))).toEqual([null]);
+  });
+
+  it('names the owner the ACL holds now, not who made it', async () => {
+    const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
+    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.deps.grantPermission(
+      PrincipalType.USER,
+      OTHER,
+      ResourceType.EVENT_CONNECTION,
+      RESOURCE,
+      15,
+    );
+    h.deleteUser(OWNER);
+    const [entry] = await h.sharing.describe(
+      [{ resourceId: RESOURCE, createdBy: OWNER }],
+      user(OTHER),
+    );
+    expect(entry?.owner).toEqual({ id: OTHER });
   });
 
   it('describes every connection with every bit for whoever manages events', async () => {

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   ResourceType,
+  PrincipalType,
   PermissionBits,
   webhookSecretSchema,
   connectionNameSchema,
@@ -130,13 +131,18 @@ export type Connections = {
   /** The caller's connections, newest first. */
   list: () => Promise<Connection[]>;
   /**
-   * Every tenant's connections that nobody owns in the access control list yet, with who made
-   * each: those bound before connections were shared credentials. For the startup migration
-   * that gives each its owner, so it reads across tenants.
+   * Every tenant's connections never given an owner yet, with who made each: those bound
+   * before connections were shared credentials, or by a replica on an earlier release. It
+   * reads across tenants, for the migration that adopts them. Adoption is the connection's own
+   * mark, not its ACL, so one whose owner is deleted later is not adopted, and shared, again.
    */
   unowned: (
     resourceIds?: string[],
   ) => Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>>;
+  /** Marks connections adopted: their first owner and tenant share are written. */
+  adopted: (resourceIds: string[]) => Promise<void>;
+  /** The user each connection's current owner ACL entry names, by resource id, where one does. */
+  owners: (resourceIds: string[]) => Promise<Map<string, string>>;
   /**
    * The connection a ref names, whichever tenant holds it, or `null` when none does. This
    * is how a delivery's tenant is found, so it is for trusted callers only: an id taken from
@@ -327,25 +333,51 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
   ): Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>> {
     if (resourceIds?.length === 0) return [];
     return runAsSystem(async () => {
-      const filter = resourceIds ? { _id: { $in: resourceIds } } : {};
+      const filter = {
+        adoptedAt: { $exists: false },
+        ...(resourceIds && { _id: { $in: resourceIds } }),
+      };
       const rows = await Model.find(filter, { _id: 1, createdBy: 1, tenantId: 1 }).lean<
         Array<{ _id: unknown; createdBy: string; tenantId?: string | null }>
       >();
-      if (rows.length === 0) return [];
-      const owned = await createAclEntryModel(mongoose).distinct('resourceId', {
-        resourceType: ResourceType.EVENT_CONNECTION,
-        resourceId: { $in: rows.map((row) => row._id) },
-        permBits: { $in: permissionBitSupersets(PermissionBits.SHARE) },
-      });
-      const held = new Set(owned.map(String));
-      return rows
-        .filter((row) => !held.has(String(row._id)))
-        .map((row) => ({
-          resourceId: String(row._id),
-          createdBy: row.createdBy,
-          ...(row.tenantId != null && { tenantId: row.tenantId }),
-        }));
+      return rows.map((row) => ({
+        resourceId: String(row._id),
+        createdBy: row.createdBy,
+        ...(row.tenantId != null && { tenantId: row.tenantId }),
+      }));
     });
+  }
+
+  async function adopted(resourceIds: string[]): Promise<void> {
+    if (resourceIds.length === 0) return;
+    await runAsSystem(async () =>
+      Model.updateMany(
+        { _id: { $in: resourceIds }, adoptedAt: { $exists: false } },
+        { $set: { adoptedAt: new Date() } },
+      ),
+    );
+  }
+
+  async function owners(resourceIds: string[]): Promise<Map<string, string>> {
+    if (resourceIds.length === 0) return new Map();
+    const entries = await createAclEntryModel(mongoose)
+      .find(
+        {
+          resourceType: ResourceType.EVENT_CONNECTION,
+          resourceId: { $in: resourceIds },
+          principalType: PrincipalType.USER,
+          permBits: { $in: permissionBitSupersets(PermissionBits.SHARE) },
+        },
+        { resourceId: 1, principalId: 1 },
+      )
+      .sort({ grantedAt: 1 })
+      .lean<Array<{ resourceId: unknown; principalId: unknown }>>();
+    const found = new Map<string, string>();
+    for (const entry of entries) {
+      const id = String(entry.resourceId);
+      if (!found.has(id)) found.set(id, String(entry.principalId));
+    }
+    return found;
   }
 
   async function resolve(ref: ConnectionRef): Promise<Connection | null> {
@@ -638,6 +670,8 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     get,
     list,
     unowned,
+    adopted,
+    owners,
     resolve,
     mark,
     remove,

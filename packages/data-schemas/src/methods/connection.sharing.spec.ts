@@ -74,7 +74,7 @@ beforeEach(async () => {
   });
 });
 
-describe('connections nobody owns', () => {
+describe('connections as shared credentials', () => {
   it('names its ACL resource on every read', async () => {
     const connection = await bound('tenant-a', '1');
     expect(connection.resourceId).toMatch(/^[a-f0-9]{24}$/);
@@ -82,10 +82,10 @@ describe('connections nobody owns', () => {
     expect(listed[0].resourceId).toBe(connection.resourceId);
   });
 
-  it('lists every tenant’s unowned connections with who made each, and not owned ones', async () => {
+  it('lists every tenant’s connections never adopted, and no adopted one', async () => {
     const a = await bound('tenant-a', '1');
     const b = await bound('tenant-b', '2');
-    await grant('tenant-a', a.resourceId!, PrincipalType.USER, 15);
+    await connections.adopted([a.resourceId!]);
     expect(await connections.unowned()).toEqual([
       { resourceId: b.resourceId, createdBy: OWNER, tenantId: 'tenant-b' },
     ]);
@@ -93,10 +93,21 @@ describe('connections nobody owns', () => {
     expect(await connections.unowned([])).toEqual([]);
   });
 
-  it('counts only an owner entry as owned: a public one alone leaves it unowned', async () => {
+  it('keeps an adopted connection adopted when its owner entries are all gone', async () => {
     const a = await bound('tenant-a', '1');
-    await grant('tenant-a', a.resourceId!, PrincipalType.PUBLIC, 1);
-    expect(await connections.unowned()).toHaveLength(1);
+    await grant('tenant-a', a.resourceId!, PrincipalType.USER, 15);
+    await connections.adopted([a.resourceId!]);
+    await runAsSystem(async () => mongoose.connection.db?.collection('aclentries').deleteMany({}));
+    expect(await connections.unowned()).toEqual([]);
+  });
+
+  it('names the user who owns each connection now, and none where nobody does', async () => {
+    const a = await bound('tenant-a', '1');
+    const b = await bound('tenant-a', '2');
+    await grant('tenant-a', a.resourceId!, PrincipalType.USER, 15);
+    await grant('tenant-a', b.resourceId!, PrincipalType.PUBLIC, 1);
+    const owners = await as('tenant-a', () => connections.owners([a.resourceId!, b.resourceId!]));
+    expect(owners).toEqual(new Map([[a.resourceId, OWNER]]));
   });
 
   it('writes one ACL entry when several replicas grant the same at once', async () => {
@@ -115,6 +126,5 @@ describe('connections nobody owns', () => {
     );
     expect(entries).toHaveLength(2);
     expect(entries?.every((entry) => entry.tenantId === 'tenant-a')).toBe(true);
-    expect(await connections.unowned()).toEqual([]);
   });
 });

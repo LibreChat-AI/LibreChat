@@ -20,6 +20,7 @@ import type { TranslationKeys } from '~/hooks';
 import { useEventSourceMutations, useEventSources } from '~/data-provider/Events';
 import { setupErrorLabel } from './errors';
 import { rowActionClasses } from '~/utils';
+import Share, { Owner } from './Share';
 import { useLocalize } from '~/hooks';
 import Remove from './Remove';
 
@@ -321,11 +322,11 @@ function Row({
       className="group hover:bg-surface-secondary flex flex-col gap-1 rounded-lg px-2 py-1.5"
     >
       <div className="flex items-center gap-2">
-        <span
-          className="text-text-primary min-w-0 flex-1 truncate text-sm font-medium"
-          title={source.name}
-        >
-          {source.name}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-text-primary truncate text-sm font-medium" title={source.name}>
+            {source.name}
+          </span>
+          <Owner access={source.access} />
         </span>
         {source.rotating && <Chip tone="warning">{localize('com_ui_events_source_rotating')}</Chip>}
         <Chip tone={active ? 'success' : 'warning'}>
@@ -333,6 +334,7 @@ function Row({
             active ? 'com_ui_events_connection_active' : 'com_ui_events_connection_suspended',
           )}
         </Chip>
+        <Share access={source.access} name={source.name} canManage={canManage} />
         {canManage && (
           <DropdownPopup
             portal={true}

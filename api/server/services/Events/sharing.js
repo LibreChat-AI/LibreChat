@@ -19,13 +19,10 @@ module.exports = createConnectionSharing({
   checkPermission,
   hasCapability,
   permissionsMap: getResourcePermissionsMap,
-  names: async (ids) => {
-    const valid = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
-    if (valid.length === 0) return new Map();
-    const users = await db.findUsers({ _id: { $in: valid } }, 'name username');
-    return new Map(users.map((user) => [String(user._id), user.name || user.username]));
-  },
+  names: db.getUserNames,
   unowned: connections.unowned,
+  adopted: connections.adopted,
+  owners: connections.owners,
   ttlSeconds: async () =>
     (await getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events?.connections
       ?.accessTtlSeconds,

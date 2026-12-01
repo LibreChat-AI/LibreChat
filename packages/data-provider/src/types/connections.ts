@@ -249,6 +249,8 @@ export interface EventSource {
   /** True while it holds two secrets, so the older one can be retired. */
   rotating: boolean;
   createdBy: string;
+  /** Who owns it and what the caller may do with it. Absent from an older server. */
+  access?: ConnectionAccess;
 }
 
 export interface EventSources {

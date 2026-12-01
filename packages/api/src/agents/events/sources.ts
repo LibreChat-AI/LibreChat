@@ -208,9 +208,13 @@ export function createSourceHandlers(deps: SourceHandlersDeps): {
             },
           )
         : null;
-    const listed = access ? stored.filter((_, i) => access[i] != null) : stored;
+    const listed = stored.flatMap((entry, i) => {
+      if (!access) return [view(entry.connection, entry.held)];
+      const shared = access[i];
+      return shared ? [{ ...view(entry.connection, entry.held), access: shared }] : [];
+    });
     const body: EventSources = {
-      sources: listed.map(({ connection, held }) => view(connection, held)),
+      sources: listed,
       configured: made != null,
       ...(made != null && { limit: made.limit }),
     };
