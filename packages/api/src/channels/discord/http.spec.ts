@@ -403,6 +403,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
           openidIssuer: 'https://id.example',
           expiresAt: Date.now() + 60000,
         };
+      const before = Date.now();
       const res = await authorize(base + '/connect')
         .set('Cookie', 'token_provider=openid; refreshToken=idp')
         .send({ applicationId });
@@ -413,11 +414,9 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       } else if (kind === 'cookie-only') {
         expect(res.status).toBe(409);
         expect(res.body.error.code).toBe('reauthenticate');
-        const login = new URL(res.body.error.url);
-        expect(login.pathname).toBe('/login');
-        expect(login.searchParams.get('redirect_to')).toBe(
-          '/channels/discord/install?applicationId=' + applicationId,
-        );
+        expect(res.body.error.expiresAt).toBeGreaterThanOrEqual(before + 60000);
+        expect(res.body.error.expiresAt).toBeLessThanOrEqual(Date.now() + 60000);
+        expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
       } else expect(res.status).toBe(403);
     },
   );
@@ -458,6 +457,41 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     const complete = await callback(first.state, jar).expect(302);
     expect(complete.headers.location).toContain('/oauth/success');
     expect(cookies(complete).join()).not.toContain(second.body.flowId);
+  });
+
+  it.each([
+    { id: 'different', tenantId },
+    { id: userId, tenantId: 'other' },
+  ])('drops a recovered install when its principal changes', async (returning) => {
+    await register();
+    const res = await authorize(base + '/connect')
+      .set('Cookie', 'token_provider=openid')
+      .send({ applicationId, returning })
+      .expect(403);
+    expect(res.body.error.code).toBe('identity_changed');
+    expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
+  });
+
+  it('starts fresh state only after the same OpenID principal has a live session', async () => {
+    await register();
+    const begin = (returning?: { id: string; tenantId: string }) =>
+      authorize(base + '/connect')
+        .set('Cookie', 'token_provider=openid')
+        .send({ applicationId, returning });
+    await begin().expect(409);
+    expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
+    openid = {
+      appUserId: userId,
+      tenantId,
+      openidSubject: 'subject',
+      openidIssuer: 'https://id.example',
+      expiresAt: Date.now() + 60000,
+    };
+    const started = await begin({ id: userId, tenantId }).expect(200);
+    expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(1);
+    const state = new URL(started.body.url).searchParams.get('state')!;
+    expect((await callback(state, cookies(started))).headers.location).toContain('/oauth/success');
+    expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
   });
 
   it('cancels the active session flow', async () => {

@@ -111,6 +111,7 @@ export function createDiscordManagementRuntime(
           publicBaseUrl,
           clientBaseUrl,
           requireTrustedUrls: config.enabled,
+          flowLifetimeMs: config.flowLifetimeMs,
         });
         await handlers[method](req, res, next);
       } catch (error) {
