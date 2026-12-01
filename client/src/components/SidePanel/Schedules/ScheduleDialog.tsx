@@ -655,7 +655,16 @@ export default function ScheduleDialog({
         showCloseButton={false}
         className="w-11/12 md:max-w-3xl"
         main={
-          <form id={FORM_ID} onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          <form
+            id={FORM_ID}
+            onSubmit={(event) => {
+              // The dialog can open from inside another form, such as the agent builder's: React
+              // carries a submit through the portal to that form, which would save it too.
+              event.stopPropagation();
+              void handleSubmit(onSubmit)(event);
+            }}
+            className="space-y-4"
+          >
             <ScheduleMCPRecovery
               outcomes={mcpRecoveryOutcomes}
               fallbackAgentId={schedule?.agent_id ?? selectedAgentId}

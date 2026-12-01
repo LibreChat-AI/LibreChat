@@ -4,7 +4,7 @@ import { ToastProvider } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import type { TSchedule, RunGrantView } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import ScheduleDialog from '../ScheduleDialog';
@@ -270,6 +270,34 @@ describe('ScheduleDialog', () => {
     const submit = screen.getByRole('button', { name: 'com_ui_create' });
     expect(submit).toHaveAttribute('type', 'submit');
     expect(submit).toHaveAttribute('form', 'schedule-form');
+  });
+
+  it.each([
+    ['a new schedule', undefined],
+    ['an edited schedule', storedSchedule()],
+  ])('never submits the form it opens inside, for %s', (_label, schedule) => {
+    const outer = jest.fn((event: { preventDefault: () => void }) => event.preventDefault());
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ToastProvider>
+            {/* As in the agent builder, whose configuration form holds the Automations section. */}
+            <form onSubmit={outer}>
+              <ScheduleDialog
+                open={true}
+                onOpenChange={jest.fn()}
+                schedule={schedule as TSchedule | undefined}
+              />
+            </form>
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.submit(document.getElementById('schedule-form') as HTMLFormElement);
+    expect(outer).not.toHaveBeenCalled();
   });
 
   it('describes both text fields with placeholders', () => {
