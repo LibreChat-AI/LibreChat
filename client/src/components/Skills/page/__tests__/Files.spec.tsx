@@ -13,16 +13,24 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
 }));
+let mockFilesFailed = false;
+const mockRefetch = jest.fn();
+
 jest.mock('~/data-provider', () => ({
-  useListSkillFilesQuery: () => ({
-    data: {
-      files: [
-        { relativePath: 'references/guide.md' },
-        { relativePath: 'scripts/run.sh' },
-        { relativePath: 'LICENSE.txt' },
-      ],
-    },
-  }),
+  useListSkillFilesQuery: () =>
+    mockFilesFailed
+      ? { data: undefined, isError: true, refetch: mockRefetch }
+      : {
+          data: {
+            files: [
+              { relativePath: 'references/guide.md' },
+              { relativePath: 'scripts/run.sh' },
+              { relativePath: 'LICENSE.txt' },
+            ],
+          },
+          isError: false,
+          refetch: mockRefetch,
+        },
   useUploadSkillFileMutation: () => ({ mutateAsync: mockUpload, isLoading: false }),
   useDeleteSkillFileMutation: () => ({ mutate: mockRemove }),
 }));
@@ -37,6 +45,18 @@ describe('Files', () => {
   beforeEach(() => {
     mockRemove.mockClear();
     mockUpload.mockClear();
+  });
+
+  it('offers a retry when the file list could not be read', async () => {
+    mockFilesFailed = true;
+    try {
+      mount();
+      expect(screen.getByText('com_ui_skill_files_load_error')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      expect(mockRefetch).toHaveBeenCalled();
+    } finally {
+      mockFilesFailed = false;
+    }
   });
 
   it('lists SKILL.md first as the instructions and marks the open one', () => {

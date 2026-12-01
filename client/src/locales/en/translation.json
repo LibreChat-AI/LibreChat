@@ -2971,6 +2971,7 @@
   "com_ui_skill_file_upload_error": "Could not upload {{0}}",
   "com_ui_skill_file_uploaded": "Uploaded {{0}}",
   "com_ui_skill_files": "Files",
+  "com_ui_skill_files_load_error": "Couldn't load this skill's files.",
   "com_ui_skill_id_copied": "Skill ID copied to clipboard",
   "com_ui_skill_id_copy": "Copy skill ID",
   "com_ui_skill_instructions_empty": "There are no instructions to preview.",

@@ -17,7 +17,7 @@ import {
 } from '~/data-provider';
 import { AddButton, Rows, Section } from '~/components/Workspace/Page/Section';
 import { buildFileTree } from '~/components/Skills/utils/tree';
-import { Collapse } from '~/components/ui';
+import { Collapse, ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -238,6 +238,16 @@ export default function Files({
           {rows(tree, 0)}
         </div>
       </Rows>
+      {/* The list never loaded: the tree alone would read as a skill with no files. */}
+      {filesQuery.isError && files.length === 0 && (
+        <ErrorCard
+          message={localize('com_ui_skill_files_load_error')}
+          action={{
+            label: localize('com_ui_retry'),
+            onClick: () => void filesQuery.refetch(),
+          }}
+        />
+      )}
       <OGDialog open={removing != null} onOpenChange={(open) => !open && setRemoving(null)}>
         <OGDialogTemplate
           showCloseButton={false}
