@@ -4740,5 +4740,5 @@
   "com_ui_events_reply_failed_unavailable": "The answer was not posted back: the provider could not be reached.",
   "com_ui_events_reply_failed_empty": "The answer was not posted back: the run left no answer.",
   "com_ui_events_reply_failed_run": "Nothing was posted back: the run did not finish.",
-  "com_ui_events_reply_failed_other": "The answer was not posted back."
+  "com_ui_events_reply_failed_generic": "The answer was not posted back."
 }

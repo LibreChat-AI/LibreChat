@@ -303,6 +303,6 @@ export function replyLabel(reply: SubscriptionRunReply): TranslationKeys {
     case 'run_failed':
       return 'com_ui_events_reply_failed_run';
     default:
-      return 'com_ui_events_reply_failed_other';
+      return 'com_ui_events_reply_failed_generic';
   }
 }
