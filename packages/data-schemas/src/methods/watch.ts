@@ -274,14 +274,15 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     now = new Date(),
   ): Promise<WatchClaim> {
     await indexed();
-    const held = {
-      subscription: draft.subscription,
-      item: draft.item,
-      origin: { $type: 'string' },
-      ...(draft.tenantId ? { tenantId: draft.tenantId } : tenantPartitionFilter('Watch claim')),
-    };
-    // The write names its tenant itself: a delivery arrives before any tenant is in scope.
+    // The write names its tenant itself: a delivery arrives before any tenant is in scope, so
+    // the filter of a tenantless claim is made inside the system scope too, as `following`'s is.
     return runAsSystem(async () => {
+      const held = {
+        subscription: draft.subscription,
+        item: draft.item,
+        origin: { $type: 'string' },
+        ...(draft.tenantId ? { tenantId: draft.tenantId } : tenantPartitionFilter('Watch claim')),
+      };
       // Two tries: the second follows the removal of a claim that had ended but that the TTL
       // monitor had not removed yet, which still held the item.
       for (let attempt = 0; attempt < 2; attempt++) {

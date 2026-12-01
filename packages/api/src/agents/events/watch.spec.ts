@@ -610,12 +610,17 @@ describe('createWatchContinueResolver', () => {
       });
     });
 
-    it('refuses for good once the subscription no longer groups its runs', async () => {
+    it('holds it to the ordinary rule once the subscription no longer groups its runs', async () => {
       const watch = await claimed();
-      const get = jest.fn(async () => subscription({ watch: true }));
+      const off = jest.fn(async () => subscription({ watch: false }));
       await expect(
-        resolver({ subscriptions: { get } })(envelope(watch), context),
+        resolver({ subscriptions: { get: off } })(envelope(watch), context),
       ).rejects.toMatchObject({ code: 'WATCH_NOT_ALLOWED', retryable: false });
+      // Where the agent may follow from a chat, the chat goes on following the item.
+      const on = jest.fn(async () => subscription({ watch: true }));
+      expect(
+        await resolver({ subscriptions: { get: on } })(envelope(watch), context),
+      ).toMatchObject({ status: 'ready' });
     });
 
     it('waits without spending an attempt while the turn that starts it has not answered', async () => {

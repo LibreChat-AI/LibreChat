@@ -638,6 +638,16 @@ describe('claim', () => {
       await watches.publish(published.value.id);
       const given = await watches.claim(claimDraft({ item: 'github:pr:101#8' }), 14 * DAY, NOW);
       await watches.release(given.value.id);
+      // A tenantless subscription's claim, read back when a second event loses it.
+      const tenantless = { item: 'github:pr:101#9', tenantId: undefined };
+      const first = await watches.claim(claimDraft(tenantless), 14 * DAY, NOW);
+      const second = await watches.claim(
+        claimDraft({ ...tenantless, origin: 'o2' }),
+        14 * DAY,
+        NOW,
+      );
+      expect([first.won, second.won, second.value.id]).toEqual([true, false, first.value.id]);
+      await watches.release(first.value.id);
     } finally {
       if (strict == null) delete process.env.TENANT_ISOLATION_STRICT;
       else process.env.TENANT_ISOLATION_STRICT = strict;

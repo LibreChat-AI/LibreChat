@@ -405,10 +405,25 @@ describe('a subscription that groups its runs into conversations', () => {
     const edited = await subscriptions.update(subscription.id, OWNER, { group: null });
     expect(edited.ok).toBe(true);
     const routed = await route()(delivery(connection, suite(), 'b'));
-    expect(routed).toEqual({ enqueued: 1, duplicates: 0, skipped: {} });
+    // The old chat's claim is a watch the subscription does not let the agent hold.
+    expect(routed).toEqual({ enqueued: 1, duplicates: 0, skipped: { watch: 1 } });
     const envelopes = await queued();
     expect(envelopes.map((envelope) => envelope.mode)).toEqual(['fire', 'fire']);
     expect(conversationOf(envelopes[1])).toBeUndefined();
+  });
+
+  it('keeps a chat it started following the item as a watch once it no longer groups, where watching is on', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { group: { by: 'item' }, watch: true });
+    await route()(delivery(connection, review()));
+    const edited = await subscriptions.update(subscription.id, OWNER, { group: null });
+    expect(edited.ok).toBe(true);
+    // Every event about the item reaches the chat that follows it, as any watching chat's does.
+    const routed = await route()(delivery(connection, comment(), 'b'));
+    expect(routed).toEqual({ enqueued: 1, duplicates: 0, skipped: { watched: 1 } });
+    const [fire, next] = await queued();
+    expect(next.mode).toBe('continue');
+    expect(conversationOf(next)).toBe(conversationOf(fire));
   });
 });
 

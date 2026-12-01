@@ -11,9 +11,9 @@ import type { Described } from './providers';
 import type { AccessCheck } from './access';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { claims, governs } from './controls';
 import { describe } from './providers';
 import { windowOf } from './settings';
-import { governs } from './controls';
 import { fields } from './fields';
 import { groupOf } from './group';
 import { itemKey } from './item';
@@ -599,8 +599,9 @@ export function createRoute(deps: RouteDeps): Route {
       const subscription = governing.get(watch.subscription) ?? null;
       if (!binds(watch, subscription, connection)) continue;
       eligible.set(watch, subscription);
-      if (watch.origin != null) claimed.set(hash([watch.subscription, watch.item]), watch);
+      if (claims(watch, subscription)) claimed.set(hash([watch.subscription, watch.item]), watch);
     }
+    const owned = new Set(claimed.values());
 
     /** The first enqueue that failed, held in a box so a rejection with no reason still counts. */
     let failure: { error: unknown } | undefined;
@@ -627,8 +628,9 @@ export function createRoute(deps: RouteDeps): Route {
       const watched = new Set<string>();
       for (const watch of watching) {
         // A conversation a subscription started for a group is that subscription's own run,
-        // routed with it below; here are the conversations the agent follows from a chat.
-        if (watch.item !== key || watch.origin != null) continue;
+        // routed with it below while it groups; here are the conversations that follow the item
+        // as any chat does, including one whose subscription has stopped grouping.
+        if (watch.item !== key || owned.has(watch)) continue;
         if (installation == null) {
           skip('installation');
           continue;
