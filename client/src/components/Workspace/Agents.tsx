@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useRef, useId, useState, useEffect, useCallback } from 'react';
 import { Bot, Plus } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -22,15 +22,16 @@ import { NoMatches } from '~/components/ui';
 import { TileGrid, Tile } from './Tile';
 
 /** The editor lays out the whole page itself: its form, its preview and its own bar. */
-function Editor({ agentId }: { agentId: string }) {
+function Editor({ agentId, onAdopt }: { agentId: string; onAdopt: (id: string) => void }) {
   const { agent_id } = useAgentPanelContext();
   const [, setParams] = useSearchParams();
   useEffect(() => {
     const selected = agent_id ?? 'new';
     if (selected !== agentId) {
+      onAdopt(selected);
       setParams({ agent: selected }, { replace: true });
     }
-  }, [agent_id, agentId, setParams]);
+  }, [agent_id, agentId, onAdopt, setParams]);
   return <AgentPanel />;
 }
 
@@ -38,6 +39,19 @@ export default function Agents() {
   const localize = useLocalize();
   const [params, setParams] = useSearchParams();
   const agentId = params.get('agent');
+  /* The editor stays mounted when the URL follows it, as when a new agent is stored and the
+     route moves from `new` to its id while its avatar may still be uploading; only a move
+     made from outside the editor opens a fresh one. */
+  const adopted = useRef<string | null>(null);
+  const onAdopt = useCallback((id: string) => {
+    adopted.current = id;
+  }, []);
+  const [session, setSession] = useState({ id: agentId, key: agentId ?? '' });
+  if (session.id !== agentId) {
+    const followed = agentId != null && adopted.current === agentId;
+    adopted.current = null;
+    setSession({ id: agentId, key: followed ? session.key : (agentId ?? '') });
+  }
   const [search, setSearch] = useState('');
   const searchId = useId();
   const query = useDebounce(search, 250);
@@ -125,8 +139,11 @@ export default function Agents() {
         </WorkspaceActions>
       )}
       {agentId ? (
-        <AgentPanelProvider key={agentId} initialAgentId={agentId === 'new' ? undefined : agentId}>
-          <Editor agentId={agentId} />
+        <AgentPanelProvider
+          key={session.key}
+          initialAgentId={agentId === 'new' ? undefined : agentId}
+        >
+          <Editor agentId={agentId} onAdopt={onAdopt} />
         </AgentPanelProvider>
       ) : (
         <>

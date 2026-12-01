@@ -1,12 +1,15 @@
 import { MemoryRouter } from 'react-router-dom';
 import { PermissionBits } from 'librechat-data-provider';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import Agents from './Agents';
 
 const mockQuery = jest.fn();
 let mockCanCreate = true;
 const mockRefetch = jest.fn();
 let mockAgentId: string | undefined;
+/** The id the open editor holds once its agent is stored, as the real context would. */
+let mockStoredId: string | undefined;
+let mockEditorMounts = 0;
 let mockRole = 'USER';
 let mockOnline = true;
 let mockFetchMeta: { fetchMore?: { direction?: string } } | undefined;
@@ -44,13 +47,21 @@ jest.mock('~/Providers/AgentPanelContext', () => ({
     return children;
   },
   useAgentPanelContext: () => ({
-    agent_id: mockAgentId,
+    agent_id: mockStoredId ?? mockAgentId,
   }),
 }));
-jest.mock('~/components/SidePanel/Agents/AgentPanel', () => ({
-  __esModule: true,
-  default: () => <div data-testid="editor" />,
-}));
+jest.mock('~/components/SidePanel/Agents/AgentPanel', () => {
+  const { useEffect } = jest.requireActual('react');
+  return {
+    __esModule: true,
+    default: function MockAgentPanel() {
+      useEffect(() => {
+        mockEditorMounts += 1;
+      }, []);
+      return <div data-testid="editor" />;
+    },
+  };
+});
 jest.mock('~/components/SidePanel/Agents/AdminSettings', () => ({
   __esModule: true,
   default: () => <button type="button" aria-label="agent-admin" />,
@@ -68,6 +79,8 @@ beforeEach(() => {
   mockRole = 'USER';
   mockOnline = true;
   mockAgentId = undefined;
+  mockStoredId = undefined;
+  mockEditorMounts = 0;
   mockQuery.mockReturnValue(mockResult);
 });
 it('requests viewable agents without serializing an undefined search', () => {
@@ -183,4 +196,16 @@ it('keeps role permissions on the list for admins only', () => {
   mockRole = 'ADMIN';
   mount();
   expect(screen.getByRole('button', { name: 'agent-admin' })).toBeInTheDocument();
+});
+it('keeps the editor mounted when a new agent is stored and the route follows its id', async () => {
+  const view = mount('/workspace/agents?agent=new');
+  expect(mockEditorMounts).toBe(1);
+  mockStoredId = 'agent-9';
+  view.rerender(
+    <MemoryRouter initialEntries={['/workspace/agents?agent=new']}>
+      <Agents />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(mockAgentId).toBe('agent-9'));
+  expect(mockEditorMounts).toBe(1);
 });
