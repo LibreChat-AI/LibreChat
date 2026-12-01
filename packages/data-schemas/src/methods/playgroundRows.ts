@@ -100,16 +100,23 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
     return Message.distinct('messageId', { ...scope, playgroundEdge: operation });
   }
   async function materialize(scope: Scope, operation: string, turn: StagedTurn) {
+    const insert = turn.action === 'insert';
+    const user = turn.role === 'user';
+    // Legacy correction requests carry no author. Preserve a named assistant on text-only edits.
+    const previous =
+      !insert && !user
+        ? await Message.findOne({ ...scope, _id: turn.rowId, playgroundTurn: operation })
+            .select('sender isCreatedByUser')
+            .lean()
+        : null;
+    const assistant = previous?.isCreatedByUser ? undefined : previous?.sender;
     const fields = {
       text: turn.text,
-      ...(turn.action === 'insert' && {
-        sender: turn.role === 'user' ? 'User' : (turn.sender ?? 'Assistant'),
-      }),
+      sender: user ? 'User' : (turn.sender ?? assistant ?? 'Assistant'),
       isCreatedByUser: turn.role === 'user',
       isUserSubmitted: true,
       tokenCount: turn.tokenCount,
     };
-    const insert = turn.action === 'insert';
     const result = await Message.findOneAndUpdate(
       {
         _id: turn.rowId,
@@ -132,7 +139,7 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
             playgroundOrigin: true,
           }),
         },
-        $unset: { playgroundTurn: 1 },
+        $unset: { playgroundTurn: 1, ...(!insert && user && { model: 1, iconURL: 1 }) },
         $inc: { __v: 1 },
       },
       { new: true },

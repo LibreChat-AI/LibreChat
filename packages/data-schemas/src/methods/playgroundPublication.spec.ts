@@ -118,6 +118,45 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     expect(await staging.read(scope, operation)).toBeNull();
   });
 
+  it('updates legacy role corrections without retaining the previous role identity', async () => {
+    const row = await Message.create({
+      ...scope,
+      messageId: 'manual',
+      playgroundOrigin: true,
+      isCreatedByUser: false,
+      sender: 'Trail Desk',
+      model: 'agent_trail',
+      iconURL: '/trail.png',
+    });
+    let sequence = 0;
+    for (const [role, sender] of [
+      ['assistant', 'Trail Desk'],
+      ['user', 'User'],
+      ['assistant', 'Assistant'],
+    ] as const) {
+      const operation = 'operation-' + ++sequence;
+      const turn = {
+        action: 'correct' as const,
+        target: 'manual',
+        messageId: 'manual',
+        base: null,
+        requestId: operation,
+        rowId: row._id,
+        role,
+        text: 'edited',
+        tokenCount: 1,
+      };
+      expect(await rows.reserve(scope, operation, turn, sequence, new Date())).toBe(true);
+      expect(await rows.materialize(scope, operation, turn)).toBe(true);
+      const saved = await Message.findById(row._id).lean();
+      expect(saved).toMatchObject({ sender, isCreatedByUser: role === 'user' });
+      if (role === 'user') {
+        expect(saved).not.toHaveProperty('model');
+        expect(saved).not.toHaveProperty('iconURL');
+      }
+    }
+  });
+
   it('keeps the original edges until publication and never replays over a later edit', async () => {
     await Message.create({ ...scope, messageId: 'parent' });
     await Message.create({ ...scope, messageId: 'early', parentMessageId: 'parent' });
