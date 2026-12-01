@@ -39,7 +39,7 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
           </Alert>
         ) : null}
       </Reveal>
-      {open && hasUnsavedChanges(session.editor) && <Discard />}
+      {open && (session.saving || hasUnsavedChanges(session.editor)) && <Discard />}
     </>
   );
 }
@@ -48,12 +48,14 @@ function Discard() {
   const localize = useLocalize();
   const [session, setSession] = useAtom(playgroundSession);
   const store = useStore();
-  const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) =>
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    const current = store.get(playgroundSession);
+    return (
       (currentLocation.pathname !== nextLocation.pathname ||
         currentLocation.search !== nextLocation.search) &&
-      hasUnsavedChanges(store.get(playgroundSession)?.editor),
-  );
+      (!!current?.saving || hasUnsavedChanges(current?.editor))
+    );
+  });
   useBeforeUnload(
     useCallback((event) => {
       event.preventDefault();
