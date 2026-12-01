@@ -8,6 +8,9 @@ import {
   user,
   pullRequest,
   reviewSubmitted,
+  suitePullRequest,
+  checkSuiteCompleted,
+  reviewCommentCreated,
 } from '../../../packages/api/src/agents/events/fixtures.helper';
 import { restoreRuntimeFilters, rewriteRuntimeConfig } from './content-filters.helpers';
 import { openAgentBuilder, uniqueAgentName } from './agents.helpers';
@@ -20,12 +23,13 @@ const INSTALLATION = 4400;
 const CODE = 'e2e-events-code';
 const GIT_HOST = `localhost:${process.env.E2E_GIT_HOST_PORT || '8793'}`;
 
-const SUBSCRIPTIONS = '/api/agents/events/subscriptions';
+export const SUBSCRIPTIONS = '/api/agents/events/subscriptions';
 const CONNECTIONS = '/api/admin/events/connections';
 const INGRESS = '/api/agents/events/in/github';
 
 /** The model's reply to a turn whose instructions carry this marker (`fake-model.js`). */
 const EVENT_PROMPT = 'E2E_REPLY:event-turn Say what changed on this pull request.';
+export const EVENT_REPLY = 'E2E reply event-turn';
 
 type Headers = { Authorization: string };
 type Json = Record<string, unknown>;
@@ -274,6 +278,21 @@ export function review(number: number, id: number, login = 'example-reviewer'): 
   return body;
 }
 
+export function reviewComment(number: number, id: number): Payload {
+  const body = reviewCommentCreated();
+  set(body, 'pull_request', pullRequest(number));
+  set(body, 'comment.id', id);
+  set(body, 'comment.html_url', `https://github.com/${REPO}/pull/${number}#discussion_r${id}`);
+  return body;
+}
+
+export function checks(number: number, id: number): Payload {
+  const body = checkSuiteCompleted();
+  set(body, 'check_suite.pull_requests', [suitePullRequest(number)]);
+  set(body, 'check_suite.id', id);
+  return body;
+}
+
 export interface Delivered {
   status: number;
   body: {
@@ -290,7 +309,7 @@ export interface Delivered {
  */
 export async function deliver(
   request: APIRequestContext,
-  event: 'pull_request_review',
+  event: 'pull_request_review' | 'pull_request_review_comment' | 'check_suite',
   payload: Payload,
   secret = process.env.E2E_EVENTS_WEBHOOK_SECRET ?? '',
 ): Promise<Delivered> {
@@ -339,6 +358,27 @@ export function conversationIds(userId: string): Promise<string[]> {
         .toArray()
     ).map((conversation) => conversation.conversationId),
   );
+}
+
+/** How many messages the conversation holds, and whether the last is a finished reply. */
+export function thread(conversationId: string): Promise<{ count: number; settled: boolean }> {
+  return withMongo(async (db) => {
+    const rows = await db
+      .collection<{ isCreatedByUser?: boolean; unfinished?: boolean }>('messages')
+      .find({ conversationId })
+      .sort({ createdAt: 1 })
+      .project<{ isCreatedByUser?: boolean; unfinished?: boolean }>({
+        _id: 0,
+        isCreatedByUser: 1,
+        unfinished: 1,
+      })
+      .toArray();
+    const last = rows[rows.length - 1];
+    return {
+      count: rows.length,
+      settled: last != null && last.isCreatedByUser === false && last.unfinished !== true,
+    };
+  });
 }
 
 export interface RunLine {
