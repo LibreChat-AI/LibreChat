@@ -2,7 +2,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
 import type {
   ConnectionBindRequest,
+  DeadLetterParams,
   AdminConnection,
+  DeadLetterPage,
   ConnectionStatus,
   EventSetupAccess,
   AdminConnections,
@@ -273,4 +275,31 @@ export function useEventSetupMutations() {
     { onSettled: refresh },
   );
   return { install, mark, remove };
+}
+
+/** The tenant's dead letters, a page at a time. Needs `read:events`. */
+export function useEventDeadLetters(params: DeadLetterParams, enabled = true) {
+  return useQuery<DeadLetterPage>(
+    [QueryKeys.agentEventDeadLetters, params.limit, params.offset],
+    () => dataService.getAgentEventDeadLetters(params),
+    { enabled, retry: false, refetchOnWindowFocus: true, keepPreviousData: true },
+  );
+}
+
+export function useEventDeadLetterMutations() {
+  const queryClient = useQueryClient();
+  const refresh = () => {
+    void queryClient.invalidateQueries([QueryKeys.agentEventDeadLetters]);
+  };
+  const requeue = useMutation(
+    [MutationKeys.requeueAgentEventDeadLetter],
+    (id: string) => dataService.requeueAgentEventDeadLetter(id),
+    { onSettled: refresh },
+  );
+  const dismiss = useMutation(
+    [MutationKeys.dismissAgentEventDeadLetter],
+    (id: string) => dataService.dismissAgentEventDeadLetter(id),
+    { onSettled: refresh },
+  );
+  return { requeue, dismiss };
 }

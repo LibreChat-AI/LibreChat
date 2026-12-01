@@ -91,6 +91,7 @@ test.describe('connecting an account for agent events from the app', () => {
     await region.getByRole('button', { name: 'Manage connections' }).click();
     const dialog = page.getByRole('dialog', { name: 'Connections' });
     await expect(dialog.getByText('Nothing is connected yet.')).toBeVisible();
+    await expect(dialog.getByText('No delivery has failed for good.')).toBeVisible();
     await expect(dialog.getByText(`${baseURL}/events/connect/github`)).toBeVisible();
     const started = new URL(page.url());
 

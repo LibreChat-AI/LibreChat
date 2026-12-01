@@ -2492,6 +2492,16 @@ export function removeAgentEventConnection(id: string): Promise<ConnectionRemove
 export function getAgentEventConnectionUsage(id: string): Promise<ConnectionUsage> {
   return request.get(endpoints.agentEventSetupUsage(id));
 }
+/** The tenant's dead letters as whoever holds `read:events` sees them, outside the admin API. */
+export function getAgentEventDeadLetters(params?: DeadLetterParams): Promise<DeadLetterPage> {
+  return request.get(endpoints.agentEventDeadLetters(params));
+}
+export function requeueAgentEventDeadLetter(id: string): Promise<DeadLetterRequeued> {
+  return request.post(endpoints.agentEventDeadLetterRequeue(id));
+}
+export function dismissAgentEventDeadLetter(id: string): Promise<DeadLetterDismissed> {
+  return request.delete(endpoints.agentEventDeadLetter(id));
+}
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));
 }
