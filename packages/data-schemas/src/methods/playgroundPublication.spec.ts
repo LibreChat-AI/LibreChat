@@ -144,11 +144,15 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
         rowId: row._id,
         role,
         text: 'edited',
+        sender: 'Untrusted correction name',
         tokenCount: 1,
       };
       expect(await rows.reserve(scope, operation, turn, sequence, new Date())).toBe(true);
       expect(await rows.materialize(scope, operation, turn)).toBe(true);
+      expect(await rows.materialize(scope, operation, turn)).toBe(true);
       const saved = await Message.findById(row._id).lean();
+      if (sequence === 1)
+        expect(saved).toMatchObject({ model: 'agent_trail', iconURL: '/trail.png' });
       expect(saved).toMatchObject({ sender, isCreatedByUser: role === 'user' });
       if (role === 'user') {
         expect(saved).not.toHaveProperty('model');

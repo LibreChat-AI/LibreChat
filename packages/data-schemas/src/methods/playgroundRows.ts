@@ -109,10 +109,10 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
             .select('sender isCreatedByUser')
             .lean()
         : null;
-    const assistant = previous?.isCreatedByUser ? undefined : previous?.sender;
+    const assistant = insert ? turn.sender : !previous?.isCreatedByUser && previous?.sender;
     const fields = {
       text: turn.text,
-      sender: user ? 'User' : (turn.sender ?? assistant ?? 'Assistant'),
+      sender: user ? 'User' : assistant || 'Assistant',
       isCreatedByUser: turn.role === 'user',
       isUserSubmitted: true,
       tokenCount: turn.tokenCount,
