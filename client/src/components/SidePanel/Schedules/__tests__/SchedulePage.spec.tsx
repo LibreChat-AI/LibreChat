@@ -14,6 +14,8 @@ const mockMutate = jest.fn();
 const mockConfirm = jest.fn();
 const mockFetchProjects = jest.fn();
 let mockProjectsFailed = false;
+let mockFirstProjectsFailed = false;
+const mockRefetchProjects = jest.fn();
 let mockCreateLands = false;
 let mockMinInterval = 0;
 let mockRequireProject = false;
@@ -81,11 +83,14 @@ jest.mock('~/data-provider', () => ({
     },
   }),
   useProjectsInfiniteQuery: () => ({
-    data: { pages: [{ projects: [], nextCursor: mockProjectsFailed ? 'cursor-2' : null }] },
+    data: mockFirstProjectsFailed
+      ? undefined
+      : { pages: [{ projects: [], nextCursor: mockProjectsFailed ? 'cursor-2' : null }] },
     fetchNextPage: mockFetchProjects,
+    refetch: mockRefetchProjects,
     isFetchingNextPage: false,
     isLoading: false,
-    isError: mockProjectsFailed,
+    isError: mockProjectsFailed || mockFirstProjectsFailed,
   }),
   useCreateScheduleMutation: (options?: { onSuccess?: (created: TSchedule) => void }) => ({
     mutate: (variables: unknown) => {
@@ -186,6 +191,7 @@ describe('SchedulePage', () => {
     mockCreating = false;
     mockUpdating = false;
     mockProjectsFailed = false;
+    mockFirstProjectsFailed = false;
     mockCreateLands = false;
     mockMinInterval = 0;
     mockRequireProject = false;
@@ -213,6 +219,16 @@ describe('SchedulePage', () => {
     await waitFor(() => expect(mockMutate).toHaveBeenCalled());
     expect(go).toHaveBeenCalledTimes(1);
     expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it('offers to ask again for projects when even the first page failed', async () => {
+    const user = userEvent.setup();
+    mockFirstProjectsFailed = true;
+    renderPage(stored);
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_projects_load_error');
+    await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(mockRefetchProjects).toHaveBeenCalled();
+    expect(mockFetchProjects).not.toHaveBeenCalled();
   });
 
   it('offers to ask again for projects when a later page of them failed', async () => {

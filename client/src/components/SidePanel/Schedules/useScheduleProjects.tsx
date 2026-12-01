@@ -13,16 +13,14 @@ const PROJECT_LIST_PARAMS = {
 } as const;
 
 function useLoadedProjects(enabled: boolean) {
-  const { data, fetchNextPage, isFetchingNextPage, isLoading, isError } = useProjectsInfiniteQuery(
-    PROJECT_LIST_PARAMS,
-    { enabled },
-  );
+  const { data, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch } =
+    useProjectsInfiniteQuery(PROJECT_LIST_PARAMS, { enabled });
   const projects = useMemo<TChatProject[]>(
     () => data?.pages.flatMap((page) => page.projects) ?? [],
     [data?.pages],
   );
   const hasNextPage = data?.pages[data.pages.length - 1]?.nextCursor != null;
-  return { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError };
+  return { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch };
 }
 
 /**
@@ -54,11 +52,13 @@ export interface ChatProjectPicker {
   isFetchingNextPage: boolean;
   isLoading: boolean;
   isError: boolean;
+  /** Asks for the first page again, when it is the one that failed. */
+  refetch: () => void;
 }
 
 /** Picker-shaped projects for the schedule dialog's single combobox. */
 export function useChatProjectPicker(enabled = true): ChatProjectPicker {
-  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError } =
+  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch } =
     useLoadedProjects(enabled);
 
   /** One pass builds both the option list and the name lookup the display value reads. */
@@ -76,5 +76,14 @@ export function useChatProjectPicker(enabled = true): ChatProjectPicker {
     return { items: options, namesById: names };
   }, [projects]);
 
-  return { items, namesById, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError };
+  return {
+    items,
+    namesById,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoading,
+    isError,
+    refetch,
+  };
 }
