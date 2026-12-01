@@ -114,8 +114,7 @@ export function createPlaygroundMethods(mongoose: typeof import('mongoose')): Pl
     getPlayground,
     readPlaygroundHistory: (scope, load, options) =>
       storage().read(scope, load, { ...options, enabled: options?.enabled ?? enabled }),
-    readPlaygroundMessage: (identity, load, options) =>
-      (options?.enabled ?? enabled) ? storage().readMessage(identity, load) : load(),
+    readPlaygroundMessage: (identity, load) => storage().readMessage(identity, load),
     // A deployment can disable new edits while a previously published operation still needs repair.
     startPlaygroundRecovery: (batchSize, configured) => {
       enabled = configured === true;

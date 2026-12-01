@@ -42,15 +42,20 @@ it('repairs expired publications even when the deployment default is off', async
   expect(await Conversation.exists({ ...scope, playgroundPublication: { $ne: null } })).toBeNull();
 });
 
-it('uses the request setting for a direct read when the deployment default is off', async () => {
+it('reads an untouched direct row without probes and fences a touched row when disabled', async () => {
   const identity = { user: scope.user, messageId: 'message' };
-  const load = async () => ({ conversationId: scope.conversationId });
+  const message = createMessageMethods(mongoose, {
+    readPlaygroundMessage: methods.readPlaygroundMessage,
+  });
+  await mongoose.models.Message.create({ ...scope, ...identity });
   const pointRead = jest.spyOn(mongoose.models.Conversation, 'findOne');
   try {
-    await methods.readPlaygroundMessage(identity, load);
+    await message.getMessage(identity);
     expect(pointRead).not.toHaveBeenCalled();
-    await methods.readPlaygroundMessage(identity, load, { enabled: true });
-    expect(pointRead).toHaveBeenCalledTimes(1);
+    await mongoose.models.Conversation.updateOne(scope, { playgroundSequence: 1 });
+    await mongoose.models.Message.updateOne(identity, { playgroundSequence: 1 });
+    await message.getMessage(identity, { enabled: false });
+    expect(pointRead).toHaveBeenCalledTimes(2);
   } finally {
     pointRead.mockRestore();
   }
