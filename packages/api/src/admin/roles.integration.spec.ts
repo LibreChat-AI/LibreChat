@@ -70,6 +70,8 @@ function call(
 /** The handlers the admin roles route builds, auditing into `entries`. */
 function roleHandlers(entries: RecordAuditEntryInput[], overrides: Partial<AdminRolesDeps> = {}) {
   return createAdminRolesHandlers({
+    getMembershipGrants: async () => [],
+    getHeldCapabilities: async () => new Set(),
     listRoles: methods.listRoles,
     countRoles: methods.countRoles,
     getRoleByName: methods.getPartitionRole,
