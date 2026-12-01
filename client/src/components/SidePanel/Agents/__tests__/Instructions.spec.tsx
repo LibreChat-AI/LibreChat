@@ -20,10 +20,6 @@ jest.mock('../InstructionsPromptFields', () => {
   };
 });
 
-jest.mock('../RestrictedInstructionsPrompt', () => () => (
-  <div data-testid="restricted-instructions-prompt" />
-));
-
 function InstructionsHarness({
   instructionsSource = 'inline',
   instructionsPrompt = null,
@@ -48,6 +44,23 @@ function InstructionsHarness({
 }
 
 describe('Agent Instructions', () => {
+  it.each(['com_ui_variables', 'com_ui_expand_editor'])(
+    'places %s in the heading row before the source toggle',
+    (name) => {
+      render(<InstructionsHarness />);
+
+      const header = screen.getByTestId('instructions-heading').parentElement;
+      const action = screen.getByRole('button', { name });
+      expect(header).toContainElement(action);
+      const toggle = screen.getByRole('radiogroup', {
+        name: 'com_agents_instructions_source_toggle_aria',
+      });
+      expect(
+        action.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    },
+  );
+
   it('offers special-variable insertion by default', async () => {
     const user = userEvent.setup();
     render(<InstructionsHarness />);
@@ -88,10 +101,9 @@ describe('Agent Instructions', () => {
     );
 
     expect(screen.getByTestId('instructions-prompt-fields')).toBeInTheDocument();
-    expect(screen.queryByTestId('restricted-instructions-prompt')).not.toBeInTheDocument();
   });
 
-  it('shows the Prompt picker alongside the restricted note, with the toggle enabled, for a restricted link', () => {
+  it('shows the Prompt fields, which hold the restricted note, with the toggle enabled, for a restricted link', () => {
     render(
       <InstructionsHarness
         instructionsSource="prompt"
@@ -99,7 +111,6 @@ describe('Agent Instructions', () => {
       />,
     );
 
-    expect(screen.getByTestId('restricted-instructions-prompt')).toBeInTheDocument();
     expect(screen.getByTestId('instructions-prompt-fields')).toBeInTheDocument();
     expect(
       screen.getByRole('radio', { name: 'com_agents_instructions_source_inline' }),
@@ -120,7 +131,6 @@ describe('Agent Instructions', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'com_agents_instructions_source_inline' }));
 
     expect(screen.queryByTestId('instructions-prompt-fields')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('restricted-instructions-prompt')).not.toBeInTheDocument();
     expect(screen.getByTestId('instructions-inline-panel')).not.toHaveClass('hidden');
   });
 

@@ -1,28 +1,14 @@
 import { Types } from 'mongoose';
-import { logger } from '@librechat/data-schemas';
 import { PrincipalType } from 'librechat-data-provider';
+import { logger, withStoredLease } from '@librechat/data-schemas';
+import type { LeaseDeps, LeaseOptions } from '@librechat/data-schemas';
 import {
   ResourcePermissionsBusyError,
   ResourcePermissionsUnavailableError,
 } from '~/acl/accessControlService';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
-export interface LeaseDeps {
-  acquireResourceLock: (data: {
-    key: string;
-    ownerId: string;
-    ttlMs: number;
-    readyWaitMs?: number;
-  }) => Promise<boolean>;
-  renewResourceLock: (data: { key: string; ownerId: string; ttlMs: number }) => Promise<boolean>;
-  releaseResourceLock: (data: { key: string; ownerId: string }) => Promise<boolean>;
-}
-
-export type LeaseOptions = { ttlMs?: number; waitMs?: number };
-
-const LEASE_TTL_MS = 30_000;
-const LEASE_WAIT_MS = 3_000;
-const LEASE_POLL_MS = 50;
+export type { LeaseDeps, LeaseOptions } from '@librechat/data-schemas';
 
 /** One key per grant, with ObjectId hex case-folded the way the ACL lease key is. */
 export function grantLeaseKey(
@@ -54,41 +40,22 @@ export async function withLease<T>(
   deps: LeaseDeps | undefined,
   key: string,
   fn: (fence: () => Promise<void>) => Promise<T>,
-  { ttlMs = LEASE_TTL_MS, waitMs = LEASE_WAIT_MS }: LeaseOptions = {},
+  options: LeaseOptions = {},
 ): Promise<T> {
-  if (!deps) {
-    return fn(async () => undefined);
-  }
-  const lock = { key, ownerId: new Types.ObjectId().toString() };
-  const deadline = Date.now() + waitMs;
-  while (
-    !(await deps
-      .acquireResourceLock({ ...lock, ttlMs, readyWaitMs: Math.max(0, deadline - Date.now()) })
-      .catch(unavailable))
-  ) {
-    if (Date.now() >= deadline) {
-      throw new ResourcePermissionsBusyError();
-    }
-    await new Promise((resolve) => setTimeout(resolve, LEASE_POLL_MS));
-  }
-  let lost = false;
-  const renew = async () => {
-    /** Only a definitive "not the holder" answer loses the lease; a transient error may be retried. */
-    if (lost || !(await deps.renewResourceLock({ ...lock, ttlMs }).catch(unavailable))) {
-      lost = true;
-      throw new ResourcePermissionsBusyError();
-    }
-  };
-  /** Keeps the lease alive through slow audit writes between fences. */
-  const heartbeat = setInterval(() => void renew().catch(() => undefined), ttlMs / 3);
-  try {
-    return await fn(renew);
-  } finally {
-    clearInterval(heartbeat);
-    await deps.releaseResourceLock(lock).catch((error) =>
-      logger.error('[adminGrants] Lease release failed; it expires on its own', {
-        ...getSafeErrorMetadata(error),
-      }),
-    );
-  }
+  if (!deps) return fn(async () => undefined);
+  return withStoredLease(
+    deps,
+    key,
+    fn,
+    {
+      busy: () => new ResourcePermissionsBusyError(),
+      unavailable,
+      releaseFailure: (error) =>
+        logger.error(
+          '[adminGrants] Lease release failed; it expires on its own',
+          getSafeErrorMetadata(error),
+        ),
+    },
+    options,
+  );
 }

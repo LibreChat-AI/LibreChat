@@ -1,5 +1,6 @@
 import React from 'react';
-import { FileSources, sharedFileDownload } from 'librechat-data-provider';
+import { sharedFileDownload } from 'librechat-data-provider';
+import { isLocallyStoredSource, isCodeOutputAttachment } from '@librechat/chat';
 import { getDownloadFilename, isHttpDownloadTarget, triggerDownload } from '~/utils';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import { useCodeOutputDownload, useFileDownload } from '~/data-provider';
@@ -23,44 +24,7 @@ interface AttachmentLinkOptions {
   source?: string;
 }
 
-/**
- * Determines if a file is stored locally (not an external API URL).
- * Files with these sources are stored on the LibreChat server and should
- * use the /api/files/download endpoint instead of direct URL access.
- */
-export const isLocallyStoredSource = (source?: string): boolean => {
-  if (!source) {
-    return false;
-  }
-  return [
-    FileSources.local,
-    FileSources.firebase,
-    FileSources.s3,
-    FileSources.cloudfront,
-    FileSources.azure_blob,
-    FileSources.text,
-  ].includes(source as FileSources);
-};
-
-/**
- * True when a `filePath` points at a code-interpreter output that has no
- * persisted `TFile` record to fetch through the owner/share file-ACL path —
- * only a session-scoped download URL (e.g.
- * `/api/files/code/download/:session_id/:fileId`), as produced by the
- * backend's download-fallback path (oversized output, or no storage
- * strategy) which carries no `source`/`file_id`/`type`/`bytes` at all.
- *
- * Mirrors `useAttachmentLink`'s own download branch above: a real,
- * locally-stored file (`file_id` + local/s3/etc. `source`) always prefers
- * that path, and an absolute http(s) URL is left to the browser/anchor tag
- * rather than fetched here (may be cross-origin, e.g. a presigned link).
- */
-export const isCodeOutputAttachment = (
-  filePath?: string,
-  fileId?: string,
-  source?: string,
-): boolean =>
-  !!filePath && !isHttpDownloadTarget(filePath) && !(!!fileId && isLocallyStoredSource(source));
+export { isLocallyStoredSource, isCodeOutputAttachment };
 
 export const useAttachmentLink = ({
   href,
