@@ -312,6 +312,7 @@ export function useSessionSubagentSelection(
     return {
       ...selection,
       partIndex: position,
+      progressPartIndex: selection.progressPartIndex ?? selection.partIndex,
       subagentType: args.subagentType ?? selection.subagentType,
       subagentIdentity: tool.subagentIdentity,
       prompt: args.prompt,

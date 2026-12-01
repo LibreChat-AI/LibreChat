@@ -57,12 +57,18 @@ function Header({
   const isNewChat = routeConversationId == null || routeConversationId === Constants.NEW_CONVO;
   /** The context conversation can still be the previous chat for a render, so it counts only
    *  once it is the routed one. Only a code conversation can have a pull request. */
-  const { conversation, latestMessageId } = useChatContext();
+  const { conversation, getMessages, latestMessageId } = useChatContext();
   const acknowledgedId = conversation?.conversationId;
-  // The route can still be /c/new while its acknowledged first reply is streaming.
-  // The message cache already mirrors that reply under its real conversation id.
+  // The first reply can finish before the router adopts its acknowledged conversation.
+  // Keep the same Session mounted while the visible /new cache still belongs to that chat.
   const firstReplyConversationId =
-    isSubmitting && latestMessageId != null && hasConcreteConversationId(acknowledgedId)
+    isNewChat &&
+    latestMessageId != null &&
+    hasConcreteConversationId(acknowledgedId) &&
+    getMessages()?.some(
+      (message) =>
+        message.messageId === latestMessageId && message.conversationId === acknowledgedId,
+    )
       ? acknowledgedId
       : undefined;
   const sessionConversationId = isNewChat ? firstReplyConversationId : routeConversationId;
