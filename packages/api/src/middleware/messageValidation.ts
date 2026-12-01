@@ -285,6 +285,7 @@ export function createMessageRequestMiddleware(
     if (!result.ok) {
       return sendValidationResponse(res, result);
     }
+    req.messageRequestValidation = validation;
     next();
   }
 

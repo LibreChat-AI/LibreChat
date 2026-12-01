@@ -557,6 +557,7 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
     const message = await db.getMessages(
       { conversationId, messageId, user: req.user.id },
       CLIENT_MESSAGE_SELECT,
+      { ownership: historyOwnership(req.messageRequestValidation) },
     );
     if (!message) {
       return res.status(404).json({ error: 'Message not found' });

@@ -183,7 +183,10 @@ jest.mock('~/server/services/Artifacts/update', () => ({
 jest.mock('~/server/middleware/requireJwtAuth', () => (req, res, next) => next());
 
 jest.mock('~/server/middleware', () => {
-  const validateMessageReq = jest.fn((req, res, next) => next());
+  const validateMessageReq = jest.fn((req, res, next) => {
+    req.messageRequestValidation = { promise: Promise.resolve({ ok: true }) };
+    next();
+  });
   const canReadActiveJobConversation = jest.fn().mockResolvedValue(false);
   const prepareMessageRequestValidation = jest.fn((req, res, next) => {
     req.messageRequestValidation = {
@@ -938,6 +941,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', messageId: 'message-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
   });
 
