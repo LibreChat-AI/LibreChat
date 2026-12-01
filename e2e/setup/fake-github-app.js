@@ -61,7 +61,14 @@ let nextHook = 1;
 
 function hookRoute({ host, method, url, json, rest, token }) {
   if (token === TOKEN_WITHOUT_WEBHOOKS) {
-    return [403, { message: 'Resource not accessible by personal access token' }];
+    // As GitHub answered the live test: 404, naming the permission it would have accepted.
+    return [
+      404,
+      { message: 'Not Found' },
+      {
+        'x-accepted-github-permissions': `repository_hooks=${method === 'GET' ? 'read' : 'write'}`,
+      },
+    ];
   }
   if (token !== TOKEN) {
     return [401, { message: 'Bad credentials' }];

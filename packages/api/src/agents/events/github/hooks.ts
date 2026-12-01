@@ -1,7 +1,11 @@
 import { logger } from '@librechat/data-schemas';
-import type { ConnectionHookError, Subscription } from 'librechat-data-provider';
+import type {
+  ConnectionHookError,
+  ConnectionHookNeed,
+  Subscription,
+} from 'librechat-data-provider';
 import type { HeldToken, StoredHook } from '@librechat/data-schemas';
-import type { Refusal, TokenHooks, TokenStore } from '../provider';
+import type { HookCheck, Refusal, TokenHooks, TokenStore } from '../provider';
 import type { ListedHook, TokenClient } from './token';
 import { ReconcileStopped } from '../provider';
 import { readTarget } from './token';
@@ -101,15 +105,24 @@ function errorOf(code: Refusal): ConnectionHookError {
   return code;
 }
 
-/** What asking GitHub about one target ended in: its value, its refusal, or an outage. */
-type Asked<T> = { ok: true; value: T } | { ok: false; error: ConnectionHookError };
+/**
+ * What asking GitHub about one target ended in: its value, its refusal (with what the token
+ * lacks, where GitHub said), or an outage.
+ */
+type Asked<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: ConnectionHookError; need?: ConnectionHookNeed };
 
 async function ask<T>(
-  call: () => Promise<{ ok: true; value: T } | { ok: false; error: { code: Refusal } }>,
+  call: () => Promise<
+    { ok: true; value: T } | { ok: false; error: { code: Refusal; need?: ConnectionHookNeed } }
+  >,
 ): Promise<Asked<T>> {
   try {
     const reply = await call();
-    return reply.ok ? reply : { ok: false, error: errorOf(reply.error.code) };
+    if (reply.ok) return reply;
+    const { need } = reply.error;
+    return { ok: false, error: errorOf(reply.error.code), ...(need != null && { need }) };
   } catch (error) {
     if (!(error instanceof GitHubError)) throw error;
     logger.warn('[events] GitHub could not be asked about a token connection webhook', {
@@ -152,8 +165,14 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
     spec: { url: string; secret: string },
     may: () => Promise<void>,
   ): Promise<StoredHook> {
-    /** `at`: where GitHub may hold it now, when that is known better than what was stored. */
-    const failed = (error: ConnectionHookError, at?: { id?: number; url: string }): StoredHook => {
+    /**
+     * `at`: where GitHub may hold it now, when that is known better than what was stored. A
+     * refusal keeps what the token lacks, which the connection's row shows.
+     */
+    const failed = (
+      refusal: { error: ConnectionHookError; need?: ConnectionHookNeed },
+      at?: { id?: number; url: string },
+    ): StoredHook => {
       const id = at?.id ?? stored?.id;
       return {
         target,
@@ -161,11 +180,12 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
         url: at?.url ?? stored?.url ?? spec.url,
         events,
         status: 'failed',
-        error,
+        error: refusal.error,
+        ...(refusal.need != null && { need: refusal.need }),
       };
     };
     const listed = await ask(() => client.hooks(token, target));
-    if (!listed.ok) return failed(listed.error);
+    if (!listed.ok) return failed(listed);
     const found = ours(listed.value, stored, spec.url);
     if (found) {
       // Asked to match every time it is found by address alone: its secret may be an old one.
@@ -180,14 +200,14 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
         const updated = await ask(() =>
           client.update(token, target, found.id, { ...spec, events }),
         );
-        if (!updated.ok) return failed(updated.error, { id: found.id, url: found.url });
+        if (!updated.ok) return failed(updated, { id: found.id, url: found.url });
       }
       return { target, id: found.id, url: spec.url, events, status: 'active' };
     }
     await may();
     const made = await ask(() => client.create(token, target, { ...spec, events }));
     // A create whose answer was lost may still have made it, at this address.
-    if (!made.ok) return failed(made.error, { url: spec.url });
+    if (!made.ok) return failed(made, { url: spec.url });
     return { target, id: made.value, url: spec.url, events, status: 'active' };
   }
 
@@ -314,15 +334,12 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
     return true;
   }
 
-  async function check(
-    id: string,
-    targets: readonly string[],
-  ): Promise<'ok' | Refusal | 'unavailable'> {
+  async function check(id: string, targets: readonly string[]): Promise<HookCheck> {
     const held = await store.held(id);
-    if (held == null) return 'missing';
+    if (held == null) return 'gone';
     for (const target of targets) {
       const read = readTarget(target);
-      if (read == null) return 'missing';
+      if (read == null) return { code: 'missing', target };
       // Whether the token may manage a target's webhooks is asked of the webhooks themselves:
       // listing them needs what managing them needs (a fine-grained token's Webhooks permission,
       // or a classic token's `admin:repo_hook` / `admin:org_hook`). A repository's own
@@ -331,14 +348,16 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
       // webhook is made, as that webhook's `forbidden`.
       const listed = await ask(() => client.hooks(held.token, target));
       if (listed.ok) continue;
-      if (listed.error === 'unavailable') return 'unavailable';
+      if (listed.error === 'unavailable' || listed.error === 'limited') return 'unavailable';
+      const need = listed.need != null ? { need: listed.need } : {};
       // GitHub answers 404 both for no such repository and for webhooks the token may not see.
       if (listed.error === 'missing' && read.name != null) {
         const repo = await ask(() => client.repository(held.token, target));
-        if (repo.ok) return 'forbidden';
-        return repo.error === 'unavailable' ? 'unavailable' : toRefusal(repo.error);
+        if (repo.ok) return { code: 'forbidden', target, ...need };
+        if (repo.error === 'unavailable' || repo.error === 'limited') return 'unavailable';
+        return { code: repo.error, target };
       }
-      return toRefusal(listed.error);
+      return { code: listed.error, target, ...need };
     }
     return 'ok';
   }
@@ -354,8 +373,4 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
     check,
     reconcile,
   };
-}
-
-function toRefusal(error: Exclude<ConnectionHookError, 'unavailable'>): Refusal {
-  return error;
 }

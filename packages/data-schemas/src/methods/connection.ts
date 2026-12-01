@@ -369,6 +369,7 @@ const shown = (hook: StoredHook): ConnectionHook => ({
   events: [...(hook.events ?? [])],
   status: hook.status,
   ...(hook.error != null && { error: hook.error }),
+  ...(hook.need != null && { need: hook.need }),
 });
 
 const found = (row: ConnectionRecord | null): ConnectionView | null =>

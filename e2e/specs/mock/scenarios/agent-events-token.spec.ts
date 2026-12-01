@@ -149,7 +149,11 @@ test.describe('agent events over a token connection', () => {
       failOnStatusCode: false,
     });
     expect(blocked.status()).toBe(403);
-    expect(await blocked.json()).toEqual({ code: 'subscription_hooks' });
+    // Where, and what the token lacks there, as names the client words: never GitHub's text.
+    expect(await blocked.json()).toEqual({
+      code: 'subscription_hooks',
+      detail: { target: REPO, need: 'repository_hooks' },
+    });
     expect(await hooks(request)).toEqual([]);
 
     /**

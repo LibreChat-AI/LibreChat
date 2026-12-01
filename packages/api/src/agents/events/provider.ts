@@ -1,6 +1,8 @@
 import type {
   SubscriptionGroupBy,
   AgentEventProvider,
+  ConnectionHookError,
+  ConnectionHookNeed,
   ConnectionInstall,
   AgentEventType,
   TAgentsEndpoint,
@@ -434,6 +436,17 @@ export interface TokenStore {
   finish(connection: Connection): Promise<void>;
 }
 
+/** How a token connection's check ended: see `TokenHooks.check`. */
+export type HookCheck =
+  | 'ok'
+  | 'gone'
+  | 'unavailable'
+  | {
+      code: Exclude<ConnectionHookError, 'unavailable'>;
+      target: string;
+      need?: ConnectionHookNeed;
+    };
+
 /**
  * What a provider whose connections can be someone's own token offers for them: who a token
  * belongs to, whether it may manage the webhooks a subscription needs, and bringing one
@@ -449,10 +462,11 @@ export interface TokenHooks {
   targets(filters: Subscription['filters'] | undefined): string[];
   /**
    * Whether the connection's token may manage the webhooks of every target, a repository as
-   * `owner/name` or an organization as `owner`: `ok`, the provider's refusal, or `unavailable`
-   * when it could not be asked.
+   * `owner/name` or an organization as `owner`: `ok`; `gone` when no such token connection is
+   * held; `unavailable` when the provider could not be asked; or the first target refused, with
+   * what the token lacks there where the provider said.
    */
-  check(connection: string, targets: readonly string[]): Promise<'ok' | Refusal | 'unavailable'>;
+  check(connection: string, targets: readonly string[]): Promise<HookCheck>;
   /**
    * Brings one connection's webhooks in line with what is wanted now, or removes a connection
    * being removed. For the leader's reconcile job only, one connection at a time. `guard` is
