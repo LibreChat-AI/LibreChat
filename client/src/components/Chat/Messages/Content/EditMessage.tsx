@@ -62,7 +62,12 @@ const EditMessage = ({
     },
   });
 
-  const playground = usePlaygroundMessageEdit(conversationId, isDirty || filesRemoved, enterEdit);
+  const playground = usePlaygroundMessageEdit(
+    conversationId,
+    isDirty || filesRemoved,
+    updateMessageMutation.isLoading,
+    enterEdit,
+  );
   const canRerun =
     !playground && (isUserTurn || findRerunParent(getMessages(), parentMessageId) != null);
   useEffect(() => {

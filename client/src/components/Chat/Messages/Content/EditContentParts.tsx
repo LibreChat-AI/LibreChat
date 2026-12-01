@@ -107,6 +107,7 @@ export default function EditContentParts({
   const playground = usePlaygroundMessageEdit(
     editedMessage?.conversationId,
     !!changedParts.length,
+    isSaving,
     enterEdit,
   );
   const canRerun =

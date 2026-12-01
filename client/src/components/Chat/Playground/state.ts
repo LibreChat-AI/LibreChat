@@ -79,6 +79,7 @@ export const playgroundEditing = atom((get) => {
 export function usePlaygroundMessageEdit(
   id: string | null | undefined,
   dirty: boolean,
+  saving: boolean,
   close: (cancel: boolean) => void,
 ) {
   const active = useAtomValue(activePlayground);
@@ -89,8 +90,9 @@ export function usePlaygroundMessageEdit(
     if (previous.current && !editing) close(true);
     previous.current = editing;
     if (!editing) return;
-    set((s) => s && { ...s, messageEdit: { dirty } });
-    return () => set((s) => (s?.conversationId === id ? { ...s, messageEdit: undefined } : s));
-  }, [editing, id, dirty, set, close]);
+    set((s) => s && { ...s, saving, messageEdit: { dirty } });
+    return () =>
+      set((s) => (s?.conversationId === id ? { ...s, saving: false, messageEdit: undefined } : s));
+  }, [editing, id, dirty, saving, set, close]);
   return editing;
 }
