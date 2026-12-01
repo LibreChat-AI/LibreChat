@@ -54,7 +54,7 @@ export default function Placeholders({
   }, [offered, prompt, refused]);
 
   const items = offered.map((entry) => ({
-    label: `${localize(fieldLabels[entry.name] ?? 'com_ui_events_field_other')} ${braced(entry.name)}`,
+    label: `${localize(fieldLabels[entry.name] ?? 'com_ui_events_field_fallback')} ${braced(entry.name)}`,
     onClick: () => {
       onInsert(braced(entry.name));
       setOpen(false);

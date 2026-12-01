@@ -4375,7 +4375,7 @@
   "com_ui_events_field_check_conclusion": "Checks result",
   "com_ui_events_field_identifier": "Issue",
   "com_ui_events_field_number": "Pull request number",
-  "com_ui_events_field_other": "Field",
+  "com_ui_events_field_fallback": "Field",
   "com_ui_events_field_outcome": "How the pull request closed",
   "com_ui_events_field_repo": "Repository",
   "com_ui_events_field_review_state": "Review verdict",
