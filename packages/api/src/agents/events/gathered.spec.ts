@@ -200,6 +200,22 @@ const route = (running: AgentTriggerService) =>
     },
   } satisfies RouteDeps);
 
+/** The router as ingress wires it for a subscription that groups: claims and the join-only enqueue. */
+const grouping = (running: AgentTriggerService, join = true) =>
+  createRoute({
+    match: subscriptions.match,
+    enqueue: (envelope, options) => running.enqueue(envelope, options),
+    ...(join && { join: (envelope, options) => running.join(envelope, options) }),
+    access: async () => 'write',
+    watches: {
+      following: watches.following,
+      subscription: (id) => runAsSystem(() => subscriptions.get(id)),
+      claim: watches.claim,
+      publish: watches.publish,
+      release: watches.release,
+    },
+  } satisfies RouteDeps);
+
 async function rows(): Promise<Row[]> {
   return mongoose.models.AgentTriggerDelivery.find({}).sort({ _id: 1 }).lean<Row[]>();
 }
@@ -468,6 +484,65 @@ describe('the hourly cap', () => {
     await idle();
     expect(sent).toHaveLength(3);
     expect(await recorded()).toHaveLength(3);
+  });
+});
+
+describe('the first burst of a grouped conversation', () => {
+  /** A review that starts the conversation, then two more events about the same pull request. */
+  async function first(running: AgentTriggerService, connection: Connection, join = true) {
+    const send = (occurrences: Occurrence[]) =>
+      grouping(
+        running,
+        join,
+      )({
+        verified: { digest: (++digests).toString(16).padStart(64, '0') },
+        occurrences,
+        connection,
+        window: WINDOW,
+        watch: { ttlMs: MINUTE * 60 },
+      });
+    await send(review(1));
+    await Promise.all([send(comment(2)), send(note(3))]);
+  }
+
+  it('arrives as the one turn that starts the conversation', async () => {
+    const running = await run();
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+
+    await first(running, connection);
+    close();
+    const all = await ended();
+
+    // One request, the start, carrying every event of the burst; the other two rode along.
+    expect(sent).toHaveLength(1);
+    expect(carried(sent[0])).toEqual(['comment at 2', 'note at 3', 'review at 1']);
+    const roots = all.filter((row) => row.batchRootId == null);
+    expect(roots).toHaveLength(1);
+    expect(all.every((row) => row.envelope.mode === 'fire')).toBe(true);
+    // The start runs into the conversation its claim reserved.
+    const [claim] = await mongoose.models.AgentEventWatch.find({}).lean<Watch[]>();
+    const [root] = roots;
+    expect(root.envelope.mode === 'fire' && root.envelope.run?.conversationId).toBe(
+      claim.conversationId,
+    );
+    await idle();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('continues the conversation in a turn of its own where the join-only enqueue is absent', async () => {
+    const running = await run();
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+
+    await first(running, connection, false);
+    close();
+    await ended();
+
+    // The start alone, then the two later events gathered into one turn that continues it.
+    expect(sent).toHaveLength(2);
+    expect(carried(sent[0])).toEqual(['review at 1']);
+    expect(carried(sent[1])).toEqual(['comment at 2', 'note at 3']);
   });
 });
 

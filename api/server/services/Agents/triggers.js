@@ -123,6 +123,7 @@ module.exports = {
   stopAgentTriggerService,
   dispatchAgentTrigger: service.dispatch,
   enqueueAgentTrigger: service.enqueue,
+  joinAgentTriggerBatch: service.join,
   getAgentTriggerDelivery: service.getDelivery,
   getAgentTriggerDeliveryStatus: service.getDeliveryStatus,
   getAgentTriggerDeadLetters: service.getDeadLetters,
