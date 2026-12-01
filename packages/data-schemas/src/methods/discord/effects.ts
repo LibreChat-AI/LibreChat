@@ -7,6 +7,11 @@ import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
 import { tenant } from './authority';
 
+interface Candidate {
+  eventId: string;
+  state: 'queued' | 'processing' | 'reply';
+}
+
 export interface DiscordEffectLease {
   applicationId: string;
   eventId: string;
@@ -54,46 +59,59 @@ export function createDiscordEffectStorage(
         { $set: { state: 'expired' }, $unset: discordInboxRelease },
       );
       const due = {
-        $and: [
-          { $or: [{ availableAt: { $exists: false } }, { availableAt: { $lte: now } }] },
-          { $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }] },
-        ],
+        $expr: {
+          $and: [
+            { $gt: ['$expiresAt', '$$NOW'] },
+            { $lte: [{ $ifNull: ['$availableAt', new Date(0)] }, '$$NOW'] },
+            { $lte: [{ $ifNull: ['$leaseUntil', new Date(0)] }, '$$NOW'] },
+          ],
+        },
       };
-      const skipped: Array<{ actorKey: string; channelKey: string; state: { $ne: 'reply' } }> = [];
-      for (let scan = 0; scan < policy.scanLimit; scan++) {
-        const candidate = await model
-          .findOne({
-            ...partition,
-            ...due,
-            state: { $in: ['queued', 'processing', 'reply'] },
-            expiresAt: { $gt: now },
-            ...(skipped.length ? { $nor: skipped } : {}),
-          })
-          .sort({ createdAt: 1, _id: 1 })
-          .select('state eventId actorKey channelKey')
-          .read('primary')
-          .lean();
-        if (!candidate) return null;
-        if (!candidate.actorKey || !candidate.channelKey)
-          throw new Error('Pending Discord interaction has no destination');
-        const lane = { actorKey: candidate.actorKey, channelKey: candidate.channelKey };
-        if (candidate.state !== 'reply') {
-          const first = await model
-            .findOne({
+      // Pick the head of every effect lane before excluding delayed heads. Each prepared reply
+      // is independent. Busy lanes never consume the scan budget for eligible work.
+      const candidates = await model
+        .aggregate<Candidate>([
+          {
+            $match: {
               ...partition,
-              ...lane,
-              state: { $in: ['queued', 'processing'] },
-              expiresAt: { $gt: now },
-            })
-            .sort({ createdAt: 1, _id: 1 })
-            .select('_id')
-            .read('primary')
-            .lean();
-          if (!first?._id.equals(candidate._id)) {
-            skipped.push({ ...lane, state: { $ne: 'reply' } });
-            continue;
-          }
-        }
+              state: { $in: ['queued', 'processing', 'reply'] },
+              $expr: { $gt: ['$expiresAt', '$$NOW'] },
+            },
+          },
+          {
+            $project: {
+              eventId: 1,
+              state: 1,
+              actorKey: 1,
+              channelKey: 1,
+              createdAt: 1,
+              leaseUntil: 1,
+              availableAt: 1,
+              expiresAt: 1,
+              processing: { $eq: ['$state', 'processing'] },
+            },
+          },
+          { $sort: { processing: -1, createdAt: 1, _id: 1 } },
+          {
+            $group: {
+              _id: {
+                $cond: [
+                  { $eq: ['$state', 'reply'] },
+                  '$eventId',
+                  { actor: '$actorKey', channel: '$channelKey' },
+                ],
+              },
+              head: { $first: '$$ROOT' },
+            },
+          },
+          { $replaceWith: '$head' },
+          { $match: due },
+          { $sort: { createdAt: 1, _id: 1 } },
+          { $limit: policy.scanLimit },
+          { $project: { eventId: 1, state: 1, _id: 0 } },
+        ])
+        .read('primary');
+      for (const candidate of candidates) {
         const stage = candidate.state === 'reply' ? 'reply' : 'processing';
         const leaseId = randomUUID();
         try {
@@ -102,15 +120,8 @@ export function createDiscordEffectStorage(
               {
                 ...partition,
                 ...due,
-                _id: candidate._id,
+                eventId: candidate.eventId,
                 state: candidate.state,
-                $expr: {
-                  $and: [
-                    { $gt: ['$expiresAt', '$$NOW'] },
-                    { $lte: [{ $ifNull: ['$leaseUntil', new Date(0)] }, '$$NOW'] },
-                    { $lte: [{ $ifNull: ['$availableAt', new Date(0)] }, '$$NOW'] },
-                  ],
-                },
               },
               [
                 {
@@ -126,8 +137,13 @@ export function createDiscordEffectStorage(
             .select('+encryptedPayload +encryptedReply')
             .lean();
           if (!row) continue;
-          if (!row.encryptedPayload || (stage === 'reply' && !row.encryptedReply))
-            throw new Error('Incomplete Discord inbox payload');
+          if (!row.encryptedPayload || (stage === 'reply' && !row.encryptedReply)) {
+            await model.updateOne(
+              { ...partition, eventId: row.eventId, leaseId, state: stage },
+              { $set: { state: 'expired' }, $unset: discordInboxRelease },
+            );
+            continue;
+          }
           return {
             applicationId,
             eventId: row.eventId,
@@ -138,7 +154,6 @@ export function createDiscordEffectStorage(
           };
         } catch (error) {
           if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
-          skipped.push({ ...lane, state: { $ne: 'reply' } });
         }
       }
       return null;

@@ -77,6 +77,45 @@ describe.each(['standalone', 'replica set'])('ordered Discord effects on %s', (t
       expect(claims.map((c) => c?.eventId).sort()).toEqual(['1', '2']);
     }));
 
+  it('delivers an independent reply while an earlier prepared reply is backing off', () =>
+    tenant(async () => {
+      const limited = createDiscordEffectStorage(db, async () => ({ scanLimit: 1 }));
+      await submit('1');
+      await submit('2');
+      const first = await limited.claim(applicationId);
+      if (!first) throw new Error('Expected first effect');
+      expect(await limited.prepare(first, payload)).toBe(true);
+      const earlier = await limited.claim(applicationId);
+      if (!earlier || earlier.eventId !== '1' || earlier.stage !== 'reply')
+        throw new Error('Expected first reply');
+      expect(await limited.defer(earlier, new Date(Date.now() + 30000))).toBe(true);
+      const next = await limited.claim(applicationId);
+      if (!next || next.eventId !== '2') throw new Error('Expected later effect');
+      expect(await limited.prepare(next, payload)).toBe(true);
+      const later = await limited.claim(applicationId);
+      if (!later || later.stage !== 'reply' || later.eventId !== '2')
+        throw new Error('Expected later reply');
+      expect(await limited.finish(later)).toBe(true);
+      expect(await limited.claim(applicationId)).toBeNull();
+    }));
+
+  it('skips delayed lanes before applying the scan limit and clears malformed claimed rows', () =>
+    tenant(async () => {
+      const limited = createDiscordEffectStorage(db, async () => ({ scanLimit: 1 }));
+      await submit('1');
+      await submit('2');
+      const first = await limited.claim(applicationId);
+      if (!first) throw new Error('Expected lane head');
+      expect(await limited.defer(first, new Date(Date.now() + 30000))).toBe(true);
+      await submit('3', '999');
+      const model = createDiscordInboxModel(db);
+      await model.updateOne({ eventId: '3' }, { $unset: { encryptedPayload: '' } });
+      expect(await limited.claim(applicationId)).toBeNull();
+      expect((await model.collection.findOne({ eventId: '3' }))?.state).toBe('expired');
+      await submit('4', '888');
+      expect((await limited.claim(applicationId))?.eventId).toBe('4');
+    }));
+
   it('elects one worker, rejects expired leases and retains the prepared reply across recovery', () =>
     tenant(async () => {
       await submit('1');
