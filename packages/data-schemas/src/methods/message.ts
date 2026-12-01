@@ -13,6 +13,7 @@ import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
 import type { AppConfig, IConversation, IMessage } from '~/types';
+import type { FileReferences } from './fileReferences';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
@@ -23,10 +24,12 @@ import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { createCheckpointWriter } from './checkpointPublication';
 import { sharedFileIds, getMessagesUpToTarget } from './share';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { tenantStorage } from '~/config/tenantContext';
+import { referencedFileIds } from './fileReferences';
 import { createAclEntryMethods } from './aclEntry';
 import { historyLeaseKey } from '~/utils/lease';
 import logger from '~/config/winston';
@@ -1400,6 +1403,14 @@ export function createMessageMethods(
         update.expiredAt = null;
       }
 
+      /** Uploads this message references are made safe before it is saved, so a file sweep that
+       *  already read one cannot delete it afterwards. A save that names no deadline writes a row
+       *  that never ends, or leaves a stored one in place, and is held as one that never ends. */
+      await holdFiles(mongoose, referencedFileIds(update as FileReferences), holdScope(userId), {
+        expiredAt:
+          update.expiredAt instanceof Date ? update.expiredAt : retentionOnInsert?.expiredAt,
+      });
+
       /** A response that ends with nothing to carry must drop what an earlier
        * partial save (a disconnect snapshot) stored, or the next turn would seed
        * from stale state; omission never unsets, and the unset rides the same
@@ -1631,6 +1642,14 @@ export function createMessageMethods(
   ) {
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
+      await holdRows(
+        mongoose,
+        messages.map((message) => ({
+          user: message.user,
+          expiredAt: message.expiredAt,
+          ids: referencedFileIds(message as FileReferences),
+        })),
+      );
       const bulkOps = messages.map((message) => {
         const normalizedMessage = sanitizeMessageUpdate(message);
         delete normalizedMessage.snapshotOwner;

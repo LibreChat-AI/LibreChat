@@ -21,6 +21,7 @@ import { isValidObjectIdString } from '~/utils/objectId';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import { buildIndexWithRetry } from '~/utils/retry';
+import { holdFiles, holdScope } from './fileHolds';
 import logger from '~/config/winston';
 
 class ShareServiceError extends Error {
@@ -1675,6 +1676,13 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const fileSnapshots = snapshotFiles
         ? await buildFileSnapshots(mongoose, messagesToShare, user)
         : [];
+      /** The share serves these files for as long as it lives, so they are made safe before it exists. */
+      await holdFiles(
+        mongoose,
+        fileSnapshots.map((snapshot) => snapshot.file_id),
+        holdScope(user),
+        { expiredAt },
+      );
 
       const key = { conversationId, user, targetMessageId };
       await requireClaimIndex(SharedLink);
@@ -1853,6 +1861,12 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const fileSnapshots = snapshotFiles
         ? await buildFileSnapshots(mongoose, messagesToShare, user)
         : [];
+      await holdFiles(
+        mongoose,
+        fileSnapshots.map((snapshot) => snapshot.file_id),
+        holdScope(user),
+        { expiredAt: expiredAt === undefined ? share.expiredAt : expiredAt },
+      );
       // Clear any prior snapshot when snapshotting is off so a disabled-feature
       // update can't keep serving stale file ids that the update dropped.
       const unset = {

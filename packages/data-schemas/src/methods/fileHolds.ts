@@ -1,6 +1,7 @@
 import { FileContext } from 'librechat-data-provider';
 import type { ClientSession, Model } from 'mongoose';
 import type { IMongoFile } from '~/types';
+import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 
 /** Uploads made for an agent, an assistant, a skill or an avatar follow their own retention rules. */
@@ -39,6 +40,52 @@ export const RECHECK_MS: number = 24 * 60 * 60 * 1000;
  */
 const SETTLE = 8;
 
+/** The files a hold may touch: the owner's own, in their tenant, that nothing is deleting. */
+function guard(scope: { user: string; tenantId?: string | null }) {
+  return {
+    user: scope.user,
+    tenantId: scope.tenantId ?? null,
+    context: { $nin: UNHELD_CONTEXTS },
+    trashedAt: null,
+    'storageOperations.deleting': { $exists: false },
+    'storageOperations.deletionPending': { $ne: true },
+  };
+}
+
+/**
+ * Raises each file's deadline, or its mark when it has none, to the moment named for it. The two
+ * guarded writes of every file go out in one bulk write, so the round trips do not depend on how
+ * many files or distinct moments there are.
+ */
+async function raise(
+  File: Model<IMongoFile>,
+  owned: ReturnType<typeof guard>,
+  files: Array<[string, number]>,
+  session?: ClientSession,
+): Promise<number> {
+  const ops = files.flatMap(([file_id, time]) => {
+    const until = new Date(time);
+    const match = { ...owned, file_id };
+    return [
+      {
+        updateOne: {
+          filter: { ...match, expiredAt: { $ne: null, $lt: until } },
+          update: { $set: { expiredAt: until } },
+          timestamps: false as const,
+        },
+      },
+      {
+        updateOne: {
+          filter: { ...match, expiredAt: null, retentionHold: { $ne: null, $lt: until } },
+          update: { $max: { retentionHold: until } },
+          timestamps: false as const,
+        },
+      },
+    ];
+  });
+  return (await tenantSafeBulkWrite(File, ops, { ordered: false, session })).modifiedCount;
+}
+
 /**
  * Makes a file safe for a holder that is about to reference it, before the reference is written.
  * Retention follows the longest holder, and a hold never shortens a deadline:
@@ -68,30 +115,16 @@ export async function holdFiles(
   const unique = [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))];
   if (unique.length === 0 || !mongoose.isObjectIdOrHexString(scope.user)) return 0;
   const File = mongoose.models.File as Model<IMongoFile>;
-  const options = { timestamps: false as const, session };
   const until = holder.expiredAt;
   const hold = async (batch: string[]): Promise<number> => {
-    const guard = {
-      user: scope.user,
-      tenantId: scope.tenantId ?? null,
-      context: { $nin: UNHELD_CONTEXTS },
-      trashedAt: null,
-      'storageOperations.deleting': { $exists: false },
-      'storageOperations.deletionPending': { $ne: true },
-    };
+    const owned = guard(scope);
     if (until != null) {
-      const base = { ...guard, file_id: { $in: batch } };
-      const dated = await File.updateMany(
-        { ...base, expiredAt: { $ne: null, $lt: until } },
-        { $set: { expiredAt: until } },
-        options,
+      return raise(
+        File,
+        owned,
+        batch.map((id) => [id, until.getTime()]),
+        session,
       );
-      const held = await File.updateMany(
-        { ...base, expiredAt: null, retentionHold: { $ne: null, $lt: until } },
-        { $max: { retentionHold: until } },
-        options,
-      );
-      return dated.modifiedCount + held.modifiedCount;
     }
     /**
      * The deadline has to be read to be copied into the mark, so each write is guarded on the values
@@ -103,7 +136,7 @@ export async function holdFiles(
     for (let attempt = 0; attempt < SETTLE; attempt++) {
       const now = Date.now();
       const files = await File.find({
-        ...guard,
+        ...owned,
         file_id: { $in: batch },
         $or: [
           { expiredAt: { $ne: null } },
@@ -119,7 +152,7 @@ export async function holdFiles(
         files.map(({ _id, expiredAt, retentionHold }) => ({
           updateOne: {
             filter: {
-              ...guard,
+              ...owned,
               _id,
               expiredAt: expiredAt ?? null,
               retentionHold: retentionHold ?? null,
@@ -151,4 +184,54 @@ export async function holdFiles(
     changed += await hold(unique.slice(start, start + BATCH));
   }
   return changed;
+}
+
+/** The owner a hold applies to: the user, in the tenant the write runs for. */
+export function holdScope(user: string): { user: string; tenantId?: string } {
+  const tenantId = getTenantId();
+  return { user, tenantId: tenantId === SYSTEM_TENANT_ID ? undefined : tenantId };
+}
+
+/** One row of a batch: the owner and deadline it is saved with, and the files it references. */
+export type HeldRow = { user?: unknown; expiredAt?: unknown; ids: string[] };
+
+/**
+ * Holds what a batch references. Each owner's rows are merged into one plan per file, forever when
+ * any row that references it never ends and otherwise the latest deadline, so the round trips depend
+ * on how many files the batch references and not on how many deadlines or rows it has.
+ */
+export async function holdRows(
+  mongoose: typeof import('mongoose'),
+  rows: HeldRow[],
+): Promise<void> {
+  const owners = new Map<string, Map<string, { forever: boolean; until: number }>>();
+  for (const { user, expiredAt, ids } of rows) {
+    if (user == null || ids.length === 0) continue;
+    const owner = String(user);
+    const files = owners.get(owner) ?? new Map<string, { forever: boolean; until: number }>();
+    const until =
+      expiredAt instanceof Date && !Number.isNaN(expiredAt.getTime()) ? expiredAt.getTime() : null;
+    for (const id of ids) {
+      if (typeof id !== 'string' || id.length === 0) continue;
+      const plan = files.get(id) ?? { forever: false, until: 0 };
+      if (until == null) plan.forever = true;
+      else plan.until = Math.max(plan.until, until);
+      files.set(id, plan);
+    }
+    owners.set(owner, files);
+  }
+  const File = mongoose.models.File as Model<IMongoFile>;
+  for (const [owner, files] of owners) {
+    if (!mongoose.isObjectIdOrHexString(owner)) continue;
+    const scope = holdScope(owner);
+    const forever = [...files].filter(([, plan]) => plan.forever).map(([id]) => id);
+    await holdFiles(mongoose, forever, scope, {});
+    const dated = [...files].filter(([, plan]) => plan.until > 0);
+    for (let start = 0; start < dated.length; start += BATCH) {
+      const chunk = dated
+        .slice(start, start + BATCH)
+        .map(([id, plan]): [string, number] => [id, plan.until]);
+      await raise(File, guard(scope), chunk);
+    }
+  }
 }
