@@ -1759,6 +1759,36 @@ describe('markRoleMigration', () => {
     ).toBe(false);
     expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
   });
+
+  it('records a migration when the methods were created without a role cache', async () => {
+    await createRoleByName({ name: 'editor' });
+    const { markRoleMigration: mark } = createRoleMethods(mongoose);
+
+    expect(await mark('editor', 'fix')).toBe(true);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toEqual(['fix']);
+  });
+
+  it('refuses to run without a tenant context under strict isolation', async () => {
+    await createRoleByName({ name: 'editor' });
+    process.env.TENANT_ISOLATION_STRICT = 'true';
+    _resetStrictCache();
+
+    try {
+      await expect(markRoleMigration('editor', 'fix')).rejects.toThrow(
+        'markRoleMigration attempted without tenant context',
+      );
+    } finally {
+      delete process.env.TENANT_ISOLATION_STRICT;
+      _resetStrictCache();
+    }
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+  });
+
+  it('stores migration names as strings', async () => {
+    await Role.create({ name: 'editor', migrations: [1] as unknown as string[] });
+
+    expect((await Role.collection.findOne({ name: 'editor' }))?.migrations).toEqual(['1']);
+  });
 });
 
 describe('listUsersByRole', () => {

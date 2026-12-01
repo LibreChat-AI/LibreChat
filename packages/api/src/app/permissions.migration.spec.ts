@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { SystemRoles, Permissions, roleDefaults, PermissionTypes } from 'librechat-data-provider';
 import {
+  logger,
   runAsSystem,
   createModels,
   createMethods,
@@ -156,6 +157,25 @@ describe('updateInterfacePermissions - one-time MCP_SERVERS.CREATE correction', 
     expect(await mcpCreate()).toBe(true);
     expect((await storedUser())?.migrations).toBeUndefined();
 
+    await start();
+    expect(await mcpCreate()).toBe(false);
+    expect((await storedUser())?.migrations).toEqual(['mcpServers.create']);
+  });
+
+  it('finishes startup and retries the migration when recording it fails', async () => {
+    await seedStaleUser();
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+
+    await start({}, { markRoleMigration: jest.fn().mockRejectedValue(new Error('db down')) });
+    expect(await mcpCreate()).toBe(false);
+    expect((await storedUser())?.migrations).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("could not record the 'mcpServers.create' migration"),
+      expect.anything(),
+    );
+    warn.mockRestore();
+
+    await grantCreate();
     await start();
     expect(await mcpCreate()).toBe(false);
     expect((await storedUser())?.migrations).toEqual(['mcpServers.create']);
