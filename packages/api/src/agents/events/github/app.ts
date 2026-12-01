@@ -101,7 +101,7 @@ export interface Installation {
   suspended: boolean;
 }
 
-/** A repository an installation can read, as GitHub reports it. */
+/** A repository an installation holds, as GitHub reports it. */
 export interface Repository {
   /** GitHub's numeric id, which stays the same through a rename or a transfer. */
   id: number;
@@ -135,9 +135,11 @@ export interface App {
    */
   owns(code: string, id: number): Promise<Reply<boolean>>;
   /**
-   * The repository `repo` (`owner/name`) as installation `installation` sees it. `missing`
-   * when the installation cannot read it, including when it does not exist: GitHub answers
-   * both the same way. Rejects with a `GitHubError` when GitHub cannot be asked.
+   * The repository `repo` (`owner/name`) when installation `installation` holds it, which is
+   * when GitHub sends the app that repository's events. `missing` when another installation or
+   * none holds it, including when it does not exist: an installation's token reads every
+   * public repository, so being readable is not enough. Rejects with a `GitHubError` when
+   * GitHub cannot be asked.
    */
   repository(installation: number, repo: string): Promise<Reply<Repository>>;
   /**
@@ -443,6 +445,14 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
       }
       cooldowns.delete(installation);
     }
+    // GitHub names the one installation of this app that holds the repository.
+    const holder = await asApp(`/repos/${owner}/${name}/installation`, holding);
+    if (!holder.ok) {
+      return holder;
+    }
+    if (holder.value !== installation) {
+      return fail('missing');
+    }
     const path = `/repos/${owner}/${name}`;
     return (
       (await read1(installation, path)) ?? (await read1(installation, path)) ?? fail('credential')
@@ -615,6 +625,12 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
       return null;
     }
     return { account: { id: String(id), name: login }, suspended: body.suspended_at != null };
+  }
+
+  /** The id of the installation a repository's installation lookup names, or `null`. */
+  function holding(body: unknown): number | null {
+    const id = isRecord(body) ? body.id : undefined;
+    return isId(id) ? id : null;
   }
 
   const about = (): Promise<Reply<About>> => asApp('/app', page);

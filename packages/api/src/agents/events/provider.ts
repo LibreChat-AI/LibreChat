@@ -169,8 +169,9 @@ export interface Followed {
 export interface Watching {
   /**
    * Finds what `reference` names through one install, where `reference` is what the
-   * provider's own `reference` read. `missing` when that install cannot read it, which
-   * includes it not existing. Throws a `ProviderError` when the provider cannot be asked.
+   * provider's own `reference` read. `missing` unless that install would receive the item's
+   * events (being able to read it is not enough), which includes it not existing. Throws a
+   * `ProviderError` when the provider cannot be asked.
    */
   find(installation: string, reference: string): Promise<Reply<Followed>>;
 }
