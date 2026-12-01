@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
 import type * as t from '~/common';
 import { usePopoverZIndex } from './OriginalDialog';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledInkClasses } from '~/utils';
 import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
@@ -99,6 +100,9 @@ const Menu: React.FC<MenuProps> = ({
 }) => {
   const menu = Ariakit.useMenuContext();
   const zIndex = usePopoverZIndex();
+  /** Inside an `OGDialog`, Escape closes the menu (and any menu it opened from), as Ariakit does
+   *  everywhere else, and the dialog stays open for the next one. */
+  useHeldEscape(menu, menu?.hideAll);
   /** An item with an id is keyed by it, so a focused row stays the same element when items are added
    *  before it. A missing or repeated id falls back to the position, which cannot collide. */
   const seenIds = new Set<string>();
