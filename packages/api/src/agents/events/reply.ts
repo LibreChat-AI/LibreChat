@@ -115,6 +115,10 @@ export interface ReplyDeps {
 /** The words a waiting item is told when the run did not finish. */
 export const FAILED_REPLY = 'The agent could not finish this. Try again, or ask its owner.';
 
+/** The words a waiting item is told when the run finished without writing an answer. */
+export const EMPTY_REPLY =
+  'The agent finished without a written answer. Its conversation shows what it did.';
+
 /**
  * Posts an ended run's answer back where its event came from, once: the run's row is claimed
  * first, so a replay or another replica posts nothing, and a crash after the claim leaves it
@@ -162,16 +166,18 @@ export async function deliverReply(
             })
           : '';
     }
-    if (body.length === 0) {
+    // An item that waits on an answer is never left without one, even when the run wrote none.
+    const awaited = source.reply.awaits?.(target) === true;
+    if (body.length === 0 && !awaited) {
       await deps.runs.answered(input.ref, { state: 'failed', code: 'reply_empty' });
       return;
     }
     const posted = await source.reply.post(
       String(connection.installation),
       target,
-      bounded(body),
+      bounded(body.length > 0 ? body : EMPTY_REPLY),
       input.key,
-      succeeded ? 'answer' : 'error',
+      succeeded && body.length > 0 ? 'answer' : 'error',
     );
     await deps.runs.answered(
       input.ref,

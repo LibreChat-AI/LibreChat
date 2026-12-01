@@ -1434,6 +1434,37 @@ describe("a subscription's runs on record", () => {
       );
     });
 
+    it('tells an item that waits on an answer that its paused run was halted', async () => {
+      const { post, sent } = replying(undefined, true);
+      const subscription = await made();
+      const { req, input } = await delivered(subscription);
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: createdAt(req),
+        status: 'requires_action',
+      });
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      const conversationId = String(req.body?.conversationId);
+      const resume = { user: { id: OWNER }, body: { agent_id: AGENT, conversationId } };
+      const resumed = inputFor(
+        resume,
+        restoreExecutionContext(resume, {
+          userId: OWNER,
+          agent_id: AGENT,
+          trigger: input.executionContext!.source as SavedRun['trigger'],
+        }),
+      );
+      await expect(place(resumed)).rejects.toThrow();
+      await sent;
+      expect(post).toHaveBeenCalledWith(
+        '4242',
+        TARGET,
+        expect.any(String),
+        String(req.body?.clientRequestId),
+        'error',
+      );
+    });
+
     it("reads the answer from the run's own generation, not a later turn's", async () => {
       const { answer, sent } = replying();
       const subscription = await subscriptions.create(OWNER, {

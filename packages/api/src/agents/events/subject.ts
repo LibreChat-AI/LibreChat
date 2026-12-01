@@ -660,8 +660,13 @@ export function createSubscriptionHost(deps: {
     if (ended != null) await account(ref, owner, ended.status, ended.revision);
   }
 
-  /** The subscription's own step for a run that ended: its failure streak, then the mark. */
+  /**
+   * The subscription's own step for a run that ended: its answer posted back, its failure
+   * streak, then the mark. Every path that ends a run comes through here: a settle, a halt, the
+   * sweep. The post is claimed on the row, so a path taken twice posts once.
+   */
   async function account(ref: RunRef, owner: string, status: string, revision?: number) {
+    answer(ref, owner, status);
     const count = counted(status);
     // The row records that its run was counted, by the one writer that marks it, so a replay
     // counts nothing however many runs were counted since. Marked first: a crash before the
@@ -716,7 +721,6 @@ export function createSubscriptionHost(deps: {
     });
     if (ended == null) return !(await own(ref, generation));
     await account(ref, owner, ended.status, ended.revision);
-    answer(ref, owner, ended.status);
     return true;
   }
 
@@ -768,8 +772,7 @@ export function createSubscriptionHost(deps: {
           status = written.status;
         }
         // An ended run whose answer was never posted, by this sweep or before a crash, is posted
-        // now; one already claimed posts nothing.
-        answer(ref as RunRef, run.owner, status);
+        // by its accounting; one already claimed posts nothing.
         await account(ref as RunRef, run.owner, status, run.revision);
         finished++;
       } catch {

@@ -3,6 +3,7 @@ import type { Connection } from 'librechat-data-provider';
 import type { Replying, Source } from './provider';
 import type { ReplyDeps } from './reply';
 import {
+  EMPTY_REPLY,
   FAILED_REPLY,
   REPLY_MAX,
   answerText,
@@ -205,6 +206,13 @@ describe('posting an ended run back', () => {
       ['42', { item: 'linear:session:s' }, FAILED_REPLY, 'delivery-1', 'error'],
     ]);
     expect(deps.answer).not.toHaveBeenCalled();
+    expect(answered).toEqual([{ state: 'sent' }]);
+  });
+
+  it('tells an item that waits on an answer that the run wrote none', async () => {
+    const { deps, answered, posts } = setup({ answer: '', awaits: true });
+    await run(deps);
+    expect(posts).toEqual([['42', { item: 'github:pr:7#3' }, EMPTY_REPLY, 'delivery-1', 'error']]);
     expect(answered).toEqual([{ state: 'sent' }]);
   });
 
