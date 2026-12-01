@@ -65,6 +65,7 @@ describe.each(['standalone', 'replica set'])('playground interleavings on %s', (
         ? await MongoMemoryServer.create()
         : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
     await db.connect(database.getUri(), { monitorCommands: true });
+    await Promise.all([Conversation.init(), Message.init(), Share.init()]);
   });
   afterAll(async () => {
     await db.disconnect();
