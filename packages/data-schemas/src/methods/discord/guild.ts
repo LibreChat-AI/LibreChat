@@ -155,7 +155,10 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
           .exists({
             _id: app.applicationId,
             tenantId: tenantId ?? null,
-            generation: app.generation,
+            // Registry-only installations used their initial revision as the generation.
+            ...(app.generation === command.applicationRevision
+              ? { generation: { $in: [null, app.generation] } }
+              : { generation: app.generation }),
             revision: command.applicationRevision,
             pendingUntil: { $exists: false },
           })

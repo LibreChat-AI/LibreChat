@@ -34,8 +34,8 @@ function metadata(record: ApplicationRecord): Application {
   }
   return {
     applicationId: record._id,
-    generation: record.generation,
-    credentialEpoch: record.credentialEpoch,
+    generation: record.generation ?? record.revision,
+    credentialEpoch: record.credentialEpoch ?? 0,
     createdBy: record.createdBy,
     revision: record.revision,
     botUserId: record.botUserId,
@@ -55,7 +55,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
     const stale = {
       tenantId: record.tenantId ?? null,
       applicationId: record._id,
-      generation: record.generation,
+      generation: record.generation ?? record.revision,
       credentialEpoch: { $lt: record.credentialEpoch },
     };
     await guilds.deleteMany({ ...stale, state: 'pending' });
@@ -115,7 +115,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       if (expectedRevision !== undefined) {
         const current = await applications
           .findOne({ ...partition, revision: expectedRevision, pendingUntil: { $exists: false } })
-          .select('createdBy')
+          .select('createdBy generation')
           .read('primary')
           .lean();
         if (!current) {
@@ -138,8 +138,11 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               botUserId: credentials.botUserId,
               pendingUntil: { $exists: false },
             },
-            { $set: { ...fields, revision }, $inc: { credentialEpoch: 1 } },
-            { new: true },
+            {
+              $set: { ...fields, revision, generation: current.generation ?? expectedRevision },
+              $inc: { credentialEpoch: 1 },
+            },
+            { new: true, overwriteImmutable: true },
           )
           .lean();
         const accepted =
