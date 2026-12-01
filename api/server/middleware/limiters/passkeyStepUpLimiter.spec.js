@@ -1,6 +1,7 @@
 const express = require('express');
 const request = require('supertest');
 
+const api = jest.requireActual('@librechat/api');
 const originalEnv = process.env;
 
 const createApp = () => {
@@ -12,6 +13,7 @@ const createApp = () => {
   };
 
   jest.doMock('@librechat/api', () => ({
+    ...api,
     limiterCache: jest.fn(() => undefined),
     removePorts: (req) => req?.['ip'],
   }));
@@ -52,7 +54,7 @@ describe('passkeyStepUpLimiter', () => {
     process.env = originalEnv;
   });
 
-  it('limits one user across rotating source IPs', async () => {
+  it('limits one user across rotating source IPs @scenario:stepup', async () => {
     const { app } = createApp();
 
     await post(app, 'user-1', '203.0.113.1').expect(204);

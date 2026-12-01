@@ -1,9 +1,11 @@
+const { getAppConfig } = require('~/server/services/Config');
 const { createLoginController, clearCloudFrontCookies } = require('@librechat/api');
 const { generate2FATempToken } = require('~/server/services/twoFactorService');
 const { getUserById, deleteAllUserSessions } = require('~/models');
 const { setAuthTokens } = require('~/server/services/AuthService');
 
 const loginController = createLoginController({
+  getAppConfig,
   generate2FATempToken,
   getUserById,
   deleteAllUserSessions,

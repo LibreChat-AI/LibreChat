@@ -1,0 +1,20 @@
+const mongoose = require('mongoose');
+const {
+  isAuditFailClosed,
+  createProxyAwareFetch,
+  createAdminConnectionHandlers,
+} = require('@librechat/api');
+const { createConnections } = require('@librechat/data-schemas');
+const db = require('~/models');
+
+// Thin wiring over the TypeScript implementation in packages/api: the installs of the
+// operator's GitHub App bound to the caller's tenant. One set of handlers serves both mounts,
+// `/api/admin/events` and `/api/agents/events/setup`, so the app's tokens are held once.
+module.exports = createAdminConnectionHandlers({
+  connections: createConnections(mongoose),
+  getAppConfig: () => require('~/server/services/Config/app').getAppConfig(),
+  env: process.env,
+  fetch: createProxyAwareFetch(),
+  recordAuditEntry: db.recordAuditEntry,
+  auditFailClosed: isAuditFailClosed(),
+});
