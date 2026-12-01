@@ -118,6 +118,11 @@ export interface GenerationJobMetadata {
    */
   discoveredTools?: string[];
   authoredSkills?: AuthoredSkillBinding[];
+  /**
+   * Skills the paused turn's branch had invoked before it, by name. A resume primes their
+   * files again (with the paused turn's own) without reading the conversation.
+   */
+  invokedSkills?: string[];
   /** Bounded collector state for continuing a phase across HITL resume. */
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */

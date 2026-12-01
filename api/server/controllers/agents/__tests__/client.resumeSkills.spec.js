@@ -2,7 +2,7 @@ const mockCreateRun = jest.fn();
 
 /** The two external boundaries: `createRun` builds the provider-backed graph, and the MCP
  *  manager is the app's connection to MCP servers, created at startup. Everything else, the
- *  database included, runs as in production. */
+ *  database and the job store included, runs as in production. */
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   createRun: (...args) => mockCreateRun(...args),
@@ -14,46 +14,46 @@ jest.mock('~/config', () => ({
 
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
-const { Constants, EModelEndpoint } = require('librechat-data-provider');
+const { EModelEndpoint } = require('librechat-data-provider');
 const { GenerationJobManager } = require('@librechat/api');
 require('~/db/models');
 const db = require('~/models');
 const AgentClient = require('../client');
 
 const userId = new mongoose.Types.ObjectId().toString();
-const conversationId = 'convo-resume-skills';
 
 const skillCall = (skillName) => ({
   type: 'tool_call',
   tool_call: { id: `call-${skillName}`, name: 'skill', args: JSON.stringify({ skillName }) },
 });
 
+/** An `ask_user_question` interrupt, as the SDK reports a pause. */
+const askInterrupt = (id) => ({
+  interruptId: `interrupt-${id}`,
+  payload: {
+    type: 'ask_user_question',
+    question: { question: 'Which environment?' },
+    tool_call_id: `call-ask-${id}`,
+  },
+});
+
+/** A rebuilt run whose stream ends, then reports `interrupt` (or none) as the SDK does. */
+function mockRun(interrupt) {
+  mockCreateRun.mockResolvedValueOnce({
+    Graph: null,
+    resume: jest.fn().mockResolvedValue(),
+    processStream: jest.fn().mockResolvedValue(),
+    getCalibrationRatio: jest.fn(() => 0),
+    getInterrupt: jest.fn(() => interrupt),
+  });
+}
+
 let mongoServer;
+let counter = 0;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
-  /*
-   * u1 ─ a1 (earlier-skill) ─ u2   <- the paused turn's user message
-   *  └─ a1b (sibling-skill)
-   */
-  const turns = [
-    ['u1', Constants.NO_PARENT, true, []],
-    ['a1', 'u1', false, ['earlier-skill']],
-    ['u2', 'a1', true, []],
-    ['a1b', 'u1', false, ['sibling-skill']],
-  ];
-  for (const [messageId, parentMessageId, isCreatedByUser, skills] of turns) {
-    await mongoose.models.Message.create({
-      messageId,
-      parentMessageId,
-      conversationId,
-      user: userId,
-      isCreatedByUser,
-      text: isCreatedByUser ? 'question' : '',
-      content: skills.map(skillCall),
-    });
-  }
 });
 
 afterAll(async () => {
@@ -63,8 +63,11 @@ afterAll(async () => {
 });
 
 function makeClient(primeInvokedSkills) {
+  const conversationId = `convo-resume-skills-${++counter}`;
   const client = new AgentClient({
     req: {
+      /** The resumable stream is keyed by the conversation, as in `request.js`. */
+      _resumableStreamId: conversationId,
       user: { id: userId },
       body: { endpoint: EModelEndpoint.agents },
       config: { endpoints: { [EModelEndpoint.agents]: {} } },
@@ -87,31 +90,33 @@ function makeClient(primeInvokedSkills) {
     primeInvokedSkills,
   });
   client.conversationId = conversationId;
-  client.responseMessageId = 'response-123';
+  client.responseMessageId = `response-${counter}`;
   client.parentMessageId = 'u2';
   client.maxContextTokens = 4096;
   client.recordCollectedUsage = jest.fn().mockResolvedValue();
   return client;
 }
 
-async function resume(client, seedContent) {
-  const job = await GenerationJobManager.createJob(conversationId, userId, conversationId);
+async function startJob(client) {
+  const job = await GenerationJobManager.createJob(
+    client.conversationId,
+    userId,
+    client.conversationId,
+  );
   client.jobCreatedAt = job.createdAt;
-  mockCreateRun.mockResolvedValueOnce({
-    Graph: null,
-    resume: jest.fn().mockResolvedValue(),
-    processStream: jest.fn().mockResolvedValue(),
-    getCalibrationRatio: jest.fn(() => 0),
-    getInterrupt: jest.fn(() => undefined),
-  });
+}
+
+async function resume(client, { seedContent, invokedSkills, interrupt }) {
+  mockRun(interrupt);
   await client.resumeCompletion({
-    resumeValue: { answer: 'yes' },
+    resumeValue: { answer: 'staging' },
     seedContent,
+    invokedSkills,
     checkpointNamespace: 'resume-skills',
   });
 }
 
-describe('AgentClient.resumeCompletion skill priming', () => {
+describe('AgentClient skill priming across a HITL pause', () => {
   let getMessages;
 
   beforeEach(() => {
@@ -123,38 +128,67 @@ describe('AgentClient.resumeCompletion skill priming', () => {
     getMessages.mockRestore();
   });
 
-  it("primes the paused reply's skills and those invoked earlier on its branch", async () => {
+  it('stores the skills the turn primed from its branch on the paused job', async () => {
+    const primeInvokedSkills = jest.fn().mockResolvedValue({
+      skills: new Map([['earlier-skill', 'earlier body']]),
+      initialSessions: new Map(),
+    });
+    const client = makeClient(primeInvokedSkills);
+    await startJob(client);
+    mockRun(askInterrupt('first'));
+
+    await client.chatCompletion({ payload: [{ role: 'user', content: 'Deploy it' }] });
+
+    const job = await GenerationJobManager.getJob(client.conversationId);
+    expect(job?.status).toBe('requires_action');
+    expect(job?.metadata.invokedSkills).toEqual(['earlier-skill']);
+  });
+
+  it("primes the paused turn's skills and the stored ones without reading the conversation", async () => {
     const primeInvokedSkills = jest.fn().mockResolvedValue({ initialSessions: new Map() });
+    const client = makeClient(primeInvokedSkills);
+    await startJob(client);
     const seedContent = [skillCall('paused-skill')];
 
-    await resume(makeClient(primeInvokedSkills), seedContent);
+    await resume(client, { seedContent, invokedSkills: ['earlier-skill'] });
 
     expect(primeInvokedSkills).toHaveBeenCalledTimes(1);
     expect(primeInvokedSkills).toHaveBeenCalledWith(
       [{ role: 'assistant', content: seedContent }],
       ['earlier-skill'],
     );
+    expect(getMessages).not.toHaveBeenCalled();
     expect(mockCreateRun).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps priming the paused reply's skills when the branch cannot be read", async () => {
-    getMessages.mockRejectedValueOnce(new Error('read failed'));
+  it('stores the same skills again when the resumed run pauses again', async () => {
     const primeInvokedSkills = jest.fn().mockResolvedValue({ initialSessions: new Map() });
+    const client = makeClient(primeInvokedSkills);
+    await startJob(client);
+
+    await resume(client, {
+      seedContent: [skillCall('paused-skill')],
+      invokedSkills: ['earlier-skill'],
+      interrupt: askInterrupt('second'),
+    });
+
+    const job = await GenerationJobManager.getJob(client.conversationId);
+    expect(job?.status).toBe('requires_action');
+    expect(job?.metadata.invokedSkills).toEqual(['earlier-skill']);
+  });
+
+  it("primes the paused turn's skills alone for a job paused without stored names", async () => {
+    const primeInvokedSkills = jest.fn().mockResolvedValue({ initialSessions: new Map() });
+    const client = makeClient(primeInvokedSkills);
+    await startJob(client);
     const seedContent = [skillCall('paused-skill')];
 
-    await resume(makeClient(primeInvokedSkills), seedContent);
+    await resume(client, { seedContent, invokedSkills: undefined });
 
     expect(primeInvokedSkills).toHaveBeenCalledWith(
       [{ role: 'assistant', content: seedContent }],
       [],
     );
-    expect(mockCreateRun).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not read the branch when skills are not enabled for the run', async () => {
-    await resume(makeClient(undefined), [skillCall('paused-skill')]);
-
     expect(getMessages).not.toHaveBeenCalled();
-    expect(mockCreateRun).toHaveBeenCalledTimes(1);
   });
 });

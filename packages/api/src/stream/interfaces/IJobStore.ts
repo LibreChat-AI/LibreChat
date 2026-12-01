@@ -226,6 +226,11 @@ export interface SerializableJobData {
   discoveredTools?: string[];
   /** Skill identities authored by this generation, reauthorized on resume. */
   authoredSkills?: AuthoredSkillBinding[];
+  /**
+   * Skills the paused turn's branch had invoked before it, by name, captured with a HITL
+   * pause so the resume primes their files again without reading the conversation.
+   */
+  invokedSkills?: string[];
   /** Bounded collector state for continuing a phase across HITL resume. */
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
@@ -568,6 +573,7 @@ export type JobMetadataPatch = Partial<
     | 'promptTokens'
     | 'discoveredTools'
     | 'authoredSkills'
+    | 'invokedSkills'
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
     | 'contextMeta'
