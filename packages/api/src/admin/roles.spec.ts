@@ -2020,6 +2020,23 @@ describe('createAdminRolesHandlers', () => {
       expect(deps.updateUser).not.toHaveBeenCalled();
     });
 
+    it('reserves ADMIN membership for an ADMIN even when the role has no stored grants', async () => {
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole({ name: SystemRoles.ADMIN })),
+        findUser: jest.fn().mockResolvedValue(mockUser({ role: 'editor' })),
+      });
+      const { req, res, status } = createReqRes({
+        params: { name: SystemRoles.ADMIN },
+        body: { userId: validUserId },
+        user: { _id: new Types.ObjectId(), role: 'role-manager' },
+      });
+
+      await createAdminRolesHandlers(deps).addRoleMember(req, res);
+
+      expect(status).toHaveBeenCalledWith(403);
+      expect(deps.updateUser).not.toHaveBeenCalled();
+    });
+
     it('adds member and returns 200', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValue(mockRole()),
@@ -2323,7 +2340,7 @@ describe('createAdminRolesHandlers', () => {
         const { req, res, status, json } = createReqRes({
           params: { name: 'editor' },
           body: { userId: validUserId },
-          user: { _id: new Types.ObjectId(), role: 'admin' },
+          user: { _id: new Types.ObjectId(), role: SystemRoles.ADMIN },
         });
         await createAdminRolesHandlers(deps).addRoleMember(req, res);
         return { deps, recordAuditEntry, status, json };
@@ -2853,7 +2870,7 @@ describe('admin role audit entries', () => {
     const { req, res, status } = createReqRes({
       params: { name: SystemRoles.ADMIN },
       body: { userId: validUserId },
-      user: adminUser(),
+      user: { ...adminUser(), role: SystemRoles.ADMIN },
     });
 
     await handlers.addRoleMember(req, res);

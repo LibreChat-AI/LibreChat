@@ -1279,6 +1279,10 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     if (!id || !req.user) {
       return false;
     }
+    // Some admin-only routes authorize the built-in role independently of system grants.
+    if (roles.includes(SystemRoles.ADMIN) && req.user.role !== SystemRoles.ADMIN) {
+      return false;
+    }
     const tenantId = getActivePartition();
     const grants = await Promise.all(
       [...new Set(roles)].map((principalId) =>
