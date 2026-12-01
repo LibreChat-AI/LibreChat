@@ -33,6 +33,7 @@ const {
   stampMessageTrigger,
   isUnpersistedPreliminaryParent,
   startAgentProjectContextResolution,
+  projectsAccessFor,
   assertChatProjectInstructions,
   getChatProjectTurnFailure,
   resolveConversationAnchor,
@@ -96,6 +97,7 @@ const {
   getConvo,
   getChatProject,
   getProjectFiles,
+  getRoleByName,
   getAgentEventActorSnapshot,
   commitAgentEventActorState,
   storeAgentEventActorSuspension,
@@ -973,6 +975,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     getConvo,
     getChatProject,
     getProjectFiles,
+    canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
   });
 
   /** A newly bound actor conversation has no child messages yet, so its first
