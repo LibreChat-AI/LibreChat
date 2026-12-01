@@ -42,15 +42,15 @@ export async function eraseChannelPersistenceForUser(
     tenantId: partition,
     $or: [{ installationOwner: owner.userId }, { applicationOwner: owner.userId }],
   });
-  // Clearing an erased current owner also cancels replacements staged against that grant.
-  // Keep the revision as a tombstone so a delayed first assignment cannot restore it.
-  await bindings.updateMany(
-    { tenantId: partition, 'current.createdBy': owner.userId },
-    { $unset: { current: '', pending: '' } },
-  );
+  // Cancel staged writes first: a publication that already won is then cleared by the
+  // current-owner sweep. Keep its revision so an old first assignment cannot restore it.
   await bindings.updateMany(
     { tenantId: partition, 'pending.createdBy': owner.userId },
     { $unset: { pending: '' } },
+  );
+  await bindings.updateMany(
+    { tenantId: partition, 'current.createdBy': owner.userId },
+    { $unset: { current: '', pending: '' } },
   );
   const tenantId = owner.tenantId || '_';
   await createAgentApiKeyModel(mongoose).deleteMany({
