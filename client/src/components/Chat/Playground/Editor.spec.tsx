@@ -23,8 +23,21 @@ it('opens with focus on content and supports choosing an assistant turn with the
 
 it('explains a refused insert and blocks saving', () => {
   render(<Editor {...props} reason="History is locked." />);
-  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'com_ui_insert' })).toBeDisabled();
   expect(screen.getByRole('alert')).toHaveTextContent('History is locked.');
   fireEvent.keyDown(screen.getByRole('textbox'), { key: 's', ctrlKey: true });
   expect(props.onSave).not.toHaveBeenCalled();
+});
+
+it('inserts with Control or Command Enter and cancels with Escape', () => {
+  render(<Editor {...props} />);
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', metaKey: true });
+  expect(props.onSave).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
+  expect(props.onCancel).toHaveBeenCalledTimes(1);
+});
+
+it('keeps Insert disabled for a blank draft', () => {
+  render(<Editor {...props} draft={{ role: 'user', text: '   ' }} />);
+  expect(screen.getByRole('button', { name: 'com_ui_insert' })).toBeDisabled();
 });

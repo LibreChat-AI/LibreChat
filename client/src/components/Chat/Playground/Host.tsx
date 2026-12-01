@@ -87,10 +87,16 @@ export default function Host({
   const render = useMemo(() => {
     if (!active || active !== conversationId) return undefined;
     return (message: TMessage) =>
-      data && message.conversationId === active ? (
-        <Gap message={message} conversationId={active} state={data} selection={selection} />
+      data && conversation && message.conversationId === active ? (
+        <Gap
+          message={message}
+          conversation={conversation}
+          conversationId={active}
+          state={data}
+          selection={selection}
+        />
       ) : null;
-  }, [active, conversationId, data, selection]);
+  }, [active, conversationId, conversation, data, selection]);
   return (
     <PlaygroundEditingContext.Provider value={editing && active === conversationId}>
       <PlaygroundGapProvider value={render}>

@@ -22,13 +22,20 @@ type Undo = {
   promoted: Set<string>;
 };
 type Variables = Parameters<typeof dataService.deleteMessage>[0];
-type Props = Parameters<NonNullable<MessagesHost['renderDeleteDialog']>>[0];
+type Props = Parameters<NonNullable<MessagesHost['renderDeleteDialog']>>[0] & {
+  callbacks?: Parameters<typeof useDeleteMessage>[2];
+};
 
-export default function DeleteDialog({ conversation, messageId, onClose, triggerRef }: Props) {
+/** Delete one message and keep later replies reconnected to its parent. The
+ *  returned `remove` refuses, with a toast, while a run or another delete is in flight. */
+export function useDeleteMessage(
+  conversationId: string | null | undefined,
+  messageId: string,
+  callbacks?: { onSuccess?: () => void; onSettled?: () => void },
+) {
   const queryClient = useQueryClient();
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const conversationId = conversation.conversationId;
   const key = [QueryKeys.messages, conversationId];
   const removeArtifacts = useRecoilTransaction_UNSTABLE(
     ({ get, set, reset }) =>
@@ -108,17 +115,20 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
       showToast({ message: localize(reason), status: 'error' });
     },
     onSuccess: () => {
+      callbacks?.onSuccess?.();
       removeArtifacts();
       for (const namespace of [QueryKeys.toolCallPart, QueryKeys.subagentAttachmentCalls]) {
         queryClient.removeQueries({ queryKey: [namespace, conversationId, messageId] });
       }
     },
     onSettled: async () => {
+      callbacks?.onSettled?.();
       if (document.activeElement === document.body)
         document.getElementById(mainTextareaId)?.focus();
       await Promise.all(
         [
           key,
+          [QueryKeys.playground, conversationId],
           [QueryKeys.searchResults],
           [QueryKeys.searchConversations],
           [QueryKeys.sharedLinks],
@@ -127,6 +137,35 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
       );
     },
   });
+  const remove = () => {
+    if (!conversationId || mutation.isLoading) return false;
+    const jobs = queryClient.getQueryData<ActiveJobsResponse>([QueryKeys.activeJobs]);
+    const deleting = queryClient.isMutating({ mutationKey }) > 0;
+    if (deleting || jobs?.activeJobIds.includes(conversationId)) {
+      showToast({
+        message: localize(
+          deleting ? 'com_ui_delete_message_pending' : 'com_ui_delete_message_busy',
+        ),
+        status: 'error',
+      });
+      return false;
+    }
+    mutation.mutate({ conversationId, messageId });
+    return true;
+  };
+  return { remove, isLoading: mutation.isLoading };
+}
+
+export default function DeleteDialog({
+  conversation,
+  messageId,
+  onClose,
+  triggerRef,
+  callbacks,
+}: Props) {
+  const localize = useLocalize();
+  const conversationId = conversation.conversationId;
+  const { remove, isLoading } = useDeleteMessage(conversationId, messageId, callbacks);
   return (
     <OGDialog
       open
@@ -142,22 +181,9 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
         selection={
           <Button
             variant="destructive"
-            disabled={!conversationId || mutation.isLoading}
+            disabled={!conversationId || isLoading}
             onClick={() => {
-              if (!conversationId || mutation.isLoading) return;
-              const jobs = queryClient.getQueryData<ActiveJobsResponse>([QueryKeys.activeJobs]);
-              const deleting = queryClient.isMutating({ mutationKey }) > 0;
-              if (deleting || jobs?.activeJobIds.includes(conversationId)) {
-                showToast({
-                  message: localize(
-                    deleting ? 'com_ui_delete_message_pending' : 'com_ui_delete_message_busy',
-                  ),
-                  status: 'error',
-                });
-                onClose();
-                return;
-              }
-              mutation.mutate({ conversationId, messageId });
+              remove();
               onClose();
             }}
           >

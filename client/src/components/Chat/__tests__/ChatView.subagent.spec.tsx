@@ -18,6 +18,12 @@ jest.mock('react-router-dom', () => ({
   useParams: () => ({ conversationId: 'child-thread' }),
 }));
 
+jest.mock('~/components/Chat/Messages/DeleteDialog', () => ({
+  __esModule: true,
+  default: () => null,
+  useDeleteMessage: () => ({ remove: () => false, isLoading: false }),
+}));
+
 jest.mock('recoil', () => ({
   atomFamily: () => () => ({}),
   useRecoilValue: () => false,
