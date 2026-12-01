@@ -493,8 +493,13 @@ convoSchema.index({ user: 1, isArchived: 1, title: 1, updatedAt: 1, _id: 1 });
  * indexes above already lead with. */
 convoSchema.index({ user: 1, isArchived: 1, endpoint: 1, updatedAt: -1, _id: -1 });
 
-/** The sidebar's pinned section filters on user + pinned and pages by `updatedAt`. */
 convoSchema.index({ 'playgroundPublication.until': 1 }, { sparse: true });
+convoSchema.index(
+  { user: 1, 'playgroundReceipt.messageId': 1 },
+  { partialFilterExpression: { 'playgroundPublication.published': true } },
+);
+
+/** The sidebar's pinned section filters on user + pinned and pages by `updatedAt`. */
 convoSchema.index({ user: 1, pinned: 1, updatedAt: -1, _id: -1 });
 
 /** The default chats list, and the away poll that reads its first page every thirty seconds

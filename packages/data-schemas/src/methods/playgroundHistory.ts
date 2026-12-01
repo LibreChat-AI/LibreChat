@@ -4,6 +4,7 @@ import type { StagedTurn } from './playgroundStage';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { playgroundPublication } from './playgroundPublication';
 import { historyLeaseKey, LEASE_TTL_MS } from '~/utils/lease';
+import { retainSharedParents } from './shareParents';
 import { playgroundStage } from './playgroundStage';
 import { playgroundRows } from './playgroundRows';
 
@@ -16,6 +17,10 @@ export interface PlaygroundHistory {
     guard: (children: string[]) => Promise<void>,
   ): Promise<Result>;
   read<T>(scope: Scope, load: () => Promise<T>): Promise<T>;
+  readMessage(
+    identity: { user: string; messageId: string },
+    load: () => Promise<IMessage | null>,
+  ): Promise<IMessage | null>;
   repair(limit: number): Promise<number>;
 }
 
@@ -38,7 +43,11 @@ export function playgroundHistory(
 
   async function finish(scope: Scope, operation: string, turn: StagedTurn) {
     if (!(await rows.materialize(scope, operation, turn))) {
-      throw new PlaygroundHistoryBusy('The published playground turn is unavailable');
+      // A retention cleanup can remove a reserved row. Preserve surviving
+      // edges and finish the operation without recreating expired content.
+      await rows.abandon(scope, operation, turn);
+      await stage.expire(scope, operation);
+      return false;
     }
     if (turn.action === 'insert') {
       await Conversation.updateOne(
@@ -52,6 +61,7 @@ export function playgroundHistory(
       );
     }
     await stage.expire(scope, operation);
+    return true;
   }
 
   async function write(
@@ -59,7 +69,16 @@ export function playgroundHistory(
     turn: StagedTurn,
     guard: (children: string[]) => Promise<void>,
   ): Promise<Result> {
-    const current = await state(scope);
+    let current = await state(scope);
+    const active = current?.playgroundPublication;
+    if (active && active.until <= new Date()) {
+      const ticket = await publication.takeover(scope, active.operation, active.published);
+      if (ticket) {
+        await recover(scope, active.operation, active.published);
+        await publication.release(scope, ticket, active.published);
+      }
+      current = await state(scope);
+    }
     const receipt = current?.playgroundReceipt;
     if (receipt?.requestId === turn.requestId) {
       if (
@@ -82,6 +101,11 @@ export function playgroundHistory(
       !current ||
       (current.messageHistoryRevision ?? null) !== turn.base ||
       current.playgroundPublication
+    )
+      return { code: 'playground_stale' };
+    if (
+      turn.action === 'insert' &&
+      (await Message.exists({ user: scope.user, messageId: turn.messageId }))
     )
       return { code: 'playground_stale' };
     const operation = await stage.prepare(scope, turn);
@@ -113,7 +137,44 @@ export function playgroundHistory(
         ),
       ),
     ]);
-    await guard(turn.action === 'insert' ? await rows.children(scope, operation) : []);
+    try {
+      await guard(turn.action === 'insert' ? await rows.children(scope, operation) : []);
+    } catch (error) {
+      // Only this writer can publish before this call returns. If recovery
+      // already took ownership, it owns cleanup as well.
+      if (await publication.renew(scope, ticket)) {
+        await rows.abandon(scope, operation, turn);
+        await stage.expire(scope, operation);
+        if (await publication.release(scope, ticket, false))
+          await stage.discard(scope, operation, ticket.owner);
+      }
+      throw error;
+    }
+    if (turn.action === 'insert') {
+      const children = await Message.find({ ...scope, playgroundEdge: operation })
+        .select('messageId')
+        .lean();
+      const byId = new Map(children.map((child) => [String(child._id), child.messageId]));
+      const links = await shares
+        .find({ ...scope, messages: { $in: children.map((child) => child._id) } })
+        .select('messages publicParents __v')
+        .lean();
+      for (const link of links) {
+        const edges = (link.messages ?? []).flatMap((id) => {
+          const messageId = byId.get(String(id));
+          return messageId ? [{ messageId, parentMessageId: turn.target }] : [];
+        });
+        const saved = await shares.updateOne(
+          { ...scope, _id: link._id, __v: link.__v },
+          {
+            $set: { publicParents: retainSharedParents(link.publicParents ?? [], edges) },
+            $inc: { __v: 1 },
+          },
+          { timestamps: false },
+        );
+        if (!saved.matchedCount) throw new PlaygroundHistoryBusy();
+      }
+    }
     if (!(await rows.pin(operation, turn))) throw new PlaygroundHistoryBusy();
     const committed = await publication.publish(scope, ticket, turn.base, {
       action: turn.action,
@@ -123,10 +184,10 @@ export function playgroundHistory(
       base: turn.base,
     });
     if (!committed) throw new PlaygroundHistoryBusy();
-    await finish(scope, operation, turn);
+    const saved = await finish(scope, operation, turn);
     if (await publication.release(scope, ticket, true))
       await stage.discard(scope, operation, ticket.owner);
-    return { messageId: turn.messageId };
+    return saved ? { messageId: turn.messageId } : { code: 'playground_stale' };
   }
 
   async function read<T>(scope: Scope, load: () => Promise<T>): Promise<T> {
@@ -149,16 +210,39 @@ export function playgroundHistory(
     throw new PlaygroundHistoryBusy();
   }
 
-  async function repair(limit: number) {
-    return publication.repair(limit, async (scope, ticket, published) => {
-      const turn = await stage.read(scope, ticket.operation);
-      if (!turn) return;
-      if (published) await finish(scope, ticket.operation, turn);
-      else {
-        await rows.abandon(scope, ticket.operation, turn);
-        await stage.expire(scope, ticket.operation);
-      }
-    });
+  async function recover(scope: Scope, operation: string, published: boolean) {
+    const turn = await stage.read(scope, operation);
+    if (!turn) return;
+    if (published) await finish(scope, operation, turn);
+    else {
+      await rows.abandon(scope, operation, turn);
+      await stage.expire(scope, operation);
+    }
   }
-  return { write, read, repair };
+
+  function repair(limit: number) {
+    return publication.repair(limit, (scope, ticket, published) =>
+      recover(scope, ticket.operation, published),
+    );
+  }
+  async function readMessage(
+    identity: { user: string; messageId: string },
+    load: () => Promise<IMessage | null>,
+  ) {
+    const row = await load();
+    const conversationId =
+      row?.conversationId ??
+      (
+        await Conversation.findOne({
+          user: identity.user,
+          'playgroundReceipt.messageId': identity.messageId,
+          'playgroundPublication.published': true,
+        })
+          .select('conversationId')
+          .lean()
+      )?.conversationId;
+    if (!conversationId) return row;
+    return read({ conversationId, user: identity.user }, load);
+  }
+  return { write, read, readMessage, repair };
 }

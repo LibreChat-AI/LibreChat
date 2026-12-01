@@ -45,6 +45,7 @@ export interface ISharedLink {
   shareId?: string;
   targetMessageId?: string;
   fixedMessageSet?: boolean;
+  publicParents?: { messageId: string; parentMessageId: string }[];
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -90,6 +91,7 @@ export type SharedMessage = Pick<
   | 'iconURL'
   | 'isCreatedByUser'
   | 'isUserSubmitted'
+  | 'playgroundOrigin'
   | 'userSubmittedPaths'
   | 'userSubmittedMessageFieldPaths'
   | 'createdAt'

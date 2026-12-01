@@ -10,6 +10,7 @@ export interface ISharedLink extends Document {
   shareId?: string;
   targetMessageId?: string;
   fixedMessageSet?: boolean;
+  publicParents?: { messageId: string; parentMessageId: string }[];
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -59,6 +60,10 @@ const shareSchema: Schema<ISharedLink> = new Schema(
     user: {
       type: String,
       index: true,
+    },
+    publicParents: {
+      type: [new Schema({ messageId: String, parentMessageId: String }, { _id: false })],
+      default: undefined,
     },
     messages: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Message' }],
     shareId: {

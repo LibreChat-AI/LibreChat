@@ -133,7 +133,22 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
         $inc: { __v: 1 },
       },
       { new: true },
-    );
+    ).catch((error: unknown) => {
+      // An ordinary send may have claimed this id after the eligibility
+      // scan. No child has moved yet, so abandon only our reserved edges.
+      if (
+        insert &&
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 11000 &&
+        'keyPattern' in error &&
+        error.keyPattern != null &&
+        typeof error.keyPattern === 'object' &&
+        'messageId' in error.keyPattern
+      )
+        return null;
+      throw error;
+    });
     if (
       !result &&
       !(await Message.exists({
