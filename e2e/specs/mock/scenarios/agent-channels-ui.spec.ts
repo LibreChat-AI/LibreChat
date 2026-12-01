@@ -419,6 +419,45 @@ test('a connection no provider serves is listed beside a working one and can onl
   }
 });
 
+test.describe('Discord server recovery', () => {
+  test.use({ viewport: undefined, hasTouch: undefined, isMobile: undefined });
+
+  test('the empty Discord binding offers an inline keyboard action @scenario:discord-binding-empty-server-recovery', async ({
+    page,
+  }) => {
+    const { section, cleanup } = await openChannels(page, []);
+    await page.route(
+      (url) => url.pathname === '/api/channels/discord/guilds',
+      (route) => route.fulfill({ json: { guilds: [] } }),
+    );
+    await page.route('**/api/channels/discord/apps', (route) =>
+      route.fulfill({ json: { applications: [] } }),
+    );
+
+    try {
+      await section.getByRole('button', { name: 'Add channel' }).click();
+      await dialogNamed(page, 'Channels')
+        .getByRole('button', { name: /^Discord/ })
+        .click();
+      const notice = dialogNamed(page, 'Discord')
+        .getByRole('alert')
+        .filter({ hasText: 'No active Discord servers are available.' });
+      const action = notice.locator('p').getByRole('button', { name: 'Take me there' });
+      await expect(action).toHaveCSS('text-decoration-line', 'underline');
+      for (let tab = 0; tab < 8; tab++) {
+        await page.keyboard.press('Tab');
+        if (await action.evaluate((button) => button === document.activeElement)) break;
+      }
+      await expect(action).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(action).toBeHidden();
+      await expect(dialogNamed(page, 'Manage Discord')).toBeVisible();
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
 test('an active Discord connection opens immutable binding management without generic deletion @scenario:active-discord-channel-opens-immutable-binding-management-without-generic-deletion', async ({
   page,
 }) => {

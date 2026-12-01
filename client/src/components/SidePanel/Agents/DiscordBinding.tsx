@@ -284,14 +284,12 @@ function Binding({
         />
       )}
       {noActiveServers && (
-        <Alert variant="warning">
-          <p>{localize('com_ui_discord_binding_empty')}</p>
-          {onOpenServers && (
-            <Button type="button" variant="inline-link" onClick={onOpenServers}>
-              {localize('com_ui_take_me_there')}
-            </Button>
-          )}
-        </Alert>
+        <Notice
+          variant="warning"
+          message={localize('com_ui_discord_binding_empty')}
+          action={localize('com_ui_take_me_there')}
+          onAction={onOpenServers}
+        />
       )}
       {guilds.isSuccess && immutable && !selected && !guilds.hasNextPage && (
         <Alert variant="warning">{localize('com_ui_discord_binding_missing')}</Alert>
