@@ -120,3 +120,43 @@ export async function primeResumeSkills(input: {
   const primed = await input.prime(payload, skillNames);
   return primed?.initialSessions;
 }
+
+/** What a resume hands `beginResumeSkillPriming`, as the controller holds it. */
+export interface ResumeSkillPrimingInput {
+  conversationId: string;
+  user?: { id?: string } | null;
+  /** The paused turn's user message; its parent chain is the branch to read. */
+  leafId?: string | null;
+  /** The run's priming hook; absent when skills are not enabled for the run. */
+  prime?: PrimeResumeSkills;
+  getMessages: GetBranchSkillMessages;
+}
+
+/**
+ * Starts a resume's skill priming. The branch read begins now so it overlaps the run rebuild,
+ * and `prime(seedContent)` later returns the rebuilt graph's skill sessions. Without a priming
+ * hook nothing is read or primed; without a user the paused reply's skills are still primed.
+ */
+export function beginResumeSkillPriming(input: ResumeSkillPrimingInput): {
+  prime: (seedContent: unknown) => Promise<PrimeInvokedSkillsResult['initialSessions']>;
+} {
+  const prime = input.prime;
+  if (typeof prime !== 'function') {
+    return { prime: async () => undefined };
+  }
+  const userId = input.user?.id;
+  const branchSkillNames = userId
+    ? startBranchSkillRead(
+        { conversationId: input.conversationId, userId, leafId: input.leafId },
+        input.getMessages,
+      )
+    : Promise.resolve([]);
+  return {
+    prime: (seedContent) =>
+      primeResumeSkills({
+        seedContent: Array.isArray(seedContent) ? seedContent : [],
+        branchSkillNames,
+        prime,
+      }),
+  };
+}

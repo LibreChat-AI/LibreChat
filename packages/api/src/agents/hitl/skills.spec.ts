@@ -3,6 +3,7 @@ import { Constants } from 'librechat-data-provider';
 import type { BranchSkillMessage } from './skills';
 import {
   primeResumeSkills,
+  beginResumeSkillPriming,
   startBranchSkillRead,
   loadBranchSkillNames,
   BRANCH_SKILL_SELECT,
@@ -173,5 +174,54 @@ describe('primeResumeSkills', () => {
     await expect(
       primeResumeSkills({ seedContent, branchSkillNames: Promise.resolve([]), prime }),
     ).rejects.toThrow('content filter');
+  });
+});
+
+describe('beginResumeSkillPriming', () => {
+  const sessions = new Map([['execute_code', { session_id: 's', files: [] }]]);
+  const seedContent = [skillCall('paused')];
+  const input = (overrides = {}) => ({
+    conversationId: 'convo-1',
+    user: { id: 'user-1' },
+    leafId: 'u3',
+    getMessages: jest.fn().mockResolvedValue(thread),
+    ...overrides,
+  });
+
+  it('reads the branch as it starts and primes it with the paused reply', async () => {
+    const prime = jest.fn().mockResolvedValue({ initialSessions: sessions });
+    const options = input({ prime });
+
+    const priming = beginResumeSkillPriming(options);
+    expect(options.getMessages).toHaveBeenCalledWith(
+      { conversationId: 'convo-1', user: 'user-1' },
+      BRANCH_SKILL_SELECT,
+    );
+    await expect(priming.prime(seedContent)).resolves.toBe(sessions);
+    expect(prime).toHaveBeenCalledWith(
+      [{ role: 'assistant', content: seedContent }],
+      ['beta', 'alpha'],
+    );
+  });
+
+  it('reads and primes nothing when the run has no priming hook', async () => {
+    const options = input();
+    const priming = beginResumeSkillPriming(options);
+    await expect(priming.prime(seedContent)).resolves.toBeUndefined();
+    expect(options.getMessages).not.toHaveBeenCalled();
+  });
+
+  it("primes only the paused reply's skills without a signed-in user", async () => {
+    const prime = jest.fn().mockResolvedValue({ initialSessions: sessions });
+    const options = input({ prime, user: undefined });
+    await beginResumeSkillPriming(options).prime(seedContent);
+    expect(options.getMessages).not.toHaveBeenCalled();
+    expect(prime).toHaveBeenCalledWith([{ role: 'assistant', content: seedContent }], []);
+  });
+
+  it('treats a missing paused reply as empty', async () => {
+    const prime = jest.fn().mockResolvedValue({ initialSessions: sessions });
+    await beginResumeSkillPriming(input({ prime })).prime(undefined);
+    expect(prime).toHaveBeenCalledWith([], ['beta', 'alpha']);
   });
 });

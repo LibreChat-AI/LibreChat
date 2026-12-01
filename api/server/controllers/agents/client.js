@@ -59,8 +59,7 @@ const {
   getRunDiscoveredTools,
   captureAuthoredSkills,
   restoreAuthoredSkills,
-  startBranchSkillRead,
-  primeResumeSkills,
+  beginResumeSkillPriming,
   captureResumeModelParameters,
   pickResumeContext,
   getApprovalTtlMs,
@@ -5422,20 +5421,15 @@ class AgentClient extends BaseClient {
       this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       authoredSkills,
     );
-    /** Skills invoked earlier on the paused turn's branch, read now so the read overlaps the
-     * run rebuild; awaited where the rebuilt graph's skill sessions are primed. */
-    const resumeUserId = this.options.req?.user?.id;
-    const branchSkillNames =
-      typeof this.options.primeInvokedSkills === 'function' && resumeUserId
-        ? startBranchSkillRead(
-            {
-              conversationId: this.conversationId,
-              userId: resumeUserId,
-              leafId: this.parentMessageId,
-            },
-            db.getMessages,
-          )
-        : Promise.resolve([]);
+    /** Starts reading the skills invoked earlier on the paused turn's branch, so the read
+     * overlaps the run rebuild; primed where the rebuilt graph's skill sessions are seeded. */
+    const resumeSkillPriming = beginResumeSkillPriming({
+      conversationId: this.conversationId,
+      user: this.options.req?.user,
+      leafId: this.parentMessageId,
+      prime: this.options.primeInvokedSkills,
+      getMessages: db.getMessages,
+    });
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
     await this.publishRunContextMeta?.();
@@ -5796,22 +5790,16 @@ class AgentClient extends BaseClient {
       // the injected skill-file session refs: skills invoked in the paused reply, and those
       // invoked earlier on its branch.
       let skillSessions;
-      if (typeof this.options.primeInvokedSkills === 'function') {
-        try {
-          skillSessions = await primeResumeSkills({
-            seedContent: Array.isArray(seedContent) ? seedContent : [],
-            branchSkillNames,
-            prime: this.options.primeInvokedSkills,
-          });
-        } catch (err) {
-          if (isContentFilterError(err)) {
-            throw err;
-          }
-          logger.warn(
-            '[api/server/controllers/agents/client.js #resumeCompletion] Failed to re-prime skill sessions',
-            getSafeErrorMetadata(err),
-          );
+      try {
+        skillSessions = await resumeSkillPriming.prime(seedContent);
+      } catch (err) {
+        if (isContentFilterError(err)) {
+          throw err;
         }
+        logger.warn(
+          '[api/server/controllers/agents/client.js #resumeCompletion] Failed to re-prime skill sessions',
+          getSafeErrorMetadata(err),
+        );
       }
 
       // Seed code-env / skill tool sessions so an approved code/file/skill-backed tool
