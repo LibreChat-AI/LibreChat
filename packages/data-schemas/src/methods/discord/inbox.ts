@@ -19,6 +19,10 @@ export interface DiscordInboxSubmission {
   expiresAt: Date;
 }
 
+export const discordInboxCiphertext: z.ZodType<string> = z
+  .string()
+  .max(65536)
+  .regex(/^v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+$/);
 const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   applicationId: channelSnowflakeSchema,
   eventId: channelSnowflakeSchema,
@@ -27,10 +31,7 @@ const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   actorId: channelSnowflakeSchema,
   /** Digest of the authenticated Discord request body, independent of encryption randomness. */
   bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
-  encryptedPayload: z
-    .string()
-    .max(65536)
-    .regex(/^v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+$/),
+  encryptedPayload: discordInboxCiphertext,
   expiresAt: z.date(),
 });
 
@@ -41,14 +42,18 @@ type Outcome =
       code: 'capacity' | 'event_conflict' | 'expired' | 'busy';
     };
 
-const release = {
+export const discordInboxRelease = {
   encryptedPayload: '',
+  encryptedReply: '',
+  leaseId: '',
+  leaseUntil: '',
+  availableAt: '',
   actorKey: '',
   channelKey: '',
   applicationSlot: '',
   actorSlot: '',
   channelSlot: '',
-};
+} as const;
 
 function free(used: number[], limit: number): number | undefined {
   if (used.length >= limit) return;
@@ -137,11 +142,11 @@ export function createDiscordInboxStorage(
       await model.updateMany(
         {
           ...scope,
-          state: { $in: ['queued', 'processing'] },
+          state: { $in: ['queued', 'processing', 'reply'] },
           expiresAt: { $lte: now },
           applicationSlot: { $exists: true },
         },
-        { $set: { state: 'expired' }, $unset: release },
+        { $set: { state: 'expired' }, $unset: discordInboxRelease },
       );
       // Retry an index collision a bounded number of times before asking the ingress to retry.
       for (let attempt = 0; attempt < 8; attempt++) {

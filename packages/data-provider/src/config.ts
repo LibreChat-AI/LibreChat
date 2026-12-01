@@ -1441,6 +1441,8 @@ export const discordChannelConfigSchema = z
   .object({
     inbox: z
       .object({
+        leaseMs: z.number().int().min(5000).max(120_000).default(30_000),
+        scanLimit: z.number().int().min(1).max(100).default(20),
         maxPendingPerApplication: z.number().int().min(1).max(100_000).default(1000),
         maxPendingPerActor: z.number().int().min(1).max(1000).default(20),
         maxPendingPerChannel: z.number().int().min(1).max(100_000).default(100),
