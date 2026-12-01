@@ -136,6 +136,44 @@ describe.each(['standalone', 'replica set'])(
         });
       }));
 
+    it('keeps an expired publication private and permits recovery with a fresh token', () =>
+      tenant(async () => {
+        const input = request();
+        const model = createApplicationModel(db);
+        const spy = jest.spyOn(model, 'findOneAndUpdate').mockImplementationOnce((...args) => {
+          spy.mockRestore();
+          return model.findOneAndUpdate(...args).pre(async () => {
+            await model.updateOne(
+              { _id: input.applicationId, revision: input.operationId },
+              { $set: { pendingUntil: new Date(0) } },
+            );
+          });
+        });
+        await expect(storage.configure(input)).resolves.toEqual({
+          ok: false,
+          code: 'claim_expired',
+        });
+        await expect(storage.read(input.applicationId)).resolves.toBeNull();
+        await expect(storage.configure(request())).resolves.toMatchObject({ ok: true });
+      }));
+
+    it('retains the bot identity on credential rotation', () =>
+      tenant(async () => {
+        const input = request();
+        await storage.configure(input);
+        await expect(
+          storage.configure({
+            ...request(),
+            expectedRevision: input.operationId,
+            credentials: { ...input.credentials, botUserId: '790' },
+          }),
+        ).resolves.toEqual({ ok: false, code: 'changed' });
+        await expect(storage.read(input.applicationId)).resolves.toMatchObject({
+          botUserId: '789',
+          revision: input.operationId,
+        });
+      }));
+
     it('prevents a delayed publication from restoring a deleted owner grant', () =>
       tenant(async () => {
         const input = request();
@@ -155,16 +193,22 @@ describe.each(['standalone', 'replica set'])(
         });
         expect(await model.exists({ _id: input.applicationId })).toBeNull();
       }));
-    it('erases an unpartitioned installation when the owner tenant is an empty string', async () => {
-      const user = new mongoose.Types.ObjectId();
-      await db.models.User.collection.insertOne({ _id: user });
-      await tenantStorage.run({ tenantId: undefined }, async () => {
-        const input = { ...request(), actorId: String(user) };
-        await expect(storage.configure(input)).resolves.toMatchObject({ ok: true });
-        await eraseChannelPersistenceForUser(db, { userId: String(user), tenantId: '' });
-        await expect(storage.read(input.applicationId)).resolves.toBeNull();
-      });
-    });
+    it.each([{}, { tenantId: '' }, { tenantId: null }])(
+      'erases an unpartitioned installation for owner %j',
+      async (partition) => {
+        const user = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: user, ...partition });
+        await tenantStorage.run({ tenantId: undefined }, async () => {
+          const input = { ...request(), actorId: String(user) };
+          await expect(storage.configure(input)).resolves.toMatchObject({ ok: true });
+          await closeResponseScopes(db, { userId: String(user), tenantId: '' });
+          await expect(storage.read(input.applicationId)).resolves.toBeNull();
+          await eraseChannelPersistenceForUser(db, { userId: String(user), tenantId: '' });
+          expect(await createApplicationModel(db).exists({ _id: input.applicationId })).toBeNull();
+          await expect(storage.read(input.applicationId)).resolves.toBeNull();
+        });
+      },
+    );
 
     it('hides grants on owner closure and erases their credentials', () =>
       tenant(async () => {

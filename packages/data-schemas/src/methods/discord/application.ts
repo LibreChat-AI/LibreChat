@@ -55,7 +55,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
     const [user, closed] = await Promise.all([
       createUserModel(db).exists({
         _id: userId,
-        tenantId: tenantId ?? null,
+        tenantId: tenantId ?? { $in: [null, ''] },
         agentTriggerDeletionStartedAt: { $exists: false },
       }),
       isResponseScopeClosed(db, { userId, tenantId }, ''),
@@ -187,12 +187,17 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         } else if (prior.revision !== revision) return { ok: false, code: 'claim_pending' };
       }
       if (!(await active(actorId, tenantId))) {
-        await applications.deleteOne({ ...partition, revision, pendingUntil: { $exists: true } });
+        await applications.deleteOne({
+          ...partition,
+          createdBy: actorId,
+          revision,
+          pendingUntil: { $exists: true },
+        });
         return { ok: false, code: 'owner_unavailable' };
       }
       const published = await applications
         .findOneAndUpdate(
-          { ...partition, revision, pendingUntil: { $gt: new Date() } },
+          { ...partition, createdBy: actorId, revision, pendingUntil: { $gt: new Date() } },
           { $set: fields, $unset: { pendingUntil: '' } },
           { new: true },
         )
