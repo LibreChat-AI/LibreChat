@@ -1,10 +1,10 @@
 import { useRef, useMemo, useLayoutEffect } from 'react';
 import { v4 as uuid } from 'uuid';
+import { Plus } from 'lucide-react';
 import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
-import { Button, TooltipAnchor, useLocalize, useToastContext } from '@librechat/client';
 import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
+import { Button, TooltipAnchor, useLocalize, useToastContext } from '@librechat/client';
 import type {
   TMessage,
   TConversation,
@@ -14,11 +14,11 @@ import type {
 import { siblingIdxFamily } from '~/components/Chat/Messages/Thread/state';
 import { playgroundSession, playgroundEditing } from './state';
 import { getResponseErrorCode } from '~/utils/errors';
-import { cn } from '~/utils';
 import { playgroundReason } from './usePlayground';
 import Remove from './Remove';
 import Reveal from './Reveal';
 import Editor from './Editor';
+import { cn } from '~/utils';
 
 type Insert = Extract<PlaygroundChange, { action: 'insert' }>;
 
