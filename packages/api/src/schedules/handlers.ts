@@ -664,6 +664,8 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         minIntervalMinutes: limits.minIntervalMinutes,
         requireProject: limits.requireProject,
         ...(limits.projectId != null && { projectId: limits.projectId }),
+        // This server fills a prompt's placeholders when it runs, so the dialog may offer them.
+        placeholders: true,
       },
     });
   }

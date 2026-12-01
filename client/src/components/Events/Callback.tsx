@@ -123,6 +123,8 @@ export default function Callback({
       className="flex flex-col items-start gap-3"
       onSubmit={(event) => {
         event.preventDefault();
+        // Never a submit of a form this is drawn inside.
+        event.stopPropagation();
         if (valid) {
           setInstallation(typed);
         }

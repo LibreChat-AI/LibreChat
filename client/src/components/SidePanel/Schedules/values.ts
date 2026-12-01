@@ -44,13 +44,13 @@ export const PREVIEW_RUN_COUNT = 3;
 
 export const FORM_ID = 'schedule-form';
 
-export const getDefaultValues = (schedule?: TSchedule): ScheduleFormValues => {
+export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFormValues => {
   const localTimezone = resolveLocalTimezone();
   if (!schedule) {
     return {
       name: '',
       prompt: '',
-      agent_id: '',
+      agent_id: agentId,
       chatProjectId: '',
       frequency: 'daily',
       hour: 9,

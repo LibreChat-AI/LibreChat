@@ -14,6 +14,8 @@ interface ScheduleDialogProps {
   onOpenChange: (open: boolean) => void;
   schedule?: TSchedule;
   triggerRef?: React.MutableRefObject<HTMLButtonElement | null>;
+  /** A new schedule's agent to start from, as when made from that agent's builder. */
+  agentId?: string;
 }
 
 /** The editor in the sidebar, where there is no room for a page: the same fields and
@@ -23,10 +25,11 @@ export default function ScheduleDialog({
   onOpenChange,
   schedule,
   triggerRef,
+  agentId,
 }: ScheduleDialogProps) {
   const navigate = useNavigate();
   const localize = useLocalize();
-  const f = useScheduleForm({ schedule, onDone: () => onOpenChange(false) });
+  const f = useScheduleForm({ schedule, agentId, onDone: () => onOpenChange(false) });
   const saveLabel = localize(schedule ? 'com_ui_save' : 'com_ui_create');
 
   return (
@@ -45,7 +48,17 @@ export default function ScheduleDialog({
           }
         }}
         main={
-          <form id={FORM_ID} noValidate={true} onSubmit={f.submit} className="flex flex-col gap-6">
+          <form
+            id={FORM_ID}
+            noValidate={true}
+            onSubmit={(event) => {
+              // The dialog can open from inside another form, such as the agent builder's: React
+              // carries a submit through the portal to that form, which would save it too.
+              event.stopPropagation();
+              void f.submit(event);
+            }}
+            className="flex flex-col gap-6"
+          >
             <ScheduleMCPRecovery
               outcomes={f.mcpRecoveryOutcomes}
               fallbackAgentId={schedule?.agent_id ?? f.values.selectedAgentId}

@@ -53,6 +53,7 @@ import {
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
+import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
@@ -76,8 +77,8 @@ import { Panel, isEphemeralAgent } from '~/common';
 import AgentConfig from './AgentConfig';
 import AgentSelect from './AgentSelect';
 import AgentFooter from './AgentFooter';
+import Automations from './Automations';
 import ModelPanel from './ModelPanel';
-import Events from './Events/Events';
 import Channels from './Channels';
 
 /* Helpers */
@@ -514,6 +515,10 @@ export default function AgentPanel() {
   const canCreateEvents = useHasAccess({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.CREATE,
+  });
+  const mayUseSchedules = useHasAccess({
+    permissionType: PermissionTypes.SCHEDULES,
+    permission: Permissions.USE,
   });
   const { showToast } = useToastContext();
   const {
@@ -1127,16 +1132,23 @@ export default function AgentPanel() {
       />
     ) : null;
 
-  /** Each user of the agent subscribes it for themselves, so editing it is not required. */
+  /**
+   * Schedules and event subscriptions on this agent, together. Each user of the agent sets up
+   * their own, so editing it is not required. Whether the deployment runs schedules is its own
+   * switch, since the permission defaults to granted.
+   */
+  const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
   const eventsSection =
     activePanel === Panel.builder &&
     !agentQuery.isInitialLoading &&
     Boolean(user?.id) &&
     canUseAgents &&
-    canUseEvents ? (
-      <Events
+    (canUseEvents || canSchedules) ? (
+      <Automations
         agentId={isPersistedAgent ? current_agent_id! : undefined}
-        canCreate={canCreateEvents}
+        canSchedules={canSchedules}
+        canEvents={canUseEvents}
+        canCreateEvents={canCreateEvents}
       />
     ) : null;
 

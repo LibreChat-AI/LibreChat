@@ -53,10 +53,13 @@ import { rotateWeekFrom } from '~/utils/clock';
  */
 export default function useScheduleForm({
   schedule,
+  agentId,
   onDone,
   onFailed,
 }: {
   schedule?: TSchedule;
+  /** A new schedule's agent to start from, as when made from that agent's builder. */
+  agentId?: string;
   onDone: (saved?: TSchedule) => void;
   onFailed?: () => void;
 }) {
@@ -69,7 +72,7 @@ export default function useScheduleForm({
   >([]);
 
   const form = useForm<ScheduleFormValues>({
-    defaultValues: getDefaultValues(schedule),
+    defaultValues: getDefaultValues(schedule, agentId),
     mode: 'onChange',
   });
   const { control, watch, handleSubmit, formState } = form;
@@ -126,6 +129,8 @@ export default function useScheduleForm({
    * again in the same step that edits it: an edit ends the grant it had.
    */
   const authorizes = schedulesData?.limits.mcpConsent === true;
+  /** An older server sends the braces as written, so fields are offered only where it fills them. */
+  const fillsFields = schedulesData?.limits.placeholders === true;
   const [authorization, setAuthorization] = useState<Authorization>({
     value: null,
     owed: false,
@@ -483,6 +488,7 @@ export default function useScheduleForm({
     prefersMeridiem,
     weekIndexes: weekdayIndexes,
     agents: { items: agentItems, names: agentNames },
+    fillsFields,
     projects: {
       items: projectItems,
       pinnedId: pinnedProjectId,

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Folder } from 'lucide-react';
 import { Controller } from 'react-hook-form';
 import { Button, ControlCombobox, Input } from '@librechat/client';
@@ -6,6 +6,7 @@ import type { ScheduleForm } from './form';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import { Section } from '~/components/Workspace/Page/Section';
 import { VariableEditor } from '~/components/Variables';
+import Placeholders from './Placeholders';
 import { useLocalize } from '~/hooks';
 
 /** What the schedule is, who runs it, where its chats land and what it asks. Each message
@@ -16,6 +17,7 @@ import { useLocalize } from '~/hooks';
 export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?: boolean }) {
   const localize = useLocalize();
   const [actions, setActions] = useState<HTMLDivElement | null>(null);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const {
     control,
     form: {
@@ -25,6 +27,7 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
     schedule,
     agents,
     projects,
+    fillsFields,
   } = f;
   const portal = !dialog;
   return (
@@ -194,7 +197,10 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
                 value={field.value}
                 onChange={field.onChange}
                 onBlur={field.onBlur}
-                inputRef={field.ref}
+                inputRef={(element: HTMLTextAreaElement | null) => {
+                  field.ref(element);
+                  promptRef.current = element;
+                }}
                 placeholder={localize('com_ui_schedule_prompt_placeholder')}
                 containerClassName="min-h-0 flex-1"
                 className="min-h-[120px] flex-1 resize-none"
@@ -207,6 +213,22 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
                 portal={portal}
                 actionsContainer={actions}
               />
+              {fillsFields && (
+                <Placeholders
+                  onInsert={(placeholder) => {
+                    const element = promptRef.current;
+                    const value = field.value ?? '';
+                    const start = element?.selectionStart ?? value.length;
+                    const end = element?.selectionEnd ?? value.length;
+                    field.onChange(value.slice(0, start) + placeholder + value.slice(end));
+                    requestAnimationFrame(() => {
+                      element?.focus();
+                      const at = start + placeholder.length;
+                      element?.setSelectionRange(at, at);
+                    });
+                  }}
+                />
+              )}
             </div>
           )}
         />
