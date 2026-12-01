@@ -31,6 +31,7 @@ import {
 } from './labels';
 import { useEventGrant, useEventRuns, useEventSubscriptionMutations } from '~/data-provider/Events';
 import { getMessageTimestamp, rowActionClasses } from '~/utils';
+import { ConnectionLabel } from '~/components/Events/Provider';
 import { useClockFormat, useLocalize } from '~/hooks';
 import EventDialog from './EventDialog';
 import EventGrant from './EventGrant';
@@ -123,9 +124,7 @@ export default function EventCard({
           <span className="text-text-primary truncate text-sm font-medium" title={name}>
             {name}
           </span>
-          <span className="text-text-secondary truncate text-xs">
-            {connection?.account ?? localize('com_ui_events_connection_gone')}
-          </span>
+          <ConnectionLabel connection={connection} className="text-text-secondary text-xs" />
         </div>
         <Switch
           checked={subscription.enabled}

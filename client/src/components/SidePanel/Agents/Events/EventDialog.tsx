@@ -42,6 +42,7 @@ import {
   filterLabels,
   eventErrorLabel,
 } from './labels';
+import { ConnectionLabel, ProviderIcon, useConnectionText } from '~/components/Events/Provider';
 import { useEventSubscriptionMutations, useEventRuleLimit } from '~/data-provider/Events';
 import Conditions, { draftFrom, whenFrom } from './Conditions';
 import Placeholders from './Placeholders';
@@ -294,9 +295,17 @@ export default function EventDialog({
     () => AGENT_EVENT_TYPES.filter((type) => type.startsWith(`${provider}.`)),
     [provider],
   );
+  const text = useConnectionText();
+  // Each connection is named with its provider, so a GitHub account, a Linear workspace and a
+  // webhook source of the same name are told apart.
   const items = useMemo(
-    () => connections.map((option) => ({ label: option.account, value: option.id })),
-    [connections],
+    () =>
+      connections.map((option) => ({
+        label: text(option),
+        value: option.id,
+        icon: <ProviderIcon provider={option.provider} />,
+      })),
+    [connections, text],
   );
   // A rule the deployment cannot decide starts no run, so it is not offered as a choice. One a
   // subscription already stores stays, selected, with a note: the owner sees what is stored
@@ -410,8 +419,7 @@ export default function EventDialog({
               <Label htmlFor={`${id}-connection`}>{localize('com_ui_events_connection')}</Label>
               {subscription ? (
                 <p id={`${id}-connection`} className="text-text-primary text-sm">
-                  {items.find((item) => item.value === connection)?.label ??
-                    localize('com_ui_events_connection_gone')}
+                  <ConnectionLabel connection={choice} />
                 </p>
               ) : (
                 <ControlCombobox
