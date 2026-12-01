@@ -114,23 +114,24 @@ describe('a holder that never ends', () => {
   it('protects a file whose deadline another hold raised after it was read @scenario:permanent-hold-survives-a-concurrent-deadline-raise', async () => {
     const raised = new Date(Date.now() + 9 * DAY);
     const file = await upload({ expiredAt: new Date(Date.now() + DAY) });
-    const updateMany = File.updateMany.bind(File);
+    const bulkWrite = File.bulkWrite.bind(File);
     jest
-      .spyOn(File, 'updateMany')
-      .mockImplementationOnce(((...args: Parameters<typeof updateMany>) =>
+      .spyOn(File, 'bulkWrite')
+      .mockImplementationOnce(((...args: Parameters<typeof bulkWrite>) =>
         hold([file], { expiredAt: raised }).then(() =>
-          updateMany(...args),
-        )) as unknown as typeof File.updateMany);
+          bulkWrite(...args),
+        )) as unknown as typeof File.bulkWrite);
 
     expect(await hold([file], permanent)).toBe(1);
     expect(await state(file)).toEqual({ expiredAt: null, retentionHold: raised });
   });
 
-  it('holds a long list in batches and reads each batch once @scenario:large-hold-reads-the-uploads-in-batches', async () => {
-    const early = new Date(Date.now() + DAY);
-    const ids = Array.from({ length: 600 }, () => randomUUID());
+  it('holds a long list in batches, one read and one write each, whatever the deadlines @scenario:large-hold-reads-the-uploads-in-batches', async () => {
+    const start = Date.now() + DAY;
+    const ids: string[] = Array.from({ length: 600 }, () => randomUUID());
+    const deadline = (index: number) => new Date(start + index);
     await File.insertMany(
-      ids.map((file_id) => ({
+      ids.map((file_id, index) => ({
         user,
         file_id,
         context: 'message_attachment',
@@ -138,27 +139,33 @@ describe('a holder that never ends', () => {
         filepath: 'upload.txt',
         type: 'text/plain',
         bytes: 1,
-        expiredAt: early,
+        expiredAt: deadline(index),
       })),
     );
     const find = jest.spyOn(File, 'find');
+    const bulkWrite = jest.spyOn(File, 'bulkWrite');
 
     expect(await hold(ids, permanent)).toBe(600);
 
     expect(find).toHaveBeenCalledTimes(3);
+    expect(bulkWrite).toHaveBeenCalledTimes(3);
     const lookups = find.mock.calls as unknown as Array<[{ file_id: { $in: string[] } }]>;
     for (const [filter] of lookups) {
       expect(filter.file_id.$in.length).toBeLessThanOrEqual(256);
     }
-    expect(
-      await File.countDocuments({ file_id: { $in: ids }, expiredAt: null, retentionHold: early }),
-    ).toBe(600);
+    const held = await File.find({ file_id: { $in: ids } })
+      .select('+retentionHold')
+      .lean();
+    expect(held.every((file) => file.expiredAt == null)).toBe(true);
+    for (const file of held) {
+      expect(file.retentionHold).toEqual(deadline(ids.indexOf(file.file_id)));
+    }
   });
 
   it('fails instead of leaving a file unprotected when its deadline never stops changing', async () => {
     const file = await upload({ expiredAt: new Date(Date.now() + DAY) });
-    const updateMany = File.updateMany.bind(File);
-    jest.spyOn(File, 'updateMany').mockImplementation(((...args: Parameters<typeof updateMany>) =>
+    const bulkWrite = File.bulkWrite.bind(File);
+    jest.spyOn(File, 'bulkWrite').mockImplementation(((...args: Parameters<typeof bulkWrite>) =>
       File.findOne({ file_id: file })
         .lean()
         .then((current) =>
@@ -168,7 +175,7 @@ describe('a holder that never ends', () => {
             { timestamps: false },
           ),
         )
-        .then(() => updateMany(...args))) as unknown as typeof File.updateMany);
+        .then(() => bulkWrite(...args))) as unknown as typeof File.bulkWrite);
 
     await expect(hold([file], permanent)).rejects.toThrow('did not settle');
     expect((await state(file)).expiredAt).not.toBeNull();

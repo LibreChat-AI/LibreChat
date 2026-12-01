@@ -1,7 +1,7 @@
 import { FileContext } from 'librechat-data-provider';
 import type { ClientSession, Model } from 'mongoose';
 import type { IMongoFile } from '~/types';
-import { bucket } from '~/utils/bucket';
+import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 
 /** Uploads made for an agent, an assistant, a skill or an avatar follow their own retention rules. */
 export const UNHELD_CONTEXTS: string[] = [
@@ -57,16 +57,16 @@ export async function holdFiles(
   const options = { timestamps: false as const, session };
   const until = holder.expiredAt;
   const hold = async (batch: string[]): Promise<number> => {
-    const base = {
+    const guard = {
       user: scope.user,
       tenantId: scope.tenantId ?? null,
-      file_id: { $in: batch },
       context: { $nin: UNHELD_CONTEXTS },
       trashedAt: null,
       'storageOperations.deleting': { $exists: false },
       'storageOperations.deletionPending': { $ne: true },
     };
     if (until != null) {
+      const base = { ...guard, file_id: { $in: batch } };
       const dated = await File.updateMany(
         { ...base, expiredAt: { $ne: null, $lt: until } },
         { $set: { expiredAt: until } },
@@ -81,28 +81,30 @@ export async function holdFiles(
     }
     /**
      * The deadline has to be read to be copied into the mark, so each write is guarded on the value
-     * that was read. A concurrent hold can raise it in between and leave the guard unmatched, so
-     * whatever is still dated is read again until none is, which a raised deadline can only delay.
+     * that was read, and every file of a pass goes out in one bulk write whatever its deadline. A
+     * concurrent hold can raise a deadline in between and leave its guard unmatched, so whatever is
+     * still dated is read again until none is, which a raised deadline can only delay.
      */
     let changed = 0;
     for (let attempt = 0; attempt < SETTLE; attempt++) {
-      const dated = await File.find({ ...base, expiredAt: { $ne: null } })
+      const dated = await File.find({ ...guard, file_id: { $in: batch }, expiredAt: { $ne: null } })
         .select('file_id expiredAt')
         .session(session ?? null)
         .lean<Pick<IMongoFile, '_id' | 'expiredAt'>[]>();
       if (dated.length === 0) return changed;
-      let settled = true;
-      for (const [time, group] of bucket(dated, (file) => file.expiredAt?.getTime() ?? 0)) {
-        const deadline = new Date(time);
-        const result = await File.updateMany(
-          { ...base, _id: { $in: group.map((file) => file._id) }, expiredAt: deadline },
-          { $unset: { expiredAt: 1 }, $max: { retentionHold: deadline } },
-          options,
-        );
-        changed += result.modifiedCount;
-        if (result.modifiedCount < group.length) settled = false;
-      }
-      if (settled) return changed;
+      const result = await tenantSafeBulkWrite(
+        File,
+        dated.map(({ _id, expiredAt }) => ({
+          updateOne: {
+            filter: { ...guard, _id, expiredAt },
+            update: { $unset: { expiredAt: 1 }, $max: { retentionHold: expiredAt } },
+            timestamps: false,
+          },
+        })),
+        { ordered: false, session },
+      );
+      changed += result.modifiedCount;
+      if (result.modifiedCount === dated.length) return changed;
     }
     throw new Error('File holds did not settle: the deadlines kept changing');
   };
