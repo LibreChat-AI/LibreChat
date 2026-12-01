@@ -1185,6 +1185,9 @@ endpoints:
   #     #   failures: 5      # failed runs in a row before the subscription is turned off; 0 never (0 to 100)
   #     #   staleMinutes: 30 # a run active this long with no live generation ends as interrupted (5 to 1440)
   #     #   listed: 20       # most runs one request for a subscription's history may ask for (1 to 100)
+  #     # Conditions a subscription may set on the events it acts on.
+  #     # conditions:
+  #     #   maxRules: 20 # the most conditions one subscription may hold (1 to 50)
   #     # How agents may follow a pull request from a conversation (the watch and unwatch tools).
   #     # watch:
   #     #   maxPerConversation: 5 # pull requests one conversation may follow at once (1 to 50)

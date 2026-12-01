@@ -146,6 +146,27 @@ describe('subscriptionCreateSchema', () => {
   });
 });
 
+describe('conditions on a subscription', () => {
+  const when = {
+    match: 'all',
+    rules: [{ field: 'labels', op: 'contains', value: 'needs-agent' }],
+  } as const;
+
+  it('stores conditions given on create, and leaves them out when none are given', () => {
+    expect(subscriptionCreateSchema.parse({ ...base, when }).when).toEqual(when);
+    expect(subscriptionCreateSchema.parse(base)).not.toHaveProperty('when');
+    expect(accepts({ ...base, when: { match: 'all', rules: [{ field: 'nope', op: 'is' }] } })).toBe(
+      false,
+    );
+  });
+
+  it('replaces or clears them on an edit', () => {
+    expect(subscriptionUpdateSchema.parse({ when })).toEqual({ when });
+    expect(subscriptionUpdateSchema.parse({ when: null })).toEqual({ when: null });
+    expect(edits({ when: { match: 'all', rules: [] } })).toBe(false);
+  });
+});
+
 describe('teams and states', () => {
   it('accepts teams and states as filter dimensions, each a list of names', () => {
     expect(accepts({ ...base, filters: { teams: ['ENG'], states: ['In Review'] } })).toBe(true);
@@ -304,6 +325,7 @@ describe('what each provider lets a subscription set', () => {
       bots: false,
       window: false,
       watch: false,
+      conditions: true,
     });
   });
 
@@ -314,6 +336,7 @@ describe('what each provider lets a subscription set', () => {
       bots: true,
       window: false,
       watch: false,
+      conditions: true,
     });
     expect(SUBSCRIPTION_SHAPES.github.filters).not.toContain('teams');
     expect(SUBSCRIPTION_SHAPES.github.filters).not.toContain('states');

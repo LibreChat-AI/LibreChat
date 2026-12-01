@@ -96,6 +96,24 @@ export function useEventPlaceholders(agentId?: string): boolean {
 }
 
 /**
+ * The most conditions one subscription may hold on this deployment, read from the same answer
+ * as the list. Undefined until that answer is in, and from a server that does not say.
+ */
+export function useEventRuleLimit(agentId?: string): number | undefined {
+  const { data } = useQuery<SubscriptionsResponse, unknown, number | undefined>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.rules,
+    },
+  );
+  return data;
+}
+
+/**
  * The latest runs of one subscription, the latest first. Read again whenever a card mounts and
  * on window focus: a run starts and ends on the server, so a cached answer may be a run behind.
  */

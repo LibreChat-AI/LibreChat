@@ -246,6 +246,48 @@ test.describe('agent events that start runs', () => {
     ).toBeVisible();
   });
 
+  test('a condition lets the event that meets it start a run and skips the one that does not @scenario:event-condition-skips-unmatched', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events condition');
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      when: { match: 'all', rules: [{ field: 'labels', op: 'contains', value: 'needs-agent' }] },
+    });
+    expect(subscription.when?.rules).toHaveLength(1);
+    await allowTools(request, token, subscription.id);
+    const before = await conversationIds(staged.userId);
+
+    /** The fixture pull request carries `needs-agent`, so its review starts a run. */
+    const ran = await deliver(request, 'pull_request_review', review(45, 4501));
+    expect(ran.body).toMatchObject({ code: 'routed', enqueued: 1 });
+
+    /** The same review on a pull request with no labels meets no condition: skipped, not queued. */
+    const plain = review(46, 4601);
+    const bare = {
+      ...plain,
+      pull_request: { ...(plain.pull_request as Record<string, unknown>), labels: [] },
+    } as typeof plain;
+    const skipped = await deliver(request, 'pull_request_review', bare);
+    expect(skipped.body).toMatchObject({ code: 'routed', enqueued: 0, skipped: { condition: 1 } });
+
+    await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
+    expect(await conversationIds(staged.userId)).toHaveLength(before.length + 1);
+    const region = await openEvents(page, staged.agent.name);
+    await expect(region.getByTestId('event-conditions')).toHaveText(
+      'Runs only when its condition holds',
+    );
+  });
+
   test('the subscription card shows the last run, and why an event did not start one @scenario:event-card-shows-last-run-and-refusal', async ({
     page,
     request,

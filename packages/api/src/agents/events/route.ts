@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Constants, typeHolds } from 'librechat-data-provider';
+import { Constants, typeHolds, failedRule } from 'librechat-data-provider';
 import type { Connection, Subscription, Watch } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
 import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
@@ -14,6 +14,7 @@ import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { describe } from './providers';
 import { windowOf } from './settings';
 import { governs } from './controls';
+import { fields } from './fields';
 import { itemKey } from './item';
 
 /**
@@ -25,6 +26,8 @@ import { itemKey } from './item';
  *   An event that does not name what a filter is on, such as a comment in a pull request's
  *   conversation for a branch filter, or a delivery whose sender named no type for a filter on
  *   types, does not pass it.
+ * - `condition`: a condition the subscription sets (`when`) does not hold. Which rule failed is
+ *   not part of the count; `failedRule` names it.
  * - `bot`: the actor is a bot and the subscription does not let bots in.
  * - `linked`: it lets in only actors linked to a LibreChat account, which nothing records yet.
  * - `actor`: the provider did not confirm the actor may write, as GitHub does not for an
@@ -50,6 +53,7 @@ export type Skip =
   | 'type'
   | 'team'
   | 'state'
+  | 'condition'
   | 'bot'
   | 'linked'
   | 'actor'
@@ -144,8 +148,8 @@ const folded = (entry: string, value: string) => entry.toLowerCase() === value.t
 
 /**
  * The rules a subscription holds an event to that need nothing but the two of them: that it is
- * on, listens for the event, targets a new conversation, and that each filter it sets holds.
- * `null` when the event passes; otherwise the first rule it fails.
+ * on, listens for the event, targets a new conversation, that each filter it sets holds, and
+ * then that its conditions hold. `null` when the event passes; otherwise the first rule it fails.
  *
  * A repository filter entry is the repository's `owner/name`, compared without case as GitHub
  * compares it, or its numeric id. A branch is compared exactly, as Git does. A label is
@@ -175,6 +179,9 @@ export function match(subscription: Subscription, occurrence: Occurrence): Skip 
   }
   if (!holds(filters?.states, occurrence.state == null ? [] : [occurrence.state], exact)) {
     return 'state';
+  }
+  if (failedRule(subscription.when, occurrence.type, fields(occurrence)) != null) {
+    return 'condition';
   }
   return null;
 }

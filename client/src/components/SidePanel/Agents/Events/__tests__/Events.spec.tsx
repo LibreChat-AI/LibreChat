@@ -844,6 +844,7 @@ describe('changes', () => {
     watch: subscription.watch,
     filters: null,
     window: null,
+    when: null,
   };
 
   it('is nothing when nothing changed, so an unchanged save keeps the grant', () => {
@@ -870,6 +871,41 @@ describe('changes', () => {
     expect(changes(waiting, { ...fields, window: { ms: 0 } })).toEqual({ window: { ms: 0 } });
     expect(changes(waiting, { ...fields, window: null })).toEqual({ window: null });
     expect(changes(waiting, { ...fields, window: { ms: 30_000 } })).toBeNull();
+  });
+
+  it('sends conditions that were set, changed or cleared, and nothing for ones left alone', () => {
+    const when = {
+      match: 'all' as const,
+      rules: [{ field: 'labels' as const, op: 'contains' as const, value: 'bug' }],
+    };
+    const conditioned = { ...subscription, when };
+    expect(changes(subscription, { ...fields, when })).toEqual({ when });
+    expect(changes(conditioned, { ...fields, when: null })).toEqual({ when: null });
+    expect(changes(conditioned, { ...fields, when: { ...when } })).toBeNull();
+    expect(changes(conditioned, { ...fields, when: { ...when, match: 'any' } })).toEqual({
+      when: { ...when, match: 'any' },
+    });
+  });
+
+  it('sends no conditions that only come back in another order, so a save that changed nothing keeps the grant', () => {
+    const stored = {
+      ...subscription,
+      when: {
+        match: 'all' as const,
+        rules: [
+          { op: 'is', field: 'payload.future', value: 'x' },
+          { value: 'bug', op: 'contains', field: 'labels' },
+        ],
+      } as unknown as Subscription['when'],
+    };
+    const drafted = {
+      match: 'all' as const,
+      rules: [
+        { field: 'labels' as const, op: 'contains' as const, value: 'bug' },
+        { field: 'payload.future', op: 'is', value: 'x' },
+      ],
+    } as unknown as NonNullable<Subscription['when']>;
+    expect(changes(stored, { ...fields, when: drafted })).toBeNull();
   });
 });
 

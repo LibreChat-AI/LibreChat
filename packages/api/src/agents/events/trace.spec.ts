@@ -241,6 +241,7 @@ describe("a subscription's latest runs", () => {
       subscriptions: [expect.objectContaining({ id: subscription.id })],
       actors: ['write', 'any'],
       placeholders: true,
+      rules: 20,
     });
   });
 });
@@ -267,6 +268,7 @@ describe('whether a run can be put on record here', () => {
         recorded: true,
         actors: ['write', 'any'],
         placeholders: true,
+        rules: 20,
       });
       // Reading it drops nothing.
       const names = (await collection.indexes()).map((index) => index.name);
@@ -287,6 +289,7 @@ describe('whether a run can be put on record here', () => {
         recorded: false,
         actors: ['write', 'any'],
         placeholders: true,
+        rules: 20,
       });
     } finally {
       await collection.dropIndex('held');

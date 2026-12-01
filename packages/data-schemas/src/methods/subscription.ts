@@ -11,6 +11,7 @@ import { runAsSystem } from '~/config/tenantContext';
 const EDITABLE = [
   'events',
   'filters',
+  'when',
   'target',
   'prompt',
   'actors',
@@ -119,6 +120,7 @@ function view(row: SubscriptionRecord): Subscription {
     agentId: row.agentId,
     events: row.events,
     ...(row.filters != null && { filters: row.filters }),
+    ...(row.when != null && { when: row.when }),
     target: row.target,
     prompt: row.prompt,
     actors: row.actors,
@@ -165,6 +167,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       agentId: draft.agentId,
       events: draft.events,
       filters: draft.filters,
+      when: draft.when,
       target: draft.target,
       prompt: draft.prompt,
       actors: draft.actors,
