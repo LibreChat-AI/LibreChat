@@ -235,12 +235,12 @@ test.describe('agent events that start runs', () => {
       expect(answer.body).toMatchObject({ code: 'routed', enqueued: 1 });
     }
     await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
 
     /** One conversation, one run, and its one turn names all three events. */
     const after = await conversationIds(staged.userId);
     expect(after).toHaveLength(conversations.length + 1);
     const started = after.filter((id) => !conversations.includes(id))[0];
-    await settled(request, token, subscription.id, ['success']);
     await page.goto(`/c/${encodeURIComponent(started)}`);
     await expect(page.getByText(`3 events on ${REPO}#52`, { exact: true })).toBeAttached();
     await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(1);
