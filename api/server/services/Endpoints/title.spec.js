@@ -27,7 +27,7 @@ describe('generated title reply provenance', () => {
   });
   afterAll(async () => {
     await mongoose.disconnect();
-    await mongo.stop();
+    await mongo?.stop();
   });
   beforeEach(async () => {
     await Conversation.deleteMany({});
@@ -62,7 +62,7 @@ describe('generated title reply provenance', () => {
         if (mode === 'agent') {
           await addAgentTitle(req, {
             text: 'Automatic title',
-            response: { conversationId },
+            conversationId,
             client: {
               options: { titleConvo: true },
               titleConvo: async () => 'Automatic title',

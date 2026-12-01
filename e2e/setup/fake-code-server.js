@@ -22,6 +22,7 @@
 const http = require('http');
 const busboy = require('busboy');
 const { randomUUID } = require('crypto');
+const { keepIdleConnections } = require('./keepalive');
 
 const PORT = parseInt(process.env.E2E_CODE_API_PORT || '8790', 10);
 const HOST = '127.0.0.1';
@@ -98,10 +99,20 @@ function readJson(req) {
   });
 }
 
+/** File names whose next `/v1/upload` reads the whole body and then answers with an error, set
+ *  through `POST /__debug/fail-uploads`, so a spec can lose an upload after it was sent. */
+const failingUploads = new Map();
+
 async function handleUpload(req, res) {
   const { fields, files } = await parseMultipart(req);
   if (files.length === 0) {
     sendJson(res, 400, { message: 'error', error: 'no file provided' });
+    return;
+  }
+  const failStatus = failingUploads.get(files[0].filename);
+  if (failStatus != null) {
+    failingUploads.delete(files[0].filename);
+    sendJson(res, failStatus, { error: 'Error uploading files' });
     return;
   }
   const apiKey = req.headers['x-api-key'] || '';
@@ -199,6 +210,9 @@ async function handleExec(req, res) {
     lang: body.lang || '',
     codeLength: typeof body.code === 'string' ? body.code.length : 0,
     fileCount: Array.isArray(body.files) ? body.files.length : 0,
+    /** Which mounted files each exec received, so a spec can tell a read from a later call. */
+    fileNames: Array.isArray(body.files) ? body.files.map((file) => file?.name) : [],
+    code: typeof body.code === 'string' ? body.code.slice(0, 200) : '',
   });
   const versionMarker = body.code?.match(
     /E2E_RUN_FILE_VERSION:([A-Za-z0-9-]+):(write-v1|inspect|write-v2)/,
@@ -262,7 +276,15 @@ const server = http.createServer((req, res) => {
       return;
     }
 
+    if (pathname === '/__debug/fail-uploads' && req.method === 'POST') {
+      const { filename, status = 500 } = await readJson(req);
+      failingUploads.set(filename, status);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     if (pathname === '/__debug/reset' && req.method === 'POST') {
+      failingUploads.clear();
       slowDownloadFiles.clear();
       closedSlowDownloads.clear();
       sessions.clear();
@@ -341,6 +363,7 @@ const server = http.createServer((req, res) => {
   });
 });
 
+keepIdleConnections(server);
 server.listen(PORT, HOST, () => {
   console.log(`[e2e] fake code API listening on http://${HOST}:${PORT}/v1`);
 });

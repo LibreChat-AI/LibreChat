@@ -33,10 +33,12 @@ import {
   CodeHighlightThrottleContext,
   normalizeCodeHighlightThrottleMs,
 } from '~/components/Chat/Messages/Content/Parts/useLazyHighlight';
+import { ComposerHostProvider, appComposerHost } from '~/Providers/ComposerHostContext';
 import { StreamHostProvider, appStreamHost } from '~/Providers/StreamHostContext';
 import KeyboardShortcutsDialog from '~/components/Nav/KeyboardShortcutsDialog';
 import { SteerHostProvider, appSteerHost } from '~/Providers/SteerHostContext';
 import { ChatHostProvider, appChatHost } from '~/Providers/ChatHostContext';
+import useDraftUndo, { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
 import KeyboardDeleteDialog from '~/components/Nav/KeyboardDeleteDialog';
 import { useUserTermsQuery, useGetStartupConfig } from '~/data-provider';
 import { MobileDrawerScrim } from '~/components/UnifiedSidebar/mobile';
@@ -51,6 +53,7 @@ import ChatSettingsProvider from './ChatSettings';
 import { useHealthCheck } from '~/data-provider';
 import Settings from '~/components/Nav/Settings';
 import { Banner } from '~/components/Banners';
+import ChatRecord from './Record';
 import store from '~/store';
 
 /** Isolates the unseen-reply subscription so its updates re-render only this node, not `Root`. */
@@ -248,7 +251,10 @@ function RootLayout() {
               <KeyboardShortcutsProvider />
               <ReplyNotifications />
               <MessagesRetention />
-              <AnalyticsConsent gtmId={config?.analyticsGtmId} />
+              <AnalyticsConsent
+                gtmId={config?.analyticsGtmId}
+                consentRequired={config?.interface?.analyticsConsent !== false}
+              />
             </AgentsMapContext.Provider>
             {config?.interface?.termsOfService?.modalAcceptance === true && (
               <TermsAndConditionsModal
@@ -268,15 +274,23 @@ function RootLayout() {
 }
 
 export default function Root() {
+  const capture = useDraftUndo();
   return (
-    <ChatSettingsProvider>
-      <SteerHostProvider host={appSteerHost}>
-        <ChatHostProvider host={appChatHost}>
-          <StreamHostProvider host={appStreamHost}>
-            <RootLayout />
-          </StreamHostProvider>
-        </ChatHostProvider>
-      </SteerHostProvider>
-    </ChatSettingsProvider>
+    <>
+      <ChatRecord />
+      <ChatSettingsProvider>
+        <SteerHostProvider host={appSteerHost}>
+          <ChatHostProvider host={appChatHost}>
+            <StreamHostProvider host={appStreamHost}>
+              <ComposerHostProvider host={appComposerHost}>
+                <DraftUndoContext.Provider value={capture}>
+                  <RootLayout />
+                </DraftUndoContext.Provider>
+              </ComposerHostProvider>
+            </StreamHostProvider>
+          </ChatHostProvider>
+        </SteerHostProvider>
+      </ChatSettingsProvider>
+    </>
   );
 }

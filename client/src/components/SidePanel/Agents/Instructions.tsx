@@ -1,10 +1,8 @@
-import { useId, useMemo } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { Label, Radio } from '@librechat/client';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import InstructionsPromptFields, { fieldWrapperClass, LoadError } from './InstructionsPromptFields';
-import { isRestrictedInstructionsPrompt } from './instructionsPromptUtils';
-import RestrictedInstructionsPrompt from './RestrictedInstructionsPrompt';
 import { VariableEditor } from '~/components/Variables';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -62,10 +60,9 @@ export default function Instructions({
   const localize = useLocalize();
   const { control } = useFormContext<AgentForm>();
   const instructionsSource = useWatch({ control, name: 'instructionsSource' });
-  const instructionsPrompt = useWatch({ control, name: 'instructionsPrompt' });
-  const restricted = isRestrictedInstructionsPrompt(instructionsPrompt);
   const isPromptMode = instructionsSource === 'prompt';
   const isReady = promptStatus === 'ready';
+  const [actionsContainer, setActionsContainer] = useState<HTMLDivElement | null>(null);
 
   return (
     <div className="mb-3 flex flex-col gap-2">
@@ -73,7 +70,10 @@ export default function Instructions({
         <Label variant="section" data-testid="instructions-heading">
           {localize('com_ui_instructions')}
         </Label>
-        <SourceToggle disabled={!isReady} />
+        <div className="flex shrink-0 items-center gap-2">
+          <div ref={setActionsContainer} hidden={!isReady || isPromptMode} />
+          <SourceToggle disabled={!isReady} />
+        </div>
       </div>
 
       {/* The expanded agent query (the only source of `instructionsPrompt`) has not
@@ -87,12 +87,7 @@ export default function Instructions({
         <div className={fieldWrapperClass}>{localize('com_ui_loading')}</div>
       )}
 
-      {isReady && isPromptMode && (
-        <>
-          <InstructionsPromptFields />
-          {restricted && <RestrictedInstructionsPrompt />}
-        </>
-      )}
+      {isReady && isPromptMode && <InstructionsPromptFields />}
 
       {isReady && (
         <Controller
@@ -105,6 +100,7 @@ export default function Instructions({
             >
               <VariableEditor
                 id="instructions"
+                actionsContainer={actionsContainer}
                 label={localize('com_ui_instructions')}
                 value={field.value ?? ''}
                 onChange={field.onChange}

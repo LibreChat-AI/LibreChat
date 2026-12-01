@@ -1,0 +1,99 @@
+/**
+ * The GitHub App half of the fake git host, for the agent events scenarios.
+ *
+ * `fake-git-host-server.js` mounts these routes beside its pull request ones, so the app the
+ * events config names (`endpoints.agents.events.github.host`) is reached on the same TLS host
+ * and port. It answers what LibreChat's App client asks while binding an install, checking who
+ * caused an event and reading a repository for a watch:
+ *
+ *   GET  /api/v3/app                                           the app's own page
+ *   GET  /api/v3/app/installations/:id                         the account an install is on
+ *   POST /api/v3/app/installations/:id/access_tokens           an installation token
+ *   GET  /api/v3/user/installations                            the installs a user can reach
+ *   GET  /api/v3/repos/:owner/:name                            a repository the install reads
+ *   GET  /api/v3/repos/:owner/:name/collaborators/:login/permission
+ *   GET  /api/v3/app/hook/deliveries                           no failed deliveries, ever
+ *   POST /login/oauth/access_token                             a user token for `CODE`
+ *
+ * Everything is fixed: one app, one install on one organization, one repository, and three
+ * accounts that may push to it. Any other account only reads, so a scenario picks its actor by
+ * login. Nothing here checks the app's JWT: the fixture shows which questions LibreChat asks and
+ * what it does with the answers, not GitHub's own authentication.
+ */
+const APP_SLUG = 'e2e-events';
+const INSTALLATION = 4400;
+const ACCOUNT = { id: 9001, login: 'example-org' };
+const REPOSITORY = { id: 700100, name: 'example-org/widgets' };
+/** The accounts with write access; the payloads in `fixtures.helper.ts` name the same ones. */
+const WRITERS = new Set(['example-author', 'example-reviewer', 'example-maintainer']);
+/** The authorization code the fake redeems; any other is refused the way GitHub refuses one. */
+const CODE = 'e2e-events-code';
+const API = '/api/v3';
+
+function installationRoute(method, rest) {
+  if (rest === '' && method === 'GET') {
+    return [200, { id: INSTALLATION, account: ACCOUNT, suspended_at: null }];
+  }
+  if (rest === '/access_tokens' && method === 'POST') {
+    const expires = new Date(Date.now() + 3600000).toISOString();
+    return [201, { token: 'ghs_e2eEventsInstallation', expires_at: expires }];
+  }
+  return null;
+}
+
+function repositoryRoute(host, rest) {
+  if (rest === '') {
+    return [
+      200,
+      {
+        id: REPOSITORY.id,
+        full_name: REPOSITORY.name,
+        private: true,
+        html_url: `https://${host}/${REPOSITORY.name}`,
+      },
+    ];
+  }
+  const who = /^\/collaborators\/([^/]+)\/permission$/.exec(rest);
+  if (who == null) {
+    return null;
+  }
+  const login = decodeURIComponent(who[1]);
+  return [200, { permission: WRITERS.has(login) ? 'write' : 'read', user: { login } }];
+}
+
+/**
+ * The answer to one request as `[status, body]`, or `null` when it is not the app's to answer.
+ * `form` is the parsed body of a form post, when there was one.
+ */
+function appRoute({ host, method, url, form }) {
+  const path = url.pathname;
+  if (path === '/login/oauth/access_token' && method === 'POST') {
+    return form?.get('code') === CODE
+      ? [200, { access_token: 'ghu_e2eEventsUser', token_type: 'bearer', scope: '' }]
+      : [200, { error: 'bad_verification_code' }];
+  }
+  if (!path.startsWith(API)) {
+    return null;
+  }
+  const rest = path.slice(API.length);
+  if (rest === '/app' && method === 'GET') {
+    return [200, { id: 1, slug: APP_SLUG, html_url: `https://${host}/github-apps/${APP_SLUG}` }];
+  }
+  if (rest === '/app/hook/deliveries' && method === 'GET') {
+    return [200, []];
+  }
+  if (rest === '/user/installations' && method === 'GET') {
+    return [200, { total_count: 1, installations: [{ id: INSTALLATION, account: ACCOUNT }] }];
+  }
+  const install = `/app/installations/${INSTALLATION}`;
+  if (rest.startsWith(install)) {
+    return installationRoute(method, rest.slice(install.length));
+  }
+  const repo = `/repos/${REPOSITORY.name}`;
+  if (rest.startsWith(repo) && method === 'GET') {
+    return repositoryRoute(host, rest.slice(repo.length));
+  }
+  return null;
+}
+
+module.exports = { appRoute, APP_SLUG, INSTALLATION, ACCOUNT, REPOSITORY, WRITERS, CODE };

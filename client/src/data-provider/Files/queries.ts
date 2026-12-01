@@ -1,5 +1,5 @@
 import { useRecoilValue } from 'recoil';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileSources, QueryKeys, DynamicQueryKeys, dataService } from 'librechat-data-provider';
 import type { QueryObserverResult, UseQueryOptions } from '@tanstack/react-query';
 import type t from 'librechat-data-provider';
@@ -11,6 +11,27 @@ import {
 } from '~/utils';
 import { isEphemeralAgent } from '~/common';
 import store from '~/store';
+
+export function useFileCatalog(filter: t.FileCatalogFilter, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useInfiniteQuery(
+    [QueryKeys.fileCatalog, filter],
+    ({ pageParam, signal }) => dataService.getFileCatalog(filter, pageParam, signal),
+    {
+      enabled: enabled && queriesEnabled,
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+    },
+  );
+}
+
+export function useFileCatalogPreview(search: string, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useQuery(
+    [QueryKeys.fileCatalog, 'preview', search],
+    ({ signal }) => dataService.getFileCatalog({ search, view: 'all' }, undefined, signal),
+    { enabled: enabled && queriesEnabled },
+  );
+}
 
 export const useGetFiles = <TData = t.TFile[] | boolean>(
   config?: UseQueryOptions<t.TFile[], unknown, TData>,

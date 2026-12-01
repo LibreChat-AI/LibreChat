@@ -1,6 +1,5 @@
 const express = require('express');
 const request = require('supertest');
-const mongoose = require('mongoose');
 
 const mockGetSharedLinkExpiration = jest.fn();
 const mockGrantCreationPermissions = jest.fn();
@@ -79,6 +78,8 @@ const mockCreateShareContentPreflight = jest.fn((filters, options = {}) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  createSharedFileResolver: jest.requireActual('../../../../packages/api/src/shared-links/files')
+    .createSharedFileResolver,
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),
   resolveDownloadPath: (file) => file.storageKey || file.filepath,
   sendOfficePdfPreview: jest.fn(async ({ res }) => res.status(200).send('PDF-PREVIEW')),
@@ -155,17 +156,6 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 
-jest.mock('mongoose', () => ({
-  models: {
-    Conversation: {
-      findOne: jest.fn(),
-    },
-    SharedLink: {
-      findOne: jest.fn(),
-    },
-  },
-}));
-
 jest.mock('~/models', () => ({
   getFiles: jest.fn(),
   updateFile: jest.fn(),
@@ -175,6 +165,8 @@ jest.mock('~/models', () => ({
   deleteSharedLink: jest.fn(),
   getSharedLinks: jest.fn(),
   getSharedLink: jest.fn(),
+  findOwnedSharedLink: jest.fn(),
+  findShareConversationRetention: jest.fn(),
   getSharedLinkFile: jest.fn(),
   backfillSharedLinkFiles: jest.fn(),
   getMessages: jest.fn(),
@@ -241,6 +233,8 @@ const {
   getSharedMessages,
   createSharedLink,
   updateSharedLink,
+  findOwnedSharedLink,
+  findShareConversationRetention,
   getSharedLinks,
   getSharedLinkFile,
   backfillSharedLinkFiles,
@@ -259,10 +253,6 @@ const contentFilters = {
     },
   },
 };
-
-const lean = (value) => ({
-  lean: jest.fn().mockResolvedValue(value),
-});
 
 const buildApp = ({
   retentionMode = RetentionMode.TEMPORARY,
@@ -800,12 +790,9 @@ describe('share routes', () => {
       }),
     );
     const [, dependencies] = mockGetSharedLinkExpiration.mock.calls[0];
-    mongoose.models.Conversation.findOne.mockReturnValue(lean({ expiredAt: activeExpiration }));
+    findShareConversationRetention.mockResolvedValue({ expiredAt: activeExpiration });
     await dependencies.getConvo('user-123', 'convo-123');
-    expect(mongoose.models.Conversation.findOne).toHaveBeenCalledWith(
-      { conversationId: 'convo-123', user: 'user-123' },
-      'isTemporary expiredAt',
-    );
+    expect(findShareConversationRetention).toHaveBeenCalledWith('user-123', 'convo-123');
     expect(createSharedLink).toHaveBeenCalledWith(
       'user-123',
       'convo-123',
@@ -1069,9 +1056,7 @@ describe('share routes', () => {
   });
 
   it('passes the snapshotFiles opt-out through on update', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
     mockUpdatedShare({ _id: 'link-456', shareId: 'share-456' });
 
@@ -1100,9 +1085,7 @@ describe('share routes', () => {
       },
     });
     const messages = [{ files: [{ file_id: 'file_PRIVATE-SENTINEL' }] }];
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
     mockAssertConversationContentAllowed.mockImplementationOnce(() => {
       throw error;
@@ -1160,19 +1143,14 @@ describe('share routes', () => {
   });
 
   it('expires updated shares for retained non-temporary conversations', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
     mockUpdatedShare({ _id: 'link-456', shareId: 'share-456' });
 
     const response = await request(buildApp()).patch('/api/share/share-123');
 
     expect(response.status).toBe(200);
-    expect(mongoose.models.SharedLink.findOne).toHaveBeenCalledWith(
-      { shareId: 'share-123', user: 'user-123' },
-      'conversationId',
-    );
+    expect(findOwnedSharedLink).toHaveBeenCalledWith('user-123', 'share-123');
     expect(mockGetSharedLinkExpiration).toHaveBeenCalledTimes(1);
     expect(mockGetSharedLinkExpiration).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1201,9 +1179,7 @@ describe('share routes', () => {
   });
 
   it('does not re-publish content when re-scoping the grants fails', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
     mockUpdateSharedLinkPermissionsExpiration.mockRejectedValueOnce(new Error('acl down'));
     mockUpdatedShare({ _id: 'link-456', shareId: 'share-456' });
@@ -1217,9 +1193,7 @@ describe('share routes', () => {
   });
 
   it('rejects updated shares when the retained conversation expired', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(expiredExpiration);
     updateSharedLink.mockResolvedValue({ shareId: 'share-456' });
 
@@ -1230,9 +1204,7 @@ describe('share routes', () => {
   });
 
   it('rejects updated shares for expired conversations in all retention mode', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(expiredExpiration);
     updateSharedLink.mockResolvedValue({ shareId: 'share-456' });
 
@@ -1241,17 +1213,12 @@ describe('share routes', () => {
     );
 
     expect(response.status).toBe(404);
-    expect(mongoose.models.SharedLink.findOne).toHaveBeenCalledWith(
-      { shareId: 'share-123', user: 'user-123' },
-      'conversationId',
-    );
+    expect(findOwnedSharedLink).toHaveBeenCalledWith('user-123', 'share-123');
     expect(updateSharedLink).not.toHaveBeenCalled();
   });
 
   it('clears updated share expiration when the conversation is no longer retained', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(null);
     mockUpdatedShare({ _id: 'link-456', shareId: 'share-456' });
 
@@ -1283,9 +1250,7 @@ describe('share routes', () => {
   });
 
   it('preserves updated share expiration when the conversation cannot be found', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(undefined);
     mockUpdatedShare({ shareId: 'share-456' });
 
@@ -1306,9 +1271,7 @@ describe('share routes', () => {
 
   it('clears updated share expiration when creating a new expiration throws', async () => {
     const error = new Error('bad config');
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockImplementationOnce(async (_input, dependencies) => {
       dependencies.logger.error('[getSharedLinkExpiration] Error creating expiration date:', error);
       return null;
@@ -1335,9 +1298,7 @@ describe('share routes', () => {
   });
 
   it('updates share target message while applying retention expiration', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(
-      lean({ _id: 'link-456', conversationId: 'convo-123' }),
-    );
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
     mockUpdatedShare({ shareId: 'share-456', targetMessageId: 'msg-456' });
 
@@ -1376,7 +1337,7 @@ describe('share routes', () => {
   });
 
   it('maps a missing-share update domain error to not found', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(lean(null));
+    findOwnedSharedLink.mockResolvedValue(null);
     updateSharedLink.mockRejectedValue(
       Object.assign(new Error('Share not found'), { code: 'SHARE_NOT_FOUND' }),
     );
@@ -1388,7 +1349,7 @@ describe('share routes', () => {
   });
 
   it('returns and records a missing-tail update rejection', async () => {
-    mongoose.models.SharedLink.findOne.mockReturnValue(lean({ conversationId: 'convo-123' }));
+    findOwnedSharedLink.mockResolvedValue({ conversationId: 'convo-123' });
     mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
     updateSharedLink.mockRejectedValue(
       Object.assign(new Error('Target message not found'), {
@@ -1449,7 +1410,14 @@ describe('share fork route', () => {
     forkSharedConversation.mockResolvedValue(forkResult);
 
     const response = await request(
-      buildApp({ user: { id: 'user-123', role: 'USER', tenantId: 'tenant-viewer' } }),
+      buildApp({
+        user: {
+          id: 'user-123',
+          role: 'USER',
+          tenantId: 'tenant-viewer',
+          idOnTheSource: 'viewer-source-id',
+        },
+      }),
     )
       .post('/api/share/share-123/fork')
       .send({ targetMessageIndex: 3, shareRevision: '2026-01-01T00:00:00.000Z' });
@@ -1461,6 +1429,7 @@ describe('share fork route', () => {
       shareResourceId: 'resource-123',
       requestUserId: 'user-123',
       userRole: 'USER',
+      idOnTheSource: 'viewer-source-id',
       userTenantId: 'tenant-viewer',
       targetMessageIndex: 3,
       shareRevision: '2026-01-01T00:00:00.000Z',
@@ -1935,6 +1904,7 @@ describe('share-scoped file routes', () => {
     getSharedLinkFile.mockResolvedValue({
       file: { file_id: 'file-1', source: 'local' },
       hasSnapshots: true,
+      owner: 'share-owner',
     });
     getFiles.mockResolvedValue([{ status: 'ready', text: 'extracted text', textFormat: 'text' }]);
 
@@ -1947,7 +1917,7 @@ describe('share-scoped file routes', () => {
       text: 'extracted text',
       textFormat: 'text',
     });
-    expect(getFiles).toHaveBeenCalledWith({ file_id: 'file-1' }, null, {});
+    expect(getFiles).toHaveBeenCalledWith({ file_id: 'file-1', user: 'share-owner' }, null, {});
   });
 
   it('404s for a file not in the snapshot without rebuilding it', async () => {

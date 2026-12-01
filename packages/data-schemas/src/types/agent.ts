@@ -8,6 +8,7 @@ import type {
   AgentSubagentsConfig,
   AgentGitIdentity,
   AgentInstructionsPrompt,
+  SdkRuntimeBinding,
 } from 'librechat-data-provider';
 
 export interface ISupportContact {
@@ -25,6 +26,7 @@ export interface IAgent extends Omit<Document, 'model'> {
     source: string;
   };
   provider: string;
+  sdk_runtime?: SdkRuntimeBinding | null;
   model: string;
   model_parameters?: Record<string, unknown>;
   artifacts?: string;
@@ -41,6 +43,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   authorName?: string;
   hide_sequential_outputs?: boolean;
   end_after_tools?: boolean;
+  text_only?: boolean;
   stateful_code_sessions?: boolean;
   stateful_code_environment?: 'user' | 'agent-user' | 'conversation';
   code_environment_id?: string;
@@ -48,7 +51,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   code_workspace_id?: string;
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   git_identity?: AgentGitIdentity | null;
-  /** Links these instructions to a native prompt group revision instead of inline text. */
+  /** Replaces inline instructions with a linked prompt group revision. */
   instructionsPrompt?: AgentInstructionsPrompt | null;
   /** @deprecated Use edges instead */
   agent_ids?: string[];
@@ -67,5 +70,9 @@ export interface IAgent extends Omit<Document, 'model'> {
   subagents?: AgentSubagentsConfig;
   /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */
   memory_scope?: MemoryScope;
+  /** Internal popularity counter; unselected unless a query asks for it, and never returned. */
+  favoriteCount?: number;
+  /** When the counter last rose; unselected, and never returned. */
+  favoriteRaisedAt?: Date;
   tenantId?: string;
 }
