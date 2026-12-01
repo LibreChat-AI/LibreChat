@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { RetentionMode } from 'librechat-data-provider';
 import type {
   PlaygroundAuthor,
   PlaygroundChange,
@@ -7,8 +8,9 @@ import type {
   PlaygroundState,
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
-import type { IConversation, IMessage } from '~/types';
+import type { AppConfig, IConversation, IMessage } from '~/types';
 import { playgroundHistory, PlaygroundHistoryBusy } from './playgroundHistory';
+import { createChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter } from '~/utils/retention';
 
 class Refusal extends Error {
@@ -26,6 +28,7 @@ export async function writePlayground(
   fence: () => Promise<void>,
   retain?: () => Promise<Date | undefined>,
   author?: PlaygroundAuthor,
+  config?: AppConfig['interfaceConfig'],
 ): Promise<PlaygroundResult> {
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
@@ -65,6 +68,9 @@ export async function writePlayground(
       forced = await retain();
     }
     if (forced) deadlines.push(forced);
+    if (change.action === 'insert' && config?.retentionMode === RetentionMode.ALL) {
+      deadlines.push(createChatExpirationDate(config, conversation.isTemporary === true));
+    }
     return await playgroundHistory(Conversation, Message).write(
       scope,
       {

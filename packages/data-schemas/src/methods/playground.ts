@@ -6,7 +6,7 @@ import type {
   PlaygroundState,
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
-import type { IConversation, IMessage, ISharedLink } from '~/types';
+import type { AppConfig, IConversation, IMessage, ISharedLink } from '~/types';
 import { activeExpirationFilter } from '~/utils/retention';
 import { startPlaygroundRepair } from './playgroundRepair';
 import { playgroundHistory } from './playgroundHistory';
@@ -28,6 +28,7 @@ export interface PlaygroundMethods {
     fence: () => Promise<void>,
     retain?: () => Promise<Date | undefined>,
     author?: PlaygroundAuthor,
+    config?: AppConfig['interfaceConfig'],
   ): Promise<PlaygroundResult>;
   getPlayground(scope: PlaygroundScope): Promise<PlaygroundState | null>;
 }
@@ -124,7 +125,7 @@ export function createPlaygroundMethods(mongoose: typeof import('mongoose')): Pl
         batchSize,
       );
     },
-    changePlayground: (scope, change, tokenCount, fence, retain, author) =>
+    changePlayground: (scope, change, tokenCount, fence, retain, author, config) =>
       writePlayground(
         mongoose,
         scope,
@@ -134,6 +135,7 @@ export function createPlaygroundMethods(mongoose: typeof import('mongoose')): Pl
         fence,
         retain,
         author,
+        config,
       ),
   };
 }

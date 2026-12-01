@@ -61,6 +61,7 @@ type Dependencies = {
     fence: () => Promise<void>,
     retain?: () => Promise<Date | undefined>,
     author?: PlaygroundAuthor,
+    config?: AppConfig['interfaceConfig'],
   ) => Promise<PlaygroundResult>;
   jobs: {
     getCleanupBlockingJobIdsForConversations: (
@@ -126,9 +127,7 @@ export function playgroundHandler(
                   messageId: change.action === 'insert' ? change.parentMessageId : change.messageId,
                 })
             : undefined;
-          return author
-            ? deps.changePlayground(scope, change, tokenCount, fence, retain, author)
-            : deps.changePlayground(scope, change, tokenCount, fence, retain);
+          return deps.changePlayground(scope, change, tokenCount, fence, retain, author, config);
         },
       );
       if (!result) return res.sendStatus(404);

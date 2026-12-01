@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
+import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { PlaygroundChange } from 'librechat-data-provider';
 import { createPlaygroundMethods } from './playground';
@@ -186,12 +187,48 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
       messageId: 'root',
       expiredAt: new Date(expiry.getTime() + 30_000),
     });
-    const result = await change(insert());
+    const result = await methods.changePlayground(
+      scope,
+      insert(),
+      2,
+      async () => {},
+      undefined,
+      undefined,
+      { retentionMode: RetentionMode.ALL, generalChatRetention: 72 },
+    );
     if (!result || !('messageId' in result)) throw new Error('Expected inserted row');
     expect(
       await mongoose.models.Message.findOne({ ...scope, messageId: result.messageId }),
     ).toMatchObject({ expiredAt: expiry, isTemporary: true });
   });
+
+  it.each([false, true])(
+    'uses all-data retention for a legacy insert (temporary=%s)',
+    async (temporary) => {
+      const config = {
+        retentionMode: RetentionMode.ALL,
+        generalChatRetention: 72,
+        temporaryChatRetention: 4,
+      };
+      await mongoose.models.Conversation.updateOne(scope, { isTemporary: temporary });
+      await mongoose.models.Message.create({ ...scope, messageId: 'root' });
+      const input = insert();
+      const publish = () =>
+        methods.changePlayground(scope, input, 2, async () => {}, undefined, undefined, config);
+      const before = Date.now();
+      const result = await publish();
+      if (!result || !('messageId' in result)) throw new Error('Expected inserted row');
+      const read = () =>
+        mongoose.models.Message.findOne({ ...scope, messageId: result.messageId }).lean();
+      const row = await read();
+      const ttl = (temporary ? 4 : 72) * 3600000;
+      expect(row.isTemporary).toBe(temporary);
+      expect(row.expiredAt.getTime()).toBeGreaterThanOrEqual(before + ttl);
+      expect(row.expiredAt.getTime()).toBeLessThanOrEqual(Date.now() + ttl);
+      expect(await publish()).toEqual(result);
+      expect((await read()).expiredAt).toEqual(row.expiredAt);
+    },
+  );
 
   it('rejects reusing a request id for different content and stores no content in the receipt', async () => {
     await mongoose.models.Message.create({ ...scope, messageId: 'root' });
