@@ -7,6 +7,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -86,6 +87,16 @@ describe('PUT /:conversationId/:messageId content edit', () => {
     updateMessage.mockResolvedValue({ messageId: 'message-1' });
     saveMessage.mockResolvedValue({ messageId: 'message-1', conversationId: 'conversation-1' });
     saveConvo.mockResolvedValue({ conversationId: 'conversation-1' });
+  });
+
+  it('refuses editing manual history through the ordinary update route', async () => {
+    getMessages.mockResolvedValue([{ conversationId: 'conversation-1', playgroundOrigin: true }]);
+    const response = await request(app)
+      .put('/api/messages/conversation-1/message-1')
+      .send({ text: 'Changed' });
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ code: 'playground_edit_forbidden' });
+    expect(updateMessage).not.toHaveBeenCalled();
   });
 
   it('preserves content-part metadata when editing its text', async () => {

@@ -1,4 +1,7 @@
 import { Constants } from 'librechat-data-provider';
+import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
+import type { Response } from 'express';
+import { getSafeErrorMetadata } from '../utils/errors';
 
 /**
  * Fields the history read selects beyond the default projection. `trigger` is read so a model
@@ -37,7 +40,15 @@ export interface BranchLinks {
 
 /** The part of a request the history read consumes. */
 export interface BranchLinksCarrier {
+  user?: { id?: string };
   branchLinks?: BranchLinks;
+}
+
+export function historyOwner(
+  request?: { user?: { id?: string } } | null,
+  fallback?: string | null,
+): string | null | undefined {
+  return request?.user?.id ?? fallback;
 }
 
 export interface HistoryFilter {
@@ -154,7 +165,7 @@ function selectBranchIds(
  */
 export async function loadHistoryRows<T extends StoredRow>({
   getMessages,
-  user,
+  user: fallback,
   conversationId,
   parentMessageId,
   request,
@@ -167,6 +178,7 @@ export async function loadHistoryRows<T extends StoredRow>({
   request?: BranchLinksCarrier | null;
   reusedUserMessage?: ReusedUserMessage;
 }): Promise<T[]> {
+  const user = fallback ?? request?.user?.id;
   const links = request?.branchLinks;
   if (request != null) {
     delete request.branchLinks;
@@ -188,4 +200,25 @@ export async function loadHistoryRows<T extends StoredRow>({
   const filter: HistoryFilter =
     ids == null ? { conversationId, user } : { conversationId, user, messageId: { $in: ids } };
   return (await getMessages(filter, HISTORY_SELECT)) ?? [];
+}
+
+class ManualMessageEdit extends Error {}
+
+export function assertOrdinaryMessageEdit(message: { playgroundOrigin?: boolean }): void {
+  if (message.playgroundOrigin) throw new ManualMessageEdit();
+}
+
+export function sendHistoryReadError(
+  res: Response,
+  error: unknown,
+  logger: { error: (message: string, metadata: ReturnType<typeof getSafeErrorMetadata>) => void },
+  operation = 'Error fetching messages',
+): Response {
+  if (error instanceof ManualMessageEdit)
+    return res.status(409).json({ code: 'playground_edit_forbidden' });
+  if (error instanceof PlaygroundHistoryBusy) {
+    return res.status(409).json({ code: 'conversation_busy' });
+  }
+  logger.error(operation, getSafeErrorMetadata(error));
+  return res.status(500).json({ error: 'Internal server error' });
 }

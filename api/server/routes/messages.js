@@ -1,16 +1,15 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { logger, CLIENT_MESSAGE_SELECT, MEILI_SEARCH_LIMIT } = require('@librechat/data-schemas');
-const {
-  ContentTypes,
-  feedbackSchema,
-  isAssistantsEndpoint,
-  stripReasoningLabelMetadata,
-} = require('librechat-data-provider');
+const { feedbackSchema, isAssistantsEndpoint } = require('librechat-data-provider');
 const {
   historyOwnership,
   handleArtifactEdit,
   handleDeleteMessage,
+  playgroundHandler,
+  requirePlayground,
+  sendHistoryReadError,
+  handleMessageEdit,
   GenerationJobManager,
   countTokens,
   sendFeedbackScore,
@@ -92,6 +91,30 @@ const storedMessageMutationMiddleware = [
 ];
 
 router.use(requireJwtAuth);
+const playground = {
+  retentionStore,
+  lease: db,
+  getPlayground: db.getPlayground,
+  changePlayground: db.changePlayground,
+  jobs: GenerationJobManager,
+  logger,
+};
+router.get(
+  '/playground/:conversationId',
+  configMiddleware,
+  requirePlayground,
+  validateMessageReq,
+  playgroundHandler(false, playground),
+);
+router.post(
+  '/playground/:conversationId',
+  configMiddleware,
+  requirePlayground,
+  validateMessageReq,
+  rejectToolCallPreviewWrites,
+  filterStoredMessageContent,
+  playgroundHandler(true, playground),
+);
 router.post(
   '/:conversationId/owner-text',
   createPrivateTextView({
@@ -271,8 +294,7 @@ router.get('/', async (req, res) => {
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Error fetching messages:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger);
   }
 });
 
@@ -446,8 +468,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
     if (isContentFilterError(error)) {
       return res.status(error.statusCode).json(error.body);
     }
-    logger.error('Error creating branch message:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger, 'Error creating branch message:');
   }
 });
 
@@ -499,8 +520,7 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     const messages = messagesResult?.messages ?? [];
     res.status(200).json(await previewToolCalls(messages));
   } catch (error) {
-    logger.error('Error fetching messages:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger);
   }
 });
 
@@ -564,135 +584,30 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
     }
     res.status(200).json(message);
   } catch (error) {
-    logger.error('Error fetching message:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger);
   }
 });
 
 router.get('/:conversationId/:messageId/parts/:partIndex', readToolCallPart);
 router.get('/:conversationId/:messageId/subagent-calls', readSubagentAttachmentCalls);
 
-router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req, res) => {
-  try {
-    const { conversationId, messageId } = req.params;
-    const message = (
-      await db.getMessages(
-        { messageId, user: req.user.id },
-        'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths',
-      )
-    )?.[0];
-    if (!message || message.conversationId !== conversationId) {
-      return res.status(404).json({ error: 'Message not found' });
-    }
-    if (await rejectSubagentThreadWrite(req, res, message.conversationId)) {
-      return;
-    }
-    const { text, index, model } = req.body;
-
-    if (index !== undefined && (typeof index !== 'number' || index < 0)) {
-      return res.status(400).json({ error: 'Invalid index' });
-    }
-    const reqCtx = { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig };
-
-    if (index === undefined) {
-      assertStoredMessageMutationAllowed(req.config?.filters, { text });
-
-      /** A user turn's persisted `quotes` are re-prepended into the prompt on
-       *  every send, but this edit only changes `text`. Count the merged
-       *  text+quotes so the stored `tokenCount` stays authoritative (matching the
-       *  send path); a plain text-only count under-reports by the quote block. */
-      const textToCount = mergeQuotedTextForCount(
-        text,
-        message.quotes,
-        message.isCreatedByUser === true,
-      );
-      assertChatMutationAllowed(req.config?.filters, {
-        text,
-        quotes: message.isCreatedByUser === true ? message.quotes : undefined,
-      });
-      const tokenCount = await countTokens(textToCount, model);
-      const result = await db.updateMessage(req?.user?.id, {
-        messageId,
-        text,
-        tokenCount,
-        userSubmittedPaths: mergeUserSubmittedPaths(message.userSubmittedPaths, '/text'),
-      });
-      await applyForcedRetention(retentionStore, {
-        ctx: reqCtx,
-        conversationId,
-        messageId,
-      });
-      return res.status(200).json(result);
-    }
-
-    const existingContent = message.content;
-    if (!Array.isArray(existingContent) || index >= existingContent.length) {
-      return res.status(400).json({ error: 'Invalid index' });
-    }
-
-    const updatedContent = [...existingContent];
-    if (!updatedContent[index]) {
-      return res.status(400).json({ error: 'Content part not found' });
-    }
-
-    const currentPartType = updatedContent[index].type;
-    if (currentPartType !== ContentTypes.TEXT && currentPartType !== ContentTypes.THINK) {
-      return res.status(400).json({ error: 'Cannot update non-text content' });
-    }
-
-    assertStoredMessageMutationAllowed(req.config?.filters, {
-      content: [{ [currentPartType]: text }],
-    });
-
-    /** A text part is `string | { value, annotations }`. The Assistants thread sync
-     *  persists the structured form with its file citations intact, and the editor
-     *  reads it through the same union, so an edit has to be written into `value`
-     *  rather than over the whole part. The same object is what gets counted below,
-     *  and the tokenizer measures `length`, which an object does not have. */
-    const currentPart = updatedContent[index];
-    const currentValue = currentPart[currentPartType];
-    const isStructuredValue = currentValue != null && typeof currentValue === 'object';
-    const oldText = isStructuredValue ? (currentValue.value ?? '') : currentValue;
-    const editedPart = {
-      ...currentPart,
-      [currentPartType]: isStructuredValue ? { ...currentValue, value: text } : text,
-    };
-    updatedContent[index] =
-      currentPartType === ContentTypes.THINK ? stripReasoningLabelMetadata(editedPart) : editedPart;
-    assertStoredMessageMutationAllowed(req.config?.filters, {
-      content: [updatedContent[index]],
-    });
-
-    let tokenCount = message.tokenCount;
-    if (tokenCount !== undefined) {
-      const oldTokenCount = await countTokens(oldText, model);
-      const newTokenCount = await countTokens(text, model);
-      tokenCount = Math.max(0, tokenCount - oldTokenCount) + newTokenCount;
-    }
-
-    const result = await db.updateMessage(req?.user?.id, {
-      messageId,
-      content: updatedContent,
-      tokenCount,
-      userSubmittedPaths: mergeUserSubmittedPaths(
-        message.userSubmittedPaths,
-        `/content/${index}/${currentPartType}`,
-      ),
-    });
-    await applyForcedRetention(retentionStore, {
-      ctx: reqCtx,
-      conversationId,
-      messageId,
-    });
-    return res.status(200).json(result);
-  } catch (error) {
-    if (isContentFilterError(error)) {
-      return res.status(error.statusCode).json(error.body);
-    }
-    logger.error('Error updating message:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+const messageEditDeps = {
+  getMessages: db.getMessages,
+  updateMessage: db.updateMessage,
+  countTokens,
+  mergeQuotedTextForCount,
+  assertStoredMessageMutationAllowed,
+  assertChatMutationAllowed,
+  mergeUserSubmittedPaths,
+  applyForcedRetention,
+  rejectSubagentThreadWrite,
+  isContentFilterError,
+  logger,
+  retentionStore,
+};
+router.put('/:conversationId/:messageId', messageMutationMiddleware, (req, res) =>
+  handleMessageEdit(req, res, messageEditDeps),
+);
 
 router.put(
   '/:conversationId/:messageId/feedback',

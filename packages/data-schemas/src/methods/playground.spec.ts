@@ -1,0 +1,118 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createPlaygroundMethods } from './playground';
+import { createMessageMethods } from './message';
+import { createModels } from '../models';
+
+const scope = { user: 'owner', conversationId: 'conversation' };
+const methods = createPlaygroundMethods(mongoose);
+let server: MongoMemoryServer;
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+});
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+beforeEach(async () => {
+  await Promise.all(
+    ['Message', 'Conversation', 'SharedLink'].map((name) => mongoose.models[name].deleteMany({})),
+  );
+  await mongoose.models.Conversation.create({ ...scope, endpoint: 'agents' });
+});
+
+it('repairs expired publications even when the deployment default is off', async () => {
+  const { Conversation } = mongoose.models;
+  await Conversation.updateOne(scope, {
+    $set: {
+      playgroundSequence: 1,
+      playgroundPublication: {
+        owner: 'expired-owner',
+        operation: 'expired-operation',
+        published: false,
+        until: new Date(0),
+      },
+    },
+  });
+  const stop = methods.startPlaygroundRecovery(1, false);
+  await stop();
+  expect(await Conversation.exists({ ...scope, playgroundPublication: { $ne: null } })).toBeNull();
+});
+
+it('limits the state to the owner and live conversation', async () => {
+  expect(await methods.getPlayground({ ...scope, user: 'someone-else' })).toBeNull();
+  await mongoose.models.Conversation.updateOne(scope, { expiredAt: new Date(0) });
+  expect(await methods.getPlayground(scope)).toBeNull();
+});
+
+it('refuses Assistants and protected actor history', async () => {
+  await mongoose.models.Conversation.updateOne(scope, { endpoint: 'assistants' });
+  expect(await methods.getPlayground(scope)).toMatchObject({ reason: 'assistants_history_locked' });
+  await mongoose.models.Conversation.collection.updateOne(scope, {
+    $set: { endpoint: 'agents', 'agentEventActor.checkpoint': { turn: 1 } },
+  });
+  expect(await methods.getPlayground(scope)).toMatchObject({ reason: 'agent_history_locked' });
+});
+
+it('reports only the ancestry of a persisted summary as covered', async () => {
+  await mongoose.models.Message.insertMany([
+    { ...scope, messageId: 'root', parentMessageId: 'none' },
+    { ...scope, messageId: 'checkpoint', parentMessageId: 'root', summary: 'Earlier turns' },
+    { ...scope, messageId: 'later', parentMessageId: 'checkpoint' },
+    { ...scope, messageId: 'alternative', parentMessageId: 'root' },
+  ]);
+  const state = await methods.getPlayground(scope);
+  expect(state?.covered.sort()).toEqual(['checkpoint', 'root']);
+});
+
+it('distinguishes a published manually added turn from an unshared one', async () => {
+  const [shared] = await mongoose.models.Message.insertMany([
+    { ...scope, messageId: 'shared', playgroundOrigin: true },
+    { ...scope, messageId: 'private', playgroundOrigin: true },
+  ]);
+  await mongoose.models.SharedLink.create({
+    ...scope,
+    shareId: 'published',
+    messages: [shared._id],
+  });
+  const state = await methods.getPlayground(scope);
+  expect(state?.manual.sort()).toEqual(['private', 'shared']);
+  expect(state?.shared).toEqual(['shared']);
+});
+
+it('does not trust manually added provenance from a normal message save', async () => {
+  const id = '97eacc2f-4bb9-4c44-8309-ae8a2ba72f78';
+  const conversationId = 'c7062f44-a404-4c15-bfeb-3e02bdfecfcf';
+  const writes = createMessageMethods(mongoose);
+  await writes.saveMessage(
+    { userId: scope.user },
+    { conversationId, messageId: id, text: 'Original', playgroundOrigin: true },
+  );
+  const row = await mongoose.models.Message.findOne({ conversationId, messageId: id });
+  expect(row).toBeTruthy();
+  expect(row.playgroundOrigin).not.toBe(true);
+});
+
+it('prevents ordinary text edits to a manually added turn while retaining feedback writes', async () => {
+  const writes = createMessageMethods(mongoose);
+  await mongoose.models.Message.create({
+    ...scope,
+    messageId: 'manual',
+    text: 'Original',
+    playgroundOrigin: true,
+  });
+  await expect(
+    writes.updateMessage(scope.user, { messageId: 'manual', text: 'Changed' }),
+  ).rejects.toThrow();
+  await writes.updateMessage(scope.user, {
+    messageId: 'manual',
+    feedback: { rating: 'thumbsUp', tag: undefined },
+  });
+  expect(await mongoose.models.Message.findOne({ ...scope, messageId: 'manual' })).toMatchObject({
+    text: 'Original',
+    playgroundOrigin: true,
+  });
+});
