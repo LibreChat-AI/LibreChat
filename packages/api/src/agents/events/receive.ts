@@ -140,6 +140,7 @@ export function createReceive(deps: ReceiveDeps) {
         enqueue: deps.enqueue,
         access: source.actors ?? null,
         describe: deps.providers.describe,
+        ...(source.own && { own: source.own }),
         ...(watches && { watches }),
         ...(deps.now && { now: deps.now }),
       });

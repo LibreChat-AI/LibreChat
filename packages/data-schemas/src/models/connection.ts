@@ -35,7 +35,30 @@ export type ConnectionRecord = Connection & {
    * An install has none.
    */
   slot?: number;
+  credentials?: StoredCredentials;
 };
+
+/**
+ * The tokens an install that acts as an app holds, such as a Linear workspace's: the access and
+ * refresh tokens encrypted, a digest of the refresh token so a refresh can be applied only by
+ * the one who spent it, when the access token lapses, the scopes granted, and the app's own
+ * user in that install. Never selected unless asked for, and never returned.
+ */
+export interface StoredCredentials {
+  access: string;
+  refresh: string;
+  /** SHA-256 of the refresh token in the clear, in hex. */
+  spent: string;
+  expiresAt: Date;
+  scopes: string[];
+  /** The app's own user in the install, which its events are recognised by. */
+  user?: string;
+  /**
+   * When a renewal that failed may be tried again. Until then the install is left out of the
+   * renewals to make, so one that keeps failing does not hold back the others.
+   */
+  retryAt?: Date;
+}
 
 export function createAgentEventConnectionModel(
   mongoose: typeof import('mongoose'),
@@ -73,6 +96,22 @@ export function createAgentEventConnectionModel(
       },
       slot: { type: Number, min: 0 },
       createdBy: { type: String, required: true },
+      credentials: {
+        type: new Schema<StoredCredentials>(
+          {
+            access: { type: String, required: true },
+            refresh: { type: String, required: true },
+            spent: { type: String, required: true },
+            expiresAt: { type: Date, required: true },
+            scopes: { type: [String], default: undefined },
+            user: String,
+            retryAt: Date,
+          },
+          { _id: false },
+        ),
+        select: false,
+        default: undefined,
+      },
     },
     { timestamps: true },
   );
@@ -88,6 +127,8 @@ export function createAgentEventConnectionModel(
     { tenantId: 1, slot: 1 },
     { unique: true, partialFilterExpression: { slot: { $exists: true } } },
   );
+  // The installs whose access token lapses soonest, for the job that renews them.
+  schema.index({ provider: 1, 'credentials.expiresAt': 1 });
   applyTenantIsolation(schema);
   return mongoose.model<ConnectionRecord>('AgentEventConnection', schema);
 }

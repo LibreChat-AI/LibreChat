@@ -5,7 +5,7 @@ import type {
   TAgentsEndpoint,
   Connection,
 } from 'librechat-data-provider';
-import type { InstallState, Held } from '@librechat/data-schemas';
+import type { InstallState, Connections, Held } from '@librechat/data-schemas';
 import type { Entry, Limits, Occurrence, Outcome } from './occurrence';
 import type { PullRequestFetch } from '~/pulls/shared';
 
@@ -268,10 +268,30 @@ export interface Admission {
   connection?: Connection;
 }
 
+/**
+ * Where installs that act as an app keep their tokens: read one install's, save a renewal only
+ * for the one who spent the refresh token, and list those lapsing soon. Every read here is for
+ * a trusted caller and in system scope.
+ */
+export type Credentials = Pick<Connections, 'credentials' | 'renew' | 'lapsing' | 'defer'>;
+
+/** What one pass of renewing a provider's tokens did. */
+export interface Renewal {
+  /** Installs whose tokens were renewed and saved. */
+  renewed: number;
+  /** Installs whose renewal was refused or failed; each is tried again on a later pass. */
+  failed: number;
+}
+
 /** What a provider's own client is built with. */
 export interface SourceDeps {
   /** The deployment's HTTP client, so proxying and instrumentation are the caller's choice. */
   fetch: PullRequestFetch;
+  /**
+   * Where installs keep their tokens, for a provider whose installs act as an app. Absent, such
+   * a provider can verify and read deliveries but ask nothing in an install's name.
+   */
+  credentials?: Credentials;
   /** Unix time in milliseconds; the system clock when omitted. */
   now?: () => number;
   /**
@@ -314,6 +334,18 @@ export interface Source {
   actors?: Actors;
   watch?: Watching;
   redelivery?: Redelivery;
+  /**
+   * Whether an event is the deployment's own app acting in the install, such as an agent's
+   * reply coming back as a comment. Such an event wakes no agent, or an agent would answer
+   * itself without end. Absent, no event is.
+   */
+  own?(installation: string, occurrence: Occurrence): Promise<boolean>;
+  /**
+   * Renews the tokens of the installs whose access lapses before `before`. Called by one replica
+   * at a time, so a refresh token is spent once. A refusal or an outage counts as `failed` and
+   * is not thrown.
+   */
+  renew?(before: Date): Promise<Renewal>;
   /** Absent while a connection cannot be made, such as before the app's OAuth client is set. */
   setup?: Setup;
 }

@@ -256,7 +256,7 @@ describe('the collection', () => {
 });
 
 describe('indexes', () => {
-  it('are the ones the reads, the bind and the source limit rely on', async () => {
+  it('are the ones the reads, the bind, the source limit and the token renewal rely on', async () => {
     await Connection.createIndexes();
     const indexes = await Connection.listIndexes();
 
@@ -278,6 +278,7 @@ describe('indexes', () => {
         unique: true,
         partialFilterExpression: { slot: { $exists: true } },
       },
+      { key: { provider: 1, 'credentials.expiresAt': 1 }, unique: false },
     ]);
   });
 });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { EventConfig, Env } from '../provider';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '~/pulls/shared';
 import { resolveTokenReference } from '~/pulls/settings';
+import { CAPACITY } from './app';
 
 /** Linear's own recommendation: a delivery is current within a minute of when it was sent. */
 export const TOLERANCE_MS = 60_000;
@@ -14,6 +15,8 @@ export interface LinearSettings {
   toleranceMs: number;
   /** Longest one request to Linear may take. */
   timeoutMs: number;
+  /** Most workspaces a pause Linear asked for is remembered for at once. */
+  paused: number;
   /** The application's OAuth client; connecting a workspace needs it, deliveries do not. */
   client?: { id: string; secret: string };
 }
@@ -41,6 +44,7 @@ export function resolveLinear(config: Partial<EventConfig>, env: Env): LinearSet
       linear.requestTimeoutSeconds == null
         ? DEFAULT_REQUEST_TIMEOUT_MS
         : linear.requestTimeoutSeconds * 1000,
+    paused: linear.pausedWorkspaces ?? CAPACITY,
     ...(clientId && clientSecret && { client: { id: clientId, secret: clientSecret } }),
   };
 }
@@ -56,6 +60,7 @@ export function linearKey(settings: LinearSettings): string {
         settings.secret,
         settings.toleranceMs,
         settings.timeoutMs,
+        settings.paused,
         settings.client?.id ?? null,
         settings.client?.secret ?? null,
       ]),

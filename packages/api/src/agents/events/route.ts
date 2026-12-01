@@ -37,6 +37,7 @@ import { itemKey } from './item';
  *   allows watching, or belongs to another owner, agent or connection than the watch.
  * - `watched`: the subscription's own new conversation was not started, because a conversation
  *   watching the item under that subscription continues instead.
+ * - `own`: the event is the deployment's own app acting, which wakes no agent.
  */
 export type Skip =
   | 'off'
@@ -55,7 +56,8 @@ export type Skip =
   | 'unknown'
   | 'installation'
   | 'watch'
-  | 'watched';
+  | 'watched'
+  | 'own';
 
 /** One verified delivery, read into events, and the connection its installation is bound to. */
 export interface Delivery {
@@ -103,6 +105,8 @@ export interface RouteDeps {
   describe?: (
     name: string,
   ) => Pick<Described, 'actorless' | 'itemless' | 'installs' | 'subject'> | undefined;
+  /** Whether an event is the deployment's own app acting. Absent, none is. */
+  own?: (installation: string, occurrence: Occurrence) => Promise<boolean>;
   /**
    * Conversations following the items an event is about. Absent, every event goes to
    * subscriptions alone.
@@ -457,6 +461,10 @@ export function createRoute(deps: RouteDeps): Route {
       );
     for (const occurrence of occurrences) {
       const installation = through(occurrence);
+      if (installation != null && (await deps.own?.(String(installation), occurrence))) {
+        skip('own');
+        continue;
+      }
       const key = itemKey(occurrence.item);
       /** The subscriptions whose watches on this item continue a conversation instead. */
       const watched = new Set<string>();

@@ -307,10 +307,10 @@ describe('what each provider lets a subscription set', () => {
     });
   });
 
-  it('filters a Linear subscription on teams, labels and states, and lets anyone in while nothing asks Linear who may write', () => {
+  it('filters a Linear subscription on teams, labels and states, and lets in full members or anyone', () => {
     expect(SUBSCRIPTION_SHAPES.linear).toEqual({
       filters: ['teams', 'labels', 'states'],
-      actors: ['any'],
+      actors: ['write', 'any'],
       bots: true,
       window: false,
       watch: false,

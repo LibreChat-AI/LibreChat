@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { webhookSecretSchema, connectionNameSchema } from 'librechat-data-provider';
 import type { Connection, ConnectionStatus } from 'librechat-data-provider';
-import type { ConnectionRecord, SealedSecret } from '~/models/connection';
+import type { ConnectionRecord, SealedSecret, StoredCredentials } from '~/models/connection';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventConnectionModel } from '~/models/connection';
@@ -75,6 +75,29 @@ export type Recorded =
 /** What names a connection before its tenant is known: its id, or the install it holds. */
 export type ConnectionRef = { id: string } | Pick<Connection, 'provider' | 'installation'>;
 
+/** An app-actor install's tokens in the clear, as a provider's client uses them. */
+export interface HeldCredentials {
+  access: string;
+  refresh: string;
+  /** When the access token lapses. */
+  expiresAt: Date;
+  scopes: string[];
+  /** The app's own user in the install. */
+  user?: string;
+}
+
+/** A connection whose access token lapses soon, as the renewing job needs it. */
+export interface Lapsing {
+  id: string;
+  installation: string;
+}
+
+/**
+ * Why a renewal was not saved: the connection is gone (`missing`), or the refresh token it
+ * holds is no longer the one spent (`spent`), because another renewal saved first.
+ */
+export type Renewed = { ok: true } | { ok: false; error: { code: 'missing' | 'spent' } };
+
 /**
  * Every method but `resolve` acts on one side only: the calling tenant's connections, or the
  * ones with no tenant when the caller has none. A caller with no tenant is never shown a
@@ -137,7 +160,65 @@ export type Connections = {
    * before anything else is known about it; the secrets must go no further than that check.
    */
   secrets: (id: string) => Promise<Held | null>;
+  /**
+   * Stores an install's tokens on one of the caller's connections, replacing any it held.
+   * `false` when the caller has no connection by that id.
+   */
+  grant: (id: string, credentials: HeldCredentials) => Promise<boolean>;
+  /**
+   * The tokens the connection a ref names holds, in the clear, whichever tenant holds it, or
+   * `null` when it holds none. For trusted callers only, as `resolve` is: a provider's client
+   * acting for an install a verified delivery named, or the job that renews tokens.
+   */
+  credentials: (ref: ConnectionRef) => Promise<HeldCredentials | null>;
+  /**
+   * Replaces a connection's tokens with `next`, only while the refresh token it holds is still
+   * `spent`, whichever tenant holds it. A refresh token works once, so of two renewals that
+   * spent the same one, only the first is saved.
+   */
+  renew: (id: string, spent: string, next: HeldCredentials) => Promise<Renewed>;
+  /**
+   * The connections of `provider` whose access token lapses before `before`, soonest first, at
+   * most `limit`, whichever tenant holds them. One whose last renewal failed is left out until
+   * the time it was deferred to has come at `now` (the system clock when omitted).
+   */
+  lapsing: (
+    provider: Connection['provider'],
+    before: Date,
+    limit: number,
+    now?: Date,
+  ) => Promise<Lapsing[]>;
+  /**
+   * Puts off renewing a connection's tokens until `until`, after a renewal that failed, so it
+   * does not take a place in every pass. Saving new tokens ends it. `false` when the connection
+   * is gone or holds no tokens. Whichever tenant holds it.
+   */
+  defer: (id: string, until: Date) => Promise<boolean>;
 };
+
+const digest = (token: string): string => createHash('sha256').update(token).digest('hex');
+
+/** Tokens as stored: both encrypted, with the digest a renewal is checked against. */
+function sealed(credentials: HeldCredentials): StoredCredentials {
+  return {
+    access: encryptV3(credentials.access),
+    refresh: encryptV3(credentials.refresh),
+    spent: digest(credentials.refresh),
+    expiresAt: credentials.expiresAt,
+    scopes: [...credentials.scopes],
+    ...(credentials.user != null && { user: credentials.user }),
+  };
+}
+
+function opened(stored: StoredCredentials): HeldCredentials {
+  return {
+    access: decryptV3(stored.access),
+    refresh: decryptV3(stored.refresh),
+    expiresAt: stored.expiresAt,
+    scopes: [...(stored.scopes ?? [])],
+    ...(stored.user != null && { user: stored.user }),
+  };
+}
 
 function view(row: ConnectionRecord): Connection {
   return {
@@ -368,6 +449,74 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     };
   }
 
+  async function grant(id: string, credentials: HeldCredentials): Promise<boolean> {
+    const { matchedCount } = await Model.updateOne(
+      { id, ...mine() },
+      { $set: { credentials: sealed(credentials) } },
+      { runValidators: true },
+    );
+    return matchedCount === 1;
+  }
+
+  async function credentials(ref: ConnectionRef): Promise<HeldCredentials | null> {
+    const filter =
+      'id' in ref ? { id: ref.id } : { provider: ref.provider, installation: ref.installation };
+    const row = await runAsSystem(async () =>
+      Model.findOne(filter).select('+credentials').lean<ConnectionRecord>(),
+    );
+    return row?.credentials == null ? null : opened(row.credentials);
+  }
+
+  async function renew(id: string, spent: string, next: HeldCredentials): Promise<Renewed> {
+    const { matchedCount } = await runAsSystem(async () =>
+      Model.updateOne(
+        { id, 'credentials.spent': digest(spent) },
+        { $set: { credentials: sealed(next) } },
+        { runValidators: true },
+      ),
+    );
+    if (matchedCount === 1) {
+      return { ok: true };
+    }
+    const held = await runAsSystem(async () => Model.exists({ id }).exec());
+    return { ok: false, error: { code: held == null ? 'missing' : 'spent' } };
+  }
+
+  async function lapsing(
+    provider: Connection['provider'],
+    before: Date,
+    limit: number,
+    now: Date = new Date(),
+  ): Promise<Lapsing[]> {
+    const rows = await runAsSystem(async () =>
+      Model.find(
+        {
+          provider,
+          'credentials.expiresAt': { $lt: before },
+          $or: [
+            { 'credentials.retryAt': { $exists: false } },
+            { 'credentials.retryAt': { $lte: now } },
+          ],
+        },
+        { id: 1, installation: 1 },
+      )
+        .sort({ 'credentials.expiresAt': 1 })
+        .limit(limit)
+        .lean<ConnectionRecord[]>(),
+    );
+    return rows.map((row) => ({ id: row.id, installation: row.installation }));
+  }
+
+  async function defer(id: string, until: Date): Promise<boolean> {
+    const { matchedCount } = await runAsSystem(async () =>
+      Model.updateOne(
+        { id, credentials: { $exists: true } },
+        { $set: { 'credentials.retryAt': until } },
+      ),
+    );
+    return matchedCount === 1;
+  }
+
   return {
     bind,
     get,
@@ -382,5 +531,10 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     rotate,
     retire,
     secrets,
+    grant,
+    credentials,
+    renew,
+    lapsing,
+    defer,
   };
 }

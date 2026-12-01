@@ -1553,10 +1553,21 @@ describe('agent events config', () => {
       clientSecret: '${LINEAR_CLIENT_SECRET}',
       toleranceSeconds: 90,
       requestTimeoutSeconds: 5,
+      pausedWorkspaces: 500,
     };
     const parsed = parse({ enabled: true, linear });
     expect(parsed.success && parsed.data.endpoints?.agents?.events?.linear).toEqual(linear);
     expect(parse({ linear: { webhookSecret: '${LINEAR_WEBHOOK_SECRET}' } }).success).toBe(true);
+  });
+
+  it.each([
+    [4, false],
+    [5, true],
+    [180, true],
+    [181, false],
+    [7.5, false],
+  ])('takes a token renewal interval of %s minutes: %s', (intervalMinutes, ok) => {
+    expect(parse({ renew: { intervalMinutes } }).success).toBe(ok);
   });
 
   it.each([
@@ -1568,6 +1579,9 @@ describe('agent events config', () => {
     ['a fractional tolerance', { webhookSecret: '${S}', toleranceSeconds: 1.5 }],
     ['a request timeout of zero', { webhookSecret: '${S}', requestTimeoutSeconds: 0 }],
     ['a request timeout over a minute', { webhookSecret: '${S}', requestTimeoutSeconds: 61 }],
+    ['fewer than 100 paused workspaces', { webhookSecret: '${S}', pausedWorkspaces: 99 }],
+    ['over a million paused workspaces', { webhookSecret: '${S}', pausedWorkspaces: 1_000_001 }],
+    ['a fractional paused workspace bound', { webhookSecret: '${S}', pausedWorkspaces: 100.5 }],
   ])('rejects a Linear block with %s', (_case, linear) => {
     expect(parse({ linear }).success).toBe(false);
   });

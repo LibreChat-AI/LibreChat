@@ -570,6 +570,7 @@ function routed(event: Occurrence & { type: Offered }): Routed {
     ...(event.url != null && { url: event.url }),
     ...(event.text != null && { text: event.text }),
     ...(event.labels != null && { labels: [...event.labels] }),
+    ...(event.author != null && { author: event.author }),
   };
 }
 

@@ -427,31 +427,32 @@ describe("a subscription's filters and its connection's provider", () => {
       (choice: { id: string }) => choice.id === linear,
     );
     expect(shape).toEqual(SUBSCRIPTION_SHAPES.linear);
-    // The dialog's request for a new subscription on this connection: its first accepted rule,
-    // no bots, no window, no watch, and the filter fields the shape renders.
+    // The dialog's request for a new subscription on this connection: write access where the
+    // shape accepts it (it does now that Linear is asked), no bots, no window, no watch, and
+    // the filter fields the shape renders.
     const res = await create(linear, {
       events: ['linear.issue.create'],
-      actors: shape.actors[0],
+      actors: shape.actors.includes('write') ? 'write' : shape.actors[0],
       bots: false,
       watch: false,
       filters: { teams: ['ENG'], states: ['In Review'] },
     });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({
-      actors: 'any',
+      actors: 'write',
       filters: { teams: ['ENG'], states: ['In Review'] },
     });
   });
 
-  it('starts a Linear subscription made without a rule on one Linear can decide', async () => {
+  it("starts a Linear subscription made without a rule on the deployment's, which Linear can decide", async () => {
     const res = await create(await bindLinear(), { events: ['linear.issue.create'] });
     expect(res.status).toBe(201);
-    expect(res.body.actors).toBe('any');
+    expect(res.body.actors).toBe('write');
   });
 
-  it('refuses a Linear subscription write access, a window or following, while nothing asks Linear', async () => {
+  it('refuses a Linear subscription a rule Linear cannot decide, a window or following', async () => {
     const linear = await bindLinear();
-    for (const overrides of [{ actors: 'write' }, { window: { ms: 5000 } }, { watch: true }]) {
+    for (const overrides of [{ actors: 'linked' }, { window: { ms: 5000 } }, { watch: true }]) {
       const res = await create(linear, { events: ['linear.issue.create'], ...overrides });
       expect(res.status).toBe(400);
       expect(res.body).toEqual({ code: 'subscription_invalid' });

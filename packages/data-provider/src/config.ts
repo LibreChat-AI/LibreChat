@@ -2586,6 +2586,19 @@ export const agentsEndpointSchema = baseEndpointSchema
               toleranceSeconds: z.number().int().min(5).max(21_600).optional(),
               /** Longest one request to Linear may take, in seconds. Default 10. */
               requestTimeoutSeconds: z.number().int().min(1).max(60).optional(),
+              /** Most workspaces a pause Linear asked for (a rate limit) is remembered for at
+               *  once; past it the oldest is forgotten, which costs one refused request if that
+               *  workspace is still limited. Default 10,000. */
+              pausedWorkspaces: z.number().int().min(100).max(1_000_000).optional(),
+            })
+            .optional(),
+          /** Keeps the tokens of installs that act as an app current, such as a Linear
+           *  workspace's, whose access token lapses after a day. Runs on one replica at a time.
+           *  `intervalMinutes` is how long passes are apart; a token is renewed on one of the
+           *  last four passes before it lapses. Default 15. */
+          renew: z
+            .object({
+              intervalMinutes: z.number().int().min(5).max(180).optional(),
             })
             .optional(),
           /** Asks GitHub to send again the deliveries the webhook failed to take, since GitHub
