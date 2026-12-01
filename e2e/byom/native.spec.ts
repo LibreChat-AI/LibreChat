@@ -476,6 +476,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     await turn('edit');
     expect(await readFile(path.join(a.root, 'proof.txt'), 'utf8')).toBe('native-edited');
     await page.reload();
+    await expect(page.getByTestId('code-approval-mode')).toContainText('Accept edits');
     expect(await turn('read')).toContain('native-edited');
     /** Accept edits does not weaken command execution approval. */
     expect(await turn('command', 'Approve')).toContain('native-command-ok');
@@ -492,7 +493,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
 
     const b = await startWorker('b');
     await select(b);
-    expect(await turn('read')).toMatch(/could not be read|not found|INVALID_PATH/i);
+    expect(await turn('read')).toMatch(/could not be read|not found|NOT_FOUND|INVALID_PATH/i);
     expect(await readdir(b.root)).not.toContain('proof.txt');
     expect(await turn('create', 'Approve')).toContain('Created workspace/proof.txt');
     expect(await readFile(path.join(b.root, 'proof.txt'), 'utf8')).toBe('native-original');
