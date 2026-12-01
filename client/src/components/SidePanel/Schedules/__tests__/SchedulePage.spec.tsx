@@ -16,6 +16,7 @@ const mockFetchProjects = jest.fn();
 let mockProjectsFailed = false;
 let mockCreateLands = false;
 let mockMinInterval = 0;
+let mockRequireProject = false;
 /** What another tab stored, which the Enabled switch's response carries back. */
 let mockToggleChanges: Partial<TSchedule> = {};
 const mockStoredSchedule = (): TSchedule => stored;
@@ -74,7 +75,7 @@ jest.mock('~/data-provider', () => ({
       limits: {
         maxPerUser: 10,
         minIntervalMinutes: mockMinInterval,
-        requireProject: false,
+        requireProject: mockRequireProject,
         mcpConsent: mockConsent,
       },
     },
@@ -187,6 +188,7 @@ describe('SchedulePage', () => {
     mockProjectsFailed = false;
     mockCreateLands = false;
     mockMinInterval = 0;
+    mockRequireProject = false;
     mockToggleChanges = {};
     mockOutcomes.length = 0;
   });
@@ -389,6 +391,20 @@ describe('SchedulePage', () => {
     expect(
       await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
     ).toBeInTheDocument();
+  });
+
+  it('lets a schedule disabled by the switch save without the project a running one needs', async () => {
+    const user = userEvent.setup();
+    mockRequireProject = true;
+    renderPage(stored);
+    await user.click(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' }));
+    await user.type(screen.getByPlaceholderText('com_ui_schedule_name_placeholder'), ' 2');
+    await user.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() =>
+      expect(mockMutate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ payload: expect.objectContaining({ name: 'Digest 2' }) }),
+      ),
+    );
   });
 
   it('refuses the save shortcut while the cadence check fails', async () => {

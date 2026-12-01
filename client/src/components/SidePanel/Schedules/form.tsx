@@ -489,6 +489,8 @@ export default function useScheduleForm({
     weekIndexes: weekdayIndexes,
     agents: { items: agentItems, names: agentNames },
     fillsFields,
+    /** Whether it runs, as last stored, switch included. */
+    enabled,
     projects: {
       items: projectItems,
       pinnedId: pinnedProjectId,

@@ -18,6 +18,7 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
   const localize = useLocalize();
   const [actions, setActions] = useState<HTMLDivElement | null>(null);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const projectRequired = useRef(false);
   const {
     control,
     form: {
@@ -28,8 +29,10 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
     agents,
     projects,
     fillsFields,
+    enabled,
   } = f;
   const portal = !dialog;
+  projectRequired.current = projects.required && (schedule == null || enabled);
   return (
     <Section
       title={localize('com_ui_schedule')}
@@ -118,12 +121,13 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
                 control={control}
                 // Only for a schedule this submit leaves ENABLED. The server waives the
                 // requirement for a disabled row precisely so one auto-disabled for
-                // `project_required` can still be renamed or tidied up.
-                rules={
-                  projects.required && (schedule == null || schedule.enabled)
-                    ? { required: localize('com_ui_field_required') }
-                    : undefined
-                }
+                // `project_required` can still be renamed or tidied up. Read when the form
+                // validates: a Controller keeps the rules it first rendered with, and the
+                // Enabled switch can turn the requirement off after that.
+                rules={{
+                  validate: (value) =>
+                    !projectRequired.current || !!value || localize('com_ui_field_required'),
+                }}
                 render={({ field }) => (
                   <ControlCombobox
                     selectedValue={field.value}
