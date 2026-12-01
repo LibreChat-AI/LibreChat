@@ -9,7 +9,7 @@ for (const mode of [
   'expired',
 ]) {
   test(`OpenID Discord install recovery: ${mode}`, async ({ page, baseURL }) => {
-    const now = new Date();
+    test.setTimeout(180000);
     const operator = {
       id: '000000000000000000000001',
       name: 'Owner',
@@ -40,7 +40,10 @@ for (const mode of [
                 status: 409,
                 json: {
                   ok: false,
-                  error: { code: 'reauthenticate', lifetimeMs: 60000 },
+                  error: {
+                    code: 'reauthenticate',
+                    lifetimeMs: mode === 'expired' ? 60000 : 600000,
+                  },
                 },
               },
         );
@@ -50,6 +53,21 @@ for (const mode of [
       } else if (path === '/api/auth/refresh')
         await route.fulfill({ json: { token: 'fixture', user } });
       else if (path === '/api/user') await route.fulfill({ json: user });
+      else if (path === '/api/projects')
+        await route.fulfill({ json: { projects: [], hasMore: false } });
+      else if (path === '/api/convos')
+        await route.fulfill({ json: { conversations: [], pageInfo: { hasMore: false } } });
+      else if (
+        [
+          '/api/files',
+          '/api/presets',
+          '/api/tags',
+          '/api/user/settings/favorites',
+          '/api/user/settings/pinned-order',
+          '/api/agents/chat/active',
+        ].includes(path)
+      )
+        await route.fulfill({ json: [] });
       else if (path === '/api/config')
         await route.fulfill({
           json: { serverDomain: baseURL, appTitle: 'LibreChat', openidLoginEnabled: true },
@@ -98,11 +116,16 @@ for (const mode of [
     if (mode === 'interactive' || mode === 'expired') {
       const signIn = page.getByRole('button', { name: 'Sign in' });
       await expect(signIn).toBeVisible();
-      if (mode === 'expired') await page.clock.setFixedTime(new Date(now.getTime() + 120000));
+      if (mode === 'expired') {
+        const deadline = await page.evaluate(() => Date.now() + 60000);
+        await page.waitForFunction((limit) => Date.now() >= limit, deadline, { timeout: 70000 });
+      }
       await signIn.click();
     }
     if (mode === 'silent' || mode === 'interactive') {
-      await expect(page).toHaveURL('https://discord.com/oauth2/authorize?state=fresh');
+      await expect(page).toHaveURL('https://discord.com/oauth2/authorize?state=fresh', {
+        timeout: 90000,
+      });
       const input = {
         applicationId: '123456789012345678',
         installationId: '550e8400-e29b-41d4-a716-446655440000',
@@ -112,12 +135,21 @@ for (const mode of [
         { ...input, returning: { id: operator.id, tenantId: operator.tenantId } },
       ]);
     } else {
-      await page.waitForFunction(
-        () =>
-          location.pathname === '/c/new' &&
-          sessionStorage.getItem('discord-install-return') === null,
-      );
+      await expect
+        .poll(
+          async () =>
+            page
+              .evaluate(() => ({
+                path: location.pathname,
+                pending: sessionStorage.getItem('discord-install-return') !== null,
+                redirect: sessionStorage.getItem('post_login_redirect_to') !== null,
+              }))
+              .catch(() => null),
+          { timeout: 90000 },
+        )
+        .toEqual({ path: '/c/new', pending: false, redirect: false });
       await expect(page).toHaveURL((url) => url.pathname === '/c/new');
+      await expect(page.getByRole('heading', { name: 'New chat', exact: true })).toBeVisible();
       expect(attempts).toHaveLength(1);
     }
     expect(logouts).toEqual([]);

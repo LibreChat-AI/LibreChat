@@ -9,7 +9,7 @@ import {
   buildLoginRedirectUrl,
   apiBaseUrl,
 } from 'librechat-data-provider';
-import { installDestination, rememberInstall, takeInstall } from './discordRecovery';
+import { installDestination, rememberInstall, takeInstall } from '~/utils/redirect';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
