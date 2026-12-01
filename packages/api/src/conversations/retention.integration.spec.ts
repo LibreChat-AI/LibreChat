@@ -119,3 +119,59 @@ it('shares one fixed deadline across a first edit, untouched history and a resum
     await server.stop();
   }
 });
+
+it('leaves an upload that a holder marked undated when a chat becomes temporary @scenario:conversion-leaves-a-marked-upload-alone', async () => {
+  const server = await MongoMemoryServer.create();
+  try {
+    await mongoose.connect(server.getUri());
+    const { Conversation, Message, File } = createModels(mongoose);
+    const store = createMethods(mongoose);
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = randomUUID();
+    const messageId = randomUUID();
+    const ctx = { userId, interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } };
+    const marked = randomUUID();
+    const plain = randomUUID();
+    const mark = new Date(Date.now() + 86400000);
+    await Conversation.create({
+      user: userId,
+      conversationId,
+      endpoint: 'openAI',
+      title: 'Before conversion',
+    });
+    await Message.create({
+      user: userId,
+      conversationId,
+      messageId,
+      text: 'upload',
+      isCreatedByUser: true,
+      files: [{ file_id: marked }, { file_id: plain }],
+    });
+    for (const [file_id, retentionHold] of [
+      [marked, mark],
+      [plain, undefined],
+    ] as const) {
+      await File.create({
+        user: userId,
+        file_id,
+        context: 'message_attachment',
+        filename: 'upload',
+        filepath: 'upload.txt',
+        type: 'text/plain',
+        bytes: 1,
+        retentionHold,
+      });
+    }
+
+    const deadline = await applyForcedRetention(store, { ctx, conversationId, messageId });
+
+    expect(deadline).toBeInstanceOf(Date);
+    const held = await File.findOne({ file_id: marked }).select('+retentionHold').lean();
+    expect(held?.expiredAt ?? null).toBeNull();
+    expect(held?.retentionHold).toEqual(mark);
+    expect((await File.findOne({ file_id: plain }).lean())?.expiredAt).toEqual(deadline);
+  } finally {
+    await mongoose.disconnect();
+    await server.stop();
+  }
+});
