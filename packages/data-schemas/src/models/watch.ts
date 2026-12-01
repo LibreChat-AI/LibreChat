@@ -41,6 +41,7 @@ export function createAgentEventWatchModel(
       label: { type: String, required: true, maxlength: WATCH_LABEL_MAX_LENGTH },
       url: { type: String, maxlength: WATCH_URL_MAX_LENGTH },
       origin: { type: String, maxlength: WATCH_ORIGIN_MAX_LENGTH },
+      pending: Boolean,
       expiresAt: { type: Date, required: true },
     },
     { timestamps: { createdAt: true, updatedAt: false } },

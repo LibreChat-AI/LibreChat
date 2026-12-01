@@ -157,6 +157,8 @@ export interface RouteDeps {
      * conversation for every event.
      */
     claim?: (draft: ClaimDraft, ttlMs: number) => Promise<{ won: boolean; value: Watch }>;
+    /** Marks a claim's start as queued, so turns continuing it are queued behind that start. */
+    publish?: (id: string) => Promise<void>;
   };
   now?: () => number;
 }
@@ -278,6 +280,16 @@ function fireId(occurrence: Occurrence, digest: string): string {
 /** The lane a conversation's event turns run in, in order, however many items it follows. */
 function lane(user: string, conversationId: string): string {
   return `watch_${hash([user, conversationId])}`;
+}
+
+/**
+ * The lane of turns continuing a group's conversation whose start is not queued yet. A lane
+ * runs its deliveries in the order they were queued, so a turn queued on the conversation's
+ * own lane before its start would come first and hold the start back, waiting for a
+ * conversation only the start can make. Apart, it waits without holding anything.
+ */
+function early(user: string, conversationId: string): string {
+  return `start_${hash([user, conversationId])}`;
 }
 
 /** Longest page address a claim stores, as the watch store bounds it. */
@@ -414,7 +426,8 @@ export function createRoute(deps: RouteDeps): Route {
    * Continues a watching conversation with one event, under the watch's subscription. The turn
    * is appended below the conversation's latest reply when it runs, so the parent here is only
    * a placeholder the continuation resolver replaces. One lane per conversation keeps its
-   * turns in order however many items it follows.
+   * turns in order however many items it follows; a group's conversation whose start is not
+   * queued yet is continued on a lane of its own, so it cannot come before that start.
    */
   const continueWatch = async (
     watch: Watch,
@@ -450,7 +463,9 @@ export function createRoute(deps: RouteDeps): Route {
     });
     try {
       const receipt = await deps.enqueue(envelope, {
-        orderingKey: lane(watch.user, watch.conversationId),
+        orderingKey: watch.pending
+          ? early(watch.user, watch.conversationId)
+          : lane(watch.user, watch.conversationId),
         ...gathered([key, subscription.revision, watch.id], ms),
       });
       return !receipt.replayed;
@@ -458,6 +473,24 @@ export function createRoute(deps: RouteDeps): Route {
       if (conflicted(error)) return false;
       throw error;
     }
+  };
+
+  /**
+   * Queues the start of a group's conversation under the id its claim reserved, then marks the
+   * claim published, so turns continuing the conversation from then on are queued behind the
+   * start on its own lane. A start queued but not published leaves the claim pending, which only
+   * keeps those turns on a lane apart; the same event delivered again publishes it.
+   */
+  const start = async (
+    claim: Watch,
+    subscription: Subscription,
+    occurrence: Occurrence,
+    digest: string,
+    ms: number,
+  ): Promise<boolean> => {
+    const fresh = await enqueue(subscription, occurrence, digest, ms, claim.conversationId);
+    if (claim.pending) await deps.watches?.publish?.(claim.id);
+    return fresh;
   };
 
   /** True when a watch may still continue its conversation under this subscription here. */
@@ -649,7 +682,7 @@ export function createRoute(deps: RouteDeps): Route {
               // The event that started the conversation, delivered again, is the same start.
               await settle(() =>
                 held.origin === origin
-                  ? enqueue(subscription, occurrence, identity, ms, held.conversationId)
+                  ? start(held, subscription, occurrence, identity, ms)
                   : continueWatch(held, subscription, occurrence, identity, ms),
               );
               return;
@@ -681,7 +714,7 @@ export function createRoute(deps: RouteDeps): Route {
               // This event made the claim, or is the one that did, delivered again: it starts
               // the conversation. Any other continues the one the claim started.
               return claim.won || first.origin === origin
-                ? enqueue(subscription, occurrence, identity, ms, first.conversationId)
+                ? start(first, subscription, occurrence, identity, ms)
                 : continueWatch(first, subscription, occurrence, identity, ms);
             });
           })(),

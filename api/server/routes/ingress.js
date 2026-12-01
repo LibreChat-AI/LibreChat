@@ -26,6 +26,7 @@ const receive = createIngressHandler({
     following: watches.following,
     subscription: subscriptions.get,
     claim: watches.claim,
+    publish: watches.publish,
   },
   enqueue: enqueueAgentTrigger,
   providers: createProviders({

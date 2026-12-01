@@ -68,10 +68,19 @@ const route = (overrides: Partial<RouteDeps> = {}) =>
       following: watches.following,
       subscription: (id) => runAsSystem(() => subscriptions.get(id)),
       claim: watches.claim,
+      publish: watches.publish,
     },
     now: () => 1_000,
     ...overrides,
   });
+
+/** Every queued delivery's mode and the lane it runs in, oldest first. */
+async function lanes(): Promise<Array<{ mode: string; lane: string }>> {
+  const rows = await mongoose.models.AgentTriggerDelivery.find({})
+    .sort({ _id: 1 })
+    .lean<Array<{ orderingKey: string; envelope: AgentTriggerEnvelope }>>();
+  return rows.map((row) => ({ mode: row.envelope.mode, lane: row.orderingKey }));
+}
 
 /** Every envelope the store holds, oldest first. */
 async function queued(): Promise<AgentTriggerEnvelope[]> {
@@ -256,6 +265,36 @@ describe('a subscription that groups its runs into conversations', () => {
     const envelopes = await queued();
     expect(envelopes.filter((envelope) => envelope.mode === 'fire')).toHaveLength(1);
     expect(new Set(envelopes.map(conversationOf)).size).toBe(1);
+  });
+
+  it('queues a turn that comes before the start apart from it, so it cannot hold the start back', async () => {
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+    // The start is held until the second event's turn is queued: the claim is visible first.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const slow: RouteDeps['enqueue'] = async (envelope, options) => {
+      if (envelope.mode === 'fire') await held;
+      return store(envelope, options);
+    };
+    const first = route({ enqueue: slow })(delivery(connection, review()));
+    // Wait for the claim, then route the second event while the start is still unqueued.
+    for (let tries = 0; tries < 200; tries++) {
+      if ((await mongoose.models.AgentEventWatch.countDocuments({ pending: true })) === 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(await mongoose.models.AgentEventWatch.countDocuments({ pending: true })).toBe(1);
+    await route()(delivery(connection, suite(), 'b'));
+    release();
+    await first;
+    const [early, start] = await lanes();
+    expect([early.mode, start.mode]).toEqual(['continue', 'fire']);
+    expect(early.lane).not.toBe(start.lane);
+    // Once the start is queued, a later turn is queued behind it on the conversation's lane.
+    expect(await mongoose.models.AgentEventWatch.countDocuments({ pending: true })).toBe(0);
+    await route()(delivery(connection, comment(), 'c'));
+    const [, , later] = await lanes();
+    expect(later).toEqual({ mode: 'continue', lane: start.lane });
   });
 
   it('queues the event that started the conversation once, however often it is delivered', async () => {

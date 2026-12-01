@@ -27,6 +27,12 @@ export interface Watch {
    * delivery sent again is still known as the one that started it.
    */
   origin?: string;
+  /**
+   * True on such a watch until the delivery that starts its conversation is queued. A turn that
+   * continues the conversation meanwhile is queued apart from it, so it cannot hold that start
+   * back.
+   */
+  pending?: boolean;
   /** When it was made, as an ISO date. */
   createdAt: string;
   /** When it ends on its own, as an ISO date. */

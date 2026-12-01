@@ -615,6 +615,19 @@ describe('claim', () => {
     expect(listed.map((watch) => watch.id)).toEqual([claimed.value.id]);
   });
 
+  it('holds a claim pending until its start is published, from any scope', async () => {
+    const claimed = await watches.claim(claimDraft(), 14 * DAY, NOW);
+    expect(claimed.value.pending).toBe(true);
+    await watches.publish(claimed.value.id);
+    const read = await as(TENANT_A, () => watches.get(claimed.value.id, owner, NOW));
+    expect(read).not.toHaveProperty('pending');
+    // Publishing again, or a watch a chat made, changes nothing.
+    await watches.publish(claimed.value.id);
+    const plain = await added();
+    if (!plain.ok) throw new Error('expected the watch to be added');
+    expect(plain.value).not.toHaveProperty('pending');
+  });
+
   it('gives the claim already held to a second event, which starts nothing of its own', async () => {
     const first = await watches.claim(claimDraft(), 14 * DAY, NOW);
     const second = await watches.claim(claimDraft({ origin: 'github_origin_2' }), 14 * DAY, NOW);

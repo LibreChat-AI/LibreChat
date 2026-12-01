@@ -76,6 +76,12 @@ export type Watches = {
    * `following`, it writes in the draft's own tenant whatever scope the caller is in.
    */
   claim: (draft: WatchClaimDraft, ttlMs: number, now?: Date) => Promise<WatchClaim>;
+  /**
+   * Marks a claim's start as queued. A claim is pending from when it is made until then, and a
+   * turn continuing its conversation meanwhile is queued apart from the start, which it could
+   * otherwise come before and hold back. Writes whatever scope the caller is in, like `claim`.
+   */
+  publish: (id: string) => Promise<void>;
 };
 
 function view(row: WatchRecord): Watch {
@@ -91,6 +97,7 @@ function view(row: WatchRecord): Watch {
     label: row.label,
     ...(row.url != null && { url: row.url }),
     ...(row.origin != null && { origin: row.origin }),
+    ...(row.pending === true && { pending: true }),
     createdAt: new Date(row.createdAt).toISOString(),
     expiresAt: new Date(row.expiresAt).toISOString(),
   };
@@ -277,6 +284,8 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
             label: draft.label,
             ...(draft.url != null && { url: draft.url }),
             origin: draft.origin,
+            // Until its start is queued: see `publish`.
+            pending: true,
             expiresAt: new Date(now.getTime() + ttlMs),
           });
           return { won: true, value: view(doc.toObject()) };
@@ -295,5 +304,9 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     });
   }
 
-  return { add, get, list, remove, drop, following, count, claim };
+  async function publish(id: string): Promise<void> {
+    await runAsSystem(() => Model.updateOne({ id, pending: true }, { $unset: { pending: 1 } }));
+  }
+
+  return { add, get, list, remove, drop, following, count, claim, publish };
 }

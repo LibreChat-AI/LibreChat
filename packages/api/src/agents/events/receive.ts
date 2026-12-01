@@ -80,6 +80,8 @@ export interface ReceiveDeps {
      * such a subscription starts a conversation for every event.
      */
     claim?: Watches['claim'];
+    /** Marks a claim's start as queued. */
+    publish?: Watches['publish'];
   };
   /**
    * The providers a delivery may name, opened for this receiver: each one's client, and what
@@ -135,6 +137,7 @@ export function createReceive(deps: ReceiveDeps) {
     following: followed.following,
     subscription: (id) => runAsSystem(() => followed.subscription(id)),
     ...(followed.claim && { claim: followed.claim }),
+    ...(followed.publish && { publish: followed.publish }),
   };
   /** One router per opened provider, so what a provider remembers is reused across deliveries. */
   const routes = new WeakMap<Source, Route>();
