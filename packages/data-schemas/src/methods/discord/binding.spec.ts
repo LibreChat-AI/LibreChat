@@ -1,12 +1,16 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import type { GuildRecord } from '~/models/discord/guild';
 import { eraseChannelPersistenceForUser } from '../channelErasure';
 import { createDiscordApplicationStorage } from './application';
 import { createBindingModel } from '~/models/discord/binding';
+import { createDiscordDirectoryStorage } from './directory';
+import { createGuildModel } from '~/models/discord/guild';
 import { createDiscordBindingStorage } from './binding';
 import { tenantStorage } from '~/config/tenantContext';
 import { createDiscordGuildStorage } from './guild';
+import { createUserMethods } from '../user';
 import { createModels } from '~/models';
 
 describe.each(['standalone', 'replica set'])('Discord destination bindings on %s', (topology) => {
@@ -243,6 +247,74 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
         model.exists({ installationId, 'current.createdBy': actorId }),
       ).resolves.toBeNull();
     }));
+  it('keeps a replacement guild when a delayed erasure delete resumes', () =>
+    tenant(async () => {
+      const rows = createGuildModel(db);
+      const records = db.connection.db!.collection<GuildRecord>(rows.collection.name);
+      const original = await records.findOne({ _id: installationId });
+      if (!original) throw Error('Expected the original installation');
+      const revision = randomUUID();
+      const deleteOne = rows.collection.deleteOne.bind(rows.collection);
+      const delayed = jest
+        .spyOn(rows.collection, 'deleteOne')
+        .mockImplementationOnce(async (filter, options) => {
+          await records.replaceOne(
+            { _id: installationId, revision: installationRevision },
+            {
+              ...original,
+              revision,
+              createdBy: actorId,
+            },
+          );
+          return deleteOne(filter, options);
+        });
+      try {
+        await createUserMethods(db).deleteUserById(installer);
+      } finally {
+        delayed.mockRestore();
+      }
+      expect(await guilds.identify(installationId)).toMatchObject({ revision });
+    }));
+
+  it('resumes interrupted account erasure while remaining guild records cannot grant authority', () =>
+    tenant(async () => {
+      const input = assignment();
+      await expect(storage.assign(input)).resolves.toMatchObject({ ok: true });
+      const second = await guilds.connect({
+        applicationId,
+        applicationRevision,
+        guildId: '45',
+        actorId: installer,
+        name: 'Second',
+        operationId: randomUUID(),
+        claimTtlMs: 60000,
+      });
+      if (!second.ok) throw Error(second.code);
+      const rows = createGuildModel(db);
+      const directory = createDiscordDirectoryStorage(db);
+      const users = createUserMethods(db);
+      const deleteOne = rows.collection.deleteOne.bind(rows.collection);
+      const interrupted = jest
+        .spyOn(rows.collection, 'deleteOne')
+        .mockImplementationOnce(deleteOne)
+        .mockRejectedValueOnce(new Error('interrupted sweep'));
+      try {
+        await expect(users.deleteUserById(installer)).rejects.toThrow('interrupted sweep');
+      } finally {
+        interrupted.mockRestore();
+      }
+      expect(await rows.countDocuments({ createdBy: installer })).toBe(1);
+      expect(await guilds.read(applicationId, '44')).toBeNull();
+      expect(await guilds.identify(second.guild.installationId)).toBeNull();
+      expect(await storage.read(input)).toBeNull();
+      expect(
+        (await directory.guilds()).items.some((row) => row.applicationId === applicationId),
+      ).toBe(false);
+      await expect(users.deleteUserById(installer)).resolves.toMatchObject({ deletedCount: 1 });
+      await expect(users.deleteUserById(installer)).resolves.toMatchObject({ deletedCount: 0 });
+      expect(await rows.countDocuments({ createdBy: installer })).toBe(0);
+    }));
+
   it.each(['owner', 'installer', 'actor'] as const)('erases the binding for a deleted %s', (role) =>
     tenant(async () => {
       const input = assignment();
