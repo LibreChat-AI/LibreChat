@@ -121,10 +121,12 @@ export function playgroundHistory(
       const legacyMatch =
         saved?.text === turn.text &&
         saved.isCreatedByUser === (turn.role === 'user') &&
-        (!turn.endpoint || saved.endpoint === turn.endpoint) &&
-        (!turn.model || saved.model === turn.model) &&
-        (!turn.sender || saved.sender === turn.sender) &&
-        (!turn.iconURL || saved.iconURL === turn.iconURL);
+        (turn.action === 'correct' ||
+          ((saved.endpoint ?? null) === (turn.endpoint ?? null) &&
+            (turn.role === 'user' ||
+              ((saved.model ?? null) === (turn.model ?? null) &&
+                saved.sender === (turn.sender ?? 'Assistant') &&
+                (saved.iconURL ?? null) === (turn.iconURL ?? null)))));
       return saved && (receipt.digest != null || legacyMatch)
         ? { messageId: receipt.messageId }
         : { code: 'playground_stale' };

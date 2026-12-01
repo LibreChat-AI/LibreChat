@@ -245,6 +245,12 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
       { $set: { text: 'Edited after publication' } },
     );
     expect(await history.write(scope, turn, guard)).toEqual({ messageId: 'manual' });
+    await Conversation.updateOne(scope, { $unset: { 'playgroundReceipt.digest': 1 } });
+    await Message.updateOne({ ...scope, messageId: 'manual' }, { $set: { text: turn.text } });
+    expect(await history.write(scope, turn, guard)).toEqual({ messageId: 'manual' });
+    expect(await history.write(scope, { ...turn, model: 'other' }, guard)).toEqual({
+      code: 'playground_stale',
+    });
     expect(await Message.countDocuments(scope)).toBe(3);
   });
 
