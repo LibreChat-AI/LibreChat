@@ -1,5 +1,10 @@
 import { createStore } from 'jotai';
-import { playgroundSession, exitPlayground, guardPlaygroundNavigation } from './state';
+import {
+  playgroundSession,
+  exitPlayground,
+  guardPlaygroundNavigation,
+  runPlaygroundAction,
+} from './state';
 
 describe('leaving a conversation playground', () => {
   it('resumes normal mode immediately when the editor has no changes', () => {
@@ -36,6 +41,9 @@ describe('leaving a conversation playground', () => {
   it('keeps an in-flight save attached to its conversation', () => {
     const store = createStore();
     store.set(playgroundSession, { conversationId: 'first', saving: true });
+    const action = jest.fn();
+    expect(store.set(runPlaygroundAction, action, 'first')).toBe(false);
+    expect(action).not.toHaveBeenCalled();
     store.set(exitPlayground);
     expect(store.get(playgroundSession)).toEqual({ conversationId: 'first', saving: true });
   });

@@ -62,6 +62,7 @@ export const runPlaygroundAction = atom(
       action();
       return false;
     }
+    if (get(playgroundSession)?.saving) return false;
     if (set(guardPlaygroundNavigation, null, action)) return true;
     action();
     return false;
