@@ -67,6 +67,14 @@ const loadResponseReview = () =>
 const loadEventsConnect = () =>
   importWithRecovery(() => import('./EventsConnect')).then((m) => ({ Component: m.default }));
 
+/** Everything that runs an agent unattended: schedules and event subscriptions together. */
+const loadAutomations = () =>
+  importWithRecovery(() => import('./Automations')).then((m) => ({ Component: m.default }));
+const loadEventsRedirect = () =>
+  importWithRecovery(() => import('./Automations')).then((m) => ({
+    Component: m.EventsRedirect,
+  }));
+
 const loadSearch = () =>
   importWithRecovery(() => import('./Search')).then((m) => ({ Component: m.default }));
 
@@ -86,6 +94,11 @@ export const router = createBrowserRouter(
     {
       path: 'events/connect/:provider?',
       lazy: loadEventsConnect,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'events',
+      lazy: loadEventsRedirect,
       errorElement: <RouteErrorBoundary />,
     },
     {
@@ -199,6 +212,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'insights',
                   lazy: loadInsightsView,
+                },
+                {
+                  path: 'automations',
+                  lazy: loadAutomations,
                 },
                 {
                   path: 'skills/new',

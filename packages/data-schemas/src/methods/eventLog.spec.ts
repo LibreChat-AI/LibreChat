@@ -300,6 +300,40 @@ describe('list', () => {
     expect(listed.map((entry) => entry.key)).toEqual(['evl_b']);
   });
 
+  it("reads one owner's entries across their subscriptions, and nobody else's", async () => {
+    await seed();
+    const listed = await tenantStorage.run({ tenantId: TENANT_A }, () =>
+      log.list({ owner }, { limit: 10 }),
+    );
+    const keys = listed.map((entry) => entry.key);
+    expect(keys).toEqual(expect.arrayContaining(['evl_4', 'evl_0', 'evl_sub2']));
+    expect(keys).not.toContain('evl_other');
+    expect(keys).not.toContain('evl_b');
+  });
+
+  it("reads the whole tenant's entries for the tenant scope, and no other tenant's", async () => {
+    await seed();
+    const inA = await tenantStorage.run({ tenantId: TENANT_A }, () =>
+      log.list({ tenant: true }, { limit: 20 }),
+    );
+    expect(inA.map((entry) => entry.key)).toEqual(
+      expect.arrayContaining(['evl_other', 'evl_sub2', 'evl_0']),
+    );
+    expect(inA.map((entry) => entry.key)).not.toContain('evl_b');
+    const inB = await tenantStorage.run({ tenantId: TENANT_B }, () =>
+      log.list({ tenant: true }, { limit: 20 }),
+    );
+    expect(inB.map((entry) => entry.key)).toEqual(['evl_b']);
+  });
+
+  it('keeps a tenantless reader in the tenantless partition while it pages', async () => {
+    await seed();
+    await log.decide([pending({ key: 'evl_none', tenantId: null })]);
+    const page = { before: { at: new Date(NOW.getTime() + DAY), key: 'evl_zzz' }, limit: 20 };
+    const listed = await log.list({ tenant: true }, page);
+    expect(listed.map((entry) => entry.key)).toEqual(['evl_none']);
+  });
+
   it("reads every owner's entries for a reader that names none", async () => {
     await seed();
     const listed = await tenantStorage.run({ tenantId: TENANT_A }, () =>
@@ -317,6 +351,8 @@ describe('indexes', () => {
         expect.objectContaining({ key: { expiresAt: 1 }, expireAfterSeconds: 0 }),
         expect.objectContaining({ key: { key: 1 }, unique: true }),
         expect.objectContaining({ key: { subscription: 1, at: -1, key: -1 } }),
+        expect.objectContaining({ key: { user: 1, at: -1, key: -1 } }),
+        expect.objectContaining({ key: { tenantId: 1, at: -1, key: -1 } }),
         expect.objectContaining({ key: { pair: 1 } }),
       ]),
     );

@@ -34,6 +34,7 @@ import type {
 } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
+import type { Step } from './steps';
 import {
   groupWords,
   actorLabels,
@@ -45,6 +46,7 @@ import {
 import { ConnectionLabel, ProviderIcon, useConnectionText } from '~/components/Events/Provider';
 import { useEventSubscriptionMutations, useEventRuleLimit } from '~/data-provider/Events';
 import Conditions, { draftFrom, whenFrom } from './Conditions';
+import { STEPS, stepTitles } from './steps';
 import Placeholders from './Placeholders';
 import { useLocalize } from '~/hooks';
 
@@ -240,6 +242,34 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   return Object.keys(patch).length ? patch : null;
 }
 
+/** The steps the dialog edits, in pipeline order; tool access has a dialog of its own. */
+const DIALOG_STEPS: readonly Step[] = STEPS.filter((step) => step !== 'tools');
+
+function titleId(id: string, step: Step): string {
+  return `${id}-step-${step}-title`;
+}
+
+/** One step of the pipeline: a titled section the navigator and a card's chip can move to. */
+function Section({ id, step, children }: { id: string; step: Step; children: React.ReactNode }) {
+  const localize = useLocalize();
+  return (
+    <section
+      data-step={step}
+      aria-labelledby={titleId(id, step)}
+      className="border-border-light space-y-3 border-t pt-3"
+    >
+      <h3
+        id={titleId(id, step)}
+        tabIndex={-1}
+        className="text-text-primary scroll-mt-2 text-sm font-semibold outline-hidden"
+      >
+        {localize(stepTitles[step])}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
 /** Creates a subscription on the agent, or edits one: what it listens for and what it asks. */
 export default function EventDialog({
   agentId,
@@ -247,6 +277,7 @@ export default function EventDialog({
   connections,
   decided,
   placeholders = false,
+  section,
   onOpenChange,
   triggerRef,
 }: {
@@ -258,11 +289,25 @@ export default function EventDialog({
   decided?: readonly SubscriptionActors[];
   /** Whether the server fills in `{{field}}` placeholders; one that does not keeps them. */
   placeholders?: boolean;
+  /** The step to open on, as a card's chip asks; absent, the dialog opens at its top. */
+  section?: Step;
   onOpenChange: (open: boolean) => void;
   triggerRef: MutableRefObject<HTMLButtonElement | null>;
 }) {
   const localize = useLocalize();
   const id = useId();
+  /** Moves to a step: its title scrolls into view and takes focus, so it is read out. */
+  const jump = (step: Step) => {
+    const title = document.getElementById(titleId(id, step));
+    title?.scrollIntoView?.({ block: 'start' });
+    title?.focus({ preventScroll: true });
+  };
+  /** Opened on a step, the dialog's first focus is that step's title instead of its first field. */
+  const onOpenAutoFocus = (event: Event) => {
+    if (section == null || section === 'tools') return;
+    event.preventDefault();
+    jump(section);
+  };
   const { create, update } = useEventSubscriptionMutations(agentId);
   const mutation = subscription ? update : create;
   const [connection, setConnection] = useState(
@@ -403,6 +448,7 @@ export default function EventDialog({
     <OGDialog open onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogTemplate
         title={localize(subscription ? 'com_ui_events_edit' : 'com_ui_events_add')}
+        onOpenAutoFocus={onOpenAutoFocus}
         className="w-11/12 max-w-lg"
         main={
           <form
@@ -415,105 +461,172 @@ export default function EventDialog({
               save();
             }}
           >
-            <div className="space-y-2">
-              <Label htmlFor={`${id}-connection`}>{localize('com_ui_events_connection')}</Label>
-              {subscription ? (
-                <p id={`${id}-connection`} className="text-text-primary text-sm">
-                  <ConnectionLabel connection={choice} />
-                </p>
-              ) : (
-                <ControlCombobox
-                  selectedValue={connection}
-                  displayValue={items.find((item) => item.value === connection)?.label ?? ''}
-                  selectPlaceholder={localize('com_ui_events_connection_pick')}
-                  searchPlaceholder={localize('com_ui_events_connection_pick')}
-                  setValue={setConnection}
-                  items={items}
-                  ariaLabel={localize('com_ui_events_connection')}
-                  selectId={`${id}-connection`}
-                  isCollapsed={false}
-                  showCarat={true}
-                  placement="bottom-start"
-                  // The dialog traps focus, so a popover portaled to the body could not be used.
-                  portal={false}
-                  matchTriggerWidth={true}
-                  variant="field"
-                />
-              )}
-            </div>
-            <fieldset className="space-y-2">
-              <legend className="text-sm font-medium">{localize('com_ui_events_listen')}</legend>
-              {offered.map((type) => (
-                <div key={type} className="flex items-center gap-2">
-                  <Checkbox
-                    id={`${id}-${type}`}
-                    checked={events.includes(type)}
-                    aria-labelledby={`${id}-${type}-label`}
-                    onCheckedChange={(checked) => toggle(type, checked === true)}
+            <nav aria-label={localize('com_ui_events_steps')}>
+              <ol className="flex flex-wrap gap-1">
+                {DIALOG_STEPS.map((step) => (
+                  <li key={step}>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      data-step={step}
+                      onClick={() => jump(step)}
+                    >
+                      {localize(stepTitles[step])}
+                    </Button>
+                  </li>
+                ))}
+              </ol>
+            </nav>
+            <Section id={id} step="source">
+              <div className="space-y-2">
+                <Label htmlFor={`${id}-connection`}>{localize('com_ui_events_connection')}</Label>
+                {subscription ? (
+                  <p id={`${id}-connection`} className="text-text-primary text-sm">
+                    <ConnectionLabel connection={choice} />
+                  </p>
+                ) : (
+                  <ControlCombobox
+                    selectedValue={connection}
+                    displayValue={items.find((item) => item.value === connection)?.label ?? ''}
+                    selectPlaceholder={localize('com_ui_events_connection_pick')}
+                    searchPlaceholder={localize('com_ui_events_connection_pick')}
+                    setValue={setConnection}
+                    items={items}
+                    ariaLabel={localize('com_ui_events_connection')}
+                    selectId={`${id}-connection`}
+                    isCollapsed={false}
+                    showCarat={true}
+                    placement="bottom-start"
+                    // The dialog traps focus, so a popover portaled to the body could not be used.
+                    portal={false}
+                    matchTriggerWidth={true}
+                    variant="field"
                   />
-                  <Label id={`${id}-${type}-label`} htmlFor={`${id}-${type}`} className="text-sm">
-                    {localize(eventLabels[type])}
-                  </Label>
-                </div>
-              ))}
-            </fieldset>
-            <div className="space-y-2">
-              <Label htmlFor={`${id}-prompt`}>{localize('com_ui_events_prompt')}</Label>
-              <Textarea
-                ref={promptRef}
-                id={`${id}-prompt`}
-                value={prompt}
-                rows={4}
-                onChange={(event) => setPrompt(event.target.value)}
-                aria-describedby={`${id}-prompt-note`}
-              />
-              <p id={`${id}-prompt-note`} className="text-text-secondary text-xs">
-                {localize('com_ui_events_prompt_note')}
-              </p>
-              {placeholders && (
-                <Placeholders
-                  menuId={`${id}-fields`}
-                  provider={provider}
-                  events={events}
-                  prompt={prompt}
-                  onInsert={insert}
+                )}
+              </div>
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium">{localize('com_ui_events_listen')}</legend>
+                {offered.map((type) => (
+                  <div key={type} className="flex items-center gap-2">
+                    <Checkbox
+                      id={`${id}-${type}`}
+                      checked={events.includes(type)}
+                      aria-labelledby={`${id}-${type}-label`}
+                      onCheckedChange={(checked) => toggle(type, checked === true)}
+                    />
+                    <Label id={`${id}-${type}-label`} htmlFor={`${id}-${type}`} className="text-sm">
+                      {localize(eventLabels[type])}
+                    </Label>
+                  </div>
+                ))}
+              </fieldset>
+            </Section>
+            <Section id={id} step="conditions">
+              <div className="space-y-2">
+                <span id={`${id}-actors`} className="text-sm font-medium">
+                  {localize('com_ui_events_actors')}
+                </span>
+                <Radio
+                  aria-labelledby={`${id}-actors`}
+                  value={actors}
+                  onChange={(value) => setPicked(value as SubscriptionActors)}
+                  options={rules.map((value) => ({
+                    value,
+                    label: localize(actorLabels[value]),
+                  }))}
+                  wrap
                 />
-              )}
-            </div>
-            <div className="space-y-2">
-              <span id={`${id}-actors`} className="text-sm font-medium">
-                {localize('com_ui_events_actors')}
-              </span>
-              <Radio
-                aria-labelledby={`${id}-actors`}
-                value={actors}
-                onChange={(value) => setPicked(value as SubscriptionActors)}
-                options={rules.map((value) => ({
-                  value,
-                  label: localize(actorLabels[value]),
-                }))}
-                wrap
-              />
-              {undecided && (
-                <p data-testid="event-actors-note" className="text-text-secondary text-xs">
-                  {localize('com_ui_events_actors_undecided', {
-                    0: localize(actorLabels[actors]),
+                {undecided && (
+                  <p data-testid="event-actors-note" className="text-text-secondary text-xs">
+                    {localize('com_ui_events_actors_undecided', {
+                      0: localize(actorLabels[actors]),
+                    })}
+                  </p>
+                )}
+                {shape.bots && (
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id={`${id}-bots`}
+                      checked={bots}
+                      aria-labelledby={`${id}-bots-label`}
+                      onCheckedChange={(checked) => setBots(checked === true)}
+                    />
+                    <Label id={`${id}-bots-label`} htmlFor={`${id}-bots`} className="text-sm">
+                      {localize('com_ui_events_bots')}
+                    </Label>
+                  </div>
+                )}
+              </div>
+              {shape.filters.length > 0 && (
+                <fieldset className="space-y-2">
+                  <legend className="text-sm font-medium">
+                    {localize('com_ui_events_filters')}
+                  </legend>
+                  {shape.filters.map((key) => {
+                    const note: TranslationKeys | undefined = filterNotes[key];
+                    return (
+                      <div key={key} className="space-y-1">
+                        <Label htmlFor={`${id}-${key}`} className="text-xs">
+                          {localize(filterLabels[key])}
+                        </Label>
+                        <Input
+                          id={`${id}-${key}`}
+                          value={filters[key]}
+                          onChange={(event) =>
+                            setFilters((current) => ({ ...current, [key]: event.target.value }))
+                          }
+                          aria-describedby={note ? `${id}-${key}-note` : undefined}
+                        />
+                        {note && (
+                          <p id={`${id}-${key}-note`} className="text-text-secondary text-xs">
+                            {localize(note)}
+                          </p>
+                        )}
+                      </div>
+                    );
                   })}
+                  <p className="text-text-secondary text-xs">
+                    {localize('com_ui_events_filters_note')}
+                  </p>
+                </fieldset>
+              )}
+              {conditional && (
+                <Conditions
+                  id={`${id}-conditions`}
+                  events={events}
+                  draft={conditions}
+                  onChange={setConditions}
+                  limit={limit}
+                />
+              )}
+            </Section>
+            <Section id={id} step="input">
+              <div className="space-y-2">
+                <Label htmlFor={`${id}-prompt`}>{localize('com_ui_events_prompt')}</Label>
+                <Textarea
+                  ref={promptRef}
+                  id={`${id}-prompt`}
+                  value={prompt}
+                  rows={4}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  aria-describedby={`${id}-prompt-note`}
+                />
+                <p id={`${id}-prompt-note`} className="text-text-secondary text-xs">
+                  {localize('com_ui_events_prompt_note')}
                 </p>
-              )}
-              {shape.bots && (
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id={`${id}-bots`}
-                    checked={bots}
-                    aria-labelledby={`${id}-bots-label`}
-                    onCheckedChange={(checked) => setBots(checked === true)}
+                {placeholders && (
+                  <Placeholders
+                    menuId={`${id}-fields`}
+                    provider={provider}
+                    events={events}
+                    prompt={prompt}
+                    onInsert={insert}
                   />
-                  <Label id={`${id}-bots-label`} htmlFor={`${id}-bots`} className="text-sm">
-                    {localize('com_ui_events_bots')}
-                  </Label>
-                </div>
-              )}
+                )}
+              </div>
+            </Section>
+            <Section id={id} step="conversation">
               {shape.watch && (
                 <div className="flex items-center gap-2">
                   <Checkbox
@@ -527,111 +640,71 @@ export default function EventDialog({
                   </Label>
                 </div>
               )}
-            </div>
-            {groups != null && group != null && (
-              <fieldset
-                data-testid="event-group"
-                className="space-y-2"
-                aria-describedby={`${id}-group-note`}
-              >
-                <legend className="text-sm font-medium">{localize('com_ui_events_group')}</legend>
-                <span id={`${id}-group-by`} className="text-text-secondary text-xs">
-                  {localize('com_ui_events_group_by')}
-                </span>
-                <Radio
-                  aria-labelledby={`${id}-group-by`}
-                  value={group.by}
-                  onChange={(value) => setBy(value as SubscriptionGroupBy)}
-                  options={groups.map((value) => ({
-                    value,
-                    label: localize(groupWords(value, provider).label),
-                  }))}
-                  wrap
-                />
-                {/* A stored grouping the dialog cannot name is kept, with no words for it. */}
-                {groups.includes(group.by) && (
-                  <p id={`${id}-group-note`} className="text-text-secondary text-xs">
-                    {localize(groupWords(group.by, provider).note)}
-                  </p>
-                )}
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id={`${id}-only`}
-                    checked={only}
-                    aria-labelledby={`${id}-only-label`}
-                    onCheckedChange={(checked) => setOnly(checked === true)}
-                  />
-                  <Label id={`${id}-only-label`} htmlFor={`${id}-only`} className="text-sm">
-                    {localize('com_ui_events_group_only')}
-                  </Label>
-                </div>
-              </fieldset>
-            )}
-            {shape.filters.length > 0 && (
-              <fieldset className="space-y-2">
-                <legend className="text-sm font-medium">{localize('com_ui_events_filters')}</legend>
-                {shape.filters.map((key) => {
-                  const note: TranslationKeys | undefined = filterNotes[key];
-                  return (
-                    <div key={key} className="space-y-1">
-                      <Label htmlFor={`${id}-${key}`} className="text-xs">
-                        {localize(filterLabels[key])}
-                      </Label>
-                      <Input
-                        id={`${id}-${key}`}
-                        value={filters[key]}
-                        onChange={(event) =>
-                          setFilters((current) => ({ ...current, [key]: event.target.value }))
-                        }
-                        aria-describedby={note ? `${id}-${key}-note` : undefined}
-                      />
-                      {note && (
-                        <p id={`${id}-${key}-note`} className="text-text-secondary text-xs">
-                          {localize(note)}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
-                <p className="text-text-secondary text-xs">
-                  {localize('com_ui_events_filters_note')}
-                </p>
-              </fieldset>
-            )}
-            {conditional && (
-              <Conditions
-                id={`${id}-conditions`}
-                events={events}
-                draft={conditions}
-                onChange={setConditions}
-                limit={limit}
-              />
-            )}
-            {shape.window && (
-              <div className="space-y-2">
-                <Label htmlFor={`${id}-window`}>{localize('com_ui_events_window')}</Label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    id={`${id}-window`}
-                    // Text, not a number field: that one reports text it cannot read as empty,
-                    // which here would clear the window, and refuses a step it was not given.
-                    type="text"
-                    inputMode="decimal"
-                    value={wait}
-                    className="w-28"
-                    onChange={(event) => setWait(event.target.value)}
-                    aria-invalid={span === undefined}
-                    aria-describedby={`${id}-window-unit ${id}-window-note`}
-                  />
-                  <span id={`${id}-window-unit`} className="text-text-secondary text-sm">
-                    {localize('com_ui_events_window_unit')}
+              {groups != null && group != null && (
+                <fieldset
+                  data-testid="event-group"
+                  className="space-y-2"
+                  aria-describedby={`${id}-group-note`}
+                >
+                  <legend className="text-sm font-medium">{localize('com_ui_events_group')}</legend>
+                  <span id={`${id}-group-by`} className="text-text-secondary text-xs">
+                    {localize('com_ui_events_group_by')}
                   </span>
+                  <Radio
+                    aria-labelledby={`${id}-group-by`}
+                    value={group.by}
+                    onChange={(value) => setBy(value as SubscriptionGroupBy)}
+                    options={groups.map((value) => ({
+                      value,
+                      label: localize(groupWords(value, provider).label),
+                    }))}
+                    wrap
+                  />
+                  {/* A stored grouping the dialog cannot name is kept, with no words for it. */}
+                  {groups.includes(group.by) && (
+                    <p id={`${id}-group-note`} className="text-text-secondary text-xs">
+                      {localize(groupWords(group.by, provider).note)}
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id={`${id}-only`}
+                      checked={only}
+                      aria-labelledby={`${id}-only-label`}
+                      onCheckedChange={(checked) => setOnly(checked === true)}
+                    />
+                    <Label id={`${id}-only-label`} htmlFor={`${id}-only`} className="text-sm">
+                      {localize('com_ui_events_group_only')}
+                    </Label>
+                  </div>
+                </fieldset>
+              )}
+              {shape.window && (
+                <div className="space-y-2">
+                  <Label htmlFor={`${id}-window`}>{localize('com_ui_events_window')}</Label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id={`${id}-window`}
+                      // Text, not a number field: that one reports text it cannot read as empty,
+                      // which here would clear the window, and refuses a step it was not given.
+                      type="text"
+                      inputMode="decimal"
+                      value={wait}
+                      className="w-28"
+                      onChange={(event) => setWait(event.target.value)}
+                      aria-invalid={span === undefined}
+                      aria-describedby={`${id}-window-unit ${id}-window-note`}
+                    />
+                    <span id={`${id}-window-unit`} className="text-text-secondary text-sm">
+                      {localize('com_ui_events_window_unit')}
+                    </span>
+                  </div>
+                  <p id={`${id}-window-note`} className="text-text-secondary text-xs">
+                    {localize('com_ui_events_window_note')}
+                  </p>
                 </div>
-                <p id={`${id}-window-note`} className="text-text-secondary text-xs">
-                  {localize('com_ui_events_window_note')}
-                </p>
-              </div>
-            )}
+              )}
+            </Section>
             {subscription && (
               <p className="text-text-secondary text-xs">{localize('com_ui_events_edit_note')}</p>
             )}

@@ -42,6 +42,39 @@ export function useEventSubscriptions(agentId?: string) {
 }
 
 /**
+ * Every event subscription the caller owns, across their agents, with what the deployment says
+ * of them (the actor rules it can decide, whether it fills in placeholders).
+ */
+export function useAllEventSubscriptions(enabled = true) {
+  return useQuery<SubscriptionsResponse>(
+    [QueryKeys.agentEventSubscriptions, null],
+    () => dataService.getAgentEventSubscriptions(),
+    { enabled, retry: false, refetchOnWindowFocus: false },
+  );
+}
+
+/**
+ * What the latest events did across every subscription the caller owns, or, with `tenant`,
+ * across the tenant's for whoever manages events, the latest first and page by page.
+ */
+export function useEventActivityFeed(scope: 'mine' | 'tenant', enabled = true) {
+  return useInfiniteQuery<EventActivityPage>(
+    [QueryKeys.agentEventActivity, scope],
+    ({ pageParam }) =>
+      scope === 'tenant'
+        ? dataService.getAgentEventSetupActivity(pageParam as string | undefined)
+        : dataService.getAgentEventActivity(pageParam as string | undefined),
+    {
+      enabled,
+      retry: false,
+      refetchOnWindowFocus: true,
+      refetchOnMount: 'always',
+      getNextPageParam: (last) => last.next,
+    },
+  );
+}
+
+/**
  * Whether this deployment can put a subscription's runs on record, read from the same answer
  * as the list. False only when the server says so: until then no event starts a run.
  */
@@ -163,6 +196,7 @@ export function staleEventRuns(queryClient: QueryClient): void {
   void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionRuns]);
   // An open activity list shows the same runs, so it reads them again too.
   void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionActivity]);
+  void queryClient.invalidateQueries([QueryKeys.agentEventActivity]);
 }
 
 /** The connections of the caller's tenant a subscription can listen to. */
@@ -178,6 +212,8 @@ export function useEventSubscriptionMutations(agentId?: string) {
   const queryClient = useQueryClient();
   const refresh = () => {
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions, agentId]);
+    // The Events page lists every agent's subscriptions together.
+    void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions, null]);
     // An edit can leave a grant behind, so every grant this agent's subscriptions hold is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant]);
     // Whether a watch is live or paused follows its subscription, so every conversation's list is read again.

@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryObserver, QueryClientProvider } from '@tanstack/react-query';
@@ -321,8 +322,11 @@ const createWrapper = () => {
     },
   });
 
+  // The panel renders inside the app's router: its Events section links to Automations.
   return ({ children }: { children: React.ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </MemoryRouter>
   );
 };
 

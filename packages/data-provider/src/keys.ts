@@ -134,6 +134,7 @@ export enum QueryKeys {
   agentEventWatches = 'agentEventWatches',
   agentEventSubscriptionRuns = 'agentEventSubscriptionRuns',
   agentEventSubscriptionActivity = 'agentEventSubscriptionActivity',
+  agentEventActivity = 'agentEventActivity',
   agentEventSetupAccess = 'agentEventSetupAccess',
   agentEventSetupConnections = 'agentEventSetupConnections',
   agentEventSources = 'agentEventSources',

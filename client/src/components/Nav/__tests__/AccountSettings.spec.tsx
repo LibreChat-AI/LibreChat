@@ -54,7 +54,7 @@ function renderMenu(
         <MemoryRouter initialEntries={['/c/new']}>
           <Routes>
             <Route path="/c/new" element={<AccountSettings />} />
-            <Route path="/events/connect" element={<main data-testid="connect-page" />} />
+            <Route path="/automations" element={<main data-testid="connect-page" />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>

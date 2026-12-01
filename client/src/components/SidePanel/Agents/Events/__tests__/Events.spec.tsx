@@ -177,6 +177,65 @@ describe('Events opened from a turn an event started', () => {
   });
 });
 
+describe('the subscription as its pipeline', () => {
+  it('draws one chip per step, in the order an event goes through them', async () => {
+    renderEvents();
+    const row = await screen.findByTestId('event-pipeline');
+    const steps = [...row.querySelectorAll('[data-step]')].map((chip) =>
+      chip.getAttribute('data-step'),
+    );
+    expect(steps).toEqual(['source', 'conditions', 'input', 'conversation', 'tools']);
+    expect(row.querySelector('[data-step="source"]')).toHaveTextContent(
+      'com_ui_events_connection_label:com_ui_events_provider_github,acme · com_ui_events_step_events:1',
+    );
+    expect(row.querySelector('[data-step="input"]')).toHaveTextContent(
+      'com_ui_events_step_input_plain',
+    );
+  });
+
+  it('counts the fields the instructions place, and warns on a step that needs the owner', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [{ ...subscription, prompt: 'Look at {{repo}}#{{number}} by {{repo}}.' }],
+    });
+    service.getAgentEventSubscriptionGrant.mockResolvedValue(grant('missing'));
+    renderEvents();
+    const row = await screen.findByTestId('event-pipeline');
+    expect(row.querySelector('[data-step="input"]')).toHaveTextContent(
+      'com_ui_events_step_fields:2',
+    );
+    await waitFor(() =>
+      expect(row.querySelector('[data-step="tools"]')).toHaveAttribute('data-warning', 'true'),
+    );
+    expect(row.querySelector('[data-step="tools"]')).toHaveTextContent('com_ui_events_needs_grant');
+  });
+
+  it("opens the dialog on a step's section when its chip is chosen", async () => {
+    renderEvents();
+    const row = await screen.findByTestId('event-pipeline');
+    await userEvent.click(row.querySelector('[data-step="conditions"]') as HTMLElement);
+    const title = await screen.findByRole('heading', { name: 'com_ui_events_step_conditions' });
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(screen.getByRole('navigation', { name: 'com_ui_events_steps' })).toBeInTheDocument();
+  });
+
+  it('hands focus back to the chip a dialog was opened from', async () => {
+    renderEvents();
+    const row = await screen.findByTestId('event-pipeline');
+    const chip = row.querySelector('[data-step="conditions"]') as HTMLElement;
+    await userEvent.click(chip);
+    await screen.findByRole('heading', { name: 'com_ui_events_step_conditions' });
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(chip).toHaveFocus());
+  });
+
+  it('draws the chips read only for a viewer who cannot change the subscription', async () => {
+    renderEvents('agent-1', false);
+    const row = await screen.findByTestId('event-pipeline');
+    expect(row.querySelector('button[data-step]')).toBeNull();
+    expect(row.querySelectorAll('[data-step]')).toHaveLength(5);
+  });
+});
+
 describe('Events', () => {
   it('asks for the agent to be saved first, and reads nothing until it is', () => {
     renderEvents('');
@@ -476,11 +535,13 @@ describe('Events', () => {
         ],
       });
       renderEvents();
-      const [grouped, plain] = await screen.findAllByTestId('event-group-summary');
-      expect(grouped).toHaveTextContent(
-        'com_ui_events_group_summary_item_github · com_ui_events_group_only_summary',
+      const [grouped, plain] = await screen.findAllByTestId('event-pipeline');
+      expect(grouped.querySelector('[data-step="conversation"]')).toHaveTextContent(
+        'com_ui_events_step_conversation: com_ui_events_step_followed',
       );
-      expect(plain).toHaveTextContent('com_ui_events_group_summary_event');
+      expect(plain.querySelector('[data-step="conversation"]')).toHaveTextContent(
+        'com_ui_events_step_conversation: com_ui_events_group_summary_event',
+      );
     });
   });
 
@@ -895,7 +956,10 @@ describe('the last run on a subscription card', () => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
     });
-    expect(await screen.findByRole('link')).toHaveAttribute('href', '/c/convo-7');
+    expect(await screen.findByRole('link', { name: /com_ui_events_run_open/ })).toHaveAttribute(
+      'href',
+      '/c/convo-7',
+    );
     expect(service.getAgentEventSubscriptionRuns).toHaveBeenCalledTimes(2);
     focusManager.setFocused(undefined);
   });
