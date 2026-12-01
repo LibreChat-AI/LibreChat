@@ -68,19 +68,20 @@ export function playgroundHistory(
 
   async function finish(scope: Scope, operation: string, turn: StagedTurn) {
     // Existing public branches must be pinned before private child edges move.
-    await shares.updateMany(
-      { ...scope, 'playgroundSnapshot.operation': operation },
-      [
+    const pending = { ...scope, 'playgroundSnapshot.operation': operation };
+    const snapshots = await shares.find(pending).select('+playgroundSnapshot').lean();
+    for (const link of snapshots) {
+      if (!link.playgroundSnapshot) continue;
+      await shares.updateOne(
+        { ...pending, _id: link._id },
         {
-          $set: {
-            publicParents: '$playgroundSnapshot.parents',
-            __v: { $add: [{ $ifNull: ['$__v', 0] }, 1] },
-          },
+          $set: { publicParents: link.playgroundSnapshot.parents },
+          $unset: { playgroundSnapshot: 1 },
+          $inc: { __v: 1 },
         },
-        { $unset: 'playgroundSnapshot' },
-      ],
-      { timestamps: false },
-    );
+        { timestamps: false },
+      );
+    }
     if (!(await rows.materialize(scope, operation, turn))) {
       // A retention cleanup can remove a reserved row. Preserve surviving
       // edges and finish the operation without recreating expired content.
