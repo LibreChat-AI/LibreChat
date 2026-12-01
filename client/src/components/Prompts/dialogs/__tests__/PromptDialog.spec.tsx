@@ -376,6 +376,24 @@ describe('PromptDialog', () => {
       expect(text()).toHaveValue('Older text');
     });
 
+    it('replaces with the picked version even when a refetch reorders the history', async () => {
+      const dialog = () => (
+        <MemoryRouter>
+          <PromptDialog promptId="g1" onClose={jest.fn()} onCreated={jest.fn()} />
+        </MemoryRouter>
+      );
+      const view = render(dialog());
+      const text = () => screen.getByLabelText(/^com_ui_prompt_text\*?$/);
+      await userEvent.type(text(), ' draft');
+      await userEvent.click(screen.getByRole('radio', { name: /^com_ui_versions$/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_version_var:1' }));
+      await screen.findByText('com_ui_prompt_replace_title');
+      mockPrompts = [version('p9', 'Newest text', '2026-11-03T00:00:00.000Z'), ...mockPrompts];
+      view.rerender(dialog());
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_prompt_replace_confirm' }));
+      expect(text()).toHaveValue('Older text');
+    });
+
     it('keeps edits behind the leave prompt when closed', async () => {
       const { onClose } = mount('g1');
       await userEvent.type(screen.getByLabelText(/com_ui_name/), '-x');

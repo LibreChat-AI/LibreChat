@@ -141,12 +141,13 @@ export default function usePromptForm({
   };
   /** A version picked while the text holds unsaved edits, waiting for the person to agree
    *  to replace them. */
-  const [replacing, setReplacing] = useState<number | null>(null);
+  /** Held by id: a refetch can add or drop a version before the person answers. */
+  const [replacing, setReplacing] = useState<string | null>(null);
   const onSelect = (index: number) => {
     const version = prompts[index];
     const unsaved = methods.getFieldState('prompt').isDirty;
     if (unsaved && version != null && version.prompt !== methods.getValues('prompt')) {
-      setReplacing(index);
+      setReplacing(version._id ?? null);
       return;
     }
     open(index);
@@ -202,8 +203,10 @@ export default function usePromptForm({
     replace: {
       open: replacing != null,
       confirm: () => {
-        if (replacing != null) {
-          open(replacing);
+        /* A version deleted meanwhile is gone: the draft stays. */
+        const index = prompts.findIndex((version) => version._id === replacing);
+        if (index >= 0) {
+          open(index);
         }
         setReplacing(null);
       },
