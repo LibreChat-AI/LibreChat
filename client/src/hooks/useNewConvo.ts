@@ -55,6 +55,7 @@ import {
   setDocumentTitle,
 } from '~/utils';
 import { useDeleteFilesMutation, useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { supersedeNavigation } from './Conversations/useNavigateToConvo';
 import useGetConversation from './Conversations/useGetConversation';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
@@ -355,17 +356,18 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
   );
 
   const newConversation = useCallback(
-    function createNewConvo({
-      template: _template = {},
-      preset: _preset,
-      modelsData,
-      disableFocus,
-      buildDefault = true,
-      keepAddedConvos = false,
-      keepComposerState = false,
-      retarget = false,
-      disableParams,
-    }: NewConversationOptions = {}) {
+    function createNewConvo(options: NewConversationOptions = {}) {
+      const {
+        template: _template = {},
+        preset: _preset,
+        modelsData,
+        disableFocus,
+        buildDefault = true,
+        keepAddedConvos = false,
+        keepComposerState = false,
+        retarget = false,
+        disableParams,
+      } = options;
       const nextConversationId = _template.conversationId ?? '';
       if (!routed) {
         const held = getConversation()?.conversationId ?? '';
@@ -373,6 +375,15 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           return;
         }
       }
+      if (
+        routed &&
+        jotaiStore.set(
+          guardPlaygroundNavigation,
+          retarget || _preset ? null : nextConversationId,
+          () => createNewConvo(options),
+        )
+      )
+        return;
       const prevConversation = getConversation();
       /** A selection made in the unsent chat changes what that chat is sent to, and the user stays
        * in its composer, so the attachments stay with it, as an open conversation's do through the

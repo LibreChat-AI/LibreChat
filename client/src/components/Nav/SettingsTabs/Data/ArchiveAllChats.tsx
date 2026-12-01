@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { useIsMutating } from '@tanstack/react-query';
 import {
   Constants,
@@ -19,6 +20,7 @@ import {
 import type { TConversation } from 'librechat-data-provider';
 import { useArchiveAllConversationsMutation, useGetStartupConfig } from '~/data-provider';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { isTemporaryConversation } from '~/utils';
 import { NotificationSeverity } from '~/common';
@@ -44,6 +46,7 @@ const isSubmittedChatStillActive = (
 
 export const ArchiveAllChats = () => {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
   const [open, setOpen] = useState(false);
   const submittedConversationRef = useRef<SubmittedConversation | null>(null);
   const getConversation = useGetConversation();
@@ -99,18 +102,19 @@ export const ArchiveAllChats = () => {
     },
   });
 
-  const archiveAllChats = () => {
-    const conversation = getConversation();
-    submittedConversationRef.current = conversation?.conversationId
-      ? {
-          conversationId: conversation.conversationId,
-          isArchived: conversation.isArchived,
-          isTemporary: conversation.isTemporary,
-          expiredAt: conversation.expiredAt,
-        }
-      : null;
-    archiveAllMutation.mutate();
-  };
+  const archiveAllChats = () =>
+    run(() => {
+      const conversation = getConversation();
+      submittedConversationRef.current = conversation?.conversationId
+        ? {
+            conversationId: conversation.conversationId,
+            isArchived: conversation.isArchived,
+            isTemporary: conversation.isTemporary,
+            expiredAt: conversation.expiredAt,
+          }
+        : null;
+      archiveAllMutation.mutate();
+    });
 
   const isArchivePending = archiveAllMutation.isLoading || pendingArchives > 0;
 

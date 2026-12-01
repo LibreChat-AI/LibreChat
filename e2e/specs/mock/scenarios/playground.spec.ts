@@ -1,0 +1,203 @@
+import { test, expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import {
+  NEW_CHAT_PATH,
+  messagesView,
+  replyPrompt,
+  selectMockEndpoint,
+  sendMessageAndWaitForCompletion,
+} from '../helpers';
+
+async function open(page: Page) {
+  await page.goto(NEW_CHAT_PATH);
+  await selectMockEndpoint(page, { label: 'Mock Provider A', model: 'mock-model-a' });
+  expect(
+    (await sendMessageAndWaitForCompletion(page, replyPrompt('playground'))).ok(),
+  ).toBeTruthy();
+}
+
+test('playground preserves the editor and composer drafts after a write conflict @scenario:playground-ui-editor', async ({
+  page,
+}) => {
+  await open(page);
+  await page.route('**/api/messages/playground/*', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({ status: 409, json: { code: 'conversation_busy' } })
+      : route.fulfill({ json: { revision: null, covered: [], manual: [], shared: [] } }),
+  );
+  const composer = page.locator('#prompt-textarea');
+  await composer.fill('Draft for the next send');
+  await page.locator('#export-menu-button').click();
+  await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+  await expect(composer).toBeDisabled();
+  await expect(page.getByTestId('regenerate-generation-button')).toHaveCount(0);
+  await expect(page.getByTestId('continue-generation-button')).toHaveCount(0);
+  await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
+  const editor = page.getByRole('form', { name: 'Insert message' });
+  await editor.getByRole('radio', { name: 'Assistant' }).click();
+  await editor.getByRole('textbox').fill('Manually added text');
+  const save = editor.getByRole('button', { name: 'Insert message' });
+  const conflict = page.waitForResponse(
+    (response) => response.url().includes('/api/messages/playground/') && response.status() === 409,
+  );
+  await save.click();
+  await conflict;
+  await expect(
+    page.getByText('Wait for the response to finish before changing conversation history.', {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(save).toBeEnabled();
+  await expect(editor.getByRole('textbox')).toHaveValue('Manually added text');
+  const address = page.url();
+  await page.getByRole('link', { name: 'New chat', exact: true }).click();
+  const navigation = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  await navigation.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(address);
+  await expect(editor.getByRole('textbox')).toHaveValue('Manually added text');
+  await page.getByRole('button', { name: 'Exit playground' }).click();
+  const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  await discard.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor.getByRole('textbox')).toHaveValue('Manually added text');
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Exit playground' }).click();
+  await expect(composer).toBeEnabled();
+  await expect(composer).toHaveValue('Draft for the next send');
+  await expect(messagesView(page).getByRole('button', { name: 'Insert message' })).toHaveCount(0);
+  await page.locator('#export-menu-button').click();
+  await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+  await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
+  await editor.getByRole('textbox').fill('Discard this edit');
+  await page.getByRole('link', { name: 'New chat', exact: true }).click();
+  await navigation.getByRole('button', { name: 'Discard and exit' }).click();
+  await expect(page).toHaveURL(/\/c\/new$/);
+});
+
+for (const [action, endpoint] of [
+  ['Archive', 'archive'],
+  ['Duplicate', 'duplicate'],
+  ['Delete', ''],
+  ['Archive shortcut', 'archive'],
+] as const) {
+  test(`playground guards ${action} before its request`, async ({ page }) => {
+    await open(page);
+    const address = page.url();
+    await page.locator('#export-menu-button').click();
+    await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+    await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
+    const draft = page.getByRole('form', { name: 'Insert message' }).getByRole('textbox');
+    await draft.fill('Keep this draft');
+    const requests: string[] = [];
+    page.on('request', (request) => {
+      if (
+        request.method() === (action === 'Delete' ? 'DELETE' : 'POST') &&
+        new URL(request.url()).pathname === ['/api/convos', endpoint].filter(Boolean).join('/')
+      ) {
+        requests.push(request.url());
+      }
+    });
+    const trigger = async () => {
+      if (action === 'Archive shortcut') {
+        await draft.blur();
+        await page.keyboard.press('Control+Shift+L');
+        return;
+      }
+      const menu = page.locator('#export-menu-button');
+      if ((await menu.getAttribute('aria-expanded')) !== 'true') await menu.click();
+      await page.getByRole('menuitem', { name: action, exact: true }).click();
+      if (action === 'Delete') {
+        await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+      }
+    };
+    await trigger();
+    const dialog = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(requests).toHaveLength(0);
+    await expect(page).toHaveURL(address);
+    await expect(draft).toHaveValue('Keep this draft');
+    await trigger();
+    await dialog.getByRole('button', { name: 'Discard and exit' }).click();
+    await expect.poll(() => requests.length).toBe(1);
+    await expect(page).not.toHaveURL(address);
+  });
+}
+
+test('protected history offers no playground toggle', async ({ page }) => {
+  await open(page);
+  await page.route('**/api/messages/playground/*', (route) =>
+    route.fulfill({
+      json: { revision: null, covered: [], manual: [], shared: [], reason: 'agent_history_locked' },
+    }),
+  );
+  const eligibility = page.waitForResponse((response) =>
+    response.url().includes('/api/messages/playground/'),
+  );
+  await page.locator('#export-menu-button').click();
+  await eligibility;
+  await expect(page.getByRole('menuitemcheckbox', { name: 'Playground mode' })).toHaveCount(0);
+});
+
+test('reduced-motion toggling leaves the visible message anchored @scenario:playground-ui-motion', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page);
+  await page.route('**/api/messages/playground/*', (route) =>
+    route.fulfill({
+      json: { revision: null, covered: [], manual: [], shared: [] },
+    }),
+  );
+  const row = messagesView(page).getByTestId('message-body').first();
+  const top = () => row.evaluate((el) => el.getBoundingClientRect().top);
+  const initial = await top();
+  await page.locator('#export-menu-button').click();
+  await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+  await expect(
+    messagesView(page).getByRole('button', { name: 'Insert message' }).first(),
+  ).toBeVisible();
+  expect(Math.abs((await top()) - initial)).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: 'Exit playground' }).click();
+  expect(Math.abs((await top()) - initial)).toBeLessThanOrEqual(1);
+});
+
+test('inserting an assistant turn submits the selected gap without a generation request @scenario:playground-ui-insertion', async ({
+  page,
+}) => {
+  await open(page);
+  const generations: string[] = [];
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      /\/api\/(agents|ask)(\/|$)/.test(new URL(request.url()).pathname)
+    )
+      generations.push(request.url());
+  });
+  await page.locator('#export-menu-button').click();
+  await page.getByRole('menuitemcheckbox', { name: 'Playground mode' }).click();
+  const gap = messagesView(page).getByRole('button', { name: 'Insert message' }).first();
+  const parent = await gap.evaluate((button) => button.closest('.message-render')?.id);
+  await gap.click();
+  const editor = page.getByRole('form', { name: 'Insert message' });
+  await editor.getByRole('radio', { name: 'Assistant' }).click();
+  await editor.getByRole('textbox').fill('Keep the route under five miles.');
+  const request = page.waitForRequest(
+    (request) => request.method() === 'POST' && request.url().includes('/api/messages/playground/'),
+  );
+  await editor.getByRole('button', { name: 'Insert message' }).click();
+  expect((await request).postDataJSON()).toEqual({
+    requestId: expect.any(String),
+    revision: null,
+    action: 'insert',
+    parentMessageId: parent,
+    role: 'assistant',
+    text: 'Keep the route under five miles.',
+  });
+  await expect(editor).toHaveCount(0);
+  await page.getByRole('button', { name: 'Exit playground' }).click();
+  await page.reload();
+  await expect(
+    messagesView(page).getByText('Keep the route under five miles.', { exact: true }),
+  ).toBeVisible();
+  expect(generations).toEqual([]);
+});

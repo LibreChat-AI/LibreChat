@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { useClearConversationsMutation } from 'librechat-data-provider/react-query';
 import {
   OGDialogTemplate,
@@ -8,24 +9,28 @@ import {
   OGDialogTrigger,
   Spinner,
 } from '@librechat/client';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { clearAllConversationStorage } from '~/utils';
 import { useLocalize, useNewConvo } from '~/hooks';
 
 export const ClearChats = () => {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
   const [open, setOpen] = useState(false);
   const { newConversation } = useNewConvo();
   const clearConvosMutation = useClearConversationsMutation();
 
   const clearConvos = () => {
-    clearConvosMutation.mutate(
-      {},
-      {
-        onSuccess: () => {
-          clearAllConversationStorage();
-          newConversation();
+    run(() =>
+      clearConvosMutation.mutate(
+        {},
+        {
+          onSuccess: () => {
+            clearAllConversationStorage();
+            newConversation();
+          },
         },
-      },
+      ),
     );
   };
 

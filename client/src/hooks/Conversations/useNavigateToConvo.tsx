@@ -28,6 +28,7 @@ import {
   updateConvoInAllQueries,
   logger,
 } from '~/utils';
+import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { navigationGenerationAtom } from '~/store/navigation';
 import { useApplyModelSpecEffects } from '~/hooks/Agents';
 import { startupConfigKey } from '~/data-provider';
@@ -271,6 +272,12 @@ const useNavigateToConvo = (index = 0) => {
       logger.warn('conversation', 'Conversation not provided to `navigateToConvo`');
       return;
     }
+    if (
+      getDefaultStore().set(guardPlaygroundNavigation, conversation.conversationId, () =>
+        navigateToConvo(conversation, options),
+      )
+    )
+      return;
     const { currentConvoId } = options || {};
     logger.log('conversation', 'Navigating to conversation', conversation);
     hasSetConversation.current = true;
