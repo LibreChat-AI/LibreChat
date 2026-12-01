@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect } from 'react';
+import { memo, useCallback, useEffect, useRef } from 'react';
 import { FlaskConical } from 'lucide-react';
 import { useAtom, useStore, useSetAtom } from 'jotai';
 import { useBlocker, useBeforeUnload } from 'react-router-dom';
@@ -14,16 +14,25 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
   const exit = useSetAtom(exitPlayground);
   const open = !!session && session.conversationId === conversationId;
   const { data, isError, refetch } = usePlaygroundState(conversationId, open);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open && document.activeElement === document.body) closeRef.current?.focus();
+  }, [open]);
   const { announcePolite } = useLiveAnnouncer();
   useEffect(() => {
-    if (open) announcePolite({ message: localize('com_ui_playground'), isStatus: true });
-  }, [announcePolite, localize, open]);
+    if (open)
+      announcePolite({
+        message: localize(data?.reason ? playgroundReason(data.reason) : 'com_ui_playground'),
+        isStatus: true,
+      });
+  }, [announcePolite, data?.reason, localize, open]);
   if (!open) return null;
   return (
     <>
       <HeaderChip
         icon={<FlaskConical size={18} aria-hidden="true" />}
         label={localize('com_ui_playground')}
+        closeRef={closeRef}
         closeLabel={localize('com_ui_playground_exit')}
         disabled={session?.saving}
         onClose={exit}

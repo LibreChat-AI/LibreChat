@@ -277,13 +277,18 @@ const ChatForm = memo(function ChatForm({
     textAreaRef.current?.focus();
   }, []);
 
-  const previousPlayground = useRef(playground);
+  const previousPlayground = useRef(playgroundId);
   useEffect(() => {
-    if (previousPlayground.current && !playground && document.activeElement === document.body) {
+    if (
+      previousPlayground.current &&
+      previousPlayground.current === conversationId &&
+      !playground &&
+      document.activeElement === document.body
+    ) {
       focusTextArea();
     }
-    previousPlayground.current = playground;
-  }, [playground, focusTextArea]);
+    previousPlayground.current = playgroundId;
+  }, [playground, playgroundId, conversationId, focusTextArea]);
 
   /** The welcome screen hands the composer its focus once the greeting has finished
    * landing, so the caret arrives as the screen settles rather than before it. The cue

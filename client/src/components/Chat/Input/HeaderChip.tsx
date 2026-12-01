@@ -1,17 +1,19 @@
 import { X } from 'lucide-react';
 import { Button } from '@librechat/client';
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 
 export default function HeaderChip({
   icon,
   label,
   closeLabel,
+  closeRef,
   disabled,
   onClose,
 }: {
   icon: ReactNode;
   label: string;
   closeLabel: string;
+  closeRef?: Ref<HTMLButtonElement>;
   disabled?: boolean;
   onClose: () => void;
 }) {
@@ -20,6 +22,7 @@ export default function HeaderChip({
       <span className="flex h-6 w-6 shrink-0 items-center justify-center">{icon}</span>
       <span className="text-text-secondary line-clamp-3 flex-1 py-0.5 font-semibold">{label}</span>
       <Button
+        ref={closeRef}
         type="button"
         variant="ghost"
         size="icon"
