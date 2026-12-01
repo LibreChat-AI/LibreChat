@@ -59,6 +59,8 @@ const {
   getRunDiscoveredTools,
   captureAuthoredSkills,
   restoreAuthoredSkills,
+  startBranchSkillRead,
+  primeResumeSkills,
   captureResumeModelParameters,
   pickResumeContext,
   getApprovalTtlMs,
@@ -5420,6 +5422,20 @@ class AgentClient extends BaseClient {
       this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       authoredSkills,
     );
+    /** Skills invoked earlier on the paused turn's branch, read now so the read overlaps the
+     * run rebuild; awaited where the rebuilt graph's skill sessions are primed. */
+    const resumeUserId = this.options.req?.user?.id;
+    const branchSkillNames =
+      typeof this.options.primeInvokedSkills === 'function' && resumeUserId
+        ? startBranchSkillRead(
+            {
+              conversationId: this.conversationId,
+              userId: resumeUserId,
+              leafId: this.parentMessageId,
+            },
+            db.getMessages,
+          )
+        : Promise.resolve([]);
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
     await this.publishRunContextMeta?.();
@@ -5775,21 +5791,18 @@ class AgentClient extends BaseClient {
       const modelBoundCallback = AgentClient.prototype.createModelBoundChatModelCallback.call(this);
       const attachmentMemoryCallback = createAgentMemoryCallback(this.attachmentMemoryContext);
 
-      // Re-prime skill files invoked in the pre-pause segment (mirrors the normal path's
-      // `primeInvokedSkills(payload)`), so an approved code/file-backed tool keeps the
-      // injected skill-file session refs instead of running without them. The pre-pause
-      // content carries the `skill` tool_calls, so it stands in for the message payload.
+      // Re-prime the skill files the run had before the pause (mirrors the normal path's
+      // `primeInvokedSkills(payload)` over the branch history), so a code/file-backed tool keeps
+      // the injected skill-file session refs: skills invoked in the paused reply, and those
+      // invoked earlier on its branch.
       let skillSessions;
-      if (
-        typeof this.options.primeInvokedSkills === 'function' &&
-        Array.isArray(seedContent) &&
-        seedContent.length > 0
-      ) {
+      if (typeof this.options.primeInvokedSkills === 'function') {
         try {
-          const primed = await this.options.primeInvokedSkills([
-            { role: 'assistant', content: seedContent },
-          ]);
-          skillSessions = primed?.initialSessions;
+          skillSessions = await primeResumeSkills({
+            seedContent: Array.isArray(seedContent) ? seedContent : [],
+            branchSkillNames,
+            prime: this.options.primeInvokedSkills,
+          });
         } catch (err) {
           if (isContentFilterError(err)) {
             throw err;
