@@ -3,6 +3,7 @@ const { createConnections } = require('@librechat/data-schemas');
 const { createConnectionSharing } = require('@librechat/api');
 const {
   checkPermission,
+  removeAllPermissions,
   getResourcePermissionsMap,
 } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -21,8 +22,10 @@ module.exports = createConnectionSharing({
   permissionsMap: getResourcePermissionsMap,
   names: db.getUserNames,
   unowned: connections.unowned,
-  adopted: connections.adopted,
+  claim: connections.claim,
+  release: connections.release,
   owners: connections.owners,
+  removeAllPermissions,
   ttlSeconds: async () =>
     (await getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events?.connections
       ?.accessTtlSeconds,

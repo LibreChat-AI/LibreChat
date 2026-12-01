@@ -20,7 +20,8 @@ module.exports = createAdminConnectionHandlers({
   auditFailClosed: isAuditFailClosed(),
   // Lazy: the sharing service loads the permission service, which the handlers need only per request.
   sharing: {
-    adopt: (connection) => require('./sharing').adopt(connection),
+    welcome: (connection) => require('./sharing').welcome(connection),
+    forget: (connection) => require('./sharing').forget(connection),
     describe: (connections, user) => require('./sharing').describe(connections, user),
   },
 });

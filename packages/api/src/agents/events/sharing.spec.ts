@@ -61,8 +61,18 @@ function harness(options: { unowned?: Unowned[]; manager?: boolean; ttl?: number
     unowned: jest.fn(async (ids?: string[]) =>
       ids ? unowned.filter((u) => ids.includes(u.resourceId)) : [...unowned],
     ),
-    adopted: jest.fn(async (ids: string[]) => {
-      unowned = unowned.filter((u) => !ids.includes(u.resourceId));
+    claim: jest.fn(async (id: string) => {
+      const was = unowned.some((u) => u.resourceId === id);
+      unowned = unowned.filter((u) => u.resourceId !== id);
+      return was;
+    }),
+    release: jest.fn(async (id: string) => {
+      const was = (options.unowned ?? []).find((u) => u.resourceId === id);
+      if (was) unowned.push(was);
+    }),
+    removeAllPermissions: jest.fn(async ({ resourceId }: { resourceId: string }) => {
+      for (let at = entries.length - 1; at >= 0; at--)
+        if (entries[at].resource === resourceId) entries.splice(at, 1);
     }),
     owners: jest.fn(async (ids: string[]) => {
       const found = new Map<string, string>();
@@ -109,7 +119,18 @@ describe('connection sharing', () => {
     );
     // Every grant asks for one entry per principal, so concurrent adoptions write one each.
     for (const call of (h.deps.grantPermission as jest.Mock).mock.calls) expect(call[9]).toBe(true);
-    expect(h.deps.adopted).toHaveBeenCalledWith([RESOURCE]);
+    expect(h.deps.claim).toHaveBeenCalledWith(RESOURCE);
+  });
+
+  it('lets only the replica that claims a connection write its grants', async () => {
+    const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
+    // Two replicas read it as unadopted, then both try.
+    const stale = [{ resourceId: RESOURCE, createdBy: OWNER }];
+    (h.deps.unowned as jest.Mock).mockResolvedValue(stale);
+    expect(await h.sharing.migrate()).toBe(1);
+    h.revokePublic();
+    expect(await h.sharing.migrate()).toBe(1);
+    expect(h.entries.some((e) => e.type === PrincipalType.PUBLIC)).toBe(false);
   });
 
   it('never shares a narrowed connection out again once its owner is deleted', async () => {
@@ -120,6 +141,20 @@ describe('connection sharing', () => {
     expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(false);
     expect(await h.sharing.migrate()).toBe(0);
     expect(h.entries).toEqual([]);
+  });
+
+  it('adopts a new connection without failing what made it, and forgets a removed one', async () => {
+    const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
+    (h.deps.findRoleByIdentifier as jest.Mock).mockRejectedValueOnce(new Error('db down'));
+    await expect(
+      h.sharing.welcome({ resourceId: RESOURCE, createdBy: OWNER }),
+    ).resolves.toBeUndefined();
+    expect(h.entries).toEqual([]);
+    // Left unadopted, it is adopted when its use is first asked about.
+    expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(true);
+    await h.sharing.forget({ resourceId: RESOURCE });
+    expect(h.entries).toEqual([]);
+    expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(false);
   });
 
   it('leaves an owned connection as its owner shared it', async () => {

@@ -139,8 +139,14 @@ export type Connections = {
   unowned: (
     resourceIds?: string[],
   ) => Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>>;
-  /** Marks connections adopted: their first owner and tenant share are written. */
-  adopted: (resourceIds: string[]) => Promise<void>;
+  /**
+   * Claims a connection's adoption: true for the one caller that marks it, false when it was
+   * marked already. Only the claimant writes its first grants, so a slower replica can never
+   * write them over a share narrowed since.
+   */
+  claim: (resourceId: string) => Promise<boolean>;
+  /** Takes back a claim whose grants could not be written, so it is adopted again later. */
+  release: (resourceId: string) => Promise<void>;
   /** The user each connection's current owner ACL entry names, by resource id, where one does. */
   owners: (resourceIds: string[]) => Promise<Map<string, string>>;
   /**
@@ -348,13 +354,20 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     });
   }
 
-  async function adopted(resourceIds: string[]): Promise<void> {
-    if (resourceIds.length === 0) return;
-    await runAsSystem(async () =>
-      Model.updateMany(
-        { _id: { $in: resourceIds }, adoptedAt: { $exists: false } },
+  async function claim(resourceId: string): Promise<boolean> {
+    const claimed = await runAsSystem(async () =>
+      Model.findOneAndUpdate(
+        { _id: resourceId, adoptedAt: { $exists: false } },
         { $set: { adoptedAt: new Date() } },
-      ),
+        { projection: { _id: 1 } },
+      ).lean(),
+    );
+    return claimed != null;
+  }
+
+  async function release(resourceId: string): Promise<void> {
+    await runAsSystem(async () =>
+      Model.updateOne({ _id: resourceId }, { $unset: { adoptedAt: 1 } }),
     );
   }
 
@@ -670,7 +683,8 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     get,
     list,
     unowned,
-    adopted,
+    claim,
+    release,
     owners,
     resolve,
     mark,

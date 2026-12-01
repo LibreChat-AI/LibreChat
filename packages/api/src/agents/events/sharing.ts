@@ -62,10 +62,17 @@ export interface ConnectionSharingDeps {
   names?: (ids: string[]) => Promise<Map<string, string>>;
   /** The connections never adopted yet, of every tenant, or of these ids only. */
   unowned: (resourceIds?: string[]) => Promise<Unowned[]>;
-  /** Marks connections adopted, once their grants are written; never cleared. */
-  adopted: (resourceIds: string[]) => Promise<void>;
+  /** Claims a connection's adoption; true for the one caller allowed to write its grants. */
+  claim: (resourceId: string) => Promise<boolean>;
+  /** Takes back a claim whose grants failed, so it is adopted again later. */
+  release: (resourceId: string) => Promise<void>;
   /** The user each connection's current owner entry names, by resource id. */
   owners: (resourceIds: string[]) => Promise<Map<string, string>>;
+  /** Removes every ACL entry of a resource, for a connection that was removed. */
+  removeAllPermissions: (params: {
+    resourceType: ResourceType;
+    resourceId: string;
+  }) => Promise<unknown>;
   /** How long a yes is reused, in seconds; 0 asks every time. Default 60. */
   ttlSeconds?: () => Promise<number | undefined>;
   now?: () => number;
@@ -78,6 +85,13 @@ export interface ConnectionSharing {
    * shared. A connection already owned is left as its owner shared it.
    */
   adopt: (connection: Pick<Connection, 'resourceId' | 'createdBy'>) => Promise<void>;
+  /**
+   * Adopts a connection just bound or added, without failing what made it: one left unadopted
+   * by a failure is adopted at the next start, or when its use is first refused.
+   */
+  welcome: (connection: Pick<Connection, 'resourceId' | 'createdBy'>) => Promise<void>;
+  /** Removes a removed connection's ACL entries. A failure leaves only inert entries. */
+  forget: (connection: Pick<Connection, 'resourceId'>) => Promise<void>;
   /** Adopts every connection, in every tenant, that nobody owns yet. Returns how many. */
   migrate: () => Promise<number>;
   /** Whether the user may use the connection: subscribe or watch through it, or run from it. */
@@ -110,6 +124,18 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
   const held = new Map<string, number>();
 
   async function grants(item: Unowned): Promise<void> {
+    // One replica adopts a connection: whoever claims it. Another that read it as unadopted
+    // a moment earlier writes nothing, so it cannot undo a share narrowed since.
+    if (!(await deps.claim(item.resourceId))) return;
+    try {
+      await write(item);
+    } catch (error) {
+      await deps.release(item.resourceId).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async function write(item: Unowned): Promise<void> {
     const [owner, viewer] = await Promise.all([
       deps.findRoleByIdentifier(AccessRoleIds.EVENT_CONNECTION_OWNER),
       deps.findRoleByIdentifier(AccessRoleIds.EVENT_CONNECTION_VIEWER),
@@ -148,15 +174,35 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
         ),
       );
     await Promise.all(writes);
-    // Marked only once the grants are written: a crash between them leaves it to be adopted
-    // again, which writes the same entries. Once marked, losing its owner never re-shares it.
-    await deps.adopted([item.resourceId]);
   }
 
   async function adopt(connection: Pick<Connection, 'resourceId' | 'createdBy'>): Promise<void> {
     if (!connection.resourceId) return;
     const [item] = await deps.unowned([connection.resourceId]);
     if (item) await grants(item);
+  }
+
+  async function welcome(connection: Pick<Connection, 'resourceId' | 'createdBy'>): Promise<void> {
+    await adopt(connection).catch((error: unknown) =>
+      logger.warn('[events] a new connection could not be given its owner yet', {
+        error: error instanceof Error ? error.name : 'unknown',
+      }),
+    );
+  }
+
+  async function forget(connection: Pick<Connection, 'resourceId'>): Promise<void> {
+    if (!connection.resourceId) return;
+    held.clear();
+    await deps
+      .removeAllPermissions({
+        resourceType: ResourceType.EVENT_CONNECTION,
+        resourceId: connection.resourceId,
+      })
+      .catch((error: unknown) =>
+        logger.warn('[events] a removed connection kept its access entries', {
+          error: error instanceof Error ? error.name : 'unknown',
+        }),
+      );
   }
 
   async function migrate(): Promise<number> {
@@ -260,5 +306,5 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
     });
   }
 
-  return { adopt, migrate, usable, describe };
+  return { adopt, welcome, forget, migrate, usable, describe };
 }

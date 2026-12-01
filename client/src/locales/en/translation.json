@@ -4525,7 +4525,7 @@
   "com_ui_events_no_connection": "No account is connected to send events yet. Ask whoever manages events on this deployment to connect one before an agent can be subscribed.",
   "com_ui_events_options": "Event subscription options",
   "com_ui_events_not_recorded": "Events cannot start runs on this deployment yet. An administrator has to finish the upgrade that lets a run be recorded; until then every event is turned away and leaves no trace here.",
-  "com_ui_events_reason_access": "You no longer have access to this agent or to event subscriptions.",
+  "com_ui_events_reason_access": "You no longer have access to this agent, to its connection, or to event subscriptions.",
   "com_ui_events_reason_approval_expired": "The approval was not answered in time.",
   "com_ui_events_reason_changed": "The subscription was off or changed, or its tool access no longer matched it.",
   "com_ui_events_reason_connection": "Its connection was not active.",

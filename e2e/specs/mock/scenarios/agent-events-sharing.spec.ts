@@ -147,6 +147,6 @@ test.describe('agent event connections shared like credentials', () => {
       .poll(async () => (await latestRuns(request, token, subscription.id))[0], {
         timeout: 30_000,
       })
-      .toMatchObject({ status: 'refused', reason: 'resource_permission_denied' });
+      .toMatchObject({ status: 'refused', reason: 'rbac_denied' });
   });
 });

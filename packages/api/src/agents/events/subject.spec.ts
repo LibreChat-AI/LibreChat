@@ -760,7 +760,7 @@ describe('a subscription that is not live', () => {
     const usable = jest.fn(async () => false);
     host = build({ usable });
     const input = inputFor(delivery(subscription.id));
-    expect(await outcome(input)).toBe('resource_permission_denied');
+    expect(await outcome(input)).toBe('rbac_denied');
     expect(usable).toHaveBeenCalledWith(
       expect.objectContaining({ id: connectionId, resourceId: expect.any(String) }),
       expect.objectContaining({ id: OWNER }),

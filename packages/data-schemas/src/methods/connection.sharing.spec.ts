@@ -85,7 +85,7 @@ describe('connections as shared credentials', () => {
   it('lists every tenant’s connections never adopted, and no adopted one', async () => {
     const a = await bound('tenant-a', '1');
     const b = await bound('tenant-b', '2');
-    await connections.adopted([a.resourceId!]);
+    expect(await connections.claim(a.resourceId!)).toBe(true);
     expect(await connections.unowned()).toEqual([
       { resourceId: b.resourceId, createdBy: OWNER, tenantId: 'tenant-b' },
     ]);
@@ -96,9 +96,19 @@ describe('connections as shared credentials', () => {
   it('keeps an adopted connection adopted when its owner entries are all gone', async () => {
     const a = await bound('tenant-a', '1');
     await grant('tenant-a', a.resourceId!, PrincipalType.USER, 15);
-    await connections.adopted([a.resourceId!]);
+    expect(await connections.claim(a.resourceId!)).toBe(true);
     await runAsSystem(async () => mongoose.connection.db?.collection('aclentries').deleteMany({}));
     expect(await connections.unowned()).toEqual([]);
+  });
+
+  it('lets one caller claim a connection, and adopts it again once released', async () => {
+    const a = await bound('tenant-a', '1');
+    const claims = await Promise.all(
+      Array.from({ length: 6 }, () => connections.claim(a.resourceId!)),
+    );
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    await connections.release(a.resourceId!);
+    expect(await connections.unowned()).toHaveLength(1);
   });
 
   it('names the user who owns each connection now, and none where nobody does', async () => {

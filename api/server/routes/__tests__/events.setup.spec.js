@@ -54,6 +54,8 @@ jest.mock('~/server/services/Events/subject', () => ({ service: {}, bounds: () =
 // Every connection is shared with the caller here; its own spec covers the wiring.
 jest.mock('~/server/services/Events/sharing', () => ({
   adopt: jest.fn(async () => undefined),
+  welcome: jest.fn(async () => undefined),
+  forget: jest.fn(async () => undefined),
   usable: jest.fn(async () => true),
   describe: jest.fn(async (connections) =>
     connections.map((c) => ({ resourceId: c.resourceId ?? 'r', permissions: 15 })),

@@ -1,5 +1,6 @@
 import { Share2 } from 'lucide-react';
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
+import { QueryKeys, PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { ConnectionAccess } from 'librechat-data-provider';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { rowActionClasses } from '~/utils';
@@ -34,6 +35,7 @@ export default function Share({
   canManage: boolean;
 }) {
   const localize = useLocalize();
+  const queryClient = useQueryClient();
   if (access == null || (!canManage && (access.permissions & PermissionBits.SHARE) === 0)) {
     return null;
   }
@@ -43,6 +45,15 @@ export default function Share({
       resourceName={name}
       resourceType={ResourceType.EVENT_CONNECTION}
       canSharePublic={canManage}
+      onGrantAccess={() => {
+        // A share changes who owns it and who may use it: every list of connections shows that.
+        for (const key of [
+          QueryKeys.agentEventSetupConnections,
+          QueryKeys.agentEventSources,
+          QueryKeys.agentEventConnections,
+        ])
+          void queryClient.invalidateQueries([key]);
+      }}
     >
       <button
         type="button"

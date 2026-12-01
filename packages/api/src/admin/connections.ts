@@ -61,7 +61,7 @@ export interface AdminConnectionDeps {
    * a list leaves out what is not shared with them; `adopt` gives a newly bound connection its
    * owner. Absent, every connection is listed, as before sharing.
    */
-  sharing?: Pick<ConnectionSharing, 'describe' | 'adopt'>;
+  sharing?: Pick<ConnectionSharing, 'describe' | 'welcome' | 'forget'>;
 }
 
 /** Where a provider posts its app's deliveries, below the deployment's public origin. */
@@ -459,7 +459,7 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     }
     // A connection bound for the first time gets its owner, the binder, and is shared with
     // the tenant as every connection was before sharing. A rebind leaves its sharing alone.
-    await deps.sharing?.adopt(done.value);
+    await deps.sharing?.welcome(done.value);
     return res.status(201).json(view(done.value));
   });
 
@@ -541,6 +541,7 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     if (!done.ok) {
       return refuse(res, 404, ConnectionError.missing, 'Connection not found');
     }
+    await deps.sharing?.forget(connection);
     const body: ConnectionRemoved = { id: connection.id, removed: true };
     return res.status(200).json(body);
   });

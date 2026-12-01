@@ -119,8 +119,8 @@ const recorded = (code: RunRefusalCode): code is keyof typeof RECORD => code in 
  * as it may; `ended`, the run a resume would continue is no longer active on record. From
  * the subscription and its grant: the grant failure's own reason, such as `binding_mismatch`
  * for one that is off or edited since its grant, `provider_missing` for a connection that is
- * not active, `rbac_denied` for an owner who lost the agent, `resource_permission_denied` for
- * an owner the subscription's connection is no longer shared with.
+ * not active, `rbac_denied` for an owner who lost the agent or whom the subscription's
+ * connection is no longer shared with.
  *
  * Every one is expected, never retried, and logged once by the host that raises it, as a
  * warning that names the subscription. Whoever catches one says nothing more above debug.
@@ -771,7 +771,7 @@ export function createSubscriptionHost(deps: {
         if (!allowed) return refuse('rbac_denied', subscription);
         // The owner may run the agent, but the connection the event came through has to be
         // shared with them too: otherwise its events reach someone it was never shared with.
-        if (!shared) return refuse('resource_permission_denied', subscription);
+        if (!shared) return refuse('rbac_denied', subscription);
         return { subscription, owner };
       };
       const { subscription, owner } = await admit().catch(async (error: unknown) => {

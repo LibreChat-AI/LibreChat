@@ -9,6 +9,8 @@ describe('connection sharing wiring', () => {
     const sharing = require('./sharing');
     expect(sharing).toEqual({
       adopt: expect.any(Function),
+      welcome: expect.any(Function),
+      forget: expect.any(Function),
       migrate: expect.any(Function),
       usable: expect.any(Function),
       describe: expect.any(Function),

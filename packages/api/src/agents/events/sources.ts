@@ -45,7 +45,7 @@ export interface SourceHandlersDeps {
    * Sources as shared credentials: a list leaves out the ones not shared with the caller, and
    * a new source is owned by whoever added it. Absent, every source is listed, as before.
    */
-  sharing?: Pick<ConnectionSharing, 'describe' | 'adopt'>;
+  sharing?: Pick<ConnectionSharing, 'describe' | 'welcome' | 'forget'>;
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; reason: string };
@@ -249,7 +249,7 @@ export function createSourceHandlers(deps: SourceHandlersDeps): {
     if (!done.ok) {
       return refuse(res, 409, ConnectionError.limit, 'The tenant holds as many sources as it may');
     }
-    await deps.sharing?.adopt(done.value);
+    await deps.sharing?.welcome(done.value);
     const body: EventSourceSecret = { source: view(done.value, 1), secret };
     return res.status(201).json(body);
   });
@@ -330,6 +330,7 @@ export function createSourceHandlers(deps: SourceHandlersDeps): {
     if (!done.ok) {
       return refuse(res, 404, ConnectionError.missing, 'Source not found');
     }
+    await deps.sharing?.forget(connection);
     const body: ConnectionRemoved = { id: connection.id, removed: true };
     return res.status(200).json(body);
   });
