@@ -275,13 +275,13 @@ describe('what a delivery is read as', () => {
     });
   });
 
-  it('starts nothing for a person asking a session to stop', () => {
+  it('reads a person asking a session to stop as a stop, which starts no run', () => {
     const linear = createLinear(at());
     const prompted = sessionPrompted({ signal: 'stop' });
     const verdict = linear.verify(signed(prompted), SECRET);
-    expect(verdict.ok && linear.parse(verdict.value)).toEqual({
-      ok: false,
-      error: { code: 'ignored', reason: 'event' },
+    expect(verdict.ok && linear.parse(verdict.value)).toMatchObject({
+      ok: true,
+      value: [{ type: 'linear.agent_session.prompted', stop: true }],
     });
   });
 

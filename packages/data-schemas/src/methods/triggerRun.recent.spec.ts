@@ -238,3 +238,40 @@ describe("posting a subscription run's answer back", () => {
     expect(shown.reply).toBeUndefined();
   });
 });
+
+describe('stopping the runs answering an item', () => {
+  const session = { item: 'linear:session:s-1' };
+
+  it('claims each running turn once, and its own end then posts nothing', async () => {
+    await runs.reserve(
+      ref('s1'),
+      fired(1, { conversationId: 'c-1', jobCreatedAt: at, reply: session }),
+    );
+    await runs.reserve(ref('s2'), fired(2, { reply: { item: 'linear:session:other' } }));
+    await runs.reserve(ref('s3'), fired(3, { reply: session }));
+    await runs.finish(ref('s3'), { status: 'success' });
+    const [first, second] = await Promise.all([
+      runs.stopping(session.item),
+      runs.stopping(session.item),
+    ]);
+    const claimed = [...first, ...second];
+    // Only the run still going, of this item, and by one caller.
+    expect(claimed).toEqual([
+      {
+        ref: {
+          subject: { kind: 'subscription', id: 'sub_a' },
+          delivery: { key: 's1', event: { occurredAt: at.getTime() } },
+        },
+        owner: String(owner),
+        conversationId: 'c-1',
+        jobCreatedAt: at,
+      },
+    ]);
+    await runs.finish(ref('s1'), { status: 'interrupted' });
+    expect(await runs.answering(ref('s1'))).toBeNull();
+    const [shown] = await runs
+      .recent(scope(), 3)
+      .then((rows) => rows.filter((row) => row.delivery.key === 's1'));
+    expect(shown.reply).toEqual({ state: 'sent', code: 'stopped' });
+  });
+});

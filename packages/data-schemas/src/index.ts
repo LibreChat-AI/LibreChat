@@ -36,7 +36,7 @@ export {
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
 export { createTriggerRuns } from './methods/triggerRun';
-export type { TriggerRuns, TriggerRunAnswering } from './methods/triggerRun';
+export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
 export type {
   Held,

@@ -573,6 +573,8 @@ function routed(event: Occurrence & { type: Offered }): Routed {
     ...(event.text != null && { text: event.text }),
     ...(event.labels != null && { labels: [...event.labels] }),
     ...(event.author != null && { author: event.author }),
+    // A person asked the session to stop: its running turn ends, and no run starts.
+    ...(event.stop === true && { stop: true }),
   };
 }
 
@@ -585,10 +587,8 @@ export function offer(outcome: Outcome): Read {
   if (!outcome.ok) {
     return outcome;
   }
-  // A person asking a session to stop starts no run: the session ends with the run it stops.
-  const events = outcome.value.filter(
-    (event): event is Occurrence & { type: Offered } =>
-      offered.has(event.type) && event.stop !== true,
+  const events = outcome.value.filter((event): event is Occurrence & { type: Offered } =>
+    offered.has(event.type),
   );
   if (events.length === 0) {
     return { ok: false, error: { code: 'ignored', reason: 'event' } };

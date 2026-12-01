@@ -439,6 +439,12 @@ export type TriggerRuns = {
    * first, post after: a crash between the two leaves the reply unsent, never sent twice.
    */
   answering: (ref: TriggerRunRef) => Promise<TriggerRunAnswering | null>;
+  /**
+   * Claims the reply of every run still answering `item`, which a person asked to stop: the
+   * claim records it as answered by the stop, so the run's own end posts nothing after. Each
+   * run is claimed by one caller only. Reads every tenant's rows the caller's scope lets it.
+   */
+  stopping: (item: string) => Promise<TriggerRunStopping[]>;
   /** Records how posting a claimed reply went. Only a record still `sending` moves. */
   answered: (
     ref: TriggerRunRef,
@@ -467,6 +473,15 @@ export type TriggerRunAnswering = {
   /** When the run's generation was created, and when the run ended: its answer is between. */
   jobCreatedAt?: Date;
   settledAt?: Date;
+};
+
+/** A run answering an item that was asked to stop: the generation to stop, and its owner. */
+export type TriggerRunStopping = {
+  ref: RecordedRunRef;
+  owner: string;
+  tenantId?: string;
+  conversationId?: string;
+  jobCreatedAt?: Date;
 };
 
 type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId' | 'reply';
@@ -1233,6 +1248,38 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     };
   }
 
+  async function stopping(item: string): Promise<TriggerRunStopping[]> {
+    const live = {
+      kind: 'subscription',
+      'reply.item': item,
+      'reply.state': { $exists: false },
+      status: { $in: ACTIVE_RUN_STATUSES },
+    };
+    const rows = await Run().find(live, { _id: 1 }).limit(20).lean<Array<{ _id: unknown }>>();
+    const claimed: TriggerRunStopping[] = [];
+    for (const { _id } of rows) {
+      const row = await Run()
+        .findOneAndUpdate(
+          { _id, ...live },
+          { $set: { 'reply.state': 'sent', 'reply.code': 'stopped', 'reply.at': new Date() } },
+          { new: true, timestamps: false },
+        )
+        .lean<Row>();
+      if (row?.subject == null || row.deliveryKey == null) continue;
+      claimed.push({
+        ref: {
+          subject: { kind: 'subscription', id: row.subject },
+          delivery: { key: row.deliveryKey, event: { occurredAt: row.scheduledFor.getTime() } },
+        },
+        owner: String(row.user),
+        ...(row.tenantId != null && { tenantId: row.tenantId }),
+        ...(row.conversationId != null && { conversationId: row.conversationId }),
+        ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
+      });
+    }
+    return claimed;
+  }
+
   async function answered(
     ref: TriggerRunRef,
     outcome: { state: 'sent' } | { state: 'failed'; code: string },
@@ -1255,6 +1302,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   return {
     answering,
     answered,
+    stopping,
     stranded,
     count,
     get,

@@ -202,6 +202,11 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
 // subscription's is, is not in it. Earlier releases held the rule on every row with
 // {scheduleId, scheduledFor}, which the first subscription write drops; the key order here
 // differs so the two coexist on MongoDB before 5.0, which refuses two indexes on one key pattern.
+// The runs answering one item, such as a Linear agent session a person asked to stop.
+scheduleRunSchema.index(
+  { 'reply.item': 1, status: 1 },
+  { name: 'reply_item', partialFilterExpression: { 'reply.item': { $exists: true } } },
+);
 scheduleRunSchema.index(
   { scheduledFor: 1, scheduleId: 1 },
   { name: 'occurrence', unique: true, partialFilterExpression: { scheduleId: { $exists: true } } },

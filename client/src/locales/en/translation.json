@@ -4732,6 +4732,7 @@
   "com_ui_events_reply_summary": "Replies where the event came from",
   "com_ui_events_step_after_none": "Nothing after the run",
   "com_ui_events_reply_sent": "The answer was posted back.",
+  "com_ui_events_reply_stopped": "Stopped when asked to.",
   "com_ui_events_reply_sending": "Posting the answer back…",
   "com_ui_events_reply_failed_forbidden": "The answer was not posted back: the app may not write there. Give it write access to issues and pull requests.",
   "com_ui_events_reply_failed_missing": "The answer was not posted back: the item no longer exists.",

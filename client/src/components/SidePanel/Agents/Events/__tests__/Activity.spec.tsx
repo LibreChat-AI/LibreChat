@@ -123,6 +123,10 @@ describe('ActivityList', () => {
             reply: { status: 'failed', code: 'reply_forbidden' },
           },
         }),
+        entry({
+          id: 'evl_stopped',
+          run: { status: 'interrupted', reply: { status: 'sent', code: 'stopped' } },
+        }),
         entry({ id: 'evl_plain' }),
       ],
     });
@@ -131,6 +135,7 @@ describe('ActivityList', () => {
     expect(replies.map((reply) => reply.textContent)).toEqual([
       'com_ui_events_reply_sent',
       'com_ui_events_reply_failed_forbidden',
+      'com_ui_events_reply_stopped',
     ]);
   });
 

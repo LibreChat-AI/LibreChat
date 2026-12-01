@@ -286,6 +286,7 @@ export function eventErrorLabel(error: unknown): TranslationKeys {
 
 /** How posting a run's answer back went, as its owner reads it. An unknown code reads plainly. */
 export function replyLabel(reply: SubscriptionRunReply): TranslationKeys {
+  if (reply.code === 'stopped') return 'com_ui_events_reply_stopped';
   if (reply.status === 'sent') return 'com_ui_events_reply_sent';
   if (reply.status === 'sending') return 'com_ui_events_reply_sending';
   switch (reply.code) {
