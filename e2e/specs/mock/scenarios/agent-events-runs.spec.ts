@@ -33,6 +33,24 @@ async function drained(subscriptionId: string) {
     .toBe(0);
 }
 
+/**
+ * Waits for the subscription's run rows to read `statuses`, newest first. A drained queue only
+ * means each turn was admitted; the row settles when the turn ends.
+ */
+async function settled(
+  request: APIRequestContext,
+  token: string,
+  subscriptionId: string,
+  statuses: string[],
+) {
+  await expect
+    .poll(async () => (await latestRuns(request, token, subscriptionId)).map((r) => r.status), {
+      timeout: 60_000,
+      intervals: [250, 500, 1000],
+    })
+    .toEqual(statuses);
+}
+
 async function setEnabled(
   request: APIRequestContext,
   token: string,
@@ -157,13 +175,7 @@ test.describe('agent events that start runs', () => {
     const after = await conversationIds(staged.userId);
     expect(after).toHaveLength(conversations.length + 1);
     const started = after.filter((id) => !conversations.includes(id))[0];
-    /** A delivery is done once its turn is admitted; the run row settles when the turn ends. */
-    await expect
-      .poll(async () => (await latestRuns(request, token, subscription.id)).map((r) => r.status), {
-        timeout: 60_000,
-        intervals: [250, 500, 1000],
-      })
-      .toEqual(['success']);
+    await settled(request, token, subscription.id, ['success']);
     await page.goto(`/c/${encodeURIComponent(started)}`);
     await expect(page.getByText(`3 events on ${REPO}#50`, { exact: true })).toBeAttached();
     await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(1);
@@ -200,6 +212,8 @@ test.describe('agent events that start runs', () => {
     const ran = await deliver(request, 'pull_request_review', review(43, 4301));
     expect(ran.body).toMatchObject({ code: 'routed', enqueued: 1 });
     await drained(subscription.id);
+    /** The card reads the runs once when it opens, so it opens after the run has ended. */
+    await settled(request, token, subscription.id, ['success']);
     region = await openEvents(page, staged.agent.name);
     await expect(region.getByTestId('event-last-run')).toContainText('Last run finished');
 
