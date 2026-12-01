@@ -16,7 +16,7 @@ export default memo(function TextareaHeader({
     return null;
   }
   return (
-    <div className="bg-surface-secondary-alt m-1.5 flex flex-col divide-y overflow-hidden rounded-t-2xl rounded-b-lg">
+    <div className="bg-surface-secondary-alt divide-border-light m-1.5 flex flex-col divide-y overflow-hidden rounded-t-2xl rounded-b-lg">
       {children}
       {addedConvo && <AddedConvo addedConvo={addedConvo} setAddedConvo={setAddedConvo} />}
     </div>
