@@ -629,6 +629,8 @@ const startServer = async () => {
           appConfig?.endpoints?.agents?.backgroundTasks?.completionReceiptBatching,
         deadLetterRetentionDays: appConfig?.endpoints?.agents?.eventDriven?.deadLetterRetentionDays,
         idlePolling: appConfig?.endpoints?.agents?.eventDriven?.idlePolling,
+        queuedTurnUnconfirmedAfterMinutes:
+          appConfig?.endpoints?.agents?.eventDriven?.queuedTurnUnconfirmedAfterMinutes,
         idleCeilingMs,
       });
       const scheduleEngineArmed = (await initializeScheduleEngine({ idleCeilingMs })) != null;

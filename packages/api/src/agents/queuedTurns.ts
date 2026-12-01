@@ -39,6 +39,9 @@ const RECONCILIATION_BACKOFF_MAX_MS = 5 * 60 * 1000;
 const DEFAULT_RECOVERY_INTERVAL_MS = 30_000;
 const DEFAULT_RECOVERY_MAX_IDLE_INTERVAL_MS = 2 * 60_000;
 const DEFAULT_RECOVERY_LIMIT = 100;
+/** Outlasts the running-job lifetime (20 min) plus the claim lease, so no late
+ * admission receipt can still arrive once an unconfirmed admission is given up. */
+const DEFAULT_ADMISSION_UNCONFIRMED_AFTER_MINUTES = 30;
 const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 2048;
 /** PID is commonly identical across container replicas. Keep claim ownership
@@ -114,6 +117,9 @@ export interface AgentQueuedTurnLoopOptions {
   maxIdleIntervalMs?: number;
   /** The deployment-wide `eventDriven.idlePolling.maxIntervalMs`, when configured. It replaces the ceiling above. */
   idleCeilingMs?: number;
+  /** `endpoints.agents.eventDriven.queuedTurnUnconfirmedAfterMinutes`: how long an admission
+   *  may stay unconfirmed before the turn is settled as not confirmed delivered. */
+  admissionUnconfirmedAfterMinutes?: number;
 }
 
 export interface AgentQueuedTurnScheduler {
@@ -905,6 +911,7 @@ function createAgentQueuedTurnScheduler({
   let initialization: Promise<void> | undefined;
   let stopped = false;
   let recovery: Promise<{ repaired: number; idle: boolean }> | undefined;
+  let unconfirmedAfterMs = DEFAULT_ADMISSION_UNCONFIRMED_AFTER_MINUTES * 60_000;
 
   const publish = async (turn: AgentQueuedTurnRecord): Promise<string> => {
     const envelope = deliveryEnvelope(turn);
@@ -1038,13 +1045,42 @@ function createAgentQueuedTurnScheduler({
             }
             continue;
           }
+          /** Where no evidence decides the admission: wait for it, until the last
+           * moment a late receipt could still arrive. Past that the turn stops
+           * fencing its lane; it is never re-sent and its owner decides. */
+          const deferOrExpire = async () => {
+            const startedAt = turn.admissionStartedAt?.getTime();
+            if (startedAt == null || reconciliationNow.getTime() - startedAt < unconfirmedAfterMs) {
+              await defer();
+              return;
+            }
+            const expired = await runAsSystem(() =>
+              methods.expireAgentQueuedTurnAdmission({
+                user: turn.user,
+                ...(turn.tenantId != null && { tenantId: turn.tenantId }),
+                conversationId: turn.conversationId,
+                queuedTurnId: turn.queuedTurnId,
+                deliveryKey,
+                claimId: reconciliationClaimId,
+                claimBy: PROCESS_CLAIM_OWNER,
+                startedBefore: new Date(reconciliationNow.getTime() - unconfirmedAfterMs),
+                settledAt: new Date(),
+              }),
+            );
+            if (expired) {
+              repaired += 1;
+              logger.warn(
+                `[agentQueuedTurns] Gave up an unconfirmed admission: queuedTurnId=${turn.queuedTurnId} deliveryKey=${deliveryKey} conversationId=${turn.conversationId}`,
+              );
+            }
+          };
           if (turn.admissionProtocolVersion === 2) {
             /** The provider may have been invoked before its Mongo receipt
              * became durable. Transient job evidence cannot decide that
              * boundary, so retain explicit indeterminate evidence and rotate
-             * the work with bounded backoff until an exact late receipt or
-             * operator reconciliation arrives. */
-            await defer();
+             * the work with bounded backoff until an exact late receipt
+             * arrives or the window for one has passed. */
+            await deferOrExpire();
             continue;
           }
           const admissionEvidence = await getGenerationAdmissionEvidence(
@@ -1054,7 +1090,7 @@ function createAgentQueuedTurnScheduler({
             turn.conversationId,
           );
           if (admissionEvidence == null) {
-            await defer();
+            await deferOrExpire();
             continue;
           }
           const settled = await runAsSystem(() =>
@@ -1130,6 +1166,9 @@ function createAgentQueuedTurnScheduler({
       }
       if (stopped) {
         return Promise.resolve();
+      }
+      if (options.admissionUnconfirmedAfterMinutes != null) {
+        unconfirmedAfterMs = options.admissionUnconfirmedAfterMinutes * 60_000;
       }
       const maxIdleIntervalMs = resolveIdleCeilingMs({
         intervalMs: recoveryIntervalMs,

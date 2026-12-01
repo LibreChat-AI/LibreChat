@@ -105,6 +105,7 @@ const initializeAgentTriggerService = async (options) => {
   await queuedTurnLifecycle.initialize({
     maxIdleIntervalMs: options?.idlePolling?.queuedTurnMaxIntervalMs,
     idleCeilingMs: options?.idleCeilingMs,
+    admissionUnconfirmedAfterMinutes: options?.queuedTurnUnconfirmedAfterMinutes,
   });
 };
 
