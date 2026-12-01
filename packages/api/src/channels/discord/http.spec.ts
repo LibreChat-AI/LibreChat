@@ -23,8 +23,8 @@ import { DISCORD_MANAGEMENT_PATH, DISCORD_FLOW_COOKIE } from './http';
 import { preAuthTenantMiddleware } from '~/middleware/preAuthTenant';
 import { createSameOriginGuard } from '~/middleware/origin';
 import { createDiscordManagementRuntime } from './runtime';
+import { desired, fingerprint } from './manifest';
 import { setOAuthSession } from '~/oauth/csrf';
-import { desired } from './manifest';
 
 describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -596,6 +596,51 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     );
     expect(stored?.owned.link?.id).toBe('300');
     expect(stored?.intents.link).toBeUndefined();
+  });
+
+  it('preflights all names and patches an unchanged owned definition by ID on upgrade', async () => {
+    const revision = (await register()).body.revision;
+    const write = () => authorize(base + '/apps/' + applicationId + '/commands').send({ revision });
+    const link = {
+      ...desired('link'),
+      id: '601',
+      application_id: applicationId,
+      description: 'Earlier manifest',
+    };
+    const status = { ...desired('status'), id: '602', application_id: applicationId };
+    let entries = [link, { ...status, description: 'Unrelated command' }];
+    const changes: string[] = [];
+    providerFetch.mockImplementation(async (url, init) => {
+      if (!init.method || init.method === 'GET') return Response.json(entries);
+      changes.push(String(init.method) + ' ' + new URL(url).pathname);
+      entries = [{ ...link, ...desired('link') }, status];
+      return Response.json(entries[0]);
+    });
+    const denied = await write().expect(200);
+    expect(denied.body).toMatchObject({
+      state: 'conflict',
+      action: 'remove_or_rename_or_use_dedicated_application',
+    });
+    expect(changes).toEqual([]);
+    await scoped(async () => {
+      const storage = createDiscordApplicationStorage(db);
+      const current = await storage.registration(applicationId, revision);
+      if (!current) throw new Error('registration missing');
+      const saved = await storage.saveRegistration({
+        applicationId,
+        expectedToken: current.token,
+        value: {
+          ...current,
+          token: 'previous-version',
+          version: 0,
+          owned: { link: { id: link.id, definition: fingerprint(link) } },
+        },
+      });
+      expect(saved).toBe(true);
+    });
+    entries = [link, status];
+    expect((await write().expect(200)).body).toMatchObject({ state: 'registered' });
+    expect(changes).toEqual(['PATCH /api/v10/applications/' + applicationId + '/commands/601']);
   });
 
   it('requires live agent SHARE, installation management and resolved VIEW_CHANNEL to bind', async () => {
