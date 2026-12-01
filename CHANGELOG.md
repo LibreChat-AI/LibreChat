@@ -7,6 +7,14 @@ LibreChat versions are tracked separately in `package.json`.
 
 ## [Unreleased]
 
+## [0.40.44] - 2026-12-14
+### Removed
+- **Local coding model** (`hivegpt-coder`, Qwen2.5-Coder 32B): the `LocalCoder` endpoint, the
+  `local-coder` spec, `LOCAL_MODEL_CODER*` in compose and `.env.coolify.example`, and its row in
+  `BILLING.md`. It was too slow on CPU. The Ollama container no longer pulls it. Remove the old
+  download from the volume with `ollama rm hivegpt-coder huihui_ai/qwen2.5-coder-abliterate:32b`
+  (about 20 GB), and unset `LOCAL_MODEL_CODER*` in Coolify.
+
 ## [0.40.43] - 2026-12-14
 
 ### Added

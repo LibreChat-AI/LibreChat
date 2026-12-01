@@ -2490,7 +2490,7 @@ const hiveSpeechBaseSchema = z.object({
    *  text out: server speech refuses them and the client uses the browser engine. */
   localEndpoints: z
     .array(z.string())
-    .default(['Local', 'LocalUncensored', 'LocalUncensoredThink', 'LocalCoder']),
+    .default(['Local', 'LocalUncensored', 'LocalUncensoredThink']),
   /** Conversations on these endpoints (or a spec with `privacy: 'private'`) use `private`. */
   privateEndpoints: z.array(z.string()).default(['OpenRouterPrivate']),
   /** Per provider call. */
@@ -4081,7 +4081,7 @@ export const documentOcrSchema = z.object({
    * `privacy: 'local'` does too. */
   localEndpoints: z
     .array(z.string())
-    .default(['Local', 'LocalUncensored', 'LocalUncensoredThink', 'LocalCoder']),
+    .default(['Local', 'LocalUncensored', 'LocalUncensoredThink']),
   /** Conversations on these endpoints use the `private` route; a spec with
    * `privacy: 'private'` does too. */
   privateEndpoints: z.array(z.string()).default(['OpenRouterPrivate']),

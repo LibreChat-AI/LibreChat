@@ -379,8 +379,6 @@ services:
   # - hivegpt-uncensored: admin-only specs, built from LOCAL_MODEL_UNCENSORED
   #   (huihui_ai/Qwen3.6-abliterated:35b: 35B MoE with 3B active, ~23 GB, about 22 GB of RAM
   #   while loaded). Set LOCAL_MODEL_UNCENSORED=none to skip the download.
-  # - hivegpt-coder: admin-only coding model (Qwen2.5-Coder-32B abliterated, dense ~20 GB Q4).
-  #   Set LOCAL_MODEL_CODER=none to skip. Kept beside the general uncensored model, not instead.
   # One model is loaded at a time and unloaded after LOCAL_MODEL_KEEP_ALIVE of inactivity, so
   # switching between them reloads (tens of seconds for the 32B/35B models).
   #
@@ -408,15 +406,12 @@ services:
         }
         build hivegpt-local "$${LOCAL_MODEL}" "$${LOCAL_MODEL_CONTEXT}"
         build hivegpt-uncensored "$${LOCAL_MODEL_UNCENSORED}" "$${LOCAL_MODEL_UNCENSORED_CONTEXT}"
-        build hivegpt-coder "$${LOCAL_MODEL_CODER}" "$${LOCAL_MODEL_CODER_CONTEXT}"
         wait
     environment:
       LOCAL_MODEL: ${LOCAL_MODEL:-gemma3:4b}
       LOCAL_MODEL_CONTEXT: ${LOCAL_MODEL_CONTEXT:-8192}
       LOCAL_MODEL_UNCENSORED: ${LOCAL_MODEL_UNCENSORED:-huihui_ai/Qwen3.6-abliterated:35b}
       LOCAL_MODEL_UNCENSORED_CONTEXT: ${LOCAL_MODEL_UNCENSORED_CONTEXT:-16384}
-      LOCAL_MODEL_CODER: ${LOCAL_MODEL_CODER:-huihui_ai/qwen2.5-coder-abliterate:32b}
-      LOCAL_MODEL_CODER_CONTEXT: ${LOCAL_MODEL_CODER_CONTEXT:-16384}
       LOCAL_MODEL_THREADS: ${LOCAL_MODEL_THREADS:-12}
       OLLAMA_KEEP_ALIVE: ${LOCAL_MODEL_KEEP_ALIVE:-30m}
       OLLAMA_NUM_PARALLEL: ${LOCAL_MODEL_PARALLEL:-1}
