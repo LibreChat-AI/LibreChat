@@ -24,6 +24,7 @@ import { preAuthTenantMiddleware } from '~/middleware/preAuthTenant';
 import { createSameOriginGuard } from '~/middleware/origin';
 import { createDiscordManagementRuntime } from './runtime';
 import { setOAuthSession } from '~/oauth/csrf';
+import { desired } from './manifest';
 
 describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -151,6 +152,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       managementPageSize: 50,
       flowLifetimeMs: 60000,
       applicationClaimTtlMs: 60000,
+      commandRecreationTtlMs: 60000,
       requestTimeoutMs: 1000,
       maxResponseBytes: 8192,
       botPermissions: '274877975552',
@@ -243,6 +245,8 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     app.get(`${base}/apps`, handlers.applications);
     app.get(`${base}/guilds`, handlers.guilds);
     app.delete(`${base}/guilds/:installationId`, origin, handlers.disconnect);
+    app.get(`${base}/apps/:applicationId/commands`, handlers.commands);
+    app.post(`${base}/apps/:applicationId/commands`, origin, handlers.commands);
     app.put(`${base}/apps`, origin, handlers.configure);
     app.post(`${base}/connect`, origin, setOAuthSession, handlers.connect);
     app.delete(`${base}/attempts/:flowId`, origin, handlers.cancel);
@@ -546,6 +550,52 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     await get('/apps').expect(403);
     await remove(guild.revision).expect(403);
     expect(providerFetch).not.toHaveBeenCalled();
+  });
+
+  it('adopts exact commands, reports portal replacements and recovers a lost recreation acknowledgement once', async () => {
+    const revision = (await register()).body.revision;
+    const path = base + '/apps/' + applicationId + '/commands';
+    const write = () => authorize(path).send({ revision });
+    const read = () =>
+      request(app).get(path).set('Authorization', 'Bearer admin').query({ revision });
+    const item = (name: 'link' | 'status', id: string) => ({
+      ...desired(name),
+      id,
+      application_id: applicationId,
+    });
+    let remote = [item('link', '201'), item('status', '202')];
+    let lose = false;
+    let nextId = 300;
+    const writes: string[] = [];
+    providerFetch.mockImplementation(async (url, init) => {
+      if (!url.includes('/commands')) throw new Error('unexpected route');
+      if (!init.method || init.method === 'GET') return Response.json(remote);
+      const data = JSON.parse(String(init.body));
+      const command = item(data.name, String(nextId++));
+      remote.push(command);
+      writes.push(String(init.method));
+      if (lose) throw new Error('lost acknowledgement');
+      return Response.json(command);
+    });
+    expect((await write().expect(200)).body).toMatchObject({ state: 'registered' });
+    expect(writes).toEqual([]);
+    remote = [item('status', '202')];
+    expect((await read().expect(200)).body).toMatchObject({ state: 'missing', command: 'link' });
+    expect(writes).toEqual([]);
+    remote.push(item('link', '203'));
+    expect((await write().expect(200)).body).toMatchObject({ state: 'conflict', command: 'link' });
+    expect(writes).toEqual([]);
+    remote.pop();
+    lose = true;
+    await write().expect(503);
+    lose = false;
+    expect((await write().expect(200)).body).toMatchObject({ state: 'registered' });
+    expect(writes).toEqual(['POST']);
+    const stored = await scoped(() =>
+      createDiscordApplicationStorage(db).registration(applicationId, revision),
+    );
+    expect(stored?.owned.link?.id).toBe('300');
+    expect(stored?.intents.link).toBeUndefined();
   });
 
   it('requires live agent SHARE, installation management and resolved VIEW_CHANNEL to bind', async () => {
