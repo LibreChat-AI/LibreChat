@@ -1275,3 +1275,84 @@ describe('createApp webhook deliveries', () => {
     });
   });
 });
+
+describe('createApp repository', () => {
+  const ID = 700100;
+  /** A repository as GitHub answers `GET /repos/{owner}/{repo}`, to any installation token. */
+  const readable = () =>
+    json({
+      id: ID,
+      full_name: 'Example-Org/Widgets',
+      private: false,
+      html_url: 'https://github.com/Example-Org/Widgets',
+      permissions: { admin: false, maintain: false, push: false, triage: false, pull: false },
+    });
+  /** GitHub's answer to `GET /repos/{owner}/{repo}/installation` naming an installation. */
+  const holder =
+    (id: number, selection: 'all' | 'selected' = 'all') =>
+    () =>
+      json({
+        id,
+        account: { id: 9001, login: 'example-org', type: 'Organization' },
+        repository_selection: selection,
+        suspended_at: null,
+      });
+  const notFound = () =>
+    json({ message: 'Not Found', documentation_url: 'https://docs.github.com/rest' }, 404);
+
+  /** GitHub with `lookup` answering the installation question and the repository readable. */
+  function github(lookup: Handler) {
+    return harness({
+      permission: (call, time) =>
+        call.url.endsWith(`/repos/${REPO}/installation`) ? lookup(call, time) : readable(),
+    });
+  }
+
+  it('answers a repository its installation holds, asking which one as the app', async () => {
+    const { app, questions, exchanges } = github(holder(INSTALLATION));
+    await expect(app.repository(INSTALLATION, REPO)).resolves.toEqual({
+      ok: true,
+      value: { id: ID, name: 'Example-Org/Widgets', url: 'https://github.com/Example-Org/Widgets' },
+    });
+    const [lookup, read] = questions();
+    expect(lookup.url).toBe(`https://api.github.com/repos/${REPO}/installation`);
+    expect(bearer(lookup).split('.')).toHaveLength(3);
+    expect(read.url).toBe(`https://api.github.com/repos/${REPO}`);
+    expect(bearer(read)).toBe('ghs_token1');
+    expect(exchanges().map(installationOf)).toEqual([String(INSTALLATION)]);
+  });
+
+  it.each([
+    // A public repository reads with any installation's token, but sends this app no events.
+    ['a public repository no installation of the app holds', notFound],
+    // GitHub names an installation only for a repository it holds, so one installed on chosen
+    // repositories is not named for the others on its account.
+    ['a repository its installation was not given', notFound],
+    ['a repository another installation of the app holds', holder(5500, 'selected')],
+  ])('answers missing for %s, without reading it as the installation', async (_name, lookup) => {
+    const { app, questions, exchanges } = github(lookup);
+    await expect(app.repository(INSTALLATION, REPO)).resolves.toEqual({
+      ok: false,
+      error: { code: 'missing' },
+    });
+    expect(questions()).toHaveLength(1);
+    expect(exchanges()).toHaveLength(0);
+  });
+
+  it('answers a limited installation question as limited', async () => {
+    const { app } = github(() => json({}, 429, { 'retry-after': '30' }));
+    await expect(app.repository(INSTALLATION, REPO)).resolves.toEqual({
+      ok: false,
+      error: { code: 'limited', retryAfterMs: 30_000 },
+    });
+  });
+
+  it.each([
+    ['an outage', () => json({ message: MARKER }, 502), 'upstream', 502],
+    ['an answer that names no installation', () => json({ message: MARKER }), 'upstream', 200],
+  ] as const)('rejects %s as a GitHubError', async (_name, lookup, code, status) => {
+    const { app } = github(lookup);
+    const error = await outage(app.repository(INSTALLATION, REPO), code, status);
+    expect(JSON.stringify(error)).not.toContain(MARKER);
+  });
+});

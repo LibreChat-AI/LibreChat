@@ -40,8 +40,8 @@ export function allowsWatching(subscription: Subscription, agentId: string): boo
 /**
  * Why a `watch` call followed nothing:
  * - `invalid`: the pull request could not be read from what was given.
- * - `not_accessible`: no connection under a subscription that allows watching can read the
- *   repository, or none is active.
+ * - `not_accessible`: no active connection under a subscription that allows watching holds the
+ *   repository, so none would receive its events.
  * - `limit`: the conversation already follows as many pull requests as it may.
  * - `unavailable`: the provider could not be asked; trying again later may work.
  */
@@ -73,7 +73,7 @@ const answer = (value: Answer): string => JSON.stringify(value);
 
 /**
  * Follows a pull request from this conversation: finds the first subscription allowing it whose
- * connection's installation can read the repository, and stores a watch under it. The watch
+ * connection's installation holds the repository, and stores a watch under it. The watch
  * holds the repository's numeric id, so a rename does not lose it.
  */
 export async function watchPullRequest(deps: WatchToolDeps, input: string): Promise<Answer> {
