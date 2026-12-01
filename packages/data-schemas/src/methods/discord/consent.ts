@@ -10,6 +10,8 @@ const destination = z.strictObject({
   applicationId: channelSnowflakeSchema,
   guildId: channelSnowflakeSchema,
   installationId: z.uuid(),
+  installationOwner: z.string().regex(/^[a-f0-9]{24}$/i),
+  applicationOwner: z.string().regex(/^[a-f0-9]{24}$/i),
   channelId: channelSnowflakeSchema,
   actorId: channelSnowflakeSchema,
   bindingRevision: z.uuid(),
@@ -20,6 +22,8 @@ export interface DiscordConsentDestination {
   applicationId: string;
   guildId: string;
   installationId: string;
+  installationOwner: string;
+  applicationOwner: string;
   channelId: string;
   actorId: string;
   bindingRevision: string;
@@ -60,8 +64,11 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         .lean();
       return row && (!row.userId || (await active(db, row.userId, tenant()))) ? row : null;
     },
-    async ticket(ticketHash: string): Promise<ConsentRecord | null> {
-      return model
+    async ticket(
+      ticketHash: string,
+      current: (row: ConsentRecord) => Promise<boolean>,
+    ): Promise<ConsentRecord | null> {
+      const row = await model
         .findOne({
           ...scope(),
           ticketHash: digest.parse(ticketHash),
@@ -70,6 +77,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         })
         .read('primary')
         .lean();
+      return row && (await current(row)) ? row : null;
     },
     async issue(
       value: DiscordConsentDestination,
@@ -104,7 +112,21 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
       }
       const row = await model.findOne(key).read('primary').lean();
-      if (!row) return null;
+      if (!row || BigInt(row.issuedBy) > BigInt(fence.eventId)) return null;
+      const [applicationOwner, installationOwner] = await Promise.all([
+        active(db, value.applicationOwner, tenant()),
+        value.applicationOwner === value.installationOwner
+          ? true
+          : active(db, value.installationOwner, tenant()),
+      ]);
+      if (!applicationOwner || !installationOwner) {
+        if (row.state === 'empty')
+          await model.deleteOne(
+            { ...key, revision: row.revision, state: 'empty' },
+            { writeConcern: majority },
+          );
+        return null;
+      }
       if (row.issuedBy === fence.eventId && row.state !== 'empty')
         return row.bindingRevision === bindingRevision &&
           row.registrationGeneration === registrationGeneration &&
@@ -148,7 +170,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         label: string;
         confirmationHash: string;
       },
-      permitted: () => Promise<boolean>,
+      permitted: (row: ConsentRecord) => Promise<boolean>,
     ): Promise<ConsentRecord | null> {
       const key = {
         ...scope(),
@@ -172,14 +194,18 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         .lean();
       if (!stage) return null;
       const staged = { ...key, state: 'staged', userId: input.userId };
-      if (!(await active(db, input.userId, tenant())) || !(await permitted())) {
-        await model.updateOne(
-          staged,
-          { $set: { state: 'pending' }, $unset: { userId: '' } },
-          { writeConcern: majority },
-        );
-        return null;
+      let allowed = false;
+      try {
+        allowed = (await active(db, input.userId, tenant())) && (await permitted(stage));
+      } finally {
+        if (!allowed)
+          await model.updateOne(
+            staged,
+            { $set: { state: 'pending' }, $unset: { userId: '' } },
+            { writeConcern: majority },
+          );
       }
+      if (!allowed) return null;
       return model
         .findOneAndUpdate(
           { ...staged, $expr: live },
