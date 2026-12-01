@@ -91,7 +91,7 @@ describe('catalog', () => {
   it('names each GitHub type after its provider, event and action', () => {
     for (const type of TYPES) {
       const { provider, event, action } = catalog[type];
-      expect(`${provider}.${event}.${action}`).toBe(type);
+      expect(`${provider}.${event}.${action}`.toLowerCase()).toBe(type);
     }
   });
 
@@ -103,6 +103,9 @@ describe('catalog', () => {
       'github.check_suite.completed',
       'github.pull_request.closed',
       'webhook.received',
+      'linear.issue.create',
+      'linear.issue.update',
+      'linear.comment.create',
     ]);
   });
 
@@ -441,7 +444,7 @@ describe('normalize', () => {
         'github.pull_request_review.submitted',
         set(reviewSubmitted(), 'repository.full_name', 'Another-Owner/Renamed.Widgets'),
       );
-      expect(after.repo.name).toBe('Another-Owner/Renamed.Widgets');
+      expect(after.repo?.name).toBe('Another-Owner/Renamed.Widgets');
       expect(itemKey(after.item)).toBe(itemKey(before.item));
       expect(itemKey(before.item)).toBe('github:pr:700100#42');
     });
@@ -452,7 +455,7 @@ describe('normalize', () => {
         'github.issue_comment.created',
         set(issueCommentCreated(), 'repository.id', 700999),
       );
-      expect(second.repo.name).toBe(first.repo.name);
+      expect(second.repo?.name).toBe(first.repo?.name);
       expect(itemKey(second.item)).not.toBe(itemKey(first.item));
     });
 
@@ -802,7 +805,7 @@ describe('normalize', () => {
     [`${'o'.repeat(100)}/${'w'.repeat(100)}`],
   ])('accepts the repository name %s', (name) => {
     const body = set(reviewSubmitted(), 'repository.full_name', name);
-    expect(only('github.pull_request_review.submitted', body).repo.name).toBe(name);
+    expect(only('github.pull_request_review.submitted', body).repo?.name).toBe(name);
   });
 
   it('names the repository the event was delivered for', () => {

@@ -985,10 +985,18 @@ export const tTriggerDetailEventSchema = tTriggerEventSchema.extend(triggerDetai
 export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
 
 export const tTriggerDetailSchema = z.object({
-  /** `owner/name` of the repository, as it read when the event was sent. */
-  repo: z.string(),
+  /**
+   * `owner/name` of the repository, as it read when the event was sent. With `number`, on an
+   * event about a pull request; absent on one about another kind of item, which has `item`.
+   */
+  repo: z.string().optional(),
   /** The pull request's number in that repository. */
-  number: z.number(),
+  number: z.number().optional(),
+  /**
+   * The item as its provider spells it, such as a Linear issue's `ENG-123`, on an event that
+   * is not about a pull request. Display text; never an identity.
+   */
+  item: z.string().optional(),
   ...triggerDetailFields,
   /**
    * On a turn that answers several events about the pull request at once: the others, oldest

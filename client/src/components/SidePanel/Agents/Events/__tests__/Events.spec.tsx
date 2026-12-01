@@ -1,7 +1,7 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
+import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, focusManager, QueryClientProvider } from '@tanstack/react-query';
 import type {
@@ -1090,6 +1090,93 @@ describe('a subscription on a connection whose provider says what it may set', (
       expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
         expect.objectContaining({ connection: 'conn_hook', actors: 'any' }),
       ),
+    );
+  });
+});
+
+describe('a subscription on a Linear connection', () => {
+  // The shape the server sends for Linear, taken from the one table it is read from.
+  const workspace: ConnectionChoice = {
+    id: 'conn_linear',
+    provider: 'linear',
+    account: 'Example workspace',
+    status: 'active',
+    shape: SUBSCRIPTION_SHAPES.linear,
+  };
+  const issues: Subscription = {
+    ...subscription,
+    id: 'sub_linear',
+    connection: 'conn_linear',
+    events: ['linear.issue.create'],
+    actors: 'any',
+    filters: { teams: ['ENG'], states: ['In Review'] },
+  };
+
+  it("renders a Linear subscription's team, label and state fields and keeps them on a prompt edit", async () => {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [workspace] });
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [issues],
+      actors: ['write', 'any'],
+    });
+    service.updateAgentEventSubscription.mockResolvedValue(issues);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText('com_ui_events_filter_teams')).toHaveValue('ENG');
+    expect(within(dialog).getByLabelText('com_ui_events_filter_states')).toHaveValue('In Review');
+    expect(within(dialog).getByLabelText('com_ui_events_filter_labels')).toHaveValue('');
+    const prompt = within(dialog).getByLabelText('com_ui_events_prompt');
+    await userEvent.clear(prompt);
+    await userEvent.type(prompt, 'Triage it now.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_linear', {
+        prompt: 'Triage it now.',
+        expectedRevision: 3,
+      }),
+    );
+  });
+
+  it('offers only the rules Linear accepts, and creates with them as the defaults', async () => {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [workspace] });
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [],
+      actors: ['write', 'any'],
+    });
+    service.createAgentEventSubscription.mockResolvedValue(issues);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    const dialog = await screen.findByRole('dialog');
+    const write = within(dialog).queryByRole('radio', { name: 'com_ui_events_actors_write' });
+    if (SUBSCRIPTION_SHAPES.linear.actors.includes('write')) {
+      expect(write).toBeChecked();
+    } else {
+      expect(write).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('radio', { name: 'com_ui_events_actors_any' })).toBeChecked();
+    }
+    expect(within(dialog).queryByLabelText('com_ui_events_window')).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('checkbox', { name: 'com_ui_events_allow_watch' }),
+    ).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('com_ui_events_filter_repositories')).toBeNull();
+    await userEvent.click(
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_issue_created' }),
+    );
+    await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Triage it.');
+    await userEvent.type(within(dialog).getByLabelText('com_ui_events_filter_teams'), 'ENG');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith({
+        connection: 'conn_linear',
+        agentId: 'agent-1',
+        events: ['linear.issue.create'],
+        prompt: 'Triage it.',
+        actors: SUBSCRIPTION_SHAPES.linear.actors.includes('write') ? 'write' : 'any',
+        bots: false,
+        watch: false,
+        filters: { teams: ['ENG'] },
+      }),
     );
   });
 });

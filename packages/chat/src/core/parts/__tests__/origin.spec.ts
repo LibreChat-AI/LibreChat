@@ -31,11 +31,35 @@ describe('parseEventOrigin', () => {
   it('reads the event, the pull request, the link and the account', () => {
     expect(parseEventOrigin(row())).toEqual({
       type: 'github.pull_request_review.submitted',
-      repo: 'acme/widgets',
-      number: 17,
+      item: 'acme/widgets#17',
+      pull: true,
       actor: 'octocat',
       url: 'https://github.com/acme/widgets/pull/17#pullrequestreview-1',
     });
+  });
+
+  it("reads another provider's item as that provider spells it", () => {
+    const trigger = {
+      event: { type: 'linear.issue.create', occurredAt: '2026-11-30T10:00:00.000Z' },
+      subject: { kind: 'subscription', id: 'sub_1' },
+      detail: {
+        item: 'ENG-123',
+        actor: 'Example Member',
+        url: 'https://linear.app/x/issue/ENG-123',
+      },
+    };
+    expect(parseEventOrigin(row({ trigger }))).toEqual({
+      type: 'linear.issue.create',
+      item: 'ENG-123',
+      pull: false,
+      actor: 'Example Member',
+      url: 'https://linear.app/x/issue/ENG-123',
+    });
+  });
+
+  it('shows nothing for a detail that names neither a pull request nor an item', () => {
+    const trigger = { ...row().trigger!, detail: { actor: 'someone' } };
+    expect(parseEventOrigin(row({ trigger }))).toBeNull();
   });
 
   it('carries none of the text the event authors wrote', () => {
@@ -54,7 +78,7 @@ describe('parseEventOrigin', () => {
     const origin = parseEventOrigin(
       row({ trigger: { ...row().trigger!, detail: { ...detail, more } } }),
     );
-    expect(origin).toMatchObject({ repo: 'acme/widgets', number: 17, count: 3 });
+    expect(origin).toMatchObject({ item: 'acme/widgets#17', pull: true, count: 3 });
     expect(JSON.stringify(origin)).not.toContain('Another comment');
     expect(JSON.stringify(origin)).not.toContain('mona');
   });

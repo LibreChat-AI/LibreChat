@@ -1,15 +1,18 @@
 import type { AgentEventType } from 'librechat-data-provider';
 import type { EventConfig, Provider, Watching, Source, SourceDeps, Env } from './provider';
 import type { WebhookSettings } from './webhook/settings';
+import type { LinearSettings } from './linear/settings';
 import type { GitHubSettings } from './github/settings';
 import type { Entry } from './occurrence';
 import { webhook } from './webhook/provider';
 import { github } from './github/provider';
+import { linear } from './linear/provider';
 
 /** Each listed provider's block of the events config, once resolved. */
 export interface ProviderSettings {
   github: GitHubSettings;
   webhook: WebhookSettings;
+  linear: LinearSettings;
 }
 
 /** Providers by the path segment their deliveries are posted to; `M` maps each to its settings. */
@@ -26,7 +29,7 @@ export type Described = Omit<Provider, 'reference' | 'settings' | 'key' | 'open'
  * outside a provider's folder that imports from it: everything else reaches a provider through
  * `Provider` and `Source`.
  */
-export const providers: Listed<ProviderSettings> = { github, webhook };
+export const providers: Listed<ProviderSettings> = { github, linear, webhook };
 
 /**
  * The fixed list of events an agent can be subscribed to, by stored id: every provider's own
@@ -36,6 +39,7 @@ export const providers: Listed<ProviderSettings> = { github, webhook };
 export const entries: Readonly<Record<AgentEventType, Entry>> = {
   ...github.entries,
   ...webhook.entries,
+  ...linear.entries,
 };
 
 function has<M>(listed: Listed<M>, name: PropertyKey): name is keyof M {
@@ -52,6 +56,7 @@ export function resolveProviders(config: Partial<EventConfig>, env: Env): Resolv
   return {
     github: providers.github.settings(config, env),
     webhook: providers.webhook.settings(config, env),
+    linear: providers.linear.settings(config, env),
   };
 }
 

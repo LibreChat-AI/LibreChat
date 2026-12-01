@@ -114,6 +114,7 @@ const settings = (overrides: Partial<EventSettings> = {}): EventSettings => ({
     secret: SECRET,
     accessTtlMs: 300_000,
   },
+  linear: null,
   window: WINDOW_DEFAULTS,
   ...overrides,
 });

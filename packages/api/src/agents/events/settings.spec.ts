@@ -70,6 +70,7 @@ describe('eventSettings', () => {
       github: null,
       // Webhook sources hold their own secrets, so their block resolves with events on.
       webhook: { toleranceMs: 300_000, maxBodyBytes: 262_144, maxSources: 50 },
+      linear: null,
       window: { defaultMs: 0, maxMs: 300_000 },
     });
   });

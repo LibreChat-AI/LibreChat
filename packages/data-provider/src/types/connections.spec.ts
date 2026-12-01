@@ -9,8 +9,8 @@ import {
 const key = (bytes: number, fill = 1) => `whsec_${Buffer.alloc(bytes, fill).toString('base64')}`;
 
 describe('connection providers', () => {
-  it('keeps the stored values it shipped with, and adds the webhook source', () => {
-    expect(connectionProviders).toEqual(['github', 'webhook']);
+  it('keeps the stored values it shipped with, and adds Linear and the webhook source', () => {
+    expect(connectionProviders).toEqual(['github', 'linear', 'webhook']);
     expect(WEBHOOK_SECRETS_MAX).toBe(2);
   });
 });

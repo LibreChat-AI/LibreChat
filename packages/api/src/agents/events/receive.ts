@@ -160,6 +160,7 @@ export function createReceive(deps: ReceiveDeps) {
     lifecycle: Lifecycle,
     provider: Described['name'],
     source: Source,
+    accepted: number,
   ): Promise<Received> {
     if (source.install == null) {
       throw new Error('A provider that reports install changes must say what state one is in');
@@ -169,7 +170,7 @@ export function createReceive(deps: ReceiveDeps) {
       installation: lifecycle.installation,
     });
     if (connection == null) {
-      return reply(202, { code: 'unbound' });
+      return reply(accepted, { code: 'unbound' });
     }
     // Two lookups can be sent in the same millisecond, and then neither time is newer. A
     // refusal that recorded a different state is settled by asking again, once.
@@ -246,7 +247,7 @@ export function createReceive(deps: ReceiveDeps) {
     try {
       const lifecycle = provider.lifecycle?.(delivery);
       if (lifecycle != null) {
-        return await reconcile(lifecycle, provider.name, source);
+        return await reconcile(lifecycle, provider.name, source, accepted);
       }
       const outcome = provider.parse(delivery, settings.limits);
       if (!outcome.ok) {

@@ -2568,6 +2568,26 @@ export const agentsEndpointSchema = baseEndpointSchema
               accessTtlSeconds: z.number().int().min(0).max(3600).optional(),
             })
             .optional(),
+          /** The Linear OAuth application the operator registered for events: one application
+           *  and one webhook signing secret for the deployment. Linear posts to
+           *  `/api/agents/events/in/linear`. */
+          linear: z
+            .object({
+              /** Environment variable references, never the values. `webhookSecret` is the
+               *  signing secret on the application's page; deliveries are checked with it. */
+              webhookSecret: agentEventReferenceSchema,
+              /** The application's client ID and client secret, as environment variable
+               *  references. Connecting a workspace needs both; deliveries do not. */
+              clientId: agentEventReferenceSchema.optional(),
+              clientSecret: agentEventReferenceSchema.optional(),
+              /** How far the time Linear signed into a delivery may be from this server's
+               *  clock, either way, in seconds. Linear recommends a minute; a longer tolerance
+               *  lets a captured delivery be posted again for longer. Default 60. */
+              toleranceSeconds: z.number().int().min(5).max(21_600).optional(),
+              /** Longest one request to Linear may take, in seconds. Default 10. */
+              requestTimeoutSeconds: z.number().int().min(1).max(60).optional(),
+            })
+            .optional(),
           /** Asks GitHub to send again the deliveries the webhook failed to take, since GitHub
            *  never retries one on its own. Runs only while events are on and `github` is
            *  configured, on one replica at a time. A redelivery arrives at the webhook signed,
