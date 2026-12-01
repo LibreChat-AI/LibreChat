@@ -40,6 +40,8 @@ export type ConnectionRecord = Connection & {
    * never cleared, so a connection whose owner is later deleted is not shared out again.
    */
   adoptedAt?: Date;
+  /** When a replica claimed its adoption; a claim older than the lease is taken over. */
+  adoptingAt?: Date;
   credentials?: StoredCredentials;
 };
 
@@ -109,6 +111,7 @@ export function createAgentEventConnectionModel(
       },
       slot: { type: Number, min: 0 },
       adoptedAt: Date,
+      adoptingAt: Date,
       createdBy: { type: String, required: true },
       credentials: {
         type: new Schema<StoredCredentials>(

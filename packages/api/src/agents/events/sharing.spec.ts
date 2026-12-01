@@ -66,6 +66,7 @@ function harness(options: { unowned?: Unowned[]; manager?: boolean; ttl?: number
       unowned = unowned.filter((u) => u.resourceId !== id);
       return was;
     }),
+    adopted: jest.fn(async () => undefined),
     release: jest.fn(async (id: string) => {
       const was = (options.unowned ?? []).find((u) => u.resourceId === id);
       if (was) unowned.push(was);

@@ -86,6 +86,7 @@ describe('connections as shared credentials', () => {
     const a = await bound('tenant-a', '1');
     const b = await bound('tenant-b', '2');
     expect(await connections.claim(a.resourceId!)).toBe(true);
+    await connections.adopted(a.resourceId!);
     expect(await connections.unowned()).toEqual([
       { resourceId: b.resourceId, createdBy: OWNER, tenantId: 'tenant-b' },
     ]);
@@ -97,6 +98,7 @@ describe('connections as shared credentials', () => {
     const a = await bound('tenant-a', '1');
     await grant('tenant-a', a.resourceId!, PrincipalType.USER, 15);
     expect(await connections.claim(a.resourceId!)).toBe(true);
+    await connections.adopted(a.resourceId!);
     await runAsSystem(async () => mongoose.connection.db?.collection('aclentries').deleteMany({}));
     expect(await connections.unowned()).toEqual([]);
   });
@@ -109,6 +111,25 @@ describe('connections as shared credentials', () => {
     expect(claims.filter(Boolean)).toHaveLength(1);
     await connections.release(a.resourceId!);
     expect(await connections.unowned()).toHaveLength(1);
+  });
+
+  it('takes over a claim a stopped replica left once its lease lapses', async () => {
+    const a = await bound('tenant-a', '1');
+    expect(await connections.claim(a.resourceId!)).toBe(true);
+    expect(await connections.unowned()).toEqual([]);
+    expect(await connections.claim(a.resourceId!)).toBe(false);
+    await runAsSystem(async () =>
+      mongoose.connection.db
+        ?.collection('agenteventconnections')
+        .updateOne(
+          { _id: new mongoose.Types.ObjectId(a.resourceId) },
+          { $set: { adoptingAt: new Date(Date.now() - 6 * 60 * 1000) } },
+        ),
+    );
+    expect(await connections.unowned()).toHaveLength(1);
+    expect(await connections.claim(a.resourceId!)).toBe(true);
+    await connections.adopted(a.resourceId!);
+    expect(await connections.unowned()).toEqual([]);
   });
 
   it('names the user who owns each connection now, and none where nobody does', async () => {

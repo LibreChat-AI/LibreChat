@@ -23,6 +23,7 @@ module.exports = createConnectionSharing({
   names: db.getUserNames,
   unowned: connections.unowned,
   claim: connections.claim,
+  adopted: connections.adopted,
   release: connections.release,
   owners: connections.owners,
   removeAllPermissions,

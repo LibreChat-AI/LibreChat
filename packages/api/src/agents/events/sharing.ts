@@ -64,6 +64,8 @@ export interface ConnectionSharingDeps {
   unowned: (resourceIds?: string[]) => Promise<Unowned[]>;
   /** Claims a connection's adoption; true for the one caller allowed to write its grants. */
   claim: (resourceId: string) => Promise<boolean>;
+  /** Completes a claim once its grants are written. */
+  adopted: (resourceId: string) => Promise<void>;
   /** Takes back a claim whose grants failed, so it is adopted again later. */
   release: (resourceId: string) => Promise<void>;
   /** The user each connection's current owner entry names, by resource id. */
@@ -130,9 +132,17 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
     try {
       await write(item);
     } catch (error) {
-      await deps.release(item.resourceId).catch(() => undefined);
+      await deps.release(item.resourceId).catch((failed: unknown) =>
+        // An unreleased claim lapses with its lease, and the connection is adopted then.
+        logger.warn('[events] an adoption claim could not be released', {
+          error: failed instanceof Error ? failed.name : 'unknown',
+        }),
+      );
       throw error;
     }
+    // Only now is it adopted for good: a replica that stops before this leaves a claim that
+    // lapses, so the connection is adopted again rather than left without its grants.
+    await deps.adopted(item.resourceId);
   }
 
   async function write(item: Unowned): Promise<void> {

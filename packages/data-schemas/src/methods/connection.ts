@@ -145,6 +145,8 @@ export type Connections = {
    * write them over a share narrowed since.
    */
   claim: (resourceId: string) => Promise<boolean>;
+  /** Completes a claim once its grants are written: the connection is adopted for good. */
+  adopted: (resourceId: string) => Promise<void>;
   /** Takes back a claim whose grants could not be written, so it is adopted again later. */
   release: (resourceId: string) => Promise<void>;
   /** The user each connection's current owner ACL entry names, by resource id, where one does. */
@@ -284,6 +286,9 @@ function view(row: ConnectionRecord): Connection {
 
 const found = (row: ConnectionRecord | null): Connection | null => (row == null ? null : view(row));
 
+/** How long a replica's claim on adopting a connection holds before another may take it. */
+const ADOPTION_LEASE_MS = 5 * 60 * 1000;
+
 export function createConnections(mongoose: typeof import('mongoose')): Connections {
   const Model = createAgentEventConnectionModel(mongoose);
   // The install index decides who holds an install, with automatic indexing on or off.
@@ -340,7 +345,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     if (resourceIds?.length === 0) return [];
     return runAsSystem(async () => {
       const filter = {
-        adoptedAt: { $exists: false },
+        ...unclaimed(),
         ...(resourceIds && { _id: { $in: resourceIds } }),
       };
       const rows = await Model.find(filter, { _id: 1, createdBy: 1, tenantId: 1 }).lean<
@@ -354,20 +359,44 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     });
   }
 
+  /**
+   * Not adopted, and not being adopted: never claimed, or claimed longer ago than the lease, as
+   * a replica that stopped between its claim and its grants leaves it.
+   */
+  const unclaimed = () => ({
+    adoptedAt: { $exists: false },
+    $or: [
+      { adoptingAt: { $exists: false } },
+      { adoptingAt: { $lt: new Date(Date.now() - ADOPTION_LEASE_MS) } },
+    ],
+  });
+
   async function claim(resourceId: string): Promise<boolean> {
     const claimed = await runAsSystem(async () =>
       Model.findOneAndUpdate(
-        { _id: resourceId, adoptedAt: { $exists: false } },
-        { $set: { adoptedAt: new Date() } },
+        { _id: resourceId, ...unclaimed() },
+        { $set: { adoptingAt: new Date() } },
         { projection: { _id: 1 } },
       ).lean(),
     );
     return claimed != null;
   }
 
+  async function adopted(resourceId: string): Promise<void> {
+    await runAsSystem(async () =>
+      Model.updateOne(
+        { _id: resourceId },
+        { $set: { adoptedAt: new Date() }, $unset: { adoptingAt: 1 } },
+      ),
+    );
+  }
+
   async function release(resourceId: string): Promise<void> {
     await runAsSystem(async () =>
-      Model.updateOne({ _id: resourceId }, { $unset: { adoptedAt: 1 } }),
+      Model.updateOne(
+        { _id: resourceId, adoptedAt: { $exists: false } },
+        { $unset: { adoptingAt: 1 } },
+      ),
     );
   }
 
@@ -684,6 +713,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     list,
     unowned,
     claim,
+    adopted,
     release,
     owners,
     resolve,
