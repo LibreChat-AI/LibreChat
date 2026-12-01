@@ -43,19 +43,20 @@ import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
 import type { SaveState } from './Page/Status';
 import {
+  createProviderOption,
+  getAvailableAgentSelection,
+  getDefaultAgentFormValues,
+  getInitialAgentSelection,
+  getApiErrorAgentIds,
+  getApiErrorMessage,
+} from '~/utils';
+import {
   useCreateAgentMutation,
   useUpdateAgentMutation,
   useGetAgentByIdQuery,
   useGetExpandedAgentByIdQuery,
   useUploadAgentAvatarMutation,
 } from '~/data-provider';
-import {
-  createProviderOption,
-  getAvailableAgentSelection,
-  getDefaultAgentFormValues,
-  getApiErrorAgentIds,
-  getApiErrorMessage,
-} from '~/utils';
 import {
   isRestrictedInstructionsPrompt,
   getInstructionsPromptErrorCode,
@@ -867,13 +868,14 @@ export default function AgentPanel() {
       return;
     }
 
+    const initialSelection = getInitialAgentSelection(storedSelection, providerEndpoints, models);
     const selectedModel = getValues('model') ?? '';
 
-    if (storedSelection.provider !== selectedProvider) {
-      setValue('provider', createProviderOption(storedSelection.provider));
+    if (initialSelection.provider !== selectedProvider) {
+      setValue('provider', createProviderOption(initialSelection.provider));
     }
-    if (storedSelection.model !== selectedModel) {
-      setValue('model', storedSelection.model);
+    if (initialSelection.model !== selectedModel) {
+      setValue('model', initialSelection.model);
     }
   }, [
     current_agent_id,
