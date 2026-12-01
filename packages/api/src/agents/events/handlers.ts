@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  whenFits,
   isAgentEventType,
   refusedPlaceholders,
   SUBSCRIPTION_SHAPES,
@@ -7,6 +8,7 @@ import {
   subscriptionCreateSchema,
   subscriptionUpdateSchema,
   SUBSCRIPTION_RUNS_DEFAULT,
+  SUBSCRIPTION_RULES_DEFAULT,
 } from 'librechat-data-provider';
 import type {
   SubscriptionFilterKey,
@@ -14,6 +16,7 @@ import type {
   SubscriptionFilters,
   SubscriptionActors,
   SubscriptionWindow,
+  SubscriptionWhen,
   ConnectionChoice,
   SubscriptionRun,
   Subscription,
@@ -76,9 +79,10 @@ export interface SubscriptionHandlersDeps {
   runs?: Pick<TriggerRuns, 'recent' | 'recorded'>;
   /**
    * The deployment's bounds on a subscription's runs, as its configuration now sets them:
-   * the most runs one request may ask for. Absent, the default every deployment starts with.
+   * the most runs one request may ask for, and the most conditions one subscription may hold.
+   * Absent, or without `rules`, the defaults every deployment starts with.
    */
-  bounds?: () => Promise<Pick<RunSettings, 'listed'>>;
+  bounds?: () => Promise<Pick<RunSettings, 'listed'> & Partial<Pick<RunSettings, 'rules'>>>;
 }
 
 export interface SubscriptionHandlers {
@@ -145,6 +149,7 @@ interface Shaped {
   window?: SubscriptionWindow | null;
   watch?: boolean;
   prompt?: string;
+  when?: SubscriptionWhen | null;
 }
 
 /**
@@ -165,12 +170,22 @@ function fits(shaped: Shaped, connection: Connection): void {
     (shaped.actors != null && !shape.actors.includes(shaped.actors)) ||
     (shaped.bots === true && !shape.bots) ||
     (shaped.window != null && !shape.window) ||
-    (shaped.watch === true && !shape.watch)
+    (shaped.watch === true && !shape.watch) ||
+    (shaped.when != null && shape.conditions !== true)
   ) {
     throw new Refusal('subscription_invalid');
   }
   if (shaped.prompt != null && refusedPlaceholders(shaped.prompt, connection.provider).length > 0)
     throw new Refusal('subscription_placeholder');
+}
+
+/**
+ * Conditions a subscription may hold: at most the deployment's number of rules, each on a field
+ * at least one of the events it listens for carries. A rule on a field some of its events do
+ * not carry is kept, and applied only to the events that carry it.
+ */
+function conditions(when: SubscriptionWhen, types: readonly string[], limit: number): void {
+  if (!whenFits(when, types, limit)) throw new Refusal('subscription_invalid');
 }
 
 /**
@@ -187,7 +202,7 @@ function preferred(connection: Connection, fallback: SubscriptionActors): Subscr
  * instructions only when they place a field, since which fields are text is the provider's.
  */
 const shapes = (patch: Shaped & { events?: unknown }): boolean =>
-  ['events', 'filters', 'actors', 'bots', 'window', 'watch'].some(
+  ['events', 'filters', 'actors', 'bots', 'window', 'watch', 'when'].some(
     (key) => patch[key as keyof typeof patch] !== undefined,
   ) ||
   (patch.prompt != null && placeholders(patch.prompt).length > 0);
@@ -213,6 +228,10 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     if (!found) throw new Refusal('connection_not_found');
     return found;
   };
+
+  /** The most conditions one subscription may hold, as the deployment now sets it. */
+  const rules = async (): Promise<number> =>
+    (await deps.bounds?.())?.rules ?? SUBSCRIPTION_RULES_DEFAULT;
 
   const agent = async (agentId: string, user: IUser): Promise<void> => {
     if ((await deps.access(agentId, user)) !== 'ok') throw new Refusal('agent_unavailable');
@@ -259,9 +278,10 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       // Whether a run can be put on record is the deployment's, not a subscription's: it is
       // read beside the list, and once it holds it is remembered and costs nothing. So are
       // the actor rules an event can be held to, which the list says for the same reason.
-      const [listed, recorded] = await Promise.all([
+      const [listed, recorded, limit] = await Promise.all([
         deps.subscriptions.list(req.user.id, agentId),
         deps.runs?.recorded(),
+        rules(),
       ]);
       const subscriptions = listed.filter(
         (subscription) => (subscription.tenantId ?? null) === tenantId,
@@ -271,6 +291,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         ...(recorded != null && { recorded }),
         actors: [...ACTOR_RULES],
         placeholders: true,
+        rules: limit,
       });
     }),
 
@@ -300,6 +321,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       ]);
       events(input.events, target);
       fits(input, target);
+      if (input.when != null) conditions(input.when, input.events, await rules());
       const actors =
         input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
       const subscription = await deps.subscriptions.create(req.user.id, { ...input, actors });
@@ -317,6 +339,12 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         const target = await connection(current.connection);
         if (patch.events) events(patch.events, target);
         fits(patch, target);
+        // The conditions are held to the events they will apply to: an edit of either is
+        // checked against the other as it will stand.
+        const when = patch.when === undefined ? current.when : patch.when;
+        if (when != null && (patch.when !== undefined || patch.events != null)) {
+          conditions(when, patch.events ?? current.events, await rules());
+        }
       }
       // Turning it off needs no access to the agent: an owner who lost it can still stop it.
       if (patch.enabled !== false || Object.keys(patch).some((key) => key !== 'enabled'))

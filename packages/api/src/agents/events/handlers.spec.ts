@@ -37,12 +37,13 @@ let view: jest.Mock<Promise<RunGrantView>, [SubscriptionIdentity]>;
 let app: express.Express;
 
 /** Each request acts as the user its headers name, in that user's tenant as the app scopes it. */
-function build(): express.Express {
+function build(rules?: number): express.Express {
   const handlers = createSubscriptionHandlers({
     subscriptions,
     connections,
     access,
     grants: () => ({ view }) as unknown as RunGrantService<SubscriptionIdentity>,
+    ...(rules != null && { bounds: async () => ({ listed: 20, rules }) }),
   });
   const server = express();
   server.use(express.json());
@@ -516,6 +517,61 @@ describe('placeholders in the instructions', () => {
   });
 });
 
+describe("a subscription's conditions", () => {
+  const REVIEW = 'github.pull_request_review.submitted';
+  const CHECKS = 'github.check_suite.completed';
+  const labelled = {
+    match: 'all',
+    rules: [{ field: 'labels', op: 'contains', value: 'needs-agent' }],
+  };
+  const failing = {
+    match: 'any',
+    rules: [{ field: 'check.conclusion', op: 'is', value: 'failure' }],
+  };
+
+  it('stores conditions on fields the events carry, and returns them', async () => {
+    const connection = await bind();
+    const res = await create(connection, { when: labelled });
+    expect(res.status).toBe(201);
+    expect(res.body.when).toEqual(labelled);
+    const listed = await request(app).get('/subscriptions').set('x-user', OWNER);
+    expect(listed.body.subscriptions[0].when).toEqual(labelled);
+    expect(listed.body.rules).toBe(20);
+  });
+
+  it('refuses a rule on a field none of its events carries', async () => {
+    const connection = await bind();
+    expect((await create(connection, { when: failing })).status).toBe(400);
+    const both = await create(connection, { events: [REVIEW, CHECKS], when: failing });
+    expect(both.status).toBe(201);
+    expect(await stored()).toBe(1);
+  });
+
+  it('refuses more rules than the deployment allows, and says how many it does', async () => {
+    app = build(1);
+    const connection = await bind();
+    const two = { match: 'all', rules: [...labelled.rules, ...labelled.rules] };
+    expect((await create(connection, { when: two })).status).toBe(400);
+    expect((await create(connection, { when: labelled })).status).toBe(201);
+    const listed = await request(app).get('/subscriptions').set('x-user', OWNER);
+    expect(listed.body.rules).toBe(1);
+  });
+
+  it('holds an edit of either the events or the conditions to the other as it will stand', async () => {
+    const connection = await bind();
+    const created = await create(connection, { events: [REVIEW, CHECKS], when: failing });
+    const id = created.body.id;
+    const edit = (patch: Record<string, unknown>) =>
+      request(app).patch(`/subscriptions/${id}`).set('x-user', OWNER).send(patch);
+    expect((await edit({ events: [REVIEW] })).status).toBe(400);
+    expect((await edit({ events: [REVIEW], when: labelled })).status).toBe(200);
+    expect((await edit({ when: failing })).status).toBe(400);
+    const cleared = await edit({ when: null });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).not.toHaveProperty('when');
+  });
+});
+
 describe('a request with no user', () => {
   it('reads nothing and answers as if there were nothing', async () => {
     const res = await request(app).get('/subscriptions').set('x-anonymous', '1');
@@ -562,7 +618,14 @@ describe('the connections an owner can pick', () => {
     expect(res.body.connections).toEqual([
       expect.objectContaining({
         provider: 'webhook',
-        shape: { filters: ['types'], actors: ['any'], bots: false, window: false, watch: false },
+        shape: {
+          filters: ['types'],
+          actors: ['any'],
+          bots: false,
+          window: false,
+          watch: false,
+          conditions: true,
+        },
       }),
     ]);
   });
@@ -605,6 +668,16 @@ describe('a subscription to a webhook source', () => {
       watch: false,
     });
     expect(res.body).not.toHaveProperty('window');
+  });
+
+  it("holds a source's events to conditions on the sender's type, and on nothing from the body", async () => {
+    const { id } = await source();
+    const typed = { match: 'all', rules: [{ field: 'type', op: 'like', value: 'invoice.*' }] };
+    const res = await post(id, { when: typed });
+    expect(res.status).toBe(201);
+    expect(res.body.when).toEqual(typed);
+    const titled = { match: 'all', rules: [{ field: 'title', op: 'contains', value: 'x' }] };
+    expect((await post(id, { when: titled })).status).toBe(400);
   });
 
   it('creates what an editor sends when it offers only what the source says it may set', async () => {

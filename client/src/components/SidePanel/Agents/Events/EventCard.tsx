@@ -168,6 +168,16 @@ export default function EventCard({
           })}
         </p>
       )}
+      {subscription.when != null && (
+        <p data-testid="event-conditions" className="text-text-secondary mt-1 text-xs">
+          {localize(
+            subscription.when.match === 'any'
+              ? 'com_ui_events_conditions_any'
+              : 'com_ui_events_conditions_all',
+            { count: subscription.when.rules.length },
+          )}
+        </p>
+      )}
       <LastRun id={subscription.id} />
       {subscription.suspended != null && (
         <p className="text-text-secondary mt-1 text-xs">

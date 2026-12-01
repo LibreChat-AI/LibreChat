@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import type { SubscriptionWhen } from '../events/fields';
 import type { ConnectionProvider } from './connections';
 import type { ScheduleRunStatus } from './schedules';
+import { subscriptionWhenSchema } from '../events/fields';
 import { partialWithoutDefaults } from '../zod';
 
 /** Where a subscription's turn lands: a new conversation for each delivery. */
@@ -120,6 +122,11 @@ export interface SubscriptionShape {
   bots: boolean;
   window: boolean;
   watch: boolean;
+  /**
+   * Whether a subscription may hold conditions (`when`). Absent from a server that does not
+   * know them, which refuses a subscription that sets any.
+   */
+  conditions?: boolean;
 }
 
 /**
@@ -135,6 +142,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     bots: true,
     window: true,
     watch: true,
+    conditions: true,
   },
   webhook: {
     filters: ['types'],
@@ -142,6 +150,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     bots: false,
     window: false,
     watch: false,
+    conditions: true,
   },
   // An issue tracker's events name a team, labels and a workflow state, and the member or app
   // that caused them. `write` is a full member of the workspace, as Linear answers it.
@@ -151,6 +160,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     bots: true,
     window: false,
     watch: false,
+    conditions: true,
   },
 };
 
@@ -180,6 +190,9 @@ export const subscriptionCreateSchema = z
     /** Whether each is a type the connection's provider sends is for the caller to check. */
     events: subscriptionEventsSchema,
     filters: subscriptionFiltersSchema.optional(),
+    /** Conditions an event has to meet after the filters. Left out, every event that passes
+     *  the filters starts a run. */
+    when: subscriptionWhenSchema.optional(),
     target: z.enum(subscriptionTargets).default('new'),
     prompt: z.string().trim().min(1).max(SUBSCRIPTION_PROMPT_MAX_LENGTH),
     /** Left out, the deployment's rule is stored with the subscription. */
@@ -206,6 +219,7 @@ export const subscriptionUpdateSchema = partialWithoutDefaults(
 )
   .extend({
     filters: subscriptionFiltersSchema.nullable().optional(),
+    when: subscriptionWhenSchema.nullable().optional(),
     cap: subscriptionCapSchema.nullable().optional(),
     window: subscriptionWindowSchema.nullable().optional(),
     /** The revision the edit was made from. A newer one on the server refuses the edit. */
@@ -242,6 +256,7 @@ export interface Subscription {
   agentId: string;
   events: string[];
   filters?: SubscriptionFilters;
+  when?: SubscriptionWhen;
   target: SubscriptionTarget;
   prompt: string;
   actors: SubscriptionActors;
@@ -276,6 +291,11 @@ export interface SubscriptionsResponse {
    * the braces as written, so an editor offers no placeholders.
    */
   placeholders?: boolean;
+  /**
+   * The most conditions one subscription may hold on this deployment. Absent from a server
+   * that does not say.
+   */
+  rules?: number;
 }
 
 /** One run of a subscription as its owner is shown it: codes and times, never an error's text. */

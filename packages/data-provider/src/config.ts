@@ -2516,6 +2516,14 @@ export const agentsEndpointSchema = baseEndpointSchema
               listed: z.number().int().min(1).max(100).optional(),
             })
             .optional(),
+          /** Conditions a subscription may set on the events it acts on. Each default is used
+           *  when unset. */
+          conditions: z
+            .object({
+              /** The most conditions one subscription may hold; at most 50. Default 20. */
+              maxRules: z.number().int().min(1).max(50).optional(),
+            })
+            .optional(),
           /** How agents may follow a pull request from a conversation. Each default is used when
            *  unset. */
           watch: z

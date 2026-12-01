@@ -181,6 +181,7 @@ export interface StoredSubscription {
   enabled: boolean;
   watch?: boolean;
   window?: { ms: number };
+  when?: { match: 'all' | 'any'; rules: Record<string, unknown>[] };
 }
 
 /** The caller's subscriptions on one agent, and whether the deployment can record their runs. */
@@ -209,6 +210,8 @@ export async function subscribe(
     window?: { ms: number };
     /** The instructions, in place of the lane's own `EVENT_PROMPT`. */
     prompt?: string;
+    /** Conditions an event has to meet, as the subscription stores them. */
+    when?: { match: 'all' | 'any'; rules: Record<string, unknown>[] };
   },
 ): Promise<StoredSubscription> {
   const created = await json<StoredSubscription>(request, token, 'POST', SUBSCRIPTIONS, {

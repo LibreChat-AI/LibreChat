@@ -9,24 +9,8 @@ import {
   placeable,
 } from 'librechat-data-provider';
 import type { KeyboardEvent } from 'react';
-import type { TranslationKeys } from '~/hooks';
+import { fieldLabel } from './labels';
 import { useLocalize } from '~/hooks';
-
-/** What each field a placeholder may name is called in the editor. */
-export const fieldLabels: Record<string, TranslationKeys> = {
-  repo: 'com_ui_events_field_repo',
-  number: 'com_ui_events_field_number',
-  actor: 'com_ui_events_field_actor',
-  bot: 'com_ui_events_field_bot',
-  url: 'com_ui_events_field_url',
-  base: 'com_ui_events_field_base',
-  sha: 'com_ui_events_field_sha',
-  'review.state': 'com_ui_events_field_review_state',
-  'check.conclusion': 'com_ui_events_field_check_conclusion',
-  outcome: 'com_ui_events_field_outcome',
-  identifier: 'com_ui_events_field_identifier',
-  type: 'com_ui_events_field_type',
-};
 
 const braced = (name: string) => `{{${name}}}`;
 
@@ -71,7 +55,7 @@ export default function Placeholders({
   }, [offered, prompt, provider, refused]);
 
   const items = offered.map((entry) => ({
-    label: `${localize(fieldLabels[entry.name] ?? 'com_ui_events_field_fallback')} ${braced(entry.name)}`,
+    label: `${localize(fieldLabel(entry.name))} ${braced(entry.name)}`,
     onClick: () => {
       onInsert(braced(entry.name));
       setOpen(false);

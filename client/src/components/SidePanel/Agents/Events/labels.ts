@@ -1,6 +1,7 @@
 import { isAxiosError } from 'axios';
 import type {
   SubscriptionFilterKey,
+  ConditionOp,
   ScheduleRunStatus,
   SubscriptionActors,
   AgentEventType,
@@ -36,6 +37,82 @@ export const filterNotes: Partial<Record<SubscriptionFilterKey, TranslationKeys>
   types: 'com_ui_events_filter_types_note',
   teams: 'com_ui_events_filter_teams_note',
   states: 'com_ui_events_filter_states_note',
+};
+
+/**
+ * Each catalog field, by its name, as an owner reads it: in the conditions it is tested by and
+ * the placeholders that insert it. A field with no words here reads as `Field`.
+ */
+export const fieldLabels: Record<string, TranslationKeys> = {
+  repo: 'com_ui_events_field_repo',
+  number: 'com_ui_events_field_number',
+  actor: 'com_ui_events_field_actor',
+  bot: 'com_ui_events_field_bot',
+  url: 'com_ui_events_field_url',
+  base: 'com_ui_events_field_base',
+  sha: 'com_ui_events_field_sha',
+  'review.state': 'com_ui_events_field_review_state',
+  'check.conclusion': 'com_ui_events_field_check_conclusion',
+  outcome: 'com_ui_events_field_outcome',
+  identifier: 'com_ui_events_field_identifier',
+  type: 'com_ui_events_field_type',
+  title: 'com_ui_events_field_title',
+  body: 'com_ui_events_field_body',
+  labels: 'com_ui_events_field_labels',
+  state: 'com_ui_events_field_state',
+  team: 'com_ui_events_field_team',
+  'actor.association': 'com_ui_events_field_actor_association',
+  bytes: 'com_ui_events_field_bytes',
+};
+
+/** A field's words, or `Field` for one the labels do not name. */
+export const fieldLabel = (name: string): TranslationKeys =>
+  fieldLabels[name] ?? 'com_ui_events_field_fallback';
+
+/** Each comparison, as an owner reads it between a field and a value. */
+export const opLabels: Record<ConditionOp, TranslationKeys> = {
+  is: 'com_ui_events_op_is',
+  is_not: 'com_ui_events_op_is_not',
+  in: 'com_ui_events_op_in',
+  not_in: 'com_ui_events_op_not_in',
+  contains: 'com_ui_events_op_contains',
+  not_contains: 'com_ui_events_op_not_contains',
+  like: 'com_ui_events_op_like',
+  gt: 'com_ui_events_op_gt',
+  lt: 'com_ui_events_op_lt',
+  exists: 'com_ui_events_op_exists',
+  missing: 'com_ui_events_op_missing',
+};
+
+/**
+ * The values a field from a known set may take, as an owner reads them: a review's verdict, a
+ * check suite's result, an author's relation to the repository. The stored value stays the
+ * provider's; one not listed here is shown as it is.
+ */
+export const valueLabels: Partial<Record<string, TranslationKeys>> = {
+  approved: 'com_ui_events_value_approved',
+  changes_requested: 'com_ui_events_value_changes_requested',
+  commented: 'com_ui_events_value_commented',
+  dismissed: 'com_ui_events_value_dismissed',
+  success: 'com_ui_events_value_success',
+  failure: 'com_ui_events_value_failure',
+  neutral: 'com_ui_events_value_neutral',
+  cancelled: 'com_ui_events_value_cancelled',
+  skipped: 'com_ui_events_value_skipped',
+  timed_out: 'com_ui_events_value_timed_out',
+  action_required: 'com_ui_events_value_action_required',
+  stale: 'com_ui_events_value_stale',
+  startup_failure: 'com_ui_events_value_startup_failure',
+  owner: 'com_ui_events_value_owner',
+  member: 'com_ui_events_value_member',
+  collaborator: 'com_ui_events_value_collaborator',
+  contributor: 'com_ui_events_value_contributor',
+  first_time_contributor: 'com_ui_events_value_first_time_contributor',
+  first_timer: 'com_ui_events_value_first_timer',
+  mannequin: 'com_ui_events_value_mannequin',
+  none: 'com_ui_events_value_none',
+  merged: 'com_ui_events_value_merged',
+  closed: 'com_ui_events_value_closed',
 };
 
 export const actorLabels: Record<SubscriptionActors, TranslationKeys> = {

@@ -25,6 +25,7 @@ import type {
   SubscriptionActors,
   SubscriptionWindow,
   SubscriptionShape,
+  SubscriptionWhen,
   ConnectionChoice,
   AgentEventType,
   Subscription,
@@ -32,7 +33,8 @@ import type {
 import type { MutableRefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { actorLabels, eventErrorLabel, eventLabels, filterLabels, filterNotes } from './labels';
-import { useEventSubscriptionMutations } from '~/data-provider/Events';
+import { useEventSubscriptionMutations, useEventRuleLimit } from '~/data-provider/Events';
+import Conditions, { draftFrom, whenFrom } from './Conditions';
 import Placeholders from './Placeholders';
 import { useLocalize } from '~/hooks';
 
@@ -149,6 +151,7 @@ export function acceptedRules(
 type Fields = Pick<Subscription, 'events' | 'prompt' | 'actors' | 'bots' | 'watch'> & {
   filters: SubscriptionFilters | null;
   window: SubscriptionWindow | null;
+  when: SubscriptionWhen | null;
 };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -161,6 +164,21 @@ const ordered = (filters?: SubscriptionFilters | null) =>
         subscriptionFilterKeys.flatMap((key) => (filters[key] ? [[key, filters[key]]] : [])),
       );
 
+/**
+ * Conditions in one form whatever order their keys and rules were stored in: how they match,
+ * and each rule's field, comparison and value. Two that hold for the same events compare equal,
+ * so a save that changed none of them does not send them, which would leave the grant behind.
+ */
+const canonical = (when?: SubscriptionWhen | null) =>
+  when == null
+    ? null
+    : {
+        match: when.match,
+        rules: when.rules
+          .map(({ field, op, value }) => JSON.stringify([field, op, value ?? null]))
+          .sort(),
+      };
+
 /** The fields an edit changes, or `null` when it changes none. */
 export function changes(current: Subscription, next: Fields): Partial<Fields> | null {
   const patch: Partial<Fields> = {};
@@ -171,6 +189,7 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   if (current.watch !== next.watch) patch.watch = next.watch;
   if (!same(ordered(current.filters), ordered(next.filters))) patch.filters = next.filters;
   if (!same(current.window, next.window)) patch.window = next.window;
+  if (!same(canonical(current.when), canonical(next.when))) patch.when = next.when;
   return Object.keys(patch).length ? patch : null;
 }
 
@@ -209,6 +228,8 @@ export default function EventDialog({
   const [bots, setBots] = useState(subscription?.bots ?? false);
   const [watch, setWatch] = useState(subscription?.watch ?? false);
   const [wait, setWait] = useState(() => seconds(subscription?.window));
+  const [conditions, setConditions] = useState(() => draftFrom(subscription?.when));
+  const limit = useEventRuleLimit(agentId);
   const [filters, setFilters] = useState<FilterText>(
     () =>
       Object.fromEntries(
@@ -245,12 +266,17 @@ export default function EventDialog({
     : (subscription?.window ?? null);
   // Instructions that place a text field are refused by a server that fills fields in.
   const refused = placeholders && refusedPlaceholders(prompt, provider).length > 0;
+  // Conditions are offered only where the server says it holds them: one that does not know
+  // them refuses a subscription that sets any. Where they are not offered, what is stored stays.
+  const conditional = shape.conditions === true;
+  const when = conditional ? whenFrom(conditions, events) : (subscription?.when ?? null);
   const ready =
     connection !== '' &&
     events.length > 0 &&
     prompt.trim() !== '' &&
     span !== undefined &&
-    !refused;
+    !refused &&
+    when !== undefined;
 
   /** Puts a placeholder where the caret is, or over the selection, and keeps the caret after it. */
   const insert = (placeholder: string) => {
@@ -265,7 +291,7 @@ export default function EventDialog({
   };
 
   const save = () => {
-    if (!ready || span === undefined || mutation.isLoading) return;
+    if (!ready || span === undefined || when === undefined || mutation.isLoading) return;
     const fields = {
       events,
       prompt: prompt.trim(),
@@ -280,6 +306,7 @@ export default function EventDialog({
         ...fields,
         filters: filtersFrom(filters, shape.filters, subscription.filters),
         window: span,
+        when,
       });
       if (!patch) {
         onSuccess();
@@ -299,6 +326,7 @@ export default function EventDialog({
         agentId,
         ...(chosen && { filters: chosen }),
         ...(span && { window: span }),
+        ...(when && { when }),
       },
       { onSuccess },
     );
@@ -469,6 +497,15 @@ export default function EventDialog({
                   {localize('com_ui_events_filters_note')}
                 </p>
               </fieldset>
+            )}
+            {conditional && (
+              <Conditions
+                id={`${id}-conditions`}
+                events={events}
+                draft={conditions}
+                onChange={setConditions}
+                limit={limit}
+              />
             )}
             {shape.window && (
               <div className="space-y-2">
