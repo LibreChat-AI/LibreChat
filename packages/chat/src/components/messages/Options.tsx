@@ -48,7 +48,7 @@ function Options({
           }
         }}
       >
-        <Ellipsis className="size-5" aria-hidden="true" />
+        <Ellipsis size="1.1875rem" aria-hidden="true" />
       </Button>
     );
   }
@@ -74,7 +74,7 @@ function Options({
             />
           }
         >
-          <Ellipsis className="size-5" aria-hidden="true" />
+          <Ellipsis size="1.1875rem" aria-hidden="true" />
         </Ariakit.MenuButton>
       }
     >
