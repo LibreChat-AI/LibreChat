@@ -178,8 +178,8 @@ type ContinueResolver = NonNullable<AgentTriggerExecutionHostDeps['prepareContin
 
 /**
  * How long a group's conversation may hold no reply before its claim is given up. The turn that
- * starts it is dispatched before any turn that continues it, as they share a lane, so a
- * continuation finds no reply and no running turn only once the first turn ended without one,
+ * starts it runs on a lane of its own, apart from the turns that continue it, so a continuation
+ * can find no reply and no running turn before that turn has run, or once it ended without one,
  * as a refused or failed run does. The wait covers that turn's own retries; after it the claim
  * is released, so the next event of the group starts a conversation again. A bound on recovery
  * from a run that never started, not a setting an operator tunes.

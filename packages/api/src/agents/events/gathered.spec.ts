@@ -539,10 +539,15 @@ describe('the first burst of a grouped conversation', () => {
     close();
     await ended();
 
-    // The start alone, then the two later events gathered into one turn that continues it.
+    // The start alone, then the two later events gathered into one turn that continues it. They
+    // run on lanes of their own, and the resolver that holds a continuation until its
+    // conversation has a reply is not wired here, so either request can reach the chat route
+    // first: each is told by its kind, not by its place in `sent`.
     expect(sent).toHaveLength(2);
-    expect(carried(sent[0])).toEqual(['review at 1']);
-    expect(carried(sent[1])).toEqual(['comment at 2', 'note at 3']);
+    const starts = sent.filter((request) => request.body.agentTrigger != null);
+    const turns = sent.filter((request) => request.body.agentEvent != null);
+    expect(starts.map(carried)).toEqual([['review at 1']]);
+    expect(turns.map(carried)).toEqual([['comment at 2', 'note at 3']]);
   });
 });
 
