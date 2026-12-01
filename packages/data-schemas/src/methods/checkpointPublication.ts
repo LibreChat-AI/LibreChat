@@ -62,14 +62,14 @@ export function createCheckpointWriter<
             { _id: id },
             {
               $setOnInsert: {
-                messageId: token,
+                messageId: id.toHexString(),
                 __v: -1,
                 createdAt: new Date(),
                 checkpointReservation: reservation,
                 expiredAt: until,
               },
             },
-            { upsert: true, setDefaultsOnInsert: false, timestamps: false },
+            { upsert: true, setDefaultsOnInsert: true, timestamps: false },
           ),
         );
       }
@@ -86,11 +86,22 @@ export function createCheckpointWriter<
         await fence();
         return await saveMessage(ctx, params, metadata, { id, token, fresh: !existing });
       } finally {
-        if (!existing)
-          await withoutMeiliIndexing(Message.deleteOne({ ...owned, messageId: token }));
-        await withoutMeiliIndexing(
-          Message.updateOne(owned, { $unset: { checkpointReservation: 1 } }, { timestamps: false }),
-        );
+        try {
+          if (!existing)
+            await withoutMeiliIndexing(
+              Message.deleteOne({ ...owned, messageId: id.toHexString() }),
+            );
+          await withoutMeiliIndexing(
+            Message.updateOne(
+              owned,
+              { $unset: { checkpointReservation: 1 } },
+              { timestamps: false },
+            ),
+          );
+        } catch {
+          // A fresh placeholder expires. An existing row's next publisher replaces the token.
+          logger.warn('Could not clear the expired conversation summary reservation');
+        }
       }
     };
     const key = historyLeaseKey(ctx.userId, params.conversationId);

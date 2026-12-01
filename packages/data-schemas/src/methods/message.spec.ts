@@ -210,6 +210,19 @@ describe('Message Operations', () => {
     ).not.toHaveProperty('checkpointReservation');
   });
 
+  it('persists ordinary schema defaults when publishing a fresh reserved row', async () => {
+    const conversationId = uuidv4();
+    const messageId = uuidv4();
+    const writer = createCheckpointWriter(mongoose, createMessageMethods(mongoose).saveMessage);
+    await writer({ userId: 'owner' }, { conversationId, messageId, summary: 'checkpoint' });
+    expect(await Message.findOne({ conversationId, messageId }).lean()).toMatchObject({
+      isCreatedByUser: false,
+      isTemporary: false,
+      unfinished: false,
+      error: false,
+    });
+  });
+
   it('refuses a summary inside a transaction started before the publication lease', async () => {
     const session = await mongoose.startSession();
     const save = jest.fn();
