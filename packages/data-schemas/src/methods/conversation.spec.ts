@@ -10131,6 +10131,17 @@ describe('Conversation Operations', () => {
       expect(result.conversations.map((c) => c.conversationId)).toEqual([match.conversationId]);
     });
 
+    it('restarts title pagination when the cursor contains a non-string title', async () => {
+      await makeConvo({ title: 'First', files: ['file'] });
+      await makeConvo({ title: 'Second', files: ['file'] });
+      const options = { hasFiles: true, sortBy: 'title' as const, limit: 1 };
+      const first = await getConvosByCursor(user, options);
+      const cursor = Buffer.from(
+        JSON.stringify({ primary: { unexpected: 'title' }, secondary: new Date().toISOString() }),
+      ).toString('base64');
+      expect(await getConvosByCursor(user, { ...options, cursor })).toEqual(first);
+    });
+
     it('carries the facets across a paged cursor', async () => {
       const wanted = [] as string[];
       for (let index = 0; index < 3; index++) {
