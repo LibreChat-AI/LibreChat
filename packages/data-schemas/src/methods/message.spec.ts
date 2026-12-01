@@ -564,6 +564,33 @@ describe('Message Operations', () => {
     },
   );
 
+  it('revokes a delayed publication after validation and before its message write', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    await Message.create({ ...scope, messageId: 'earlier', parentMessageId: Constants.NO_PARENT });
+    const methods = createMessageMethods(mongoose);
+    const write = Message.collection.findOneAndUpdate.bind(Message.collection);
+    const intercepted = jest
+      .spyOn(Message.collection, 'findOneAndUpdate')
+      .mockImplementation(async (...args) => {
+        if (args[0]?.['checkpointReservation.token']) {
+          await methods.deleteMessage({ ...scope, messageId: 'earlier' });
+        }
+        return write(...args);
+      });
+    try {
+      await expect(
+        methods.saveMessage(
+          { userId: scope.user },
+          { ...scope, messageId: 'late', parentMessageId: 'earlier', summary: 'superseded' },
+        ),
+      ).resolves.toBeNull();
+    } finally {
+      intercepted.mockRestore();
+    }
+    expect(await Message.countDocuments(scope)).toBe(0);
+  });
+
   it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
     'refuses deletion on %s before changing the message tree',
     async (endpoint) => {
