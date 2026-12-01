@@ -1,7 +1,9 @@
+import { useAtomValue } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { MCPServerDefinition } from '~/hooks';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import MCPServerPage from '../Page';
 
 const mockCreate = jest.fn();
@@ -112,6 +114,31 @@ describe('MCPServerPage', () => {
   it('says so when the server is not there', () => {
     renderPage({ serverName: 'gone' });
     expect(screen.getByText('com_ui_mcp_server_not_found_description')).toBeInTheDocument();
+  });
+
+  it('goes where a save-and-leave asked once a new server is created', async () => {
+    mockCreate.mockResolvedValue({ serverName: 'docs' });
+    let guard: ((go: () => void) => void) | null = null;
+    function ReadGuard() {
+      guard = useAtomValue(leaveGuardAtom);
+      return null;
+    }
+    const onLeave = jest.fn();
+    render(
+      <MemoryRouter>
+        <MCPServerPage serverName={null} servers={[server]} isLoading={false} onLeave={onLeave} />
+        <ReadGuard />
+      </MemoryRouter>,
+    );
+    await userEvent.type(screen.getByLabelText(/com_ui_mcp_url/), 'https://docs.example.com');
+    await userEvent.click(screen.getByRole('checkbox', { name: /com_ui_trust_app/ }));
+    const go = jest.fn();
+    act(() => guard?.(go));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
+    );
+    await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
+    expect(onLeave).not.toHaveBeenCalled();
   });
 
   it('locks the fields while a new server is being created', async () => {

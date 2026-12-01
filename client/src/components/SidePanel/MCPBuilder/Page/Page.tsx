@@ -106,7 +106,11 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
         return;
       }
       if (server == null) {
-        onLeave();
+        /* A save asked for by a move away goes there; a plain Create returns to the list.
+           The fields were locked while it was created, so nothing typed since is lost. */
+        const next = afterSave.current ?? onLeave;
+        afterSave.current = null;
+        next();
         return;
       }
       saved.current();
