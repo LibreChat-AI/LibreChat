@@ -69,8 +69,16 @@ export default function Create({
   const listed = useAllEventSubscriptions(canSubscribe);
   const [menuOpen, setMenuOpen] = useState(false);
   const [picked, setPicked] = useState<Trigger | null>(null);
-  const [agentId, setAgentId] = useState(agent ?? '');
-  const [agentChosen, setAgentChosen] = useState(agent != null);
+  /** The agent picked in the dialog, where none was given. */
+  const [pickedAgent, setPickedAgent] = useState('');
+  const [agentChosen, setAgentChosen] = useState(false);
+  /**
+   * The agent an event subscription is made on. A given agent is read from the prop on every
+   * render, never copied into state: the host can switch agents while this stays mounted, and
+   * a copy would make the next subscription on the agent shown before.
+   */
+  const agentId = agent ?? pickedAgent;
+  const chosen = agent != null || agentChosen;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const providers = useMemo(
@@ -82,8 +90,8 @@ export default function Create({
 
   const close = () => {
     setPicked(null);
-    setAgentId(agent ?? '');
-    setAgentChosen(agent != null);
+    setPickedAgent('');
+    setAgentChosen(false);
   };
   const scheduleLabel = localize(
     atLimit ? 'com_ui_automations_schedule_limit' : 'com_ui_automations_trigger_schedule',
@@ -143,7 +151,7 @@ export default function Create({
           agentId={agent}
         />
       )}
-      {picked != null && picked !== 'schedule' && !agentChosen && (
+      {picked != null && picked !== 'schedule' && !chosen && (
         <OGDialog open onOpenChange={(open) => !open && close()} triggerRef={triggerRef}>
           <OGDialogTemplate
             title={localize('com_ui_automations_pick_agent')}
@@ -155,7 +163,7 @@ export default function Create({
                 displayValue={agents.find((agent) => agent.id === agentId)?.name ?? ''}
                 selectPlaceholder={localize('com_ui_automations_pick_agent')}
                 searchPlaceholder={localize('com_ui_automations_pick_agent')}
-                setValue={setAgentId}
+                setValue={setPickedAgent}
                 items={agents.map((agent) => ({ label: agent.name, value: agent.id }))}
                 ariaLabel={localize('com_ui_automations_pick_agent')}
                 isCollapsed={false}
@@ -173,7 +181,7 @@ export default function Create({
           />
         </OGDialog>
       )}
-      {picked != null && picked !== 'schedule' && agentChosen && agentId !== '' && (
+      {picked != null && picked !== 'schedule' && chosen && agentId !== '' && (
         <EventDialog
           agentId={agentId}
           connections={choices}

@@ -61,6 +61,24 @@ describe('New automation from one agent', () => {
     expect(mockScheduleProps).toMatchObject({ agentId: 'agent-1' });
   });
 
+  it('makes the next automation on the agent switched to while it stayed mounted', async () => {
+    const { rerender } = render(<Create agents={[]} agent="agent-1" compact={true} />);
+    rerender(<Create agents={[]} agent="agent-2" compact={true} />);
+    await userEvent.click(screen.getByTestId('automations-new'));
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_events_provider_github' }),
+    );
+    expect(mockEventProps).toMatchObject({ agentId: 'agent-2' });
+
+    await userEvent.keyboard('{Escape}');
+    rerender(<Create agents={[]} agent="agent-3" compact={true} />);
+    await userEvent.click(screen.getByTestId('automations-new'));
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_automations_trigger_schedule' }),
+    );
+    expect(mockScheduleProps).toMatchObject({ agentId: 'agent-3' });
+  });
+
   it('asks for an agent where none was given', async () => {
     render(<Create agents={[{ id: 'agent-2', name: 'Review agent' }]} />);
     await userEvent.click(screen.getByTestId('automations-new'));

@@ -64,7 +64,8 @@ export default function Automations({
           >
             <LayoutList className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           </Link>
-          {agentId != null && <Create agents={[]} agent={agentId} compact={true} />}
+          {/* Keyed by the agent, so a dialog opened for one agent never stays open on the next. */}
+          {agentId != null && <Create key={agentId} agents={[]} agent={agentId} compact={true} />}
         </div>
       </div>
       {agentId == null && (
