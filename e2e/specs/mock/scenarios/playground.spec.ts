@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { openSettings } from './ui-scale.helpers';
 import {
   NEW_CHAT_PATH,
   messagesView,
@@ -78,6 +79,8 @@ for (const [action, endpoint] of [
   ['Duplicate', 'duplicate'],
   ['Delete', ''],
   ['Archive shortcut', 'archive'],
+  ['Archive all chats', 'archive/all'],
+  ['Delete all chats', 'all'],
 ] as const) {
   test(`playground guards ${action} before its request`, async ({ page }) => {
     await open(page);
@@ -87,16 +90,33 @@ for (const [action, endpoint] of [
     await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
     const draft = page.getByRole('form', { name: 'Insert message' }).getByRole('textbox');
     await draft.fill('Keep this draft');
+    const bulk = action === 'Delete all chats' || action === 'Archive all chats';
+    if (bulk) {
+      // Exercise the real action without modifying the test account's other conversations.
+      await page.route('**/api/convos/' + endpoint, (route) => route.fulfill({ json: {} }));
+    }
     const requests: string[] = [];
     page.on('request', (request) => {
       if (
-        request.method() === (action === 'Delete' ? 'DELETE' : 'POST') &&
+        request.method() === (action.startsWith('Delete') ? 'DELETE' : 'POST') &&
         new URL(request.url()).pathname === ['/api/convos', endpoint].filter(Boolean).join('/')
       ) {
         requests.push(request.url());
       }
     });
     const trigger = async () => {
+      if (bulk) {
+        await openSettings(page);
+        const settings = page.getByRole('dialog', { name: 'Settings' });
+        await settings.getByRole('tab', { name: 'Data & Privacy' }).click();
+        await settings.getByRole('button', { name: action }).click();
+        const archive = action === 'Archive all chats';
+        await page
+          .getByRole('dialog', { name: archive ? 'Confirm Archive' : 'Confirm Clear' })
+          .getByRole('button', { name: archive ? 'Archive' : 'Delete', exact: true })
+          .click();
+        return;
+      }
       if (action === 'Archive shortcut') {
         await draft.blur();
         await page.keyboard.press('Control+Shift+L');
@@ -113,6 +133,7 @@ for (const [action, endpoint] of [
     const dialog = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
+    if (bulk) await page.getByRole('button', { name: 'Close Settings' }).click();
     expect(requests).toHaveLength(0);
     await expect(page).toHaveURL(address);
     await expect(draft).toHaveValue('Keep this draft');

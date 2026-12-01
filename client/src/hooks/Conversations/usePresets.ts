@@ -266,7 +266,7 @@ export default function usePresets(index = 0) {
 
   const onSetDefaultPreset = (preset: TPreset, remove = false) => {
     const submit = () => updatePreset.mutate({ ...preset, defaultPreset: !remove });
-    if (remove) submit();
+    if (remove || preset.presetId === _defaultPreset?.presetId) submit();
     else run(submit);
   };
 

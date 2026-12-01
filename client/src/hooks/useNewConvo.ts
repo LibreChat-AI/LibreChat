@@ -375,11 +375,13 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           return;
         }
       }
+      // Route hydration passes its saved record as both template and preset.
+      const changesPreset = _preset != null && _preset !== _template;
       if (
         routed &&
         jotaiStore.set(
           guardPlaygroundNavigation,
-          retarget || _preset ? null : nextConversationId,
+          retarget || changesPreset ? null : nextConversationId,
           () => createNewConvo(options),
         )
       )
