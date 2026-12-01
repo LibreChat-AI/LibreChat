@@ -49,6 +49,30 @@ describe.each(['standalone', 'replica set'])('ordered Discord effects on %s', (t
     await mongo?.stop();
   });
 
+  it('releases an expired processing lane using MongoDB time when the worker clock is behind', () =>
+    tenant(async () => {
+      await submit('1');
+      await submit('2');
+      expect((await effects.claim(applicationId))?.eventId).toBe('1');
+      const now = Date.now();
+      await createDiscordInboxModel(db).collection.updateOne(
+        { eventId: '1' },
+        { $set: { expiresAt: new Date(now - 1000) } },
+      );
+      // Preserve the native Date prototype used by BSON to recognize dates from MongoDB.
+      const nativeDate = global.Date;
+      global.Date = new Proxy(nativeDate, {
+        construct(target, args) {
+          return Reflect.construct(target, args.length ? args : [now - 60_000]);
+        },
+      });
+      try {
+        expect((await effects.claim(applicationId))?.eventId).toBe('2');
+      } finally {
+        global.Date = nativeDate;
+      }
+    }));
+
   it('retains the lane head across backoff while a different actor makes progress', () =>
     tenant(async () => {
       await submit('1');
