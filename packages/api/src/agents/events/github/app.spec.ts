@@ -1426,10 +1426,13 @@ describe('createApp comment', () => {
     expect(posts.map(({ auth }) => auth)).toEqual(['Bearer ghs_token1', 'Bearer ghs_token2']);
   });
 
-  it('pauses the installation when GitHub limits it', async () => {
-    const { app } = poster(() => json({}, 429, { 'retry-after': '30' }));
+  it('pauses the installation when GitHub limits it, and asks nothing until the wait is over', async () => {
+    const { app, posts } = poster(() => json({}, 429, { 'retry-after': '30' }));
     const posted = await app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x');
     expect(posted).toMatchObject({ ok: false, error: { code: 'limited' } });
+    const again = await app.comment(INSTALLATION, { repo: 7001, number: 43 }, 'y');
+    expect(again).toMatchObject({ ok: false, error: { code: 'limited' } });
+    expect(posts).toHaveLength(1);
   });
 
   it('asks nothing for a target that does not read as ids', async () => {

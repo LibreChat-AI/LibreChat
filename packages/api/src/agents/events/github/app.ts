@@ -736,6 +736,11 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
     if (!isId(installation) || !isId(repo) || !isId(number) || (thread != null && !isId(thread))) {
       return fail('missing');
     }
+    // An installation GitHub asked to wait is not asked again until the wait is over.
+    const resume = cooldowns.get(installation);
+    if (resume != null && resume - now() > 0) {
+      return fail('limited', resume - now());
+    }
     // By the repository's id, which a rename or a transfer does not change.
     const path =
       thread != null

@@ -577,6 +577,9 @@ export function createSubscriptionHost(deps: {
     const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
     if (!(await deps.usage.take(subscription.id, owner.id, perHour))) {
       await deps.runs.skip(ref, { ...row, status: 'skipped_cap' });
+      // An item that waits on an answer, such as a Linear session already told an agent is on
+      // it, is told no run will come.
+      answer(ref, owner.id, 'skipped_cap');
       throw refusal('capped', identityOf(subscription));
     }
     const reserved = await deps.runs.reserve(ref, row);
@@ -763,8 +766,10 @@ export function createSubscriptionHost(deps: {
           });
           if (written == null) continue;
           status = written.status;
-          answer(ref as RunRef, run.owner, status);
         }
+        // An ended run whose answer was never posted, by this sweep or before a crash, is posted
+        // now; one already claimed posts nothing.
+        answer(ref as RunRef, run.owner, status);
         await account(ref as RunRef, run.owner, status, run.revision);
         finished++;
       } catch {

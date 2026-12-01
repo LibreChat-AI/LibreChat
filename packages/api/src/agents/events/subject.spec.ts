@@ -1320,6 +1320,7 @@ describe("a subscription's runs on record", () => {
       post: jest.Mock<Promise<ReplyResult>, unknown[]> = jest.fn(
         async (): Promise<ReplyResult> => ({ ok: true }),
       ),
+      awaits = false,
     ) {
       let done!: () => void;
       const sent = new Promise<void>((resolve) => (done = resolve));
@@ -1331,6 +1332,7 @@ describe("a subscription's runs on record", () => {
             ({
               admit: () => null,
               reply: {
+                awaits: () => awaits,
                 post: async (...args: unknown[]) => {
                   const result = await post(...args);
                   done();
@@ -1389,7 +1391,11 @@ describe("a subscription's runs on record", () => {
         String(req.body?.clientRequestId),
         'answer',
       );
-      expect(answer).toHaveBeenCalledWith(String(req.body?.conversationId), OWNER);
+      expect(answer).toHaveBeenCalledWith(
+        String(req.body?.conversationId),
+        OWNER,
+        expect.objectContaining({ from: expect.any(Date), to: expect.any(Date) }),
+      );
       // A replayed settle posts nothing more.
       await settled(input);
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1405,6 +1411,46 @@ describe("a subscription's runs on record", () => {
       await settled(input);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(post).not.toHaveBeenCalled();
+    });
+
+    it('tells an item that waits on an answer that a delivery over the cap will not run', async () => {
+      const { post, sent } = replying(undefined, true);
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        cap: { perHour: 1 },
+      });
+      await delivered(subscription);
+      const req = delivery(subscription.id);
+      Object.assign(req.body?.agentTrigger as object, { detail: { item: { key: TARGET.item } } });
+      await expect(place(inputFor(req))).rejects.toThrow();
+      await sent;
+      expect(post).toHaveBeenCalledWith(
+        '4242',
+        { item: TARGET.item },
+        expect.any(String),
+        String(req.body?.clientRequestId),
+        'error',
+      );
+    });
+
+    it("reads the answer from the run's own generation, not a later turn's", async () => {
+      const { answer, sent } = replying();
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        after: [{ kind: 'reply' }],
+      });
+      const { input } = await delivered(subscription);
+      await settled(input);
+      await sent;
+      const [, , window] = answer.mock.calls[0] as unknown as [
+        string,
+        string,
+        { from?: Date; to?: Date },
+      ];
+      expect(window.from).toEqual(new Date(createdAt(input.req)!));
+      expect(window.to).toBeInstanceOf(Date);
     });
 
     it("records a provider's refusal on the run, and the run's own outcome stays", async () => {

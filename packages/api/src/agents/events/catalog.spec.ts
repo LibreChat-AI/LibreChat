@@ -133,6 +133,15 @@ describe('normalize', () => {
     }
   });
 
+  it("replies under a review thread's first comment, since GitHub takes no reply to a reply", () => {
+    const body = fixtures['github.pull_request_review_comment.created']() as {
+      comment: Record<string, unknown>;
+    };
+    body.comment.in_reply_to_id = 3100;
+    const outcome = read('github.pull_request_review_comment.created', body);
+    expect(outcome.ok && outcome.value[0].thread).toBe('3100');
+  });
+
   describe('each listed event', () => {
     it('reads a submitted review', () => {
       expect(read('github.pull_request_review.submitted')).toEqual({

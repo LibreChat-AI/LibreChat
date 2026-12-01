@@ -203,8 +203,10 @@ function reviewComment(body: Body, limits: Limits): Part[] {
       sha: sha(comment.commit_id),
       branch: branch(pull),
       labels: labels(pull.labels),
-      // A reply to a review comment goes under it, in its thread.
-      thread: String(id(comment, 'id', 'comment.id')),
+      // A reply goes under the thread's first comment: GitHub takes no reply to a reply.
+      thread: String(
+        isId(comment.in_reply_to_id) ? comment.in_reply_to_id : id(comment, 'id', 'comment.id'),
+      ),
       author: via(comment),
     },
   ];

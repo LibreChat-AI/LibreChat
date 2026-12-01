@@ -206,7 +206,11 @@ describe("posting a subscription run's answer back", () => {
     const claims = await Promise.all([runs.answering(ref('r1')), runs.answering(ref('r1'))]);
     const won = claims.filter((claim) => claim != null);
     expect(won).toEqual([
-      { reply: expect.objectContaining({ ...target, state: 'sending' }), conversationId: 'c-1' },
+      {
+        reply: expect.objectContaining({ ...target, state: 'sending' }),
+        conversationId: 'c-1',
+        settledAt: expect.any(Date),
+      },
     ]);
     await runs.answered(ref('r1'), { state: 'sent' });
     // Sent once, never claimed again, and an outcome written after it is not taken.

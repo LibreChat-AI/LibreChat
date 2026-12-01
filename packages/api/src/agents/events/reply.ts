@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import type { IScheduleRunReply, TriggerRuns, TriggerRunRef } from '@librechat/data-schemas';
+import type { TriggerRunAnswering, TriggerRuns, TriggerRunRef } from '@librechat/data-schemas';
 import type { Connection, Subscription, SubscriptionAction } from 'librechat-data-provider';
 import type { Env, ReplyResult, ReplyTarget, Source } from './provider';
 import type { EventsConfigSource } from './settings';
@@ -60,16 +60,33 @@ type GetMessages = (
   options?: { sort?: Record<string, 1 | -1>; limit?: number },
 ) => Promise<Array<{ text?: unknown; content?: unknown }>>;
 
+/** The span a run's own generation wrote in: from its creation to the run's end. */
+export interface AnswerWindow {
+  from?: Date;
+  to?: Date;
+}
+
 /**
- * Reads the latest answer an agent left in a conversation, for its owner. A turn saves its
- * answer before the run is settled, so the latest message the agent wrote is the run's.
+ * Reads the answer a run left in its conversation, for its owner: the latest message the agent
+ * wrote within the run's own generation. A grouped or watched conversation takes later turns,
+ * so the conversation's latest message can be a later run's; a turn saves its answer before
+ * its run ends, and the next generation starts after, so the window holds only this run's.
  */
 export function createAnswerReader(
   getMessages: GetMessages,
-): (conversationId: string, user: string) => Promise<string> {
-  return async (conversationId, user) => {
+): (conversationId: string, user: string, window?: AnswerWindow) => Promise<string> {
+  return async (conversationId, user, window = {}) => {
+    const createdAt = {
+      ...(window.from != null && { $gte: window.from }),
+      ...(window.to != null && { $lte: window.to }),
+    };
     const [latest] = await getMessages(
-      { conversationId, user, isCreatedByUser: false },
+      {
+        conversationId,
+        user,
+        isCreatedByUser: false,
+        ...(Object.keys(createdAt).length > 0 && { createdAt }),
+      },
       'text content',
       { sort: { createdAt: -1 }, limit: 1 },
     );
@@ -89,8 +106,8 @@ const CODES: Readonly<Record<Extract<ReplyResult, { ok: false }>['code'], string
 
 export interface ReplyDeps {
   runs: Pick<TriggerRuns, 'answering' | 'answered'>;
-  /** The latest answer in a conversation, for its owner; empty when there is none. */
-  answer: (conversationId: string, user: string) => Promise<string>;
+  /** The answer a run left in its conversation, within its generation; empty when none. */
+  answer: (conversationId: string, user: string, window?: AnswerWindow) => Promise<string>;
   /** The source that posts for a connection's provider, or `null` when it is not configured. */
   source: (connection: Connection) => Promise<Source | null>;
 }
@@ -116,7 +133,7 @@ export async function deliverReply(
     connection: () => Promise<Connection | null>;
   },
 ): Promise<void> {
-  let claimed: { reply: IScheduleRunReply; conversationId?: string } | null = null;
+  let claimed: TriggerRunAnswering | null = null;
   try {
     claimed = await deps.runs.answering(input.ref);
     if (claimed == null) return;
@@ -139,7 +156,10 @@ export async function deliverReply(
     if (succeeded) {
       body =
         claimed.conversationId != null
-          ? await deps.answer(claimed.conversationId, input.owner)
+          ? await deps.answer(claimed.conversationId, input.owner, {
+              ...(claimed.jobCreatedAt != null && { from: claimed.jobCreatedAt }),
+              ...(claimed.settledAt != null && { to: claimed.settledAt }),
+            })
           : '';
     }
     if (body.length === 0) {

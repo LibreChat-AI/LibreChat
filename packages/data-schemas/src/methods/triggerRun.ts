@@ -438,9 +438,7 @@ export type TriggerRuns = {
    * every later one, for a run that has not ended, and for a run with no reply to post. Claim
    * first, post after: a crash between the two leaves the reply unsent, never sent twice.
    */
-  answering: (
-    ref: TriggerRunRef,
-  ) => Promise<{ reply: IScheduleRunReply; conversationId?: string } | null>;
+  answering: (ref: TriggerRunRef) => Promise<TriggerRunAnswering | null>;
   /** Records how posting a claimed reply went. Only a record still `sending` moves. */
   answered: (
     ref: TriggerRunRef,
@@ -462,6 +460,15 @@ export type TriggerRuns = {
 };
 
 /** What an owner's read is handed of each of a subscription's latest runs. */
+/** A claimed reply: where it goes, and the run's conversation and generation to read it from. */
+export type TriggerRunAnswering = {
+  reply: IScheduleRunReply;
+  conversationId?: string;
+  /** When the run's generation was created, and when the run ended: its answer is between. */
+  jobCreatedAt?: Date;
+  settledAt?: Date;
+};
+
 type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId' | 'reply';
 const RECENT: readonly RecentField[] = [
   'delivery',
@@ -1198,9 +1205,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     return modifiedCount === 1;
   }
 
-  async function answering(
-    ref: TriggerRunRef,
-  ): Promise<{ reply: IScheduleRunReply; conversationId?: string } | null> {
+  async function answering(ref: TriggerRunRef): Promise<TriggerRunAnswering | null> {
     const at = where(ref);
     if (at == null) return null;
     const row = await Run()
@@ -1212,13 +1217,19 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
           'reply.state': { $exists: false },
         },
         { $set: { 'reply.state': 'sending', 'reply.at': new Date() } },
-        { new: true, timestamps: false, projection: { reply: 1, conversationId: 1 } },
+        {
+          new: true,
+          timestamps: false,
+          projection: { reply: 1, conversationId: 1, jobCreatedAt: 1, settledAt: 1 },
+        },
       )
-      .lean<Pick<IScheduleRun, 'reply' | 'conversationId'>>();
+      .lean<Pick<IScheduleRun, 'reply' | 'conversationId' | 'jobCreatedAt' | 'settledAt'>>();
     if (row?.reply == null) return null;
     return {
       reply: row.reply,
       ...(row.conversationId != null && { conversationId: row.conversationId }),
+      ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
+      ...(row.settledAt != null && { settledAt: row.settledAt }),
     };
   }
 

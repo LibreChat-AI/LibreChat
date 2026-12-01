@@ -131,6 +131,15 @@ describe('the helpers a reply is made with', () => {
       'text content',
       { sort: { createdAt: -1 }, limit: 1 },
     );
+    // Within the run's own generation, so a later turn's answer is never read.
+    const from = new Date(1);
+    const to = new Date(2);
+    await read('convo-1', 'user-1', { from, to });
+    expect(getMessages).toHaveBeenLastCalledWith(
+      expect.objectContaining({ createdAt: { $gte: from, $lte: to } }),
+      'text content',
+      { sort: { createdAt: -1 }, limit: 1 },
+    );
   });
 });
 
@@ -156,7 +165,7 @@ describe('posting an ended run back', () => {
         'answer',
       ],
     ]);
-    expect(deps.answer).toHaveBeenCalledWith('convo-1', 'user-1');
+    expect(deps.answer).toHaveBeenCalledWith('convo-1', 'user-1', {});
     expect(answered).toEqual([{ state: 'sent' }]);
   });
 
