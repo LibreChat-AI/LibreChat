@@ -9,7 +9,6 @@ import Letters from '../Letters';
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
-  useClockFormat: () => true,
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
@@ -56,16 +55,17 @@ const refused = (code: string, status = 409) =>
     response: { status, data: { code, error: 'server text that must not be shown' } },
   });
 
-function renderLetters(access: EventSetupAccess = MANAGE) {
+function renderLetters(access: EventSetupAccess = MANAGE, hour12 = true) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
-      <Letters access={access} />
+      <Letters access={access} hour12={hour12} />
     </QueryClientProvider>,
   );
+  return { ...view, client };
 }
 
 const openMenu = async () =>
@@ -260,6 +260,47 @@ describe('Letters', () => {
     expect(screen.getByText('com_ui_events_dead_range:11,11,11')).toBeInTheDocument();
     expect(service.getAgentEventDeadLetters).toHaveBeenLastCalledWith({ limit: 10, offset: 10 });
     expect(screen.getByRole('button', { name: 'com_ui_next' })).toBeDisabled();
+  });
+
+  it('steps back to the last page with rows when another reader empties the one shown', async () => {
+    const first = Array.from({ length: 10 }, (_, index) =>
+      letter({ id: String(index).padStart(24, '0') }),
+    );
+    let total = 11;
+    service.getAgentEventDeadLetters.mockImplementation(async (params) => {
+      if (params?.offset === 10) {
+        return total > 10
+          ? page([letter({ id: 'c'.repeat(24), code: 'SECOND_PAGE' })], total, 10)
+          : page([], total, 10);
+      }
+      return page(first, total, 0);
+    });
+    const { client } = renderLetters();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_next' }));
+    expect(await screen.findByText('SECOND_PAGE')).toBeInTheDocument();
+
+    // Someone else dismisses a delivery; the next read of this page comes back past the end.
+    total = 10;
+    await client.invalidateQueries();
+
+    await waitFor(() =>
+      expect(service.getAgentEventDeadLetters).toHaveBeenLastCalledWith({ limit: 10, offset: 0 }),
+    );
+    expect(await screen.findAllByTestId('event-dead-letter')).toHaveLength(10);
+  });
+
+  it('formats when a delivery was given up on with the clock the host passes in', async () => {
+    const shown = async (hour12: boolean) => {
+      const { unmount } = renderLetters(MANAGE, hour12);
+      const row = await screen.findByTestId('event-dead-letter');
+      const title = row.querySelector('time')?.getAttribute('title') ?? '';
+      unmount();
+      return title;
+    };
+    const twelve = await shown(true);
+    const twentyFour = await shown(false);
+    expect(twelve).toMatch(/AM|PM/);
+    expect(twentyFour).not.toMatch(/AM|PM/);
   });
 
   it('shows no paging for a single page', async () => {

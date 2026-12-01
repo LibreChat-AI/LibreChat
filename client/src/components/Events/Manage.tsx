@@ -9,10 +9,13 @@ import Sources from './Sources';
 /** The connections of this tenant in a dialog, opened from where a connection is needed. */
 export default function Manage({
   access,
+  hour12,
   onOpenChange,
   triggerRef,
 }: {
   access: EventSetupAccess;
+  /** The reader's clock preference, resolved by the host. */
+  hour12: boolean;
   onOpenChange: (open: boolean) => void;
   triggerRef: MutableRefObject<HTMLButtonElement | null>;
 }) {
@@ -30,7 +33,7 @@ export default function Manage({
           <div className="flex flex-col gap-6">
             <Connections access={access} />
             <Sources access={access} />
-            <Letters access={access} />
+            <Letters access={access} hour12={hour12} />
           </div>
         }
       />
