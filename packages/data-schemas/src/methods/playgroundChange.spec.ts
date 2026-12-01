@@ -202,9 +202,13 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
     });
     const conversation =
       await mongoose.models.Conversation.findOne(scope).select('+playgroundReceipt');
-    expect(Object.keys(conversation.playgroundReceipt.toObject()).sort()).toEqual([
+    const receipt = conversation.playgroundReceipt.toObject();
+    expect(receipt.digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(receipt)).not.toContain(input.text);
+    expect(Object.keys(receipt).sort()).toEqual([
       'action',
       'base',
+      'digest',
       'messageId',
       'requestId',
       'target',
