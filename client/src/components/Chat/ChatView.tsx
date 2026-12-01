@@ -28,7 +28,6 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
 import PlaygroundHost from './Playground/Host';
-import PlaygroundBar from './Playground/Bar';
 import useTarget from '~/hooks/Chat/target';
 import { useAddedResponse } from '~/hooks';
 import Presentation from './Presentation';
@@ -139,7 +138,6 @@ function ChatViewScreen({
         /* Typing a first message is the cue that the list is next. */
         <div className="contents" onFocusCapture={warmMessages}>
           {!isLanding && <Watching conversationId={conversationId} isSubmitting={isSubmitting} />}
-          {index === 0 && !isLanding && <PlaygroundBar conversationId={conversationId} />}
           <ChatForm
             index={index}
             routePending={routePending}

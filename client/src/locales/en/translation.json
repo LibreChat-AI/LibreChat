@@ -189,6 +189,8 @@
   "com_ui_channels_activate": "Activate channel",
   "com_ui_channels_list_error": "Couldn't load channels.",
   "com_ui_channels_add": "Add channel",
+  "com_ui_close_added_conversation": "Close added conversation",
+  "com_ui_playground_placeholder": "Edit or insert messages above. Exit playground to chat.",
   "com_ui_playground": "Playground mode",
   "com_ui_playground_anchor_removed": "The message this was attached to was removed.",
   "com_ui_playground_assistants": "Playground mode is unavailable in Assistants conversations.",

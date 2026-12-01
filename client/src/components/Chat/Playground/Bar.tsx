@@ -1,10 +1,11 @@
 import { memo, useCallback } from 'react';
+import { FlaskConical } from 'lucide-react';
 import { useAtom, useStore, useSetAtom } from 'jotai';
 import { useBlocker, useBeforeUnload } from 'react-router-dom';
-import { Alert, Button, OGDialog, OGDialogTemplate, useLocalize } from '@librechat/client';
+import { Button, OGDialog, OGDialogTemplate, useLocalize } from '@librechat/client';
 import { playgroundSession, exitPlayground, hasUnsavedChanges } from './state';
 import { playgroundReason, usePlaygroundState } from './usePlayground';
-import Reveal from './Reveal';
+import HeaderChip from '../Input/HeaderChip';
 
 function Bar({ conversationId }: { conversationId?: string | null }) {
   const localize = useLocalize();
@@ -14,31 +15,19 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
   const { data, isError, refetch } = usePlaygroundState(conversationId, open);
   return (
     <>
-      <Reveal>
-        {open ? (
-          <Alert role="status" variant="neutral" icon={false}>
-            <div className="flex items-center justify-between gap-2">
-              {data?.reason
-                ? localize(playgroundReason(data.reason))
-                : localize('com_ui_playground')}
-              {(isError || data?.reason === 'conversation_busy') && (
-                <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
-                  {localize('com_ui_retry')}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={session?.saving}
-                onClick={exit}
-              >
-                {localize('com_ui_playground_exit')}
-              </Button>
-            </div>
-          </Alert>
-        ) : null}
-      </Reveal>
+      <HeaderChip
+        icon={<FlaskConical size={18} aria-hidden="true" />}
+        label={localize('com_ui_playground')}
+        closeLabel={localize('com_ui_playground_exit')}
+        disabled={session?.saving}
+        onClose={exit}
+      />
+      {data?.reason && <p role="status">{localize(playgroundReason(data.reason))}</p>}
+      {(isError || data?.reason === 'conversation_busy') && (
+        <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
+          {localize('com_ui_retry')}
+        </Button>
+      )}
       {open && (session.saving || hasUnsavedChanges(session)) && <Discard />}
     </>
   );

@@ -73,6 +73,7 @@ import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import PlaygroundChip from '../Playground/Bar';
 import TextareaHeader from './TextareaHeader';
 import { composerTextareaId } from '~/common';
 import AutoPlayAudio from './AutoPlayAudio';
@@ -492,7 +493,8 @@ const ChatForm = memo(function ChatForm({
     submitButtonRef,
     setIsScrollable,
     /* Only picks the missing-key placeholder; preparation and answer holds live on the textarea. */
-    disabled: disableInputs,
+    disabled: !!requiresKey,
+    playground,
     // The composer IS the free-form answer box while a question pause is live.
     placeholder: composerReserved ? answerPlaceholder : placeholder,
     // Enter stays live during a run when it can steer/queue instead of send.
@@ -832,7 +834,9 @@ const ChatForm = memo(function ChatForm({
         />
       }
     >
-      <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo} />
+      <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo}>
+        {playground && <PlaygroundChip conversationId={conversationId} />}
+      </TextareaHeader>
       <Tray
         items={composerItems}
         focusComposer={focusTextArea}
