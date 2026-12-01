@@ -50,7 +50,7 @@ export function playgroundHistory(
       return false;
     }
     if (turn.action === 'insert') {
-      await Conversation.updateOne(
+      const attached = await Conversation.updateOne(
         {
           ...scope,
           messageHistoryRevision: operation,
@@ -59,6 +59,10 @@ export function playgroundHistory(
         { $addToSet: { messages: turn.rowId } },
         { timestamps: false },
       );
+      if (!attached.matchedCount && !(await Conversation.exists(scope))) {
+        await Message.deleteOne({ ...scope, _id: turn.rowId, playgroundOrigin: true });
+        return false;
+      }
     }
     await stage.expire(scope, operation);
     return true;
@@ -225,8 +229,10 @@ export function playgroundHistory(
       recover(scope, ticket.operation, published),
     );
     await stage.visitOrphans(limit, async (scope, operation, turn) => {
-      if (await Conversation.exists({ ...scope, 'playgroundPublication.operation': operation }))
-        return false;
+      const conversation = await state(scope);
+      if (conversation?.playgroundPublication?.operation === operation) return false;
+      if (!conversation && turn.action === 'insert')
+        await Message.deleteOne({ ...scope, _id: turn.rowId, playgroundOrigin: true });
       await rows.abandon(scope, operation, turn);
       return true;
     });
