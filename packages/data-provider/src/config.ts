@@ -1440,6 +1440,7 @@ export const sharedSlackGatewayWirePolicySchema = sharedSlackGatewayPolicySchema
 export const discordChannelConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
+    applicationClaimTtlMs: z.number().int().min(1000).max(3_600_000).default(60_000),
     gateway: z
       .object({ enabled: z.boolean().default(false) })
       .strict()

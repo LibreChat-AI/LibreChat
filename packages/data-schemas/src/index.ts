@@ -22,6 +22,7 @@ export type { GenerationFenceStorage } from './methods/generationFence';
 export { startPlaygroundRepair } from './methods/playgroundRepair';
 export { playgroundHistory, PlaygroundHistoryBusy } from './methods/playgroundHistory';
 export type { PlaygroundHistory } from './methods/playgroundHistory';
+export { createDiscordApplicationStorage } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
