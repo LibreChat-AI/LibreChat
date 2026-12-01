@@ -38,7 +38,6 @@ export function usePlayground(conversationId: string, offered: boolean, open: bo
 }
 
 const reasons = new Map<string, TranslationKeys>([
-  ['playground_shared', 'com_ui_playground_shared'],
   ['playground_stale', 'com_ui_playground_stale'],
   ['conversation_busy', 'com_ui_playground_busy'],
   ['compaction_history_locked', 'com_ui_playground_compacted'],

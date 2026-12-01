@@ -198,7 +198,6 @@
   "com_ui_playground_exit": "Exit playground",
   "com_ui_playground_insert": "Insert message",
   "com_ui_playground_refresh": "Message saved. Reload the conversation to see the change.",
-  "com_ui_playground_shared": "To edit this message, first remove it from existing shared links.",
   "com_ui_playground_stale": "The conversation changed. Review the current branch and try again.",
   "com_ui_pr_account_checking": "Checking connection",
   "com_ui_pr_account_connect": "Connect",
