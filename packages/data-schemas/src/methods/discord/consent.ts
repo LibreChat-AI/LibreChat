@@ -162,7 +162,13 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               expiresAt,
               revision: randomUUID(),
             },
-            $unset: { userId: '', label: '', confirmationHash: '', confirmedBy: '' },
+            $unset: {
+              userId: '',
+              label: '',
+              confirmationHash: '',
+              confirmedBy: '',
+              acceptedFrom: '',
+            },
           },
           { returnDocument: 'after', writeConcern: majority },
         )
@@ -198,7 +204,23 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           { returnDocument: 'after', writeConcern: majority },
         )
         .lean();
-      if (!stage) return null;
+      if (!stage) {
+        const accepted = await model
+          .findOne({
+            ...scope(),
+            ticketHash: key.ticketHash,
+            acceptedFrom: key.revision,
+            userId: input.userId,
+            confirmationHash,
+            state: 'accepted',
+            $expr: live,
+          })
+          .read('primary')
+          .lean();
+        return accepted && (await active(db, input.userId, tenant())) && (await permitted(accepted))
+          ? accepted
+          : null;
+      }
       const staged = { ...key, state: 'staged', userId: input.userId };
       const release = () =>
         model.updateOne(
@@ -211,7 +233,15 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           return await model
             .findOneAndUpdate(
               { ...staged, $expr: live },
-              { $set: { state: 'accepted', label, confirmationHash, revision: randomUUID() } },
+              {
+                $set: {
+                  state: 'accepted',
+                  label,
+                  confirmationHash,
+                  acceptedFrom: key.revision,
+                  revision: randomUUID(),
+                },
+              },
               { returnDocument: 'after', writeConcern: majority },
             )
             .lean();
@@ -268,7 +298,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         { ...scope(), linkId: z.uuid().parse(linkId), userId, revision: z.uuid().parse(revision) },
         {
           $set: { state: 'revoked', revision: randomUUID() },
-          $unset: { confirmationHash: '', confirmedBy: '', label: '' },
+          $unset: { confirmationHash: '', confirmedBy: '', acceptedFrom: '', label: '' },
         },
         { writeConcern: majority },
       );

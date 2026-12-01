@@ -21,6 +21,7 @@ export interface ConsentRecord {
   ticketHash: string;
   confirmationHash?: string;
   issuedBy: string;
+  acceptedFrom?: string;
   confirmedBy?: string;
   expiresAt: Date;
 }
@@ -51,6 +52,7 @@ export function createConsentModel(db: typeof import('mongoose')): Model<Consent
     ticketHash: { type: String, required: true },
     confirmationHash: String,
     issuedBy: { type: String, required: true },
+    acceptedFrom: String,
     confirmedBy: String,
     expiresAt: { type: Date, required: true },
   });
