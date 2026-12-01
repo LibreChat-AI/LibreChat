@@ -41,7 +41,6 @@ import MessageUsage from '~/components/Chat/Input/TokenUsage/Turn';
 import { useAssistantsMapContext } from './AssistantsMapContext';
 import Wakeup from '~/components/Chat/Messages/Content/Wakeup';
 import { useFileMapContext } from '~/Providers/FileMapContext';
-import Files from '~/components/Chat/Messages/Content/Files';
 import { useScreenshot } from '~/hooks/ScreenshotContext';
 import { useAgentsMapContext } from './AgentsMapContext';
 import useClockFormat from '~/hooks/useClockFormat';
@@ -168,7 +167,6 @@ function useEndpointsConfig() {
 export const appMessagesHost: MessagesHost = {
   renderDeleteDialog: (props) => <DeleteDialog {...props} />,
   useHour12: useClockFormat,
-  renderFiles: (message) => <Files message={message} />,
   useForkPreferences: useAppForkPreferences,
   useForkConversation: useAppForkConversation,
   useMessageCopy: useAppMessageCopy,

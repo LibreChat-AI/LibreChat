@@ -224,8 +224,12 @@ export interface MessagesHost {
   }) => ReactNode;
   /** The viewer's clock preference as `hour12`; `undefined` follows the locale's convention. */
   useHour12: () => boolean | undefined;
-  /** Renders the files attached to a user message, above its text. */
-  renderFiles: (message: TMessage) => ReactNode;
+  /**
+   * Renders the files attached to a user message, above its text, for a host with a renderer of
+   * its own. Without it a row draws the package's `MessageFiles`: images inline, other files as
+   * cards that open the parts host's `renderFilePreview`.
+   */
+  renderFiles?: (message: TMessage) => ReactNode;
   /** The viewer's fork defaults. */
   useForkPreferences: () => ForkPreferences;
   /** Forks a conversation and opens the copy; `null` where forking is unavailable. */
@@ -352,7 +356,6 @@ const noMessages = (): TMessage[] | undefined => undefined;
  *  no forking, no copying, no thread, no queued turn, no read-aloud, no read state. */
 const fallbackHost: MessagesHost = {
   useHour12: () => undefined,
-  renderFiles: () => null,
   useForkPreferences: () => fallbackForkPreferences,
   useForkConversation: () => null,
   useMessageCopy: () => fallbackMessageCopy,

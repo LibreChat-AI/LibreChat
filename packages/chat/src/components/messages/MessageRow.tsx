@@ -14,6 +14,7 @@ import MessageTimestamp from './MessageTimestamp';
 import { getMessageRowWidthClass } from './width';
 import { NAV_CLEARANCE } from '../parts/rows';
 import HeaderLabel from './HeaderLabel';
+import MessageFiles from './Files';
 
 type MessageRowProps = {
   id?: string;
@@ -210,7 +211,7 @@ export default function MessageRow({
               data-testid="message-attachments"
               className="flex max-w-full flex-col items-end gap-3 pb-2"
             >
-              {renderFiles(message)}
+              {renderFiles ? renderFiles(message) : <MessageFiles files={message.files} />}
             </div>
           )}
           {hasBody && (
