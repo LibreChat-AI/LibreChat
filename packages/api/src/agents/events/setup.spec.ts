@@ -2,7 +2,13 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { Permissions, PermissionTypes } from 'librechat-data-provider';
+import {
+  Permissions,
+  ResourceType,
+  AccessRoleIds,
+  PrincipalType,
+  PermissionTypes,
+} from 'librechat-data-provider';
 import {
   logger,
   tenantStorage,
@@ -14,7 +20,9 @@ import {
 import type { Subscriptions, Connections, Watches, IUser } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { Connection } from 'librechat-data-provider';
+import type { ConnectionSharing, ConnectionSharingDeps } from './sharing';
 import type { SetupDeps } from './setup';
+import { createConnectionSharing } from './sharing';
 import { createSetupHandlers } from './setup';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
@@ -31,6 +39,53 @@ let subscriptions: Subscriptions;
 let watches: Watches;
 let held: Set<string>;
 let has: jest.MockedFunction<SetupDeps['has']>;
+/** An ACL held in memory, over the real adoption marks of the connection store. */
+let entries: Array<{ type: PrincipalType; id: string | null; resource: string; bits: number }>;
+let sharing: ConnectionSharing;
+
+function share(): ConnectionSharing {
+  const roles: Record<string, { _id: string; permBits: number }> = {
+    [AccessRoleIds.EVENT_CONNECTION_OWNER]: { _id: 'owner-role', permBits: 15 },
+    [AccessRoleIds.EVENT_CONNECTION_VIEWER]: { _id: 'viewer-role', permBits: 1 },
+  };
+  const deps: ConnectionSharingDeps = {
+    findRoleByIdentifier: async (id: string) =>
+      roles[id] ? { ...roles[id], resourceType: ResourceType.EVENT_CONNECTION } : null,
+    grantPermission: async (type, id, _resourceType, resource, bits) => {
+      const entry = { type, id, resource: String(resource), bits };
+      const at = entries.findIndex(
+        (e) => e.type === type && e.id === id && e.resource === entry.resource,
+      );
+      if (at >= 0) entries[at] = entry;
+      else entries.push(entry);
+      return entry;
+    },
+    checkPermission: async ({ userId, resourceId, requiredPermission }) =>
+      entries.some(
+        (e) =>
+          e.resource === String(resourceId) &&
+          (e.type === PrincipalType.PUBLIC || e.id === userId) &&
+          (e.bits & requiredPermission) === requiredPermission,
+      ),
+    // The connection bypass is `manage:events`, read from the same grants the route reads.
+    hasCapability: async (_user, capability) => held.has(capability),
+    unowned: (ids) => connections.unowned(ids),
+    claim: (id) => connections.claim(id),
+    adopted: (id) => connections.adopted(id),
+    release: (id) => connections.release(id),
+    removeAllPermissions: async () => undefined,
+    owners: async () => new Map(),
+  } as ConnectionSharingDeps;
+  return createConnectionSharing(deps);
+}
+
+/** Leaves the connection shared with its owner alone, as an owner narrowing a share does. */
+async function narrow(connection: Connection): Promise<void> {
+  await sharing.usable(connection, { id: OWNER, role: 'OPS', tenantId: TENANT });
+  entries = entries.filter(
+    (e) => !(e.resource === connection.resourceId && e.type === PrincipalType.PUBLIC),
+  );
+}
 
 const as = <T>(tenantId: string, fn: () => Promise<T>): Promise<T> =>
   tenantStorage.run({ tenantId }, fn);
@@ -91,6 +146,7 @@ function build(
     connections,
     subscriptions,
     watches,
+    usable: (connection, user) => sharing.usable(connection, user),
     now: () => NOW,
     ...(eventsUse != null && {
       getRoleByName: async () =>
@@ -137,6 +193,8 @@ beforeEach(async () => {
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   held = new Set();
   has = jest.fn(async (_user, capability) => held.has(capability));
+  entries = [];
+  sharing = share();
 });
 
 describe('access', () => {
@@ -231,6 +289,69 @@ describe('usage', () => {
     expect(res.body).toEqual({ error: 'Connection not found', code: 'CONNECTION_NOT_FOUND' });
     expect(count).not.toHaveBeenCalled();
     count.mockRestore();
+  });
+
+  describe('held to who the connection is shared with', () => {
+    const reader = { id: OTHER, role: 'OPS', tenantId: TENANT };
+
+    it('answers a connection not shared with the caller exactly as one that does not exist', async () => {
+      const connection = await bound('4400');
+      await subscribed(connection.id);
+      await watching(connection.id, 'convo_1');
+      await narrow(connection);
+      const count = jest.spyOn(subscriptions, 'count');
+
+      const hidden = await request(build(reader)).get(`/connections/${connection.id}/usage`);
+      const absent = await request(build(reader)).get(
+        '/connections/conn_00000000-0000-4000-8000-000000000000/usage',
+      );
+
+      expect(hidden.status).toBe(404);
+      expect(hidden.body).toEqual({ error: 'Connection not found', code: 'CONNECTION_NOT_FOUND' });
+      expect(absent.status).toBe(hidden.status);
+      expect(absent.body).toEqual(hidden.body);
+      expect(count).not.toHaveBeenCalled();
+      count.mockRestore();
+    });
+
+    it('counts for a reader the connection is shared with', async () => {
+      const connection = await bound('4400');
+      await subscribed(connection.id);
+      await narrow(connection);
+      entries.push({
+        type: PrincipalType.USER,
+        id: OTHER,
+        resource: connection.resourceId as string,
+        bits: 1,
+      });
+
+      const res = await request(build(reader)).get(`/connections/${connection.id}/usage`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ subscriptions: 1, watches: 0 });
+    });
+
+    it('counts any connection in the tenant for a holder of manage:events', async () => {
+      const connection = await bound('4400');
+      await subscribed(connection.id);
+      await narrow(connection);
+      held.add(SystemCapabilities.MANAGE_EVENTS);
+
+      const res = await request(build(reader)).get(`/connections/${connection.id}/usage`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ subscriptions: 1, watches: 0 });
+    });
+
+    it("does not find another tenant's connection for a holder of manage:events", async () => {
+      const theirs = await bound('4400', STRANGER);
+      held.add(SystemCapabilities.MANAGE_EVENTS);
+
+      const res = await request(build(reader)).get(`/connections/${theirs.id}/usage`);
+
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe('CONNECTION_NOT_FOUND');
+    });
   });
 
   it.each(['conn_1', 'x', `${'conn_'}${'a'.repeat(200)}`])(

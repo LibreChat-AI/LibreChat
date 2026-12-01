@@ -5,6 +5,7 @@ import type { ConnectionUsage, EventSetupAccess } from 'librechat-data-provider'
 import type { NextFunction, Response } from 'express';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { ConnectionSharing } from './sharing';
 import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
@@ -27,6 +28,11 @@ export interface SetupDeps {
   connections: Pick<Connections, 'get'>;
   subscriptions: Pick<Subscriptions, 'count'>;
   watches: Pick<Watches, 'count'>;
+  /**
+   * Whether the caller may use a connection: it is shared with them, or they hold
+   * `manage:events`. A connection that is not answers as one that does not exist.
+   */
+  usable: ConnectionSharing['usable'];
   /**
    * A role's permissions, for the agent events permission: whoever holds it lists the
    * connections and sources shared with them. Absent, only the grants list them.
@@ -115,7 +121,8 @@ export function createSetupHandlers(deps: SetupDeps): {
   }
 
   async function usage(req: ServerRequest, res: Response): Promise<Response> {
-    if (caller(req) == null) {
+    const user = caller(req);
+    if (user == null) {
       return res.status(401).json({ error: 'Authentication required' });
     }
     const { id = '' } = req.params as { id?: string };
@@ -125,7 +132,14 @@ export function createSetupHandlers(deps: SetupDeps): {
         .json({ error: 'Invalid connection id', code: ConnectionError.invalid });
     }
     try {
-      const connection = await deps.connections.get(id);
+      const found = await deps.connections.get(id);
+      // What a connection is used by is told only to whoever may use it: one not shared with
+      // the caller answers exactly as one that does not exist, so neither is given away.
+      const connection =
+        found != null &&
+        (await deps.usable(found, { id: user.id, role: user.role, tenantId: user.tenantId }))
+          ? found
+          : null;
       if (connection == null) {
         return res
           .status(404)
