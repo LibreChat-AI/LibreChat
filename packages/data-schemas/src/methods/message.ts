@@ -5198,7 +5198,7 @@ export function createMessageMethods(
     return deps.readPlaygroundHistory(
       { user: filter.user, conversationId: filter.conversationId },
       load,
-      options,
+      options ?? {},
     );
   }
 
