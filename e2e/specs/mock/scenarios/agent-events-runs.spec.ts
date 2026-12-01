@@ -232,10 +232,14 @@ test.describe('agent events that start runs', () => {
     )[0];
 
     await page.goto(`/c/${encodeURIComponent(started)}`);
+    /** The fake model echoes the token after its marker, so the run itself was given the values. */
     await expect(page.getByText(`E2E reply ${REPO}#51`, { exact: true })).toBeVisible();
-    /** The turn keeps the instructions the agent was given: values in, an unknown name as written. */
+    /** The turn keeps the instructions the agent was given, folded in its event card: values
+     *  in, an unknown name as written. */
+    const card = page.getByTestId('event-turn');
+    await card.getByRole('button', { name: 'Instructions sent to the agent' }).click();
     await expect(
-      page.getByText(
+      card.getByText(
         `E2E_REPLY:${REPO}#51 by example-reviewer (changes_requested), see {{ticket}}.`,
         { exact: true },
       ),
