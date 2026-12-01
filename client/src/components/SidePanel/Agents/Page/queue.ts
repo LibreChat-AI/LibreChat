@@ -10,21 +10,32 @@ import type { FieldValues, UseFormWatch } from 'react-hook-form';
 export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch<T>) {
   const action = useRef<((agentId: string) => void) | null>(null);
   const edited = useRef(false);
-  /** Set once the save's own response arrives: what it writes back from then on is not an edit. */
+  /** Set once the save's own response arrives, after which it clears the avatar fields. */
   const landed = useRef(false);
 
-  /* Typing reports a `change` and counts until the action runs, through any upload the save
-     still waits on. A dialog that adds or removes a tool or skill writes with `setValue`,
-     which looks like the save's own write-backs, so such writes count only until it lands.
-     A reset names no field. */
+  /** True for the rest of the tick a reset runs in: the merge that follows a reset writes
+   *  the stored tools back with `setValue`, and that is the save's write, not an edit. */
+  const resetting = useRef(false);
+
+  /* Every update to a named field counts until the action runs, typed or written by a dialog
+     that adds or removes a tool or skill. The save writes back too, and only in two ways: a
+     reset, with what follows it in the same tick, and the avatar fields it clears. */
   useEffect(() => {
-    const subscription = watch((_values, { name, type }) => {
-      if (name == null || action.current == null) {
+    const subscription = watch((_values, { name }) => {
+      if (action.current == null) {
         return;
       }
-      if (type === 'change' || !landed.current) {
-        edited.current = true;
+      if (name == null) {
+        resetting.current = true;
+        queueMicrotask(() => {
+          resetting.current = false;
+        });
+        return;
       }
+      if (resetting.current || (landed.current && name.startsWith('avatar_'))) {
+        return;
+      }
+      edited.current = true;
     });
     return () => subscription.unsubscribe();
   }, [watch]);

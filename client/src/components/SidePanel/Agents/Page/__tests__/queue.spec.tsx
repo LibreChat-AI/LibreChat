@@ -43,8 +43,8 @@ describe('useQueuedSave', () => {
     act(() => result.current.queued.queue(action));
     act(() => {
       result.current.queued.land();
-      result.current.methods.setValue('name', 'Stored');
       result.current.methods.reset({ name: 'Stored' }, { keepDirtyValues: true });
+      result.current.methods.setValue('name', 'Stored');
     });
     act(() => result.current.queued.run('agent_1'));
     expect(action).toHaveBeenCalledWith('agent_1');
@@ -72,6 +72,33 @@ describe('useQueuedSave', () => {
     });
     act(() => result.current.queued.run('agent_1'));
     expect(action).not.toHaveBeenCalled();
+  });
+
+  it('counts a dialog write after the save landed, but not the merge that follows a reset', async () => {
+    const { result } = setup();
+    const merged = jest.fn();
+    act(() => result.current.queued.queue(merged));
+    act(() => {
+      result.current.queued.land();
+      result.current.methods.reset({ name: 'Stored' }, { keepDirtyValues: true });
+      result.current.methods.setValue('name', 'Merged', { shouldDirty: true });
+      result.current.methods.setValue('avatar_action' as 'name', '', { shouldDirty: false });
+    });
+    act(() => result.current.queued.run('agent_1'));
+    expect(merged).toHaveBeenCalledWith('agent_1');
+    /* The reset's tick ends before anyone can open a dialog. */
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const later = jest.fn();
+    act(() => result.current.queued.queue(later));
+    act(() => result.current.queued.land());
+    act(() => {
+      result.current.methods.setValue('name', 'Tool removed', { shouldDirty: true });
+    });
+    act(() => result.current.queued.run('agent_1'));
+    expect(later).not.toHaveBeenCalled();
   });
 
   it('runs nothing once dropped, and an edit before queuing does not block a later save', async () => {
