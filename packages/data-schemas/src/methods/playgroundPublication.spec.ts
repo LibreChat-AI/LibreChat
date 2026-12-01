@@ -269,6 +269,48 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     }
   });
 
+  it('revalidates a direct child read when a published insertion finishes during its first lookup', async () => {
+    await Message.create({ ...scope, messageId: 'parent' });
+    await Message.create({ ...scope, messageId: 'child', parentMessageId: 'parent' });
+    const turn = {
+      action: 'insert' as const,
+      target: 'parent',
+      requestId: 'direct',
+      base: null,
+      messageId: 'manual',
+      rowId: new instance.Types.ObjectId(),
+      role: 'user' as const,
+      text: 'inserted',
+      tokenCount: 1,
+    };
+    const operation = await staging.prepare(scope, turn);
+    const ticket = await writer.claim(scope, null, operation);
+    if (!ticket) throw new Error('Expected publication lease');
+    await staging.retain(scope, operation, ticket.owner);
+    await rows.reserve(
+      scope,
+      operation,
+      turn,
+      ticket.sequence,
+      new Date(Date.now() + LEASE_TTL_MS),
+    );
+    await rows.pin(operation, turn);
+    await writer.publish(scope, ticket, null);
+    const identity = { user: scope.user, messageId: 'child' };
+    const load = () => Message.findOne(identity).lean().exec();
+    const first = await load();
+    expect(first?.parentMessageId).toBe('parent');
+    const pending = history.readMessage(
+      identity,
+      jest.fn(load).mockImplementationOnce(async () => {
+        await rows.materialize(scope, operation, turn);
+        await writer.release(scope, ticket, true);
+        return first;
+      }),
+    );
+    expect((await pending)?.parentMessageId).toBe('manual');
+  });
+
   it('counts message and ownership queries against the ordinary reader', async () => {
     await Message.create({ ...scope, messageId: 'parent' });
     const baseline = createMessageMethods(instance);
