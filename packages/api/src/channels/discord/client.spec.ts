@@ -205,6 +205,7 @@ it('ignores a forged callback guild hint and returns only verified metadata', as
     redirect_uri: configuration.redirectUri,
   });
   expect(fetchProvider.mock.calls.every(([, init]) => init.redirect === 'error')).toBe(true);
+  expect(fetchProvider.mock.calls.every(([, init]) => init.cache === 'no-store')).toBe(true);
 });
 
 it.each([

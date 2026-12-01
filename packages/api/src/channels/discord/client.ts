@@ -175,6 +175,7 @@ export function createDiscordProviderClient(deps: {
     async function read(): Promise<unknown> {
       const response = await deps.fetch(`${api}${path}`, {
         ...init,
+        cache: 'no-store',
         redirect: 'error',
         signal: controller.signal,
       });
