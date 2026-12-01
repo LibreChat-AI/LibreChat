@@ -228,16 +228,18 @@ const RUNTIME_FAULTS = [TypeError, RangeError, ReferenceError];
 const TRANSPORT_MESSAGES = new Set(['fetch failed', 'terminated']);
 
 /**
- * Whether a failed model call broke in our own code rather than at the provider: a runtime fault
- * with no HTTP status and no transport cause, such as a parser reading a field the response
- * omitted. The provider never refused anything, so nothing the request carried is to blame.
+ * The runtime fault class a failed model call broke with in our own code rather than at the
+ * provider, or `undefined`: a `TypeError`, `RangeError` or `ReferenceError` with no HTTP status and
+ * no transport cause, such as a parser reading a field the response omitted. The provider never
+ * refused anything, so nothing the request carried is to blame.
  */
-export function isInternalModelFault(error: unknown, status?: number): boolean {
+export function getInternalModelFault(error: unknown, status?: number): string | undefined {
   if (status != null || error == null || typeof error !== 'object') {
-    return false;
+    return undefined;
   }
-  if (!RUNTIME_FAULTS.some((Fault) => error instanceof Fault)) {
-    return false;
+  const fault = RUNTIME_FAULTS.find((Fault) => error instanceof Fault);
+  if (fault == null) {
+    return undefined;
   }
   let current: unknown = error;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && current != null; depth++) {
@@ -246,14 +248,56 @@ export function isInternalModelFault(error: unknown, status?: number): boolean {
     }
     const message = readErrorProperty(current, 'message');
     if (typeof message === 'string' && TRANSPORT_MESSAGES.has(message)) {
-      return false;
+      return undefined;
     }
     if (typeof readErrorProperty(current, 'code') === 'string') {
-      return false;
+      return undefined;
     }
     current = readErrorProperty(current, 'cause');
   }
-  return true;
+  return fault.name;
+}
+
+export function isInternalModelFault(error: unknown, status?: number): boolean {
+  return getInternalModelFault(error, status) != null;
+}
+
+const MAX_STACK_FRAMES = 8;
+const MAX_FRAME_CHARS = 240;
+
+/**
+ * The call sites of a stack trace without its message line. A runtime fault's message can quote a
+ * value it was handed (V8's "Cannot create property 'x' on string '…'"), but its frames name only
+ * code locations, so they are what a log may keep to find the line that broke. V8 writes the stack
+ * as `Name: message` and then the frames; the header is cut by its exact text, since a message can
+ * span lines, and a stack that does not begin with it was rewritten and yields nothing.
+ */
+export function getStackFrames(error: unknown): string[] {
+  if (error == null || typeof error !== 'object') {
+    return [];
+  }
+  const stack = readErrorProperty(error, 'stack');
+  const name = readErrorProperty(error, 'name');
+  const message = readErrorProperty(error, 'message');
+  if (typeof stack !== 'string' || typeof name !== 'string' || typeof message !== 'string') {
+    return [];
+  }
+  const header = message === '' ? name : `${name}: ${message}`;
+  if (!stack.startsWith(header)) {
+    return [];
+  }
+  const frames: string[] = [];
+  for (const line of stack.slice(header.length).split('\n')) {
+    const frame = line.trim();
+    if (!frame.startsWith('at ')) {
+      continue;
+    }
+    frames.push(frame.slice(0, MAX_FRAME_CHARS));
+    if (frames.length === MAX_STACK_FRAMES) {
+      break;
+    }
+  }
+  return frames;
 }
 
 /**
