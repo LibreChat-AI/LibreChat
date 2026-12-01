@@ -42,11 +42,7 @@ jest.mock('@librechat/api', () =>
 );
 jest.mock('@librechat/data-schemas', () => require(MOCKS).dataSchemas());
 jest.mock('librechat-data-provider', () => require(MOCKS).dataProvider());
-jest.mock('~/models', () => ({
-  ...require(MOCKS).sharedModels(),
-  getConvoForDisplay: jest.fn(),
-  getConvosQueried: jest.fn(),
-}));
+jest.mock('~/models', () => ({ ...require(MOCKS).sharedModels(), getConvoForDisplay: jest.fn() }));
 jest.mock('~/server/services/Config', () => require(MOCKS).appConfig());
 jest.mock('~/server/middleware/requireJwtAuth', () => require(MOCKS).requireJwtAuth());
 jest.mock('~/server/middleware', () => require(MOCKS).middlewarePassthrough());
@@ -74,7 +70,6 @@ describe('Convos Routes', () => {
     deleteMessages,
     getConvo,
     getConvoForDisplay,
-    getConvosQueried,
     saveConvo,
     markConvoSeen,
     markConvoUnread,
@@ -215,36 +210,6 @@ describe('Convos Routes', () => {
     expect(crafted.status).toBe(400);
     expect(crafted.body).toEqual({ error: 'Invalid subagent control request' });
     expect(moderateText).not.toHaveBeenCalled();
-  });
-
-  describe('GET /saved', () => {
-    it('answers which conversations are saved, an unwritten one absent, without reaching the by-id route', async () => {
-      getConvosQueried.mockResolvedValue({
-        conversations: [{ conversationId: 'saved-1', isShared: true, title: 'Not sent' }],
-      });
-
-      const response = await request(app).get('/api/convos/saved?ids=saved-1,unwritten-1');
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        conversations: [{ conversationId: 'saved-1', isShared: true }],
-      });
-      expect(getConvosQueried).toHaveBeenCalledWith(
-        'test-user-123',
-        [{ conversationId: 'saved-1' }, { conversationId: 'unwritten-1' }],
-        null,
-        2,
-      );
-      expect(getConvoForDisplay).not.toHaveBeenCalled();
-    });
-
-    it('refuses malformed ids with 400', async () => {
-      const response = await request(app).get('/api/convos/saved?ids=../x');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toEqual({ code: 'invalid_ids' });
-      expect(getConvosQueried).not.toHaveBeenCalled();
-    });
   });
 
   describe('GET /:conversationId', () => {

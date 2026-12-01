@@ -43,7 +43,6 @@ const {
   createFileExclusionHandler,
   createFileExclusionReadHandler,
   createGetConversationHandler,
-  createSavedConversationsHandler,
   createSavedSpecTargetResolver,
   resolveImportMaxFileSize,
   restoreTenantContextFromReq,
@@ -346,11 +345,6 @@ router.get(
   childThreadToolCallPartHandler,
 );
 router.get('/:parentConversationId/subagents/:threadId', subagentThreadViewHandler);
-
-router.get(
-  '/saved',
-  createSavedConversationsHandler({ getConvosQueried: db.getConvosQueried, logger }),
-);
 
 router.get(
   '/:conversationId',

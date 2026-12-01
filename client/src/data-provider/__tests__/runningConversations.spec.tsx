@@ -2,7 +2,7 @@ import { RecoilRoot } from 'recoil';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { QueryKeys, dataService, setTokenHeader } from 'librechat-data-provider';
-import type { TConversation, TSavedConversationsResponse } from 'librechat-data-provider';
+import type { TConversation, TSharedLinkGetResponse } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
   findConvoInAllQueries,
@@ -18,14 +18,24 @@ import {
 import { useAssignConversationToProjectMutation } from '../Projects/mutations';
 import { useRunningConversationsQuery } from '../queries';
 
+/** One server record, asked for by navigation (`getConversationById`) and by the Running rows
+ *  (`getConversationIfFound`, which reads nothing to show as `null`). */
+const mockGetConversation = jest.fn();
+/** Which lookup asked: only the no-404 one may be used for a chat that may not be written. */
+const mockAskedIfFound = jest.fn();
+
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
     ...actual,
     dataService: {
       ...actual.dataService,
-      getConversationById: jest.fn(),
-      getSavedConversations: jest.fn(),
+      getConversationById: (...args: unknown[]) => mockGetConversation(...args),
+      getConversationIfFound: (...args: unknown[]) => {
+        mockAskedIfFound(...args);
+        return mockGetConversation(...args);
+      },
+      getSharedLink: jest.fn(),
       assignConversationToProject: jest.fn(),
       archiveAllConversations: jest.fn(),
       updateConversation: jest.fn(),
@@ -34,19 +44,12 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 
-const getConversationById = dataService.getConversationById as jest.MockedFunction<
-  typeof dataService.getConversationById
+const getConversationById = mockGetConversation as jest.MockedFunction<
+  typeof dataService.getConversationIfFound
 >;
-const getSavedConversations = dataService.getSavedConversations as jest.MockedFunction<
-  typeof dataService.getSavedConversations
+const getSharedLink = dataService.getSharedLink as jest.MockedFunction<
+  typeof dataService.getSharedLink
 >;
-
-/** The saved check's answer: every asked-for id saved, with the given shared flag. */
-const savedAll =
-  (isShared = false) =>
-  async (ids: readonly string[]): Promise<TSavedConversationsResponse> => ({
-    conversations: ids.map((conversationId) => ({ conversationId, isShared })),
-  });
 
 const record = (overrides: Partial<TConversation> = {}): TConversation =>
   ({
@@ -79,7 +82,7 @@ describe('useRunningConversationsQuery', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    getSavedConversations.mockImplementation(savedAll());
+    getSharedLink.mockResolvedValue({ shareId: null, success: true } as TSharedLinkGetResponse);
   });
 
   afterEach(() => {
@@ -89,7 +92,10 @@ describe('useRunningConversationsQuery', () => {
 
   it('returns the record with its shared-link state and seeds an empty conversation cache', async () => {
     getConversationById.mockResolvedValue(record());
-    getSavedConversations.mockImplementation(savedAll(true));
+    getSharedLink.mockResolvedValue({
+      shareId: 'share-1',
+      success: true,
+    } as TSharedLinkGetResponse);
 
     const { result } = renderHook(() => useRunningConversationsQuery(['c1']), { wrapper });
 
@@ -155,32 +161,30 @@ describe('useRunningConversationsQuery', () => {
     expect(queryClient.getQueryData([QueryKeys.conversation, 'c1'])).toBe(cached);
   });
 
-  it('asks again within seconds for a record that is not written yet, never by id until it is', async () => {
-    getSavedConversations.mockResolvedValueOnce({ conversations: [] });
-    getConversationById.mockResolvedValue(record());
+  it('reads an unwritten chat, answered without a 404, as absent and asks again', async () => {
+    getConversationById.mockResolvedValueOnce(null).mockResolvedValue(record());
 
     const { result } = renderHook(() => useRunningConversationsQuery(['c1']), { wrapper });
 
-    await waitFor(() => expect(getSavedConversations).toHaveBeenCalledTimes(1));
-    expect(getSavedConversations).toHaveBeenLastCalledWith(['c1'], expect.anything());
+    await waitFor(() => expect(getConversationById).toHaveBeenCalledTimes(1));
+    /* Asked through the lookup the server answers 204, never 404, for nothing to show. */
+    expect(mockAskedIfFound).toHaveBeenCalledWith('c1', expect.anything());
     expect(result.current).toEqual([]);
-    /* An unwritten chat is never asked for by id: that request answers 404, which the browser
-       logs as a failed resource load on every poll. */
-    expect(getConversationById).not.toHaveBeenCalled();
     expect(queryClient.getQueryData([QueryKeys.conversation, 'c1'])).toBeUndefined();
     await waitFor(() => expect(result.current).toHaveLength(1), { timeout: 4000 });
-    expect(getSavedConversations).toHaveBeenCalledTimes(2);
-    expect(getConversationById).toHaveBeenCalledTimes(1);
+    expect(getConversationById).toHaveBeenCalledTimes(2);
   });
 
-  it('reads a record removed between the saved check and the fetch as absent', async () => {
-    getConversationById.mockRejectedValueOnce(notFound());
+  it('asks again within seconds for a record that is not written yet', async () => {
+    getConversationById.mockRejectedValueOnce(notFound()).mockResolvedValue(record());
 
     const { result } = renderHook(() => useRunningConversationsQuery(['c1']), { wrapper });
 
     await waitFor(() => expect(getConversationById).toHaveBeenCalledTimes(1));
     expect(result.current).toEqual([]);
     expect(queryClient.getQueryData([QueryKeys.conversation, 'c1'])).toBeUndefined();
+    await waitFor(() => expect(result.current).toHaveLength(1), { timeout: 4000 });
+    expect(getConversationById).toHaveBeenCalledTimes(2);
   });
 
   it('follows renames and removals made through the shared cache helpers', async () => {
@@ -284,7 +288,10 @@ describe('useRunningConversationsQuery', () => {
       lastSeenAt: '2026-01-01T00:00:00.000Z',
     };
     getConversationById.mockResolvedValue(record({ pinned: true, ...stamps }));
-    getSavedConversations.mockImplementation(savedAll(true));
+    getSharedLink.mockResolvedValue({
+      shareId: 'share-1',
+      success: true,
+    } as TSharedLinkGetResponse);
     const { result } = renderHook(() => useRunningConversationsQuery(['c1']), { wrapper });
     await waitFor(() => expect(result.current).toHaveLength(1));
 

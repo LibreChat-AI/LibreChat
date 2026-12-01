@@ -90,9 +90,6 @@ module.exports = {
     createGetConversationHandler: jest.requireActual(
       '../../../../packages/api/src/conversations/load.ts',
     ).createGetConversationHandler,
-    createSavedConversationsHandler: jest.requireActual(
-      '../../../../packages/api/src/conversations/saved.ts',
-    ).createSavedConversationsHandler,
     createFileExclusionHandler: jest.requireActual(
       '../../../../packages/api/src/conversations/exclusion.ts',
     ).createFileExclusionHandler,

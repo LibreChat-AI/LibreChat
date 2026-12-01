@@ -538,11 +538,6 @@ export type TSharedLinkResponse = Pick<TSharedLink, 'shareId'> &
     _id?: string;
   };
 
-/** `GET /api/convos/saved`: the asked-for conversations that are saved; absent ones are left out. */
-export type TSavedConversationsResponse = {
-  conversations: Array<{ conversationId: string; isShared: boolean }>;
-};
-
 export type TSharedLinkGetResponse = Omit<TSharedLinkResponse, 'shareId'> & {
   shareId: string | null;
   success: boolean;

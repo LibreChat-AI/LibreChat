@@ -181,9 +181,8 @@ export const conversations = (params: q.ConversationListParams) => {
 
 export const conversationById = (id: string) => `${conversationsRoot}/${id}`;
 
-/** Which of the given conversations are saved; absent ones are left out, never answered 404. */
-export const savedConversations = (ids: readonly string[]) =>
-  `${conversationsRoot}/saved?ids=${ids.map(encodeURIComponent).join(',')}`;
+/** The conversation, answered 204 rather than 404 when there is nothing to show yet. */
+export const conversationIfFound = (id: string) => `${conversationsRoot}/${id}?missing=empty`;
 
 export const parentSubagents = (parentConversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(parentConversationId)}/subagents`;
