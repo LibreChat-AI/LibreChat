@@ -48,19 +48,51 @@ export default function Events({
   const [focus, setFocus] = useAtom(eventsFocusAtom);
   const listed = subscriptions.data;
 
-  /** A turn an event started asked to see its subscription: bring it into view once listed. */
+  /**
+   * A turn an event started asked to see its subscription: bring it into view once listed. On a
+   * phone the drawer it sits in is still inert while it slides open, and opening moves focus to
+   * the drawer's close button, so the request waits for the drawer to take input and then a
+   * frame more, and is spent only when the card or the section actually takes focus.
+   */
   useEffect(() => {
+    const section = sectionRef.current;
     if (focus == null || agentId == null || focus.agentId !== agentId || listed == null) {
       return;
     }
-    setFocus(null);
-    const section = sectionRef.current;
-    const card = Array.from(
-      section?.querySelectorAll<HTMLElement>('[data-subscription]') ?? [],
-    ).find((node) => node.dataset.subscription === focus.subscription);
-    const target = card ?? section;
-    target?.scrollIntoView({ block: 'center' });
-    target?.focus({ preventScroll: true });
+    if (section == null) {
+      return;
+    }
+    let frame = 0;
+    const bring = () => {
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          const card = Array.from(
+            section.querySelectorAll<HTMLElement>('[data-subscription]'),
+          ).find((node) => node.dataset.subscription === focus.subscription);
+          const target = card ?? section;
+          target.scrollIntoView({ block: 'center' });
+          target.focus({ preventScroll: true });
+          setFocus(null);
+        });
+      });
+    };
+    const blocker = section.closest<HTMLElement>('[inert]');
+    if (blocker == null) {
+      bring();
+      return () => cancelAnimationFrame(frame);
+    }
+    const observer = new MutationObserver(() => {
+      if (blocker.hasAttribute('inert')) {
+        return;
+      }
+      observer.disconnect();
+      bring();
+    });
+    observer.observe(blocker, { attributes: true, attributeFilter: ['inert'] });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [focus, agentId, listed, setFocus]);
 
   return (

@@ -146,6 +146,29 @@ describe('Events opened from a turn an event started', () => {
     expect(store.get(eventsFocusAtom)).toBeNull();
   });
 
+  it('waits for a drawer that is still opening to take input before spending the request', async () => {
+    store.set(eventsFocusAtom, { agentId: 'agent-1', subscription: 'sub_1' });
+    const drawer = document.createElement('div');
+    drawer.setAttribute('inert', '');
+    document.body.appendChild(drawer);
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={newClient()}>
+          <Events agentId="agent-1" canCreate />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: drawer },
+    );
+    const card = await screen.findByTestId('event-card');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(card).not.toHaveFocus();
+    expect(store.get(eventsFocusAtom)).toEqual({ agentId: 'agent-1', subscription: 'sub_1' });
+    drawer.removeAttribute('inert');
+    await waitFor(() => expect(card).toHaveFocus());
+    expect(store.get(eventsFocusAtom)).toBeNull();
+    drawer.remove();
+  });
+
   it("leaves a request for another agent's subscription alone", async () => {
     store.set(eventsFocusAtom, { agentId: 'agent-2', subscription: 'sub_9' });
     renderEvents();
