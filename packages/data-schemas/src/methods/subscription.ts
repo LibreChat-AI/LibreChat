@@ -103,6 +103,11 @@ export type Subscriptions = {
     threshold: number,
     at?: Date,
   ) => Promise<{ suspended: boolean }>;
+  /**
+   * How many subscriptions listen to a connection, every owner's, on or off. Like `match`, it
+   * reads the connection's own tenant whatever scope the caller is in.
+   */
+  count: (connection: Pick<Connection, 'id' | 'tenantId'>) => Promise<number>;
 };
 
 function view(row: SubscriptionRecord): Subscription {
@@ -330,5 +335,16 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     return { suspended: modifiedCount === 1 };
   }
 
-  return { create, get, list, update, remove, purge, match, take, tally };
+  async function count(connection: Pick<Connection, 'id' | 'tenantId'>): Promise<number> {
+    return runAsSystem(() =>
+      Model.countDocuments({
+        connection: connection.id,
+        ...(connection.tenantId
+          ? { tenantId: connection.tenantId }
+          : tenantPartitionFilter('Subscription count')),
+      }),
+    );
+  }
+
+  return { create, get, list, update, remove, purge, match, take, tally, count };
 }

@@ -1,5 +1,5 @@
 import type { AgentEventType } from 'librechat-data-provider';
-import type { Actor, Entry, Limits, Occurrence, Outcome } from '../occurrence';
+import type { Actor, Entry, Limits, Occurrence, Outcome, Repo } from '../occurrence';
 import { excerpt, line, link } from '../text';
 import { LIMITS } from '../occurrence';
 import { isId } from '../item';
@@ -300,7 +300,12 @@ for (const type of Object.keys(entries) as Listed[]) {
 }
 
 /** The repository and installation a delivery came from, the same for each of its occurrences. */
-function origin(body: Body): Pick<Occurrence, 'repo' | 'installation'> {
+interface Origin {
+  repo: Repo;
+  installation?: number;
+}
+
+function origin(body: Body): Origin {
   const repository = record(body, 'repository', 'repository');
   const name = repository.full_name;
   if (typeof name !== 'string' || !REPOSITORY.test(name)) {
@@ -313,11 +318,7 @@ function origin(body: Body): Pick<Occurrence, 'repo' | 'installation'> {
   };
 }
 
-function occurrence(
-  type: Listed,
-  from: Pick<Occurrence, 'repo' | 'installation'>,
-  part: Part,
-): Occurrence {
+function occurrence(type: Listed, from: Origin, part: Part): Occurrence {
   const {
     number,
     actor: by,

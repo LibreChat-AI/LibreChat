@@ -375,6 +375,19 @@ describe('inactive history payload budget', () => {
   );
 });
 
+describe('shared-link QR configuration', () => {
+  it('defaults QR sharing to enabled', () => {
+    expect(interfaceSchema.parse(undefined).sharedLinks).toMatchObject({ qrCode: true });
+  });
+
+  it.each([true, false])('accepts qrCode: %s alongside other shared-link options', (qrCode) => {
+    expect(interfaceSchema.parse({ sharedLinks: { share: true, qrCode } }).sharedLinks).toEqual({
+      share: true,
+      qrCode,
+    });
+  });
+});
+
 describe('steer escalation confirmation timeout', () => {
   it('defaults to the existing ten-second confirmation window', () => {
     expect(interfaceSchema.parse({}).steerArmConfirmationTimeoutMs).toBe(
@@ -1546,6 +1559,60 @@ describe('agent events config', () => {
     },
   );
 
+  it("keeps a Linear application's block, with every reference an environment variable", () => {
+    const linear = {
+      webhookSecret: '${LINEAR_WEBHOOK_SECRET}',
+      clientId: '${LINEAR_CLIENT_ID}',
+      clientSecret: '${LINEAR_CLIENT_SECRET}',
+      toleranceSeconds: 90,
+      requestTimeoutSeconds: 5,
+      pausedWorkspaces: 500,
+      accessTtlSeconds: 0,
+    };
+    const parsed = parse({ enabled: true, linear });
+    expect(parsed.success && parsed.data.endpoints?.agents?.events?.linear).toEqual(linear);
+    expect(parse({ linear: { webhookSecret: '${LINEAR_WEBHOOK_SECRET}' } }).success).toBe(true);
+  });
+
+  it.each([
+    [4, false],
+    [5, true],
+    [180, true],
+    [181, false],
+    [7.5, false],
+  ])('takes a token renewal interval of %s minutes: %s', (intervalMinutes, ok) => {
+    expect(parse({ renew: { intervalMinutes } }).success).toBe(ok);
+  });
+
+  it.each([
+    [0, false],
+    [1, true],
+    [1000, true],
+    [1001, false],
+    [2.5, false],
+  ])('takes %s token renewals per pass: %s', (maxPerPass, ok) => {
+    expect(parse({ renew: { maxPerPass } }).success).toBe(ok);
+  });
+
+  it.each([
+    ['no signing secret', {}],
+    ['a literal signing secret', { webhookSecret: 'a-literal-value' }],
+    ['a literal client secret', { webhookSecret: '${S}', clientSecret: 'a-literal-value' }],
+    ['a tolerance under five seconds', { webhookSecret: '${S}', toleranceSeconds: 4 }],
+    ['a tolerance over six hours', { webhookSecret: '${S}', toleranceSeconds: 21_601 }],
+    ['a fractional tolerance', { webhookSecret: '${S}', toleranceSeconds: 1.5 }],
+    ['a request timeout of zero', { webhookSecret: '${S}', requestTimeoutSeconds: 0 }],
+    ['a request timeout over a minute', { webhookSecret: '${S}', requestTimeoutSeconds: 61 }],
+    ['fewer than 100 paused workspaces', { webhookSecret: '${S}', pausedWorkspaces: 99 }],
+    ['over a million paused workspaces', { webhookSecret: '${S}', pausedWorkspaces: 1_000_001 }],
+    ['a fractional paused workspace bound', { webhookSecret: '${S}', pausedWorkspaces: 100.5 }],
+    ['a negative member answer lifetime', { webhookSecret: '${S}', accessTtlSeconds: -1 }],
+    ['a member answer lifetime over an hour', { webhookSecret: '${S}', accessTtlSeconds: 3601 }],
+    ['a fractional member answer lifetime', { webhookSecret: '${S}', accessTtlSeconds: 1.5 }],
+  ])('rejects a Linear block with %s', (_case, linear) => {
+    expect(parse({ linear }).success).toBe(false);
+  });
+
   it.each([
     ['a URL as the host', { github: { ...github, host: 'https://github.example.com' } }],
     ['a host with a path', { github: { ...github, host: 'github.example.com/api' } }],
@@ -1577,6 +1644,12 @@ describe('agent events config', () => {
     ['no redelivery attempts', { redeliver: { maxAttempts: 0 } }],
     ['over ten redelivery attempts', { redeliver: { maxAttempts: 11 } }],
     ['a fractional redelivery interval', { redeliver: { intervalMinutes: 7.5 } }],
+    ['no webhook tolerance', { webhook: { toleranceSeconds: 0 } }],
+    ['a webhook tolerance over an hour', { webhook: { toleranceSeconds: 3601 } }],
+    ['a webhook body under 1 KiB', { webhook: { maxBodyBytes: 1023 } }],
+    ['a webhook body over 25 MiB', { webhook: { maxBodyBytes: 26_214_401 } }],
+    ['a negative number of webhook sources', { webhook: { maxSources: -1 } }],
+    ['over 1000 webhook sources', { webhook: { maxSources: 1001 } }],
   ])('rejects %s', (_name, events) => {
     expect(parse(events).success).toBe(false);
   });
@@ -1602,6 +1675,12 @@ describe('agent events config', () => {
         redeliver: { intervalMinutes: 1440, lookbackHours: 168, maxPerPass: 1000, maxAttempts: 10 },
       },
     ],
+    ['the smallest webhook bounds', { webhook: { toleranceSeconds: 1, maxBodyBytes: 1024 } }],
+    [
+      'the largest webhook bounds',
+      { webhook: { toleranceSeconds: 3600, maxBodyBytes: 26_214_400, maxSources: 1000 } },
+    ],
+    ['no webhook sources at all', { webhook: { maxSources: 0 } }],
   ])('accepts %s', (_name, events) => {
     expect(parse(events).success).toBe(true);
   });
@@ -1620,6 +1699,20 @@ describe('agent events config', () => {
     expect(set.success && set.data.endpoints?.agents?.events?.redeliver).toEqual({
       lookbackHours: 24,
     });
+  });
+
+  it('leaves the webhook bounds unset, for the reader to default, unless the operator sets them', () => {
+    const unset = parse({ enabled: true });
+    expect(unset.success && unset.data.endpoints?.agents?.events?.webhook).toBeUndefined();
+    const set = parse({ enabled: true, webhook: { toleranceSeconds: 60 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.webhook).toEqual({
+      toleranceSeconds: 60,
+    });
+  });
+
+  it('keeps no secret under the webhook block: a source holds its own', () => {
+    const set = parse({ enabled: true, webhook: { secret: 'whsec_abc', maxSources: 2 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.webhook).toEqual({ maxSources: 2 });
   });
 
   it('is set in librechat.yaml only', () => {

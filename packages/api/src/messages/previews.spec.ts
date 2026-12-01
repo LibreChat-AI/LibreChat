@@ -231,6 +231,20 @@ describe('previewToolCall', () => {
     expect(previewToolCall(running, limits)).toBe(running);
   });
 
+  it('preserves background mode when a subagent preview cannot keep the argument structure', () => {
+    const args = JSON.stringify({
+      ['large_host_argument_'.repeat(90)]: 'value',
+      run_in_background: true,
+    });
+    const toolCall = toolPart({ name: 'subagent', args, output: 'dispatched' }).tool_call;
+    const preview = previewToolCall(toolCall, limits);
+    expect(preview.args).not.toContain('run_in_background');
+    expect(preview).toMatchObject({ argsTruncated: true, subagentBackgroundRequested: true });
+    expect(previewToolCall({ ...toolCall, name: 'another_tool' }, limits)).not.toHaveProperty(
+      'subagentBackgroundRequested',
+    );
+  });
+
   it('omits a settled subagent transcript and counts its parts', () => {
     const transcript = [
       { type: ContentTypes.TEXT, text: 'child says hi' },

@@ -48,6 +48,11 @@ export type Watches = {
     items: readonly string[],
     now?: Date,
   ) => Promise<Watch[]>;
+  /**
+   * How many watches on a connection have not ended, every owner's. Like `following`, it reads
+   * the connection's own tenant whatever scope the caller is in.
+   */
+  count: (connection: Pick<Connection, 'id' | 'tenantId'>, now?: Date) => Promise<number>;
 };
 
 function view(row: WatchRecord): Watch {
@@ -201,5 +206,20 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     });
   }
 
-  return { add, get, list, remove, drop, following };
+  async function count(
+    connection: Pick<Connection, 'id' | 'tenantId'>,
+    now = new Date(),
+  ): Promise<number> {
+    return runAsSystem(() =>
+      Model.countDocuments({
+        connection: connection.id,
+        expiresAt: { $gt: now },
+        ...(connection.tenantId
+          ? { tenantId: connection.tenantId }
+          : tenantPartitionFilter('Watch count')),
+      }),
+    );
+  }
+
+  return { add, get, list, remove, drop, following, count };
 }

@@ -1,14 +1,9 @@
-import { FileContext } from 'librechat-data-provider';
 import type { ClientSession, Model } from 'mongoose';
+import type { FileReferences as References } from './fileReferences';
 import type { IConversation, IMessage, IMongoFile } from '~/types';
-
-type References = { files?: { file_id?: string }[]; attachments?: { file_id?: string }[] };
-
-function fileIds(message: References): string[] {
-  return [...(message.files ?? []), ...(message.attachments ?? [])]
-    .map((file) => file?.file_id)
-    .filter((id): id is string => typeof id === 'string');
-}
+import { referencedFileIds as fileIds } from './fileReferences';
+import { UNHELD_CONTEXTS } from './fileHolds';
+import { bucket } from '~/utils/bucket';
 
 /** A fork reuses the original file IDs. Check permanent holders before expiring file bytes. */
 export async function retainConversationFiles(
@@ -29,14 +24,7 @@ export async function retainConversationFiles(
   };
   const eligible = {
     ...owner,
-    context: {
-      $nin: [
-        FileContext.agents,
-        FileContext.assistants,
-        FileContext.skill_file,
-        FileContext.avatar,
-      ],
-    },
+    context: { $nin: UNHELD_CONTEXTS },
   };
   const pending = new Set<string>();
   const flush = async () => {
@@ -66,16 +54,17 @@ export async function retainConversationFiles(
       .lean<(References & { expiredAt?: Date })[]>()
       .cursor();
     for await (const row of rows) hold(fileIds(row), row.expiredAt);
-    const groups = new Map<number, string[]>();
-    for (const [id, time] of deadlines) {
-      const group = groups.get(time);
-      if (group) group.push(id);
-      else groups.set(time, [id]);
-    }
-    for (const [time, group] of groups) {
+    for (const [time, group] of bucket([...deadlines], ([, instant]) => instant)) {
       const deadline = Number.isFinite(time) ? new Date(time) : null;
       await File.updateMany(
-        { ...eligible, file_id: { $in: group }, expiredAt: { $ne: deadline } },
+        {
+          ...eligible,
+          file_id: { $in: group.map(([id]) => id) },
+          expiredAt: { $ne: deadline },
+          /** A marked file is kept by a holder this scan may not read, and only a release of that
+           *  holder dates it again; dating it here would leave a deadline the sweep must ignore. */
+          ...(deadline && { retentionHold: null }),
+        },
         deadline ? { $set: { expiredAt: deadline } } : { $unset: { expiredAt: 1 } },
         { timestamps: false, session },
       );

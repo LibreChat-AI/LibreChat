@@ -200,7 +200,7 @@ describe('bind', () => {
   });
 
   it.each([
-    ['a provider it does not know', install({ provider: 'linear' as 'github' }), /provider/],
+    ['a provider it does not know', install({ provider: 'gitlab' as 'github' }), /provider/],
     ['a bind with no provider', install({ provider: undefined }), /provider/],
     ['an install with no id', install({ installation: '' }), /installation/],
     ['an account with no id', install({ account: { id: '', name: 'octo' } }), /account\.id/],
@@ -256,18 +256,35 @@ describe('the collection', () => {
 });
 
 describe('indexes', () => {
-  it('are the three the reads and the bind rely on', async () => {
+  it('are the ones the reads, the bind, the source limit and the token renewal rely on', async () => {
     await Connection.createIndexes();
     const indexes = await Connection.listIndexes();
 
     expect(
       indexes
         .filter((index) => index.name !== '_id_')
-        .map(({ key, unique }) => ({ key, unique: unique === true })),
+        .map(({ key, unique, partialFilterExpression }) => ({
+          key,
+          unique: unique === true,
+          ...(partialFilterExpression != null && { partialFilterExpression }),
+        })),
     ).toEqual([
       { key: { id: 1 }, unique: true },
       { key: { provider: 1, installation: 1 }, unique: true },
       { key: { tenantId: 1, createdAt: -1 }, unique: false },
+      // A source's numbered place; no install holds one, so none is in this index.
+      {
+        key: { tenantId: 1, slot: 1 },
+        unique: true,
+        partialFilterExpression: { slot: { $exists: true } },
+      },
+      { key: { provider: 1, 'credentials.expiresAt': 1 }, unique: false },
+      // Installs recovering a renewal whose answer was lost, by when each is tried again.
+      {
+        key: { provider: 1, 'credentials.retryAt': 1 },
+        unique: false,
+        partialFilterExpression: { 'credentials.lostAt': { $exists: true } },
+      },
     ]);
   });
 });

@@ -10,6 +10,7 @@ import useContentMetadata from '../../react/messages/useContentMetadata';
 import { useUserTurnAuthor } from '../../react/messages/author';
 import { parseWakeupMessage } from '../../core/parts/wakeup';
 import { useMessagesHost } from '../../react/messages/host';
+import { hasEventOrigin } from '../../core/parts/origin';
 import { renderMessageIcon } from '../icons/MessageIcon';
 import { MessageContext } from '../../react/message';
 import { getHeaderHoverLabel } from './HeaderLabel';
@@ -236,9 +237,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       <MessageContext.Provider value={messageContextValue}>
         {/* Read off the message alone, so a row with no subscription's record adds no hook
             and no element: only the first message of such a turn mounts the origin. */}
-        {!edit && wakeupDisplay == null && msg.trigger?.detail != null && (
-          <EventOrigin message={msg} />
-        )}
+        {!edit && wakeupDisplay == null && hasEventOrigin(msg) && <EventOrigin message={msg} />}
         {showOwnerText && host.renderPrivateText({ message: msg })}
         {!showOwnerText &&
           (wakeupDisplay != null && !edit

@@ -146,6 +146,26 @@ export function redeliverSettings(
   };
 }
 
+/** How often the tokens of installs that act as an app are renewed. */
+export interface RenewSettings {
+  /** How long passes are apart; a token is renewed within the last four before it lapses. */
+  intervalMs: number;
+  /** Most installs of one provider a pass renews, soonest to lapse first. */
+  perPass: number;
+}
+
+export const RENEW_DEFAULTS: RenewSettings = { intervalMs: 15 * 60_000, perPass: 50 };
+
+/** What `endpoints.agents.events.renew` sets, the default where it sets none. */
+export function renewSettings(config: Partial<EventConfig> | null | undefined): RenewSettings {
+  const set = config?.renew;
+  return {
+    intervalMs:
+      set?.intervalMinutes != null ? set.intervalMinutes * 60_000 : RENEW_DEFAULTS.intervalMs,
+    perPass: set?.maxPerPass ?? RENEW_DEFAULTS.perPass,
+  };
+}
+
 /** How a subscription's runs are bounded and kept. */
 export interface RunSettings {
   /** Runs per clock hour for a subscription whose owner set no cap. */

@@ -1,6 +1,7 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import type { EventConfig } from './settings';
 import {
+  renewSettings,
   redeliverSettings,
   MAX_BODY_BYTES,
   eventSettings,
@@ -68,8 +69,21 @@ describe('eventSettings', () => {
       limits: LIMITS,
       maxBodyBytes: MAX_BODY_BYTES,
       github: null,
+      // Webhook sources hold their own secrets, so their block resolves with events on.
+      webhook: { toleranceMs: 300_000, maxBodyBytes: 262_144, maxSources: 50 },
+      linear: null,
       window: { defaultMs: 0, maxMs: 300_000 },
     });
+  });
+
+  it('takes the webhook bounds that are set and keeps the default for the others', () => {
+    expect(
+      eventSettings({ enabled: true, webhook: { toleranceSeconds: 60, maxSources: 3 } }, env)
+        ?.webhook,
+    ).toEqual({ toleranceMs: 60_000, maxBodyBytes: 262_144, maxSources: 3 });
+    expect(
+      eventSettings({ enabled: true, webhook: { maxBodyBytes: 4096 } }, env)?.webhook?.maxBodyBytes,
+    ).toBe(4096);
   });
 
   it('takes the body limit that is set', () => {
@@ -235,6 +249,17 @@ describe('redeliverSettings', () => {
       lookbackMs: 604_800_000,
       perPass: 5,
       attempts: 1,
+    });
+  });
+});
+
+describe('renewSettings', () => {
+  it('renews up to 50 installs every 15 minutes unless the deployment sets otherwise', () => {
+    expect(renewSettings(undefined)).toEqual({ intervalMs: 900_000, perPass: 50 });
+    expect(renewSettings({ renew: {} })).toEqual({ intervalMs: 900_000, perPass: 50 });
+    expect(renewSettings({ renew: { intervalMinutes: 30, maxPerPass: 5 } })).toEqual({
+      intervalMs: 1_800_000,
+      perPass: 5,
     });
   });
 });

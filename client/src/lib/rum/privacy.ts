@@ -36,6 +36,9 @@ const CREDENTIAL_ROUTES = [
   /\/api\/admin\/langfuse\/connection(?:\/|$)/i,
   /\/api\/admin\/skills\/sync\/credentials(?:\/|$)/i,
   /\/api\/admin\/events\/connections(?:\/install)?\/?$/i,
+  /\/api\/agents\/events\/setup\/connections(?:\/install)?\/?$/i,
+  // Adding a webhook source and rotating its secret answer with the secret.
+  /\/api\/agents\/events\/setup\/sources(?:\/[^/]+\/rotate)?\/?$/i,
   /\/api\/admin\/code-environments\/[^/]+\/pairings\/?$/i,
   /\/api\/mcp\/(?:oauth|servers)(?:\/|$)/i,
   /\/api\/mcp\/[^/]+\/oauth(?:\/|$)/i,

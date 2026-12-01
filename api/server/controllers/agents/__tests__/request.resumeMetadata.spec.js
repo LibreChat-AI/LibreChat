@@ -330,6 +330,7 @@ jest.mock('@librechat/api', () => ({
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
+  attachConversationCreatedAt: jest.requireActual('@librechat/api').attachConversationCreatedAt,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
   AttachmentStorageError: jest.requireActual('@librechat/api').AttachmentStorageError,
   encodeAndFormatImages: jest.requireActual('@librechat/api').encodeAndFormatImages,
@@ -3057,6 +3058,44 @@ describe('ResumableAgentController resume metadata', () => {
     );
   });
 
+  it("stores a start its subscription refused under the refusal's own code, and writes no turn for it", async () => {
+    const { RunRefusal } = jest.requireActual('@librechat/api');
+    const refusal = new RunRefusal('binding_mismatch', 'agent_1');
+    const initializeClient = jest.fn().mockRejectedValue(refusal);
+    // The body the trigger host builds for a delivery: it names no user message.
+    const req = {
+      _isAgentTrigger: true,
+      user: { id: 'user-123' },
+      body: {
+        text: 'Review the feedback.',
+        clientRequestId: 'trigger_delivery_1',
+        conversationId: 'conversation-123',
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config: {},
+    };
+    const res = createResumableResponse();
+
+    await AgentController(req, res, jest.fn(), initializeClient, null);
+
+    // To the run host the refusal is a grant failure and carries that failure's MCP status.
+    expect(refusal.code).toMatch(/^mcp_/);
+    const [streamId, stored, , hooks] = mockGenerationJobManager.completeJob.mock.calls.at(-1);
+    expect(streamId).toBe('conversation-123');
+    // What a pane attached to this job is sent, and the job keeps, names it for what it is.
+    expect(JSON.parse(stored)).toEqual({
+      status: 403,
+      code: 'subscription_run_refused',
+      error: 'subscription_run_refused: binding_mismatch',
+    });
+    expect(stored).not.toContain('mcp_');
+    // The turn itself is not written into the conversation: a trigger's body names no user
+    // message for an error row to hang under.
+    await hooks.beforeErrorPublication();
+    expect(mockSaveMessage).not.toHaveBeenCalled();
+    expect(mockSaveConvo).not.toHaveBeenCalled();
+  });
+
   it('redacts a signed storage URL an initialization failure carries into the log', async () => {
     const signedUrl =
       'https://minio.example.com/bucket/image.png?X-Amz-Credential=secret&X-Amz-Signature=signed';
@@ -5635,6 +5674,10 @@ describe('ResumableAgentController resume metadata', () => {
   );
 
   it('promotes a live compaction snapshot once its terminal write settles for reconciliation', async () => {
+    mockGetConvo.mockResolvedValue({
+      conversationId: 'conversation-123',
+      messageHistoryRevision: 'observed',
+    });
     const userMessage = {
       messageId: 'user-msg',
       parentMessageId: 'parent-msg',
@@ -5739,6 +5782,11 @@ describe('ResumableAgentController resume metadata', () => {
       jest.fn(),
       jest.fn().mockResolvedValue({ client }),
       null,
+    );
+    expect(mockGenerationJobManager.updateMetadata).toHaveBeenCalledWith(
+      'conversation-123',
+      { messageHistoryRevision: 'observed' },
+      1000,
     );
     const [promotedRow] = await Promise.all([promoted, finished]);
 

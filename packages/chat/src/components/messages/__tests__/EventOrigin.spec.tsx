@@ -53,6 +53,27 @@ describe('EventOrigin', () => {
     expect(link).toHaveTextContent('acme/widgets#17');
   });
 
+  it.each([
+    ['linear.issue.create', 'Issue created'],
+    ['linear.issue.update', 'Issue updated'],
+    ['linear.comment.create', 'Comment'],
+    ['linear.project.create', 'Outside event'],
+  ])('labels a %s event by its issue and links it by name alone', (type, label) => {
+    const page = 'https://linear.app/example/issue/ENG-123/fix-it';
+    const message: Row = {
+      isCreatedByUser: true,
+      trigger: {
+        event: { type, occurredAt: '2026-11-30T10:00:00.000Z' },
+        subject: { kind: 'subscription', id: 'sub_1' },
+        detail: { item: 'ENG-123', actor: 'Example Member', url: page },
+      },
+    };
+    render(<EventOrigin message={message} />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.getByText(`${label} on ENG-123 by Example Member`)).toHaveClass('sr-only');
+    expect(screen.getByRole('link', { name: 'Open ENG-123' })).toHaveAttribute('href', page);
+  });
+
   it('shows the pull request as text when the event has no plain web address', () => {
     render(<EventOrigin message={row('github.check_suite.completed', 'javascript:alert(1)')} />);
     expect(screen.queryByRole('link')).toBeNull();
@@ -119,5 +140,33 @@ describe('EventOrigin', () => {
     };
     const { container } = render(<EventOrigin message={scheduled} />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('EventOrigin for an event about no item', () => {
+  const posted = (notice: { kind?: string; text?: string; bytes?: number }): Row => ({
+    isCreatedByUser: true,
+    trigger: {
+      event: { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' },
+      subject: { kind: 'subscription', id: 'sub_1' },
+      notice,
+    },
+  });
+
+  it("shows the source and the sender's name for the event, and none of the body", () => {
+    const { container } = render(
+      <EventOrigin message={posted({ kind: 'invoice.paid', text: 'BODY-MARKER', bytes: 11 })} />,
+    );
+    expect(container.textContent).toContain('Webhook');
+    expect(container.textContent).toContain('invoice.paid');
+    expect(container.textContent).not.toContain('BODY-MARKER');
+    expect(screen.getByText('invoice.paid from a Webhook source')).toHaveClass('sr-only');
+    expect(container.querySelector('a')).toBeNull();
+  });
+
+  it('shows the source alone when the sender named no event', () => {
+    const { container } = render(<EventOrigin message={posted({ bytes: 0 })} />);
+    expect(container.textContent).toContain('Webhook');
+    expect(container.textContent).not.toContain('·');
   });
 });

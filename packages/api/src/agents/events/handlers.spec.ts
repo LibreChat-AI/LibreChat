@@ -2,6 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
 import {
   tenantStorage,
   createConnections,
@@ -14,6 +15,13 @@ import type { NextFunction, Request, Response } from 'express';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { AgentAccess } from '~/schedules/access';
 import { createSubscriptionHandlers } from './handlers';
+import { ACTOR_RULES } from './controls';
+
+// A webhook source's secret is encrypted with a key the store reads when it loads.
+jest.mock('@librechat/data-schemas', () => {
+  process.env.CREDS_KEY = process.env.CREDS_KEY || 'c'.repeat(64);
+  return jest.requireActual('@librechat/data-schemas');
+});
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const OWNER = new mongoose.Types.ObjectId().toString();
@@ -71,6 +79,18 @@ const bind = async (tenantId?: string, installation = '4242') => {
       createdBy: OWNER,
     });
   const bound = tenantId ? await tenantStorage.run({ tenantId }, write) : await write();
+  if (!bound.ok) throw new Error('connection was not bound');
+  return bound.value.id;
+};
+
+/** A Linear workspace bound to the caller's tenant, as its connection. */
+const bindLinear = async () => {
+  const bound = await connections.bind({
+    provider: 'linear',
+    installation: 'dc844923-f9a4-40a3-825c-dea7747e57d6',
+    account: { id: 'dc844923-f9a4-40a3-825c-dea7747e57d6', name: 'Example workspace' },
+    createdBy: OWNER,
+  });
   if (!bound.ok) throw new Error('connection was not bound');
   return bound.value.id;
 };
@@ -134,6 +154,18 @@ describe('creating a subscription', () => {
   it('keeps an actor rule the owner chose', async () => {
     const res = await create(await bind(), { actors: 'linked', bots: true });
     expect(res.body).toMatchObject({ actors: 'linked', bots: true });
+  });
+
+  it('says beside the list which actor rules an event can be held to here', async () => {
+    // With nothing stored, and with a subscription stored under a rule that is not decided:
+    // the answer is the deployment's, and the stored rule stays what the owner chose.
+    const empty = await request(app).get('/subscriptions').query({ agentId: AGENT });
+    expect(empty.body.actors).toEqual([...ACTOR_RULES]);
+    await create(await bind(), { actors: 'linked' });
+    const listed = await request(app).get('/subscriptions').query({ agentId: AGENT });
+    expect(listed.body.actors).toEqual(['write', 'any']);
+    expect(listed.body.actors).not.toContain('linked');
+    expect(listed.body.subscriptions.map((s: Subscription) => s.actors)).toEqual(['linked']);
   });
 
   it.each([
@@ -365,6 +397,75 @@ describe('deleting a subscription', () => {
   });
 });
 
+describe("a subscription's filters and its connection's provider", () => {
+  it('keeps a filter its provider names, and refuses one it never names', async () => {
+    const github = await bind();
+    expect((await create(github, { filters: { labels: ['ready'] } })).status).toBe(201);
+    const teams = await create(github, { filters: { teams: ['ENG'] } });
+    expect(teams.status).toBe(400);
+    expect(teams.body).toEqual({ code: 'subscription_invalid' });
+
+    const linear = await bindLinear();
+    const issues = { events: ['linear.issue.create'] };
+    const made = await create(linear, { ...issues, filters: { teams: ['ENG'], states: ['Todo'] } });
+    expect(made.status).toBe(201);
+    const repositories = await create(linear, { ...issues, filters: { repositories: ['a/b'] } });
+    expect(repositories.status).toBe(400);
+    expect(await stored()).toBe(2);
+
+    const edited = await request(app)
+      .patch(`/subscriptions/${made.body.id}`)
+      .send({ filters: { branches: ['main'] } });
+    expect(edited.status).toBe(400);
+    expect(edited.body).toEqual({ code: 'subscription_invalid' });
+  });
+
+  it("creates what the dialog sends for a Linear connection, as the connection's shape allows", async () => {
+    const linear = await bindLinear();
+    const listed = await request(app).get('/connections');
+    const { shape } = listed.body.connections.find(
+      (choice: { id: string }) => choice.id === linear,
+    );
+    expect(shape).toEqual(SUBSCRIPTION_SHAPES.linear);
+    // The dialog's request for a new subscription on this connection: write access where the
+    // shape accepts it (it does now that Linear is asked), no bots, no window, no watch, and
+    // the filter fields the shape renders.
+    const res = await create(linear, {
+      events: ['linear.issue.create'],
+      actors: shape.actors.includes('write') ? 'write' : shape.actors[0],
+      bots: false,
+      watch: false,
+      filters: { teams: ['ENG'], states: ['In Review'] },
+    });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      actors: 'write',
+      filters: { teams: ['ENG'], states: ['In Review'] },
+    });
+  });
+
+  it("starts a Linear subscription made without a rule on the deployment's, which Linear can decide", async () => {
+    const res = await create(await bindLinear(), { events: ['linear.issue.create'] });
+    expect(res.status).toBe(201);
+    expect(res.body.actors).toBe('write');
+  });
+
+  it('refuses a Linear subscription a rule Linear cannot decide, a window or following', async () => {
+    const linear = await bindLinear();
+    for (const overrides of [{ actors: 'linked' }, { window: { ms: 5000 } }, { watch: true }]) {
+      const res = await create(linear, { events: ['linear.issue.create'], ...overrides });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code: 'subscription_invalid' });
+    }
+    expect(await stored()).toBe(0);
+  });
+
+  it('refuses a Linear connection a GitHub event, and a GitHub connection a Linear one', async () => {
+    expect((await create(await bindLinear())).status).toBe(400);
+    expect((await create(await bind(), { events: ['linear.issue.create'] })).status).toBe(400);
+  });
+});
+
 describe('a request with no user', () => {
   it('reads nothing and answers as if there were nothing', async () => {
     const res = await request(app).get('/subscriptions').set('x-anonymous', '1');
@@ -387,7 +488,141 @@ describe('the connections an owner can pick', () => {
     await bind('tenant-b', '2');
     const res = await request(app).get('/connections').set('x-tenant', 'tenant-a');
     expect(res.body).toEqual({
-      connections: [{ id: mine, provider: 'github', account: 'acme', status: 'active' }],
+      connections: [
+        {
+          id: mine,
+          provider: 'github',
+          account: 'acme',
+          status: 'active',
+          shape: SUBSCRIPTION_SHAPES.github,
+        },
+      ],
     });
+  });
+
+  it('says for each connection what a subscription on it may set', async () => {
+    await tenantStorage.run({ tenantId: 'tenant_shape' }, () =>
+      connections.source({
+        name: 'Billing alerts',
+        secret: `whsec_${'A'.repeat(43)}=`,
+        createdBy: OWNER,
+      }),
+    );
+    const res = await request(app).get('/connections').set('x-tenant', 'tenant_shape');
+    expect(res.body.connections).toEqual([
+      expect.objectContaining({
+        provider: 'webhook',
+        shape: { filters: ['types'], actors: ['any'], bots: false, window: false, watch: false },
+      }),
+    ]);
+  });
+});
+
+describe('a subscription to a webhook source', () => {
+  const TENANT = 'tenant_hooks';
+  const RECEIVED = 'webhook.received';
+
+  /** A source of the caller's tenant: a connection with its own secret, made by its manager. */
+  const source = () =>
+    tenantStorage.run({ tenantId: TENANT }, () =>
+      connections.source({
+        name: 'Billing alerts',
+        secret: `whsec_${'A'.repeat(43)}=`,
+        createdBy: OWNER,
+      }),
+    );
+
+  const post = (connection: string, overrides: Record<string, unknown> = {}) =>
+    request(app)
+      .post('/subscriptions')
+      .set('x-tenant', TENANT)
+      .send(body(connection, { events: [RECEIVED], ...overrides }));
+
+  const patch = (id: string, change: Record<string, unknown>) =>
+    request(app).patch(`/subscriptions/${id}`).set('x-tenant', TENANT).send(change);
+
+  it("listens for the one event a source sends, narrowed by the sender's types, letting anyone in", async () => {
+    const { id } = await source();
+    const res = await post(id, { filters: { types: ['invoice.*'] } });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      connection: id,
+      events: [RECEIVED],
+      filters: { types: ['invoice.*'] },
+      // Holding the source's secret is the trust: the deployment's own rule does not apply.
+      actors: 'any',
+      bots: false,
+      watch: false,
+    });
+    expect(res.body).not.toHaveProperty('window');
+  });
+
+  it('creates what an editor sends when it offers only what the source says it may set', async () => {
+    const { id } = await source();
+    const listed = await request(app).get('/connections').set('x-tenant', TENANT);
+    const { shape } = listed.body.connections.find((choice: { id: string }) => choice.id === id);
+    // The dialog's request for a new subscription on this connection, as its shape allows.
+    const res = await post(id, {
+      actors: shape.actors[0],
+      bots: false,
+      watch: false,
+      filters: { types: ['invoice.*'] },
+    });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ actors: 'any', filters: { types: ['invoice.*'] } });
+  });
+
+  it("refuses what a source's events cannot use, and stores nothing", async () => {
+    const { id } = await source();
+    for (const overrides of [
+      { events: ['github.pull_request_review.submitted'] },
+      { events: [RECEIVED, 'github.pull_request.closed'] },
+      { filters: { repositories: ['acme/widgets'] } },
+      { filters: { types: ['invoice.paid'], labels: ['bug'] } },
+      { watch: true },
+      { window: { ms: 5000 } },
+      { window: { ms: 0 } },
+      { actors: 'write' },
+      { actors: 'linked' },
+      { bots: true },
+    ]) {
+      const res = await post(id, overrides);
+      expect({ overrides, status: res.status, body: res.body }).toEqual({
+        overrides,
+        status: 400,
+        body: { code: 'subscription_invalid' },
+      });
+    }
+    expect(await stored()).toBe(0);
+    expect((await post(id, { actors: 'any' })).status).toBe(201);
+  });
+
+  it("refuses an edit a source's events cannot use, and keeps what was stored", async () => {
+    const { id } = await source();
+    const created = await post(id);
+    for (const change of [
+      { watch: true },
+      { window: { ms: 1000 } },
+      { actors: 'write' },
+      { bots: true },
+      { filters: { branches: ['main'] } },
+    ]) {
+      expect((await patch(created.body.id, change)).body).toEqual({ code: 'subscription_invalid' });
+    }
+    const narrowed = await patch(created.body.id, { filters: { types: ['invoice.paid'] } });
+    expect(narrowed.status).toBe(200);
+    expect(narrowed.body).toMatchObject({ filters: { types: ['invoice.paid'] }, actors: 'any' });
+    expect((await patch(created.body.id, { filters: null, window: null })).status).toBe(200);
+  });
+
+  it("refuses a sender's types on a repository host's subscription", async () => {
+    const connection = await bind();
+    expect((await create(connection, { filters: { types: ['invoice.paid'] } })).status).toBe(400);
+    const made = await create(connection);
+    const edited = await request(app)
+      .patch(`/subscriptions/${made.body.id}`)
+      .send({ filters: { types: ['invoice.paid'] } });
+    expect(edited.body).toEqual({ code: 'subscription_invalid' });
+    expect(await stored()).toBe(1);
   });
 });

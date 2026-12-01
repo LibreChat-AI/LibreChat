@@ -1,15 +1,72 @@
 import { Schema } from 'mongoose';
-import { connectionProviders, connectionStatuses } from 'librechat-data-provider';
+import {
+  connectionStatuses,
+  connectionProviders,
+  WEBHOOK_SECRETS_MAX,
+  CONNECTION_NAME_MAX_LENGTH,
+} from 'librechat-data-provider';
 import type { Connection } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
+/** One of a webhook source's secrets as stored: encrypted, and when it was added. */
+export interface SealedSecret {
+  value: string;
+  createdAt: Date;
+}
+
 /**
- * A connection as stored. `stateAt` is when the provider was asked for the install's state
- * that `status` last recorded: a later answer is applied only when it was asked for later
- * still, so answers that arrive out of order cannot undo a newer one. Never returned.
+ * A connection as stored. Neither field below is ever returned.
+ *
+ * `stateAt` is when the provider was asked for the install's state that `status` last
+ * recorded: a later answer is applied only when it was asked for later still, so answers that
+ * arrive out of order cannot undo a newer one.
+ *
+ * `secrets` are a webhook source's own, oldest first: one, or two while one is being replaced.
+ * An install has none. The path is not selected unless a query asks for it by name, so a read
+ * that does not verify a delivery never loads them.
  */
-export type ConnectionRecord = Connection & { stateAt?: Date };
+export type ConnectionRecord = Connection & {
+  stateAt?: Date;
+  secrets?: SealedSecret[];
+  /**
+   * A webhook source's numbered place among its tenant's sources. A unique index refuses a
+   * second taker of a place, so concurrent adds cannot hold more sources than the tenant may.
+   * An install has none.
+   */
+  slot?: number;
+  credentials?: StoredCredentials;
+};
+
+/**
+ * The tokens an install that acts as an app holds, such as a Linear workspace's: the access and
+ * refresh tokens encrypted, a digest of the refresh token so a refresh can be applied only by
+ * the one who spent it, when the access token lapses, the scopes granted, and the app's own
+ * user in that install. Never selected unless asked for, and never returned.
+ */
+export interface StoredCredentials {
+  access: string;
+  refresh: string;
+  /** SHA-256 of the refresh token in the clear, in hex. */
+  spent: string;
+  expiresAt: Date;
+  scopes: string[];
+  /** The app's own user in the install, which its events are recognised by. */
+  user?: string;
+  /**
+   * When a renewal that failed may be tried again. Until then the install is left out of the
+   * renewals to make, so one that keeps failing does not hold back the others.
+   */
+  retryAt?: Date;
+  /** Renewals in a row that failed since the tokens were last saved; it times the next try. */
+  failures?: number;
+  /**
+   * When the first of the renewals in a row whose outcome was lost was sent: the request may
+   * have reached the provider and replaced the tokens. A provider that lets the same refresh
+   * token recover them for a while after (Linear: 30 minutes) times its tries from it.
+   */
+  lostAt?: Date;
+}
 
 export function createAgentEventConnectionModel(
   mongoose: typeof import('mongoose'),
@@ -26,9 +83,45 @@ export function createAgentEventConnectionModel(
         id: { type: String, required: true },
         name: { type: String, required: true },
       },
+      name: { type: String, maxlength: CONNECTION_NAME_MAX_LENGTH },
       status: { type: String, enum: connectionStatuses, required: true },
       stateAt: Date,
+      secrets: {
+        type: [
+          new Schema<SealedSecret>(
+            {
+              value: { type: String, required: true },
+              createdAt: { type: Date, required: true },
+            },
+            { _id: false },
+          ),
+        ],
+        // An install has no such path at all, as before this field existed.
+        default: undefined,
+        select: false,
+        validate: (list?: SealedSecret[]) =>
+          list == null || (list.length >= 1 && list.length <= WEBHOOK_SECRETS_MAX),
+      },
+      slot: { type: Number, min: 0 },
       createdBy: { type: String, required: true },
+      credentials: {
+        type: new Schema<StoredCredentials>(
+          {
+            access: { type: String, required: true },
+            refresh: { type: String, required: true },
+            spent: { type: String, required: true },
+            expiresAt: { type: Date, required: true },
+            scopes: { type: [String], default: undefined },
+            user: String,
+            retryAt: Date,
+            failures: { type: Number, min: 0 },
+            lostAt: Date,
+          },
+          { _id: false },
+        ),
+        select: false,
+        default: undefined,
+      },
     },
     { timestamps: true },
   );
@@ -38,6 +131,20 @@ export function createAgentEventConnectionModel(
   // A provider sends one stream per install. The tenant it belongs to must be unambiguous.
   schema.index({ provider: 1, installation: 1 }, { unique: true });
   schema.index({ tenantId: 1, createdAt: -1 });
+  // One source per numbered place in a tenant. Only sources hold a place, so the index
+  // covers no install.
+  schema.index(
+    { tenantId: 1, slot: 1 },
+    { unique: true, partialFilterExpression: { slot: { $exists: true } } },
+  );
+  // The installs whose access token lapses soonest, for the job that renews them.
+  schema.index({ provider: 1, 'credentials.expiresAt': 1 });
+  // The installs recovering a renewal whose answer was lost, by when each is tried again. Few
+  // are ever in this state, and the job reads the soonest after every pass.
+  schema.index(
+    { provider: 1, 'credentials.retryAt': 1 },
+    { partialFilterExpression: { 'credentials.lostAt': { $exists: true } } },
+  );
   applyTenantIsolation(schema);
   return mongoose.model<ConnectionRecord>('AgentEventConnection', schema);
 }

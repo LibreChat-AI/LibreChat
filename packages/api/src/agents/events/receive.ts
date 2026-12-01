@@ -140,6 +140,7 @@ export function createReceive(deps: ReceiveDeps) {
         enqueue: deps.enqueue,
         access: source.actors ?? null,
         describe: deps.providers.describe,
+        ...(source.own && { own: source.own }),
         ...(watches && { watches }),
         ...(deps.now && { now: deps.now }),
       });
@@ -160,6 +161,7 @@ export function createReceive(deps: ReceiveDeps) {
     lifecycle: Lifecycle,
     provider: Described['name'],
     source: Source,
+    accepted: number,
   ): Promise<Received> {
     if (source.install == null) {
       throw new Error('A provider that reports install changes must say what state one is in');
@@ -169,7 +171,7 @@ export function createReceive(deps: ReceiveDeps) {
       installation: lifecycle.installation,
     });
     if (connection == null) {
-      return reply(202, { code: 'unbound' });
+      return reply(accepted, { code: 'unbound' });
     }
     // Two lookups can be sent in the same millisecond, and then neither time is newer. A
     // refusal that recorded a different state is settled by asking again, once.
@@ -212,7 +214,9 @@ export function createReceive(deps: ReceiveDeps) {
     inbound: Inbound,
   ): Promise<Received> {
     const provider = deps.providers.describe(name);
-    if (settings == null || provider == null) {
+    // A provider whose installs name a delivery's connection is posted to one address; only
+    // one without installs is posted to one address per connection.
+    if (settings == null || provider == null || (inbound.address != null && provider.installs)) {
       return reply(404, { code: 'not_found' });
     }
     if (inbound.body.byteLength > settings.maxBodyBytes) {
@@ -223,12 +227,17 @@ export function createReceive(deps: ReceiveDeps) {
       logger.warn(`[events] a delivery arrived but the ${provider.title} settings do not resolve`);
       return reply(503, { code: 'unconfigured' });
     }
+    if (source.maxBodyBytes != null && inbound.body.byteLength > source.maxBodyBytes) {
+      return reply(413, { code: 'too_large' });
+    }
     // Only how the delivery was addressed is read here; nothing its body says is.
     const admission = await source.admit(inbound);
     if (admission == null) {
       return reply(401, { code: 'signature' });
     }
-    const verdict = verified(provider, inbound, admission.secrets);
+    const verdict = source.verify
+      ? source.verify(inbound, admission)
+      : verified(provider, inbound, admission.secrets);
     if (!verdict.ok) {
       return reply(401, { code: 'signature' });
     }
@@ -239,7 +248,7 @@ export function createReceive(deps: ReceiveDeps) {
     try {
       const lifecycle = provider.lifecycle?.(delivery);
       if (lifecycle != null) {
-        return await reconcile(lifecycle, provider.name, source);
+        return await reconcile(lifecycle, provider.name, source, accepted);
       }
       const outcome = provider.parse(delivery, settings.limits);
       if (!outcome.ok) {
@@ -333,8 +342,10 @@ export interface IngressDeps extends ReceiveDeps {
 }
 
 /**
- * The HTTP side of `receive`, for `POST /api/agents/events/in/:provider`. It must be mounted
- * before any body parser, since the signature is checked over the body's raw bytes.
+ * The HTTP side of `receive`, for `POST /api/agents/events/in/:provider`, and for
+ * `POST /api/agents/events/in/:provider/:address` where a provider keeps a secret per
+ * connection. It must be mounted before any body parser, since the signature is checked over
+ * the body's raw bytes.
  */
 export function createIngressHandler(deps: IngressDeps) {
   const receive = createReceive(deps);

@@ -11,20 +11,26 @@ const { getAppConfig } = require('~/server/services/Config/app');
 
 const router = express.Router();
 const subscriptions = createSubscriptions(mongoose);
+const connections = createConnections(mongoose);
 
 // Thin wiring over the TypeScript implementation in packages/api: signed deliveries from the
-// deployment's event provider apps. No user session; the signature is the authentication.
-router.post(
-  '/:provider',
-  createIngressHandler({
-    getAppConfig,
-    env: process.env,
-    connections: createConnections(mongoose),
-    match: subscriptions.match,
-    watches: { following: createWatches(mongoose).following, subscription: subscriptions.get },
-    enqueue: enqueueAgentTrigger,
-    providers: createProviders({ fetch: createProxyAwareFetch() }),
+// deployment's event provider apps, and from webhook sources at their own addresses. No user
+// session; the signature is the authentication.
+const receive = createIngressHandler({
+  getAppConfig,
+  env: process.env,
+  connections,
+  match: subscriptions.match,
+  watches: { following: createWatches(mongoose).following, subscription: subscriptions.get },
+  enqueue: enqueueAgentTrigger,
+  providers: createProviders({
+    fetch: createProxyAwareFetch(),
+    secrets: connections.secrets,
+    credentials: connections,
   }),
-);
+});
+
+router.post('/:provider', receive);
+router.post('/:provider/:address', receive);
 
 module.exports = router;

@@ -401,6 +401,7 @@ export default function SubagentCall({
 
   useEffect(() => {
     setSelectedSubagent((current) =>
+      current?.sessionPart == null &&
       current?.host === panelSelection.host &&
       current.shareId === panelSelection.shareId &&
       current.parentConversationId === parentConversationId &&

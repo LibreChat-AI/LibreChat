@@ -1,13 +1,17 @@
 import { logger } from '@librechat/data-schemas';
 import {
   isAgentEventType,
+  SUBSCRIPTION_SHAPES,
   subscriptionCreateSchema,
   subscriptionUpdateSchema,
   SUBSCRIPTION_RUNS_DEFAULT,
 } from 'librechat-data-provider';
 import type {
+  SubscriptionFilterKey,
   SubscriptionIdentity,
+  SubscriptionFilters,
   SubscriptionActors,
+  SubscriptionWindow,
   ConnectionChoice,
   SubscriptionRun,
   Subscription,
@@ -23,6 +27,7 @@ import type { ServerRequest } from '~/types';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { RUN_DEFAULTS } from './settings';
+import { ACTOR_RULES } from './controls';
 
 /** The fallback when the deployment sets no rule for who may start a run. */
 export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
@@ -127,6 +132,51 @@ function events(types: readonly string[], connection: Connection): void {
     throw new Refusal('subscription_invalid');
 }
 
+/** The settings whose meaning depends on the connection's provider, as a request sets them. */
+interface Shaped {
+  filters?: SubscriptionFilters | null;
+  actors?: SubscriptionActors;
+  bots?: boolean;
+  window?: SubscriptionWindow | null;
+  watch?: boolean;
+}
+
+/**
+ * What a subscription may set depends on what its connection's provider sends, as its shape
+ * says: a filter dimension its events do not carry, an actor rule it does not accept, or bots,
+ * a window or following where its events have no account, burst or item is refused, not
+ * stored. A webhook source's subscription therefore narrows on the sender's types alone,
+ * follows and gathers nothing, and lets anyone in: holding the source's secret is the trust.
+ */
+function fits(shaped: Shaped, connection: Connection): void {
+  const shape = SUBSCRIPTION_SHAPES[connection.provider];
+  const set = Object.keys(shaped.filters ?? {}) as SubscriptionFilterKey[];
+  if (
+    set.some((key) => !shape.filters.includes(key)) ||
+    (shaped.actors != null && !shape.actors.includes(shaped.actors)) ||
+    (shaped.bots === true && !shape.bots) ||
+    (shaped.window != null && !shape.window) ||
+    (shaped.watch === true && !shape.watch)
+  ) {
+    throw new Refusal('subscription_invalid');
+  }
+}
+
+/**
+ * The rule a subscription created without one starts on: the deployment's, where the
+ * provider accepts it, or else the first rule the provider accepts.
+ */
+function preferred(connection: Connection, fallback: SubscriptionActors): SubscriptionActors {
+  const { actors } = SUBSCRIPTION_SHAPES[connection.provider];
+  return actors.includes(fallback) ? fallback : (actors[0] ?? fallback);
+}
+
+/** Whether an edit changes anything whose meaning depends on the connection's provider. */
+const shapes = (patch: Shaped & { events?: unknown }): boolean =>
+  ['events', 'filters', 'actors', 'bots', 'window', 'watch'].some(
+    (key) => patch[key as keyof typeof patch] !== undefined,
+  );
+
 /**
  * The REST surface an owner manages their event subscriptions through. Every subscription it
  * reads or writes is the caller's own, in the caller's tenant; anyone else's answers as if it
@@ -192,7 +242,8 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         throw new Refusal('subscription_invalid');
       const tenantId = req.user.tenantId ?? null;
       // Whether a run can be put on record is the deployment's, not a subscription's: it is
-      // read beside the list, and once it holds it is remembered and costs nothing.
+      // read beside the list, and once it holds it is remembered and costs nothing. So are
+      // the actor rules an event can be held to, which the list says for the same reason.
       const [listed, recorded] = await Promise.all([
         deps.subscriptions.list(req.user.id, agentId),
         deps.runs?.recorded(),
@@ -200,7 +251,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const subscriptions = listed.filter(
         (subscription) => (subscription.tenantId ?? null) === tenantId,
       );
-      res.json({ subscriptions, ...(recorded != null && { recorded }) });
+      res.json({ subscriptions, ...(recorded != null && { recorded }), actors: [...ACTOR_RULES] });
     }),
 
     runs: handler(async (req, res) => {
@@ -228,10 +279,10 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         agent(input.agentId, req.user),
       ]);
       events(input.events, target);
-      const subscription = await deps.subscriptions.create(req.user.id, {
-        ...input,
-        actors: input.actors ?? deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS,
-      });
+      fits(input, target);
+      const actors =
+        input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
+      const subscription = await deps.subscriptions.create(req.user.id, { ...input, actors });
       res.status(201).json(subscription);
     }),
 
@@ -241,7 +292,12 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const current = await mine(req);
       if (!current) throw new Refusal('subscription_not_found');
       const { expectedRevision, ...patch } = parsed.data;
-      if (patch.events) events(patch.events, await connection(current.connection));
+      // Read only for an edit whose meaning depends on the provider.
+      if (shapes(patch)) {
+        const target = await connection(current.connection);
+        if (patch.events) events(patch.events, target);
+        fits(patch, target);
+      }
       // Turning it off needs no access to the agent: an owner who lost it can still stop it.
       if (patch.enabled !== false || Object.keys(patch).some((key) => key !== 'enabled'))
         await agent(current.agentId, req.user);
@@ -267,12 +323,15 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
 
     connections: handler(async (_req, res) => {
       // The store reads only the caller's side: their tenant's connections, or the tenantless.
+      // Each says what a subscription on it may set, so an editor offers nothing the server
+      // would refuse.
       const connections: ConnectionChoice[] = (await deps.connections.list()).map(
         ({ id, provider, account, status }) => ({
           id,
           provider,
           account: account.name,
           status,
+          shape: SUBSCRIPTION_SHAPES[provider],
         }),
       );
       res.json({ connections });

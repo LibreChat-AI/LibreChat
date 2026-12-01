@@ -1,25 +1,83 @@
-/** Providers whose signed deliveries a connection can stand for. */
-export const connectionProviders = ['github'] as const;
+import { z } from 'zod';
+import type { SubscriptionShape } from './subscriptions';
+
+/**
+ * Providers whose signed deliveries a connection can stand for. `webhook` is a generic source
+ * that signs the Standard Webhooks way: it is no install of anyone's app, and it verifies
+ * with secrets of its own.
+ */
+export const connectionProviders = ['github', 'linear', 'webhook'] as const;
 export type ConnectionProvider = (typeof connectionProviders)[number];
 
 /** `suspended` is the provider's own hold on an install; a removed install has no record. */
 export const connectionStatuses = ['active', 'suspended'] as const;
 export type ConnectionStatus = (typeof connectionStatuses)[number];
 
+/** A webhook source's display name. */
+export const CONNECTION_NAME_MAX_LENGTH = 64;
+export const connectionNameSchema = z.string().trim().min(1).max(CONNECTION_NAME_MAX_LENGTH);
+
+/** A source holds one secret, or two while one is being replaced. */
+export const WEBHOOK_SECRETS_MAX = 2;
+/** How a Standard Webhooks symmetric secret is written: this prefix, then the key in base64. */
+export const WEBHOOK_SECRET_PREFIX = 'whsec_';
+/** The key a secret holds is 24 to 64 bytes, the bounds the specification gives. */
+export const WEBHOOK_SECRET_MIN_BYTES = 24;
+export const WEBHOOK_SECRET_MAX_BYTES = 64;
+
+/** Whole groups of four, then at most one padded group: base64 as it is always written out. */
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** The last character before padding, when the bits it leaves unused are all zero. */
+const ENDS = { 1: /[AEIMQUYcgkosw048]=$/, 2: /[AQgw]==$/ } as const;
+
 /**
- * One install of a provider's app, bound to the tenant its events run in. It holds no secret:
- * the app's credentials belong to the deployment.
+ * How many bytes a `whsec_` secret's key holds, or `null` when the text is not such a secret
+ * written the one canonical way: the prefix, then padded standard base64 with no stray bits.
+ * A lenient reader would take several spellings for the same key, so only one is a secret.
+ */
+export function webhookSecretBytes(secret: string): number | null {
+  if (!secret.startsWith(WEBHOOK_SECRET_PREFIX)) {
+    return null;
+  }
+  const text = secret.slice(WEBHOOK_SECRET_PREFIX.length);
+  if (!BASE64.test(text)) {
+    return null;
+  }
+  let padding: 0 | 1 | 2 = 0;
+  if (text.endsWith('==')) {
+    padding = 2;
+  } else if (text.endsWith('=')) {
+    padding = 1;
+  }
+  if (padding !== 0 && !ENDS[padding].test(text)) {
+    return null;
+  }
+  return (text.length / 4) * 3 - padding;
+}
+
+/** A secret as a sender shows it or as it is generated here; never trimmed or re-spelled. */
+export const webhookSecretSchema = z.string().refine((secret) => {
+  const bytes = webhookSecretBytes(secret);
+  return bytes != null && bytes >= WEBHOOK_SECRET_MIN_BYTES && bytes <= WEBHOOK_SECRET_MAX_BYTES;
+});
+
+/**
+ * Something whose signed deliveries arrive for one tenant: an install of a provider's app, or
+ * a webhook source. No secret is ever part of it. An app's credentials belong to the
+ * deployment; a source's secrets are stored with it, write-only.
  */
 export interface Connection {
   id: string;
   tenantId?: string;
   provider: ConnectionProvider;
-  /** The provider's own id for this install. */
+  /** The provider's own id for this install. A webhook source has none and carries its own id. */
   installation: string;
-  /** The provider-side account the app is installed on. */
+  /** The provider-side account the app is installed on; for a webhook source, itself by name. */
   account: { id: string; name: string };
+  /** A webhook source's display name. An install is known by its account instead. */
+  name?: string;
   status: ConnectionStatus;
-  /** The user who bound the install. */
+  /** The user who bound the install or added the source. */
   createdBy: string;
 }
 
@@ -30,6 +88,11 @@ export interface ConnectionChoice {
   /** The provider-side account the app is installed on, by name. */
   account: string;
   status: ConnectionStatus;
+  /**
+   * What a subscription on this connection may set. Absent from a server that does not say:
+   * a client then offers what it offered before, a repository host's settings.
+   */
+  shape?: SubscriptionShape;
 }
 
 export interface ConnectionChoicesResponse {
@@ -49,6 +112,12 @@ export const ConnectionError = {
   refused: 'CONNECTION_APP_REFUSED',
   unavailable: 'CONNECTION_GITHUB_UNAVAILABLE',
   audit: 'CONNECTION_AUDIT_UNAVAILABLE',
+  /** The tenant already holds as many webhook sources as the deployment lets it. */
+  limit: 'CONNECTION_SOURCE_LIMIT',
+  /** A source already holds two secrets: the older one has to be retired first. */
+  rotating: 'CONNECTION_SOURCE_ROTATING',
+  /** A source holds one secret, which cannot be retired: with none it would verify nothing. */
+  single: 'CONNECTION_SOURCE_SINGLE',
 } as const;
 export type ConnectionErrorCode = (typeof ConnectionError)[keyof typeof ConnectionError];
 
@@ -93,4 +162,56 @@ export interface ConnectionMarkRequest {
 export interface ConnectionRemoved {
   id: string;
   removed: true;
+}
+
+/**
+ * What the caller may do with event connections and dead letters, from their system grants.
+ * It only decides what a client shows: every request is checked again where it is served.
+ */
+export interface EventSetupAccess {
+  /** `read:events`: listing connections and dead letters. */
+  read: boolean;
+  /** `manage:events`: connecting, suspending, resuming, removing and requeueing. */
+  manage: boolean;
+}
+
+/** A webhook source as its manager sees it. No secret is ever part of it. */
+export interface EventSource {
+  id: string;
+  name: string;
+  status: ConnectionStatus;
+  /** Where the sender posts its deliveries. */
+  url: string;
+  /** True while it holds two secrets, so the older one can be retired. */
+  rotating: boolean;
+  createdBy: string;
+}
+
+export interface EventSources {
+  sources: EventSource[];
+  /** Whether events are on, so a source can be added and take deliveries. */
+  configured: boolean;
+  /** The most sources the caller's tenant may hold. Absent while events are off. */
+  limit?: number;
+}
+
+export interface EventSourceCreateRequest {
+  name: string;
+}
+
+/**
+ * A source just added, or given a new secret, and that secret: the one time it is shown.
+ * The client keeps it no longer than it is on screen.
+ */
+export interface EventSourceSecret {
+  source: EventSource;
+  secret: string;
+}
+
+/** What stops running when a connection is removed or suspended. */
+export interface ConnectionUsage {
+  /** Subscriptions listening to the connection, every owner's. */
+  subscriptions: number;
+  /** Watches following an item through it that have not ended. */
+  watches: number;
 }

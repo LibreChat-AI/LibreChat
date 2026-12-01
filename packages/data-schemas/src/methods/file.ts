@@ -921,6 +921,9 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     const File = mongoose.models.File as Model<IMongoFile>;
     return await File.find({
       trashedAt: null,
+      /** A file that carries a `retentionHold` mark is kept by a holder, so expiry neither selects
+       *  nor claims it (`acquireFileDeletion` applies the same rule). */
+      retentionHold: null,
       expiredAt: { $ne: null, $lte: now },
       $or: [{ deletionRetryAt: null }, { deletionRetryAt: { $lte: now } }],
     })

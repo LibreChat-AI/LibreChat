@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import {
   conversationRow,
   MOCK_ENDPOINTS,
@@ -44,6 +44,16 @@ function watchTitleRequests(page: Page) {
     if (isTitlePoll(request.url())) seen.polls += 1;
   });
   return seen;
+}
+
+/** Resolves when the request ends. The page aborts a title stream once its title is settled, and
+ *  `Response.finished()` never resolves for a request that failed, so it hangs when the abort wins. */
+function requestEnded(page: Page, request: Request) {
+  return new Promise<void>((resolve) => {
+    const end = (ended: Request) => ended === request && resolve();
+    page.on('requestfinished', end);
+    page.on('requestfailed', end);
+  });
 }
 
 /** Reads a conversation's title stream as the signed-in page; it answers at once once settled. */
@@ -520,11 +530,23 @@ test.describe('conversation management', () => {
       const published = page.waitForResponse(
         (response) => isTitleStream(response.url()) && response.status() === 200,
       );
-      expect((await sendMessage(page, `E2E_SLOW_REPLY:${label}`)).ok()).toBeTruthy();
+      const sent = await sendMessage(page, `E2E_SLOW_REPLY:${label}`);
+      expect(sent.ok()).toBeTruthy();
+      const authorization = await sent.request().headerValue('authorization');
+      if (!authorization) throw new Error('Expected an authenticated chat request');
+      const ended = requestEnded(page, (await published).request());
       await expect(messagesView(page).getByText('chunk-010')).toBeVisible();
+      // The page adopts a remote rename when its reply ends, and the slow reply ends on a fixed
+      // clock. A second tab loads and renames on the host's clock, so under load it can land after
+      // that moment; the first rename is sent by a second client of the same account instead.
+      const conversationId = new URL(page.url()).pathname.split('/').pop();
+      const rename = await page.request.post('/api/convos/update', {
+        headers: { authorization },
+        data: { arg: { conversationId, title: firstTitle } },
+      });
+      expect(rename.ok()).toBeTruthy();
       otherTab = await page.context().newPage();
       await otherTab.goto(page.url());
-      await renameConversation(otherTab, conversationRow(otherTab), firstTitle);
       await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden({
         timeout: 30000,
       });
@@ -532,7 +554,7 @@ test.describe('conversation management', () => {
       await renameConversation(otherTab, conversationRow(otherTab), secondTitle);
       await expect(conversationRow(page)).toContainText(firstTitle);
       await request.post(`${fixture}/__e2e/release`);
-      await (await published).finished();
+      await ended;
       await expect(conversationRow(page)).toContainText(secondTitle);
       expect(titleRequests.polls).toBe(0);
       await page.reload();

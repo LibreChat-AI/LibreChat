@@ -256,6 +256,7 @@ describe('GET /api/config', () => {
       expect(response.body).not.toHaveProperty('conversationImportMaxFileSize');
       expect(response.body).not.toHaveProperty('insightsEnabled');
       expect(response.body).not.toHaveProperty('pullRequestsEnabled');
+      expect(response.body).not.toHaveProperty('agentEventsEnabled');
       expect(response.body).not.toHaveProperty('pullRequestsBatchVersion');
       expect(response.body).not.toHaveProperty('mcpApps');
     });
@@ -828,6 +829,19 @@ describe('GET /api/config', () => {
         mockGetAppConfig.mockResolvedValue(baseAppConfig);
         const response = await request(createApp(mockUser)).get('/api/config');
         expect(response.body.pullRequestsEnabled).toBe(false);
+      });
+
+      it.each([
+        ['no events section', undefined, false],
+        ['events switched off', { enabled: false }, false],
+        ['events switched on', { enabled: true }, true],
+      ])('should say whether agent events are on (%s)', async (_label, events, expected) => {
+        mockGetAppConfig.mockResolvedValue({
+          ...baseAppConfig,
+          endpoints: { agents: events ? { events } : {} },
+        });
+        const response = await request(createApp(mockUser)).get('/api/config');
+        expect(response.body.agentEventsEnabled).toBe(expected);
       });
     });
 

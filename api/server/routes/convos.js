@@ -349,7 +349,7 @@ router.get('/:parentConversationId/subagents/:threadId', subagentThreadViewHandl
 router.get(
   '/:conversationId',
   createGetConversationHandler({
-    getConvo: db.getConvo,
+    getConvo: db.getConvoForDisplay,
     jobs: GenerationJobManager,
     logger,
     resolveTarget: createSavedSpecTargetResolver({

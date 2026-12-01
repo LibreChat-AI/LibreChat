@@ -11,6 +11,7 @@ import { createResponseRetention } from './responseScope';
 import { runAfterTransaction } from '~/utils/postCommit';
 import { releaseRetentionTags } from './retentionTags';
 import { decrementTagCounts } from './conversationTag';
+import { deletionJournal } from './deletionJournal';
 import logger from '~/config/winston';
 
 type Context = { userId: string; interfaceConfig?: AppConfig['interfaceConfig'] };
@@ -160,6 +161,7 @@ export function createConversationRetention(
         { $set: retention },
         options,
       );
+      await deletionJournal(mongoose, scope, scope.tenantId || null).expire(expiredAt, session);
       await retainConversationFiles(mongoose, scope, expiredAt, session);
       await mongoose.models.SharedLink.updateMany(
         { ...scope, expiredAt: { $ne: expiredAt } },

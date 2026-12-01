@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ConnectionProvider } from './connections';
 import type { ScheduleRunStatus } from './schedules';
 import { partialWithoutDefaults } from '../zod';
 
@@ -35,17 +36,123 @@ const subscriptionFilterSchema = z
   .transform(unique);
 
 /**
+ * A webhook sender's own name for an event, such as `invoice.paid`: a short plain token. The
+ * same shape is what a delivery's type must have to be matched at all.
+ */
+export const SUBSCRIPTION_TYPE_MAX_LENGTH = 128;
+const TYPE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/;
+
+/** Whether a sender's event name is one a `types` entry can match. */
+export function isSubscriptionType(value: unknown): value is string {
+  return (
+    typeof value === 'string' && value.length <= SUBSCRIPTION_TYPE_MAX_LENGTH && TYPE.test(value)
+  );
+}
+
+/**
+ * The `types` dimension of a webhook subscription's filters: the sender's event names it acts
+ * on. An entry is an exact name, or a name's beginning followed by `*` for every name that
+ * starts so (`invoice.*`).
+ */
+export const subscriptionTypesSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .refine((entry) => isSubscriptionType(entry.endsWith('*') ? entry.slice(0, -1) : entry)),
+  )
+  .min(1)
+  .max(SUBSCRIPTION_FILTER_MAX)
+  .transform(unique);
+
+/**
+ * Whether a delivery of the sender's type `kind` passes a `types` dimension. Like every
+ * dimension, one left out does not narrow. One that is given needs a type to match, so a
+ * delivery that names none does not pass it. Names are compared exactly, case included.
+ */
+export function typeHolds(types: readonly string[] | undefined, kind: string | undefined): boolean {
+  if (types == null) {
+    return true;
+  }
+  if (kind == null) {
+    return false;
+  }
+  return types.some((entry) =>
+    entry.endsWith('*') ? kind.startsWith(entry.slice(0, -1)) : kind === entry,
+  );
+}
+
+/**
  * Narrows the events a subscription acts on. A dimension left out does not narrow; one that
- * is given matches an event whose value is any of its entries.
+ * is given matches an event whose value is any of its entries. Which dimensions a subscription
+ * may set depends on its connection's provider: see `SUBSCRIPTION_SHAPES`.
  */
 export const subscriptionFiltersSchema = z
   .object({
     repositories: subscriptionFilterSchema.optional(),
     branches: subscriptionFilterSchema.optional(),
     labels: subscriptionFilterSchema.optional(),
+    types: subscriptionTypesSchema.optional(),
+    /** A team's key, such as `ENG`, or its id. */
+    teams: subscriptionFilterSchema.optional(),
+    /** A workflow state by the name its workspace gave it, such as `In Review`. */
+    states: subscriptionFilterSchema.optional(),
   })
   .strict();
 export type SubscriptionFilters = z.infer<typeof subscriptionFiltersSchema>;
+
+/** A dimension a subscription's filters may set. */
+export type SubscriptionFilterKey = keyof SubscriptionFilters;
+
+/** Every filter dimension, in the order an editor lists them. */
+export const subscriptionFilterKeys = Object.keys(
+  subscriptionFiltersSchema.shape,
+) as SubscriptionFilterKey[];
+
+/**
+ * What a subscription on one provider's connection may set: the filter dimensions its events
+ * carry, the rules for who may start a run it accepts, and whether it may let bots in, gather a
+ * burst into one turn, or let the agent follow an item. The server refuses anything else.
+ */
+export interface SubscriptionShape {
+  filters: SubscriptionFilterKey[];
+  actors: SubscriptionActors[];
+  bots: boolean;
+  window: boolean;
+  watch: boolean;
+}
+
+/**
+ * Each provider's shape. A repository host's events name a repository, a branch, labels and
+ * the account that caused them. A webhook source's events are about no item and name nobody:
+ * its subscription narrows on the sender's own types, and holding the source's secret is the
+ * trust, so it lets anyone in and follows and gathers nothing.
+ */
+export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, SubscriptionShape>> = {
+  github: {
+    filters: ['repositories', 'branches', 'labels'],
+    actors: [...subscriptionActors],
+    bots: true,
+    window: true,
+    watch: true,
+  },
+  webhook: {
+    filters: ['types'],
+    actors: ['any'],
+    bots: false,
+    window: false,
+    watch: false,
+  },
+  // An issue tracker's events name a team, labels and a workflow state, and the member or app
+  // that caused them. `write` is a full member of the workspace, as Linear answers it.
+  linear: {
+    filters: ['teams', 'labels', 'states'],
+    actors: ['write', 'any'],
+    bots: true,
+    window: false,
+    watch: false,
+  },
+};
 
 /** Event types, as the provider's catalog names them. */
 export const subscriptionEventsSchema = z
@@ -157,6 +264,12 @@ export interface SubscriptionsResponse {
    * delivery starts a run and none leaves a trace. Absent from a server that does not say.
    */
   recorded?: boolean;
+  /**
+   * The rules for who may start a run that this deployment can hold an event to. A
+   * subscription stored with any other rule starts no run until the deployment can decide
+   * it. Absent from a server that does not say: every rule is then taken as decided.
+   */
+  actors?: SubscriptionActors[];
 }
 
 /** One run of a subscription as its owner is shown it: codes and times, never an error's text. */

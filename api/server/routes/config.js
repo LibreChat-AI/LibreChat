@@ -27,6 +27,7 @@ const {
   loadConversationListLimits,
   getClientLimits,
   resolvePullRequestCapabilities,
+  eventsCapabilities,
   resolvePreLoginAppConfig,
   withSafePolicyLinks,
 } = require('@librechat/api');
@@ -348,6 +349,8 @@ router.get('/', async function (req, res) {
       insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
       /** Lets the client skip the pull request lookup entirely when the feature is off. */
       ...resolvePullRequestCapabilities(appConfig, process.env),
+      /** Lets the client skip asking who may set agent events up when they are off. */
+      ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
       compactionEnabled: appConfig?.summarization?.enabled !== false,
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
       mcpApps: resolveMCPAppsPolicy(

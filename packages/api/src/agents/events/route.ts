@@ -1,11 +1,11 @@
-import { Constants } from 'librechat-data-provider';
 import { createHash, randomUUID } from 'node:crypto';
+import { Constants, typeHolds } from 'librechat-data-provider';
 import type { Connection, Subscription, Watch } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
 import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import type { Actor, Occurrence } from './occurrence';
 import type { WindowSettings } from './settings';
-import type { Occurrence } from './occurrence';
 import type { Described } from './providers';
 import type { AccessCheck } from './access';
 import type { Verified } from './provider';
@@ -21,9 +21,10 @@ import { itemKey } from './item';
  * - `off`, `event`: the subscription is turned off, or does not listen for the event.
  * - `connection`: it belongs to another connection or tenant than the delivery's.
  * - `target`: it targets something other than a new conversation, which nothing runs yet.
- * - `repository`, `branch`, `label`: a filter it sets does not hold. An event that does not
- *   name a branch or labels, such as a comment in a pull request's conversation for a branch
- *   filter, does not pass a filter on them.
+ * - `repository`, `branch`, `label`, `team`, `state`, `type`: a filter it sets does not hold.
+ *   An event that does not name what a filter is on, such as a comment in a pull request's
+ *   conversation for a branch filter, or a delivery whose sender named no type for a filter on
+ *   types, does not pass it.
  * - `bot`: the actor is a bot and the subscription does not let bots in.
  * - `linked`: it lets in only actors linked to a LibreChat account, which nothing records yet.
  * - `actor`: the provider did not confirm the actor may write, as GitHub does not for an
@@ -36,6 +37,7 @@ import { itemKey } from './item';
  *   allows watching, or belongs to another owner, agent or connection than the watch.
  * - `watched`: the subscription's own new conversation was not started, because a conversation
  *   watching the item under that subscription continues instead.
+ * - `own`: the event is the deployment's own app acting, which wakes no agent.
  */
 export type Skip =
   | 'off'
@@ -45,13 +47,17 @@ export type Skip =
   | 'repository'
   | 'branch'
   | 'label'
+  | 'type'
+  | 'team'
+  | 'state'
   | 'bot'
   | 'linked'
   | 'actor'
   | 'unknown'
   | 'installation'
   | 'watch'
-  | 'watched';
+  | 'watched'
+  | 'own';
 
 /** One verified delivery, read into events, and the connection its installation is bound to. */
 export interface Delivery {
@@ -93,9 +99,14 @@ export interface RouteDeps {
   access: AccessCheck | null;
   /**
    * What is known of the provider an event's item names: the events of its that no actor rule
-   * applies to, and how its installs are named. The listed providers when omitted.
+   * applies to, those about no item, and how its installs are named. The listed providers when
+   * omitted.
    */
-  describe?: (name: string) => Pick<Described, 'actorless' | 'installs'> | undefined;
+  describe?: (
+    name: string,
+  ) => Pick<Described, 'actorless' | 'itemless' | 'installs' | 'subject'> | undefined;
+  /** Whether an event is the deployment's own app acting. Absent, none is. */
+  own?: (installation: string, occurrence: Occurrence) => Promise<boolean>;
   /**
    * Conversations following the items an event is about. Absent, every event goes to
    * subscriptions alone.
@@ -138,21 +149,42 @@ const folded = (entry: string, value: string) => entry.toLowerCase() === value.t
  *
  * A repository filter entry is the repository's `owner/name`, compared without case as GitHub
  * compares it, or its numeric id. A branch is compared exactly, as Git does. A label is
- * compared without case, as GitHub keeps one label per name whatever its case.
+ * compared without case, as GitHub and Linear keep one label per name whatever its case. A team
+ * entry is the team's key, compared without case, or its id. A state is compared exactly, by
+ * the name the workspace gave it. A type is the sender's own name for the event, compared
+ * exactly or by a prefix ending in `*`.
  */
 export function match(subscription: Subscription, occurrence: Occurrence): Skip | null {
   if (!subscription.enabled) return 'off';
   if (!subscription.events.includes(occurrence.type)) return 'event';
   if (subscription.target !== 'new') return 'target';
   const filters = subscription.filters;
-  if (!holds(filters?.repositories, [occurrence.repo.name], folded)) {
-    if (!holds(filters?.repositories, [String(occurrence.repo.id)], exact)) return 'repository';
+  const { repo, team } = occurrence;
+  if (!holds(filters?.repositories, repo == null ? [] : [repo.name], folded)) {
+    if (!holds(filters?.repositories, repo == null ? [] : [String(repo.id)], exact)) {
+      return 'repository';
+    }
   }
   if (!holds(filters?.branches, occurrence.branch == null ? [] : [occurrence.branch], exact)) {
     return 'branch';
   }
   if (!holds(filters?.labels, occurrence.labels ?? [], folded)) return 'label';
+  if (!typeHolds(filters?.types, occurrence.kind)) return 'type';
+  if (!holds(filters?.teams, team?.key == null ? [] : [team.key], folded)) {
+    if (!holds(filters?.teams, team == null ? [] : [team.id], folded)) return 'team';
+  }
+  if (!holds(filters?.states, occurrence.state == null ? [] : [occurrence.state], exact)) {
+    return 'state';
+  }
   return null;
+}
+
+/**
+ * Who a provider with no rule of its own is asked about: the event's repository by name and
+ * its actor's login, as GitHub is. `null` for an event that names no repository.
+ */
+function asked(occurrence: Occurrence, actor: Actor): { scope: string; actor: string } | null {
+  return occurrence.repo == null ? null : { scope: occurrence.repo.name, actor: actor.login };
 }
 
 /**
@@ -160,14 +192,15 @@ export function match(subscription: Subscription, occurrence: Occurrence): Skip 
  * delivery. Every field comes from the catalog, which copied each by name and bounded it.
  */
 function payload(occurrence: Occurrence, key: string) {
-  const { type, item, actor, repo, occurredAt, title, state, url, text, sha, branch, labels } =
-    occurrence;
+  const { type, item, actor, repo, label, team, occurredAt } = occurrence;
+  const { title, state, url, text, sha, branch, labels, kind, bytes } = occurrence;
   return {
     provider: item.provider,
     type,
-    item: { ...item, key },
-    actor: { ...actor },
-    repo: { ...repo },
+    item: { ...item, key, ...(label != null && { label }) },
+    ...(actor != null && { actor: { ...actor } }),
+    ...(repo != null && { repo: { ...repo } }),
+    ...(team != null && { team: { ...team } }),
     occurredAt,
     ...(title != null && { title }),
     ...(state != null && { state }),
@@ -176,6 +209,8 @@ function payload(occurrence: Occurrence, key: string) {
     ...(sha != null && { sha }),
     ...(branch != null && { branch }),
     ...(labels != null && { labels: [...labels] }),
+    ...(kind != null && { kind }),
+    ...(bytes != null && { bytes }),
   };
 }
 
@@ -214,8 +249,10 @@ function conflicted(error: unknown): boolean {
  * reports on several pull requests starts one run for each, and one event several subscriptions
  * listen for starts one run for each of them.
  *
- * Nothing here caps how many runs a subscription starts. The per-subscription hourly cap is a
- * separate change, and ingress must not be turned on before it exists.
+ * Nothing here caps how many runs a subscription starts: an event over the cap is routed and
+ * queued like any other. The per-subscription hourly cap is applied where a run is put on
+ * record, by the subscription's host, which refuses the turn as `capped` and leaves a
+ * `skipped_cap` row.
  *
  * An enqueue that fails for any reason but a duplicate is thrown once every other enqueue of
  * the delivery has settled, so the caller answers with an error and the provider delivers
@@ -231,12 +268,18 @@ export function createRoute(deps: RouteDeps): Route {
     occurrence: Occurrence,
     installation: number | string,
   ): Promise<Skip | null> => {
-    if (known(occurrence.item.provider)?.actorless?.includes(occurrence.type)) return null;
-    if (occurrence.actor.bot) return subscription.bots ? null : 'bot';
+    const provider = known(occurrence.item.provider);
+    if (provider?.actorless?.includes(occurrence.type)) return null;
+    const { actor } = occurrence;
+    // An event that names nobody can only pass a rule that lets anyone in.
+    if (actor == null) return subscription.actors === 'any' ? null : 'unknown';
+    if (actor.bot) return subscription.bots ? null : 'bot';
     if (subscription.actors === 'any') return null;
     if (subscription.actors === 'linked') return 'linked';
     if (deps.access == null) return 'unknown';
-    const answer = await deps.access(installation, occurrence.repo.name, occurrence.actor.login);
+    const subject = provider?.subject ? provider.subject(occurrence) : asked(occurrence, actor);
+    if (subject == null) return 'unknown';
+    const answer = await deps.access(installation, subject.scope, subject.actor);
     if (answer === 'write') return null;
     return answer === 'none' ? 'actor' : 'unknown';
   };
@@ -345,9 +388,12 @@ export function createRoute(deps: RouteDeps): Route {
 
   return async ({ verified, occurrences, connection, window }) => {
     const routed: Routed = { enqueued: 0, duplicates: 0, skipped: {} };
+    /** Whether an event is about no item, so nothing gathers or follows it. */
+    const alone = (occurrence: Occurrence) =>
+      known(occurrence.item.provider)?.itemless?.includes(occurrence.type) === true;
     /** How long a subscription's events are gathered for under this delivery's settings. */
-    const span = (subscription: Subscription) =>
-      window == null ? 0 : windowOf(subscription, window);
+    const span = (subscription: Subscription, occurrence: Occurrence) =>
+      window == null || alone(occurrence) ? 0 : windowOf(subscription, window);
     const skip = (reason: Skip) => {
       routed.skipped[reason] = (routed.skipped[reason] ?? 0) + 1;
     };
@@ -374,8 +420,13 @@ export function createRoute(deps: RouteDeps): Route {
       ),
     );
 
-    const keys = Array.from(new Set(occurrences.map((occurrence) => itemKey(occurrence.item))));
-    const watching = deps.watches == null ? [] : await deps.watches.following(connection, keys);
+    // An event about no item has nothing to follow, so a delivery of only those reads no watch.
+    const followable = occurrences.filter((occurrence) => !alone(occurrence));
+    const keys = Array.from(new Set(followable.map((occurrence) => itemKey(occurrence.item))));
+    const watching =
+      deps.watches == null || keys.length === 0
+        ? []
+        : await deps.watches.following(connection, keys);
     /**
      * Each watch's subscription, read once per delivery however many events name its item, and
      * the watches it still lets continue. Only those win over their subscription's own run: a
@@ -410,6 +461,10 @@ export function createRoute(deps: RouteDeps): Route {
       );
     for (const occurrence of occurrences) {
       const installation = through(occurrence);
+      if (installation != null && (await deps.own?.(String(installation), occurrence))) {
+        skip('own');
+        continue;
+      }
       const key = itemKey(occurrence.item);
       /** The subscriptions whose watches on this item continue a conversation instead. */
       const watched = new Set<string>();
@@ -433,7 +488,13 @@ export function createRoute(deps: RouteDeps): Route {
               return;
             }
             await settle(() =>
-              continueWatch(watch, subscription, occurrence, identity, span(subscription)),
+              continueWatch(
+                watch,
+                subscription,
+                occurrence,
+                identity,
+                span(subscription, occurrence),
+              ),
             );
           })(),
         );
@@ -468,7 +529,9 @@ export function createRoute(deps: RouteDeps): Route {
               skip(refused);
               return;
             }
-            await settle(() => enqueue(subscription, occurrence, identity, span(subscription)));
+            await settle(() =>
+              enqueue(subscription, occurrence, identity, span(subscription, occurrence)),
+            );
           })(),
         );
       }

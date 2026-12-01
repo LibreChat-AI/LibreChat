@@ -444,8 +444,13 @@ describe('a batch that continues a watching conversation', () => {
     messages: jest.Mock;
   };
 
+  /** How the conversation's generation reads when a turn asks whether it is still answering. */
+  type Answering = NonNullable<
+    Parameters<typeof createWatchContinueResolver>[0]['getGenerationJob']
+  >;
+
   /** The service with the watch resolver wired as production wires it. */
-  function watching(): Promise<AgentTriggerService> {
+  function watching(answering: Answering = async () => null): Promise<AgentTriggerService> {
     // Real reads; the mocks only count them.
     reads = {
       watch: jest.fn(watches.get),
@@ -465,7 +470,7 @@ describe('a batch that continues a watching conversation', () => {
               watches: { get: reads.watch },
               subscriptions: { get: reads.subscription },
               getMessages: reads.messages,
-              getGenerationJob: async () => null,
+              getGenerationJob: answering,
             }),
           ],
         ]),
@@ -534,6 +539,60 @@ describe('a batch that continues a watching conversation', () => {
     expect(reads.messages).toHaveBeenCalledTimes(1);
 
     expect(all.map((row) => row.status)).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    await idle();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('waits while the conversation is still answering, then runs once, whole', async () => {
+    // The earlier turn is still being answered when the window closes, and for a while after.
+    let busy = true;
+    const answering = jest.fn<ReturnType<Answering>, Parameters<Answering>>(async () =>
+      busy ? { status: 'running' } : null,
+    );
+    const running = await watching(answering);
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    const watch = await follow(subscription);
+    await reply('reply-1', 1);
+
+    const events = await burst(running, connection, 1);
+    // The window closes, the batch's turn is asked for, and it is put off.
+    const deadline = Date.now() + 10_000;
+    while (answering.mock.calls.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await idle();
+    expect(answering).toHaveBeenCalledTimes(1);
+    expect(answering).toHaveBeenCalledWith(WATCHING);
+
+    // Put off whole: nothing was sent, no event ended or ran by itself, and no attempt is spent.
+    expect(sent).toHaveLength(0);
+    const waiting = await rows();
+    expect(waiting).toHaveLength(3);
+    const [held] = waiting.filter((row) => row.batchRootId == null);
+    expect(waiting.filter((row) => row.batchRootId != null)).toHaveLength(2);
+    expect(waiting.some((row) => SETTLED.has(row.status))).toBe(false);
+    expect(held.attempts).toBe(0);
+    expect(held.status).toBe('pending');
+
+    // The earlier turn ends and its reply is written: the batch runs below that reply.
+    await reply('reply-2', 2);
+    busy = false;
+    const all = await ended();
+
+    expect(sent).toHaveLength(1);
+    const [request] = sent;
+    expect(request.body).toMatchObject({
+      conversationId: WATCHING,
+      parentMessageId: 'reply-2',
+    });
+    expect(request.body.agentEvent?.detail?.watch).toBe(watch.id);
+    expect(carried(request)).toEqual([...events].sort());
+    expect(request.body.clientRequestId).toBe(held.deliveryKey);
+    expect(all.map((row) => row.status)).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    // Asked again once it was due, and the turn it then ran cost the one attempt.
+    expect(answering).toHaveBeenCalledTimes(2);
+    expect(all.find((row) => row.batchRootId == null)?.attempts).toBe(1);
     await idle();
     expect(sent).toHaveLength(1);
   });

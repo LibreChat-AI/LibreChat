@@ -45,10 +45,14 @@ type MessageTriggerFields = {
 
 /** What an outside event was about. See `tTriggerDetailSchema` for each field. */
 export type MessageTriggerDetail = MessageTriggerFields & {
-  repo: string;
-  number: number;
+  repo?: string;
+  number?: number;
+  item?: string;
   more?: Array<MessageTriggerEvent & MessageTriggerFields>;
 };
+
+/** What a sender posted, for an event about no item. See `tTriggerNoticeSchema`. */
+export type MessageTriggerNotice = { kind?: string; text?: string; bytes?: number };
 
 /** What started a turn no person sent. See `tMessageTriggerSchema` for the form a client reads. */
 export type MessageTrigger = {
@@ -56,6 +60,7 @@ export type MessageTrigger = {
   subject?: { kind: string; id: string };
   origin?: { event: MessageTriggerEvent };
   detail?: MessageTriggerDetail;
+  notice?: MessageTriggerNotice;
 };
 
 /** Server-private durable receipt for one parent-to-child control invocation. */
@@ -91,6 +96,8 @@ export interface IMessage extends Document {
   sender?: string;
   text?: string;
   summary?: string;
+  /** Owner-history projection only. */
+  hasCheckpointSummary?: boolean;
   /** Authenticated ciphertext, available only through the owner-view read. */
   privateText?: string;
   privacyRevision?: string;
@@ -105,6 +112,7 @@ export interface IMessage extends Document {
   userSubmittedMessageFieldPaths?: UserSubmittedMessageFieldPath[];
   isTemporary?: boolean;
   unfinished?: boolean;
+  checkpointReservation?: { token: string; scope: string; until: Date };
   snapshotOwner?: { streamId: string; createdAt: number; version: number };
   error?: boolean;
   finish_reason?: string;
