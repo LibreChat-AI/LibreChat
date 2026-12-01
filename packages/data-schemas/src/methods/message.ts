@@ -3228,6 +3228,11 @@ export function createMessageMethods(
     return settled;
   };
 
+  function redactCheckpoint(row: IMessage) {
+    if (row.summary) row.hasCheckpointSummary = true;
+    delete row.summary;
+  }
+
   /**
    * Retrieves messages from the database.
    */
@@ -3253,12 +3258,7 @@ export function createMessageMethods(
         await query.lean<IMessage[]>(),
         typeof filter.user === 'string' ? filter.user : undefined,
       );
-      if (history) {
-        for (const row of rows) {
-          if (row.summary) row.hasCheckpointSummary = true;
-          delete row.summary;
-        }
-      }
+      if (history) rows.forEach(redactCheckpoint);
       return rows;
     } catch (err) {
       logger.error('Error getting messages:', err);
@@ -4588,6 +4588,9 @@ export function createMessageMethods(
         return 'compaction_history_locked' as const;
       }
     }
+    // A republish can add turns outside a link's previous snapshot. Fence every
+    // existing link before repairing only those that currently contain this turn.
+    await Share.updateMany(scope, { $inc: { __v: 1 } }, { timestamps: false });
     const edge = await journal.resolve(messageId, parentMessageId);
     const parent = edge.deleted ? parentMessageId : (edge.parent ?? parentMessageId);
     await fence?.();
@@ -4803,7 +4806,10 @@ export function createMessageMethods(
     }
     const query = Message.find(queryFilter);
     /** The cursor needs `_id`, so an `-_id` projection is applied after it is read. */
-    const tokens = select ? select.split(/\s+/).filter(Boolean) : [];
+    const history = select === CLIENT_MESSAGE_SELECT;
+    const tokens = select
+      ? select.split(/\s+/).filter((token) => token && !(history && token === '-summary'))
+      : [];
     const omitId = tokens.includes('-_id');
     if (tokens.length > 0) {
       query.select(tokens.filter((token) => token !== '-_id').join(' '));
@@ -4814,6 +4820,7 @@ export function createMessageMethods(
     let more = false;
     if (maxBytes == null) {
       messages = await ordered.lean<IMessage[]>();
+      if (history) messages.forEach(redactCheckpoint);
       if (messages.length > limit) {
         messages.pop();
         more = true;
@@ -4824,6 +4831,7 @@ export function createMessageMethods(
       const rows = ordered.lean<IMessage[]>().cursor();
       try {
         for await (const row of rows) {
+          if (history) redactCheckpoint(row as IMessage);
           const size = mongoose.mongo.BSON.calculateObjectSize(row);
           if (messages.length >= limit || (messages.length > 0 && bytes + size > maxBytes)) {
             more = true;

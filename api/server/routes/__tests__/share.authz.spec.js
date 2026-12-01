@@ -27,6 +27,11 @@ jest.mock('~/models', () => ({
   getSharedLink: jest.fn(),
   createSharedLink: jest.fn(),
   updateSharedLink: jest.fn(),
+  findShareConversationRetention: jest.fn(),
+  findOwnedSharedLink: jest.fn(),
+  acquireResourceLock: jest.fn(),
+  renewResourceLock: jest.fn(),
+  releaseResourceLock: jest.fn(),
 }));
 jest.mock('~/server/services/Files/strategies', () => ({}));
 jest.mock('~/server/utils/files', () => ({}));
@@ -50,7 +55,7 @@ jest.mock('~/server/middleware/canAccessSharedLink', () => {
   return jest.fn((...args) => gate(...args));
 });
 
-const { createModels, runAsSystem } = require('@librechat/data-schemas');
+const { createMethods, createModels, runAsSystem } = require('@librechat/data-schemas');
 const canAccessSharedLink = require('~/server/middleware/canAccessSharedLink');
 const models = require('~/models');
 const { buildSharedLinkStartupPayload } = require('@librechat/api');
@@ -125,6 +130,35 @@ describe('share routes sit behind the shared-link gate', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('returns a retryable conflict when the publication lease is lost during PATCH', async () => {
+    const user = viewerId.toString();
+    const conversationId = 'patch-conversation';
+    const shareId = 'patch-lost-lease';
+    const db = createMethods(mongoose);
+    const message = await mongoose.models.Message.create({
+      user,
+      conversationId,
+      messageId: 'published',
+    });
+    await mongoose.models.SharedLink.create({
+      user,
+      conversationId,
+      shareId,
+      messages: [message._id],
+    });
+    models.findOwnedSharedLink.mockImplementationOnce(db.findOwnedSharedLink);
+    models.findShareConversationRetention.mockResolvedValueOnce(null);
+    models.updateSharedLink.mockImplementationOnce(db.updateSharedLink);
+    models.acquireResourceLock.mockResolvedValueOnce(true);
+    models.renewResourceLock.mockResolvedValueOnce(false);
+    models.releaseResourceLock.mockResolvedValueOnce(true);
+    const response = await request(buildApp({ id: user, _id: viewerId }))
+      .patch('/api/share/' + shareId)
+      .send({ snapshotFiles: false });
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('RESOURCE_PERMISSIONS_BUSY');
   });
 
   it.each(GATED_ROUTES)(

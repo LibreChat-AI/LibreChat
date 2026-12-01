@@ -1606,7 +1606,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
       const Conversation = mongoose.models.Conversation as Model<t.IConversation>;
 
-      const [existingShare, conversationMessages] = await Promise.all([
+      const [existingShare, conversation] = await Promise.all([
         SharedLink.findOne({
           conversationId,
           user,
@@ -1615,9 +1615,8 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         })
           .select('-_id -__v -user')
           .lean() as Promise<t.ISharedLink | null>,
-        Message.find({ conversationId, user })
-          .select('+privateTextTokens')
-          .sort({ createdAt: 1 })
+        Conversation.findOne({ conversationId, user })
+          .select('title spec +messageDeletionInProgress -_id')
           .lean(),
       ]);
 
@@ -1630,10 +1629,6 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         throw new ShareServiceError('Share already exists', 'SHARE_EXISTS');
       }
 
-      const conversation = await Conversation.findOne({ conversationId, user })
-        .select('title spec -_id')
-        .lean();
-
       // Check if user owns the conversation
       if (!conversation) {
         throw new ShareServiceError(
@@ -1641,6 +1636,17 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           'CONVERSATION_NOT_FOUND',
         );
       }
+
+      if (conversation.messageDeletionInProgress) {
+        throw new ShareServiceError(
+          'Shared history is changing. Please retry.',
+          'SHARE_REVISION_MISMATCH',
+        );
+      }
+      const conversationMessages = await Message.find({ conversationId, user })
+        .select('+privateTextTokens')
+        .sort({ createdAt: 1 })
+        .lean();
 
       // Check if there are any messages to share
       if (!conversationMessages || conversationMessages.length === 0) {
@@ -1787,7 +1793,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
       const Message = mongoose.models.Message as SchemaWithMeiliMethods;
       const share = (await SharedLink.findOne({ shareId, user })
-        .select('-_id -__v -user')
+        .select('-user')
         .lean()) as t.ISharedLink | null;
 
       if (!share) {
@@ -1796,10 +1802,19 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
 
       const Conversation = mongoose.models.Conversation as Model<t.IConversation>;
       const key = { conversationId: share.conversationId, user };
-      const [updatedMessages, conversation] = await Promise.all([
-        Message.find(key).select('+privateTextTokens').sort({ createdAt: 1 }).lean(),
-        Conversation.findOne(key).select('spec -_id').lean(),
-      ]);
+      const conversation = await Conversation.findOne(key)
+        .select('spec +messageDeletionInProgress -_id')
+        .lean();
+      if (conversation?.messageDeletionInProgress) {
+        throw new ShareServiceError(
+          'Shared history is changing. Please retry.',
+          'SHARE_REVISION_MISMATCH',
+        );
+      }
+      const updatedMessages = await Message.find(key)
+        .select('+privateTextTokens')
+        .sort({ createdAt: 1 })
+        .lean();
       const spec = conversation?.spec;
 
       if (updatedMessages.length === 0) {
@@ -1847,6 +1862,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         ...(spec ? {} : { spec: 1 }),
       };
       const update = {
+        $inc: { __v: 1 },
         $set: {
           messages: updatedMessages,
           user,
@@ -1859,16 +1875,38 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
       };
 
-      await beforePublish?.();
+      try {
+        await beforePublish?.();
+      } catch (error) {
+        if (
+          typeof error === 'object' &&
+          error &&
+          'code' in error &&
+          error.code === 'RESOURCE_PERMISSIONS_BUSY'
+        ) {
+          throw new ShareServiceError(
+            'Share publication is busy. Please retry.',
+            'RESOURCE_PERMISSIONS_BUSY',
+          );
+        }
+        throw error;
+      }
 
-      const updatedShare = (await SharedLink.findOneAndUpdate({ shareId, user }, update, {
-        new: true,
-        upsert: false,
-        runValidators: true,
-      }).lean()) as t.ISharedLink | null;
+      const updatedShare = (await SharedLink.findOneAndUpdate(
+        { _id: share._id, shareId, user, __v: share.__v ?? { $exists: false } },
+        update,
+        {
+          new: true,
+          upsert: false,
+          runValidators: true,
+        },
+      ).lean()) as t.ISharedLink | null;
 
       if (!updatedShare) {
-        throw new ShareServiceError('Share update failed', 'SHARE_UPDATE_ERROR');
+        throw new ShareServiceError(
+          'Shared history changed. Please retry.',
+          'SHARE_REVISION_MISMATCH',
+        );
       }
 
       return {

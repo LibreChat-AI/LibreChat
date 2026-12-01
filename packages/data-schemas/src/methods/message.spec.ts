@@ -319,6 +319,75 @@ describe('Message Operations', () => {
     expect(await acl.exists(grant)).toBeNull();
   });
 
+  it('refuses new snapshots while an interrupted deletion still owns the history', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({
+      ...scope,
+      endpoint: EModelEndpoint.agents,
+      messageDeletionInProgress: 'pending',
+    });
+    const row = await Message.create({ ...scope, messageId: 'earlier' });
+    const shares = createShareMethods(mongoose);
+    await expect(shares.createSharedLink(scope.user, scope.conversationId)).rejects.toMatchObject({
+      code: 'SHARE_REVISION_MISMATCH',
+    });
+    const shareId = uuidv4();
+    await mongoose.models.SharedLink.create({ ...scope, shareId, messages: [row._id] });
+    await expect(shares.updateSharedLink(scope.user, shareId)).rejects.toMatchObject({
+      code: 'SHARE_REVISION_MISMATCH',
+    });
+  });
+
+  it('rejects a stale republish when the removed message was outside the prior snapshot', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    const first = await Message.create({
+      ...scope,
+      messageId: 'published',
+      parentMessageId: Constants.NO_PARENT,
+    });
+    await Message.create({ ...scope, messageId: 'unpublished', parentMessageId: 'published' });
+    const shareId = uuidv4();
+    await mongoose.models.SharedLink.create({ ...scope, shareId, messages: [first._id] });
+    const methods = createShareMethods(mongoose);
+    const remove = () =>
+      createMessageMethods(mongoose)
+        .deleteMessage({ ...scope, messageId: 'unpublished' })
+        .then(() => {});
+    await expect(
+      methods.updateSharedLink(scope.user, shareId, undefined, undefined, false, undefined, remove),
+    ).rejects.toMatchObject({ code: 'SHARE_REVISION_MISMATCH' });
+    expect(await mongoose.models.SharedLink.findOne({ shareId })).toMatchObject({
+      messages: [first._id],
+    });
+    const busy = () => {
+      throw Object.assign(new Error('sensitive backend details'), {
+        code: 'RESOURCE_PERMISSIONS_BUSY',
+      });
+    };
+    await expect(
+      methods.updateSharedLink(scope.user, shareId, undefined, undefined, false, undefined, busy),
+    ).rejects.toMatchObject({
+      code: 'RESOURCE_PERMISSIONS_BUSY',
+      message: 'Share publication is busy. Please retry.',
+    });
+  });
+
+  it.each([undefined, 4096])(
+    'projects only the legacy checkpoint flag on cursor pages (byte cap %s)',
+    async (maxBytes) => {
+      const scope = { user: 'owner', conversationId: uuidv4() };
+      await Message.create({ ...scope, messageId: 'summary', summary: 'private checkpoint' });
+      const page = await createMessageMethods(mongoose).getMessagesByCursor(scope, {
+        select: CLIENT_MESSAGE_SELECT,
+        maxBytes,
+      });
+      expect(page.messages).toHaveLength(1);
+      expect(page.messages[0]).toHaveProperty('hasCheckpointSummary', true);
+      expect(page.messages[0]).not.toHaveProperty('summary');
+    },
+  );
+
   it('cannot restore a deleted file from a legacy backfill already in progress', async () => {
     const user = new mongoose.Types.ObjectId();
     const scope = { user: String(user), conversationId: uuidv4() };
