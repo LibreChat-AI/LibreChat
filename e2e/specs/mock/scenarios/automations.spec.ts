@@ -119,11 +119,9 @@ test.describe('automations', () => {
 
     /** Activity lists the scheduled run among the events, each naming its agent. */
     await page.getByRole('tab', { name: 'Activity', exact: true }).click();
-    const entries = page.getByTestId('event-activity-entry');
+    const entries = page.getByTestId('event-activity-entry').filter({ hasText: staged.agent.name });
     await expect(entries.filter({ hasText: 'Scheduled run' })).toHaveCount(1);
-    await expect(
-      entries.filter({ hasText: 'A pull request review is submitted' }).first(),
-    ).toContainText(staged.agent.name);
+    await expect(entries.filter({ hasText: 'A pull request review is submitted' })).toHaveCount(1);
 
     /** The old Events address still lands here. */
     await page.goto('/events?tab=activity');
