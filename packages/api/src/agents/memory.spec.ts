@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { Run, Providers, GraphEvents } from '@librechat/agents';
 import { AIMessage, ToolMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import { Tools, MemoryScope, EModelEndpoint, AgentCapabilities } from 'librechat-data-provider';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { RuntimeProviderName } from '@librechat/agents';
 import type { IUser } from '@librechat/data-schemas';
@@ -1447,6 +1448,7 @@ describe('selectMemoryWindow', () => {
     new AIMessage({ content: '', tool_calls: [{ id, name, args: {} }] });
   const toolResult = (id: string, content: string) =>
     new ToolMessage({ content, tool_call_id: id });
+  const contents = (messages: BaseMessage[]) => messages.map((message) => message.content);
 
   it('drops tool exchanges so the window keeps the user turns', () => {
     const window = selectMemoryWindow(
@@ -1464,30 +1466,114 @@ describe('selectMemoryWindow', () => {
       5,
     );
 
-    expect(window.map((message) => message.content)).toEqual([
+    expect(contents(window)).toEqual([
       'How many rows for Canada?',
       'Canada has 95,820,092 rows.',
       'Remember that I work on org 499',
     ]);
   });
 
-  it('starts a cut window at a user message', () => {
+  it('counts only conversational messages toward the window size', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Message 1'),
+        new AIMessage('Response 1'),
+        toolCall('1', 'lookup'),
+        toolResult('1', 'payload one'),
+        toolCall('2', 'lookup'),
+        toolResult('2', 'payload two'),
+        new HumanMessage('Message 2'),
+      ],
+      3,
+    );
+
+    expect(contents(window)).toEqual(['Message 1', 'Response 1', 'Message 2']);
+  });
+
+  it('keeps the last conversational messages when the tail is all tool exchanges', () => {
     const window = selectMemoryWindow(
       [
         new HumanMessage('Message 1'),
         new AIMessage('Response 1'),
         new HumanMessage('Message 2'),
-        new AIMessage('Response 2'),
-        new HumanMessage('Message 3'),
+        toolCall('1', 'lookup'),
+        toolResult('1', 'payload one'),
+        toolCall('2', 'lookup'),
+        toolResult('2', 'payload two'),
       ],
-      4,
+      2,
     );
 
-    expect(window.map((message) => message.content)).toEqual([
-      'Message 2',
-      'Response 2',
-      'Message 3',
-    ]);
+    expect(contents(window)).toEqual(['Response 1', 'Message 2']);
+  });
+
+  it('keeps the newest messages when the window has no user message', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Message 1'),
+        new AIMessage('Step 1'),
+        new AIMessage('Step 2'),
+        new AIMessage('Step 3'),
+        new AIMessage('Step 4'),
+      ],
+      3,
+    );
+
+    expect(contents(window)).toEqual(['Step 2', 'Step 3', 'Step 4']);
+  });
+
+  it('keeps a short reply together with the assistant message it answers', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Message 1'),
+        new AIMessage('Should I remember that you prefer metric units?'),
+        new HumanMessage('Yes'),
+      ],
+      2,
+    );
+
+    expect(contents(window)).toEqual(['Should I remember that you prefer metric units?', 'Yes']);
+  });
+
+  it('returns every conversational message when the window is larger than the history', () => {
+    const messages = [new AIMessage('Welcome!'), new HumanMessage('Hi')];
+
+    const window = selectMemoryWindow(messages, 50);
+
+    expect(window).toEqual(messages);
+    expect(window[0]).toBe(messages[0]);
+    expect(window[1]).toBe(messages[1]);
+  });
+
+  it.each([0, -3, Number.NaN])('keeps the whole chat for a window size of %s', (size) => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Message 1'),
+        toolCall('1', 'lookup'),
+        toolResult('1', 'payload'),
+        new AIMessage('Response 1'),
+        new HumanMessage('Message 2'),
+      ],
+      size,
+    );
+
+    expect(contents(window)).toEqual(['Message 1', 'Response 1', 'Message 2']);
+  });
+
+  it('rounds a fractional window size down', () => {
+    const window = selectMemoryWindow(
+      [new HumanMessage('Message 1'), new AIMessage('Response 1'), new HumanMessage('Message 2')],
+      2.5,
+    );
+
+    expect(contents(window)).toEqual(['Response 1', 'Message 2']);
+  });
+
+  it('returns an empty window when there is nothing conversational to review', () => {
+    expect(selectMemoryWindow([], 5)).toEqual([]);
+    expect(selectMemoryWindow([toolCall('1', 'lookup'), toolResult('1', 'payload')], 5)).toEqual(
+      [],
+    );
   });
 
   it('keeps the text of AI messages that also call tools, without the call payload', () => {
@@ -1506,12 +1592,26 @@ describe('selectMemoryWindow', () => {
     expect((kept as AIMessage).tool_calls ?? []).toHaveLength(0);
   });
 
-  it('returns messages that fit the window unchanged', () => {
-    const messages = [new AIMessage('Welcome!'), new HumanMessage('Hi')];
+  it('keeps only the text of AI messages with reasoning and tool-use blocks', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Status?'),
+        new AIMessage({
+          content: [
+            { type: 'thinking', thinking: 'PRIVATE-REASONING' },
+            { type: 'tool_use', id: '1', name: 'get_query_status', input: {} },
+          ],
+        }),
+        new AIMessage({
+          content: [
+            { type: 'thinking', thinking: 'PRIVATE-REASONING' },
+            { type: 'text', text: 'It finished.' },
+          ],
+        }),
+      ],
+      5,
+    );
 
-    const window = selectMemoryWindow(messages, 5);
-
-    expect(window).toEqual(messages);
-    expect(window[0]).toBe(messages[0]);
+    expect(contents(window)).toEqual(['Status?', 'It finished.']);
   });
 });

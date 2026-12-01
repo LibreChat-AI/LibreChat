@@ -106,42 +106,44 @@ function getMessageText(message: BaseMessage): string {
     .join('');
 }
 
+/** A chat turn the memory agent reads; tool results and tool-call payloads are not one. */
+function toTranscriptMessage(message: BaseMessage): BaseMessage | null {
+  const type = message._getType();
+  if (type === 'tool') {
+    return null;
+  }
+  if (type !== 'ai') {
+    return message;
+  }
+  const text = getMessageText(message);
+  if (!text) {
+    return null;
+  }
+  const hasToolCalls = ((message as AIMessage).tool_calls?.length ?? 0) > 0;
+  return typeof message.content === 'string' && !hasToolCalls ? message : new AIMessage(text);
+}
+
 /**
  * Picks the chat messages the memory agent reviews: the last `windowSize`
- * conversational messages, starting at a user message when the window is cut.
- * Tool results and tool-call payloads are dropped so they neither crowd user
- * turns out of the window nor reach a model that only has memory tools; AI
- * messages keep their text.
+ * conversational messages, oldest first. Tool results and tool-call payloads
+ * are dropped, so they neither push user turns out of the window nor reach a
+ * model that only has memory tools; AI messages keep their text. The newest
+ * message is always kept, and a `windowSize` below 1 keeps the whole chat.
+ *
+ * The window is not realigned to start at a user message: the memory model
+ * reads it as one text transcript, and moving the start forward would drop the
+ * assistant message a short reply such as "yes, remember that" answers.
  */
 export function selectMemoryWindow(messages: BaseMessage[], windowSize: number): BaseMessage[] {
-  const conversation: BaseMessage[] = [];
-  for (const message of messages) {
-    const type = message._getType();
-    if (type === 'tool') {
-      continue;
+  const limit = windowSize >= 1 ? Math.floor(windowSize) : Infinity;
+  const window: BaseMessage[] = [];
+  for (let i = messages.length - 1; i >= 0 && window.length < limit; i--) {
+    const message = toTranscriptMessage(messages[i]);
+    if (message != null) {
+      window.push(message);
     }
-    if (type !== 'ai') {
-      conversation.push(message);
-      continue;
-    }
-    const text = getMessageText(message);
-    if (!text) {
-      continue;
-    }
-    const hasToolCalls = ((message as AIMessage).tool_calls?.length ?? 0) > 0;
-    const isPlainText = typeof message.content === 'string' && !hasToolCalls;
-    conversation.push(isPlainText ? message : new AIMessage(text));
   }
-
-  const size = windowSize > 0 ? windowSize : conversation.length;
-  let start = Math.max(conversation.length - size, 0);
-  if (start === 0) {
-    return conversation;
-  }
-  while (start < conversation.length - 1 && conversation[start]._getType() !== 'human') {
-    start++;
-  }
-  return conversation.slice(start);
+  return window.reverse();
 }
 
 function appendReviewReminder(messages: BaseMessage[]): BaseMessage[] {
