@@ -52,8 +52,8 @@ describe('local storage filepaths for names that change under encoding', () => {
   });
 
   it.each([
-    ['uploads', 'q#1?x 100%.txt'],
-    ['images', 'q#1?x 100%.png'],
+    ['uploads', process.platform === 'win32' ? 'q#1 100%.txt' : 'q#1?x 100%.txt'],
+    ['images', process.platform === 'win32' ? 'q#1 100%.png' : 'q#1?x 100%.png'],
     ['images', '会社 1.png'],
   ])('streams back what saveLocalBuffer stored under %s as %s', async (basePath, fileName) => {
     const url = await saveLocalBuffer({

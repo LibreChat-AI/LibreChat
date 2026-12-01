@@ -1,10 +1,16 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { promisify } = require('util');
 const express = require('express');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
+
+const mockTestRoot = path.join(os.tmpdir(), `librechat-csp-test-${process.pid}`);
+const mockDistDir = path.join(mockTestRoot, 'dist-csp');
+const mockFontsDir = path.join(mockTestRoot, 'fonts-csp');
+const mockAssetsDir = path.join(mockTestRoot, 'assets-csp');
 
 /**
  * Mirrors what a production `client/dist/index.html` actually contains: inline
@@ -27,10 +33,10 @@ jest.mock('~/server/services/Config', () => ({
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
     paths: {
-      uploads: '/tmp',
-      dist: '/tmp/dist-csp',
-      fonts: '/tmp/fonts-csp',
-      assets: '/tmp/assets-csp',
+      uploads: mockTestRoot,
+      dist: mockDistDir,
+      fonts: mockFontsDir,
+      assets: mockAssetsDir,
     },
     fileStrategy: 'local',
     imageOutputType: 'PNG',
@@ -96,12 +102,12 @@ describe('Content Security Policy', () => {
       return originalReadFileSync(filepath, options);
     };
 
-    for (const dir of ['/tmp/dist-csp', '/tmp/fonts-csp', '/tmp/assets-csp']) {
+    for (const dir of [mockDistDir, mockFontsDir, mockAssetsDir]) {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
     }
-    fs.writeFileSync(path.join('/tmp/dist-csp', 'index.html'), INDEX_HTML);
+    fs.writeFileSync(path.join(mockDistDir, 'index.html'), INDEX_HTML);
 
     mongoServer = await MongoMemoryServer.create();
     process.env.MONGO_URI = mongoServer.getUri();

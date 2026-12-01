@@ -1,10 +1,16 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { promisify } = require('util');
 const express = require('express');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
+
+const mockTestRoot = path.join(os.tmpdir(), `librechat-index-test-${process.pid}`);
+const mockDistDir = path.join(mockTestRoot, 'dist');
+const mockFontsDir = path.join(mockTestRoot, 'fonts');
+const mockAssetsDir = path.join(mockTestRoot, 'assets');
 
 jest.mock('~/server/services/Config', () => ({
   attachAuditPolicy: (_req, _res, next) => next(),
@@ -13,10 +19,10 @@ jest.mock('~/server/services/Config', () => ({
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
     paths: {
-      uploads: '/tmp',
-      dist: '/tmp/dist',
-      fonts: '/tmp/fonts',
-      assets: '/tmp/assets',
+      uploads: mockTestRoot,
+      dist: mockDistDir,
+      fonts: mockFontsDir,
+      assets: mockAssetsDir,
     },
     fileStrategy: 'local',
     imageOutputType: 'PNG',
@@ -327,15 +333,13 @@ describe('Server Configuration', () => {
   afterAll(() => {
     // Restore original fs.readFileSync
     fs.readFileSync = originalReadFileSync;
+    fs.rmSync(mockTestRoot, { recursive: true, force: true });
   });
 
   beforeAll(async () => {
     const bootDeadline = Date.now() + BOOT_TIMEOUT_MS;
     // Create the required directories and files for the test
-    const fs = require('fs');
-    const path = require('path');
-
-    const dirs = ['/tmp/dist', '/tmp/fonts', '/tmp/assets'];
+    const dirs = [mockDistDir, mockFontsDir, mockAssetsDir];
     dirs.forEach((dir) => {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
@@ -343,7 +347,7 @@ describe('Server Configuration', () => {
     });
 
     fs.writeFileSync(
-      path.join('/tmp/dist', 'index.html'),
+      path.join(mockDistDir, 'index.html'),
       '<!DOCTYPE html><html><head><title>LibreChat</title></head><body><div id="root"></div></body></html>',
     );
 

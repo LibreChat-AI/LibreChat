@@ -361,7 +361,7 @@ const makeReq = ({
 } = {}) => ({
   user: { id: 'user-123', tenantId: 'tenant-a' },
   file: {
-    path: '/tmp/upload.bin',
+    path: require('path').join(require('os').tmpdir(), 'librechat-upload.bin'),
     originalname: 'upload.bin',
     filename: 'upload-uuid.bin',
     mimetype,
@@ -3486,7 +3486,9 @@ describe('permanent unified uploads and unknown tool sets', () => {
     /* The code-env branch streams the upload from disk after this assertion resolves, and
      * an unhandled stream error would take down the worker. Left in place rather than
      * cleaned up, since the read happens later than the test body. */
-    jest.requireActual('fs').writeFileSync('/tmp/upload.bin', 'zip');
+    jest
+      .requireActual('fs')
+      .writeFileSync(require('path').join(require('os').tmpdir(), 'librechat-upload.bin'), 'zip');
 
     await processAgentFileUpload({
       req: zipReq(),

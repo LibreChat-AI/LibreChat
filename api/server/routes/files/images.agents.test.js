@@ -1,3 +1,4 @@
+const path = require('path');
 const express = require('express');
 const request = require('supertest');
 const mongoose = require('mongoose');
@@ -446,7 +447,9 @@ describe('POST /images - Agent Upload Permission Check (Integration)', () => {
       source: 'file',
       field: 'extracted_text',
     });
-    expect(fs.promises.unlink).toHaveBeenCalledWith(`/tmp/images/${authorId.toString()}/test.png`);
+    expect(fs.promises.unlink).toHaveBeenCalledWith(
+      path.join('/tmp/images', authorId.toString(), 'test.png'),
+    );
     expect(fs.promises.unlink).toHaveBeenCalledWith('/tmp/t.png');
   });
 
