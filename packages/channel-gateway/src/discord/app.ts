@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { discordChannelConfigSchema } from 'librechat-data-provider';
+import { setTimeout as delay } from 'node:timers/promises';
+import { channelSnowflakeSchema, discordChannelConfigSchema } from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DiscordGatewayConfig } from '../config';
 import type { Logger } from '../types';
@@ -13,7 +14,10 @@ const ack = z.union([
 ]);
 export class DiscordGatewayApp {
   ready = false;
-  private constructor(private readonly server: WebhookHTTPServer) {}
+  private constructor(
+    private readonly server: WebhookHTTPServer,
+    readonly run: () => Promise<void>,
+  ) {}
   static async start(
     config: DiscordGatewayConfig,
     log: Logger,
@@ -82,12 +86,51 @@ export class DiscordGatewayApp {
               body: { error: 'interaction_refused' },
             };
           }
-          return {
-            status: 200,
-            body: ack.parse(JSON.parse((await boundedBody(response, 1024)).toString())),
+          const body = ack.parse(JSON.parse((await boundedBody(response, 1024)).toString()));
+          const admitted = channelSnowflakeSchema.safeParse(
+            response.headers.get('x-discord-admission'),
+          );
+          const onFinish = () => {
+            if (body.type !== 5 || !admitted.success) return;
+            void request(base + '/' + id + '/ack/' + admitted.data, {
+              method: 'POST',
+              headers,
+              redirect: 'error',
+              signal: AbortSignal.any([signal, AbortSignal.timeout(config.API_CALL_TIMEOUT_MS)]),
+            })
+              .then(async (result) => {
+                await result.body?.cancel();
+                if (!result.ok) log.warn('discord_ack_marker_unavailable');
+              })
+              .catch(() => log.warn('discord_ack_marker_unavailable'));
           };
+          return { status: 200, body, onFinish };
         },
       }),
+      async () => {
+        while (!signal.aborted) {
+          try {
+            const result = await request(base + '/work', {
+              method: 'POST',
+              headers,
+              redirect: 'error',
+              signal: AbortSignal.any([signal, AbortSignal.timeout(config.API_CALL_TIMEOUT_MS)]),
+            });
+            if (result.ok) {
+              const data = z
+                .object({ worked: z.boolean() })
+                .parse(JSON.parse((await boundedBody(result, 256)).toString()));
+              if (data.worked) continue;
+            } else {
+              await result.body?.cancel();
+              if (result.status !== 404) log.warn('discord_worker_unavailable');
+            }
+          } catch {
+            if (!signal.aborted) log.warn('discord_worker_unavailable');
+          }
+          await delay(policy.workerPollMs, undefined, { signal }).catch(() => {});
+        }
+      },
     );
     return app;
   }
