@@ -159,6 +159,57 @@ describe('Message Operations', () => {
     ).toBeTruthy();
   });
 
+  it.each([true, false])(
+    'revoked reservations cannot publish a summary (existing row: %s)',
+    async (existing) => {
+      const conversationId = uuidv4();
+      const ctx = { userId: 'owner' };
+      const input = { conversationId, messageId: uuidv4(), summary: 'private checkpoint' };
+      if (existing) await Message.create({ ...input, user: ctx.userId, summary: 'previous' });
+      const guarded = createCheckpointWriter(
+        mongoose,
+        async (...args: Parameters<typeof standard>) => {
+          const row = await Message.findOne({
+            'checkpointReservation.scope': { $exists: true },
+          }).lean();
+          expect(row).not.toHaveProperty('checkpointReservation');
+          await Message.updateMany(
+            { 'checkpointReservation.scope': { $exists: true } },
+            { $unset: { checkpointReservation: 1 } },
+          );
+          return standard(...args);
+        },
+      );
+      const standard = createMessageMethods(mongoose).saveMessage;
+      await expect(guarded(ctx, input)).resolves.toBeNull();
+      expect(await Message.exists({ summary: input.summary })).toBeNull();
+      if (existing)
+        expect(
+          await Message.exists({ messageId: input.messageId, summary: 'previous' }),
+        ).toBeTruthy();
+    },
+  );
+
+  it('replaces an expired reservation on an existing row and leaves its content available', async () => {
+    const conversationId = uuidv4();
+    const messageId = uuidv4();
+    const ctx = { userId: 'owner' };
+    await Message.create({
+      conversationId,
+      messageId,
+      user: ctx.userId,
+      text: 'reply',
+      checkpointReservation: { token: 'crashed', scope: 'old', until: new Date(0) },
+    });
+    const guarded = createCheckpointWriter(mongoose, createMessageMethods(mongoose).saveMessage);
+    await expect(
+      guarded(ctx, { conversationId, messageId, summary: 'new' }),
+    ).resolves.toMatchObject({ text: 'reply', summary: 'new' });
+    expect(
+      await Message.findOne({ messageId }).select('+checkpointReservation').lean(),
+    ).not.toHaveProperty('checkpointReservation');
+  });
+
   it('constructs message methods before the host registers models', () => {
     const unregistered = new mongoose.Mongoose();
     expect(unregistered.models.Message).toBeUndefined();

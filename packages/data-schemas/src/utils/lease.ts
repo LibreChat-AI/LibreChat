@@ -19,7 +19,7 @@ export type LeaseOptions = {
   indexBuildWaitMs?: number;
 };
 
-const LEASE_TTL_MS = 30_000;
+export const LEASE_TTL_MS = 30_000;
 const LEASE_WAIT_MS = 3_000;
 const LEASE_POLL_MS = 50;
 

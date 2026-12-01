@@ -2026,6 +2026,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             saveMessage,
             {
               userId,
+              messageHistoryRevision: req.observedHistory?.revision,
               isTemporary,
               expiredAt:
                 req?._agentEventBindingRetention?.expiredAt ?? req?.resolvedConversation?.expiredAt,

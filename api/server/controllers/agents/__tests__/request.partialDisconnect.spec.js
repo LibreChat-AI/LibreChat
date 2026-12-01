@@ -214,6 +214,7 @@ describe('ResumableAgentController tenant context', () => {
       conversationId: 'conversation-123',
       user: user.id,
       tenantId: user.tenantId,
+      messageHistoryRevision: 'observed-revision',
       createdAt: '2026-07-31T00:00:00.000Z',
     });
     let allSubscribersLeftHandler;
@@ -285,7 +286,7 @@ describe('ResumableAgentController tenant context', () => {
     expect(mockStampConvoLastResponse).not.toHaveBeenCalled();
 
     expect(mockSaveMessage).toHaveBeenCalledWith(
-      expect.any(Object),
+      expect.objectContaining({ messageHistoryRevision: 'observed-revision' }),
       expect.objectContaining({
         messageId: 'response-message',
         unfinished: true,
