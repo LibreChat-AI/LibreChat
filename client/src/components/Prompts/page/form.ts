@@ -39,7 +39,9 @@ export default function usePromptForm({
    *  instead of creating another revision, which the form would not offer: the new text is
    *  already the newest version's. */
   const pendingDeploy = useRef<{ id: string; prompt: string } | null>(null);
-  const [selectionIndex, setSelectionIndex] = useState(0);
+  /** The version open in the editor, by id: a refetch can add or drop a version, which would
+   *  move an index to a different one. `null` follows the newest. */
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const groupId = group._id ?? '';
@@ -48,7 +50,12 @@ export default function usePromptForm({
   const content = usePromptContent(group, { enabled: readOnly });
   const promptsQuery = useGetPrompts({ groupId }, { enabled: !readOnly && groupId !== '' });
   const prompts = useMemo(() => promptsQuery.data ?? [], [promptsQuery.data]);
+  /* A version deleted meanwhile falls back to the newest. */
+  const found =
+    selectedId == null ? -1 : prompts.findIndex((version) => version._id === selectedId);
+  const selectionIndex = found >= 0 ? found : 0;
   const selected = prompts[selectionIndex];
+  const setSelectionIndex = (index: number) => setSelectedId(prompts[index]?._id ?? null);
   const loadingText = readOnly ? content.isLoading : promptsQuery.isLoading;
   /** The versions could not be read and none are cached: the editor has no text to start from,
    *  and a save could not tell an edit from the stored text, so it waits for a retry. */
@@ -97,7 +104,7 @@ export default function usePromptForm({
           prompt: { type: selected.type ?? 'text', groupId, prompt: data.prompt },
         };
         const created = await addPrompt.mutateAsync({ ...payload, groupId });
-        setSelectionIndex(0);
+        setSelectedId(created.prompt._id ?? null);
         if (alwaysMakeProd && created.prompt._id != null) {
           pendingDeploy.current = { id: created.prompt._id, prompt: created.prompt.prompt };
         }
