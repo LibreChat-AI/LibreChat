@@ -1,17 +1,20 @@
 import { createElement } from 'react';
+import { useAtomValue } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import SchedulePage from '../SchedulePage';
 
 const mockMutate = jest.fn();
 const mockConfirm = jest.fn();
 const mockFetchProjects = jest.fn();
 let mockProjectsFailed = false;
+let mockCreateLands = false;
 const mockStoredSchedule = (): TSchedule => stored;
 let mockCanWrite = true;
 let mockConsent = false;
@@ -67,8 +70,13 @@ jest.mock('~/data-provider', () => ({
     isLoading: false,
     isError: mockProjectsFailed,
   }),
-  useCreateScheduleMutation: () => ({
-    mutate: mockMutate,
+  useCreateScheduleMutation: (options?: { onSuccess?: (created: TSchedule) => void }) => ({
+    mutate: (variables: unknown) => {
+      mockMutate(variables);
+      if (mockCreateLands) {
+        options?.onSuccess?.({ ...mockStoredSchedule(), id: 'sched-new' });
+      }
+    },
     isLoading: mockCreating,
     reset: jest.fn(),
   }),
@@ -130,16 +138,22 @@ const stored = {
   failureCount: 0,
 } as TSchedule;
 
-const renderPage = (schedule?: TSchedule, onLeave = jest.fn()) => {
+const renderPage = (schedule?: TSchedule, onLeave = jest.fn(), extra?: ReactNode) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<SchedulePage schedule={schedule} consentEnabled={false} onLeave={onLeave} />, {
-    wrapper: ({ children }: { children: ReactNode }) =>
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(MemoryRouter, null, createElement(ToastProvider, null, children)),
-      ),
-  });
+  return render(
+    <>
+      <SchedulePage schedule={schedule} consentEnabled={false} onLeave={onLeave} />
+      {extra}
+    </>,
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(MemoryRouter, null, createElement(ToastProvider, null, children)),
+        ),
+    },
+  );
 };
 
 describe('SchedulePage', () => {
@@ -150,7 +164,30 @@ describe('SchedulePage', () => {
     mockCreating = false;
     mockUpdating = false;
     mockProjectsFailed = false;
+    mockCreateLands = false;
     mockOutcomes.length = 0;
+  });
+
+  it('goes where a save-and-leave asked once a new schedule is created', async () => {
+    const user = userEvent.setup();
+    const onLeave = jest.fn();
+    mockCreateLands = true;
+    let guard: ((go: () => void) => void) | null = null;
+    function ReadGuard() {
+      guard = useAtomValue(leaveGuardAtom);
+      return null;
+    }
+    renderPage(undefined, onLeave, <ReadGuard />);
+    await user.type(screen.getByPlaceholderText('com_ui_schedule_name_placeholder'), 'Digest');
+    await user.type(screen.getByPlaceholderText('com_ui_schedule_prompt_placeholder'), 'Summarize');
+    await user.click(screen.getByRole('combobox', { name: 'com_ui_agent' }));
+    await user.click(await screen.findByRole('option', { name: /Research Agent/ }));
+    const go = jest.fn();
+    act(() => guard?.(go));
+    await user.click(await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }));
+    await waitFor(() => expect(mockMutate).toHaveBeenCalled());
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(onLeave).not.toHaveBeenCalled();
   });
 
   it('offers to ask again for projects when a later page of them failed', async () => {

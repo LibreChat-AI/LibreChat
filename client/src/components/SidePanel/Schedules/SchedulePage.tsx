@@ -84,7 +84,11 @@ function ScheduleEditor({
     schedule: base,
     onDone: (done) => {
       if (isNew) {
-        onLeave();
+        /* A save asked for by a move away goes there; a plain Create returns to the list.
+           The fields were locked while it was created, so nothing typed since is lost. */
+        const next = afterSave.current ?? onLeave;
+        afterSave.current = null;
+        next();
         return;
       }
       /* Every landed save starts the editor afresh, a consent-only one too: it keeps the
