@@ -1,16 +1,12 @@
 import { z } from 'zod';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import { verify, createHash, createPublicKey } from 'node:crypto';
+import type { DiscordApplicationAuthority } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import { acceptsChannelServiceToken } from '../service';
 
 type DiscordIngressPolicy = DiscordChannelConfig['ingress'];
-interface Security {
-  publicKey: string;
-  revision: string;
-  tenantId?: string;
-}
 export interface DiscordInteraction {
   applicationId: string;
   eventId: string;
@@ -49,10 +45,10 @@ export function createDiscordControl(deps: {
   serviceToken: () => string | undefined;
   slackToken: () => string | undefined;
   policy: () => Promise<DiscordIngressPolicy | null>;
-  security: (applicationId: string) => Promise<Security | null>;
+  security: (applicationId: string) => Promise<DiscordApplicationAuthority | null>;
   submit: (
     value: DiscordInteraction,
-    security: Security,
+    security: DiscordApplicationAuthority,
     bodyHash: string,
   ) => Promise<DiscordAdmission>;
   now?: () => number;

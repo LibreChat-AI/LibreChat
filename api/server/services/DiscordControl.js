@@ -5,17 +5,13 @@ const {
 } = require('@librechat/api');
 const {
   createDiscordApplicationLookup,
-  createDiscordApplicationStorage,
-  createDiscordBindingStorage,
-  createDiscordGuildStorage,
+  createDiscordAdmissionLookup,
   createDiscordInboxStorage,
 } = require('@librechat/data-schemas');
 const { getAppConfig } = require('~/server/services/Config');
 
 module.exports = createDiscordIngressRuntime({
-  applications: createDiscordApplicationStorage(mongoose),
-  bindings: createDiscordBindingStorage(mongoose),
-  guilds: createDiscordGuildStorage(mongoose),
+  admission: createDiscordAdmissionLookup(mongoose),
   security: createDiscordApplicationLookup(mongoose),
   inbox: createDiscordInboxStorage.bind(null, mongoose),
   readSettings: createDiscordManagementSettingsReader({ readAppConfig: getAppConfig }),
