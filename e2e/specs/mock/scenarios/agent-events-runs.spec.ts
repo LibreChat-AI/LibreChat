@@ -180,6 +180,21 @@ test.describe('agent events that start runs', () => {
     await expect(page.getByText(`3 events on ${REPO}#50`, { exact: true })).toBeAttached();
     await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(1);
     expect(await thread(started)).toEqual({ count: 2, settled: true });
+
+    /** The turn reads as the event, not as a message the reader sent: the instructions are
+     *  folded away, and the subscription it ran under is one click off. */
+    const card = page.getByTestId('event-turn');
+    await expect(card).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: /^Event\b/ })).toBeVisible();
+    const instructions = card.getByText(/Say what changed on this pull request/);
+    await expect(instructions).toHaveCount(0);
+    await card.getByRole('button', { name: 'Instructions sent to the agent' }).click();
+    await expect(instructions).toBeVisible();
+    await card
+      .getByRole('button', { name: 'Open the event subscription that started this turn' })
+      .click();
+    const events = page.getByRole('region', { name: 'Events' });
+    await expect(events.getByTestId('event-card')).toBeFocused();
   });
 
   test('the subscription card shows the last run, and why an event did not start one @scenario:event-card-shows-last-run-and-refusal', async ({

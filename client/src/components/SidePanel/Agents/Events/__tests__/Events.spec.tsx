@@ -1,4 +1,5 @@
 import React from 'react';
+import { getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
@@ -11,6 +12,7 @@ import type {
   RunGrantView,
 } from 'librechat-data-provider';
 import { changes, filtersFrom, offeredRules, seconds, windowFrom } from '../EventDialog';
+import { eventsFocusAtom } from '../focus';
 import { runLabels } from '../labels';
 import Events from '../Events';
 
@@ -116,6 +118,40 @@ const ran = (overrides: Partial<SubscriptionRun> = {}): SubscriptionRun => ({
   status: 'success',
   firedAt: '2026-11-29T08:00:00.000Z',
   ...overrides,
+});
+
+describe('Events opened from a turn an event started', () => {
+  const store = getDefaultStore();
+  const scroll = jest.fn();
+  beforeAll(() => {
+    Element.prototype.scrollIntoView = scroll;
+  });
+  afterEach(() => store.set(eventsFocusAtom, null));
+
+  it('brings the subscription into view and focus once listed, and clears the request', async () => {
+    store.set(eventsFocusAtom, { agentId: 'agent-1', subscription: 'sub_1' });
+    renderEvents();
+    const card = await screen.findByTestId('event-card');
+    await waitFor(() => expect(card).toHaveFocus());
+    expect(scroll).toHaveBeenCalled();
+    expect(scroll.mock.contexts.at(-1)).toBe(card);
+    expect(store.get(eventsFocusAtom)).toBeNull();
+  });
+
+  it('brings the section into view when the subscription is no longer listed', async () => {
+    store.set(eventsFocusAtom, { agentId: 'agent-1', subscription: 'sub_gone' });
+    renderEvents();
+    const section = await screen.findByRole('region', { name: 'com_ui_events_title' });
+    await waitFor(() => expect(section).toHaveFocus());
+    expect(store.get(eventsFocusAtom)).toBeNull();
+  });
+
+  it("leaves a request for another agent's subscription alone", async () => {
+    store.set(eventsFocusAtom, { agentId: 'agent-2', subscription: 'sub_9' });
+    renderEvents();
+    await screen.findByTestId('event-card');
+    expect(store.get(eventsFocusAtom)).toEqual({ agentId: 'agent-2', subscription: 'sub_9' });
+  });
 });
 
 describe('Events', () => {

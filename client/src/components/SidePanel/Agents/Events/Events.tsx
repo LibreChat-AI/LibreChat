@@ -1,4 +1,5 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { useAtom } from 'jotai';
 import { Info, Plug, Plus } from 'lucide-react';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
 import {
@@ -10,6 +11,7 @@ import {
 } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
 import Manage from '~/components/Events/Manage';
+import { eventsFocusAtom } from './focus';
 import EventDialog from './EventDialog';
 import EventCard from './EventCard';
 
@@ -42,9 +44,32 @@ export default function Events({
   const failed = subscriptions.isError || connections.isError;
   const loading = Boolean(agentId) && (subscriptions.isLoading || connections.isLoading);
   const none = connections.isSuccess && choices.length === 0;
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const [focus, setFocus] = useAtom(eventsFocusAtom);
+  const listed = subscriptions.data;
+
+  /** A turn an event started asked to see its subscription: bring it into view once listed. */
+  useEffect(() => {
+    if (focus == null || agentId == null || focus.agentId !== agentId || listed == null) {
+      return;
+    }
+    setFocus(null);
+    const section = sectionRef.current;
+    const card = Array.from(
+      section?.querySelectorAll<HTMLElement>('[data-subscription]') ?? [],
+    ).find((node) => node.dataset.subscription === focus.subscription);
+    const target = card ?? section;
+    target?.scrollIntoView({ block: 'center' });
+    target?.focus({ preventScroll: true });
+  }, [focus, agentId, listed, setFocus]);
 
   return (
-    <section aria-labelledby={`${id}-heading`} className="mb-3 flex flex-col gap-2">
+    <section
+      ref={sectionRef}
+      tabIndex={-1}
+      aria-labelledby={`${id}-heading`}
+      className="mb-3 flex flex-col gap-2 outline-hidden"
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <h3

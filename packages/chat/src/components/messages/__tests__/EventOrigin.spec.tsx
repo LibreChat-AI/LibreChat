@@ -1,14 +1,16 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
+import { MessagesHostProvider, createMessagesHost } from '../../../react/messages/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import EventOrigin from '../EventOrigin';
 
 beforeAll(initEnglish);
 
-type Row = Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'>;
+type Row = Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'> &
+  Partial<Pick<TMessage, 'text'>>;
 
 function row(type: string, url?: string): Row {
   return {
@@ -168,5 +170,80 @@ describe('EventOrigin for an event about no item', () => {
     const { container } = render(<EventOrigin message={posted({ bytes: 0 })} />);
     expect(container.textContent).toContain('Webhook');
     expect(container.textContent).not.toContain('·');
+  });
+});
+
+describe('EventOrigin as the turn an event started', () => {
+  const PROMPT = 'Say briefly what changed on this pull request.';
+  const started = (overrides: Partial<TMessage> = {}): Row => ({
+    ...row('github.check_suite.completed', URL),
+    text: PROMPT,
+    ...overrides,
+  });
+
+  it('folds the instructions the agent was given away until asked for', () => {
+    render(<EventOrigin message={started()} />);
+    const toggle = screen.getByRole('button', { name: 'Instructions sent to the agent' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(PROMPT)).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const panel = screen.getByText(PROMPT);
+    expect(toggle).toHaveAttribute('aria-controls', panel.id);
+    fireEvent.click(toggle);
+    expect(screen.queryByText(PROMPT)).toBeNull();
+  });
+
+  it('offers no instructions when the turn carries none', () => {
+    render(<EventOrigin message={started({ text: '  ' })} />);
+    expect(screen.queryByRole('button', { name: 'Instructions sent to the agent' })).toBeNull();
+  });
+
+  it('says when the event happened', () => {
+    const { container } = render(<EventOrigin message={started()} />);
+    expect(container.querySelector('time')).toHaveAttribute('dateTime', '2025-11-24T16:00:00.000Z');
+  });
+
+  it("asks the host for the way to the turn's subscription, with the conversation's agent", () => {
+    const slot = jest.fn(({ subscription }: { subscription: string }) => (
+      <button type="button">{`open ${subscription}`}</button>
+    ));
+    render(
+      <MessagesHostProvider host={createMessagesHost({ renderEventSubscription: slot })}>
+        <EventOrigin message={started()} agentId="agent_1" />
+      </MessagesHostProvider>,
+    );
+    expect(slot).toHaveBeenCalledWith({ subscription: 'sub_1', agentId: 'agent_1' });
+    expect(screen.getByRole('button', { name: 'open sub_1' })).toBeInTheDocument();
+  });
+
+  it('draws the same card for a later turn of a watched pull request', () => {
+    render(<EventOrigin message={started()} agentId="agent_1" />);
+    expect(screen.getByTestId('event-turn')).toBeInTheDocument();
+    expect(screen.getByText('Checks finished on acme/widgets#17 by octocat')).toHaveClass(
+      'sr-only',
+    );
+  });
+
+  it('asks the host for the subscription of an event about no item too', () => {
+    const slot = jest.fn(() => null);
+    render(
+      <MessagesHostProvider host={createMessagesHost({ renderEventSubscription: slot })}>
+        <EventOrigin
+          agentId="agent_1"
+          message={{
+            isCreatedByUser: true,
+            text: PROMPT,
+            trigger: {
+              event: { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' },
+              subject: { kind: 'subscription', id: 'sub_2' },
+              notice: { kind: 'invoice.paid' },
+            },
+          }}
+        />
+      </MessagesHostProvider>,
+    );
+    expect(slot).toHaveBeenCalledWith({ subscription: 'sub_2', agentId: 'agent_1' });
+    expect(screen.getByRole('button', { name: 'Instructions sent to the agent' })).toBeVisible();
   });
 });

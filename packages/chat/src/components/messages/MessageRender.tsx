@@ -160,10 +160,22 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
   const subagentWakeup =
     !edit && wakeupDisplay?.kind === 'subagent' ? wakeupDisplay.tasks[0] : undefined;
   const Row = subagentWakeup == null ? MessageRow : WakeupRow;
+  /** A turn an event subscription started reads as the event, not as a message sent. Read off
+   *  the message alone, so an ordinary row adds no hook and no element for it. */
+  const event = !edit && wakeupDisplay == null && hasEventOrigin(msg);
   const isUserSide =
-    msg.isCreatedByUser === true && (edit || wakeupDisplay == null || subagentWakeup != null);
+    msg.isCreatedByUser === true &&
+    !event &&
+    (edit || wakeupDisplay == null || subagentWakeup != null);
   /** A user-side turn someone other than the reader wrote is drawn as that author's. */
-  const authored = msg.isCreatedByUser === true && wakeupDisplay == null ? userAuthor : undefined;
+  const authored =
+    msg.isCreatedByUser === true && wakeupDisplay == null && !event ? userAuthor : undefined;
+  let systemLabel: string | undefined;
+  if (event) {
+    systemLabel = localize('com_ui_events_turn');
+  } else if (wakeupDisplay != null && subagentWakeup == null && !edit) {
+    systemLabel = localize('com_ui_system_event');
+  }
 
   return (
     <Row
@@ -198,11 +210,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       hasParallelContent={hasParallelContent}
       fullWidth={maximizeChatSpace}
       isEditing={edit}
-      systemLabel={
-        wakeupDisplay != null && subagentWakeup == null && !edit
-          ? localize('com_ui_system_event')
-          : undefined
-      }
+      systemLabel={systemLabel}
       footer={
         <MessageFooter
           index={index}
@@ -235,11 +243,10 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       }
     >
       <MessageContext.Provider value={messageContextValue}>
-        {/* Read off the message alone, so a row with no subscription's record adds no hook
-            and no element: only the first message of such a turn mounts the origin. */}
-        {!edit && wakeupDisplay == null && hasEventOrigin(msg) && <EventOrigin message={msg} />}
-        {showOwnerText && host.renderPrivateText({ message: msg })}
-        {!showOwnerText &&
+        {event && <EventOrigin message={msg} agentId={conversation?.agent_id} />}
+        {!event && showOwnerText && host.renderPrivateText({ message: msg })}
+        {!event &&
+          !showOwnerText &&
           (wakeupDisplay != null && !edit
             ? host.renderWakeup({
                 display: wakeupDisplay,
