@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import type { ApplicationRecord } from '~/models/discord/application';
+import { createApplicationModel } from '~/models/discord/application';
 import { eraseChannelPersistenceForUser } from '../channelErasure';
 import { createDiscordApplicationStorage } from './application';
 import { createGuildModel } from '~/models/discord/guild';
@@ -66,6 +68,30 @@ describe.each(['standalone', 'replica set'])('Discord guild grants on %s', (topo
     await db.disconnect();
     await server?.stop();
   });
+
+  it('admits applications from the registry before guild metadata existed', () =>
+    tenant(async () => {
+      await db.connection
+        .collection<ApplicationRecord>(createApplicationModel(db).collection.name)
+        .updateOne(
+          { _id: applicationId, tenantId },
+          { $unset: { generation: '', credentialEpoch: '' } },
+        );
+      await expect(grants.connect(command())).resolves.toMatchObject({ ok: true });
+      const rotated = await apps.configure({
+        applicationId,
+        actorId: owner,
+        expectedRevision: revision,
+        operationId: randomUUID(),
+        credentials,
+        claimTtlMs: 60000,
+      });
+      expect(rotated).toMatchObject({
+        ok: true,
+        application: { generation: revision, credentialEpoch: 1 },
+      });
+      await expect(grants.read(applicationId, '33')).resolves.toMatchObject({ state: 'active' });
+    }));
 
   it('fences reconnect, disconnect, concurrent callbacks and retries', () =>
     tenant(async () => {
