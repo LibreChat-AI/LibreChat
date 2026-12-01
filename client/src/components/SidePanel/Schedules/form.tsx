@@ -83,6 +83,8 @@ export default function useScheduleForm({
   /** The stored schedule as this editor last knew it: what it opened with, or what an update
    *  made outside the form (the Enabled switch) returned since. */
   const latest = useRef(schedule);
+  /** Whether it runs, as last stored: the switch changes it outside the form. */
+  const [enabled, setEnabled] = useState(schedule?.enabled === true);
   const frequency = watch('frequency');
   const hour = watch('hour');
   const minute = watch('minute');
@@ -405,7 +407,7 @@ export default function useScheduleForm({
    *  be submitted, and to any edit leaving the schedule enabled. Renaming a DISABLED
    *  schedule whose stored cadence predates a raised floor is a valid maintenance edit
    *  the API accepts, so the editor must not hold it hostage to a timing change. */
-  const floorApplies = schedule == null || timingTouched || schedule.enabled;
+  const floorApplies = schedule == null || timingTouched || enabled;
 
   /** Checked against the SAME function the server enforces with, so the editor never
    *  offers a submit the API would answer 400 to. Only meaningful once the expression
@@ -452,6 +454,7 @@ export default function useScheduleForm({
      *  never sends a value from before that update under its newer revision. */
     adopt: (updated: TSchedule) => {
       latest.current = updated;
+      setEnabled(updated.enabled === true);
       form.reset(getDefaultValues(updated), { keepDirtyValues: true });
       if (updated.configRevision != null) {
         openedConfigRevision.current = updated.configRevision;

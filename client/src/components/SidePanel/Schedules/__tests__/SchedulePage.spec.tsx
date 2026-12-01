@@ -15,6 +15,7 @@ const mockConfirm = jest.fn();
 const mockFetchProjects = jest.fn();
 let mockProjectsFailed = false;
 let mockCreateLands = false;
+let mockMinInterval = 0;
 /** What another tab stored, which the Enabled switch's response carries back. */
 let mockToggleChanges: Partial<TSchedule> = {};
 const mockStoredSchedule = (): TSchedule => stored;
@@ -72,7 +73,7 @@ jest.mock('~/data-provider', () => ({
       schedules: [],
       limits: {
         maxPerUser: 10,
-        minIntervalMinutes: 0,
+        minIntervalMinutes: mockMinInterval,
         requireProject: false,
         mcpConsent: mockConsent,
       },
@@ -185,6 +186,7 @@ describe('SchedulePage', () => {
     mockUpdating = false;
     mockProjectsFailed = false;
     mockCreateLands = false;
+    mockMinInterval = 0;
     mockToggleChanges = {};
     mockOutcomes.length = 0;
   });
@@ -387,6 +389,17 @@ describe('SchedulePage', () => {
     expect(
       await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
     ).toBeInTheDocument();
+  });
+
+  it('lets a schedule disabled by the switch be renamed below a raised interval floor', async () => {
+    const user = userEvent.setup();
+    mockMinInterval = 2000;
+    renderPage(stored);
+    await user.click(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' }));
+    await user.type(screen.getByPlaceholderText('com_ui_schedule_name_placeholder'), ' 2');
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: 'com_ui_save' })[0]).toBeEnabled(),
+    );
   });
 
   it('offers Delete beside Save and the switch for a stored schedule only', () => {
