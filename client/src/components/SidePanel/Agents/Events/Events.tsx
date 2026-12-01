@@ -19,15 +19,19 @@ import EventCard from './EventCard';
 
 /**
  * The agent's event subscriptions owned by the person viewing it: when these events arrive,
- * run this agent. Each person who can use the agent has their own.
+ * run this agent. Each person who can use the agent has their own. Inside the agent's
+ * Automations section, which holds the heading, the link to Automations and New automation,
+ * `embedded` leaves those out and keeps only what is about events.
  */
 export default function Events({
   agentId,
   canCreate = false,
+  embedded = false,
 }: {
   agentId?: string;
   /** `AGENT_EVENTS:CREATE`: adding, editing, turning on or off, and allowing tools. */
   canCreate?: boolean;
+  embedded?: boolean;
 }) {
   const localize = useLocalize();
   const hour12 = useClockFormat();
@@ -117,14 +121,16 @@ export default function Events({
             <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
           </InfoHoverCard>
         </div>
-        <Link
-          to="/automations"
-          aria-label={localize('com_ui_automations_open')}
-          title={localize('com_ui_automations_open')}
-          className="text-text-secondary hover:text-text-primary focus-visible:ring-text-primary inline-flex size-7 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-hidden"
-        >
-          <LayoutList className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-        </Link>
+        {!embedded && (
+          <Link
+            to="/automations"
+            aria-label={localize('com_ui_automations_open')}
+            title={localize('com_ui_automations_open')}
+            className="text-text-secondary hover:text-text-primary focus-visible:ring-text-primary inline-flex size-7 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-hidden"
+          >
+            <LayoutList className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+          </Link>
+        )}
         {access?.read && !none && (
           <Button
             ref={manageRef}
@@ -138,7 +144,7 @@ export default function Events({
             <Plug className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           </Button>
         )}
-        {!none && canCreate && (
+        {!none && canCreate && !embedded && (
           <Button
             ref={addRef}
             type="button"
@@ -152,7 +158,7 @@ export default function Events({
           </Button>
         )}
       </div>
-      {!agentId && (
+      {!agentId && !embedded && (
         <p className="text-text-secondary text-2xs">{localize('com_ui_events_save_first')}</p>
       )}
       {loading && (

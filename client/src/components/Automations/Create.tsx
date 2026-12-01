@@ -32,9 +32,15 @@ export function providersOf(connections: readonly ConnectionChoice[]): Connectio
  */
 export default function Create({
   agents,
+  agent,
+  compact = false,
 }: {
   /** The agents an event subscription can be made on, by id and name. */
   agents: { id: string; name: string }[];
+  /** Made from one agent's builder: that agent is used, and no agent is asked for. */
+  agent?: string;
+  /** The side panel's small "Add" button rather than the page's. */
+  compact?: boolean;
 }) {
   const localize = useLocalize();
   const { data: startupConfig } = useGetStartupConfig();
@@ -63,8 +69,16 @@ export default function Create({
   const listed = useAllEventSubscriptions(canSubscribe);
   const [menuOpen, setMenuOpen] = useState(false);
   const [picked, setPicked] = useState<Trigger | null>(null);
-  const [agentId, setAgentId] = useState('');
+  /** The agent picked in the dialog, where none was given. */
+  const [pickedAgent, setPickedAgent] = useState('');
   const [agentChosen, setAgentChosen] = useState(false);
+  /**
+   * The agent an event subscription is made on. A given agent is read from the prop on every
+   * render, never copied into state: the host can switch agents while this stays mounted, and
+   * a copy would make the next subscription on the agent shown before.
+   */
+  const agentId = agent ?? pickedAgent;
+  const chosen = agent != null || agentChosen;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const providers = useMemo(
@@ -76,7 +90,7 @@ export default function Create({
 
   const close = () => {
     setPicked(null);
-    setAgentId('');
+    setPickedAgent('');
     setAgentChosen(false);
   };
   const scheduleLabel = localize(
@@ -117,18 +131,27 @@ export default function Create({
             // to this button, which stays.
             ref={triggerRef}
             data-testid="automations-new"
-            className="border-border-medium text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium focus-visible:ring-2 focus-visible:outline-hidden"
+            className={
+              compact
+                ? 'text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-text-primary inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium focus-visible:ring-2 focus-visible:outline-hidden'
+                : 'border-border-medium text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium focus-visible:ring-2 focus-visible:outline-hidden'
+            }
           >
-            <Plus className="size-4" aria-hidden="true" />
+            <Plus className={compact ? 'h-3.5 w-3.5' : 'size-4'} aria-hidden="true" />
             {localize('com_ui_automations_new')}
           </Ariakit.MenuButton>
         }
         items={items}
       />
       {picked === 'schedule' && (
-        <ScheduleDialog open onOpenChange={(open) => !open && close()} triggerRef={triggerRef} />
+        <ScheduleDialog
+          open
+          onOpenChange={(open) => !open && close()}
+          triggerRef={triggerRef}
+          agentId={agent}
+        />
       )}
-      {picked != null && picked !== 'schedule' && !agentChosen && (
+      {picked != null && picked !== 'schedule' && !chosen && (
         <OGDialog open onOpenChange={(open) => !open && close()} triggerRef={triggerRef}>
           <OGDialogTemplate
             title={localize('com_ui_automations_pick_agent')}
@@ -140,7 +163,7 @@ export default function Create({
                 displayValue={agents.find((agent) => agent.id === agentId)?.name ?? ''}
                 selectPlaceholder={localize('com_ui_automations_pick_agent')}
                 searchPlaceholder={localize('com_ui_automations_pick_agent')}
-                setValue={setAgentId}
+                setValue={setPickedAgent}
                 items={agents.map((agent) => ({ label: agent.name, value: agent.id }))}
                 ariaLabel={localize('com_ui_automations_pick_agent')}
                 isCollapsed={false}
@@ -158,7 +181,7 @@ export default function Create({
           />
         </OGDialog>
       )}
-      {picked != null && picked !== 'schedule' && agentChosen && agentId !== '' && (
+      {picked != null && picked !== 'schedule' && chosen && agentId !== '' && (
         <EventDialog
           agentId={agentId}
           connections={choices}
