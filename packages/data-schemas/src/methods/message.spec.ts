@@ -210,6 +210,25 @@ describe('Message Operations', () => {
     ).not.toHaveProperty('checkpointReservation');
   });
 
+  it('refuses a summary inside a transaction started before the publication lease', async () => {
+    const session = await mongoose.startSession();
+    const save = jest.fn();
+    const guarded = createCheckpointWriter(mongoose, save, session);
+    session.startTransaction();
+    try {
+      await expect(
+        guarded(
+          { userId: 'owner' },
+          { messageId: uuidv4(), conversationId: uuidv4(), summary: 'stale' },
+        ),
+      ).rejects.toThrow('existing transaction');
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      await session.abortTransaction();
+      await session.endSession();
+    }
+  });
+
   it('constructs message methods before the host registers models', () => {
     const unregistered = new mongoose.Mongoose();
     expect(unregistered.models.Message).toBeUndefined();
