@@ -194,3 +194,43 @@ describe('whether a subscription row can be written', () => {
     }
   });
 });
+
+describe("posting a subscription run's answer back", () => {
+  const target = { item: 'github:pr:7001#42', thread: '3200' };
+
+  it('is claimed once, only after the run ended, and records how it went', async () => {
+    await runs.reserve(ref('r1'), fired(1, { conversationId: 'c-1', reply: target }));
+    // A run still under way has nothing to post yet.
+    expect(await runs.answering(ref('r1'))).toBeNull();
+    await runs.finish(ref('r1'), { status: 'success' });
+    const claims = await Promise.all([runs.answering(ref('r1')), runs.answering(ref('r1'))]);
+    const won = claims.filter((claim) => claim != null);
+    expect(won).toEqual([
+      { reply: expect.objectContaining({ ...target, state: 'sending' }), conversationId: 'c-1' },
+    ]);
+    await runs.answered(ref('r1'), { state: 'sent' });
+    // Sent once, never claimed again, and an outcome written after it is not taken.
+    expect(await runs.answering(ref('r1'))).toBeNull();
+    await runs.answered(ref('r1'), { state: 'failed', code: 'reply_unavailable' });
+    const [shown] = await runs.recent(scope(), 1);
+    expect(shown.reply).toEqual({ state: 'sent' });
+  });
+
+  it('shows the owner how it went, never where it went', async () => {
+    await runs.reserve(ref('r2'), fired(1, { reply: target }));
+    await runs.finish(ref('r2'), { status: 'success' });
+    await runs.answering(ref('r2'));
+    await runs.answered(ref('r2'), { state: 'failed', code: 'reply_forbidden' });
+    const [shown] = await runs.recent(scope(), 1);
+    expect(shown.reply).toEqual({ state: 'failed', code: 'reply_forbidden' });
+    expect(JSON.stringify(shown)).not.toContain('github:pr');
+  });
+
+  it('claims nothing for a run whose subscription does not reply', async () => {
+    await runs.reserve(ref('r3'), fired(1));
+    await runs.finish(ref('r3'), { status: 'success' });
+    expect(await runs.answering(ref('r3'))).toBeNull();
+    const [shown] = await runs.recent(scope(), 1);
+    expect(shown.reply).toBeUndefined();
+  });
+});

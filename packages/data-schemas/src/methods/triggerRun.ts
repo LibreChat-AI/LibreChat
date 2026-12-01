@@ -27,7 +27,7 @@ import type {
   TriggerRunReservation,
   TriggerRunGeneration,
 } from '~/types/triggerRun';
-import type { IScheduleRun, IScheduleRunDocument } from '~/types/schedule';
+import type { IScheduleRun, IScheduleRunReply, IScheduleRunDocument } from '~/types/schedule';
 import logger from '~/config/winston';
 
 export const DUPLICATE_KEY = 11000;
@@ -173,6 +173,7 @@ const columns: Record<Field, string> = {
   abortSource: 'abortSource',
   abortPersistedAt: 'abortPersistedAt',
   jobCreatedAt: 'jobCreatedAt',
+  reply: 'reply',
 };
 
 /**
@@ -204,6 +205,11 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   abortSource: (row) => row.abortSource,
   abortPersistedAt: (row) => row.abortPersistedAt,
   jobCreatedAt: (row) => row.jobCreatedAt,
+  // Where a reply goes is the run's own business; an owner's read is told how it went.
+  reply: (row) =>
+    row.reply?.state == null
+      ? undefined
+      : { state: row.reply.state, ...(row.reply.code != null && { code: row.reply.code }) },
 };
 
 function set<K extends Field>(run: Partial<TriggerRun>, field: K, row: Row): void {
@@ -427,6 +433,20 @@ export type TriggerRuns = {
    */
   count: (ref: TriggerRunRef) => Promise<boolean>;
   /**
+   * Claims posting an ended run's answer back, once: the reply record and the run's
+   * conversation for the one caller whose write moved the record to `sending`, `null` for
+   * every later one, for a run that has not ended, and for a run with no reply to post. Claim
+   * first, post after: a crash between the two leaves the reply unsent, never sent twice.
+   */
+  answering: (
+    ref: TriggerRunRef,
+  ) => Promise<{ reply: IScheduleRunReply; conversationId?: string } | null>;
+  /** Records how posting a claimed reply went. Only a record still `sending` moves. */
+  answered: (
+    ref: TriggerRunRef,
+    outcome: { state: 'sent' } | { state: 'failed'; code: string },
+  ) => Promise<void>;
+  /**
    * A subscription's runs that someone has to finish, at most `limit` of each kind: ones still
    * active that fired before `before`, whose owner may have died, and ones that ended before
    * `before` but whose subscription's own step never landed. The least recently examined come
@@ -442,8 +462,15 @@ export type TriggerRuns = {
 };
 
 /** What an owner's read is handed of each of a subscription's latest runs. */
-type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId';
-const RECENT: readonly RecentField[] = ['delivery', 'status', 'firedAt', 'error', 'conversationId'];
+type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId' | 'reply';
+const RECENT: readonly RecentField[] = [
+  'delivery',
+  'status',
+  'firedAt',
+  'error',
+  'conversationId',
+  'reply',
+];
 
 /** What a sweep is handed of a stranded run. */
 type StrandedField =
@@ -1171,7 +1198,52 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     return modifiedCount === 1;
   }
 
+  async function answering(
+    ref: TriggerRunRef,
+  ): Promise<{ reply: IScheduleRunReply; conversationId?: string } | null> {
+    const at = where(ref);
+    if (at == null) return null;
+    const row = await Run()
+      .findOneAndUpdate(
+        {
+          ...at,
+          status: { $nin: [...ACTIVE_RUN_STATUSES] },
+          'reply.item': { $exists: true },
+          'reply.state': { $exists: false },
+        },
+        { $set: { 'reply.state': 'sending', 'reply.at': new Date() } },
+        { new: true, timestamps: false, projection: { reply: 1, conversationId: 1 } },
+      )
+      .lean<Pick<IScheduleRun, 'reply' | 'conversationId'>>();
+    if (row?.reply == null) return null;
+    return {
+      reply: row.reply,
+      ...(row.conversationId != null && { conversationId: row.conversationId }),
+    };
+  }
+
+  async function answered(
+    ref: TriggerRunRef,
+    outcome: { state: 'sent' } | { state: 'failed'; code: string },
+  ): Promise<void> {
+    const at = where(ref);
+    if (at == null) return;
+    await Run().updateOne(
+      { ...at, 'reply.state': 'sending' },
+      {
+        $set: {
+          'reply.state': outcome.state,
+          'reply.at': new Date(),
+          ...(outcome.state === 'failed' && { 'reply.code': outcome.code }),
+        },
+      },
+      { timestamps: false },
+    );
+  }
+
   return {
+    answering,
+    answered,
     stranded,
     count,
     get,

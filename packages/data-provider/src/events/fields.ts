@@ -171,6 +171,8 @@ export const EVENT_FIELDS: Readonly<Record<AgentEventType, readonly EventField[]
   'linear.issue.create': [...LINEAR, BODY],
   'linear.issue.update': [...LINEAR, BODY],
   'linear.comment.create': [...LINEAR, BODY],
+  'linear.agent_session.created': [...LINEAR, BODY],
+  'linear.agent_session.prompted': [...LINEAR, BODY],
 };
 
 /** The fields one event type exposes; none for a type the catalog does not list. */

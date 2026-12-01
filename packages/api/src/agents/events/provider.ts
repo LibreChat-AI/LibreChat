@@ -330,6 +330,63 @@ export interface Renewal {
   failed: number;
 }
 
+/**
+ * Where a run's answer is posted back: the item its event was about, by the provider's own
+ * stored key (`itemKey`), and the comment thread under it when the event was in one.
+ */
+export interface ReplyTarget {
+  item: string;
+  thread?: string;
+}
+
+/**
+ * Why a reply was not posted. `forbidden`: the install may not write there, such as a GitHub
+ * App without write access to issues and pull requests. `missing`: the item is gone or the
+ * install no longer holds it. `limited`: the provider asked to wait. `credential`: the install
+ * holds no token that works. `invalid`: the target does not read as the provider's.
+ * `unavailable`: the provider could not be asked.
+ */
+export type ReplyFailure =
+  | 'forbidden'
+  | 'missing'
+  | 'limited'
+  | 'credential'
+  | 'invalid'
+  | 'unavailable';
+
+export type ReplyResult = { ok: true } | { ok: false; code: ReplyFailure };
+
+/**
+ * Posting what a run said back where its event came from, in the install's name. A provider
+ * that lets the caller name what it creates is handed `key`, the run's own stable id, so a
+ * post repeated after a lost answer names the same thing; one that does not is posted at most
+ * once by the caller's claim. Never throws: an outage is `unavailable`.
+ */
+export interface Replying {
+  /**
+   * Posts `body`. `kind` is `answer` for what a run that succeeded said, `error` for the word
+   * that it did not, which only a target that waits on an answer is sent (see `awaits`).
+   */
+  post(
+    installation: string,
+    target: ReplyTarget,
+    body: string,
+    key: string,
+    kind: 'answer' | 'error',
+  ): Promise<ReplyResult>;
+  /**
+   * Whether the item waits on an answer whatever its subscription chose, such as a Linear
+   * agent session, which shows as unanswered until the agent responds. Absent, none does.
+   */
+  awaits?(target: ReplyTarget): boolean;
+  /**
+   * Shows the item that an agent took the event up, for one that expects a sign within
+   * seconds of being raised, such as a new Linear agent session. Called once the event was
+   * queued for a run; `key` is the delivery's own id. Never throws.
+   */
+  acknowledge?(installation: string, occurrence: Occurrence, key: string): Promise<void>;
+}
+
 /** What a provider's own client is built with. */
 export interface SourceDeps {
   /** The deployment's HTTP client, so proxying and instrumentation are the caller's choice. */
@@ -403,6 +460,8 @@ export interface Source {
   due?(): Promise<Date | null>;
   /** Absent while a connection cannot be made, such as before the app's OAuth client is set. */
   setup?: Setup;
+  /** Absent for a provider with nowhere to post an answer, or before it can ask in an install's name. */
+  reply?: Replying;
 }
 
 /**

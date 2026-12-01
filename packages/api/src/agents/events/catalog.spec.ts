@@ -106,6 +106,8 @@ describe('catalog', () => {
       'linear.issue.create',
       'linear.issue.update',
       'linear.comment.create',
+      'linear.agent_session.created',
+      'linear.agent_session.prompted',
     ]);
   });
 
@@ -118,6 +120,19 @@ describe('catalog', () => {
 });
 
 describe('normalize', () => {
+  it('names the app a comment was written through, so an agent reply is told apart', () => {
+    for (const type of [
+      'github.issue_comment.created',
+      'github.pull_request_review_comment.created',
+    ] as const) {
+      const body = fixtures[type]() as { comment: Record<string, unknown> };
+      body.comment.performed_via_github_app = { id: 123456, slug: 'events-test' };
+      const outcome = read(type, body);
+      expect(outcome.ok && outcome.value[0].author).toBe('app:123456');
+      expect((read(type) as { value: Occurrence[] }).value[0].author).toBeUndefined();
+    }
+  });
+
   describe('each listed event', () => {
     it('reads a submitted review', () => {
       expect(read('github.pull_request_review.submitted')).toEqual({
@@ -155,6 +170,8 @@ describe('normalize', () => {
             sha: HEAD_SHA,
             branch: 'main',
             labels: LABELS,
+            // A reply goes under the review comment, in its thread.
+            thread: '3200',
           },
         ],
       });

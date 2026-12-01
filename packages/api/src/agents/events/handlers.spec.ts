@@ -202,6 +202,26 @@ describe('creating a subscription', () => {
     expect(unknown.status).toBe(400);
   });
 
+  it('lets an owner ask for the answer to be posted back, change their mind, and says it can', async () => {
+    const created = await create(await bind(), { after: [{ kind: 'reply' }] });
+    expect(created.status).toBe(201);
+    expect(created.body.after).toEqual([{ kind: 'reply' }]);
+    const id = created.body.id as string;
+    const cleared = await request(app)
+      .patch(`/subscriptions/${id}`)
+      .set('x-user', OWNER)
+      .send({ after: null, expectedRevision: 0 });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.after).toBeUndefined();
+    const twice = await request(app)
+      .patch(`/subscriptions/${id}`)
+      .set('x-user', OWNER)
+      .send({ after: [{ kind: 'reply' }, { kind: 'reply' }] });
+    expect(twice.status).toBe(400);
+    const listed = await request(app).get('/subscriptions').query({ agentId: AGENT });
+    expect(listed.body.reply).toBe(true);
+  });
+
   it('says beside the list which actor rules an event can be held to here', async () => {
     // With nothing stored, and with a subscription stored under a rule that is not decided:
     // the answer is the deployment's, and the stored rule stays what the owner chose.
@@ -677,6 +697,7 @@ describe('the connections an owner can pick', () => {
           window: false,
           watch: false,
           conditions: true,
+          reply: false,
         },
       }),
     ]);
@@ -765,6 +786,8 @@ describe('a subscription to a webhook source', () => {
       // A delivery is about no item and in no repository, so neither can group it.
       { group: { by: 'item' } },
       { group: { by: 'repository' } },
+      // A delivery came from no item, so there is nowhere to post an answer back.
+      { after: [{ kind: 'reply' }] },
     ]) {
       const res = await post(id, overrides);
       expect({ overrides, status: res.status, body: res.body }).toEqual({

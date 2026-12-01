@@ -172,6 +172,20 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     counted: {
       type: Boolean,
     },
+    /** Where an event subscription's run posts its answer back, and how that went. */
+    reply: {
+      type: new Schema(
+        {
+          item: { type: String, required: true, maxlength: 256 },
+          thread: { type: String, maxlength: 64 },
+          state: { type: String, enum: ['sending', 'sent', 'failed'] },
+          code: { type: String, maxlength: 64 },
+          at: { type: Date },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     /** The schedule's configRevision at claim time. Fences terminal bookkeeping and
      *  auto-disable from owner edits/re-enables that landed after this run started. */
     configRevision: {

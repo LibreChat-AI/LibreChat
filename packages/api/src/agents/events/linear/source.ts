@@ -1,12 +1,95 @@
 import { logger } from '@librechat/data-schemas';
 import type { HeldCredentials, InstallState } from '@librechat/data-schemas';
-import type { Admission, Credentials, Renewal, Renewing, Source, SourceDeps } from '../provider';
+import type {
+  Admission,
+  Credentials,
+  Renewal,
+  Renewing,
+  ReplyFailure,
+  Replying,
+  Source,
+  SourceDeps,
+} from '../provider';
 import type { LinearSettings } from './settings';
 import type { LinearApp, Tokens } from './app';
 import { createLinearApp, LinearError } from './app';
 import { createAccessCheck } from '../access';
+import { bounded, stableUuid } from '../post';
 import { ProviderError } from '../provider';
 import { linearSetup } from './setup';
+
+/** An issue or a session by the stored key its events are routed under. */
+const ITEM =
+  /^linear:(issue|session):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/** What a new or prompted session is shown while its run starts. */
+export const ACKNOWLEDGED = 'Working on it.';
+
+/**
+ * Posts a run's answer back into Linear: as the response in an agent session, which waits on
+ * one, or as a comment on an issue. Each post is named by the run, so one sent again after a
+ * lost answer is the same post. A session is told of a run that failed with an error activity;
+ * an issue is not.
+ */
+function linearReplying(app: LinearApp): Replying {
+  const refused: Record<string, ReplyFailure> = {
+    forbidden: 'forbidden',
+    credential: 'credential',
+    revoked: 'credential',
+    limited: 'limited',
+    invalid: 'invalid',
+    missing: 'missing',
+  };
+  return {
+    awaits: (target) => ITEM.exec(target.item)?.[1] === 'session',
+    async post(workspace, target, body, key, kind) {
+      const found = ITEM.exec(target.item);
+      if (found == null || (found[1] === 'issue' && kind !== 'answer')) {
+        return { ok: false, code: 'invalid' };
+      }
+      try {
+        const posted =
+          found[1] === 'session'
+            ? await app.say(workspace, {
+                session: found[2],
+                content: { type: kind === 'answer' ? 'response' : 'error', body: bounded(body) },
+                id: stableUuid(key, 'linear:response'),
+              })
+            : await app.comment(workspace, {
+                issue: found[2],
+                body: bounded(body),
+                id: stableUuid(key, 'linear:comment'),
+              });
+        return posted.ok
+          ? { ok: true }
+          : { ok: false, code: refused[posted.error.code] ?? 'unavailable' };
+      } catch (error) {
+        if (error instanceof LinearError) return { ok: false, code: 'unavailable' };
+        throw error;
+      }
+    },
+    /**
+     * Linear marks a session unresponsive when nothing is said within seconds of it being
+     * raised, which a queued run may not beat. A thought shown until the answer replaces it.
+     */
+    async acknowledge(workspace, occurrence, key) {
+      if (occurrence.item.provider !== 'linear' || !('id' in occurrence.item)) return;
+      if (occurrence.item.kind !== 'session') return;
+      try {
+        await app.say(workspace, {
+          session: occurrence.item.id,
+          content: { type: 'thought', body: ACKNOWLEDGED },
+          ephemeral: true,
+          id: stableUuid(key, 'linear:ack'),
+        });
+      } catch (error) {
+        logger.debug('[events] a Linear session could not be acknowledged', {
+          code: error instanceof LinearError ? error.code : 'unknown',
+        });
+      }
+    },
+  };
+}
 
 /** How long the app's own user in a workspace is remembered; it changes only on reinstall. */
 const USER_TTL_MS = 300_000;
@@ -120,6 +203,7 @@ export function openLinear(settings: LinearSettings, deps: SourceDeps): Source {
     },
     renew: renewing(app, store, now, deps.sleep ?? wait),
     due: () => store.recovering('linear'),
+    reply: linearReplying(app),
   };
 }
 

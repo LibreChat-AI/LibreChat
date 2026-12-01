@@ -523,15 +523,15 @@ export function normalize(json: unknown, limits: Limits = LIMITS): Outcome {
 }
 
 /**
- * The Linear events an agent can be subscribed to today, by stored id. The two agent-session
- * events are read above and left out here: a session is answered inside Linear, which nothing
- * does yet, so a delivery of one is acknowledged and starts nothing. Offering them is adding
- * their ids here and to `AGENT_EVENT_TYPES`.
+ * The Linear events an agent can be subscribed to, by stored id. A session is answered inside
+ * Linear: its run's answer is posted back as the session's response (see the source's reply).
  */
 export const OFFERED = [
   'linear.issue.create',
   'linear.issue.update',
   'linear.comment.create',
+  'linear.agent_session.created',
+  'linear.agent_session.prompted',
 ] as const satisfies readonly (EventType & AgentEventType)[];
 
 type Offered = (typeof OFFERED)[number];
@@ -541,6 +541,8 @@ export const entries: Readonly<Record<Offered, Entry>> = {
   'linear.issue.create': catalog['linear.issue.create'],
   'linear.issue.update': catalog['linear.issue.update'],
   'linear.comment.create': catalog['linear.comment.create'],
+  'linear.agent_session.created': catalog['linear.agent_session.created'],
+  'linear.agent_session.prompted': catalog['linear.agent_session.prompted'],
 };
 
 const offered: ReadonlySet<string> = new Set(OFFERED);
@@ -583,8 +585,10 @@ export function offer(outcome: Outcome): Read {
   if (!outcome.ok) {
     return outcome;
   }
-  const events = outcome.value.filter((event): event is Occurrence & { type: Offered } =>
-    offered.has(event.type),
+  // A person asking a session to stop starts no run: the session ends with the run it stops.
+  const events = outcome.value.filter(
+    (event): event is Occurrence & { type: Offered } =>
+      offered.has(event.type) && event.stop !== true,
   );
   if (events.length === 0) {
     return { ok: false, error: { code: 'ignored', reason: 'event' } };

@@ -11,7 +11,15 @@ import type {
   Subscription,
   RunGrantView,
 } from 'librechat-data-provider';
-import { seconds, changes, groupFrom, windowFrom, filtersFrom, offeredRules } from '../EventDialog';
+import {
+  seconds,
+  changes,
+  afterFrom,
+  groupFrom,
+  windowFrom,
+  filtersFrom,
+  offeredRules,
+} from '../EventDialog';
 import { eventsFocusAtom } from '../focus';
 import { runLabels } from '../labels';
 import Events from '../Events';
@@ -497,6 +505,37 @@ describe('Events', () => {
       );
     });
 
+    it("offers to post the answer back, and sends the owner's choice", async () => {
+      const { dialog } = await opened();
+      const after = within(dialog).getByTestId('event-after');
+      expect(after).toHaveAccessibleDescription('com_ui_events_reply_note');
+      const box = within(after).getByRole('checkbox', { name: 'com_ui_events_reply' });
+      expect(box).not.toBeChecked();
+      await userEvent.click(box);
+      await userEvent.click(
+        within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_review' }),
+      );
+      await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Read it.');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() =>
+        expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+          expect.objectContaining({ after: [{ kind: 'reply' }] }),
+        ),
+      );
+    });
+
+    it('says where a connection has nowhere to reply to, and offers nothing', async () => {
+      service.getAgentEventConnections.mockResolvedValue({
+        connections: [{ ...connection, shape: SUBSCRIPTION_SHAPES.webhook }],
+      });
+      service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
+      renderEvents();
+      await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+      const after = within(await screen.findByRole('dialog')).getByTestId('event-after');
+      expect(within(after).getByRole('checkbox', { name: 'com_ui_events_reply' })).toBeDisabled();
+      expect(after).toHaveAccessibleDescription('com_ui_events_reply_unavailable');
+    });
+
     it('shows a subscription stored before grouping as one chat per event, and leaves it so', async () => {
       const { dialog, group } = await opened([subscription]);
       expect(
@@ -817,6 +856,23 @@ describe('the last run on a subscription card', () => {
     expect(onAgentSave).not.toHaveBeenCalled();
   });
 
+  it("says whether a run's answer was posted back, and why not, under the card's summary", async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [{ ...subscription, after: [{ kind: 'reply' }] }],
+    });
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({
+      runs: [{ ...ran(), reply: { status: 'failed', code: 'reply_forbidden' } }],
+    });
+    renderEvents();
+    const card = await screen.findByTestId('event-card');
+    expect(within(card).getByTestId('event-reply-summary')).toHaveTextContent(
+      'com_ui_events_reply_summary',
+    );
+    expect(await within(card).findByTestId('event-last-reply')).toHaveTextContent(
+      'com_ui_events_reply_failed_forbidden',
+    );
+  });
+
   it('shows when the last run fired in the short form, with the full time in its title', async () => {
     const firedAt = new Date(Date.now() - 5 * 60_000).toISOString();
     service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [ran({ firedAt })] });
@@ -1006,6 +1062,21 @@ describe('changes', () => {
     window: null,
     when: null,
   };
+
+  it('sends replying only when it changed, and keeps an action the dialog does not show', () => {
+    expect(afterFrom(undefined, true)).toBeUndefined();
+    expect(afterFrom(true, false)).toBeNull();
+    expect(afterFrom(true, true)).toEqual([{ kind: 'reply' }]);
+    const replying = { ...subscription, after: [{ kind: 'reply' as const }] };
+    expect(changes(replying, { ...fields, after: [{ kind: 'reply' }] })).toBeNull();
+    expect(changes(replying, { ...fields, after: null })).toEqual({ after: null });
+    expect(changes(subscription, { ...fields, after: null })).toBeNull();
+    expect(changes(subscription, { ...fields, after: [{ kind: 'reply' }] })).toEqual({
+      after: [{ kind: 'reply' }],
+    });
+    // A server that offers no reply leaves what is stored.
+    expect(changes(replying, fields)).toBeNull();
+  });
 
   it('is nothing when nothing changed, so an unchanged save keeps the grant', () => {
     expect(changes(subscription, fields)).toBeNull();

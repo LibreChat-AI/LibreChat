@@ -7,6 +7,7 @@ import {
   subscriptionEventsSchema,
   subscriptionWindowSchema,
   subscriptionGroupSchema,
+  subscriptionAfterSchema,
   subscriptionFiltersSchema,
   subscriptionWhenSchema,
   subscriptionEnrollmentSchema,
@@ -77,6 +78,12 @@ export function createAgentEventSubscriptionModel(
         type: Schema.Types.Mixed,
         default: undefined,
         validate: within(subscriptionGroupSchema),
+      },
+      /** Absent on a subscription stored before it, and on one that does nothing after a run. */
+      after: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionAfterSchema),
       },
       prompt: { type: String, required: true, maxlength: SUBSCRIPTION_PROMPT_MAX_LENGTH },
       actors: { type: String, enum: subscriptionActors, required: true },

@@ -18,6 +18,7 @@ import {
   conversationIds,
   setRuntimeEvents,
   listSubscriptions,
+  postedComments,
   pendingDeliveries,
   restoreRuntimeEvents,
 } from '../events.helpers';
@@ -330,6 +331,55 @@ test.describe('agent events that start runs', () => {
     await expect(region.locator('[data-step="conditions"]')).toContainText(
       'Runs only when its condition holds',
     );
+  });
+
+  test("a subscription that replies posts its run's answer back on the pull request, once @scenario:event-answer-posted-back", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events reply');
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      after: [{ kind: 'reply' }],
+    });
+    await allowTools(request, token, subscription.id);
+    const before = (await postedComments(request)).length;
+
+    const ran = await deliver(request, 'pull_request_review', review(71, 7101));
+    expect(ran.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
+
+    /** The answer the run left, on the pull request the review was about, and nowhere else. */
+    await expect
+      .poll(async () => (await postedComments(request)).slice(before), {
+        timeout: 30_000,
+        intervals: [250, 500, 1000],
+      })
+      .toEqual([{ repo: REPO, number: 71, body: EVENT_REPLY }]);
+    await expect
+      .poll(async () => (await latestRuns(request, token, subscription.id))[0]?.reply, {
+        timeout: 15_000,
+      })
+      .toEqual({ status: 'sent' });
+    const region = await openEvents(page, staged.agent.name);
+    await expect(region.getByTestId('event-reply-summary')).toHaveText(
+      'Replies where the event came from',
+    );
+    await expect(region.getByTestId('event-last-reply')).toHaveText('The answer was posted back.');
+
+    /** The same review delivered again is the same run: nothing more is posted. */
+    const again = await deliver(request, 'pull_request_review', review(71, 7101));
+    expect(again.body).toMatchObject({ code: 'routed' });
+    await drained(subscription.id);
+    expect((await postedComments(request)).slice(before)).toHaveLength(1);
   });
 
   test('the subscription card shows the last run, and why an event did not start one @scenario:event-card-shows-last-run-and-refusal', async ({

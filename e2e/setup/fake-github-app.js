@@ -15,6 +15,8 @@
  *   GET  /api/v3/repos/:owner/:name/installation               the install that holds it, or 404
  *   GET  /api/v3/repos/:owner/:name/collaborators/:login/permission
  *   GET  /api/v3/app/hook/deliveries                           no failed deliveries, ever
+ *   POST /api/v3/repositories/:id/issues/:n/comments           an agent's answer, kept to read back
+ *   POST /api/v3/repositories/:id/pulls/:n/comments/:c/replies  one under a review comment
  *   POST /login/oauth/access_token                             a user token for `CODE`
  *
  * Everything is fixed: one app, one install on one organization, one repository it holds, one
@@ -34,6 +36,8 @@ const WRITERS = new Set(['example-author', 'example-reviewer', 'example-maintain
 /** The authorization code the fake redeems; any other is refused the way GitHub refuses one. */
 const CODE = 'e2e-events-code';
 const API = '/api/v3';
+/** The comments posted back, oldest first, for a scenario to read through `/__comments`. */
+const comments = [];
 
 function installationRoute(method, rest) {
   if (rest === '' && method === 'GET') {
@@ -72,11 +76,40 @@ function repositoryRoute(host, rest) {
   return [200, { permission: WRITERS.has(login) ? 'write' : 'read', user: { login } }];
 }
 
+/** A comment posted on the held repository: kept as GitHub would show it, by its target. */
+function commentRoute(rest, raw) {
+  const posted =
+    /^\/repositories\/(\d+)\/issues\/(\d+)\/comments$/.exec(rest) ??
+    /^\/repositories\/(\d+)\/pulls\/(\d+)\/comments\/(\d+)\/replies$/.exec(rest);
+  if (posted == null) {
+    return null;
+  }
+  if (Number(posted[1]) !== REPOSITORY.id) {
+    return [404, { message: 'Not Found' }];
+  }
+  let body;
+  try {
+    body = JSON.parse(raw ?? '').body;
+  } catch {
+    body = undefined;
+  }
+  if (typeof body !== 'string') {
+    return [422, { message: 'Validation Failed' }];
+  }
+  comments.push({
+    repo: REPOSITORY.name,
+    number: Number(posted[2]),
+    ...(posted[3] != null && { thread: Number(posted[3]) }),
+    body,
+  });
+  return [201, { id: comments.length }];
+}
+
 /**
  * The answer to one request as `[status, body]`, or `null` when it is not the app's to answer.
- * `form` is the parsed body of a form post, when there was one.
+ * `form` is the parsed body of a form post, when there was one; `raw` is the body as sent.
  */
-function appRoute({ host, method, url, form }) {
+function appRoute({ host, method, url, form, raw }) {
   const path = url.pathname;
   if (path === '/login/oauth/access_token' && method === 'POST') {
     return form?.get('code') === CODE
@@ -87,6 +120,9 @@ function appRoute({ host, method, url, form }) {
     return null;
   }
   const rest = path.slice(API.length);
+  if (rest.startsWith('/repositories/') && method === 'POST') {
+    return commentRoute(rest, raw);
+  }
   if (rest === '/app' && method === 'GET') {
     return [200, { id: 1, slug: APP_SLUG, html_url: `https://${host}/github-apps/${APP_SLUG}` }];
   }
@@ -116,6 +152,7 @@ function appRoute({ host, method, url, form }) {
 
 module.exports = {
   appRoute,
+  comments,
   APP_SLUG,
   INSTALLATION,
   ACCOUNT,

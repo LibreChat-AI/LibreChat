@@ -8,9 +8,16 @@ import { grantLabels, groupWords } from './labels';
  * comes from, what lets it through, what the agent is asked, which chat it lands in, and what
  * the run may use. The card shows one chip per step and the dialog one section per step.
  */
-export type Step = 'source' | 'conditions' | 'input' | 'conversation' | 'tools';
+export type Step = 'source' | 'conditions' | 'input' | 'conversation' | 'tools' | 'after';
 
-export const STEPS: readonly Step[] = ['source', 'conditions', 'input', 'conversation', 'tools'];
+export const STEPS: readonly Step[] = [
+  'source',
+  'conditions',
+  'input',
+  'conversation',
+  'tools',
+  'after',
+];
 
 export const stepTitles: Record<Step, TranslationKeys> = {
   source: 'com_ui_events_step_source',
@@ -18,6 +25,7 @@ export const stepTitles: Record<Step, TranslationKeys> = {
   input: 'com_ui_events_step_input',
   conversation: 'com_ui_events_step_conversation',
   tools: 'com_ui_events_step_tools',
+  after: 'com_ui_events_after',
 };
 
 /**
@@ -78,5 +86,11 @@ export function summarize(
               ? 'com_ui_events_step_tools_allowed'
               : 'com_ui_events_step_tools_agent',
         },
+    {
+      step: 'after',
+      key: subscription.after?.some((action) => action.kind === 'reply')
+        ? 'com_ui_events_reply_summary'
+        : 'com_ui_events_step_after_none',
+    },
   ];
 }

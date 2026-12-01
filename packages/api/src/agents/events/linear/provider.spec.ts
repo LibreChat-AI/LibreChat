@@ -8,6 +8,7 @@ import {
   issueCreated,
   issueUpdated,
   sessionCreated,
+  sessionPrompted,
   appRevoked,
   WORKSPACE,
   SENT_AT,
@@ -257,9 +258,27 @@ describe('what a delivery is read as', () => {
     });
   });
 
-  it('acknowledges an agent session event and starts nothing, since no agent can be subscribed to one yet', () => {
+  it('reads an agent session as an event about the session, which its run answers in Linear', () => {
     const linear = createLinear(at());
     const verdict = linear.verify(signed(sessionCreated()), SECRET);
+    const read = verdict.ok ? linear.parse(verdict.value) : null;
+    expect(read).toMatchObject({
+      ok: true,
+      value: [
+        {
+          type: 'linear.agent_session.created',
+          item: { provider: 'linear', kind: 'session' },
+          installation: WORKSPACE,
+          label: 'ENG-123',
+        },
+      ],
+    });
+  });
+
+  it('starts nothing for a person asking a session to stop', () => {
+    const linear = createLinear(at());
+    const prompted = sessionPrompted({ signal: 'stop' });
+    const verdict = linear.verify(signed(prompted), SECRET);
     expect(verdict.ok && linear.parse(verdict.value)).toEqual({
       ok: false,
       error: { code: 'ignored', reason: 'event' },
@@ -268,6 +287,8 @@ describe('what a delivery is read as', () => {
 
   it('lists only the events an agent can be subscribed to, and answers 200', () => {
     expect(Object.keys(registered.entries).sort()).toEqual([
+      'linear.agent_session.created',
+      'linear.agent_session.prompted',
       'linear.comment.create',
       'linear.issue.create',
       'linear.issue.update',

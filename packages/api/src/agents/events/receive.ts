@@ -11,6 +11,7 @@ import type { EventLog } from './log';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { eventSettings } from './settings';
 import { createRoute } from './route';
+import { itemKey } from './item';
 
 /**
  * Why a delivery was answered as it was. Every code is safe to send back: none echoes the
@@ -293,6 +294,15 @@ export function createReceive(deps: ReceiveDeps) {
         watch: settings.watch,
         ...(settings.keepMs != null && { keepMs: settings.keepMs }),
       });
+      // An item that expects a sign that an agent took it up is shown one once a run is queued,
+      // without holding up the answer to the sender.
+      const acknowledge = source.reply?.acknowledge;
+      if (routed.enqueued > 0 && acknowledge != null) {
+        for (const occurrence of outcome.value) {
+          const key = `${itemKey(occurrence.item)}@${occurrence.occurredAt}`;
+          void acknowledge(connection.installation, occurrence, key).catch(() => undefined);
+        }
+      }
       return reply(accepted, { code: 'routed', ...routed });
     } catch (error) {
       logger.error(`[events] ${label} could not be received`, getSafeErrorMetadata(error));

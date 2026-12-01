@@ -199,6 +199,15 @@ export interface LinearApp {
    * answered, which a new session needs within ten seconds.
    */
   link(workspace: string, session: string, urls: ExternalUrl[]): Promise<Reply<true>>;
+  /**
+   * Posts a Markdown comment on an issue as the app; the value is the comment's id. `id` is the
+   * comment's own UUID, chosen by the caller, so a comment sent again after a lost answer names
+   * the same one and Linear refuses the copy.
+   */
+  comment(
+    workspace: string,
+    input: { issue: string; body: string; id?: string },
+  ): Promise<Reply<string>>;
 }
 
 const AUTHORIZE = 'https://linear.app/oauth/authorize';
@@ -233,6 +242,9 @@ const SAY = `mutation Say($input: AgentActivityCreateInput!) {
 }`;
 const LINK = `mutation Link($id: String!, $input: AgentSessionUpdateInput!) {
   agentSessionUpdate(id: $id, input: $input) { success }
+}`;
+const COMMENT = `mutation Comment($input: CommentCreateInput!) {
+  commentCreate(input: $input) { success comment { id } }
 }`;
 const SESSION = `query Session($id: String!) {
   agentSession(id: $id) { id status appUser { id } issue { id } }
@@ -599,5 +611,30 @@ export function createLinearApp(config: AppConfig, deps: AppDeps): LinearApp {
     return { ok: true, value: true };
   }
 
-  return { authorize, redeem, refresh, identify, member, session, say, link };
+  async function comment(
+    workspace: string,
+    input: { issue: string; body: string; id?: string },
+  ): Promise<Reply<string>> {
+    if (!isUuid(input.issue) || (input.id != null && !isUuid(input.id))) {
+      return fail('invalid');
+    }
+    const reply = await within(workspace, COMMENT, {
+      input: {
+        issueId: input.issue.toLowerCase(),
+        body: input.body,
+        ...(input.id != null && { id: input.id.toLowerCase() }),
+      },
+    });
+    if (!reply.ok) {
+      return reply;
+    }
+    const made = isRecord(reply.value.commentCreate) ? reply.value.commentCreate : {};
+    const id = isRecord(made.comment) ? made.comment.id : undefined;
+    if (made.success !== true || !isUuid(id)) {
+      throw new LinearError('upstream', 200);
+    }
+    return { ok: true, value: id.toLowerCase() };
+  }
+
+  return { authorize, redeem, refresh, identify, member, session, say, link, comment };
 }

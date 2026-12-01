@@ -41,6 +41,8 @@ export * from './events/setup';
 export * from './events/sources';
 export * from './events/receive';
 export { createProviders } from './events/providers';
+export { createAnswerReader, createReplySources } from './events/reply';
+export type { ReplyDeps } from './events/reply';
 export type { Providers } from './events/providers';
 export * from './events/watch';
 export * from './execution';
