@@ -69,6 +69,7 @@ const DEAD_STATUSES: IAgentTriggerDelivery['status'][] = ['dead', 'capability_de
 const UNDELIVERED_STATUSES: IAgentTriggerDelivery['status'][] = [
   'staging',
   'capability_staging',
+  'joining',
   'batched',
   'pending',
   'capability_pending',
@@ -131,7 +132,7 @@ const LEGACY_CAPABILITY_SHIELD_AT = new Date('9999-12-31T23:59:59.999Z');
 const LEGACY_CAPABILITY_SHIELD_OWNER = 'librechat-capability-shield';
 
 function isStagingStatus(status: IAgentTriggerDelivery['status']): boolean {
-  return status === 'staging' || status === 'capability_staging';
+  return status === 'staging' || status === 'capability_staging' || status === 'joining';
 }
 
 function isStagingDelivery(
@@ -140,8 +141,15 @@ function isStagingDelivery(
   return isStagingStatus(delivery.status) || delivery.capabilityStatus === 'publishing';
 }
 
+/**
+ * Rows still being published. A join-only row is staged as `joining`, which a publisher from
+ * before join-only admission never selects, so it cannot publish one as a turn of its own.
+ */
 const stagingDeliveryScope = {
-  $or: [{ status: { $in: ['staging', 'capability_staging'] } }, { capabilityStatus: 'publishing' }],
+  $or: [
+    { status: { $in: ['staging', 'capability_staging', 'joining'] } },
+    { capabilityStatus: 'publishing' },
+  ],
 };
 const capabilityStatusProjection = {
   publishing: 'capability_staging',
@@ -202,6 +210,8 @@ export interface EnqueueAgentTriggerDeliveryInput {
   coalesceKey?: string;
   coalesceFrom?: Date;
   coalesceUntil?: Date;
+  /** Join the lane tail's open batch or be dropped. See `joinAgentTriggerBatch`. */
+  joinOnly?: boolean;
   awaitTerminalHandling?: boolean;
   requiredWorkerCapability?: string;
   producerLeaseUntil?: Date;
@@ -420,6 +430,11 @@ export interface AgentTriggerDeliveryMethods {
   enqueueAgentTriggerDelivery: (
     input: EnqueueAgentTriggerDeliveryInput,
   ) => Promise<{ delivery: AgentTriggerDeliveryRecord; replayed: boolean }>;
+  joinAgentTriggerBatch: (
+    input: EnqueueAgentTriggerDeliveryInput,
+  ) => Promise<
+    { joined: true; delivery: AgentTriggerDeliveryRecord; replayed: boolean } | { joined: false }
+  >;
   claimNextAgentTriggerDelivery: (input: {
     workerId: string;
     claimToken: string;
@@ -1017,6 +1032,19 @@ export function createAgentTriggerDeliveryMethods(
         batchRoot.awaitTerminalHandling = true;
       }
     }
+    if (staged?.joinOnly === true && batchRoot == null) {
+      // Nothing open to join: the staged row is dropped rather than queued as a turn of its
+      // own, and the sequence it reserved is handed back.
+      if (staged._id != null) {
+        await Delivery().deleteOne({
+          _id: staged._id,
+          orderingKey: lane._id,
+          ...stagingDeliveryScope,
+          requeueCount: publicationGeneration,
+        });
+      }
+      return abandonLanePublisher(publicationLane);
+    }
     let publishedStatus: IAgentTriggerDelivery['status'] = 'pending';
     if (batchRoot != null) {
       publishedStatus = 'batched';
@@ -1263,7 +1291,7 @@ export function createAgentTriggerDeliveryMethods(
 
   async function publishStagedDelivery(
     delivery: IAgentTriggerDelivery,
-  ): Promise<IAgentTriggerDelivery> {
+  ): Promise<IAgentTriggerDelivery | null> {
     if (delivery._id == null) {
       throw new Error('Staged agent trigger delivery is missing its identity');
     }
@@ -1320,6 +1348,8 @@ export function createAgentTriggerDeliveryMethods(
     for (;;) {
       const current = await Delivery().findById(deliveryId).lean<IAgentTriggerDelivery>();
       if (current == null) {
+        // A join-only delivery that found no open batch was dropped by its publisher.
+        if (delivery.joinOnly === true) return null;
         throw new Error('Staged agent trigger delivery disappeared before publication');
       }
       if (!isStagingDelivery(current)) {
@@ -1418,6 +1448,45 @@ export function createAgentTriggerDeliveryMethods(
   async function enqueueAgentTriggerDelivery(
     input: EnqueueAgentTriggerDeliveryInput,
   ): Promise<{ delivery: AgentTriggerDeliveryRecord; replayed: boolean }> {
+    if (input.joinOnly === true) {
+      throw new TypeError(
+        'A join-only agent trigger delivery is queued with joinAgentTriggerBatch',
+      );
+    }
+    const { published, replayed } = await admitAgentTriggerDelivery(input);
+    if (published == null) {
+      throw new Error('Agent trigger delivery was dropped before publication');
+    }
+    return { delivery: toRecord(published), replayed };
+  }
+
+  /**
+   * Puts a delivery into the open batch at the tail of its lane, or nowhere. The batch must
+   * share the delivery's coalesce key, not have fired, have an open window and have room, the
+   * same terms any windowed delivery joins under; a delivery that finds none is dropped instead
+   * of being queued as a turn of its own, and `joined: false` tells the caller to route it
+   * another way. The same delivery key again answers as it did the first time it joined, also
+   * once its batch has run and settled it: membership, not the receipt's current status, says
+   * it joined, since a join-only row is kept only as a member.
+   */
+  async function joinAgentTriggerBatch(
+    input: EnqueueAgentTriggerDeliveryInput,
+  ): Promise<
+    { joined: true; delivery: AgentTriggerDeliveryRecord; replayed: boolean } | { joined: false }
+  > {
+    if (input.coalesceKey == null || input.coalesceFrom == null || input.coalesceUntil == null) {
+      throw new TypeError('A join-only agent trigger delivery needs a coalesce key and window');
+    }
+    const { published, replayed } = await admitAgentTriggerDelivery({ ...input, joinOnly: true });
+    if (published?.batchRootId == null) {
+      return { joined: false };
+    }
+    return { joined: true, delivery: toRecord(published), replayed };
+  }
+
+  async function admitAgentTriggerDelivery(
+    input: EnqueueAgentTriggerDeliveryInput,
+  ): Promise<{ published: IAgentTriggerDelivery | null; replayed: boolean }> {
     if (
       input.requiredWorkerCapability != null &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1 &&
@@ -1457,7 +1526,7 @@ export function createAgentTriggerDeliveryMethods(
               batchMemberIds: [],
             }),
         laneSequence: 0,
-        status: 'staging',
+        status: input.joinOnly === true ? 'joining' : 'staging',
         claimAvailableAt: input.availableAt,
         availableAt:
           input.requiredWorkerCapability == null ? input.availableAt : LEGACY_CAPABILITY_SHIELD_AT,
@@ -1480,14 +1549,13 @@ export function createAgentTriggerDeliveryMethods(
         throw new AgentTriggerDeliveryConflictError(input.deliveryKey);
       }
       if (!isStagingDelivery(existing)) {
-        return { delivery: toRecord(existing), replayed: true };
+        return { published: existing, replayed: true };
       }
       staged = existing;
       replayed = true;
     }
 
-    const published = await publishStagedDelivery(staged);
-    return { delivery: toRecord(published), replayed };
+    return { published: await publishStagedDelivery(staged), replayed };
   }
 
   /** Repairs abandoned reservations and staging rows left by crashed writers. */
@@ -1606,7 +1674,7 @@ export function createAgentTriggerDeliveryMethods(
     for (const delivery of staged) {
       try {
         const published = await publishStagedDelivery(delivery);
-        if (!isStagingDelivery(published)) {
+        if (published == null || !isStagingDelivery(published)) {
           recovered += 1;
         } else {
           await rotateStagingRecovery(delivery);
@@ -1684,6 +1752,7 @@ export function createAgentTriggerDeliveryMethods(
               $in: [
                 'staging',
                 'capability_staging',
+                'joining',
                 'batched',
                 'pending',
                 'capability_pending',
@@ -5184,6 +5253,9 @@ export function createAgentTriggerDeliveryMethods(
     // Requeue is a new lane admission. Publication first idempotently prepares
     // its members, then allocates a new sequence on the original lane.
     const published = await publishStagedDelivery(staged);
+    if (published == null) {
+      return null;
+    }
     /** Nothing was revived: the dead-letter deadline had already removed a batch receipt. */
     if (published.status === 'dead' && published.lastError?.code === BATCH_RECEIPTS_EXPIRED) {
       return null;
@@ -5424,6 +5496,7 @@ export function createAgentTriggerDeliveryMethods(
   return {
     ensureAgentTriggerDeliveryIndexes,
     enqueueAgentTriggerDelivery,
+    joinAgentTriggerBatch,
     claimNextAgentTriggerDelivery,
     findEarlierAgentTriggerDelivery,
     getAgentTriggerDeliveryBatch,
