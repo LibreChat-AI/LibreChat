@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { Ellipsis } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
 import { Button, DropdownPopup, TooltipAnchor } from '@librechat/client';
@@ -8,9 +8,18 @@ import { useLocalize } from '~/hooks';
 /** The page bar's overflow menu: everything about the item that is not its content, rare
  *  and partly destructive, behind one button instead of lining the bar. An item that opens
  *  a dialog sets `hideOnClick: false` and hands the dialog its own ref, so focus has
- *  somewhere to return to. */
+ *  somewhere to return to; it renders as a button, as the Share/Export dialog items do. */
 export default function More({ items }: { items: MenuItemProps[] }) {
   const localize = useLocalize();
+  const shown = useMemo(
+    () =>
+      items.map((item) =>
+        item.hideOnClick === false && item.render == null
+          ? { ...item, render: (props: object) => <button type="button" {...props} /> }
+          : item,
+      ),
+    [items],
+  );
   const menuId = useId();
   const [open, setOpen] = useState(false);
   return (
@@ -21,7 +30,7 @@ export default function More({ items }: { items: MenuItemProps[] }) {
       menuId={menuId}
       isOpen={open}
       setIsOpen={setOpen}
-      items={items}
+      items={shown}
       trigger={
         <TooltipAnchor
           description={localize('com_ui_more_options')}
