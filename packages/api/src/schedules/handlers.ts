@@ -380,6 +380,26 @@ export interface SchedulesHandlers {
   updateSchedule: ScheduleHandler;
   deleteSchedule: ScheduleHandler;
   runScheduleNow: ScheduleHandler;
+  listRunHistory: ScheduleHandler;
+}
+
+/** Most runs one history page holds, and how many when the caller does not say. */
+export const RUN_HISTORY_PAGE = { max: 50, default: 20 } as const;
+
+/** A history page's cursor: the last row's fire time and id, opaque to the client. */
+export function encodeRunCursor(run: { firedAt?: Date | null; _id?: unknown }): string | undefined {
+  if (run.firedAt == null || run._id == null) return undefined;
+  return Buffer.from(`${new Date(run.firedAt).toISOString()}|${String(run._id)}`).toString(
+    'base64url',
+  );
+}
+
+/** The cursor back as a fire time and id, or null for anything this server did not issue. */
+export function decodeRunCursor(cursor: string): { firedAt: Date; id: string } | null {
+  const [at, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
+  const firedAt = new Date(at ?? '');
+  if (Number.isNaN(firedAt.getTime()) || !/^[a-f0-9]{24}$/.test(id ?? '')) return null;
+  return { firedAt, id };
 }
 
 export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesHandlers {
@@ -1374,6 +1394,53 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     res.json({ scheduleId: schedule.id, conversationId: result.conversationId, status: 'started' });
   }
 
+  /**
+   * One page of the caller's runs across all their schedules, newest first, for the
+   * Automations activity list. Owner-scoped like the list; the tenant comes from the
+   * request's scope. A cursor this server did not issue is refused, never ignored.
+   */
+  async function listRunHistory(req: ServerRequest, res: Response): Promise<void> {
+    const user = requestUser(req);
+    const { before, limit } = req.query as { before?: unknown; limit?: unknown };
+    const cursor =
+      typeof before === 'string' && before !== '' ? decodeRunCursor(before) : undefined;
+    if (cursor === null) {
+      res.status(400).json({ code: 'invalid_cursor' });
+      return;
+    }
+    const asked = Number(limit);
+    const size =
+      Number.isInteger(asked) && asked > 0
+        ? Math.min(asked, RUN_HISTORY_PAGE.max)
+        : RUN_HISTORY_PAGE.default;
+    try {
+      const rows = await deps.methods.listScheduleRunHistory(user.id, {
+        ...(cursor != null && { before: cursor }),
+        limit: size,
+      });
+      const last = rows.length === size ? rows[rows.length - 1] : undefined;
+      const next = last != null ? encodeRunCursor(last) : undefined;
+      res.json({
+        runs: rows.map((run) => ({
+          id: String(run._id),
+          scheduleId: run.scheduleId,
+          scheduledFor: new Date(run.scheduledFor).toISOString(),
+          ...(run.firedAt != null && { firedAt: new Date(run.firedAt).toISOString() }),
+          status: run.status,
+          ...(run.error != null && { error: run.error }),
+          ...(run.conversationId != null && { conversationId: run.conversationId }),
+          ...(run.durationMs != null && { durationMs: run.durationMs }),
+        })),
+        ...(next != null && { next }),
+      });
+    } catch (error) {
+      logger.error('[schedules] run history read failed', {
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      res.status(500).json({ code: 'schedule_runs_unavailable' });
+    }
+  }
+
   return {
     listSchedules,
     getSchedule,
@@ -1381,6 +1448,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     updateSchedule,
     deleteSchedule,
     runScheduleNow,
+    listRunHistory,
   };
 }
 

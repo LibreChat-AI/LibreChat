@@ -273,5 +273,7 @@ scheduleRunSchema.index({ status: 1, reconciledAt: 1, firedAt: 1 });
 
 // Owner-scoped automatic-completion admission, including settled occurrences.
 scheduleRunSchema.index({ user: 1, tenantId: 1, conversationId: 1 });
+// An owner's run history across their schedules, newest first (Automations' Activity).
+scheduleRunSchema.index({ user: 1, tenantId: 1, firedAt: -1, _id: -1 });
 
 export default scheduleRunSchema;
