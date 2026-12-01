@@ -286,6 +286,69 @@ describe('terminal agent-run error logging', () => {
     );
   });
 
+  /** A parser reading `parts` off a Vertex candidate that omitted them, as in #18910. */
+  const parserFault = () => new TypeError("Cannot read properties of undefined (reading 'length')");
+
+  it.each([
+    [true, { type: 'upstream_model_error', internal: true }],
+    [
+      false,
+      {
+        type: 'upstream_model_error',
+        internal: true,
+        message: "Cannot read properties of undefined (reading 'length')",
+      },
+    ],
+  ])('marks our own runtime fault internal with protection=%s', (protectionEnabled, payload) => {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled,
+    });
+    const fault = parserFault();
+    observer.modelCallback.handleLLMError(fault);
+
+    expect(observer.getUserFacingError(fault, () => 'fallback')).toBe(
+      'The model provider could not complete this request.\n' + JSON.stringify(payload),
+    );
+  });
+
+  it.each([
+    ['a RangeError', new RangeError('Invalid array length'), { internal: true }],
+    [
+      'a runtime fault with a status',
+      Object.assign(parserFault(), { status: 500 }),
+      { status: 500 },
+    ],
+    ['a bare terminated TypeError', new TypeError('terminated'), {}],
+    [
+      'a connect failure coded in its cause',
+      new TypeError('connect failed', { cause: { code: 'ECONNREFUSED' } }),
+      {},
+    ],
+    [
+      'an AWS SDK rejection without a status',
+      Object.assign(new Error('Duplicate document names'), {
+        name: 'ValidationException',
+        $metadata: { httpStatusCode: 400 },
+      }),
+      {},
+    ],
+    ['a plain provider error', new Error('Something failed upstream'), {}],
+  ])('classifies %s', (_label, failure, fields) => {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    observer.modelCallback.handleLLMError(failure);
+
+    expect(observer.getUserFacingError(failure, () => 'fallback')).toBe(
+      'The model provider could not complete this request.\n' +
+        JSON.stringify({ type: 'upstream_model_error', ...fields }),
+    );
+  });
+
   it.each([
     [200, 'stream_stalled', 'model_stream_stalled'],
     [502, '502', 'upstream_model_error'],
