@@ -15,7 +15,11 @@ export const sessionRailSlot = atom<HTMLElement | null>(null);
 export const sessionRailSheetSlot = atom<HTMLElement | null>(null);
 
 /** Where the open rail shows the routed composer's workspace controls. */
-export const sessionWorkspaceSlot = atom<{ id: string; element: HTMLDivElement } | null>(null);
+export const sessionWorkspaceSlot = atom<{
+  id: string;
+  element: HTMLDivElement;
+  sheet: boolean;
+} | null>(null);
 
 /**
  * Whether a docked rail is showing, which is when the layout gives it a column and a handle.

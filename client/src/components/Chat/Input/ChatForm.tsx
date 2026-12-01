@@ -1,8 +1,9 @@
-import { memo, useRef, useMemo, useEffect, useState, Suspense, useCallback } from 'react';
+import { memo, Fragment, useRef, useMemo, useEffect, useState, Suspense, useCallback } from 'react';
 import { useRecoilValue } from 'recoil';
 import { createPortal } from 'react-dom';
 import { useWatch } from 'react-hook-form';
 import { useAtom, useAtomValue } from 'jotai';
+import { DialogLayer } from '@librechat/client';
 import { isInlineablePastedText } from '@librechat/chat';
 import { useDirection } from '@radix-ui/react-direction';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -384,6 +385,7 @@ const ChatForm = memo(function ChatForm({
       ((routeId == null || routeId === Constants.NEW_CONVO) && conversationId === slot?.id)) &&
     startupConfig?.interface?.sessionRail !== false;
   const composerWorkspace = !workspaceInSession && codeWorkspace.visible;
+  const WorkspaceLayer = slot?.sheet ? DialogLayer : Fragment;
 
   /** Queued/steered sends carry their FULL submission context: explicit
    *  (possibly empty) overrides stop `ask` from vacuuming quotes or skill
@@ -779,14 +781,16 @@ const ChatForm = memo(function ChatForm({
             slot?.id === conversationId &&
             (codeWorkspace.visible || !!conversation?.codeWorkspaces?.length) &&
             createPortal(
-              <Suspense fallback={null}>
-                <CodeWorkspaceMenu
-                  setConversation={setConversation}
-                  workspace={codeWorkspace}
-                  disabled={disableInputs || isSubmitting}
-                  session={conversation?.codeWorkspaces ?? []}
-                />
-              </Suspense>,
+              <WorkspaceLayer>
+                <Suspense fallback={null}>
+                  <CodeWorkspaceMenu
+                    setConversation={setConversation}
+                    workspace={codeWorkspace}
+                    disabled={disableInputs || isSubmitting}
+                    session={conversation?.codeWorkspaces ?? []}
+                  />
+                </Suspense>
+              </WorkspaceLayer>,
               slot.element,
             )}
           {routed && (

@@ -1,6 +1,12 @@
 import { Fragment, useId, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { cn, DropdownPopup, TooltipAnchor, disabledFillClasses } from '@librechat/client';
+import {
+  cn,
+  DropdownPopup,
+  TooltipAnchor,
+  disabledFillClasses,
+  usePopoverZIndex,
+} from '@librechat/client';
 import {
   MAX_ADDITIONAL_CODE_WORKSPACES,
   isCodeWorkspaceCheckoutAvailable,
@@ -23,6 +29,7 @@ import {
 import type {
   TConversation,
   TPublicCodeEnvironment,
+  CodeWorkspaceDescriptor,
   CodeWorkspaceSelection,
   TCodeEnvironmentStatusResponse,
 } from 'librechat-data-provider';
@@ -396,6 +403,7 @@ function GitContext({
     chipMenuHeadingClasses: headingClasses,
     chipMenuItemClasses: menuItemClasses,
   } = composerChipClasses();
+  const zIndex = usePopoverZIndex();
   const checkoutStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
   const checkoutOpen = checkoutStore.useState('open');
   const descriptor = target.workspaces.find(({ id }) => id === target.selected?.workspaceId);
@@ -470,7 +478,7 @@ function GitContext({
               />
             )}
           </TooltipAnchor>
-          <Ariakit.Menu portal={true} gutter={8} unmountOnHide={true} className={menuClasses}>
+          <Ariakit.Menu portal gutter={8} unmountOnHide className={menuClasses} style={{ zIndex }}>
             <Ariakit.MenuHeading render={<div />} className={headingClasses}>
               {localize('com_ui_code_checkout_mode')}
             </Ariakit.MenuHeading>
@@ -546,6 +554,21 @@ function WorkspaceRequirements({
   );
 }
 
+function sessionNames(workspaces: CodeWorkspaceDescriptor[]): Map<string, string> {
+  const label = (item: CodeWorkspaceDescriptor) => item.environment?.repo ?? item.name ?? item.id;
+  const counts = new Map<string, number>();
+  for (const item of workspaces) {
+    const value = label(item);
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return new Map(
+    workspaces.map((item) => {
+      const value = label(item);
+      return [item.id, (counts.get(value) ?? 0) > 1 ? `${value} (${item.id})` : value];
+    }),
+  );
+}
+
 export default function CodeWorkspaceMenu({
   setConversation,
   workspace,
@@ -563,6 +586,7 @@ export default function CodeWorkspaceMenu({
   moveErrorMessage,
 }: CodeWorkspaceMenuProps): JSX.Element | null {
   const requirementsId = useId();
+  const zIndex = usePopoverZIndex();
   const {
     chipClasses,
     chipMenuClasses: menuClasses,
@@ -871,12 +895,10 @@ export default function CodeWorkspaceMenu({
                   environment.configSchema?.workspaces?.allowCheckoutSelection === true,
                 )),
           );
-          const names = new Map(
-            choices.map((item) => [
-              item.id,
-              (session != null ? item.environment?.repo : undefined) ?? item.name ?? item.id,
-            ]),
-          );
+          const names =
+            session == null
+              ? new Map(choices.map(({ id, name }) => [id, name ?? id]))
+              : sessionNames(workspaces);
           const ids =
             session == null
               ? [...new Set([...choices.map(({ id }) => id), ...attached])]
@@ -941,10 +963,8 @@ export default function CodeWorkspaceMenu({
           const target = workspace.environments.find(
             ({ environment }) => environment.id === selection.environmentId,
           );
-          const name = (id: string) => {
-            const item = target?.workspaces.find((workspace) => workspace.id === id);
-            return item?.environment?.repo ?? item?.name ?? id;
-          };
+          const names = sessionNames(target?.workspaces ?? []);
+          const name = (id: string) => names.get(id) ?? id;
           const stored = decision?.from.find(
             ({ environmentId }) => environmentId === selection.environmentId,
           );
@@ -1128,6 +1148,7 @@ export default function CodeWorkspaceMenu({
             unmountOnHide
             autoFocusOnHide={() => !menuStore.getState().open}
             className={menuClasses}
+            style={{ zIndex }}
           >
             <Ariakit.MenuHeading render={<div />} className={headingClasses}>
               {localize('com_ui_code_machine')}
@@ -1210,6 +1231,7 @@ export default function CodeWorkspaceMenu({
           unmountOnHide={true}
           aria-label={localize('com_ui_code_workspace')}
           className={menuClasses}
+          style={{ zIndex }}
         >
           {transition != null && transitionText != null ? (
             <>

@@ -114,7 +114,9 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
           ['librechat', secondary],
         ].map(async ([name, root]) => {
           const config = path.join(directory, `${name}.yaml`);
-          await writeFile(config, JSON.stringify({ name, root }), { mode: 0o600 });
+          await writeFile(config, JSON.stringify({ name, root, repo: 'fixture/shared' }), {
+            mode: 0o600,
+          });
           return config;
         }),
       );
@@ -351,13 +353,17 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       await expect(page.getByTestId('code-approval-mode')).toBeVisible();
       await expect(page.getByTestId('code-machine-status')).toHaveCount(0);
       const workspaces = await openSession();
-      await expect(workspaces.getByText('primary', { exact: true })).toBeVisible();
+      await expect(workspaces.getByText('fixture/shared (primary)', { exact: true })).toBeVisible();
       await workspaces.getByRole('button', { name: /^Attach workspace/ }).click();
-      await page.getByRole('menuitem', { name: 'Attach librechat' }).click();
-      await expect(workspaces.getByRole('button', { name: 'Detach librechat' })).toBeVisible();
+      await page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' }).click();
+      await expect(
+        workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
+      ).toBeVisible();
       await page.reload();
       await openSession();
-      await expect(workspaces.getByRole('button', { name: 'Detach librechat' })).toBeVisible();
+      await expect(
+        workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
+      ).toBeVisible();
       expect(await turn('secondaryCreate', 'Approve')).toContain('Created workspace/proof.txt');
       await selectApprovalMode('Accept edits');
       await turn('secondaryEdit');
@@ -365,8 +371,10 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       expect(await turn('read')).toContain('native-original');
       expect(await readFile(path.join(a.root, 'proof.txt'), 'utf8')).toBe('native-original');
       expect(git(remote, 'show', 'refs/heads/canary:proof.txt')).toBe('native-edited');
-      await workspaces.getByRole('button', { name: 'Detach librechat' }).click();
-      await expect(workspaces.getByRole('button', { name: 'Detach librechat' })).toHaveCount(0);
+      await workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }).click();
+      await expect(
+        workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
+      ).toHaveCount(0);
       expect(await turn('read')).toContain('native-original');
       await page.setViewportSize({ width: 390, height: 844 });
       const mobile = await openSession();
@@ -375,14 +383,22 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       const attach = mobile.getByRole('button', { name: /^Attach workspace/ });
       await attach.focus();
       await page.keyboard.press('ArrowDown');
-      await expect(page.getByRole('menuitem', { name: 'Attach librechat' })).toBeFocused();
+      const option = page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' });
+      await expect(option).toBeFocused();
+      const layer = await sheet.evaluate((element) => Number(getComputedStyle(element).zIndex));
+      const menu = page.getByRole('menu').filter({ has: option });
+      expect(
+        await menu.evaluate((element) => Number(getComputedStyle(element).zIndex)),
+      ).toBeGreaterThan(layer);
       await page.keyboard.press('Escape');
       await expect(sheet).toBeVisible();
       await expect(attach).toBeFocused();
       await attach.click();
-      await page.getByRole('menuitem', { name: 'Attach librechat' }).click();
-      await mobile.getByRole('button', { name: 'Detach librechat' }).click();
-      await expect(mobile.getByRole('button', { name: 'Detach librechat' })).toHaveCount(0);
+      await page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' }).click();
+      await mobile.getByRole('button', { name: 'Detach fixture/shared (librechat)' }).click();
+      await expect(
+        mobile.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
+      ).toHaveCount(0);
       await page.getByRole('button', { name: 'Close session' }).click();
       await expect(page.getByTestId('code-approval-mode')).toBeVisible();
       await page.route('**/api/config', async (route) => {

@@ -103,12 +103,12 @@ export default function SessionRail({
   const workspaceSlot = useCallback(
     (element: HTMLDivElement | null) => {
       if (element != null) {
-        setWorkspaceSlot({ id: conversationId, element });
+        setWorkspaceSlot({ id: conversationId, element, sheet });
         return;
       }
       setWorkspaceSlot((current) => (current?.id === conversationId ? null : current));
     },
-    [conversationId, setWorkspaceSlot],
+    [conversationId, setWorkspaceSlot, sheet],
   );
   const closeRef = useRef<HTMLButtonElement>(null);
   const parent = useParentSubagents();
