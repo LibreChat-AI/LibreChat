@@ -254,6 +254,19 @@ describe('SchedulePage', () => {
     expect(mockFetchProjects).not.toHaveBeenCalled();
   });
 
+  it('asks before the last run link leaves unsaved edits', async () => {
+    const user = userEvent.setup();
+    renderPage({
+      ...stored,
+      lastRun: { conversationId: 'conv-1', status: 'success', at: '2026-11-30T08:00:00.000Z' },
+    } as TSchedule);
+    await user.type(screen.getByPlaceholderText('com_ui_schedule_name_placeholder'), ' 2');
+    await user.click(screen.getByRole('link', { name: 'com_ui_open' }));
+    expect(
+      await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
+    ).toBeInTheDocument();
+  });
+
   it('locks the fields while a new schedule is being created', () => {
     mockCreating = true;
     renderPage();

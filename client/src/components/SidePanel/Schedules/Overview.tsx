@@ -1,8 +1,10 @@
+import { useAtomValue } from 'jotai';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button, Chip, Switch } from '@librechat/client';
 import type { TSchedule } from 'librechat-data-provider';
 import type { ScheduleRowState } from './state';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
 import useScheduleActions from './actions';
 import { useLocalize } from '~/hooks';
@@ -27,6 +29,16 @@ export default function Overview({
 }) {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const guard = useAtomValue(leaveGuardAtom);
+  /* The form beside this may hold unsaved edits: leaving the page asks first. */
+  const leave = (to: string) => {
+    const go = () => navigate(to);
+    if (guard) {
+      guard(go);
+    } else {
+      go();
+    }
+  };
   const { outcomes, disabledLabel, toggle, toggling } = actions;
   const conversationId = schedule.lastRun?.conversationId;
   return (
@@ -52,7 +64,25 @@ export default function Overview({
             )}
             {conversationId != null && conversationId !== '' && (
               <Button asChild variant="outline" size="xs">
-                <Link to={`/c/${conversationId}`}>{localize('com_ui_open')}</Link>
+                <Link
+                  to={`/c/${conversationId}`}
+                  onClick={(event) => {
+                    /* A modified click opens a new tab and leaves this page as it is. */
+                    if (
+                      !guard ||
+                      event.button !== 0 ||
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.shiftKey
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    leave(`/c/${conversationId}`);
+                  }}
+                >
+                  {localize('com_ui_open')}
+                </Link>
               </Button>
             )}
           </RowHead>
@@ -68,9 +98,7 @@ export default function Overview({
           outcomes={outcomes}
           fallbackAgentId={schedule.agent_id}
           agentNames={agentNames}
-          onOpenAgent={(ownerId) =>
-            navigate(`/workspace/agents?agent=${encodeURIComponent(ownerId)}`)
-          }
+          onOpenAgent={(ownerId) => leave(`/workspace/agents?agent=${encodeURIComponent(ownerId)}`)}
         />
       </div>
     </Section>
