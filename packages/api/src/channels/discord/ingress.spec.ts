@@ -40,6 +40,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   let enabled = true;
   let delayReads = false;
   const revision = randomUUID();
+  const registrationGeneration = randomUUID();
   const event = (type: number, eventTime = Date.now()) => ({
     application_id: applicationId,
     type,
@@ -99,6 +100,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       await applications.saveRegistration({
         applicationId,
         value: {
+          generation: registrationGeneration,
           token: randomUUID(),
           revision,
           version: 1,
@@ -225,6 +227,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     expect(JSON.parse(decryptV3(rows[0].encryptedPayload))).toMatchObject({
       command: 'link',
       commandId: '431',
+      registrationGeneration,
       token: command.token,
       bindingRevision: null,
       applicationRevision: revision,
