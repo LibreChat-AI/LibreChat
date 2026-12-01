@@ -1,12 +1,14 @@
-import { useSetAtom } from 'jotai';
 import { Button } from '@librechat/client';
+import { useNavigate } from 'react-router-dom';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { Permissions, EModelEndpoint, PermissionTypes } from 'librechat-data-provider';
 import type { EventSubscriptionSlotProps } from '@librechat/chat/react';
+import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
 import { eventsFocusAtom } from '~/components/SidePanel/Agents/Events/focus';
+import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import { useEventSubscriptions } from '~/data-provider/Events';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
-import { useGetEndpointsQuery } from '~/data-provider';
 import { useHasAccess, useLocalize } from '~/hooks';
 
 /**
@@ -38,6 +40,14 @@ export default function EventSubscription({ subscription, agentId }: EventSubscr
   const setFocus = useSetAtom(eventsFocusAtom);
   const setPanel = useSetAtom(activePanelAtom);
   const { setSidebarOpen } = useSidebarToggle();
+  const navigate = useNavigate();
+  const { data: startupConfig } = useGetStartupConfig();
+  /* The workspace has no side panel to open: the builder is a page of its own there. */
+  const workspace =
+    resolveSidebarPresentation(
+      useAtomValue(sidebarPresentationAtom),
+      startupConfig?.interface?.sidebarPresentation,
+    ) === 'workspace';
 
   if (!offered || agentId == null || agentId === '' || !list.isSuccess) {
     return null;
@@ -53,6 +63,10 @@ export default function EventSubscription({ subscription, agentId }: EventSubscr
       aria-label={localize('com_ui_events_open_subscription_label')}
       onClick={() => {
         setFocus({ agentId, subscription });
+        if (workspace) {
+          navigate(`/workspace/agents?agent=${encodeURIComponent(agentId)}`);
+          return;
+        }
         setPanel(EModelEndpoint.agents);
         setSidebarOpen(true);
       }}

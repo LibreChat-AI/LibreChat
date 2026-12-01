@@ -6,6 +6,7 @@ import { dataService, EModelEndpoint } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Subscription } from 'librechat-data-provider';
 import { eventsFocusAtom } from '~/components/SidePanel/Agents/Events/focus';
+import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import EventSubscription from '../EventSubscription';
 
@@ -19,6 +20,12 @@ jest.mock('~/hooks', () => ({
 }));
 jest.mock('~/data-provider', () => ({
   useGetEndpointsQuery: () => ({ data: mockEndpoints }),
+  useGetStartupConfig: () => ({ data: undefined }),
+}));
+const mockNavigate = jest.fn();
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useNavigate: () => mockNavigate,
 }));
 jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
@@ -36,8 +43,11 @@ const service = dataService as jest.Mocked<typeof dataService>;
 
 const subscription = { id: 'sub_1', agentId: 'agent_1' } as Subscription;
 
-function renderLink(agentId: string | null = 'agent_1') {
+function renderLink(agentId: string | null = 'agent_1', workspace = false) {
   const store = createStore();
+  if (workspace) {
+    store.set(sidebarPresentationAtom, 'workspace');
+  }
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
@@ -58,6 +68,7 @@ beforeEach(() => {
   mockAccess = true;
   mockEndpoints = { [EModelEndpoint.agents]: {} };
   mockSetSidebarOpen.mockReset();
+  mockNavigate.mockReset();
   service.getAgentEventSubscriptions.mockReset();
   service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [subscription] });
 });
@@ -74,6 +85,16 @@ describe('EventSubscription', () => {
     expect(store.get(eventsFocusAtom)).toEqual({ agentId: 'agent_1', subscription: 'sub_1' });
     expect(store.get(activePanelAtom)).toBe(EModelEndpoint.agents);
     expect(mockSetSidebarOpen).toHaveBeenCalledWith(true);
+  });
+
+  it('opens the agent page with the subscription in view in the workspace', async () => {
+    const store = renderLink('agent_1', true);
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_open_subscription_label' }),
+    );
+    expect(store.get(eventsFocusAtom)).toEqual({ agentId: 'agent_1', subscription: 'sub_1' });
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/agents?agent=agent_1');
+    expect(mockSetSidebarOpen).not.toHaveBeenCalled();
   });
 
   it('says the subscription is gone once the list no longer has it, and offers no way to it', async () => {
