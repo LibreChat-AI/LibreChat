@@ -119,11 +119,19 @@ test.describe('automations', () => {
 
     /** Activity lists the scheduled run among the events, each naming its agent. */
     await page.getByRole('tab', { name: 'Activity', exact: true }).click();
+    /**
+     * Scoped to what this test made: the lane's database is shared by every spec in the shard,
+     * so other schedules' runs and other agents' events are listed here too.
+     */
     const entries = page.getByTestId('event-activity-entry');
-    await expect(entries.filter({ hasText: 'Scheduled run' })).toHaveCount(1);
-    await expect(
-      entries.filter({ hasText: 'A pull request review is submitted' }).first(),
-    ).toContainText(staged.agent.name);
+    const scheduled = entries.filter({ hasText: schedule.name });
+    await expect(scheduled).toHaveCount(1);
+    await expect(scheduled).toContainText('Scheduled run');
+    await expect(scheduled).toContainText(staged.agent.name);
+    const reviewed = entries
+      .filter({ hasText: staged.agent.name })
+      .filter({ hasText: 'A pull request review is submitted' });
+    await expect(reviewed).toHaveCount(1);
 
     /** The old Events address still lands here. */
     await page.goto('/events?tab=activity');
