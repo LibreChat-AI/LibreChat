@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import { channelSnowflakeSchema, configureDiscordApplicationSchema } from 'librechat-data-provider';
@@ -50,7 +51,7 @@ export function digest(value: string): string {
 }
 const rawState = /^[A-Za-z0-9_-]{43}$/;
 const stateId = /^[a-f\d]{64}$/;
-const identifier = /^[\w-]{1,128}$/;
+const installationId = z.uuid();
 const failure = (
   code: DiscordManagementError,
 ): { ok: false; error: { code: DiscordManagementError } } => ({ ok: false, error: { code } });
@@ -172,7 +173,8 @@ export function createDiscordManagementService(deps: {
         if (
           !validSession(sessionBinding) ||
           !channelSnowflakeSchema.safeParse(input.applicationId).success ||
-          (input.installationId !== undefined && !identifier.test(input.installationId))
+          (input.installationId !== undefined &&
+            !installationId.safeParse(input.installationId).success)
         )
           return failure('invalid_input');
         const application = await deps.applications.read(input.applicationId);
