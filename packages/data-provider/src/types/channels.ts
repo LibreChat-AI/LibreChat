@@ -210,6 +210,20 @@ export interface SlackAgentChannel extends AgentChannelBase {
   slack?: { teamId: string; appId: string; botUserId: string };
 }
 
+export interface DiscordDestination {
+  applicationId: string;
+  guildId: string;
+  installationId: string;
+  externalChannelId: string;
+}
+
+export interface DiscordBindingGrant {
+  agentId: string;
+  createdBy: string;
+  installationRevision: string;
+  token: string;
+}
+
 /** Guild-installed Discord contract; not yet accepted by channel creation or storage. */
 export interface DiscordAgentChannel extends AgentChannelBase {
   type: 'discord';
