@@ -3386,7 +3386,7 @@ export function createAgentMethods(
 
   async function findAgentIdentity(agentId: string): Promise<{ _id: string } | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    const agent = await Agent.findOne({ id: agentId }).select('_id').lean();
+    const agent = await Agent.findOne({ id: agentId }).select('_id').read('primary').lean();
     return agent ? { _id: agent._id.toString() } : null;
   }
 
