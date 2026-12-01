@@ -93,6 +93,10 @@ const messageSchema: Schema<IMessage> = new Schema(
       type: Boolean,
       default: false,
     },
+    checkpointReservation: {
+      type: new Schema({ token: String, scope: String, until: Date }, { _id: false }),
+      select: false,
+    },
     snapshotOwner: {
       type: new Schema({ streamId: String, createdAt: Number, version: Number }, { _id: false }),
       select: false,
@@ -417,6 +421,7 @@ const messageSchema: Schema<IMessage> = new Schema(
   { timestamps: true },
 );
 
+messageSchema.index({ 'checkpointReservation.scope': 1 }, { sparse: true });
 messageSchema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
 messageSchema.index({ createdAt: 1 });
 messageSchema.index({ messageId: 1, user: 1, tenantId: 1 }, { unique: true });

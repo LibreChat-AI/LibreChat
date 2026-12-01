@@ -364,6 +364,7 @@ async function persistRePauseProgress({
   const savedResponseMessage = await saveMessage(
     {
       userId,
+      messageHistoryRevision: meta.messageHistoryRevision,
       isTemporary: meta.isTemporary ?? req.body?.isTemporary,
       expiredAt:
         req._agentEventBindingRetention?.expiredAt ??
@@ -585,6 +586,7 @@ async function finalizeResumedTurn({
       {
         userId,
         isTemporary,
+        messageHistoryRevision: meta.messageHistoryRevision,
         expiredAt:
           req._agentEventBindingRetention?.expiredAt ??
           (meta.retentionExpiresAt ? new Date(meta.retentionExpiresAt) : undefined),
@@ -1098,6 +1100,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   req.body.parentMessageId = job.metadata.userMessage?.parentMessageId ?? Constants.NO_PARENT;
   // Rebuild the same persistence/retention mode as the paused turn. The resume body
   // is not authoritative: tools inspect this field during client initialization.
+  req.observedHistory = { revision: job.metadata.messageHistoryRevision };
   req.body.isTemporary = job.metadata.isTemporary === true;
   applyForcedTemporaryRequest(req, job.metadata);
   const metaFiles = job.metadata.userMessage?.files;

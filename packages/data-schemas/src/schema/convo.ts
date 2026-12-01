@@ -32,6 +32,8 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },
+    messageHistoryRevision: { type: String },
+    messageDeletionInProgress: { type: String, select: false },
     user: {
       type: String,
       index: true,

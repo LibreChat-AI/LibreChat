@@ -17,6 +17,7 @@ import {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
 } from './message';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { createCheckpointWriter } from './checkpointPublication';
 import { MAX_MCP_APP_MESSAGE_BSON_BYTES } from './appSnapshots';
 import { createModels } from '../models';
 import logger from '~/config/winston';
@@ -132,6 +133,117 @@ describe('Message Operations', () => {
     );
     expect(stored.artifactRevisions).toEqual({ 0: 1 });
     expect(stored.text).toBe(saves.find(Boolean)?.text);
+  });
+
+  it('leaves ordinary writes and the default publication path unchanged until activated', async () => {
+    const conversationId = uuidv4();
+    const ctx = { userId: 'owner' };
+    const input = { conversationId, messageId: uuidv4(), text: 'reply' };
+    const save = jest.fn().mockResolvedValue(input);
+    const unregistered = new mongoose.Mongoose();
+    await createCheckpointWriter(unregistered as unknown as typeof mongoose, save)(ctx, input);
+    expect(save).toHaveBeenCalledWith(ctx, input, undefined);
+    await mongoose.models.Conversation.create({
+      user: ctx.userId,
+      conversationId,
+      endpoint: 'agents',
+      messageHistoryRevision: 'new',
+    });
+    const summary = { ...input, messageId: uuidv4(), summary: 'checkpoint' };
+    const standard = createMessageMethods(mongoose).saveMessage;
+    expect(await standard(ctx, summary)).toBeTruthy();
+    const guarded = createCheckpointWriter(mongoose, standard);
+    await expect(guarded(ctx, { ...summary, messageId: uuidv4() })).resolves.toBeNull();
+    expect(
+      await guarded({ ...ctx, messageHistoryRevision: 'new' }, { ...summary, messageId: uuidv4() }),
+    ).toBeTruthy();
+  });
+
+  it.each([true, false])(
+    'revoked reservations cannot publish a summary (existing row: %s)',
+    async (existing) => {
+      const conversationId = uuidv4();
+      const ctx = { userId: 'owner' };
+      const input = { conversationId, messageId: uuidv4(), summary: 'private checkpoint' };
+      if (existing) await Message.create({ ...input, user: ctx.userId, summary: 'previous' });
+      const guarded = createCheckpointWriter(
+        mongoose,
+        async (...args: Parameters<typeof standard>) => {
+          const row = await Message.findOne({
+            'checkpointReservation.scope': { $exists: true },
+          }).lean();
+          expect(row).not.toHaveProperty('checkpointReservation');
+          await Message.updateMany(
+            { 'checkpointReservation.scope': { $exists: true } },
+            { $unset: { checkpointReservation: 1 } },
+          );
+          return standard(...args);
+        },
+      );
+      const standard = createMessageMethods(mongoose).saveMessage;
+      await expect(guarded(ctx, input)).resolves.toBeNull();
+      expect(await Message.exists({ summary: input.summary })).toBeNull();
+      if (existing)
+        expect(
+          await Message.exists({ messageId: input.messageId, summary: 'previous' }),
+        ).toBeTruthy();
+    },
+  );
+
+  it('replaces an expired reservation on an existing row and leaves its content available', async () => {
+    const conversationId = uuidv4();
+    const messageId = uuidv4();
+    const ctx = { userId: 'owner' };
+    await Message.create({
+      conversationId,
+      messageId,
+      user: ctx.userId,
+      text: 'reply',
+      checkpointReservation: { token: 'crashed', scope: 'old', until: new Date(0) },
+    });
+    const guarded = createCheckpointWriter(mongoose, createMessageMethods(mongoose).saveMessage);
+    await expect(
+      guarded(ctx, { conversationId, messageId, summary: 'new' }),
+    ).resolves.toMatchObject({ text: 'reply', summary: 'new' });
+    expect(
+      await Message.findOne({ messageId }).select('+checkpointReservation').lean(),
+    ).not.toHaveProperty('checkpointReservation');
+  });
+
+  it('persists ordinary schema defaults when publishing a fresh reserved row', async () => {
+    const conversationId = uuidv4();
+    const messageId = uuidv4();
+    const writer = createCheckpointWriter(mongoose, createMessageMethods(mongoose).saveMessage);
+    await writer(
+      { userId: 'owner' },
+      { conversationId, messageId, summary: 'checkpoint', isCreatedByUser: false },
+    );
+    expect(await Message.findOne({ conversationId, messageId }).lean()).toMatchObject({
+      isCreatedByUser: false,
+      isUserSubmitted: false,
+      isTemporary: false,
+      unfinished: false,
+      error: false,
+    });
+  });
+
+  it('refuses a summary inside a transaction started before the publication lease', async () => {
+    const session = await mongoose.startSession();
+    const save = jest.fn();
+    const guarded = createCheckpointWriter(mongoose, save, session);
+    session.startTransaction();
+    try {
+      await expect(
+        guarded(
+          { userId: 'owner' },
+          { messageId: uuidv4(), conversationId: uuidv4(), summary: 'stale' },
+        ),
+      ).rejects.toThrow('existing transaction');
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      await session.abortTransaction();
+      await session.endSession();
+    }
   });
 
   it('constructs message methods before the host registers models', () => {

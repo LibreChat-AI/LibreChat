@@ -9,6 +9,7 @@ import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
+import type { CheckpointReservation } from './checkpointPublication';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
@@ -281,7 +282,8 @@ function getSteerUserSubmittedPaths(content: unknown): string[] {
 function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(update).filter(
-      ([key, value]) => value !== undefined && !['_id', 'tenantId', '__v'].includes(key),
+      ([key, value]) =>
+        value !== undefined && !['_id', 'tenantId', '__v', 'checkpointReservation'].includes(key),
     ),
   );
 }
@@ -543,6 +545,7 @@ export const CLIENT_MESSAGE_SELECT: string = [
   '-conversationSignature',
   '-summary',
   '-summaryTokenCount',
+  '-checkpointReservation',
   '-privateText',
   '-privateTextTokens',
   '-contextMeta',
@@ -806,6 +809,7 @@ export interface MessageMethods {
   saveMessage(
     ctx: {
       userId: string;
+      messageHistoryRevision?: string;
       isTemporary?: boolean;
       expiredAt?: Date;
       interfaceConfig?: AppConfig['interfaceConfig'];
@@ -1269,6 +1273,7 @@ export function createMessageMethods(
       contextMeta?: IMessage['contextMeta'] | null;
     },
     metadata?: MessageSaveMetadata,
+    reservation?: CheckpointReservation,
   ) {
     if (!userId) {
       throw new Error('User not authenticated');
@@ -1299,6 +1304,7 @@ export function createMessageMethods(
         messageId: params.newMessageId || params.messageId,
       };
       delete update.artifactRevisions;
+      delete update.checkpointReservation;
       delete update.snapshotOwner;
       delete update.privateText;
       delete update.privacyRevision;
@@ -1408,7 +1414,19 @@ export function createMessageMethods(
         const version = snapshot === 'insert' ? 0 : snapshot.version + 1;
         update.snapshotOwner = { streamId: owner.streamId, createdAt: owner.createdAt, version };
       }
-      const identity: FilterQuery<IMessage> = { messageId: params.messageId, user: userId };
+      const identity: FilterQuery<IMessage> = reservation
+        ? {
+            _id: reservation.id,
+            'checkpointReservation.token': reservation.token,
+            'checkpointReservation.until': { $gt: new Date() },
+          }
+        : { messageId: params.messageId, user: userId };
+      if (reservation?.fresh) {
+        update.expiredAt ??= retentionOnInsert?.expiredAt ?? null;
+        if (retentionOnInsert) update.isTemporary = false;
+        if (stampModelOutputOnInsert) update.isUserSubmitted = false;
+        if (typeof snapshot === 'object') return null;
+      }
       const artifact = metadata?.artifactEdit;
       if (artifact) {
         const path = `artifactRevisions.${artifact.index}`;
@@ -1416,7 +1434,10 @@ export function createMessageMethods(
         identity[path] = artifact.revision === 0 ? { $in: [null, 0] } : artifact.revision;
         update[path] = artifact.revision + 1;
       }
-      if (metadata?.insertOnly || snapshot === 'insert' || snapshot === 'promote') {
+      if (
+        !reservation?.fresh &&
+        (metadata?.insertOnly || snapshot === 'insert' || snapshot === 'promote')
+      ) {
         if (metadata?.privateText != null) {
           throw new Error('A private message cannot use the ordinary insert-only writer.');
         }
@@ -1435,13 +1456,14 @@ export function createMessageMethods(
             },
           },
           {
-            upsert: true,
+            upsert: !reservation,
             new: true,
             timestamps: false,
             includeResultMetadata: true,
             session: deps.saveSession,
           },
         );
+        if (!existingOrInserted.value) return null;
         if (!snapshot || existingOrInserted.lastErrorObject?.updatedExisting === false) {
           return existingOrInserted.value?.toObject();
         }
@@ -1460,10 +1482,10 @@ export function createMessageMethods(
         identity,
         { ...update, userSubmittedPaths, userSubmittedMessageFieldPaths },
         {
-          upsert: !snapshot && !artifact,
-          stampModelOutputOnInsert,
+          upsert: !reservation && !snapshot && !artifact,
+          stampModelOutputOnInsert: !reservation && stampModelOutputOnInsert,
           unsetContextMeta,
-          retentionOnInsert,
+          retentionOnInsert: reservation ? undefined : retentionOnInsert,
           unsetPrivateText:
             metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
         },
@@ -1539,6 +1561,8 @@ export function createMessageMethods(
 
       return message.toObject();
     } catch (err: unknown) {
+      if (reservation && isDuplicateKeyError(err)) return null;
+      if (reservation) throw err;
       if (metadata?.snapshot && isDuplicateKeyError(err) && !deps.saveSession) return null;
       if (
         deps.saveSession ||
@@ -2732,6 +2756,7 @@ export function createMessageMethods(
   ) {
     try {
       const { messageId, ...update } = message;
+      delete update.checkpointReservation;
       delete update.snapshotOwner;
       delete update.privateText;
       delete update.privacyRevision;

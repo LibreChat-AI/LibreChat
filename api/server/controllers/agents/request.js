@@ -36,6 +36,7 @@ const {
   assertChatProjectInstructions,
   getChatProjectTurnFailure,
   resolveConversationAnchor,
+  attachConversationCreatedAt,
   getAgentStartupTelemetry,
   acceptAgentStartupTelemetry,
   isSteerPreemptSupported,
@@ -175,15 +176,6 @@ function resolveConversationCreatedAt({ userId, conversationId, isNewConvo, conv
       });
     },
   });
-}
-
-async function attachConversationCreatedAt(req, conversationId, conversationAnchorPromise) {
-  req.body.conversationId = conversationId;
-  const resolved = await conversationAnchorPromise;
-  req.conversationCreatedAt = resolved.createdAt;
-  if (resolved.conversation !== undefined) {
-    req.resolvedConversation = resolved.conversation ?? null;
-  }
 }
 
 /**
@@ -472,6 +464,7 @@ async function saveErrorTurn(
 
     const userId = req.user.id;
     const reqCtx = {
+      messageHistoryRevision: req.observedHistory?.revision,
       userId,
       isTemporary:
         req?._agentEventBindingRetention?.isTemporary ??
@@ -1718,6 +1711,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         idempotencyClaimToken: ownedIdempotencyClaim.claimToken,
       }),
       initialMetadata: {
+        messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
         conversationId,
         isNewConversation: isNewConvo,
         generationProtocolVersion,
@@ -1924,9 +1918,18 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       sendGenerationStarted();
     }
 
-    await attachConversationCreatedAt(req, conversationId, conversationAnchorPromise).then(() =>
-      startupTelemetry?.mark('conversation_resolved'),
-    );
+    await attachConversationCreatedAt(
+      req,
+      conversationId,
+      conversationAnchorPromise,
+      job.metadata?.messageHistoryRevision,
+      (revision) =>
+        GenerationJobManager.updateMetadata(
+          streamId,
+          { messageHistoryRevision: revision },
+          jobCreatedAt,
+        ),
+    ).then(() => startupTelemetry?.mark('conversation_resolved'));
 
     // Note: We no longer use res.on('close') to abort since we send JSON immediately.
     // The response closes normally after res.json(), which is not an abort condition.
@@ -2023,6 +2026,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             saveMessage,
             {
               userId,
+              messageHistoryRevision: req.observedHistory?.revision,
               isTemporary,
               expiredAt:
                 req?._agentEventBindingRetention?.expiredAt ?? req?.resolvedConversation?.expiredAt,
@@ -2839,6 +2843,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
               const savedResponseMessage = await saveMessage(
                 {
                   userId,
+                  messageHistoryRevision: req.observedHistory?.revision,
                   isTemporary:
                     req?._agentEventBindingRetention?.isTemporary ??
                     req?.resolvedConversation?.isTemporary ??
@@ -3023,6 +3028,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         // Save user message BEFORE sending final event to avoid race condition
         // where client refetch happens before database is updated
         const reqCtx = {
+          messageHistoryRevision: req.observedHistory?.revision,
           userId: req?.user?.id,
           isTemporary:
             req?._agentEventBindingRetention?.isTemporary ??

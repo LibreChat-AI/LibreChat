@@ -110,6 +110,7 @@ export interface IMessage extends Document {
   userSubmittedMessageFieldPaths?: UserSubmittedMessageFieldPath[];
   isTemporary?: boolean;
   unfinished?: boolean;
+  checkpointReservation?: { token: string; scope: string; until: Date };
   snapshotOwner?: { streamId: string; createdAt: number; version: number };
   error?: boolean;
   finish_reason?: string;

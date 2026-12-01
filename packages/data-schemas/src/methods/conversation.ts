@@ -74,6 +74,8 @@ import logger from '~/config/winston';
 const ACTOR_CHECKPOINT_FIELDS = [
   'agentEventActor',
   'agentEventActorCleanup',
+  'messageHistoryRevision',
+  'messageDeletionInProgress',
   'agentEventActorReconciliations',
   'agentEventActorSuspension',
 ] as const;

@@ -3300,6 +3300,7 @@ class GenerationJobManagerClass {
         isTemporary: jobData.isTemporary,
         isNewConversation: jobData.isNewConversation,
         retentionExpiresAt: jobData.retentionExpiresAt,
+        messageHistoryRevision: jobData.messageHistoryRevision,
         agentEventDeliveryKey: jobData.agentEventDeliveryKey,
         agentEventInvocationKey: jobData.agentEventInvocationKey,
         agentEventInvocationGenerationCreatedAt: jobData.agentEventInvocationGenerationCreatedAt,
