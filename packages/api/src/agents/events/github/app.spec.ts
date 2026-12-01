@@ -887,6 +887,17 @@ describe('createApp owns', () => {
     await expect(app.owns('code1f2e', INSTALLATION)).resolves.toEqual({ ok: true, value });
   });
 
+  it.each(['{', '{}'])(
+    'reports an unreadable authority response as an outage (%s)',
+    async (body) => {
+      const answer = account([INSTALLATION]);
+      const { app } = owner((sent) =>
+        sent.url.includes('/user/memberships/orgs/') ? new Response(body) : answer(sent),
+      );
+      await outage(app.owns('code1f2e', INSTALLATION), 'upstream', 200);
+    },
+  );
+
   it('answers no for an installation the account cannot access', async () => {
     const { app } = owner(account([12, 13]));
     await expect(app.owns('code1f2e', INSTALLATION)).resolves.toEqual({ ok: true, value: false });

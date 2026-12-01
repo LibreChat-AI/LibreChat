@@ -706,16 +706,26 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
     }
     const body = await read(response);
     if (!isRecord(body)) {
-      return { ok: true, value: false };
+      throw new GitHubError('upstream', response.status);
+    }
+    if (personal) {
+      if (!isId(body.id)) {
+        throw new GitHubError('upstream', response.status);
+      }
+      return { ok: true, value: body.id === account.id };
+    }
+    if (
+      typeof body.state !== 'string' ||
+      typeof body.role !== 'string' ||
+      !isRecord(body.organization) ||
+      !isId(body.organization.id)
+    ) {
+      throw new GitHubError('upstream', response.status);
     }
     return {
       ok: true,
-      value: personal
-        ? body.id === account.id
-        : body.state === 'active' &&
-          body.role === 'admin' &&
-          isRecord(body.organization) &&
-          body.organization.id === account.id,
+      value:
+        body.state === 'active' && body.role === 'admin' && body.organization.id === account.id,
     };
   }
 
