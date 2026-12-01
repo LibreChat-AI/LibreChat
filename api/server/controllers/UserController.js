@@ -394,7 +394,12 @@ const updateUserPluginsController = async (req, res) => {
   }
 };
 
-const deleteUserController = async (req, res) => {
+/**
+ * Deletes an account and all its chat data. `req.user` is the account being deleted (the caller
+ * for self-deletion, the target for an admin deletion). Throws after restoring what a failed
+ * attempt suspended.
+ */
+const deleteUserAccount = async (req) => {
   const { user } = req;
   const tenantId = user.tenantId || undefined;
   let triggerDeletionFence;
@@ -402,22 +407,6 @@ const deleteUserController = async (req, res) => {
   let userDeleted = false;
 
   try {
-    const existingUser = await db.getUserById(
-      user.id,
-      '+totpSecret +backupCodes _id twoFactorEnabled',
-    );
-    if (existingUser && existingUser.twoFactorEnabled) {
-      const { token, backupCode } = req.body;
-      const result = await verifyOTPOrBackupCode({ user: existingUser, token, backupCode });
-
-      if (!result.verified) {
-        const msg =
-          result.message ??
-          'TOTP token or backup code is required to delete account with 2FA enabled';
-        return res.status(result.status ?? 400).json({ message: msg });
-      }
-    }
-
     // Block new trigger admissions across replicas while preserving the user
     // principal so a transient cleanup failure remains retryable.
     triggerDeletionFence = new Date();
@@ -553,8 +542,6 @@ const deleteUserController = async (req, res) => {
       logger.error('[deleteUserController] code environment cache invalidation failed:', error);
     });
     await purgeAgentTriggerDeliveriesForUser(user.id);
-    logger.info(`User deleted account. Email: ${user.email} ID: ${user.id}`);
-    res.status(200).send({ message: 'User deleted' });
   } catch (err) {
     // The account survives this failed attempt, so its schedules must too: restore the
     // exact rows this attempt suspended (re-enabled/re-armed from their snapshot). Fenced
@@ -598,6 +585,33 @@ const deleteUserController = async (req, res) => {
         logger.error('[deleteUserController] Failed to release trigger deletion fence', fenceError);
       }
     }
+    throw err;
+  }
+};
+
+const deleteUserController = async (req, res) => {
+  const { user } = req;
+  try {
+    const existingUser = await db.getUserById(
+      user.id,
+      '+totpSecret +backupCodes _id twoFactorEnabled',
+    );
+    if (existingUser && existingUser.twoFactorEnabled) {
+      const { token, backupCode } = req.body;
+      const result = await verifyOTPOrBackupCode({ user: existingUser, token, backupCode });
+
+      if (!result.verified) {
+        const msg =
+          result.message ??
+          'TOTP token or backup code is required to delete account with 2FA enabled';
+        return res.status(result.status ?? 400).json({ message: msg });
+      }
+    }
+
+    await deleteUserAccount(req);
+    logger.info(`User deleted account. Email: ${user.email} ID: ${user.id}`);
+    res.status(200).send({ message: 'User deleted' });
+  } catch (err) {
     logger.error('[deleteUserController]', err);
     return res.status(500).json({ message: 'Something went wrong.' });
   }
@@ -636,6 +650,7 @@ module.exports = {
   getTermsStatusController,
   acceptTermsController,
   deleteUserController,
+  deleteUserAccount,
   verifyEmailController,
   updateUserPluginsController,
   resendVerificationController,

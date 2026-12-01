@@ -1,4 +1,4 @@
-const { AGENT_TRIGGER_SCOPE } = require('@librechat/api');
+const { AGENT_TRIGGER_SCOPE, accountSuspendedInfo } = require('@librechat/api');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const { SystemRoles } = require('librechat-data-provider');
 const { Strategy: JwtStrategy, ExtractJwt } = require('passport-jwt');
@@ -45,6 +45,11 @@ const jwtLogin = () =>
             message: 'Account deletion is in progress',
             code: 'ACCOUNT_DELETION_IN_PROGRESS',
           });
+          return;
+        }
+        const suspended = accountSuspendedInfo(user);
+        if (suspended) {
+          done(null, false, suspended);
           return;
         }
         if (user) {

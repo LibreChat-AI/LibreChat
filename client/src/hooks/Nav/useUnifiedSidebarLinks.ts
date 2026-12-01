@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
-import { BarChart3, MessagesSquare } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { BarChart3, MessagesSquare, Users } from 'lucide-react';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
-import { getConfigDefaults, getEndpointField } from 'librechat-data-provider';
+import { SystemRoles, getConfigDefaults, getEndpointField } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
@@ -72,11 +72,28 @@ export default function useUnifiedSidebarLinks() {
       Component: ConversationsSection,
     };
 
+    /** TSPI: the Users page, for chat admins only (the API refuses everyone else too). */
+    const usersLink: NavLink | null =
+      user?.role === SystemRoles.ADMIN
+        ? {
+            title: 'com_tspi_users_navigation',
+            label: '',
+            icon: Users,
+            id: 'users',
+            onClick: () => {
+              if (!location.pathname.startsWith('/users')) {
+                navigate('/users');
+              }
+            },
+          }
+        : null;
+    const withUsers = (links: NavLink[]) => (usersLink ? [...links, usersLink] : links);
+
     if (
       !insightsFeatureEnabled ||
       (!isInsightsRoute && !isInsightsAccessLoading && insightsAccess?.access !== true)
     ) {
-      return [conversationLink, ...sideNavLinks];
+      return [conversationLink, ...withUsers(sideNavLinks)];
     }
 
     const insightsLink: NavLink = {
@@ -95,8 +112,9 @@ export default function useUnifiedSidebarLinks() {
     const nextLinks = [...sideNavLinks];
     nextLinks.splice(mcpIndex >= 0 ? mcpIndex + 1 : nextLinks.length, 0, insightsLink);
 
-    return [conversationLink, ...nextLinks];
+    return [conversationLink, ...withUsers(nextLinks)];
   }, [
+    user?.role,
     insightsAccess?.access,
     insightsFeatureEnabled,
     isInsightsAccessLoading,

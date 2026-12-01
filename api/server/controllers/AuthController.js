@@ -11,6 +11,7 @@ const {
   isOpenIDSessionMissingError,
   isOpenIDSessionIdentityMatch,
   OPENID_EXPIRY_BUFFER_SECONDS,
+  isAccountSuspended,
 } = require('@librechat/api');
 const {
   requestPasswordReset,
@@ -375,7 +376,11 @@ const refreshController = async (req, res) => {
               const user = await runAsSystem(async () =>
                 getUserById(reuseUserId, AUTH_REFRESH_USER_PROJECTION),
               );
-              if (!user || !isReusableOpenIDSessionIdentity(reuseSessionTokens, user)) {
+              if (
+                !user ||
+                isAccountSuspended(user) ||
+                !isReusableOpenIDSessionIdentity(reuseSessionTokens, user)
+              ) {
                 return undefined;
               }
               return sendAuthorized(() => {
@@ -414,7 +419,7 @@ const refreshController = async (req, res) => {
       const refreshUser = await runAsSystem(async () =>
         getUserById(refreshUserId, AUTH_REFRESH_USER_PROJECTION),
       );
-      if (!refreshUser) {
+      if (!refreshUser || isAccountSuspended(refreshUser)) {
         return res.status(403).send('Invalid OpenID refresh token');
       }
 
@@ -547,7 +552,7 @@ const refreshController = async (req, res) => {
             const bridgeUser = await runAsSystem(async () =>
               getUserById(userId, AUTH_REFRESH_USER_PROJECTION),
             );
-            if (!bridgeUser) {
+            if (!bridgeUser || isAccountSuspended(bridgeUser)) {
               return res.status(403).send('Invalid OpenID refresh token');
             }
 
@@ -620,7 +625,7 @@ const refreshController = async (req, res) => {
   try {
     const payload = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
     const user = await getUserById(payload.id, AUTH_REFRESH_USER_PROJECTION);
-    if (!user) {
+    if (!user || isAccountSuspended(user)) {
       return res.status(401).redirect('/login');
     }
 
