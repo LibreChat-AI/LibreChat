@@ -1,18 +1,14 @@
 import { logger } from '@librechat/data-schemas';
 import type { HeldCredentials, InstallState } from '@librechat/data-schemas';
-import type { Admission, Credentials, Renewal, Source, SourceDeps } from '../provider';
+import type { Admission, Credentials, Renewal, Renewing, Source, SourceDeps } from '../provider';
 import type { LinearSettings } from './settings';
 import type { LinearApp, Tokens } from './app';
 import { createLinearApp, LinearError } from './app';
 import { createAccessCheck } from '../access';
 import { ProviderError } from '../provider';
 
-/** How long Linear's answer on whether someone is a full member is reused: 5 minutes. */
-export const MEMBER_TTL_MS = 300_000;
 /** How long the app's own user in a workspace is remembered; it changes only on reinstall. */
 const USER_TTL_MS = 300_000;
-/** Most installs one renewal pass refreshes; the rest wait for the next pass. */
-const BATCH = 50;
 
 /**
  * Linear as a deployment with these settings can ask it. One application serves every tenant,
@@ -59,7 +55,7 @@ export function openLinear(settings: LinearSettings, deps: SourceDeps): Source {
         throw error;
       }
     },
-    { ttlMs: MEMBER_TTL_MS, now },
+    { ttlMs: settings.accessTtlMs, now },
   );
 
   const users = new Map<string, { user?: string; until: number }>();
@@ -154,8 +150,8 @@ function renewing(app: LinearApp, store: Credentials, now: () => number) {
     return saved.ok;
   }
 
-  async function pass(before: Date): Promise<Renewal> {
-    const lapsing = await store.lapsing('linear', before, BATCH, new Date(now()));
+  async function pass({ before, limit }: Renewing): Promise<Renewal> {
+    const lapsing = await store.lapsing('linear', before, limit, new Date(now()));
     const renewal: Renewal = { renewed: 0, failed: 0 };
     for (const { id } of lapsing) {
       if (await one(id)) {
@@ -168,8 +164,8 @@ function renewing(app: LinearApp, store: Credentials, now: () => number) {
     return renewal;
   }
 
-  return (before: Date): Promise<Renewal> => {
-    running ??= pass(before).finally(() => {
+  return (renewing: Renewing): Promise<Renewal> => {
+    running ??= pass(renewing).finally(() => {
       running = undefined;
     });
     return running;

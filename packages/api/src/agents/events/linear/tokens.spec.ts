@@ -46,13 +46,17 @@ let connectionId: string;
  * new pair for the refresh token it was given, `Member` says whether a user is a full member,
  * and `Identify` answers for the workspace while its token is accepted.
  */
-function linearHost(options: { revoked?: boolean } = {}) {
+function linearHost(options: { revoked?: boolean; refused?: string[] } = {}) {
   const refreshed: string[] = [];
   let issued = 0;
   const fetch = jest.fn(async (url: string, init?: RequestInit) => {
     const body = typeof init?.body === 'string' ? init.body : '';
     if (url.endsWith('/oauth/token')) {
-      refreshed.push(new URLSearchParams(body).get('refresh_token') ?? '');
+      const refresh = new URLSearchParams(body).get('refresh_token') ?? '';
+      refreshed.push(refresh);
+      if (options.refused?.includes(refresh)) {
+        return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      }
       issued += 1;
       return Response.json({
         access_token: `lin_oauth_${String(issued).repeat(40)}`,
@@ -94,6 +98,7 @@ const settings = (): EventSettings => ({
     toleranceMs: 60_000,
     timeoutMs: 10_000,
     paused: 10_000,
+    accessTtlMs: 300_000,
     client: { id: CLIENT, secret: 'client-secret-for-specs' },
   },
   webhook: null,
@@ -197,6 +202,38 @@ describe('who may start a run in a Linear workspace', () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [300_000, 1],
+    [0, 2],
+  ])(
+    "reuses Linear's answer on a member for the deployment's %s ms (%s questions for two events)",
+    async (accessTtlMs, questions) => {
+      const host = linearHost();
+      const { receive, enqueue } = receiver(host);
+      const set = { ...settings(), linear: { ...settings().linear!, accessTtlMs } };
+      await receive(set, 'linear', signed(issueCreated()));
+      await receive(set, 'linear', signed(commentCreated({ userId: MEMBER })));
+      expect(enqueue).toHaveBeenCalledTimes(2);
+      const asked = host.fetch.mock.calls.filter(([, init]) =>
+        String(init?.body ?? '').includes('query Member'),
+      );
+      expect(asked).toHaveLength(questions);
+    },
+  );
+
+  it('stops reusing answers once the deployment sets their lifetime to 0', async () => {
+    const host = linearHost();
+    const { receive } = receiver(host);
+    const questions = () =>
+      host.fetch.mock.calls.filter(([, init]) => String(init?.body ?? '').includes('query Member'))
+        .length;
+    await receive(settings(), 'linear', signed(issueCreated()));
+    expect(questions()).toBe(1);
+    const off = { ...settings(), linear: { ...settings().linear!, accessTtlMs: 0 } };
+    await receive(off, 'linear', signed(commentCreated({ userId: MEMBER })));
+    expect(questions()).toBe(2);
+  });
+
   it("drops the app's own comment before any subscription is matched, even one that lets bots in", async () => {
     const host = linearHost();
     const { receive, enqueue } = receiver(host, [subscription({ actors: 'any', bots: true })]);
@@ -245,7 +282,12 @@ describe('an install change in a Linear workspace', () => {
 });
 
 describe("renewing a Linear workspace's tokens", () => {
-  const renewer = (host: ReturnType<typeof linearHost>, leads = true) =>
+  let clock = SENT_AT;
+  beforeEach(() => {
+    clock = SENT_AT;
+  });
+
+  const renewer = (host: ReturnType<typeof linearHost>, leads = true, maxPerPass?: number) =>
     createRenewer({
       getAppConfig: async () => ({
         endpoints: {
@@ -257,6 +299,7 @@ describe("renewing a Linear workspace's tokens", () => {
                 clientId: '${LINEAR_ID}',
                 clientSecret: '${LINEAR_CLIENT}',
               },
+              ...(maxPerPass != null && { renew: { maxPerPass } }),
             },
           },
         },
@@ -265,11 +308,24 @@ describe("renewing a Linear workspace's tokens", () => {
       providers: createProviders({
         fetch: host.fetch,
         credentials: connections,
-        now: () => SENT_AT,
+        now: () => clock,
       }),
       leads: async () => leads,
-      now: () => SENT_AT,
+      now: () => clock,
     });
+
+  /** A second workspace on the deployment, holding its own tokens. */
+  async function another(workspace: string, tokens: HeldCredentials): Promise<string> {
+    const bound = await connections.bind({
+      provider: 'linear',
+      installation: workspace,
+      account: { id: workspace, name: 'Another workspace' },
+      createdBy: 'user_owner',
+    });
+    if (!bound.ok) throw new Error('bind refused');
+    await connections.grant(bound.value.id, tokens);
+    return bound.value.id;
+  }
 
   it('spends the refresh token once though two passes run at once, and saves the new pair', async () => {
     const host = linearHost();
@@ -296,10 +352,7 @@ describe("renewing a Linear workspace's tokens", () => {
   });
 
   it('counts a refused renewal as failed and keeps the tokens it had', async () => {
-    const host = linearHost();
-    host.fetch.mockImplementationOnce(async () =>
-      Response.json({ error: 'invalid_grant' }, { status: 400 }),
-    );
+    const host = linearHost({ refused: [REFRESH] });
     expect(await renewer(host).pass()).toMatchObject({ renewed: 0, failed: 1 });
     expect((await connections.credentials({ id: connectionId }))?.refresh).toBe(REFRESH);
   });
@@ -317,11 +370,23 @@ describe("renewing a Linear workspace's tokens", () => {
     built.mockRestore();
   });
 
-  it('puts a refused renewal off until the next look ahead, so it does not take every pass', async () => {
-    const host = linearHost();
-    host.fetch.mockImplementationOnce(async () =>
-      Response.json({ error: 'invalid_grant' }, { status: 400 }),
+  it('renews at most as many installs in one pass as the deployment set, soonest first', async () => {
+    const later = `${REFRESH}_later`;
+    const other = await another(
+      'f3d2c1b0-0000-4000-8000-000000000001',
+      held({ refresh: later, expiresAt: new Date(SENT_AT + 2_400_000) }),
     );
+    const host = linearHost();
+    const job = renewer(host, true, 1);
+    expect(await job.pass()).toMatchObject({ renewed: 1, failed: 0 });
+    expect(host.refreshed).toEqual([REFRESH]);
+    expect(await job.pass()).toMatchObject({ renewed: 1, failed: 0 });
+    expect(host.refreshed).toEqual([REFRESH, later]);
+    expect((await connections.credentials({ id: other }))?.refresh).not.toBe(later);
+  });
+
+  it('puts a refused renewal off until the next look ahead, so it does not take every pass', async () => {
+    const host = linearHost({ refused: [REFRESH] });
     const job = renewer(host);
     expect(await job.pass()).toMatchObject({ renewed: 0, failed: 1 });
     // The next pass at the same time asks nothing for it; it comes back once its time has come.

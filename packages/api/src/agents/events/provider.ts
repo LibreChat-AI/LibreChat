@@ -275,6 +275,14 @@ export interface Admission {
  */
 export type Credentials = Pick<Connections, 'credentials' | 'renew' | 'lapsing' | 'defer'>;
 
+/** What one pass asks a provider to renew. */
+export interface Renewing {
+  /** Installs whose access lapses before this time. */
+  before: Date;
+  /** Most installs renewed in this pass, soonest to lapse first. */
+  limit: number;
+}
+
 /** What one pass of renewing a provider's tokens did. */
 export interface Renewal {
   /** Installs whose tokens were renewed and saved. */
@@ -341,11 +349,11 @@ export interface Source {
    */
   own?(installation: string, occurrence: Occurrence): Promise<boolean>;
   /**
-   * Renews the tokens of the installs whose access lapses before `before`. Called by one replica
-   * at a time, so a refresh token is spent once. A refusal or an outage counts as `failed` and
-   * is not thrown.
+   * Renews the tokens of the installs whose access lapses before `before`, at most `limit`.
+   * Called by one replica at a time, so a refresh token is spent once. A refusal or an outage
+   * counts as `failed` and is not thrown.
    */
-  renew?(before: Date): Promise<Renewal>;
+  renew?(renewing: Renewing): Promise<Renewal>;
   /** Absent while a connection cannot be made, such as before the app's OAuth client is set. */
   setup?: Setup;
 }

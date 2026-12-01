@@ -6,6 +6,8 @@ import { CAPACITY } from './app';
 
 /** Linear's own recommendation: a delivery is current within a minute of when it was sent. */
 export const TOLERANCE_MS = 60_000;
+/** How long Linear's answer on whether someone is a full member is reused: 5 minutes. */
+export const ACCESS_TTL_MS = 300_000;
 
 /** The Linear application's resolved credentials. Never log or return `secret` or `client`. */
 export interface LinearSettings {
@@ -17,6 +19,8 @@ export interface LinearSettings {
   timeoutMs: number;
   /** Most workspaces a pause Linear asked for is remembered for at once. */
   paused: number;
+  /** How long Linear's answer on whether someone is a full member is reused; 0 never. */
+  accessTtlMs: number;
   /** The application's OAuth client; connecting a workspace needs it, deliveries do not. */
   client?: { id: string; secret: string };
 }
@@ -45,6 +49,7 @@ export function resolveLinear(config: Partial<EventConfig>, env: Env): LinearSet
         ? DEFAULT_REQUEST_TIMEOUT_MS
         : linear.requestTimeoutSeconds * 1000,
     paused: linear.pausedWorkspaces ?? CAPACITY,
+    accessTtlMs: linear.accessTtlSeconds == null ? ACCESS_TTL_MS : linear.accessTtlSeconds * 1000,
     ...(clientId && clientSecret && { client: { id: clientId, secret: clientSecret } }),
   };
 }
@@ -61,6 +66,7 @@ export function linearKey(settings: LinearSettings): string {
         settings.toleranceMs,
         settings.timeoutMs,
         settings.paused,
+        settings.accessTtlMs,
         settings.client?.id ?? null,
         settings.client?.secret ?? null,
       ]),

@@ -254,9 +254,12 @@ describe('redeliverSettings', () => {
 });
 
 describe('renewSettings', () => {
-  it('renews every 15 minutes unless an interval is set', () => {
-    expect(renewSettings(undefined)).toEqual({ intervalMs: 900_000 });
-    expect(renewSettings({ renew: {} })).toEqual({ intervalMs: 900_000 });
-    expect(renewSettings({ renew: { intervalMinutes: 30 } })).toEqual({ intervalMs: 1_800_000 });
+  it('renews up to 50 installs every 15 minutes unless the deployment sets otherwise', () => {
+    expect(renewSettings(undefined)).toEqual({ intervalMs: 900_000, perPass: 50 });
+    expect(renewSettings({ renew: {} })).toEqual({ intervalMs: 900_000, perPass: 50 });
+    expect(renewSettings({ renew: { intervalMinutes: 30, maxPerPass: 5 } })).toEqual({
+      intervalMs: 1_800_000,
+      perPass: 5,
+    });
   });
 });

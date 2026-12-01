@@ -1554,6 +1554,7 @@ describe('agent events config', () => {
       toleranceSeconds: 90,
       requestTimeoutSeconds: 5,
       pausedWorkspaces: 500,
+      accessTtlSeconds: 0,
     };
     const parsed = parse({ enabled: true, linear });
     expect(parsed.success && parsed.data.endpoints?.agents?.events?.linear).toEqual(linear);
@@ -1571,6 +1572,16 @@ describe('agent events config', () => {
   });
 
   it.each([
+    [0, false],
+    [1, true],
+    [1000, true],
+    [1001, false],
+    [2.5, false],
+  ])('takes %s token renewals per pass: %s', (maxPerPass, ok) => {
+    expect(parse({ renew: { maxPerPass } }).success).toBe(ok);
+  });
+
+  it.each([
     ['no signing secret', {}],
     ['a literal signing secret', { webhookSecret: 'a-literal-value' }],
     ['a literal client secret', { webhookSecret: '${S}', clientSecret: 'a-literal-value' }],
@@ -1582,6 +1593,9 @@ describe('agent events config', () => {
     ['fewer than 100 paused workspaces', { webhookSecret: '${S}', pausedWorkspaces: 99 }],
     ['over a million paused workspaces', { webhookSecret: '${S}', pausedWorkspaces: 1_000_001 }],
     ['a fractional paused workspace bound', { webhookSecret: '${S}', pausedWorkspaces: 100.5 }],
+    ['a negative member answer lifetime', { webhookSecret: '${S}', accessTtlSeconds: -1 }],
+    ['a member answer lifetime over an hour', { webhookSecret: '${S}', accessTtlSeconds: 3601 }],
+    ['a fractional member answer lifetime', { webhookSecret: '${S}', accessTtlSeconds: 1.5 }],
   ])('rejects a Linear block with %s', (_case, linear) => {
     expect(parse({ linear }).success).toBe(false);
   });
