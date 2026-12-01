@@ -2,7 +2,12 @@ import { useMemo, useState } from 'react';
 import { Braces } from 'lucide-react';
 import { MenuButton } from '@ariakit/react';
 import { Button, DropdownPopup } from '@librechat/client';
-import { refusedPlaceholders, placeholders, placeable } from 'librechat-data-provider';
+import {
+  refusedPlaceholders,
+  providerFields,
+  placeholders,
+  placeable,
+} from 'librechat-data-provider';
 import type { KeyboardEvent } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
@@ -48,10 +53,22 @@ export default function Placeholders({
   const [open, setOpen] = useState(false);
   const offered = useMemo(() => placeable(events), [events]);
   const refused = useMemo(() => refusedPlaceholders(prompt, provider), [prompt, provider]);
-  const unknown = useMemo(() => {
-    const known = new Set(offered.map((entry) => entry.name));
-    return placeholders(prompt).filter((name) => !known.has(name) && !refused.includes(name));
-  }, [offered, prompt, refused]);
+  /**
+   * What the instructions place that the chosen events will not fill: a field the provider has
+   * but none of these events carries is filled in with nothing, and a name the provider does not
+   * know is left as written, as the server does.
+   */
+  const { empty, unknown } = useMemo(() => {
+    const filled = new Set(offered.map((entry) => entry.name));
+    const known = new Set(providerFields(provider).map((entry) => entry.name));
+    const rest = placeholders(prompt).filter(
+      (name) => !filled.has(name) && !refused.includes(name),
+    );
+    return {
+      empty: rest.filter((name) => known.has(name)),
+      unknown: rest.filter((name) => !known.has(name)),
+    };
+  }, [offered, prompt, provider, refused]);
 
   const items = offered.map((entry) => ({
     label: `${localize(fieldLabels[entry.name] ?? 'com_ui_events_field_fallback')} ${braced(entry.name)}`,
@@ -103,6 +120,11 @@ export default function Placeholders({
       {refused.length > 0 && (
         <p role="alert" data-testid="event-fields-refused" className="text-text-warning text-xs">
           {localize('com_ui_events_fields_refused', { 0: refused.map(braced).join(', ') })}
+        </p>
+      )}
+      {empty.length > 0 && (
+        <p data-testid="event-fields-empty" className="text-text-secondary text-xs">
+          {localize('com_ui_events_fields_empty', { 0: empty.map(braced).join(', ') })}
         </p>
       )}
       {unknown.length > 0 && (

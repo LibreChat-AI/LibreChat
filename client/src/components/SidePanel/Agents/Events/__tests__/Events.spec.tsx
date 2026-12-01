@@ -1320,12 +1320,15 @@ describe('placeholders in the instructions', () => {
     expect(within(dialog).getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
   });
 
-  it('says which names no chosen event fills in, and still saves them', async () => {
+  it('tells fields the chosen events lack, filled with nothing, from names left as written', async () => {
     const dialog = await adding(true);
     await review(dialog);
-    typed(dialog, 'Act on {{check.conclusion}} and {{nonsense}}.');
+    typed(dialog, 'Act on {{check.conclusion}}, {{outcome}} and {{nonsense}}.');
+    expect(within(dialog).getByTestId('event-fields-empty')).toHaveTextContent(
+      'com_ui_events_fields_empty:{{check.conclusion}}, {{outcome}}',
+    );
     expect(within(dialog).getByTestId('event-fields-unknown')).toHaveTextContent(
-      'com_ui_events_fields_unknown:{{check.conclusion}}, {{nonsense}}',
+      'com_ui_events_fields_unknown:{{nonsense}}',
     );
     expect(within(dialog).getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
   });

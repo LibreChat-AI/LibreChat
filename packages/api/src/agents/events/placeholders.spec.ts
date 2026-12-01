@@ -6,6 +6,7 @@ import type { Occurrence } from './catalog';
 import type { RouteDeps } from './route';
 import {
   reviewCommentCreated,
+  issueCommentCreated,
   checkSuiteCompleted,
   pullRequestClosed,
   INSTALLATION_ID,
@@ -120,6 +121,13 @@ describe('placeholders in a subscription instructions', () => {
       read('github', 'pull_request_review_comment', body),
     );
     expect(filled(envelope)).toBe('[][][42]');
+    // A field the provider has but this event type does not carry is filled with nothing too.
+    const [comment] = await queued(
+      'github',
+      '[{{sha}}][{{base}}][{{check.conclusion}}][{{nonsense}}]',
+      read('github', 'issue_comment', issueCommentCreated()),
+    );
+    expect(filled(comment)).toBe('[][][][{{nonsense}}]');
   });
 
   it('places a value literally: one that looks like a placeholder is not filled in again', async () => {
