@@ -357,6 +357,8 @@ it.each([
   '/api/code-environments/pairings',
   '/api/code-environments/setup/complete',
   '/api/channels/discord/apps',
+  '/api/channels/discord/control/123/interaction',
+  '/base/api/channels/discord/control/456/interaction/',
   '/api/channels/discord/connect',
   '/api/channels/discord/oauth/callback',
   '/base/api/channels/discord/oauth/callback/',
