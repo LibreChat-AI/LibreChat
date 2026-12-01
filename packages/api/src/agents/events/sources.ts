@@ -13,6 +13,7 @@ import type { Response } from 'express';
 import type { AdminAuditEvent, RecordAuditEntry } from '~/admin/audit';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { EventsConfigSource } from './settings';
+import type { ConnectionSharing } from './sharing';
 import type { ServerRequest } from '~/types/http';
 import type { Env, Sourced } from './provider';
 import type { Providers } from './providers';
@@ -40,6 +41,11 @@ export interface SourceHandlersDeps {
   /** Audit emission for every write; fail-open unless `auditFailClosed`. */
   recordAuditEntry?: RecordAuditEntry;
   auditFailClosed?: boolean;
+  /**
+   * Sources as shared credentials: a list leaves out the ones not shared with the caller, and
+   * a new source is owned by whoever added it. Absent, every source is listed, as before.
+   */
+  sharing?: Pick<ConnectionSharing, 'describe' | 'welcome' | 'forget'>;
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; reason: string };
@@ -188,10 +194,27 @@ export function createSourceHandlers(deps: SourceHandlersDeps): {
     };
   }
 
-  const list = guard('list', 'Failed to list sources', async (_req, res) => {
-    const [listed, made] = await Promise.all([connections.sources(), setup()]);
+  const list = guard('list', 'Failed to list sources', async (req, res) => {
+    const [stored, made] = await Promise.all([connections.sources(), setup()]);
+    const user = req.user;
+    const access =
+      deps.sharing && user?.id
+        ? await deps.sharing.describe(
+            stored.map(({ connection }) => connection),
+            {
+              id: user.id,
+              ...(user.role != null && { role: user.role }),
+              ...(user.tenantId != null && { tenantId: user.tenantId }),
+            },
+          )
+        : null;
+    const listed = stored.flatMap((entry, i) => {
+      if (!access) return [view(entry.connection, entry.held)];
+      const shared = access[i];
+      return shared ? [{ ...view(entry.connection, entry.held), access: shared }] : [];
+    });
     const body: EventSources = {
-      sources: listed.map(({ connection, held }) => view(connection, held)),
+      sources: listed,
       configured: made != null,
       ...(made != null && { limit: made.limit }),
     };
@@ -226,6 +249,7 @@ export function createSourceHandlers(deps: SourceHandlersDeps): {
     if (!done.ok) {
       return refuse(res, 409, ConnectionError.limit, 'The tenant holds as many sources as it may');
     }
+    await deps.sharing?.welcome(done.value);
     const body: EventSourceSecret = { source: view(done.value, 1), secret };
     return res.status(201).json(body);
   });
@@ -306,6 +330,7 @@ export function createSourceHandlers(deps: SourceHandlersDeps): {
     if (!done.ok) {
       return refuse(res, 404, ConnectionError.missing, 'Source not found');
     }
+    await deps.sharing?.forget(connection);
     const body: ConnectionRemoved = { id: connection.id, removed: true };
     return res.status(200).json(body);
   });

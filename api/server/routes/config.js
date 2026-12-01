@@ -30,6 +30,7 @@ const {
   eventsCapabilities,
   resolvePreLoginAppConfig,
   withSafePolicyLinks,
+  resolveCompactionCapabilities,
 } = require('@librechat/api');
 const {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -351,7 +352,7 @@ router.get('/', async function (req, res) {
       ...resolvePullRequestCapabilities(appConfig, process.env),
       /** Lets the client skip asking who may set agent events up when they are off. */
       ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
-      compactionEnabled: appConfig?.summarization?.enabled !== false,
+      ...resolveCompactionCapabilities(appConfig),
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
       mcpApps: resolveMCPAppsPolicy(
         appConfig?.mcpSettings?.apps,

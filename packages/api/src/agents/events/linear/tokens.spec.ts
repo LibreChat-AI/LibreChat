@@ -113,6 +113,7 @@ const settings = (): EventSettings => ({
   },
   webhook: null,
   window: { defaultMs: 0, maxMs: 300_000 },
+  watch: { max: 5, ttlMs: 14 * 24 * 60 * 60 * 1000 },
 });
 
 const subscription = (overrides: Partial<Subscription> = {}): Subscription => ({

@@ -8,3 +8,4 @@ export * from './renew';
 export * from './route';
 export * from './settings';
 export * from './watch';
+export * from './sharing';

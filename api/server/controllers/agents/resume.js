@@ -2002,6 +2002,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       // the paused job's createdAt, used by the re-pause CAS pre-check + checkpoint prune to
       // avoid acting on a job a newer request has since replaced.
       client.jobCreatedAt = job.createdAt;
+      client.providerExecutionId = providerExecutionId;
       client.checkpointNamespace = checkpointNamespace;
       client.responseMessageId = job.metadata.responseMessageId;
       client.parentMessageId = job.metadata.userMessage?.messageId ?? Constants.NO_PARENT;
@@ -2029,6 +2030,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           // graph passes `messages: []`, so without these the model would lose their schemas.
           discoveredToolNames: job.metadata?.discoveredTools,
           authoredSkills: job.metadata?.authoredSkills,
+          // The branch's earlier skills (captured at pause), re-primed with the paused turn's.
+          invokedSkills: job.metadata?.invokedSkills,
           activityPhaseSnapshot: job.metadata?.activityPhaseSnapshot,
           compactionSemanticIndex: job.metadata?.compactionSemanticIndex,
         });

@@ -7,6 +7,7 @@ import type { EventsConfigSource, EventSettings } from './settings';
 import type { Route, RouteDeps, Routed } from './route';
 import type { Described, Providers } from './providers';
 import type { Occurrence } from './occurrence';
+import type { EventLog } from './log';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { eventSettings } from './settings';
 import { createRoute } from './route';
@@ -75,12 +76,23 @@ export interface ReceiveDeps {
   watches?: {
     following: Watches['following'];
     subscription: Subscriptions['get'];
+    /**
+     * Claims a group's key for a subscription that groups its runs into conversations. Absent,
+     * such a subscription starts a conversation for every event.
+     */
+    claim?: Watches['claim'];
+    /** Marks a claim's start as queued. */
+    publish?: Watches['publish'];
+    /** Gives up a claim whose start was never queued. */
+    release?: Watches['release'];
   };
   /**
    * The providers a delivery may name, opened for this receiver: each one's client, and what
    * it remembers, lives as long as its settings stay the same.
    */
   providers: Pick<Providers, 'describe' | 'get'>;
+  /** The log of what each event did for each subscription. Absent, nothing is written. */
+  log?: EventLog;
   now?: () => number;
 }
 
@@ -129,6 +141,9 @@ export function createReceive(deps: ReceiveDeps) {
   const watches: RouteDeps['watches'] = followed && {
     following: followed.following,
     subscription: (id) => runAsSystem(() => followed.subscription(id)),
+    ...(followed.claim && { claim: followed.claim }),
+    ...(followed.publish && { publish: followed.publish }),
+    ...(followed.release && { release: followed.release }),
   };
   /** One router per opened provider, so what a provider remembers is reused across deliveries. */
   const routes = new WeakMap<Source, Route>();
@@ -142,6 +157,7 @@ export function createReceive(deps: ReceiveDeps) {
         describe: deps.providers.describe,
         ...(source.own && { own: source.own }),
         ...(watches && { watches }),
+        ...(deps.log && { log: deps.log }),
         ...(deps.now && { now: deps.now }),
       });
       routes.set(source, route);
@@ -271,6 +287,8 @@ export function createReceive(deps: ReceiveDeps) {
         occurrences: outcome.value,
         connection,
         window: settings.window,
+        watch: settings.watch,
+        ...(settings.keepMs != null && { keepMs: settings.keepMs }),
       });
       return reply(accepted, { code: 'routed', ...routed });
     } catch (error) {

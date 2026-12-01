@@ -30,6 +30,7 @@ module.exports = createSubscriptionHost({
   findUser: (id) => methods.findUser({ _id: id }),
   getRoleByName: methods.getRoleByName,
   access: resolveAgentFireAccess,
+  usable: (connection, user) => require('./sharing').usable(connection, user),
   runs: createTriggerRuns(mongoose),
   usage: subscriptions,
   jobs: GenerationJobManager,

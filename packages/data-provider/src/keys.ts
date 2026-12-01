@@ -133,6 +133,7 @@ export enum QueryKeys {
   agentEventSubscriptionGrant = 'agentEventSubscriptionGrant',
   agentEventWatches = 'agentEventWatches',
   agentEventSubscriptionRuns = 'agentEventSubscriptionRuns',
+  agentEventSubscriptionActivity = 'agentEventSubscriptionActivity',
   agentEventSetupAccess = 'agentEventSetupAccess',
   agentEventSetupConnections = 'agentEventSetupConnections',
   agentEventSources = 'agentEventSources',
@@ -185,6 +186,7 @@ export enum MutationKeys {
   subagentControl = 'subagentControl',
   cancelBackgroundTasks = 'cancelBackgroundTasks',
   setFileExclusion = 'setFileExclusion',
+  queueLiveCompaction = 'queueLiveCompaction',
   enqueueAgentQueuedTurn = 'enqueueAgentQueuedTurn',
   cancelAgentQueuedTurn = 'cancelAgentQueuedTurn',
   /** Whole-array favorites write, keyed so every hook instance's write is
@@ -208,6 +210,7 @@ export enum MutationKeys {
   createAgentEventSubscription = 'createAgentEventSubscription',
   updateAgentEventSubscription = 'updateAgentEventSubscription',
   deleteAgentEventSubscription = 'deleteAgentEventSubscription',
+  testAgentEventSubscription = 'testAgentEventSubscription',
   deleteAgentEventWatch = 'deleteAgentEventWatch',
   confirmAgentEventSubscriptionGrant = 'confirmAgentEventSubscriptionGrant',
   revokeAgentEventSubscriptionGrant = 'revokeAgentEventSubscriptionGrant',

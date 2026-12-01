@@ -25,6 +25,27 @@ jest.mock('librechat-data-provider', () => ({
 }));
 
 const service = dataService as jest.Mocked<typeof dataService>;
+/** The share dialog stands in as its trigger, saying what it was opened for. */
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({
+    children,
+    resourceDbId,
+    canSharePublic,
+  }: {
+    children: React.ReactNode;
+    resourceDbId: string;
+    canSharePublic?: boolean;
+  }) => (
+    <div
+      data-testid="share-dialog"
+      data-resource={resourceDbId}
+      data-public={String(canSharePublic === true)}
+    >
+      {children}
+    </div>
+  ),
+}));
+
 const MANAGE: EventSetupAccess = { read: true, manage: true };
 const READ: EventSetupAccess = { read: true, manage: false };
 const NONE: EventSetupAccess = { read: false, manage: false };
@@ -87,6 +108,25 @@ beforeEach(() => {
 });
 
 describe('Sources', () => {
+  it('names its owner and lets whoever may share it open the share dialog', async () => {
+    listed([
+      source({ access: { resourceId: 'r9', owner: { id: 'u1', name: 'Dana' }, permissions: 15 } }),
+    ]);
+    renderSources(READ);
+    const row = await screen.findByTestId('event-source');
+    expect(row).toHaveTextContent('com_ui_events_connection_owner:Dana');
+    const share = within(row).getByTestId('share-dialog');
+    expect(share).toHaveAttribute('data-resource', 'r9');
+    expect(share).toHaveAttribute('data-public', 'false');
+  });
+
+  it('offers no sharing to someone who may only use a source', async () => {
+    listed([source({ access: { resourceId: 'r9', permissions: 1 } })]);
+    renderSources(READ);
+    await screen.findByTestId('event-source');
+    expect(screen.queryByTestId('share-dialog')).toBeNull();
+  });
+
   it('reads nothing and shows nothing to someone with no events grant', () => {
     renderSources(NONE);
     expect(screen.queryByText('com_ui_events_sources')).not.toBeInTheDocument();

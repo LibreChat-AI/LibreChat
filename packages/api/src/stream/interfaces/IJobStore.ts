@@ -127,7 +127,13 @@ export type GenerationSettlementState = Pick<
 >;
 
 /** Serializable job data without object references, suitable for external storage. */
+export type QueuedCompactionState = 'open' | 'queued' | 'claimed' | 'closed';
+export type QueuedCompactionAction = 'enable' | 'queue' | 'claim' | 'close';
+
 export interface SerializableJobData {
+  queuedCompaction?: QueuedCompactionState;
+  /** An older resume owner rotates providerExecutionId without inheriting this assertion. */
+  queuedCompactionExecutionId?: string;
   streamId: string;
   userId: string;
   tenantId?: string;
@@ -226,6 +232,11 @@ export interface SerializableJobData {
   discoveredTools?: string[];
   /** Skill identities authored by this generation, reauthorized on resume. */
   authoredSkills?: AuthoredSkillBinding[];
+  /**
+   * Skills the paused turn's branch had invoked before it, by name, captured with a HITL
+   * pause so the resume primes their files again without reading the conversation.
+   */
+  invokedSkills?: string[];
   /** Bounded collector state for continuing a phase across HITL resume. */
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
@@ -568,6 +579,7 @@ export type JobMetadataPatch = Partial<
     | 'promptTokens'
     | 'discoveredTools'
     | 'authoredSkills'
+    | 'invokedSkills'
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
     | 'contextMeta'
@@ -1037,6 +1049,13 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  /** Only an active exact generation can enable, accept, or claim this one-shot request. */
+  updateQueuedCompaction?(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+    providerExecutionId: string,
+  ): Promise<boolean>;
   readonly detachedAgentEventActionStoreMode?: DetachedAgentEventActionStoreMode;
   /** Receipt evidence survives loss of the generation worker; absent is volatile. */
   readonly durableScheduleReceipts?: boolean;

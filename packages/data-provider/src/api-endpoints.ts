@@ -455,6 +455,8 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
   return url;
 };
 
+export const liveCompaction = () => `${BASE_URL}/api/agents/chat/compact`;
+
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
@@ -601,6 +603,9 @@ export const agentEventWatches = (conversationId: string) =>
 export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
   `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
+export const agentEventSubscriptionActivity = (id: string, before?: string) =>
+  `${agentEventSubscription(id)}/activity${buildQuery({ before })}`;
+export const agentEventSubscriptionTest = (id: string) => `${agentEventSubscription(id)}/test`;
 export const agentEventSetup = () => `${agentEvents()}/setup`;
 export const agentEventSetupAccess = () => `${agentEventSetup()}/access`;
 export const agentEventSetupConnections = () => `${agentEventSetup()}/connections`;

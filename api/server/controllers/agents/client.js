@@ -59,7 +59,8 @@ const {
   getRunDiscoveredTools,
   captureAuthoredSkills,
   restoreAuthoredSkills,
-  beginResumeSkillPriming,
+  primeResumeSkills,
+  primedSkillNames,
   captureResumeModelParameters,
   pickResumeContext,
   getApprovalTtlMs,
@@ -227,6 +228,7 @@ const {
   createTerminalRunErrorObserver,
   isAgentRunCancellation,
   markCompactionOutcome,
+  createQueuedCompactionControl,
   resolvePersistableCodeEnvironmentDecision,
   getChatProjectContextKey,
   isTemporaryTurn,
@@ -4196,6 +4198,7 @@ class AgentClient extends BaseClient {
       expectedCreatedAt: this.jobCreatedAt,
       ...(staged.discoveredTools.length > 0 ? { discoveredTools: staged.discoveredTools } : {}),
       authoredSkills: staged.authoredSkills,
+      invokedSkills: staged.invokedSkills,
       ...(staged.activityPhaseSnapshot == null
         ? {}
         : { activityPhaseSnapshot: staged.activityPhaseSnapshot }),
@@ -4500,6 +4503,7 @@ class AgentClient extends BaseClient {
       authoredSkills: captureAuthoredSkills(
         this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       ),
+      invokedSkills: this.invokedSkillNames,
       activityPhaseSnapshot: this.activityPhaseWiring?.snapshot?.(),
       compactionSemanticIndex: createCompactionSemanticIndexProjection(
         this.compactionSemanticIndexSnapshot,
@@ -4704,6 +4708,8 @@ class AgentClient extends BaseClient {
           : undefined;
       }
       this.eventActorSkillPrimeResult = skillPrimeResult;
+      /** Stored with a HITL pause so the resume primes the same skills without a read. */
+      this.invokedSkillNames = primedSkillNames(skillPrimeResult);
 
       /** Seed each reachable agent's trusted code-session partition. */
       const initialSessions = buildInitialToolSessions({
@@ -5047,6 +5053,12 @@ class AgentClient extends BaseClient {
           // boundary and inject them into graph state. The offset wrapper
           // shifts SDK content indices past any spliced steer parts.
           steering: this.buildSteerWiring(streamId),
+          queuedCompaction: createQueuedCompactionControl({
+            streamId,
+            createdAt: this.jobCreatedAt,
+            providerExecutionId: this.providerExecutionId,
+            store: GenerationJobManager.getJobStore(),
+          }),
           activityLabel,
           activityPhase,
           eventActorCheckpointing: this.eventActorInvocationId != null,
@@ -5397,6 +5409,7 @@ class AgentClient extends BaseClient {
    * @param {Agents.ToolApprovalDecisionMap | { answer: string }} params.resumeValue
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
+   * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
    * @param {import('@librechat/data-schemas').ICompactionSemanticIndexProjection} [params.compactionSemanticIndex]
    * @param {Array} [params.storedMessages] - persisted user messages restored for the resume
@@ -5414,6 +5427,7 @@ class AgentClient extends BaseClient {
     userMCPAuthMap,
     discoveredToolNames,
     authoredSkills,
+    invokedSkills,
     activityPhaseSnapshot,
     compactionSemanticIndex,
   }) {
@@ -5421,15 +5435,8 @@ class AgentClient extends BaseClient {
       this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       authoredSkills,
     );
-    /** Starts reading the skills invoked earlier on the paused turn's branch, so the read
-     * overlaps the run rebuild; primed where the rebuilt graph's skill sessions are seeded. */
-    const resumeSkillPriming = beginResumeSkillPriming({
-      conversationId: this.conversationId,
-      user: this.options.req?.user,
-      leafId: this.parentMessageId,
-      prime: this.options.primeInvokedSkills,
-      getMessages: db.getMessages,
-    });
+    /** Carried into a re-pause, so a later resume still primes the branch's earlier skills. */
+    this.invokedSkillNames = invokedSkills;
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
     await this.publishRunContextMeta?.();
@@ -5785,13 +5792,16 @@ class AgentClient extends BaseClient {
       const modelBoundCallback = AgentClient.prototype.createModelBoundChatModelCallback.call(this);
       const attachmentMemoryCallback = createAgentMemoryCallback(this.attachmentMemoryContext);
 
-      // Re-prime the skill files the run had before the pause (mirrors the normal path's
-      // `primeInvokedSkills(payload)` over the branch history), so a code/file-backed tool keeps
-      // the injected skill-file session refs: skills invoked in the paused reply, and those
-      // invoked earlier on its branch.
+      // Re-prime the skill files the run had before the pause, so a code/file-backed tool keeps
+      // the injected skill-file session refs: skills invoked in the paused turn (seedContent),
+      // and those its branch had invoked before it, stored on the job at the pause.
       let skillSessions;
       try {
-        skillSessions = await resumeSkillPriming.prime(seedContent);
+        skillSessions = await primeResumeSkills({
+          seedContent,
+          skillNames: invokedSkills,
+          prime: this.options.primeInvokedSkills,
+        });
       } catch (err) {
         if (isContentFilterError(err)) {
           throw err;
@@ -5869,6 +5879,12 @@ class AgentClient extends BaseClient {
         // Steering stays live across a pause/resume cycle: steers queued while
         // the resumed segment runs drain at its tool-batch boundaries.
         steering: this.buildSteerWiring(streamId),
+        queuedCompaction: createQueuedCompactionControl({
+          streamId,
+          createdAt: this.jobCreatedAt,
+          providerExecutionId: this.providerExecutionId,
+          store: GenerationJobManager.getJobStore(),
+        }),
         // Activity labels likewise survive pause/resume: post-resume tool
         // batches keep claiming slots and generating group headers.
         activityLabel,

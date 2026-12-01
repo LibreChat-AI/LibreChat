@@ -86,7 +86,12 @@ function withAgentEvents(config: RuntimeConfig, allowed: boolean): RuntimeConfig
  * to the roles as a start would. The config may only name environment variables;
  * `playwright.config.mock.ts` puts the app's throwaway credentials in the server's environment.
  */
-export async function setRuntimeEvents(request: APIRequestContext, token: string): Promise<void> {
+export async function setRuntimeEvents(
+  request: APIRequestContext,
+  token: string,
+  /** More of the events block, such as how long a connection share is reused. */
+  extra: Json = {},
+): Promise<void> {
   await rewriteRuntimeConfig(request, token, (base) => {
     const config = withAgentEvents(base, true);
     const endpoints = (config.endpoints ?? {}) as Json;
@@ -110,6 +115,7 @@ export async function setRuntimeEvents(request: APIRequestContext, token: string
               // Who may start a run is asked of the fake on every delivery, never remembered.
               accessTtlSeconds: 0,
             },
+            ...extra,
           },
         },
       },
@@ -181,6 +187,7 @@ export interface StoredSubscription {
   enabled: boolean;
   watch?: boolean;
   window?: { ms: number };
+  when?: { match: 'all' | 'any'; rules: Record<string, unknown>[] };
 }
 
 /** The caller's subscriptions on one agent, and whether the deployment can record their runs. */
@@ -188,22 +195,35 @@ export async function listSubscriptions(
   request: APIRequestContext,
   token: string,
   agentId: string,
-): Promise<{ recorded?: boolean; subscriptions: StoredSubscription[] }> {
-  const listed = await json<{ recorded?: boolean; subscriptions: StoredSubscription[] }>(
-    request,
-    token,
-    'GET',
-    `${SUBSCRIPTIONS}?agentId=${encodeURIComponent(agentId)}`,
-  );
+): Promise<{ recorded?: boolean; placeholders?: boolean; subscriptions: StoredSubscription[] }> {
+  const listed = await json<{
+    recorded?: boolean;
+    placeholders?: boolean;
+    subscriptions: StoredSubscription[];
+  }>(request, token, 'GET', `${SUBSCRIPTIONS}?agentId=${encodeURIComponent(agentId)}`);
   expect(listed.status, JSON.stringify(listed.body)).toBe(200);
   return listed.body;
 }
 
-/** Subscribes the agent to reviews, review comments and finished checks, over the REST route. */
+/**
+ * Subscribes the agent to reviews, review comments and finished checks, over the REST route.
+ * Each event starts its own conversation unless `group` says otherwise, as every scenario
+ * written before grouping expects.
+ */
 export async function subscribe(
   request: APIRequestContext,
   token: string,
-  input: { connection: string; agentId: string; watch?: boolean; window?: { ms: number } },
+  input: {
+    connection: string;
+    agentId: string;
+    watch?: boolean;
+    window?: { ms: number };
+    /** The instructions, in place of the lane's own `EVENT_PROMPT`. */
+    prompt?: string;
+    /** Conditions an event has to meet, as the subscription stores them. */
+    when?: { match: 'all' | 'any'; rules: Record<string, unknown>[] };
+    group?: { by: 'item' | 'event' | 'repository' | 'single'; only?: boolean };
+  },
 ): Promise<StoredSubscription> {
   const created = await json<StoredSubscription>(request, token, 'POST', SUBSCRIPTIONS, {
     events: [
@@ -213,6 +233,7 @@ export async function subscribe(
     ],
     prompt: EVENT_PROMPT,
     actors: 'write',
+    group: { by: 'event' },
     ...input,
   });
   expect(created.status, JSON.stringify(created.body)).toBe(201);

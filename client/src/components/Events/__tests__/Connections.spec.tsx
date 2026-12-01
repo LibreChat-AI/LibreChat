@@ -23,6 +23,30 @@ jest.mock('librechat-data-provider', () => ({
   },
 }));
 
+/** The share dialog stands in as its trigger, saying what it was opened for. */
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({
+    children,
+    resourceDbId,
+    resourceType,
+    canSharePublic,
+  }: {
+    children: React.ReactNode;
+    resourceDbId: string;
+    resourceType: string;
+    canSharePublic?: boolean;
+  }) => (
+    <div
+      data-testid="share-dialog"
+      data-resource={resourceDbId}
+      data-type={resourceType}
+      data-public={String(canSharePublic === true)}
+    >
+      {children}
+    </div>
+  ),
+}));
+
 const service = dataService as jest.Mocked<typeof dataService>;
 const INGRESS = 'https://chat.example.com/api/agents/events/in/github';
 const MANAGE: EventSetupAccess = { read: true, manage: true };
@@ -122,6 +146,50 @@ describe('Connections', () => {
     expect(rows[0]).toHaveTextContent('com_ui_events_connection_active');
     expect(rows[1]).toHaveTextContent('widgets');
     expect(rows[1]).toHaveTextContent('com_ui_events_connection_suspended');
+  });
+
+  it('names the owner and offers sharing to whoever may share the connection', async () => {
+    const access = { resourceId: 'r1', owner: { id: 'user-1', name: 'Dana' }, permissions: 15 };
+    listed([connection({ access })]);
+    renderConnections(READ);
+    const row = await screen.findByTestId('event-connection');
+    expect(row).toHaveTextContent('com_ui_events_connection_owner:Dana');
+    const share = within(row).getByTestId('share-dialog');
+    expect(share).toHaveAttribute('data-resource', 'r1');
+    expect(share).toHaveAttribute('data-type', 'eventConnection');
+    // Sharing with everyone is for whoever manages events; an owner shares with people.
+    expect(share).toHaveAttribute('data-public', 'false');
+    expect(
+      within(row).getByRole('button', { name: 'com_ui_events_connection_share:acme' }),
+    ).toBeInTheDocument();
+  });
+
+  it('lists what is shared with someone who holds only the events permission', async () => {
+    listed([connection({ access: { resourceId: 'r1', permissions: 15 } })]);
+    renderConnections({ read: false, manage: false, use: true });
+    const row = await screen.findByTestId('event-connection');
+    expect(within(row).getByTestId('share-dialog')).toHaveAttribute('data-public', 'false');
+    expect(
+      within(row).queryByRole('button', { name: /com_ui_events_connection_options/ }),
+    ).toBeNull();
+  });
+
+  it('lets a manager share any connection, with everyone too', async () => {
+    listed([connection({ access: { resourceId: 'r1', permissions: 1 } })]);
+    renderConnections(MANAGE);
+    const share = within(await screen.findByTestId('event-connection')).getByTestId('share-dialog');
+    expect(share).toHaveAttribute('data-public', 'true');
+  });
+
+  it('offers no sharing to someone who may only use the connection, or from an older server', async () => {
+    listed([
+      connection({ access: { resourceId: 'r1', permissions: 1 } }),
+      connection({ id: 'conn_2', account: { id: 'acct-2', name: 'widgets' } }),
+    ]);
+    renderConnections(READ);
+    const rows = await screen.findAllByTestId('event-connection');
+    expect(rows).toHaveLength(2);
+    expect(screen.queryByTestId('share-dialog')).toBeNull();
   });
 
   it('says when nothing is connected, in the words for what the viewer can do about it', async () => {

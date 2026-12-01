@@ -248,6 +248,34 @@ describe('User Methods - Database Tests', () => {
       expect(rows[0]).not.toHaveProperty('email');
     });
   });
+  describe('getUserNames', () => {
+    test('names users by name, else username, and leaves out ids that are not users', async () => {
+      const named = await User.create({
+        name: 'Ada Owner',
+        email: 'ada-names@example.com',
+        provider: 'local',
+      });
+      const bare = await User.create({
+        name: '',
+        username: 'bare',
+        email: 'bare@example.com',
+        provider: 'local',
+      });
+      const names = await methods.getUserNames([
+        named._id.toString(),
+        bare._id.toString(),
+        new mongoose.Types.ObjectId().toString(),
+        'not-an-id',
+      ]);
+      expect(names).toEqual(
+        new Map([
+          [named._id.toString(), 'Ada Owner'],
+          [bare._id.toString(), 'bare'],
+        ]),
+      );
+      expect(await methods.getUserNames([])).toEqual(new Map());
+    });
+  });
   describe('findUser', () => {
     test('should find user by exact email', async () => {
       await User.create({

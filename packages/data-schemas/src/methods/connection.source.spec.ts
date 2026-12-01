@@ -73,6 +73,7 @@ describe('source', () => {
       name: 'Alerts',
       status: 'active',
       createdBy: 'user-1',
+      resourceId: expect.stringMatching(/^[0-9a-f]{24}$/),
     });
   });
 

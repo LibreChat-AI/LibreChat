@@ -1,0 +1,304 @@
+import express from 'express';
+import mongoose from 'mongoose';
+import request from 'supertest';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import {
+  createModels,
+  createEventLogs,
+  createTriggerRuns,
+  createConnections,
+  createSubscriptions,
+} from '@librechat/data-schemas';
+import type { EventLogs, Subscriptions, Connections, IUser } from '@librechat/data-schemas';
+import type { Subscription, SubscriptionIdentity } from 'librechat-data-provider';
+import type { NextFunction, Request, Response } from 'express';
+import type { RunGrantService } from '~/agents/authority/service';
+import { createSubscriptionHandlers } from './handlers';
+
+const DB_SETUP_TIMEOUT_MS = 60_000;
+const OWNER = new mongoose.Types.ObjectId().toString();
+const OTHER = new mongoose.Types.ObjectId().toString();
+const DAY = 24 * 60 * 60 * 1000;
+const REVIEW = 'github.pull_request_review.submitted';
+const SUITE = 'github.check_suite.completed';
+
+let server: MongoMemoryServer;
+let subscriptions: Subscriptions;
+let connections: Connections;
+let log: EventLogs;
+let app: express.Express;
+
+function build(withLog = true): express.Express {
+  const handlers = createSubscriptionHandlers({
+    subscriptions,
+    connections,
+    access: async () => 'ok',
+    grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
+    runs: createTriggerRuns(mongoose),
+    ...(withLog && { log }),
+  });
+  const built = express();
+  built.use(express.json());
+  built.use((req: Request, _res: Response, next: NextFunction) => {
+    (req as Request & { user: Partial<IUser> }).user = {
+      id: req.header('x-user') ?? OWNER,
+      role: 'USER',
+    };
+    next();
+  });
+  const as = (handler: unknown) => handler as express.RequestHandler;
+  built.get('/subscriptions/:id/activity', as(handlers.activity));
+  built.post('/subscriptions/:id/test', as(handlers.test));
+  built.delete('/subscriptions/:id', as(handlers.remove));
+  return built;
+}
+
+async function subscribe(overrides: Partial<Subscription> = {}): Promise<Subscription> {
+  const bound = await connections.bind({
+    provider: 'github',
+    installation: `inst-${Math.random()}`,
+    account: { id: '99', name: 'acme' },
+    createdBy: OWNER,
+  });
+  if (!bound.ok) throw new Error('connection was not bound');
+  return subscriptions.create(OWNER, {
+    connection: bound.value.id,
+    agentId: 'agent_root',
+    events: [REVIEW, SUITE],
+    target: 'new',
+    prompt: 'Read the result.',
+    actors: 'write',
+    bots: false,
+    enabled: true,
+    ...overrides,
+  });
+}
+
+const draft = (subscription: Subscription, key: string, at: number) => ({
+  key,
+  pair: `pair_${key}`,
+  user: OWNER,
+  subscription: subscription.id,
+  agentId: subscription.agentId,
+  connection: subscription.connection,
+  type: REVIEW,
+  item: 'github:pr:101#7',
+  label: 'acme/widgets#7',
+  url: 'https://github.com/acme/widgets/pull/7',
+  actor: 'octocat',
+  occurredAt: new Date(at - 1000),
+  at: new Date(at),
+  expiresAt: new Date(at + 30 * DAY),
+});
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+}, DB_SETUP_TIMEOUT_MS);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+beforeEach(async () => {
+  await Promise.all(
+    [
+      'AgentEventLog',
+      'AgentEventSubscription',
+      'AgentEventConnection',
+      'ScheduleRun',
+      'AgentTriggerDelivery',
+    ].map((name) => mongoose.models[name]?.deleteMany({})),
+  );
+  subscriptions = createSubscriptions(mongoose);
+  connections = createConnections(mongoose);
+  log = createEventLogs(mongoose);
+  app = build();
+});
+
+describe('GET /subscriptions/:id/activity', () => {
+  it('lists what each event did, the latest first, with the run a queued one started', async () => {
+    const subscription = await subscribe();
+    const at = Date.parse('2026-12-01T12:00:00.000Z');
+    await log.decide([
+      { ...draft(subscription, 'evl_run', at), outcome: 'pending', mode: 'start' },
+      { ...draft(subscription, 'evl_skip', at + 1000), outcome: 'skipped', reason: 'bot' },
+    ]);
+    await log.settle([{ key: 'evl_run', outcome: 'queued', delivery: 'dlv_run' }]);
+    await mongoose.connection.collection('scheduleruns').insertOne({
+      kind: 'subscription',
+      subject: subscription.id,
+      deliveryKey: 'dlv_run',
+      user: new mongoose.Types.ObjectId(OWNER),
+      status: 'success',
+      scheduledFor: new Date(at),
+      firedAt: new Date(at),
+      conversationId: 'convo_1',
+    });
+
+    const response = await request(app).get(`/subscriptions/${subscription.id}/activity`);
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      activity: [
+        expect.objectContaining({
+          id: 'evl_skip',
+          outcome: 'skipped',
+          reason: 'bot',
+          label: 'acme/widgets#7',
+          actor: 'octocat',
+        }),
+        expect.objectContaining({
+          id: 'evl_run',
+          outcome: 'queued',
+          mode: 'start',
+          run: { status: 'success', conversationId: 'convo_1' },
+        }),
+      ],
+    });
+    expect(response.body.activity[1]).not.toHaveProperty('delivery');
+  });
+
+  it('pages back from where the last page ended', async () => {
+    const subscription = await subscribe();
+    const at = Date.parse('2026-12-01T12:00:00.000Z');
+    await log.decide(
+      Array.from({ length: 23 }, (_, i) => ({
+        ...draft(subscription, `evl_${i}`, at + i * 1000),
+        outcome: 'skipped' as const,
+        reason: 'off',
+      })),
+    );
+    const first = await request(app).get(`/subscriptions/${subscription.id}/activity`);
+    expect(first.body.activity).toHaveLength(20);
+    expect(first.body.next).toBe(`${new Date(at + 3000).toISOString()}~evl_3`);
+    const second = await request(app).get(
+      `/subscriptions/${subscription.id}/activity?before=${encodeURIComponent(first.body.next)}`,
+    );
+    expect(second.body.activity.map((entry: { id: string }) => entry.id)).toEqual([
+      'evl_2',
+      'evl_1',
+      'evl_0',
+    ]);
+    expect(second.body).not.toHaveProperty('next');
+  });
+
+  it('shows a gathered event with the run of the turn it was gathered into', async () => {
+    const subscription = await subscribe();
+    const at = Date.parse('2026-12-01T12:00:00.000Z');
+    await log.decide([
+      { ...draft(subscription, 'evl_root', at), outcome: 'pending', mode: 'start' },
+      { ...draft(subscription, 'evl_member', at + 500), outcome: 'pending', mode: 'start' },
+    ]);
+    await log.settle([
+      { key: 'evl_root', outcome: 'queued', delivery: 'dlv_root' },
+      { key: 'evl_member', outcome: 'queued', delivery: 'dlv_member' },
+    ]);
+    const deliveries = mongoose.connection.collection('agenttriggerdeliveries');
+    const { insertedId } = await deliveries.insertOne({ deliveryKey: 'dlv_root' });
+    await deliveries.insertOne({ deliveryKey: 'dlv_member', batchRootId: insertedId });
+    await mongoose.connection.collection('scheduleruns').insertOne({
+      kind: 'subscription',
+      subject: subscription.id,
+      deliveryKey: 'dlv_root',
+      user: new mongoose.Types.ObjectId(OWNER),
+      status: 'success',
+      scheduledFor: new Date(at),
+      firedAt: new Date(at),
+      conversationId: 'convo_gathered',
+    });
+    const response = await request(app).get(`/subscriptions/${subscription.id}/activity`);
+    expect(
+      response.body.activity.map((entry: { id: string; run?: { conversationId?: string } }) => [
+        entry.id,
+        entry.run?.conversationId,
+      ]),
+    ).toEqual([
+      ['evl_member', 'convo_gathered'],
+      ['evl_root', 'convo_gathered'],
+    ]);
+  });
+
+  it("answers another owner's subscription as missing, and a bad page start as invalid", async () => {
+    const subscription = await subscribe();
+    const other = await request(app)
+      .get(`/subscriptions/${subscription.id}/activity`)
+      .set('x-user', OTHER);
+    expect(other.status).toBe(404);
+    expect(other.body).toEqual({ code: 'subscription_not_found' });
+    for (const before of ['soon', '2026-12-01T12:00:00.000Z', '2026-12-01T12:00:00.000Z~x~y']) {
+      const bad = await request(app).get(
+        `/subscriptions/${subscription.id}/activity?before=${encodeURIComponent(before)}`,
+      );
+      expect(bad.status).toBe(400);
+    }
+  });
+
+  it('removes what its events did with the subscription', async () => {
+    const subscription = await subscribe();
+    const kept = await subscribe();
+    const at = Date.parse('2026-12-01T12:00:00.000Z');
+    await log.decide([
+      { ...draft(subscription, 'evl_gone', at), outcome: 'skipped', reason: 'bot' },
+      { ...draft(kept, 'evl_kept', at), outcome: 'skipped', reason: 'bot' },
+    ]);
+    expect((await request(app).delete(`/subscriptions/${subscription.id}`)).status).toBe(204);
+    const left = await mongoose.models.AgentEventLog.find({}).lean<Array<{ key: string }>>();
+    expect(left.map((row) => row.key)).toEqual(['evl_kept']);
+  });
+
+  it('reads as empty where the deployment keeps no log', async () => {
+    const subscription = await subscribe();
+    const response = await request(build(false)).get(`/subscriptions/${subscription.id}/activity`);
+    expect(response.body).toEqual({ activity: [] });
+  });
+});
+
+describe('POST /subscriptions/:id/test', () => {
+  it('runs a sample its filters accept through its rules, and runs nothing', async () => {
+    const subscription = await subscribe({
+      filters: { repositories: ['acme/widgets'], branches: ['main'] },
+      prompt: 'Review {{repo}}.',
+    });
+    const response = await request(app)
+      .post(`/subscriptions/${subscription.id}/test`)
+      .send({ type: REVIEW });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      sample: { type: REVIEW, label: 'acme/widgets#1', actor: 'sample-user' },
+      matched: true,
+      actorChecked: false,
+      input: 'Review acme/widgets.',
+      target: 'new',
+    });
+    expect(await mongoose.models.AgentTriggerDelivery?.countDocuments({})).toBeFalsy();
+  });
+
+  it('accepts a repository filter given by numeric id', async () => {
+    const subscription = await subscribe({ filters: { repositories: ['12345'] } });
+    const response = await request(app)
+      .post(`/subscriptions/${subscription.id}/test`)
+      .send({ type: REVIEW });
+    expect(response.body).toMatchObject({ matched: true });
+  });
+
+  it('says which rule turns the sample away', async () => {
+    const subscription = await subscribe({ enabled: false, actors: 'any' });
+    const response = await request(app)
+      .post(`/subscriptions/${subscription.id}/test`)
+      .send({ type: SUITE });
+    expect(response.body).toMatchObject({ matched: false, reason: 'off', actorChecked: true });
+  });
+
+  it('refuses an event type the subscription does not listen for', async () => {
+    const subscription = await subscribe();
+    for (const type of ['github.issue_comment.created', 'nonsense', 42]) {
+      const response = await request(app)
+        .post(`/subscriptions/${subscription.id}/test`)
+        .send({ type });
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ code: 'subscription_invalid' });
+    }
+  });
+});

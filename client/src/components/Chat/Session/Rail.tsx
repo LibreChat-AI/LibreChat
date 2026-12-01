@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef } from 'react';
-import { useAtomValue } from 'jotai';
 import { Square, X } from 'lucide-react';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { getToolDisplayLabel, isDocumentId } from '@librechat/chat';
 import { Button, IconButton, TooltipAnchor, useFocusTrap } from '@librechat/client';
 import {
@@ -20,6 +20,7 @@ import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { visitTaskTarget } from '../BackgroundTasks/jump';
 import { useForegroundIdentity } from './foreground';
 import Section from '../BackgroundTasks/Section';
+import { sessionWorkspaceSlot } from './state';
 import { SESSION_RAIL_ID } from './state';
 import { useLocalize } from '~/hooks';
 import SessionRow from './Row';
@@ -98,6 +99,17 @@ export default function SessionRail({
   const setRoot = useCallback((element: HTMLElement | null) => {
     rootRef.current = element;
   }, []);
+  const setWorkspaceSlot = useSetAtom(sessionWorkspaceSlot);
+  const workspaceSlot = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element != null) {
+        setWorkspaceSlot({ id: conversationId, element, sheet });
+        return;
+      }
+      setWorkspaceSlot((current) => (current?.id === conversationId ? null : current));
+    },
+    [conversationId, setWorkspaceSlot, sheet],
+  );
   const closeRef = useRef<HTMLButtonElement>(null);
   const parent = useParentSubagents();
   const openSubagentPanel = useOpenSubagentPanel();
@@ -313,6 +325,7 @@ export default function SessionRail({
             {localize('com_ui_background_tasks_stop_failed')}
           </p>
         )}
+        <div ref={workspaceSlot} className="peer empty:hidden" />
         {subagents.length > 0 && (
           <Section
             dense
@@ -349,7 +362,7 @@ export default function SessionRail({
         )}
         <Files view={files} />
         {rows.length === 0 && files.rows.length === 0 && !view.loadFailed && !view.incomplete && (
-          <p className="text-text-secondary px-2 pt-1 text-sm">
+          <p className="text-text-secondary px-2 pt-1 text-sm peer-not-empty:hidden">
             {localize('com_ui_session_empty')}
           </p>
         )}

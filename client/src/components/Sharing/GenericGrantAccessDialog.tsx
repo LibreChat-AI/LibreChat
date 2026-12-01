@@ -46,6 +46,7 @@ export default function GenericGrantAccessDialog({
   disabled = false,
   buttonClassName,
   compact = false,
+  canSharePublic: sharePublic,
   children,
   open,
   onOpenChange,
@@ -60,6 +61,11 @@ export default function GenericGrantAccessDialog({
   buttonClassName?: string;
   /** Draws the trigger as one of a bar's quiet icon actions, keeping its count. */
   compact?: boolean;
+  /**
+   * Lets the caller share with everyone where no role permission says so: a resource whose
+   * sharing is held by a system capability (an event connection, by `manage:events`).
+   */
+  canSharePublic?: boolean;
   children?: React.ReactNode;
   /** Opens the dialog from elsewhere, such as a menu item, instead of its own trigger. */
   open?: boolean;
@@ -77,7 +83,8 @@ export default function GenericGrantAccessDialog({
   const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const peopleSectionId = React.useId();
   const ownerErrorId = React.useId();
-  const canSharePublic = useCanSharePublic(resourceType);
+  const roleSharesPublic = useCanSharePublic(resourceType);
+  const canSharePublic = roleSharesPublic || sharePublic === true;
   const canEditAgentInsights =
     resourceType === ResourceType.AGENT && user?.role === SystemRoles.ADMIN;
   const { hasPeoplePickerAccess, peoplePickerTypeFilter } = usePeoplePickerPermissions();

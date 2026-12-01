@@ -2516,8 +2516,26 @@ export const agentsEndpointSchema = baseEndpointSchema
               listed: z.number().int().min(1).max(100).optional(),
             })
             .optional(),
+          /** Conditions a subscription may set on the events it acts on. Each default is used
+           *  when unset. */
+          conditions: z
+            .object({
+              /** The most conditions one subscription may hold; at most 50. Default 20. */
+              maxRules: z.number().int().min(1).max(50).optional(),
+            })
+            .optional(),
           /** How agents may follow a pull request from a conversation. Each default is used when
            *  unset. */
+          /** The record of what each event did for each subscription: matched, skipped and why,
+           *  queued, or already handled. Its owner reads it as the subscription's activity. */
+          log: z
+            .object({
+              /** Days an entry is kept before the server removes it. Default 30. */
+              retentionDays: z.number().int().min(1).max(365).optional(),
+              /** Entries one read of a subscription's activity returns. Default 20. */
+              pageSize: z.number().int().min(1).max(100).optional(),
+            })
+            .optional(),
           watch: z
             .object({
               /** Most pull requests one conversation may follow at once. Default 5. */
@@ -2655,6 +2673,15 @@ export const agentsEndpointSchema = baseEndpointSchema
            *  check is never reused, and a call that finds the owner's sign-in rejected drops it.
            *  Default 300. */
           readyTtlSeconds: z.number().int().min(0).max(3600).optional(),
+          /** Connections as shared credentials. `accessTtlSeconds` is how long an answer that a
+           *  subscription's owner may use its connection is reused when an event arrives; 0
+           *  checks every time. Only a yes is reused, and a failed check never is, so a
+           *  revoked share stops a subscription's runs within this long. Default 60. */
+          connections: z
+            .object({
+              accessTtlSeconds: z.number().int().min(0).max(3600).optional(),
+            })
+            .optional(),
         })
         .optional(),
       /** Header pull request chip: finds the pull request for the branch a conversation's code
@@ -4420,6 +4447,7 @@ export type TStartupConfig = {
   /** Manual context compaction, gated by the same `summarization.enabled`
    *  switch that governs the automatic detour. */
   compactionEnabled?: boolean;
+  queuedCompactionEnabled?: boolean;
   /** Conversation-owned code-environment decision protocol supported by the API.
    * Clients must not emit selection-less decisions unless this is advertised. */
   codeEnvironmentDecisionVersion?: typeof CODE_ENVIRONMENT_DECISION_VERSION;

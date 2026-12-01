@@ -202,6 +202,92 @@ test.describe('agent events that start runs', () => {
     await expect(events.getByTestId('event-card')).toBeFocused();
   });
 
+  test("the instructions' placeholders are filled in with the event's values, and a name nothing fills is left as written @scenario:event-placeholders-filled-in", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events fields');
+    undo.push(staged.cleanup);
+    /** The fake model answers with the token after the marker: the filled-in pull request. */
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      prompt: 'E2E_REPLY:{{repo}}#{{number}} by {{actor}} ({{review.state}}), see {{ticket}}.',
+    });
+    await allowTools(request, token, subscription.id);
+    expect((await listSubscriptions(request, token, staged.agent.id)).placeholders).toBe(true);
+    const conversations = await conversationIds(staged.userId);
+
+    const answer = await deliver(request, 'pull_request_review', review(51, 5101));
+    expect(answer.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
+    const started = (await conversationIds(staged.userId)).filter(
+      (id) => !conversations.includes(id),
+    )[0];
+
+    await page.goto(`/c/${encodeURIComponent(started)}`);
+    /** The fake model echoes the token after its marker, so the run itself was given the values. */
+    await expect(page.getByText(`E2E reply ${REPO}#51`, { exact: true })).toBeVisible();
+    /** The turn keeps the instructions the agent was given, folded in its event card: values
+     *  in, an unknown name as written. */
+    const card = page.getByTestId('event-turn');
+    await card.getByRole('button', { name: 'Instructions sent to the agent' }).click();
+    await expect(
+      card.getByText(
+        `E2E_REPLY:${REPO}#51 by example-reviewer (changes_requested), see {{ticket}}.`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+  });
+
+  test('a condition lets the event that meets it start a run and skips the one that does not @scenario:event-condition-skips-unmatched', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events condition');
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      when: { match: 'all', rules: [{ field: 'labels', op: 'contains', value: 'needs-agent' }] },
+    });
+    expect(subscription.when?.rules).toHaveLength(1);
+    await allowTools(request, token, subscription.id);
+    const before = await conversationIds(staged.userId);
+
+    /** The fixture pull request carries `needs-agent`, so its review starts a run. */
+    const ran = await deliver(request, 'pull_request_review', review(45, 4501));
+    expect(ran.body).toMatchObject({ code: 'routed', enqueued: 1 });
+
+    /** The same review on a pull request with no labels meets no condition: skipped, not queued. */
+    const plain = review(46, 4601);
+    const bare = {
+      ...plain,
+      pull_request: { ...(plain.pull_request as Record<string, unknown>), labels: [] },
+    } as typeof plain;
+    const skipped = await deliver(request, 'pull_request_review', bare);
+    expect(skipped.body).toMatchObject({ code: 'routed', enqueued: 0, skipped: { condition: 1 } });
+
+    await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
+    expect(await conversationIds(staged.userId)).toHaveLength(before.length + 1);
+    const region = await openEvents(page, staged.agent.name);
+    await expect(region.getByTestId('event-conditions')).toHaveText(
+      'Runs only when its condition holds',
+    );
+  });
+
   test('the subscription card shows the last run, and why an event did not start one @scenario:event-card-shows-last-run-and-refusal', async ({
     page,
     request,
@@ -254,5 +340,49 @@ test.describe('agent events that start runs', () => {
         'The subscription was off or changed, or its tool access no longer matched it.',
       ),
     ).toBeVisible();
+  });
+
+  test("a pull request's review and its checks share one new chat when runs are grouped by pull request @scenario:events-grouped-by-item-share-one-chat", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(240_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events grouped');
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+      group: { by: 'item' },
+    });
+    await allowTools(request, token, subscription.id);
+    const item = `${REPO}#70`;
+    const before = await conversationIds(staged.userId);
+
+    /** The review starts a chat, which then follows the pull request for the subscription. */
+    const reviewed = await deliver(request, 'pull_request_review', review(70, 7001));
+    expect(reviewed.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: {} });
+    await expect
+      .poll(async () => (await conversationIds(staged.userId)).length, { timeout: 60_000 })
+      .toBe(before.length + 1);
+    const [started] = (await conversationIds(staged.userId)).filter((id) => !before.includes(id));
+
+    /** The checks finishing on it: a second turn in that chat, not a second chat. */
+    const checked = await deliver(request, 'check_suite', checks(70, 7002));
+    expect(checked.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: {} });
+    await drained(subscription.id);
+    await expect
+      .poll(() => thread(started), { timeout: 90_000, intervals: [250, 500, 1000] })
+      .toEqual({ count: 4, settled: true });
+    expect(await conversationIds(staged.userId)).toHaveLength(before.length + 1);
+
+    await page.goto(`/c/${encodeURIComponent(started)}`);
+    await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(2);
+    await expect(
+      page.getByRole('list', { name: 'Pull requests this conversation follows' }),
+    ).toContainText(`Watching ${item}`);
   });
 });

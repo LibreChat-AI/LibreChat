@@ -2,6 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import {
   logger,
   tenantStorage,
@@ -81,13 +82,22 @@ const watching = (connection: string, conversationId: string, user = OWNER, now 
     ),
   );
 
-function build(user: Partial<IUser> | null = { id: OWNER, role: 'OPS', tenantId: TENANT }) {
+function build(
+  user: Partial<IUser> | null = { id: OWNER, role: 'OPS', tenantId: TENANT },
+  eventsUse?: boolean,
+) {
   const handlers = createSetupHandlers({
     has,
     connections,
     subscriptions,
     watches,
     now: () => NOW,
+    ...(eventsUse != null && {
+      getRoleByName: async () =>
+        ({
+          permissions: { [PermissionTypes.AGENT_EVENTS]: { [Permissions.USE]: eventsUse } },
+        }) as never,
+    }),
   });
   const app = express();
   app.use((req: Request, _res: Response, next: NextFunction) => {
@@ -100,6 +110,11 @@ function build(user: Partial<IUser> | null = { id: OWNER, role: 'OPS', tenantId:
   const as = (handler: unknown) => handler as express.RequestHandler;
   app.get('/access', as(handlers.access));
   app.get('/connections/:id/usage', as(handlers.usage));
+  app.get(
+    '/listed',
+    as(handlers.listable),
+    as((_req: Request, res: Response) => res.json({ listed: true })),
+  );
   return app;
 }
 
@@ -126,12 +141,12 @@ beforeEach(async () => {
 
 describe('access', () => {
   it.each([
-    ['no event grant', [], { read: false, manage: false }],
-    ['the read grant', [SystemCapabilities.READ_EVENTS], { read: true, manage: false }],
+    ['no event grant', [], { read: false, manage: false, use: false }],
+    ['the read grant', [SystemCapabilities.READ_EVENTS], { read: true, manage: false, use: false }],
     [
       'both grants',
       [SystemCapabilities.READ_EVENTS, SystemCapabilities.MANAGE_EVENTS],
-      { read: true, manage: true },
+      { read: true, manage: true, use: false },
     ],
   ])('reports %s as the grant check answers it', async (_name, grants, expected) => {
     held = new Set(grants);
@@ -254,5 +269,24 @@ describe('usage', () => {
     expect(JSON.stringify(error.mock.calls)).not.toContain('secret');
     count.mockRestore();
     error.mockRestore();
+  });
+});
+
+describe('who may list connections', () => {
+  it('lets the agent events permission list without a grant, and says so', async () => {
+    const app = build(undefined, true);
+    expect((await request(app).get('/access')).body).toEqual({
+      read: false,
+      manage: false,
+      use: true,
+    });
+    expect((await request(app).get('/listed')).body).toEqual({ listed: true });
+  });
+
+  it('lets the read grant list, and refuses someone with neither', async () => {
+    expect((await request(build(undefined, false)).get('/listed')).status).toBe(403);
+    held.add(SystemCapabilities.READ_EVENTS);
+    expect((await request(build(undefined, false)).get('/listed')).status).toBe(200);
+    expect((await request(build(null)).get('/listed')).status).toBe(401);
   });
 });

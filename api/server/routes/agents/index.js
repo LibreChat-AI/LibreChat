@@ -3,6 +3,7 @@ const {
   reportLocatorTraversalFailure,
   isEnabled,
   GenerationJobManager,
+  handleQueuedCompactionRequest,
   createBackgroundChildAbortGuard,
   TERMINAL_PUBLICATION_RECONNECT_ERROR,
   hasPersistableAbortContent,
@@ -1150,6 +1151,20 @@ if (isEnabled(LIMIT_MESSAGE_IP)) {
 if (isEnabled(LIMIT_MESSAGE_USER)) {
   steerLimiters.push(messageUserLimiter);
 }
+router.post(
+  '/chat/compact',
+  chatConfigMiddleware,
+  requireTermsAcceptance,
+  ...steerLimiters,
+  (req, res) =>
+    handleQueuedCompactionRequest(
+      req,
+      res,
+      GenerationJobManager.getJobStore(),
+      SteerController.createAgentAccessCheck(req),
+    ),
+);
+
 router.post(
   '/chat/steer',
   chatConfigMiddleware,

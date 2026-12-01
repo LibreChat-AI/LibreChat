@@ -1,6 +1,8 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
+import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query';
 import type {
+  SubscriptionTestResult,
+  EventActivityPage,
   EventSourceCreateRequest,
   ConnectionBindRequest,
   DeadLetterParams,
@@ -77,6 +79,43 @@ export function useEventActors(agentId?: string): readonly SubscriptionActors[] 
 }
 
 /**
+ * Whether this deployment fills in `{{field}}` placeholders in a subscription's instructions,
+ * read from the same answer as the list. False until that answer is in, and from a server that
+ * does not say: it keeps the braces as written.
+ */
+export function useEventPlaceholders(agentId?: string): boolean {
+  const { data } = useQuery<SubscriptionsResponse, unknown, boolean>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.placeholders === true,
+    },
+  );
+  return data === true;
+}
+
+/**
+ * The most conditions one subscription may hold on this deployment, read from the same answer
+ * as the list. Undefined until that answer is in, and from a server that does not say.
+ */
+export function useEventRuleLimit(agentId?: string): number | undefined {
+  const { data } = useQuery<SubscriptionsResponse, unknown, number | undefined>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.rules,
+    },
+  );
+  return data;
+}
+
+/**
  * The latest runs of one subscription, the latest first. Read again whenever a card mounts and
  * on window focus: a run starts and ends on the server, so a cached answer may be a run behind.
  */
@@ -89,12 +128,41 @@ export function useEventRuns(id: string, limit = 1) {
 }
 
 /**
+ * What one subscription's events did, the latest first, page by page. Read again on mount and
+ * on window focus, as the runs are: an event arrives and a run moves on on the server.
+ */
+export function useEventActivity(id: string, enabled = true) {
+  return useInfiniteQuery<EventActivityPage>(
+    [QueryKeys.agentEventSubscriptionActivity, id],
+    ({ pageParam }) =>
+      dataService.getAgentEventSubscriptionActivity(id, pageParam as string | undefined),
+    {
+      enabled,
+      retry: false,
+      refetchOnWindowFocus: true,
+      refetchOnMount: 'always',
+      getNextPageParam: (last) => last.next,
+    },
+  );
+}
+
+/** Runs a sample of one event type through a subscription's rules; nothing is started. */
+export function useEventTest(id: string) {
+  return useMutation<SubscriptionTestResult, unknown, string>(
+    [MutationKeys.testAgentEventSubscription, id],
+    (type) => dataService.testAgentEventSubscription(id, { type }),
+  );
+}
+
+/**
  * Marks every subscription's runs as out of date, so the cards on screen read theirs again and
  * the rest read on their next mount. Called where the client learns a run moved on: a turn the
  * server started was found or drawn, or a turn settled. Costs no request while no card shows.
  */
 export function staleEventRuns(queryClient: QueryClient): void {
   void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionRuns]);
+  // An open activity list shows the same runs, so it reads them again too.
+  void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionActivity]);
 }
 
 /** The connections of the caller's tenant a subscription can listen to. */

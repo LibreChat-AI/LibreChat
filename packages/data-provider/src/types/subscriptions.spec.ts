@@ -52,8 +52,26 @@ describe('subscriptionCreateSchema', () => {
       window: { ms: 60_000 },
       enabled: false,
       watch: true,
+      group: { by: 'repository', only: true },
     };
     expect(subscriptionCreateSchema.parse(full)).toEqual(full);
+  });
+
+  it('leaves the grouping to the provider when a create does not say, and knows each one', () => {
+    expect(subscriptionCreateSchema.parse(base).group).toBeUndefined();
+    for (const by of ['item', 'event', 'repository', 'single']) {
+      expect(accepts({ ...base, group: { by } })).toBe(true);
+    }
+    expect(accepts({ ...base, group: { by: 'branch' } })).toBe(false);
+    expect(accepts({ ...base, group: { only: true } })).toBe(false);
+    expect(accepts({ ...base, group: { by: 'item', key: '{{repo}}' } })).toBe(false);
+  });
+
+  it('offers each provider only the groupings its events name a key for, the default first', () => {
+    expect(SUBSCRIPTION_SHAPES.github.groups).toEqual(['item', 'event', 'repository', 'single']);
+    expect(SUBSCRIPTION_SHAPES.linear.groups?.[0]).toBe('item');
+    // A webhook delivery is about no item and in no repository.
+    expect(SUBSCRIPTION_SHAPES.webhook.groups).toEqual(['event', 'single']);
   });
 
   it('trims text and drops repeated entries', () => {
@@ -146,6 +164,27 @@ describe('subscriptionCreateSchema', () => {
   });
 });
 
+describe('conditions on a subscription', () => {
+  const when = {
+    match: 'all',
+    rules: [{ field: 'labels', op: 'contains', value: 'needs-agent' }],
+  } as const;
+
+  it('stores conditions given on create, and leaves them out when none are given', () => {
+    expect(subscriptionCreateSchema.parse({ ...base, when }).when).toEqual(when);
+    expect(subscriptionCreateSchema.parse(base)).not.toHaveProperty('when');
+    expect(accepts({ ...base, when: { match: 'all', rules: [{ field: 'nope', op: 'is' }] } })).toBe(
+      false,
+    );
+  });
+
+  it('replaces or clears them on an edit', () => {
+    expect(subscriptionUpdateSchema.parse({ when })).toEqual({ when });
+    expect(subscriptionUpdateSchema.parse({ when: null })).toEqual({ when: null });
+    expect(edits({ when: { match: 'all', rules: [] } })).toBe(false);
+  });
+});
+
 describe('teams and states', () => {
   it('accepts teams and states as filter dimensions, each a list of names', () => {
     expect(accepts({ ...base, filters: { teams: ['ENG'], states: ['In Review'] } })).toBe(true);
@@ -163,10 +202,13 @@ describe('subscriptionUpdateSchema', () => {
   });
 
   it('clears a field that may be left out, and only such a field', () => {
-    expect(subscriptionUpdateSchema.parse({ filters: null, cap: null, window: null })).toEqual({
+    expect(
+      subscriptionUpdateSchema.parse({ filters: null, cap: null, window: null, group: null }),
+    ).toEqual({
       filters: null,
       cap: null,
       window: null,
+      group: null,
     });
     expect(edits({ prompt: null })).toBe(false);
     expect(edits({ events: null })).toBe(false);
@@ -300,20 +342,24 @@ describe('what each provider lets a subscription set', () => {
   it("keeps a webhook source's subscription to the sender's types, anyone, and nothing else", () => {
     expect(SUBSCRIPTION_SHAPES.webhook).toEqual({
       filters: ['types'],
+      groups: ['event', 'single'],
       actors: ['any'],
       bots: false,
       window: false,
       watch: false,
+      conditions: true,
     });
   });
 
   it('filters a Linear subscription on teams, labels and states, and lets in full members or anyone', () => {
     expect(SUBSCRIPTION_SHAPES.linear).toEqual({
       filters: ['teams', 'labels', 'states'],
+      groups: ['item', 'event', 'repository', 'single'],
       actors: ['write', 'any'],
       bots: true,
       window: false,
       watch: false,
+      conditions: true,
     });
     expect(SUBSCRIPTION_SHAPES.github.filters).not.toContain('teams');
     expect(SUBSCRIPTION_SHAPES.github.filters).not.toContain('states');

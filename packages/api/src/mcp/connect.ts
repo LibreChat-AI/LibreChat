@@ -28,6 +28,7 @@ export interface MCPReinitializeDependencies {
   getOAuthFlowId: (userId: string, serverName: string) => string;
   getMCPManager: () => {
     disconnectUserConnection: (userId: string, serverName: string) => Promise<void>;
+    beginCatalogRefresh: (userId: string, serverName: string) => () => void;
   };
   getMCPServersRegistry: () => Pick<MCPServersRegistry, 'getServerConfig' | 'recoverServerConfig'>;
   resolveConfigServers: (
@@ -89,6 +90,7 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
     const abort = () => controller.abort();
     const isClosed = () => controller.signal.aborted || res.destroyed || res.writableEnded;
     res.once('close', abort);
+    let releaseRefresh: (() => void) | undefined;
     try {
       if (isClosed()) return;
       const { serverName } = req.params;
@@ -120,6 +122,9 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
         return;
       }
 
+      /** Held until the new connection has republished its catalog, so a catalog read on this
+       *  process waits for it instead of opening a connection of its own. */
+      releaseRefresh = mcpManager.beginCatalogRefresh(user.id, serverName);
       let authorizationGeneration: string | undefined;
       try {
         authorizationGeneration = await invalidateCachedTools({ userId: user.id, serverName });
@@ -244,6 +249,7 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
       logger.error('[MCP Reinitialize] Unexpected error', getSafeErrorMetadata(error));
       res.status(500).json({ error: 'Internal server error' });
     } finally {
+      releaseRefresh?.();
       res.off('close', abort);
     }
   };

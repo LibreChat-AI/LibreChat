@@ -111,6 +111,11 @@ describe('admin event routes', () => {
       fetch: mockFetch,
       recordAuditEntry: mockRecordAuditEntry,
       auditFailClosed: true,
+      sharing: {
+        welcome: expect.any(Function),
+        forget: expect.any(Function),
+        describe: expect.any(Function),
+      },
     });
     mockGetAppConfig.mockResolvedValue({ endpoints: {} });
     await expect(getAppConfig()).resolves.toEqual({ endpoints: {} });

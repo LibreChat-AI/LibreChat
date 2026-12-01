@@ -1,11 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { webhookSecretSchema, connectionNameSchema } from 'librechat-data-provider';
+import {
+  ResourceType,
+  PrincipalType,
+  PermissionBits,
+  webhookSecretSchema,
+  connectionNameSchema,
+} from 'librechat-data-provider';
 import type { Connection, ConnectionStatus } from 'librechat-data-provider';
 import type { ConnectionRecord, SealedSecret, StoredCredentials } from '~/models/connection';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventConnectionModel } from '~/models/connection';
 import { createChannelIndexGate } from './channelIndexes';
+import { createAclEntryModel } from '~/models/aclEntry';
+import { permissionBitSupersets } from './aclEntry';
 import { decryptV3, encryptV3 } from '~/crypto';
 
 const DUPLICATE_KEY = 11000;
@@ -122,6 +130,27 @@ export type Connections = {
   get: (id: string) => Promise<Connection | null>;
   /** The caller's connections, newest first. */
   list: () => Promise<Connection[]>;
+  /**
+   * Every tenant's connections never given an owner yet, with who made each: those bound
+   * before connections were shared credentials, or by a replica on an earlier release. It
+   * reads across tenants, for the migration that adopts them. Adoption is the connection's own
+   * mark, not its ACL, so one whose owner is deleted later is not adopted, and shared, again.
+   */
+  unowned: (
+    resourceIds?: string[],
+  ) => Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>>;
+  /**
+   * Claims a connection's adoption: true for the one caller that marks it, false when it was
+   * marked already. Only the claimant writes its first grants, so a slower replica can never
+   * write them over a share narrowed since.
+   */
+  claim: (resourceId: string) => Promise<boolean>;
+  /** Completes a claim once its grants are written: the connection is adopted for good. */
+  adopted: (resourceId: string) => Promise<void>;
+  /** Takes back a claim whose grants could not be written, so it is adopted again later. */
+  release: (resourceId: string) => Promise<void>;
+  /** The user each connection's current owner ACL entry names, by resource id, where one does. */
+  owners: (resourceIds: string[]) => Promise<Map<string, string>>;
   /**
    * The connection a ref names, whichever tenant holds it, or `null` when none does. This
    * is how a delivery's tenant is found, so it is for trusted callers only: an id taken from
@@ -251,10 +280,14 @@ function view(row: ConnectionRecord): Connection {
     ...(row.name != null && { name: row.name }),
     status: row.status,
     createdBy: row.createdBy,
+    resourceId: String((row as ConnectionRecord & { _id: unknown })._id),
   };
 }
 
 const found = (row: ConnectionRecord | null): Connection | null => (row == null ? null : view(row));
+
+/** How long a replica's claim on adopting a connection holds before another may take it. */
+const ADOPTION_LEASE_MS = 5 * 60 * 1000;
 
 export function createConnections(mongoose: typeof import('mongoose')): Connections {
   const Model = createAgentEventConnectionModel(mongoose);
@@ -304,6 +337,89 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
   async function list(): Promise<Connection[]> {
     const rows = await Model.find(mine()).sort({ createdAt: -1 }).lean<ConnectionRecord[]>();
     return rows.map(view);
+  }
+
+  async function unowned(
+    resourceIds?: string[],
+  ): Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>> {
+    if (resourceIds?.length === 0) return [];
+    return runAsSystem(async () => {
+      const filter = {
+        ...unclaimed(),
+        ...(resourceIds && { _id: { $in: resourceIds } }),
+      };
+      const rows = await Model.find(filter, { _id: 1, createdBy: 1, tenantId: 1 }).lean<
+        Array<{ _id: unknown; createdBy: string; tenantId?: string | null }>
+      >();
+      return rows.map((row) => ({
+        resourceId: String(row._id),
+        createdBy: row.createdBy,
+        ...(row.tenantId != null && { tenantId: row.tenantId }),
+      }));
+    });
+  }
+
+  /**
+   * Not adopted, and not being adopted: never claimed, or claimed longer ago than the lease, as
+   * a replica that stopped between its claim and its grants leaves it.
+   */
+  const unclaimed = () => ({
+    adoptedAt: { $exists: false },
+    $or: [
+      { adoptingAt: { $exists: false } },
+      { adoptingAt: { $lt: new Date(Date.now() - ADOPTION_LEASE_MS) } },
+    ],
+  });
+
+  async function claim(resourceId: string): Promise<boolean> {
+    const claimed = await runAsSystem(async () =>
+      Model.findOneAndUpdate(
+        { _id: resourceId, ...unclaimed() },
+        { $set: { adoptingAt: new Date() } },
+        { projection: { _id: 1 } },
+      ).lean(),
+    );
+    return claimed != null;
+  }
+
+  async function adopted(resourceId: string): Promise<void> {
+    await runAsSystem(async () =>
+      Model.updateOne(
+        { _id: resourceId },
+        { $set: { adoptedAt: new Date() }, $unset: { adoptingAt: 1 } },
+      ),
+    );
+  }
+
+  async function release(resourceId: string): Promise<void> {
+    await runAsSystem(async () =>
+      Model.updateOne(
+        { _id: resourceId, adoptedAt: { $exists: false } },
+        { $unset: { adoptingAt: 1 } },
+      ),
+    );
+  }
+
+  async function owners(resourceIds: string[]): Promise<Map<string, string>> {
+    if (resourceIds.length === 0) return new Map();
+    const entries = await createAclEntryModel(mongoose)
+      .find(
+        {
+          resourceType: ResourceType.EVENT_CONNECTION,
+          resourceId: { $in: resourceIds },
+          principalType: PrincipalType.USER,
+          permBits: { $in: permissionBitSupersets(PermissionBits.SHARE) },
+        },
+        { resourceId: 1, principalId: 1 },
+      )
+      .sort({ grantedAt: 1 })
+      .lean<Array<{ resourceId: unknown; principalId: unknown }>>();
+    const found = new Map<string, string>();
+    for (const entry of entries) {
+      const id = String(entry.resourceId);
+      if (!found.has(id)) found.set(id, String(entry.principalId));
+    }
+    return found;
   }
 
   async function resolve(ref: ConnectionRef): Promise<Connection | null> {
@@ -595,6 +711,11 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     bind,
     get,
     list,
+    unowned,
+    claim,
+    adopted,
+    release,
+    owners,
     resolve,
     mark,
     remove,

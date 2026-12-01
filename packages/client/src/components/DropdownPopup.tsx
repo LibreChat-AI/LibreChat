@@ -282,7 +282,7 @@ const SubMenuItem: React.FC<{
         data-icon-motion={iconMotion}
         items={subItems}
         menuId={menuId}
-        gutter={14 * remScale}
+        gutter={(item.subMenuGutter ?? 14) * remScale}
         portal={true}
         hideAll={hideSubmenuAndParents}
         style={{ maxHeight: 'min(24rem, var(--popover-available-height, 24rem))' }}

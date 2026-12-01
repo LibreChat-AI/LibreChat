@@ -176,6 +176,12 @@ describe('create', () => {
     ],
     ['a filter dimension there is not', { filters: { owners: ['core'] } }, /filters/],
     ['an empty filter dimension', { filters: { labels: [] } }, /filters/],
+    [
+      'a condition on a field there is not',
+      { when: { match: 'all', rules: [{ field: 'payload.x', op: 'is', value: 'y' }] } },
+      /when/,
+    ],
+    ['conditions with no rule', { when: { match: 'all', rules: [] } }, /when/],
     ['a run cap below one', { cap: { perHour: 0 } }, /cap/],
     ['a run cap above the bound', { cap: { perHour: SUBSCRIPTION_CAP_MAX + 1 } }, /cap/],
     ['a negative window', { window: { ms: -1 } }, /window/],
@@ -218,6 +224,35 @@ describe('create', () => {
   });
 });
 
+describe('conditions', () => {
+  const when = {
+    match: 'any' as const,
+    rules: [
+      { field: 'labels' as const, op: 'contains' as const, value: 'needs-agent' },
+      { field: 'number' as const, op: 'gt' as const, value: 10 },
+    ],
+  };
+
+  it('stores them, returns them, and leaves a subscription without any as it was', async () => {
+    const created = await subscriptions.create(owner, draft({ when }));
+    expect(created.when).toEqual(when);
+    expect(await subscriptions.get(created.id)).toMatchObject({ when });
+    const plain = await subscriptions.create(owner, draft());
+    expect(plain).not.toHaveProperty('when');
+    expect((await stored()).find((row) => row.id === plain.id)).not.toHaveProperty('when');
+  });
+
+  it('replaces them on an edit, and clears them with null, moving the revision', async () => {
+    const created = await subscriptions.create(owner, draft({ when }));
+    const narrower = { match: 'all' as const, rules: [when.rules[0]] };
+    const replaced = await subscriptions.update(created.id, owner, { when: narrower });
+    expect(replaced.ok && replaced.value.when).toEqual(narrower);
+    const cleared = await subscriptions.update(created.id, owner, { when: null });
+    expect(cleared.ok && cleared.value).not.toHaveProperty('when');
+    expect(cleared.ok && cleared.value.revision).toBe(2);
+  });
+});
+
 describe('watch', () => {
   it('stores whether the agent may follow pull requests, reading a row without it as no', async () => {
     const allowed = await made(owner, { watch: true });
@@ -241,6 +276,36 @@ describe('watch', () => {
     const [row] = await stored();
     expect(row.revision).toBe(1);
     expect((row.grant as { scheduleRevision?: number } | undefined)?.scheduleRevision).toBe(1);
+  });
+});
+
+describe('group', () => {
+  it('stores how runs are grouped, and none for a subscription that does not say', async () => {
+    const grouped = await made(owner, { group: { by: 'item', only: true } });
+    expect(grouped.group).toEqual({ by: 'item', only: true });
+    expect((await read(grouped.id))?.group).toEqual({ by: 'item', only: true });
+    const plain = await made();
+    expect(plain.group).toBeUndefined();
+    expect('group' in ((await stored()).find((row) => row.id === plain.id) ?? {})).toBe(false);
+  });
+
+  it('lets the owner change the grouping, and clear it so each event has its own', async () => {
+    const subscription = await made(owner, { group: { by: 'item' } });
+    const moved = await edit(subscription.id, { group: { by: 'repository' } });
+    if (!moved.ok) throw new Error('expected the edit to apply');
+    expect(moved.value.group).toEqual({ by: 'repository' });
+    const cleared = await edit(subscription.id, { group: null });
+    if (!cleared.ok) throw new Error('expected the edit to apply');
+    expect(cleared.value.group).toBeUndefined();
+    expect(cleared.value.revision).toBe(2);
+  });
+
+  it('refuses a grouping by a key it does not know, written around the request schemas', async () => {
+    const row = { id: 'sub_1', user: owner, ...draft(), revision: 0 };
+    await expect(new Rows({ ...row, group: { by: 'item' } }).validate()).resolves.toBeUndefined();
+    await expect(new Rows({ ...row, group: { by: 'branch' } }).validate()).rejects.toThrow(
+      /\bgroup\b/,
+    );
   });
 });
 
@@ -563,6 +628,11 @@ describe('update', () => {
   it.each<[string, Record<string, unknown>, RegExp]>([
     ['no events', { events: [] }, /events/],
     ['a filter dimension there is not', { filters: { owners: ['core'] } }, /filters/],
+    [
+      'a condition whose op does not suit its field',
+      { when: { match: 'all', rules: [{ field: 'bot', op: 'contains', value: 'x' }] } },
+      /when/,
+    ],
     ['a run cap below one', { cap: { perHour: 0 } }, /cap/],
     ['a negative window', { window: { ms: -1 } }, /window/],
     [
