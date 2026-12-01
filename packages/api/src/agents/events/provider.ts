@@ -279,6 +279,8 @@ export type Credentials = Pick<Connections, 'credentials' | 'renew' | 'lapsing' 
 export interface Renewing {
   /** Installs whose access lapses before this time. */
   before: Date;
+  /** How long passes are apart, which a failed renewal's next try is timed by. */
+  intervalMs: number;
   /** Most installs renewed in this pass, soonest to lapse first. */
   limit: number;
 }

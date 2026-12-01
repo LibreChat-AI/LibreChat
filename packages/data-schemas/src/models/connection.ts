@@ -58,6 +58,8 @@ export interface StoredCredentials {
    * renewals to make, so one that keeps failing does not hold back the others.
    */
   retryAt?: Date;
+  /** Renewals in a row that failed since the tokens were last saved; it times the next try. */
+  failures?: number;
 }
 
 export function createAgentEventConnectionModel(
@@ -106,6 +108,7 @@ export function createAgentEventConnectionModel(
             scopes: { type: [String], default: undefined },
             user: String,
             retryAt: Date,
+            failures: { type: Number, min: 0 },
           },
           { _id: false },
         ),

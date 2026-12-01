@@ -282,6 +282,7 @@ describe('an install change in a Linear workspace', () => {
 });
 
 describe("renewing a Linear workspace's tokens", () => {
+  const INTERVAL = 900_000;
   let clock = SENT_AT;
   beforeEach(() => {
     clock = SENT_AT;
@@ -385,12 +386,78 @@ describe("renewing a Linear workspace's tokens", () => {
     expect((await connections.credentials({ id: other }))?.refresh).not.toBe(later);
   });
 
-  it('puts a refused renewal off until the next look ahead, so it does not take every pass', async () => {
+  it('skips a failing install on the next pass, so the one behind it is reached', async () => {
+    // The failing install lapses soonest, over three passes out, and takes the one place.
+    await connections.grant(connectionId, held({ expiresAt: new Date(SENT_AT + 3.5 * INTERVAL) }));
+    const next = `${REFRESH}_next`;
+    const other = await another(
+      'f3d2c1b0-0000-4000-8000-000000000002',
+      held({ refresh: next, expiresAt: new Date(SENT_AT + 3.8 * INTERVAL) }),
+    );
+    const host = linearHost({ refused: [REFRESH] });
+    const job = renewer(host, true, 1);
+    expect(await job.pass()).toMatchObject({ renewed: 0, failed: 1 });
+    clock += INTERVAL;
+    expect(await job.pass()).toMatchObject({ renewed: 1, failed: 0 });
+    expect(host.refreshed).toEqual([REFRESH, next]);
+    expect((await connections.credentials({ id: other }))?.refresh).not.toBe(next);
+  });
+
+  it('tries a failing install again on a pass before its token lapses', async () => {
+    await connections.grant(connectionId, held({ expiresAt: new Date(SENT_AT + 2.5 * INTERVAL) }));
     const host = linearHost({ refused: [REFRESH] });
     const job = renewer(host);
-    expect(await job.pass()).toMatchObject({ renewed: 0, failed: 1 });
-    // The next pass at the same time asks nothing for it; it comes back once its time has come.
-    expect(await job.pass()).toMatchObject({ renewed: 0, failed: 0 });
-    expect(host.fetch).toHaveBeenCalledTimes(1);
+    expect(await job.pass()).toMatchObject({ failed: 1 });
+    clock += INTERVAL;
+    expect(await job.pass()).toMatchObject({ failed: 0 });
+    clock += INTERVAL;
+    // Still half an interval before the token lapses.
+    expect(await job.pass()).toMatchObject({ failed: 1 });
+    expect(host.refreshed).toEqual([REFRESH, REFRESH]);
+  });
+
+  it('tries a token lapsing within one interval again at the very next pass', async () => {
+    await connections.grant(connectionId, held({ expiresAt: new Date(SENT_AT + 0.5 * INTERVAL) }));
+    const host = linearHost({ refused: [REFRESH] });
+    const job = renewer(host);
+    expect(await job.pass()).toMatchObject({ failed: 1 });
+    // A second pass at the same time asks nothing; the one an interval later asks again.
+    expect(await job.pass()).toMatchObject({ failed: 0 });
+    clock += INTERVAL;
+    expect(await job.pass()).toMatchObject({ failed: 1 });
+    expect(host.refreshed).toEqual([REFRESH, REFRESH]);
+  });
+});
+
+describe('when a failed renewal is tried again', () => {
+  const INTERVAL = 900_000;
+  const NOW = SENT_AT;
+  const far = new Date(NOW + 100 * INTERVAL);
+  let retryTime: typeof import('./source').retryTime;
+
+  beforeAll(async () => {
+    ({ retryTime } = await import('./source'));
+  });
+
+  it('waits two passes after the first failure and doubles the wait up to 32', () => {
+    const waits = [1, 2, 3, 4, 5, 6, 9].map(
+      (failures) => (retryTime(NOW, INTERVAL, failures, far).getTime() - NOW) / INTERVAL,
+    );
+    expect(waits).toEqual([2, 4, 8, 16, 32, 32, 32]);
+  });
+
+  it('ends the wait an interval before the token lapses', () => {
+    const lapses = new Date(NOW + 3 * INTERVAL);
+    expect(retryTime(NOW, INTERVAL, 2, lapses)).toEqual(new Date(NOW + 2 * INTERVAL));
+  });
+
+  it('asks at the next pass, not this one, for a token lapsing within the interval', () => {
+    const lapses = new Date(NOW + INTERVAL / 2);
+    expect(retryTime(NOW, INTERVAL, 1, lapses)).toEqual(new Date(NOW + 1));
+  });
+
+  it('keeps growing once the token has lapsed, since a renewal can still succeed', () => {
+    const lapsed = new Date(NOW - INTERVAL);
+    expect(retryTime(NOW, INTERVAL, 3, lapsed)).toEqual(new Date(NOW + 8 * INTERVAL));
   });
 });

@@ -9,6 +9,12 @@ import { ProviderError } from '../provider';
 
 /** How long the app's own user in a workspace is remembered; it changes only on reinstall. */
 const USER_TTL_MS = 300_000;
+/**
+ * The most a failed renewal's wait doubles, in passes: 2, 4, 8, 16, then 32 passes (8 hours at
+ * the default interval). Set by the interval, so a deployment that renews less often waits
+ * longer between tries of an install that keeps failing.
+ */
+const MOST_DOUBLINGS = 5;
 
 /**
  * Linear as a deployment with these settings can ask it. One application serves every tenant,
@@ -114,12 +120,34 @@ async function installState(
 }
 
 /**
+ * When a renewal that failed for the `failures`-th time in a row may be tried again. The wait
+ * starts at two passes and doubles with each failure, so an install that keeps failing skips
+ * the next pass and the ones behind it in the list are reached. While the access token has not
+ * lapsed, the wait ends no later than one interval before it does, so a pass still tries again
+ * before the token lapses; one lapsing within the interval is tried at the very next pass,
+ * though not again in a pass at the same moment as this one. Once the token has lapsed, the
+ * renewal can still succeed, and the wait only grows.
+ */
+export function retryTime(
+  now: number,
+  intervalMs: number,
+  failures: number,
+  expiresAt: Date,
+): Date {
+  const wait = intervalMs * 2 ** Math.min(failures, MOST_DOUBLINGS);
+  const lapses = expiresAt.getTime();
+  if (lapses <= now) {
+    return new Date(now + wait);
+  }
+  return new Date(Math.max(now + 1, Math.min(now + wait, lapses - intervalMs)));
+}
+
+/**
  * Refreshes the tokens of the workspaces whose access token lapses before the time asked about.
  * A refresh token works once, so a pass already under way in this process is joined rather
  * than started again, and a renewal is saved only while the stored refresh token is still the
- * one spent. A refusal or an outage puts that workspace off until the time the pass looked
- * ahead to, so one that keeps failing does not take a place in every pass and the others
- * further down the list are still reached. Only counts and codes are logged.
+ * one spent. A refusal or an outage puts that workspace off by `retryTime`. Only counts and
+ * codes are logged.
  */
 function renewing(app: LinearApp, store: Credentials, now: () => number) {
   let running: Promise<Renewal> | undefined;
@@ -150,16 +178,16 @@ function renewing(app: LinearApp, store: Credentials, now: () => number) {
     return saved.ok;
   }
 
-  async function pass({ before, limit }: Renewing): Promise<Renewal> {
+  async function pass({ before, intervalMs, limit }: Renewing): Promise<Renewal> {
     const lapsing = await store.lapsing('linear', before, limit, new Date(now()));
     const renewal: Renewal = { renewed: 0, failed: 0 };
-    for (const { id } of lapsing) {
+    for (const { id, expiresAt, failures } of lapsing) {
       if (await one(id)) {
         renewal.renewed += 1;
         continue;
       }
       renewal.failed += 1;
-      await store.defer(id, before);
+      await store.defer(id, retryTime(now(), intervalMs, failures + 1, expiresAt));
     }
     return renewal;
   }

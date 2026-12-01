@@ -184,6 +184,12 @@ describe('connections whose tokens lapse', () => {
     await linear('tenant-a', '55555555-2222-4333-8444-555555555555');
     const lapsing = await connections.lapsing('linear', at(13), 10);
     expect(lapsing.map((row) => row.id)).toEqual([ids[1], ids[2], ids[0]]);
+    expect(lapsing[0]).toEqual({
+      id: ids[1],
+      installation: '22222222-2222-4333-8444-555555555555',
+      expiresAt: at(10),
+      failures: 0,
+    });
     expect(await connections.lapsing('linear', at(13), 2)).toHaveLength(2);
     expect(await connections.lapsing('github', at(23), 10)).toEqual([]);
   });
@@ -239,13 +245,26 @@ describe('an install whose renewal failed', () => {
     expect(await listed(12)).toEqual([first.id]);
   });
 
-  it('is listed again as usual once a renewal saves new tokens', async () => {
+  it('counts the failures in a row, which the next try is timed by', async () => {
+    const connection = await linear();
+    await as('tenant-a', () => connections.grant(connection.id, pair({ expiresAt: at(9) })));
+    const failures = async () =>
+      (await connections.lapsing('linear', at(13), 10, at(23))).map((row) => row.failures);
+    expect(await failures()).toEqual([0]);
+    expect(await connections.defer(connection.id, at(10))).toBe(true);
+    expect(await connections.defer(connection.id, at(11))).toBe(true);
+    expect(await failures()).toEqual([2]);
+  });
+
+  it('is listed again as usual, its failures cleared, once a renewal saves new tokens', async () => {
     const connection = await linear();
     await as('tenant-a', () => connections.grant(connection.id, pair({ expiresAt: at(9) })));
     expect(await connections.defer(connection.id, at(20))).toBe(true);
     const next = pair({ refresh: 'lin_oauth_refresh_two', expiresAt: at(10) });
     expect(await connections.renew(connection.id, pair().refresh, next)).toEqual({ ok: true });
-    expect(await connections.lapsing('linear', at(13), 10, at(8))).toHaveLength(1);
+    expect(await connections.lapsing('linear', at(13), 10, at(8))).toMatchObject([
+      { id: connection.id, failures: 0 },
+    ]);
   });
 
   it('cannot be deferred when it is gone or holds no tokens', async () => {

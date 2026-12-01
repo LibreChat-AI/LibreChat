@@ -90,6 +90,10 @@ export interface HeldCredentials {
 export interface Lapsing {
   id: string;
   installation: string;
+  /** When its access token lapses. */
+  expiresAt: Date;
+  /** Renewals in a row that failed since its tokens were last saved. */
+  failures: number;
 }
 
 /**
@@ -190,8 +194,8 @@ export type Connections = {
   ) => Promise<Lapsing[]>;
   /**
    * Puts off renewing a connection's tokens until `until`, after a renewal that failed, so it
-   * does not take a place in every pass. Saving new tokens ends it. `false` when the connection
-   * is gone or holds no tokens. Whichever tenant holds it.
+   * does not take a place in every pass, and counts the failure. Saving new tokens ends both.
+   * `false` when the connection is gone or holds no tokens. Whichever tenant holds it.
    */
   defer: (id: string, until: Date) => Promise<boolean>;
 };
@@ -498,20 +502,31 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
             { 'credentials.retryAt': { $lte: now } },
           ],
         },
-        { id: 1, installation: 1 },
+        { id: 1, installation: 1, 'credentials.expiresAt': 1, 'credentials.failures': 1 },
       )
         .sort({ 'credentials.expiresAt': 1 })
         .limit(limit)
         .lean<ConnectionRecord[]>(),
     );
-    return rows.map((row) => ({ id: row.id, installation: row.installation }));
+    return rows.flatMap((row) =>
+      row.credentials == null
+        ? []
+        : [
+            {
+              id: row.id,
+              installation: row.installation,
+              expiresAt: row.credentials.expiresAt,
+              failures: row.credentials.failures ?? 0,
+            },
+          ],
+    );
   }
 
   async function defer(id: string, until: Date): Promise<boolean> {
     const { matchedCount } = await runAsSystem(async () =>
       Model.updateOne(
         { id, credentials: { $exists: true } },
-        { $set: { 'credentials.retryAt': until } },
+        { $set: { 'credentials.retryAt': until }, $inc: { 'credentials.failures': 1 } },
       ),
     );
     return matchedCount === 1;

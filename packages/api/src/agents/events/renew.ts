@@ -79,7 +79,11 @@ export function createRenewer(deps: RenewerDeps): Renewer {
     const before = new Date(now() + AHEAD * set.rule.intervalMs);
     const total: RenewPass = { renewed: 0, failed: 0, end: 'done' };
     for (const { title, renew } of set.sources) {
-      const done: Renewal = await renew({ before, limit: set.rule.perPass });
+      const done: Renewal = await renew({
+        before,
+        intervalMs: set.rule.intervalMs,
+        limit: set.rule.perPass,
+      });
       total.renewed += done.renewed;
       total.failed += done.failed;
       if (done.failed > 0) {
