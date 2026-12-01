@@ -49,7 +49,7 @@ function createReqRes(
     params: overrides.params ?? {},
     query: overrides.query ?? {},
     body: overrides.body ?? {},
-    user: overrides.user,
+    user: overrides.user ?? { _id: new Types.ObjectId(), role: 'ADMIN' },
   } as unknown as ServerRequest;
 
   const json = jest.fn();
@@ -61,6 +61,8 @@ function createReqRes(
 
 function createDeps(overrides: Partial<AdminRolesDeps> = {}): AdminRolesDeps {
   return {
+    getMembershipGrants: async () => [],
+    getHeldCapabilities: async () => new Set(),
     listRoles: jest.fn().mockResolvedValue([]),
     countRoles: jest.fn().mockResolvedValue(0),
     getRoleByName: jest.fn().mockResolvedValue(null),
@@ -1992,6 +1994,32 @@ describe('createAdminRolesHandlers', () => {
   });
 
   describe('addRoleMember', () => {
+    it.each([
+      ['viewer', 'ADMIN'],
+      ['ADMIN', 'editor'],
+      ['viewer', 'operator'],
+    ])('requires authority over the role transition from %s to %s', async (previous, name) => {
+      const getMembershipGrants: AdminRolesDeps['getMembershipGrants'] = async ({ principalId }) =>
+        principalId === 'ADMIN' || principalId === 'operator'
+          ? [{ capability: 'manage:users' }]
+          : [];
+      const deps = createDeps({
+        getMembershipGrants,
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
+        findUser: jest.fn().mockResolvedValue(mockUser({ role: previous })),
+      });
+      const { req, res, status } = createReqRes({
+        params: { name },
+        body: { userId: validUserId },
+        user: { _id: new Types.ObjectId(), role: 'role-manager' },
+      });
+
+      await createAdminRolesHandlers(deps).addRoleMember(req, res);
+
+      expect(status).toHaveBeenCalledWith(403);
+      expect(deps.updateUser).not.toHaveBeenCalled();
+    });
+
     it('adds member and returns 200', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValue(mockRole()),
@@ -2430,6 +2458,24 @@ describe('createAdminRolesHandlers', () => {
   });
 
   describe('removeRoleMember', () => {
+    it('requires authority over a role before removing its member', async () => {
+      const deps = createDeps({
+        getMembershipGrants: async ({ principalId }) =>
+          principalId === 'ADMIN' ? [{ capability: 'manage:users' }] : [],
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
+        findUser: jest.fn().mockResolvedValue(mockUser({ role: 'ADMIN' })),
+      });
+      const { req, res, status } = createReqRes({
+        params: { name: 'ADMIN', userId: validUserId },
+        user: { _id: new Types.ObjectId(), role: 'role-manager' },
+      });
+
+      await createAdminRolesHandlers(deps).removeRoleMember(req, res);
+
+      expect(status).toHaveBeenCalledWith(403);
+      expect(deps.updateUser).not.toHaveBeenCalled();
+    });
+
     it('@scenario:removal-matches-the-observed-assignment removes member and returns 200', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValue(mockRole()),
