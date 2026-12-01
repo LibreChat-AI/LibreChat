@@ -4,10 +4,10 @@ import type { App, AppConfig } from './app';
 const INSTALLATION = /^[1-9][0-9]{0,15}$/;
 
 /**
- * The authorization code each callback carried, kept here and not on the value handed out, so
- * a callback `claim` is given can only be one `gitHubCallback` read.
+ * The authorization code and installation each callback carried, kept here and not on the value
+ * handed out, so a callback `claim` is given can only be one `gitHubCallback` read.
  */
-const codes = new WeakMap<Callback, string>();
+const codes = new WeakMap<Callback, { code: string; installation: string }>();
 
 /** The installation id GitHub sent the Setup URL, as a string or a number. */
 function installationOf(value: unknown): number | null {
@@ -29,8 +29,9 @@ export function gitHubCallback(body: Readonly<Record<string, unknown>>): Callbac
   if (id == null || typeof code !== 'string') {
     return null;
   }
-  const callback: Callback = Object.freeze({ installation: String(id) });
-  codes.set(callback, code);
+  const installation = String(id);
+  const callback: Callback = Object.freeze({ installation });
+  codes.set(callback, { code, installation });
   return callback;
 }
 
@@ -64,11 +65,12 @@ export function gitHubSetup(
       };
     },
     async claim(callback) {
-      const code = codes.get(callback);
-      if (code == null) {
+      const read = codes.get(callback);
+      if (read == null) {
         throw new Error('claim takes only a callback that was read');
       }
-      const id = Number(callback.installation);
+      const { code, installation } = read;
+      const id = Number(installation);
       const owned = await app.owns(code, id);
       if (!owned.ok) {
         return owned;
@@ -81,7 +83,7 @@ export function gitHubSetup(
         return reported;
       }
       const { account, suspended } = reported.value;
-      return { ok: true, value: { installation: callback.installation, account, suspended } };
+      return { ok: true, value: { installation, account, suspended } };
     },
   };
 }

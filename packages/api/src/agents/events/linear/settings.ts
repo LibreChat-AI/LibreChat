@@ -8,6 +8,8 @@ import { CAPACITY } from './app';
 export const TOLERANCE_MS = 60_000;
 /** How long Linear's answer on whether someone is a full member is reused: 5 minutes. */
 export const ACCESS_TTL_MS = 300_000;
+/** This app's page Linear returns an admin to, below the deployment's client origin. */
+export const CALLBACK_PATH = '/events/connect/linear';
 
 /** The Linear application's resolved credentials. Never log or return `secret` or `client`. */
 export interface LinearSettings {
@@ -21,8 +23,12 @@ export interface LinearSettings {
   paused: number;
   /** How long Linear's answer on whether someone is a full member is reused; 0 never. */
   accessTtlMs: number;
-  /** The application's OAuth client; connecting a workspace needs it, deliveries do not. */
-  client?: { id: string; secret: string };
+  /**
+   * The application's OAuth client; connecting a workspace needs it, deliveries do not.
+   * `redirect` is the callback URL sent with every authorization, `CALLBACK_PATH` below
+   * `DOMAIN_CLIENT`; it has to be registered on the application.
+   */
+  client?: { id: string; secret: string; redirect: string };
 }
 
 /**
@@ -50,7 +56,14 @@ export function resolveLinear(config: Partial<EventConfig>, env: Env): LinearSet
         : linear.requestTimeoutSeconds * 1000,
     paused: linear.pausedWorkspaces ?? CAPACITY,
     accessTtlMs: linear.accessTtlSeconds == null ? ACCESS_TTL_MS : linear.accessTtlSeconds * 1000,
-    ...(clientId && clientSecret && { client: { id: clientId, secret: clientSecret } }),
+    ...(clientId &&
+      clientSecret && {
+        client: {
+          id: clientId,
+          secret: clientSecret,
+          redirect: `${(env.DOMAIN_CLIENT || 'http://localhost:3080').replace(/\/+$/, '')}${CALLBACK_PATH}`,
+        },
+      }),
   };
 }
 
@@ -69,6 +82,7 @@ export function linearKey(settings: LinearSettings): string {
         settings.accessTtlMs,
         settings.client?.id ?? null,
         settings.client?.secret ?? null,
+        settings.client?.redirect ?? null,
       ]),
     )
     .digest('hex');

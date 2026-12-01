@@ -47,6 +47,15 @@ describe('fromQuery', () => {
     });
   });
 
+  it("reads Linear's callback: a code and the state, and no installation", () => {
+    expect(fromQuery('linear', '?code=lin_code_1&state=aaa.bbb.ccc', 5)).toEqual({
+      provider: 'linear',
+      state: 'aaa.bbb.ccc',
+      code: 'lin_code_1',
+      savedAt: 5,
+    });
+  });
+
   it('reads a cancelled authorization as cancelled, with no code', () => {
     expect(
       fromQuery('github', `?error=access_denied&error_description=nope&state=${STATE}`, NOW),

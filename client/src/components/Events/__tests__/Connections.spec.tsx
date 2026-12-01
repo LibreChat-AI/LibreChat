@@ -215,7 +215,11 @@ describe('Connections', () => {
       await screen.findByRole('button', { name: 'com_ui_events_connect_github' }),
     );
 
-    expect(await screen.findByText('com_ui_events_connect_error_unavailable')).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'com_ui_events_connect_error_unavailable:com_ui_events_provider_github',
+      ),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/server text/)).toBeNull();
   });
 
@@ -324,5 +328,106 @@ describe('Connections', () => {
     );
 
     expect(await screen.findByText('com_ui_events_connect_error_forbidden')).toBeInTheDocument();
+  });
+});
+
+describe('Connections with Linear', () => {
+  const LINEAR_INGRESS = 'https://chat.example.com/api/agents/events/in/linear';
+  const LINEAR_CALLBACK = 'https://chat.example.com/events/connect/linear';
+  const both = (github: boolean, linear: boolean, connections: AdminConnection[] = []) =>
+    service.getAgentEventSetupConnections.mockResolvedValue({
+      connections,
+      ingress: INGRESS,
+      configured: github,
+      providers: [
+        { provider: 'github', configured: github, ingress: INGRESS },
+        {
+          provider: 'linear',
+          configured: linear,
+          ingress: LINEAR_INGRESS,
+          ...(linear && { callback: LINEAR_CALLBACK }),
+        },
+      ],
+    });
+
+  it("offers Linear with the addresses its application registers, and leaves for Linear's page", async () => {
+    both(true, true);
+    service.startAgentEventInstall.mockResolvedValue({
+      url: 'https://linear.app/oauth/authorize?state=s1',
+      authorize: 'https://linear.app/oauth/authorize?state=s1',
+    });
+    const { go } = renderConnections();
+
+    const section = await screen.findByRole('region', {
+      name: 'com_ui_events_connect_provider:com_ui_events_provider_linear',
+    });
+    expect(
+      within(section).getByRole('heading', {
+        name: 'com_ui_events_connect_provider:com_ui_events_provider_linear',
+      }),
+    ).toBeInTheDocument();
+    expect(within(section).getByText(LINEAR_INGRESS)).toBeInTheDocument();
+    expect(within(section).getByText(LINEAR_CALLBACK)).toBeInTheDocument();
+    expect(
+      within(section).queryByRole('button', { name: 'com_ui_events_connect_installed' }),
+    ).toBeNull();
+    await userEvent.click(
+      within(section).getByRole('button', { name: 'com_ui_events_connect_linear' }),
+    );
+
+    await waitFor(() =>
+      expect(go).toHaveBeenCalledWith('https://linear.app/oauth/authorize?state=s1'),
+    );
+    expect(service.startAgentEventInstall).toHaveBeenCalledWith({ provider: 'linear' });
+  });
+
+  it('offers only what the deployment set up', async () => {
+    both(true, false);
+    renderConnections();
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_events_connect_github' }),
+    ).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'com_ui_events_connect_linear' })).toBeNull();
+    expect(screen.queryByText(LINEAR_INGRESS)).toBeNull();
+  });
+
+  it('offers Linear alone where GitHub is not set up, and does not say events are off', async () => {
+    both(false, true);
+    renderConnections();
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_events_connect_linear' }),
+    ).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'com_ui_events_connect_github' })).toBeNull();
+    expect(screen.queryByText('com_ui_events_connections_unconfigured')).toBeNull();
+  });
+
+  it('says events are off, with GitHub held, while nothing is set up', async () => {
+    both(false, false);
+    renderConnections();
+    expect(await screen.findByText('com_ui_events_connections_unconfigured')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_events_connect_github' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'com_ui_events_connect_linear' })).toBeNull();
+  });
+
+  it('lists connected workspaces under Linear, and names Linear when it cannot be reached', async () => {
+    both(true, true, [
+      connection({
+        id: 'conn_lin',
+        provider: 'linear',
+        installation: 'dc844923-f9a4-40a3-825c-dea7747e57d6',
+        account: { id: 'dc844923-f9a4-40a3-825c-dea7747e57d6', name: 'Example workspace' },
+      }),
+    ]);
+    service.startAgentEventInstall.mockRejectedValue(refused('CONNECTION_GITHUB_UNAVAILABLE', 503));
+    renderConnections();
+
+    const listing = await screen.findByRole('region', { name: 'com_ui_events_provider_linear' });
+    expect(within(listing).getByTestId('event-connection')).toHaveTextContent('Example workspace');
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_events_connect_linear' }));
+    expect(
+      await screen.findByText(
+        'com_ui_events_connect_error_unavailable:com_ui_events_provider_linear',
+      ),
+    ).toBeInTheDocument();
   });
 });
