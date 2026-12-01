@@ -56,6 +56,7 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
           $setOnInsert: {
             messageId: operation,
             playgroundTurn: operation,
+            playgroundSequence: sequence,
             isTemporary: true,
             expiredAt: until,
             createdAt: new Date(),

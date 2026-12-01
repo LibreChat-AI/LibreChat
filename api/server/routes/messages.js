@@ -8,6 +8,7 @@ const {
   stripReasoningLabelMetadata,
 } = require('librechat-data-provider');
 const {
+  historyOwnership,
   handleArtifactEdit,
   handleDeleteMessage,
   GenerationJobManager,
@@ -157,10 +158,19 @@ router.get('/', async (req, res) => {
       const pageSize = await awaitPageSize(pageSizeRead, ownershipRead);
       /** Client-facing reads never expose server-private fields such as `contextMeta`. */
       const messageRead = messageId
-        ? db.getMessages({ conversationId, messageId, user }, CLIENT_MESSAGE_SELECT)
+        ? db.getMessages({ conversationId, messageId, user }, CLIENT_MESSAGE_SELECT, {
+            ownership: ownershipRead,
+          })
         : db.getMessagesByCursor(
             { conversationId, user },
-            { sortField, sortOrder, limit: pageSize, cursor, select: CLIENT_MESSAGE_SELECT },
+            {
+              sortField,
+              sortOrder,
+              limit: pageSize,
+              cursor,
+              select: CLIENT_MESSAGE_SELECT,
+              ownership: ownershipRead,
+            },
           );
       scopedMessageRead = Promise.resolve(messageRead).then(
         (value) => ({ ok: true, value }),
@@ -466,10 +476,14 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     // This intentionally starts a user-scoped read before validation resolves;
     // the response remains gated on validation success below.
     const messagesPromise = validation.shouldFetchMessages
-      ? db.getMessages({ conversationId, user: req.user.id }, CLIENT_MESSAGE_SELECT).then(
-          (messages) => ({ messages }),
-          (error) => ({ error }),
-        )
+      ? db
+          .getMessages({ conversationId, user: req.user.id }, CLIENT_MESSAGE_SELECT, {
+            ownership: historyOwnership(validation),
+          })
+          .then(
+            (messages) => ({ messages }),
+            (error) => ({ error }),
+          )
       : null;
 
     const validationResult = await validation.promise;

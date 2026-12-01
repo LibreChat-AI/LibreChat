@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { createMessageMethods, CLIENT_MESSAGE_SELECT } from './message';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 import { playgroundPublication } from './playgroundPublication';
 import { createSharedLinkModel } from '~/models/sharedLink';
@@ -229,7 +230,115 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     expect(await Message.exists({ _id: turn.rowId })).toBeNull();
   });
 
-  it('restarts a history read that crossed publication and deduplicates an insertion retry', async () => {
+  it('checks a fresh conversation once and keeps the first direct message read', async () => {
+    await Message.create({ ...scope, messageId: 'parent' });
+    const check = jest.spyOn(Conversation, 'findOne');
+    const load = jest.fn(() =>
+      Message.findOne({ ...scope, messageId: 'parent' })
+        .lean()
+        .exec(),
+    );
+    try {
+      expect(
+        await history.readMessage({ user: scope.user, messageId: 'parent' }, load),
+      ).toMatchObject({ messageId: 'parent' });
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(check).toHaveBeenCalledTimes(1);
+    } finally {
+      check.mockRestore();
+    }
+  });
+
+  it('reuses the direct row after a settled revision with a single marker probe', async () => {
+    await Message.create({ ...scope, messageId: 'parent' });
+    await Conversation.updateOne(scope, { $set: { messageHistoryRevision: 'settled' } });
+    const check = jest.spyOn(Conversation, 'findOne');
+    const load = jest.fn(() =>
+      Message.findOne({ ...scope, messageId: 'parent' })
+        .lean()
+        .exec(),
+    );
+    try {
+      expect(
+        await history.readMessage({ user: scope.user, messageId: 'parent' }, load),
+      ).toMatchObject({ messageId: 'parent' });
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(check).toHaveBeenCalledTimes(1);
+    } finally {
+      check.mockRestore();
+    }
+  });
+
+  it('counts message and ownership queries against the ordinary reader', async () => {
+    await Message.create({ ...scope, messageId: 'parent' });
+    const baseline = createMessageMethods(instance);
+    const read = (enabled: boolean) =>
+      createMessageMethods(instance, {
+        readPlaygroundHistory: (target, load, options) =>
+          history.read(target, load, { ...options, enabled }),
+      });
+    const message = jest.spyOn(Message, 'find');
+    const conversation = jest.spyOn(Conversation, 'findOne');
+    const owner = () =>
+      Conversation.findOne(scope)
+        .select('messageHistoryRevision +playgroundSequence +playgroundPublication')
+        .lean()
+        .exec();
+    async function count(action: () => Promise<unknown>) {
+      message.mockClear();
+      conversation.mockClear();
+      await action();
+      return [message.mock.calls.length, conversation.mock.calls.length];
+    }
+    try {
+      const dev = await count(() => baseline.getMessages(scope, CLIENT_MESSAGE_SELECT));
+      const transcript = await count(() =>
+        Promise.all([owner(), baseline.getMessages(scope, CLIENT_MESSAGE_SELECT)]),
+      );
+      expect(dev).toEqual([1, 0]);
+      expect(transcript).toEqual([1, 1]);
+      expect(await count(() => read(false).getMessages(scope, CLIENT_MESSAGE_SELECT))).toEqual(dev);
+      expect(await count(() => read(true).getMessages(scope, CLIENT_MESSAGE_SELECT))).toEqual([
+        1, 1,
+      ]);
+      for (const enabled of [false, true]) {
+        expect(
+          await count(() =>
+            read(enabled).getMessages(scope, CLIENT_MESSAGE_SELECT, { ownership: owner() }),
+          ),
+        ).toEqual(transcript);
+      }
+      for (const enabled of [false, true]) {
+        let release!: () => void;
+        const ownership = new Promise<null>((resolve) => {
+          release = () => resolve(null);
+        });
+        message.mockClear();
+        const loading = read(enabled).getMessages(scope, CLIENT_MESSAGE_SELECT, { ownership });
+        await Promise.resolve();
+        const started = message.mock.calls.length;
+        release();
+        await loading;
+        expect(started).toBe(enabled ? 0 : 1);
+      }
+      await Conversation.updateOne(scope, { $set: { playgroundSequence: 1 } });
+      await Message.updateOne(scope, { $set: { playgroundSequence: 1 } });
+      expect(
+        await count(async () => {
+          const rows = await read(true).getMessages(scope, CLIENT_MESSAGE_SELECT, {
+            ownership: owner(),
+          });
+          expect(rows).toHaveLength(1);
+          expect(rows[0]).not.toHaveProperty('playgroundSequence');
+        }),
+      ).toEqual(transcript);
+    } finally {
+      message.mockRestore();
+      conversation.mockRestore();
+    }
+  });
+
+  it('returns one coherent revision across publication and deduplicates an insertion retry', async () => {
     await Message.create({ ...scope, messageId: 'parent' });
     await Message.create({ ...scope, messageId: 'child', parentMessageId: 'parent' });
     const turn = {
@@ -252,14 +361,55 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     expect(await Message.exists({ _id: turn.rowId })).toBeNull();
     expect(await Message.exists({ ...scope, playgroundEdge: { $exists: true } })).toBeNull();
     let reads = 0;
-    const result = await history.read(scope, async () => {
-      const current = await Message.find(scope).lean();
-      if (++reads === 1)
+    const result = await history.read(
+      scope,
+      async (witness) => {
+        if (++reads !== 1) return Message.find(scope).lean();
+        const first = await Message.find(scope).lean();
         expect(await history.write(scope, turn, guard)).toEqual({ messageId: 'manual' });
-      return current;
+        // A later cursor batch sees the insertion after the old child was already read.
+        const last = await Message.findOne({ ...scope, messageId: 'manual' })
+          .select('+playgroundSequence')
+          .lean()
+          .orFail();
+        if (witness) witness.sequence = last.playgroundSequence ?? 0;
+        return [...first, last];
+      },
+      { enabled: true, ownership: Promise.resolve({}) },
+    );
+    const edges = (values: typeof result) =>
+      values.map(({ messageId, parentMessageId }) => [messageId, parentMessageId ?? null]).sort();
+    const previous = [
+      ['child', 'parent'],
+      ['parent', null],
+    ];
+    const published = [
+      ['child', 'manual'],
+      ['manual', 'parent'],
+      ['parent', null],
+    ];
+    expect([previous, published]).toContainEqual(edges(result));
+    const next = await history.read(scope, () => Message.find(scope).lean().exec());
+    expect(edges(next)).toEqual(published);
+    const methods = createMessageMethods(instance, {
+      readPlaygroundHistory: (target, load, options) =>
+        history.read(target, load, { ...options, enabled: true }),
     });
-    expect(reads).toBe(2);
-    expect(result.find((row) => row.messageId === 'child')?.parentMessageId).toBe('manual');
+    const check = jest.spyOn(Conversation, 'findOne');
+    try {
+      // Only a rewritten child is returned. Its sequence still fences the older projection.
+      const child = await methods.getMessages(
+        { ...scope, messageId: 'child' },
+        CLIENT_MESSAGE_SELECT,
+        {
+          ownership: Promise.resolve({}),
+        },
+      );
+      expect(child).toMatchObject([{ messageId: 'child', parentMessageId: 'manual' }]);
+      expect(check).toHaveBeenCalled();
+    } finally {
+      check.mockRestore();
+    }
     expect(guard).toHaveBeenCalledWith(['child']);
     expect(
       await history.write(
@@ -360,6 +510,56 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     },
   );
 
+  it.each([false, true])(
+    'repairs a crash between making an inserted turn visible and moving its children (enabled=%s)',
+    async (enabled) => {
+      await Message.create({ ...scope, messageId: 'parent' });
+      await Message.create({ ...scope, messageId: 'child', parentMessageId: 'parent' });
+      const turn = {
+        action: 'insert',
+        target: 'parent',
+        requestId: 'interrupted',
+        base: null,
+        messageId: 'manual',
+        rowId: new instance.Types.ObjectId(),
+        role: 'assistant',
+        text: 'manual text',
+        tokenCount: 2,
+      } as const;
+      const original = Message.updateMany.bind(Message);
+      const move = jest.spyOn(Message, 'updateMany');
+      move.mockImplementation((...args: Parameters<typeof original>) => {
+        if (!Array.isArray(args[1]) && args[1]?.$set?.parentMessageId === turn.messageId) {
+          throw new Error('interrupted edge materialization');
+        }
+        return original(...args);
+      });
+      try {
+        await expect(history.write(scope, turn, async () => {})).rejects.toThrow(
+          'interrupted edge materialization',
+        );
+      } finally {
+        move.mockRestore();
+      }
+      const load = () => Message.find(scope).lean().exec();
+      const partial = await load();
+      expect(partial.map((row) => row.messageId)).toContain('manual');
+      expect(partial.find((row) => row.messageId === 'child')?.parentMessageId).toBe('parent');
+      const methods = createMessageMethods(instance, {
+        readPlaygroundHistory: (target, read, options) =>
+          history.read(target, read, { ...options, enabled }),
+      });
+      const result = await methods.getMessages(scope, CLIENT_MESSAGE_SELECT);
+      for (const row of result) {
+        for (const field of ['playgroundEdge', 'playgroundTurn', 'playgroundSequence']) {
+          expect(row).not.toHaveProperty(field);
+        }
+      }
+      expect(result.find((row) => row.messageId === 'child')?.parentMessageId).toBe('manual');
+      expect(result.find((row) => row.messageId === 'manual')?.parentMessageId).toBe('parent');
+    },
+  );
+
   it('refuses a new share during preparation and invalidates a refresh prepared on the old revision', async () => {
     const target = await Message.create({ ...scope, messageId: 'parent', text: 'first' });
     const child = await Message.create({
@@ -406,6 +606,10 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     const publicView = await shares.getSharedMessages('existing', undefined, {
       snapshotFiles: false,
     });
+    expect(JSON.stringify(publicView)).not.toMatch(/playground(?:Edge|Turn|Sequence)/);
+    for (const field of ['playgroundEdge', 'playgroundTurn', 'playgroundSequence']) {
+      expect(Message.schema.path(field).options.meiliIndex).not.toBe(true);
+    }
     expect(publicView?.messages.map((row) => row.text)).toEqual(['first', 'second']);
     expect(publicView?.messages[1].parentMessageId).toBe(publicView?.messages[0].messageId);
   });
