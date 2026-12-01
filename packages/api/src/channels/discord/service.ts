@@ -9,7 +9,11 @@ import type {
   DiscordInstallStorage,
   DiscordInstallError,
 } from '@librechat/data-schemas';
-import type { ConfigureDiscordApplication } from 'librechat-data-provider';
+import type {
+  ConfigureDiscordApplication,
+  DiscordApplicationsPage,
+  DiscordGuildsPage,
+} from 'librechat-data-provider';
 import type { DiscordProviderClient, DiscordProviderError } from './client';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -110,14 +114,20 @@ export function createDiscordManagementService(deps: {
     }
   }
   return {
-    applications(principal: DiscordManagementPrincipal, cursor?: string) {
+    applications(
+      principal: DiscordManagementPrincipal,
+      cursor?: string,
+    ): Promise<DiscordManagementResult<Omit<DiscordApplicationsPage, 'setup'>>> {
       return protect(async () => {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.applications(cursor, deps.pageSize);
         return { ok: true, value: { applications: page.items, next: page.next } };
       });
     },
-    guilds(principal: DiscordManagementPrincipal, cursor?: string) {
+    guilds(
+      principal: DiscordManagementPrincipal,
+      cursor?: string,
+    ): Promise<DiscordManagementResult<DiscordGuildsPage>> {
       return protect(async () => {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.guilds(cursor, deps.pageSize);
