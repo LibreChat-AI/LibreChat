@@ -48,11 +48,9 @@ export function createDiscordEffectStorage(
       };
       const policy = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
       await ready();
-      const now = new Date();
       await model.updateMany(
         {
           ...partition,
-          expiresAt: { $lte: now },
           $expr: { $lte: ['$expiresAt', '$$NOW'] },
           applicationSlot: { $exists: true },
           state: { $in: ['queued', 'processing', 'reply'] },
