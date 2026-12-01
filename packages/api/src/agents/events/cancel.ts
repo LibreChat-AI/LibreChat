@@ -1,5 +1,5 @@
 import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
-import type { TriggerRuns } from '@librechat/data-schemas';
+import type { AgentTriggerDeliveryMethods, TriggerRuns } from '@librechat/data-schemas';
 import type { Connection } from 'librechat-data-provider';
 import type { StopGenerationDeps, StopGenerationInput, StopGenerationResult } from '~/agents/stop';
 import type { EventsConfigSource } from './settings';
@@ -12,6 +12,8 @@ import { itemKey } from './item';
 
 /** How a stop went: how many running turns it ended, and how many it found already over. */
 export interface Cancelled {
+  /** Deliveries about the item that had not begun a run: put on record as stopped instead. */
+  withdrawn: number;
   stopped: number;
   /** Turns already over, gone, or held by another stop: nothing was left to end. */
   over: number;
@@ -20,7 +22,9 @@ export interface Cancelled {
 }
 
 export interface CancelDeps {
-  runs: Pick<TriggerRuns, 'requestStop'>;
+  runs: Pick<TriggerRuns, 'requestStop' | 'skip' | 'settled'>;
+  /** The trigger store's deliveries about an item that have not begun a run. */
+  queued: AgentTriggerDeliveryMethods['listAgentEventItemDeliveries'];
   /** The generation job store: the job a run's conversation runs in now. */
   jobs: StopGenerationDeps['jobs'];
   /** What stopping a generation saves and prunes with, as the chat route's Stop does. */
@@ -41,11 +45,18 @@ export interface CancelDeps {
 }
 
 /**
- * Ends the running turns of an item a person asked to stop, such as a Linear agent session, as
- * each run's owner would with Stop in the chat: the partial answer is saved and the generation
- * ends. The runs are flagged first, in one update, and nothing else is held: each run's own
- * end posts its reply once, as always, and says it stopped, also when this stop could not end
- * it or the process died before it did. With no turn running, the item is told it stopped here,
+ * Ends the turns of an item a person asked to stop, such as a Linear agent session, as each
+ * run's owner would with Stop in the chat: the partial answer is saved and the generation ends.
+ *
+ * A delivery about the item from before the stop that has not begun its run is put on record
+ * first, as a run refused because it was stopped: the row is the delivery's, so when a worker
+ * comes to begin it, the run is already on record and never starts. Then the running runs are
+ * flagged, in one update, and nothing else is held: each run's own end posts its reply once, as
+ * always, and says it stopped, also when this stop could not end it or the process died before
+ * it did. A run that began between the two is either on record before its delivery's row was
+ * written, and so flagged, or finds that row and never starts.
+ *
+ * With no turn running, the item is told it stopped here: when a delivery was withdrawn, or
  * unless it was already answered. Never throws: a stop that cannot be done is logged by code.
  */
 export function createCancel(
@@ -54,11 +65,44 @@ export function createCancel(
   const stop = deps.stopGeneration ?? stopGeneration;
   return async (connection, occurrence, source) => {
     const item = itemKey(occurrence.item);
-    const done: Cancelled = { stopped: 0, over: 0, failed: 0 };
-    // A delivery carries no tenant; the runs are found by the item, whichever tenant holds them.
+    const done: Cancelled = { withdrawn: 0, stopped: 0, over: 0, failed: 0 };
+    // A delivery carries no tenant; its deliveries and runs are found by the item, whichever
+    // tenant holds them, and each row is written in its owner's tenant.
+    const queued = await runAsSystem(() => deps.queued(item, occurrence.occurredAt));
+    for (const delivery of queued) {
+      const ref = {
+        subject: { kind: 'subscription' as const, id: delivery.subscription },
+        delivery: { key: delivery.deliveryKey, event: { occurredAt: delivery.occurredAt } },
+      };
+      const withdraw = async () => {
+        const written = await deps.runs.skip(ref, {
+          user: delivery.user as never,
+          ...(delivery.tenantId != null && { tenantId: delivery.tenantId }),
+          ...(delivery.revision != null && { configRevision: delivery.revision }),
+          status: 'refused',
+          error: 'stopped',
+        });
+        if (written == null || 'conflict' in written) return false;
+        // Nothing of the subscription's own is owed for a run that never was.
+        await deps.runs.settled(ref);
+        return true;
+      };
+      try {
+        const withdrawn =
+          delivery.tenantId != null
+            ? await tenantStorage.run({ tenantId: delivery.tenantId }, withdraw)
+            : await runAsSystem(withdraw);
+        if (withdrawn) done.withdrawn += 1;
+      } catch (error) {
+        logger.warn(
+          "[events] a stopped item's queued delivery could not be withdrawn",
+          getSafeErrorMetadata(error),
+        );
+      }
+    }
     const { running, answered } = await runAsSystem(() => deps.runs.requestStop(item));
     if (running.length === 0) {
-      if (!answered) {
+      if (!answered || done.withdrawn > 0) {
         const posted = await source.reply
           ?.post(
             String(connection.installation),

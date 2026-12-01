@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { Occurrence } from '../occurrence';
+import { ProviderError } from '../provider';
 import { openGitHub } from './source';
 
 const KEY = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -55,6 +56,22 @@ describe("the GitHub source's own comments", () => {
     await expect(source.own?.('4400', comment('app:123456'))).resolves.toBe(true);
     await expect(source.own?.('4400', comment('app:123456'))).resolves.toBe(true);
     expect(calls.filter((call) => call === 'GET https://api.github.com/app')).toHaveLength(1);
+  });
+
+  it("fails an app's comment while the app's own id cannot be read, and tells it once it can", async () => {
+    let up = false;
+    const { source } = open('Iv1.example', (url) =>
+      url.endsWith('/app') && up
+        ? Response.json({ id: 123456, html_url: 'https://github.com/apps/events-test' })
+        : Response.json({}, { status: 502 }),
+    );
+    // An app's comment cannot be run as anyone else's: it could be this app's own reply.
+    await expect(source.own?.('4400', comment('app:123456'))).rejects.toBeInstanceOf(ProviderError);
+    // A person's comment needs no id to be told apart.
+    await expect(source.own?.('4400', comment())).resolves.toBe(false);
+    up = true;
+    await expect(source.own?.('4400', comment('app:123456'))).resolves.toBe(true);
+    await expect(source.own?.('4400', comment('app:999'))).resolves.toBe(false);
   });
 });
 

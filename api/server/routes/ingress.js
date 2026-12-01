@@ -22,6 +22,7 @@ const {
   saveConvo,
   getPersistedPrivateTextId,
   getPrivateMessageTexts,
+  listAgentEventItemDeliveries,
 } = require('~/models');
 const {
   recordScheduleOutcome,
@@ -62,6 +63,7 @@ const receive = createIngressHandler({
   // A person asking an item to stop ends its running turn, as the owner's Stop in the chat does.
   cancel: createCancel({
     runs: createTriggerRuns(mongoose),
+    queued: listAgentEventItemDeliveries,
     jobs: GenerationJobManager,
     getAppConfig,
     stop: {

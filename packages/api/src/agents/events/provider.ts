@@ -443,7 +443,8 @@ export interface Source {
   /**
    * Whether an event is the deployment's own app acting in the install, such as an agent's
    * reply coming back as a comment. Such an event wakes no agent, or an agent would answer
-   * itself without end. Absent, no event is.
+   * itself without end. Absent, no event is. Throws a `ProviderError` when the provider cannot
+   * tell, so the delivery fails and is delivered again rather than risk a reply to itself.
    */
   own?(installation: string, occurrence: Occurrence): Promise<boolean>;
   /**

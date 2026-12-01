@@ -1,4 +1,4 @@
-import type { TriggerRunStopping } from '@librechat/data-schemas';
+import type { AgentEventItemDelivery, TriggerRunStopping } from '@librechat/data-schemas';
 import type { Connection } from 'librechat-data-provider';
 import type { StopGenerationResult } from '~/agents/stop';
 import type { Occurrence } from './occurrence';
@@ -33,13 +33,23 @@ const run = (overrides: Partial<TriggerRunStopping> = {}): TriggerRunStopping =>
   ...overrides,
 });
 
-function setup(running: TriggerRunStopping[], result: StopGenerationResult, answered = false) {
+function setup(
+  running: TriggerRunStopping[],
+  result: StopGenerationResult,
+  answered = false,
+  queued: AgentEventItemDelivery[] = [],
+) {
   const post = jest.fn(async () => ({ ok: true as const }));
   const source = { admit: () => null, reply: { post } } as unknown as Source;
   const job = { createdAt: 1_000, metadata: { userId: 'user_1', tenantId: 'tenant_a' } };
   const stopGeneration = jest.fn(async () => result);
   const deps: CancelDeps = {
-    runs: { requestStop: jest.fn(async () => ({ running, answered })) },
+    runs: {
+      requestStop: jest.fn(async () => ({ running, answered })),
+      skip: jest.fn(async () => ({ firedAt: new Date(), revision: 2 })) as never,
+      settled: jest.fn(async () => undefined),
+    },
+    queued: jest.fn(async () => queued),
     jobs: { getJob: jest.fn(async (id: string) => (id === 'convo_1' ? job : undefined)) } as never,
     stop: {} as never,
     getAppConfig: async () =>
@@ -53,6 +63,7 @@ describe('stopping an item a person asked to stop', () => {
   it("stops its running turn as the run's owner, at the run's generation, and leaves the answer to the run's end", async () => {
     const { cancel, deps, post, stopGeneration, job, source } = setup([run()], OK);
     await expect(cancel(connection, stop, source)).resolves.toEqual({
+      withdrawn: 0,
       stopped: 1,
       over: 0,
       failed: 0,
@@ -75,6 +86,7 @@ describe('stopping an item a person asked to stop', () => {
   it('tells an item with nothing running that it stopped, named by the stop', async () => {
     const { cancel, post, stopGeneration, source } = setup([], OK);
     await expect(cancel(connection, stop, source)).resolves.toEqual({
+      withdrawn: 0,
       stopped: 0,
       over: 0,
       failed: 0,
@@ -87,6 +99,63 @@ describe('stopping an item a person asked to stop', () => {
       `${ITEM}@stop:${stop.occurredAt}`,
       'answer',
     );
+  });
+
+  it('puts a delivery from before the stop that has not begun on record as stopped, before flagging the runs', async () => {
+    const queued: AgentEventItemDelivery = {
+      deliveryKey: 'queued_1',
+      subscription: 'sub_1',
+      occurredAt: stop.occurredAt - 1,
+      user: 'user_1',
+      tenantId: 'tenant_a',
+      revision: 2,
+    };
+    // The session's last turn already answered it; the prompt still queued is what is stopped.
+    const { cancel, deps, post, source } = setup([], OK, true, [queued]);
+    await expect(cancel(connection, stop, source)).resolves.toMatchObject({ withdrawn: 1 });
+    expect(deps.queued).toHaveBeenCalledWith(ITEM, stop.occurredAt);
+    const ref = {
+      subject: { kind: 'subscription', id: 'sub_1' },
+      delivery: { key: 'queued_1', event: { occurredAt: queued.occurredAt } },
+    };
+    expect(deps.runs.skip).toHaveBeenCalledWith(ref, {
+      user: 'user_1',
+      tenantId: 'tenant_a',
+      configRevision: 2,
+      status: 'refused',
+      error: 'stopped',
+    });
+    expect(deps.runs.settled).toHaveBeenCalledWith(ref);
+    // Withdrawn first: a run that began since is either flagged or finds the row and never starts.
+    expect((deps.runs.skip as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (deps.runs.requestStop as jest.Mock).mock.invocationCallOrder[0],
+    );
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(
+      'ws_1',
+      { item: ITEM },
+      STOPPED_REPLY,
+      `${ITEM}@stop:${stop.occurredAt}`,
+      'answer',
+    );
+  });
+
+  it('counts no withdrawal for a delivery whose run is already on record, and still stops the run', async () => {
+    const queued: AgentEventItemDelivery = {
+      deliveryKey: 'd1',
+      subscription: 'sub_1',
+      occurredAt: 1,
+      user: 'user_1',
+    };
+    const { cancel, deps, post, source } = setup([run()], OK, false, [queued]);
+    (deps.runs.skip as jest.Mock).mockResolvedValueOnce(null);
+    await expect(cancel(connection, stop, source)).resolves.toMatchObject({
+      withdrawn: 0,
+      stopped: 1,
+    });
+    expect(deps.runs.settled).not.toHaveBeenCalled();
+    // The running run's own end answers it.
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('posts nothing for an item whose run already answered it', async () => {

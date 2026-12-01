@@ -87,11 +87,16 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
     reply: gitHubReplying(app),
     /**
      * A comment the deployment's own app posted, such as an agent's reply, which would
-     * otherwise wake an agent that lets bots in, and that agent would answer itself.
+     * otherwise wake an agent that lets bots in, and that agent would answer itself. Only an
+     * app's comment needs the app's id; a person's is never the deployment's own.
      */
     async own(_installation, occurrence) {
       if (occurrence.author == null || !occurrence.author.startsWith('app:')) return false;
-      return occurrence.author === `app:${await appId()}`;
+      const id = await appId();
+      // An app's event the deployment cannot tell from its own fails, to be delivered again
+      // once the app's id is known: run now, it could be an agent's reply answering itself.
+      if (id == null) throw new ProviderError("The app's own id could not be read", 'upstream');
+      return occurrence.author === `app:${id}`;
     },
     redelivery: {
       deliveries: (cursor) => app.deliveries(cursor),

@@ -160,6 +160,16 @@ const capabilityStatusProjection = {
 
 type DuplicateKeyError = { code?: number };
 
+/** A subscription's delivery about an item, not yet begun: what its run's row is filed under. */
+export type AgentEventItemDelivery = {
+  deliveryKey: string;
+  subscription: string;
+  occurredAt: number;
+  user: string;
+  tenantId?: string;
+  revision?: number;
+};
+
 export type AgentEventActorReceiptMetric = {
   operation: 'read' | 'settle' | 'backfill';
   outcome: 'hit' | 'miss' | 'success' | 'replay' | 'conflict';
@@ -642,6 +652,13 @@ export interface AgentTriggerDeliveryMethods {
     user: string | Types.ObjectId,
     now: Date,
   ) => Promise<number>;
+  /**
+   * The event subscriptions' deliveries about one item that have not begun a run yet, for an
+   * event no later than `until`: queued, being published, or claimed by a worker that has not
+   * put the run on record. A delivery gathered into another's turn is not one: it rides in
+   * that turn. The earliest first. Reads every tenant's rows the caller's scope lets it.
+   */
+  listAgentEventItemDeliveries: (item: string, until: number) => Promise<AgentEventItemDelivery[]>;
   recoverAgentTriggerLanePublications: (
     limit?: number,
     activity?: { found: boolean },
@@ -860,6 +877,16 @@ function requireClaim(delivery: IAgentTriggerDelivery | null): AgentTriggerDeliv
   }
   return record as AgentTriggerDeliveryClaim;
 }
+
+/** Where a delivery stands before its run is on record; `batched` rides in another's turn. */
+const UNBEGUN_STATUSES = [
+  'staging',
+  'capability_staging',
+  'pending',
+  'capability_pending',
+  'leased',
+  'capability_leased',
+] as const;
 
 export function createAgentTriggerDeliveryMethods(
   mongoose: typeof import('mongoose'),
@@ -5280,6 +5307,56 @@ export function createAgentTriggerDeliveryMethods(
     return toRecord(published);
   }
 
+  async function listAgentEventItemDeliveries(
+    item: string,
+    until: number,
+  ): Promise<AgentEventItemDelivery[]> {
+    const rows = await Delivery()
+      .find(
+        {
+          status: { $in: [...UNBEGUN_STATUSES] },
+          'envelope.event.source.type': 'subscription',
+          'envelope.event.payload.item.key': item,
+          'envelope.event.occurredAt': { $lte: until },
+        },
+        {
+          deliveryKey: 1,
+          user: 1,
+          tenantId: 1,
+          'envelope.event.source.id': 1,
+          'envelope.event.occurredAt': 1,
+          'envelope.run.metadata.revision': 1,
+        },
+      )
+      .sort({ 'envelope.event.occurredAt': 1 })
+      .lean<
+        Array<
+          Pick<IAgentTriggerDelivery, 'deliveryKey' | 'user' | 'tenantId'> & {
+            envelope?: {
+              event?: { source?: { id?: unknown }; occurredAt?: unknown };
+              run?: { metadata?: { revision?: unknown } };
+            };
+          }
+        >
+      >();
+    return rows.flatMap((row): AgentEventItemDelivery[] => {
+      const subscription = row.envelope?.event?.source?.id;
+      const occurredAt = row.envelope?.event?.occurredAt;
+      const revision = row.envelope?.run?.metadata?.revision;
+      if (typeof subscription !== 'string' || typeof occurredAt !== 'number') return [];
+      return [
+        {
+          deliveryKey: row.deliveryKey,
+          subscription,
+          occurredAt,
+          user: String(row.user),
+          ...(row.tenantId != null && { tenantId: row.tenantId }),
+          ...(typeof revision === 'number' && { revision }),
+        },
+      ];
+    });
+  }
+
   async function countActiveAgentTriggerDeliveriesByUser(
     user: string | Types.ObjectId,
     now: Date,
@@ -5560,6 +5637,7 @@ export function createAgentTriggerDeliveryMethods(
     requeueAgentTriggerDelivery,
     dismissAgentTriggerDeadLetter,
     countActiveAgentTriggerDeliveriesByUser,
+    listAgentEventItemDeliveries,
     recoverAgentTriggerLanePublications,
     recoverAgentTriggerBatchReceipts,
     reclaimInactiveAgentTriggerLanes,

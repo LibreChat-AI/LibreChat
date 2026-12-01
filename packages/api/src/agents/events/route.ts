@@ -176,7 +176,10 @@ export interface RouteDeps {
    * event is told apart from one already handled by its queue key alone.
    */
   log?: EventLog;
-  /** Whether an event is the deployment's own app acting. Absent, none is. */
+  /**
+   * Whether an event is the deployment's own app acting. Absent, none is. A throw fails the
+   * whole delivery before anything of it is queued, so it is delivered again.
+   */
   own?: (installation: string, occurrence: Occurrence) => Promise<boolean>;
   /**
    * Conversations following the items an event is about. Absent, every event goes to
