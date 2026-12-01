@@ -1,9 +1,5 @@
 import { atom } from 'recoil';
-import { atom as jotaiAtom } from 'jotai';
 import { atomWithLocalStorage } from '~/store/utils';
-
-/** The prompts list's `category` filter, owned by the prompts feature. */
-export const promptsCategoryAtom = jotaiAtom('');
 
 // Static atoms without localStorage
 const staticAtoms = {

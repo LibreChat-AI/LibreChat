@@ -7,11 +7,11 @@ import type { AutoSend } from '../buttons/AutoSendPrompt';
 import type { Option } from '~/common';
 import { useLocalize, useCategories, useDebounce, useAuthContext } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { promptsCategoryAtom } from '~/components/Prompts/store';
 import CreatePromptButton from '../buttons/CreatePromptButton';
 import AutoSendPrompt from '../buttons/AutoSendPrompt';
 import AdminSettings from '../buttons/AdminSettings';
 import { usePromptGroupsContext } from '~/Providers';
-import { promptsCategoryAtom } from '~/store';
 import { PanelHeader } from '~/components/ui';
 import { cn } from '~/utils';
 

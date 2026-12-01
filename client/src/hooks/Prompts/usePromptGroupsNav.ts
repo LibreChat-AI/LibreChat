@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilState } from 'recoil';
+import { promptsCategoryAtom } from '~/components/Prompts/store';
 import { usePromptGroupsInfiniteQuery } from '~/data-provider';
-import { promptsCategoryAtom } from '~/store';
 import store from '~/store';
 
 export default function usePromptGroupsNav(hasAccess = true) {

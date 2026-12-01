@@ -11,7 +11,6 @@ import misc from './misc';
 export * from './agents';
 export * from './mcp';
 export * from './favorites';
-export { promptsCategoryAtom } from './prompts';
 
 export default {
   ...artifacts,

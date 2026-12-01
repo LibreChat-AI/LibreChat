@@ -15,7 +15,7 @@ import {
   deletePromptGroup,
   removeGroupFromAll,
 } from '~/utils';
-import { promptsCategoryAtom } from '~/store';
+import { promptsCategoryAtom } from '~/components/Prompts/store';
 import store from '~/store';
 
 export const useUpdatePromptGroup = (

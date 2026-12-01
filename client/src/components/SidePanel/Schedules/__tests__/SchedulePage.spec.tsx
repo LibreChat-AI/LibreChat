@@ -258,7 +258,7 @@ describe('SchedulePage', () => {
     const user = userEvent.setup();
     renderPage({
       ...stored,
-      lastRun: { conversationId: 'conv-1', status: 'success', at: '2026-11-30T08:00:00.000Z' },
+      lastRun: { conversationId: 'conv-1', status: 'success', firedAt: '2026-11-30T08:00:00.000Z' },
     } as TSchedule);
     await user.type(screen.getByPlaceholderText('com_ui_schedule_name_placeholder'), ' 2');
     await user.click(screen.getByRole('link', { name: 'com_ui_open' }));
