@@ -54,6 +54,7 @@ export type {
   ConnectionRef,
   ConnectionBound,
   ConnectionBinding,
+  ConnectionView,
 } from './methods/connection';
 export { createSubscriptions } from './methods/subscription';
 export type {

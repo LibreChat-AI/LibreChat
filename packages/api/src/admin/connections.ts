@@ -13,7 +13,7 @@ import type {
   InstallProvider,
   Connection,
 } from 'librechat-data-provider';
-import type { Connections } from '@librechat/data-schemas';
+import type { Connections, ConnectionView } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { EventSettings, EventsConfigSource } from '~/agents/events/settings';
 import type { Described, Providers } from '~/agents/events/providers';
@@ -407,6 +407,7 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     }
     // The provider's proofs that this admin can access the install, since the id alone could
     // be anyone's install of the app, and that the install is this app's.
+    const observed = new Date(now());
     const claimed = await setup.claim(callback);
     if (!claimed.ok) {
       return claimed.error.code === 'inaccessible'
@@ -435,18 +436,10 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
           installation,
           account,
           createdBy: req.user!.id,
+          providerState: { status: suspended ? 'suspended' : 'active', at: observed },
           ...(credentials != null && { credentials }),
         });
-        if (!bound.ok) {
-          return { ok: false, reason: bound.error.code };
-        }
-        const status: ConnectionStatus = suspended ? 'suspended' : 'active';
-        if (bound.value.status === status) {
-          return bound;
-        }
-        // The provider's own hold wins when the install is bound: the record follows what it says.
-        const marked = await connections.mark(bound.value.id, status);
-        return marked == null ? { ok: false, reason: 'missing' } : { ok: true, value: marked };
+        return bound.ok ? bound : { ok: false, reason: bound.error.code };
       },
     );
     if (done == null) {
@@ -464,7 +457,7 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
   });
 
   /** The connection a path names, or `null` once its refusal is sent. */
-  async function named(req: ServerRequest, res: Response): Promise<Connection | null> {
+  async function named(req: ServerRequest, res: Response): Promise<ConnectionView | null> {
     const { id = '' } = req.params as { id?: string };
     if (!CONNECTION.test(id)) {
       refuse(res, 400, ConnectionError.invalid, 'Invalid connection id');
@@ -499,7 +492,8 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     if (connection == null) {
       return res;
     }
-    if (connection.status === status) {
+    const held = connection.operatorSuspended ?? connection.status === 'suspended';
+    if (held === (status === 'suspended')) {
       return res.status(200).json(view(connection));
     }
     const action =
