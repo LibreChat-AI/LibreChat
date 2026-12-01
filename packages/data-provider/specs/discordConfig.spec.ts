@@ -19,6 +19,8 @@ describe('Discord deployment policy', () => {
   ] as const)('parses the independent opt-ins %j', (discord, enabled, gateway, nativeReviews) => {
     expect(channelConfigSchema.parse({ discord }).discord).toEqual({
       enabled,
+      requestTimeoutMs: 10_000,
+      maxResponseBytes: 65_536,
       applicationClaimTtlMs: 60_000,
       gateway: { enabled: gateway },
       nativeReviews,
