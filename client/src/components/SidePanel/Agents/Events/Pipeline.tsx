@@ -53,7 +53,7 @@ export default function Pipeline({
           </>
         );
         const classes = cn(
-          chipVariants({ tone: summary.warning === true ? 'warning' : 'surface', size: 'sm' }),
+          chipVariants({ tone: summary.warning === true ? 'warning' : 'outline', size: 'sm' }),
           'max-w-[16rem]',
         );
         // The step's own name is spoken first, then what it holds, so a chip reads as a step.

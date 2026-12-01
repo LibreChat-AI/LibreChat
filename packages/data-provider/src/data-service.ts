@@ -1833,6 +1833,13 @@ export function getSchedules(): Promise<sch.TSchedulesResponse> {
   return request.get(endpoints.schedules());
 }
 
+/** One page of the caller's runs across their schedules, newest first. */
+export function getScheduleRunHistory(
+  params: { before?: string; limit?: number } = {},
+): Promise<sch.TScheduleRunHistory> {
+  return request.get(endpoints.scheduleRuns(params));
+}
+
 export function queueLiveCompaction(payload: {
   conversationId: string;
   generationCreatedAt: number;

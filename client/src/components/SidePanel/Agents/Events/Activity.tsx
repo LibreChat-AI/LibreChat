@@ -185,6 +185,7 @@ export function ActivityFeed({
   nameOf,
   enabled = true,
   extra,
+  more,
 }: {
   scope: 'mine' | 'tenant';
   /** The name the host knows an agent by; an agent it cannot name is shown by its id. */
@@ -192,10 +193,12 @@ export function ActivityFeed({
   /** Whether events are read at all; without them only `extra` is listed. */
   enabled?: boolean;
   /**
-   * Entries the host holds already, such as each schedule's latest run, listed among the
-   * events in time order.
+   * Entries the host holds already, such as schedules' runs, listed among the events in
+   * time order.
    */
   extra?: readonly EventActivity[];
+  /** How to read more of `extra` where the host pages it, such as schedules' run history. */
+  more?: More;
 }) {
   return (
     <Listing
@@ -203,26 +206,58 @@ export function ActivityFeed({
       nameOf={nameOf}
       enabled={enabled}
       extra={extra}
+      more={more}
     />
   );
 }
+
+/** A second paged source the host lists among the events. */
+export type More = {
+  hasNextPage?: boolean;
+  isFetchingNextPage: boolean;
+  fetchNextPage: () => unknown;
+};
 
 function Listing({
   activity,
   nameOf,
   enabled = true,
   extra,
+  more,
 }: {
   activity: UseInfiniteQueryResult<EventActivityPage>;
   nameOf?: (agentId: string) => string | undefined;
   enabled?: boolean;
   extra?: readonly EventActivity[];
+  more?: More;
 }) {
   const localize = useLocalize();
   const line = 'text-text-secondary text-sm';
+  const moreButton = (events: boolean) =>
+    (events || more?.hasNextPage === true) && (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="mt-2"
+        disabled={activity.isFetchingNextPage || more?.isFetchingNextPage === true}
+        onClick={() => {
+          // Both sources page back in time together, so neither runs ahead of the other.
+          if (events) void activity.fetchNextPage();
+          if (more?.hasNextPage === true) void more.fetchNextPage();
+        }}
+      >
+        {localize('com_ui_events_activity_more')}
+      </Button>
+    );
   if (!enabled) {
     const sorted = [...(extra ?? [])].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
-    return <Entries entries={sorted} nameOf={nameOf} />;
+    return (
+      <div>
+        <Entries entries={sorted} nameOf={nameOf} />
+        {moreButton(false)}
+      </div>
+    );
   }
   if (activity.isLoading) {
     return (
@@ -255,18 +290,7 @@ function Listing({
   return (
     <div>
       <Entries entries={entries} nameOf={nameOf} />
-      {activity.hasNextPage === true && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="mt-2"
-          disabled={activity.isFetchingNextPage}
-          onClick={() => void activity.fetchNextPage()}
-        >
-          {localize('com_ui_events_activity_more')}
-        </Button>
-      )}
+      {moreButton(activity.hasNextPage === true)}
     </div>
   );
 }

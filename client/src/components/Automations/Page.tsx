@@ -16,18 +16,19 @@ import type {
   EventActivity,
   Subscription,
   TSchedule,
+  TScheduleRunEntry,
 } from 'librechat-data-provider';
 import {
   useEventConnections,
   useEventSetupAccess,
   useAllEventSubscriptions,
 } from '~/data-provider/Events';
+import { useSchedulesQuery, useGetStartupConfig, useScheduleRunHistory } from '~/data-provider';
 import { useChatProjectNames } from '~/components/SidePanel/Schedules/useScheduleProjects';
 import { ActivityFeed, ActivityList } from '~/components/SidePanel/Agents/Events/Activity';
 import { useClockFormat, useHasAccess, useLocalize, useAuthContext } from '~/hooks';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import ScheduleCard from '~/components/SidePanel/Schedules/ScheduleCard';
-import { useSchedulesQuery, useGetStartupConfig } from '~/data-provider';
 import EventCard from '~/components/SidePanel/Agents/Events/EventCard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { sourceLabels } from '~/components/Events/Provider';
@@ -67,17 +68,23 @@ function Failed({ onRetry, busy }: { onRetry: () => void; busy: boolean }) {
   );
 }
 
-/** A schedule's latest run, as the activity list shows an event, so both read the same way. */
-export function scheduleActivity(schedule: TSchedule): EventActivity | null {
-  const run = schedule.lastRun;
-  if (run?.firedAt == null) return null;
+/**
+ * A schedule's run as the activity list shows an event, so both read the same way. A run whose
+ * schedule is gone is still listed, by the name the caller is told it was deleted under.
+ */
+export function scheduleActivity(
+  run: TScheduleRunEntry,
+  schedule: TSchedule | undefined,
+  gone: string,
+): EventActivity | null {
+  if (run.firedAt == null) return null;
   return {
-    id: `schedule:${schedule.id}:${run.firedAt}`,
+    id: `schedule:${run.id}`,
     type: 'schedule',
-    label: schedule.name,
+    label: schedule?.name ?? gone,
     receivedAt: run.firedAt,
     outcome: 'queued',
-    agentId: schedule.agent_id,
+    ...(schedule != null && { agentId: schedule.agent_id }),
     run: {
       status: run.status,
       ...(run.conversationId != null && { conversationId: run.conversationId }),
@@ -274,27 +281,56 @@ function Automations({
 }
 
 /**
- * What the caller's automations did. Schedules' runs come with the schedules list, so a list
- * still loading or failed is said as such, never shown as a history with no schedule in it.
+ * What the caller's automations did: event activity and every schedule run, in time order. The
+ * schedules list names each run's schedule, so it and the run history are both read before
+ * anything is shown, and either still loading or failed is said as such, never shown as a
+ * history with no schedule in it.
  */
 function Activity({
   schedules,
+  history,
   canSchedules,
   canEvents,
   nameOf,
-  scheduleRuns,
 }: {
   schedules: ReturnType<typeof useSchedulesQuery>;
+  history: ReturnType<typeof useScheduleRunHistory>;
   canSchedules: boolean;
   canEvents: boolean;
   nameOf: (agentId: string) => string | undefined;
-  scheduleRuns: EventActivity[];
 }) {
-  if (canSchedules && schedules.isLoading) return <Loading />;
-  if (canSchedules && schedules.isError) {
-    return <Failed busy={schedules.isFetching} onRetry={() => void schedules.refetch()} />;
+  const localize = useLocalize();
+  const gone = localize('com_ui_automations_schedule_deleted');
+  const scheduleRuns = useMemo(() => {
+    const byId = new Map((schedules.data?.schedules ?? []).map((one) => [one.id, one]));
+    return (history.data?.pages ?? []).flatMap((page) =>
+      page.runs.flatMap((run) => {
+        const entry = scheduleActivity(run, byId.get(run.scheduleId), gone);
+        return entry ? [entry] : [];
+      }),
+    );
+  }, [schedules.data, history.data, gone]);
+  if (canSchedules && (schedules.isLoading || history.isLoading)) return <Loading />;
+  if (canSchedules && (schedules.isError || history.isError)) {
+    return (
+      <Failed
+        busy={schedules.isFetching || history.isFetching}
+        onRetry={() => {
+          if (schedules.isError) void schedules.refetch();
+          if (history.isError) void history.refetch();
+        }}
+      />
+    );
   }
-  return <ActivityFeed scope="mine" nameOf={nameOf} enabled={canEvents} extra={scheduleRuns} />;
+  return (
+    <ActivityFeed
+      scope="mine"
+      nameOf={nameOf}
+      enabled={canEvents}
+      extra={scheduleRuns}
+      more={canSchedules ? history : undefined}
+    />
+  );
 }
 
 function Setup({
@@ -360,14 +396,8 @@ export default function AutomationsBody() {
   const setup = canEvents || access.isError || access.data?.read === true || manage;
   const tab: Tab = isTab(asked) && (asked !== 'all' || manage) ? asked : 'automations';
   const focus = params.get('subscription') ?? undefined;
-  const scheduleRuns = useMemo(
-    () =>
-      (schedules.data?.schedules ?? []).flatMap((schedule) => {
-        const entry = scheduleActivity(schedule);
-        return entry ? [entry] : [];
-      }),
-    [schedules.data],
-  );
+  // Read only while the history is on screen; it pages back on its own from there.
+  const history = useScheduleRunHistory(canSchedules && tab === 'activity' && focus == null);
 
   return (
     <Tabs
@@ -400,10 +430,10 @@ export default function AutomationsBody() {
         ) : (
           <Activity
             schedules={schedules}
+            history={history}
             canSchedules={canSchedules}
             canEvents={canEvents}
             nameOf={nameOf}
-            scheduleRuns={scheduleRuns}
           />
         )}
       </TabsContent>
