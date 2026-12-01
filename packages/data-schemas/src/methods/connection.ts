@@ -67,7 +67,7 @@ export interface Held {
 
 /** `taken`: the install is already bound somewhere the caller cannot see. */
 export type ConnectionBound =
-  | { ok: true; value: Connection }
+  | { ok: true; value: ConnectionView }
   | { ok: false; error: { code: 'taken' } };
 
 /** An install's state as the provider reports it: held, released, or gone. */
@@ -130,7 +130,7 @@ export type Connections = {
   /** One of the caller's connections, or `null` when it has none by that id. */
   get: (id: string) => Promise<ConnectionView | null>;
   /** The caller's connections, newest first. */
-  list: () => Promise<Connection[]>;
+  list: () => Promise<ConnectionView[]>;
   /**
    * Every tenant's connections never given an owner yet, with who made each: those bound
    * before connections were shared credentials, or by a replica on an earlier release. It
@@ -159,7 +159,7 @@ export type Connections = {
    */
   resolve: (ref: ConnectionRef) => Promise<Connection | null>;
   /** Records an operator holding or restoring an install. `null` when there is none by that id. */
-  mark: (id: string, status: ConnectionStatus) => Promise<Connection | null>;
+  mark: (id: string, status: ConnectionStatus) => Promise<ConnectionView | null>;
   /** Unbinds an install. Its record is deleted; `false` when there was none by that id. */
   remove: (id: string) => Promise<boolean>;
   /**
@@ -271,10 +271,10 @@ function opened(stored: StoredCredentials): HeldCredentials {
   };
 }
 
-/** Internal connection view; HTTP responses continue to expose effective status only. */
+/** A connection may report the operator hold separately when the provider is paused. */
 export type ConnectionView = Connection & { operatorSuspended?: boolean };
 
-function view(row: ConnectionRecord): Connection {
+function view(row: ConnectionRecord): ConnectionView {
   return {
     id: row.id,
     ...(row.tenantId != null && { tenantId: row.tenantId }),
@@ -283,12 +283,16 @@ function view(row: ConnectionRecord): Connection {
     account: { id: row.account.id, name: row.account.name },
     ...(row.name != null && { name: row.name }),
     status: row.operatorSuspended || row.providerStatus === 'suspended' ? 'suspended' : row.status,
+    ...(row.providerStatus === 'suspended' && {
+      operatorSuspended: row.operatorSuspended === true,
+    }),
     createdBy: row.createdBy,
     resourceId: String((row as ConnectionRecord & { _id: unknown })._id),
   };
 }
 
-const found = (row: ConnectionRecord | null): Connection | null => (row == null ? null : view(row));
+const found = (row: ConnectionRecord | null): ConnectionView | null =>
+  row == null ? null : view(row);
 
 /** How long a replica's claim on adopting a connection holds before another may take it. */
 const ADOPTION_LEASE_MS = 5 * 60 * 1000;
@@ -351,18 +355,10 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
   }
 
   async function get(id: string): Promise<ConnectionView | null> {
-    const row = await Model.findOne({ id, ...mine() }).lean<ConnectionRecord>();
-    return row == null
-      ? null
-      : {
-          ...view(row),
-          ...(row.providerStatus === 'suspended' && {
-            operatorSuspended: row.operatorSuspended === true,
-          }),
-        };
+    return found(await Model.findOne({ id, ...mine() }).lean<ConnectionRecord>());
   }
 
-  async function list(): Promise<Connection[]> {
+  async function list(): Promise<ConnectionView[]> {
     const rows = await Model.find(mine()).sort({ createdAt: -1 }).lean<ConnectionRecord[]>();
     return rows.map(view);
   }
@@ -456,7 +452,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return runAsSystem(async () => found(await Model.findOne(filter).lean<ConnectionRecord>()));
   }
 
-  async function mark(id: string, status: ConnectionStatus): Promise<Connection | null> {
+  async function mark(id: string, status: ConnectionStatus): Promise<ConnectionView | null> {
     const filter = { id, ...mine() };
     if (status !== 'active') {
       return found(

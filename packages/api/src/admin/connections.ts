@@ -99,13 +99,16 @@ type Action =
   | 'event_connection.resumed'
   | 'event_connection.removed';
 
-function view(connection: Connection): AdminConnection {
+function view(connection: ConnectionView): AdminConnection {
   return {
     id: connection.id,
     provider: connection.provider,
     installation: connection.installation,
     account: { id: connection.account.id, name: connection.account.name },
     status: connection.status,
+    ...(connection.operatorSuspended !== undefined && {
+      operatorSuspended: connection.operatorSuspended,
+    }),
     createdBy: connection.createdBy,
   };
 }
@@ -430,7 +433,7 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
         target: { type: 'event_connection', id: installation, name: account.name },
         metadata: { provider, account: account.name },
       },
-      async (): Promise<Result<Connection>> => {
+      async (): Promise<Result<ConnectionView>> => {
         const bound = await connections.bind({
           provider,
           installation,
@@ -502,7 +505,7 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
       req,
       res,
       entry(action, connection),
-      async (): Promise<Result<Connection>> => {
+      async (): Promise<Result<ConnectionView>> => {
         const marked = await connections.mark(connection.id, status);
         return marked == null ? { ok: false, reason: 'missing' } : { ok: true, value: marked };
       },

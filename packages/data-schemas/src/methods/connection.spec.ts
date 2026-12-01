@@ -656,7 +656,7 @@ describe('record', () => {
 
     expect(await as(TENANT_A, async () => connections.get(held.id))).not.toHaveProperty('stateAt');
     expect(await as(TENANT_A, async () => connections.list())).toEqual([
-      { ...held, status: 'suspended' },
+      { ...held, status: 'suspended', operatorSuspended: false },
     ]);
   });
 });

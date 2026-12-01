@@ -232,16 +232,17 @@ function Row({
   const [removing, setRemoving] = useState(false);
   const removeRef = useRef<HTMLButtonElement | null>(null);
   const active = connection.status === 'active';
+  const held = connection.operatorSuspended ?? !active;
   const name = connection.account.name;
 
   const items = useMemo(
     () => [
       {
         label: localize(
-          active ? 'com_ui_events_connection_suspend' : 'com_ui_events_connection_resume',
+          held ? 'com_ui_events_connection_resume' : 'com_ui_events_connection_suspend',
         ),
-        onClick: () => onMark(active ? 'suspended' : 'active'),
-        icon: active ? (
+        onClick: () => onMark(held ? 'active' : 'suspended'),
+        icon: !held ? (
           <Pause className="icon-sm text-text-primary me-2" aria-hidden="true" />
         ) : (
           <Play className="icon-sm text-text-primary me-2" aria-hidden="true" />
@@ -260,7 +261,7 @@ function Row({
     ],
     // `onMark` is made anew each render; the row's own state decides when the menu changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [localize, active, busy],
+    [localize, held, busy],
   );
 
   return (
