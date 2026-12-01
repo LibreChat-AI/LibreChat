@@ -370,7 +370,8 @@ test.describe('agent events that start runs', () => {
       })
       .toEqual({ status: 'sent' });
     const region = await openEvents(page, staged.agent.name);
-    await expect(region.getByTestId('event-reply-summary')).toHaveText(
+    // The card's pipeline ends with the step after the run, which is the reply.
+    await expect(region.locator('[data-step="after"]')).toContainText(
       'Replies where the event came from',
     );
     await expect(region.getByTestId('event-last-reply')).toHaveText('The answer was posted back.');
