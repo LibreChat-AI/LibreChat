@@ -1,18 +1,49 @@
 import { randomUUID } from 'node:crypto';
+import { webhookSecretSchema, connectionNameSchema } from 'librechat-data-provider';
 import type { Connection, ConnectionStatus } from 'librechat-data-provider';
-import type { ConnectionRecord } from '~/models/connection';
+import type { ConnectionRecord, SealedSecret } from '~/models/connection';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventConnectionModel } from '~/models/connection';
 import { createChannelIndexGate } from './channelIndexes';
+import { decryptV3, encryptV3 } from '~/crypto';
 
 const DUPLICATE_KEY = 11000;
 
-/** A provider install as the provider reports it, and the user binding it. */
-export type ConnectionBinding = Pick<
-  Connection,
-  'provider' | 'installation' | 'account' | 'createdBy'
->;
+/**
+ * A provider install as the provider reports it, and the user binding it. A webhook source is
+ * no install: it is made with `source`.
+ */
+export type ConnectionBinding = Pick<Connection, 'installation' | 'account' | 'createdBy'> & {
+  provider: Exclude<Connection['provider'], 'webhook'>;
+};
+
+/** A webhook source to add: its display name, its first secret, and the user adding it. */
+export interface SourceDraft {
+  name: string;
+  /** A `whsec_` secret, generated here or shown by the sender. Stored encrypted, never read back. */
+  secret: string;
+  createdBy: string;
+}
+
+/**
+ * Whether a source's secrets changed:
+ * - `missing`: the caller's side has no webhook source by that id.
+ * - `full`: it already holds two secrets, so one has to be retired before another is added.
+ * - `single`: it holds one secret, which cannot be retired: a source with none verifies nothing.
+ */
+export type Rotated =
+  | { ok: true; value: Connection }
+  | { ok: false; error: { code: 'missing' | 'full' } };
+export type Retired =
+  | { ok: true; value: Connection }
+  | { ok: false; error: { code: 'missing' | 'single' } };
+
+/** A webhook source and the secrets a delivery to it may be signed with, oldest first. */
+export interface Held {
+  connection: Connection;
+  secrets: string[];
+}
 
 /** `taken`: the install is already bound somewhere the caller cannot see. */
 export type ConnectionBound =
@@ -67,6 +98,25 @@ export type Connections = {
    * says what is recorded, so the caller can tell the same answer again from a conflict.
    */
   record: (id: string, state: InstallState, at: Date) => Promise<Recorded>;
+  /**
+   * Adds a webhook source to the caller's side, holding one secret. The connection that comes
+   * back, like every connection read anywhere, carries no secret: the caller already has the
+   * one it passed in, and that is the only time it is in hand.
+   */
+  source: (draft: SourceDraft) => Promise<Connection>;
+  /**
+   * Gives one of the caller's sources a second secret, so the sender can change over with no
+   * gap: deliveries signed with either pass until the older one is retired.
+   */
+  rotate: (id: string, secret: string) => Promise<Rotated>;
+  /** Drops the older of a source's two secrets, which ends a rotation. */
+  retire: (id: string) => Promise<Retired>;
+  /**
+   * The source an ingress URL names and its secrets in the clear, whichever tenant holds it,
+   * or `null` when no webhook source has that id. For the one caller that verifies a delivery
+   * before anything else is known about it; the secrets must go no further than that check.
+   */
+  secrets: (id: string) => Promise<Held | null>;
 };
 
 function view(row: ConnectionRecord): Connection {
@@ -76,6 +126,7 @@ function view(row: ConnectionRecord): Connection {
     provider: row.provider,
     installation: row.installation,
     account: { id: row.account.id, name: row.account.name },
+    ...(row.name != null && { name: row.name }),
     status: row.status,
     createdBy: row.createdBy,
   };
@@ -93,6 +144,9 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
   async function bind(binding: ConnectionBinding): Promise<ConnectionBound> {
     if (getTenantId() === SYSTEM_TENANT_ID) {
       throw new Error('Binding a connection requires a tenant scope');
+    }
+    if ((binding.provider as Connection['provider']) === 'webhook') {
+      throw new Error('A webhook source is added with source, not bound as an install');
     }
     const install = { provider: binding.provider, installation: binding.installation };
     const account = { id: binding.account.id, name: binding.account.name };
@@ -172,5 +226,81 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       : { ok: false, error: { code: 'newer', status: row.status } };
   }
 
-  return { bind, get, list, resolve, mark, remove, record };
+  /** A secret as stored. One that is not a `whsec_` secret is the caller's error. */
+  function seal(secret: string): SealedSecret {
+    if (!webhookSecretSchema.safeParse(secret).success) {
+      throw new Error('A webhook secret is whsec_ followed by 24 to 64 bytes in base64');
+    }
+    return { value: encryptV3(secret), createdAt: new Date() };
+  }
+
+  /** One of the caller's webhook sources. */
+  const sourced = (id: string) => ({ id, provider: 'webhook' as const, ...mine() });
+
+  async function source(draft: SourceDraft): Promise<Connection> {
+    if (getTenantId() === SYSTEM_TENANT_ID) {
+      throw new Error('Adding a webhook source requires a tenant scope');
+    }
+    const name = connectionNameSchema.parse(draft.name);
+    const id = `conn_${randomUUID()}`;
+    await indexed();
+    // A source is no install of anything, so it stands in both of an install's places itself:
+    // its own id keeps the install index unique, and its name is what a picker shows.
+    const doc = await Model.create({
+      id,
+      provider: 'webhook',
+      installation: id,
+      account: { id, name },
+      name,
+      status: 'active',
+      createdBy: draft.createdBy,
+      secrets: [seal(draft.secret)],
+    });
+    return view(doc.toObject());
+  }
+
+  /** Whether the caller's side has that source: asked only when a change did not apply. */
+  const exists = async (id: string): Promise<boolean> => (await Model.exists(sourced(id))) != null;
+
+  async function rotate(id: string, secret: string): Promise<Rotated> {
+    const sealed = seal(secret);
+    // Applies only while a second place is free, so two rotations at once cannot make three.
+    const row = await Model.findOneAndUpdate(
+      { ...sourced(id), 'secrets.1': { $exists: false } },
+      { $push: { secrets: sealed } },
+      { new: true },
+    ).lean<ConnectionRecord>();
+    if (row != null) {
+      return { ok: true, value: view(row) };
+    }
+    return { ok: false, error: { code: (await exists(id)) ? 'full' : 'missing' } };
+  }
+
+  async function retire(id: string): Promise<Retired> {
+    // Applies only while there are two, so the last secret is never the one removed.
+    const row = await Model.findOneAndUpdate(
+      { ...sourced(id), 'secrets.1': { $exists: true } },
+      { $pop: { secrets: -1 } },
+      { new: true },
+    ).lean<ConnectionRecord>();
+    if (row != null) {
+      return { ok: true, value: view(row) };
+    }
+    return { ok: false, error: { code: (await exists(id)) ? 'single' : 'missing' } };
+  }
+
+  async function secrets(id: string): Promise<Held | null> {
+    const row = await runAsSystem(async () =>
+      Model.findOne({ id, provider: 'webhook' }).select('+secrets').lean<ConnectionRecord>(),
+    );
+    if (row == null) {
+      return null;
+    }
+    return {
+      connection: view(row),
+      secrets: (row.secrets ?? []).map((sealed) => decryptV3(sealed.value)),
+    };
+  }
+
+  return { bind, get, list, resolve, mark, remove, record, source, rotate, retire, secrets };
 }

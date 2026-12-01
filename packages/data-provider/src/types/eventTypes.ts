@@ -1,8 +1,17 @@
 import { z } from 'zod';
 
 /** Providers whose events can start or continue an agent run. */
-export const AGENT_EVENT_PROVIDERS = ['github'] as const;
+export const AGENT_EVENT_PROVIDERS = ['github', 'webhook'] as const;
 export type AgentEventProvider = (typeof AGENT_EVENT_PROVIDERS)[number];
+
+/**
+ * The one type every delivery from a webhook source has. A generic sender names its own
+ * events, and those names are open-ended, so they are not ids here: a subscription narrows
+ * on them with its `types` filter instead. A stored value like the ids below, never renamed.
+ * It joins `AGENT_EVENT_TYPES` when the catalog can read it, since every listed id must be
+ * one the catalog reads.
+ */
+export const WEBHOOK_EVENT_TYPE = 'webhook.received';
 
 /**
  * Every event an agent can be subscribed to. These are stored values: a subscription lists

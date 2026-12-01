@@ -47,6 +47,54 @@ export const subscriptionFiltersSchema = z
   .strict();
 export type SubscriptionFilters = z.infer<typeof subscriptionFiltersSchema>;
 
+/**
+ * A webhook sender's own name for an event, such as `invoice.paid`: a short plain token. The
+ * same shape is what a delivery's type must have to be matched at all.
+ */
+export const SUBSCRIPTION_TYPE_MAX_LENGTH = 128;
+const TYPE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/;
+
+/** Whether a sender's event name is one a `types` entry can match. */
+export function isSubscriptionType(value: unknown): value is string {
+  return (
+    typeof value === 'string' && value.length <= SUBSCRIPTION_TYPE_MAX_LENGTH && TYPE.test(value)
+  );
+}
+
+/**
+ * The `types` dimension of a webhook subscription's filters: the sender's event names it acts
+ * on. An entry is an exact name, or a name's beginning followed by `*` for every name that
+ * starts so (`invoice.*`). The key is `types` in `filters`; it is added to that object
+ * together with the rule that only a webhook connection's subscription may carry it.
+ */
+export const subscriptionTypesSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .refine((entry) => isSubscriptionType(entry.endsWith('*') ? entry.slice(0, -1) : entry)),
+  )
+  .min(1)
+  .max(SUBSCRIPTION_FILTER_MAX)
+  .transform(unique);
+
+/**
+ * Whether a delivery of the sender's type `kind` passes a `types` dimension. Like every
+ * dimension, one left out does not narrow. One that is given needs a type to match, so a
+ * delivery that names none does not pass it. Names are compared exactly, case included.
+ */
+export function typeHolds(types: readonly string[] | undefined, kind: string | undefined): boolean {
+  if (types == null) {
+    return true;
+  }
+  if (kind == null) {
+    return false;
+  }
+  return types.some((entry) =>
+    entry.endsWith('*') ? kind.startsWith(entry.slice(0, -1)) : kind === entry,
+  );
+}
+
 /** Event types, as the provider's catalog names them. */
 export const subscriptionEventsSchema = z
   .array(z.string().trim().min(1).max(SUBSCRIPTION_EVENT_MAX_LENGTH))

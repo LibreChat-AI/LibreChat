@@ -11,12 +11,12 @@ import type {
   AdminConnection,
   Connection,
 } from 'librechat-data-provider';
-import type { Connections } from '@librechat/data-schemas';
+import type { ConnectionBinding, Connections } from '@librechat/data-schemas';
 import type { Response } from 'express';
+import type { Described, Providers } from '~/agents/events/providers';
 import type { EventsConfigSource } from '~/agents/events/settings';
 import type { AdminAuditEvent, RecordAuditEntry } from './audit';
 import type { Install, Reply } from '~/agents/events/provider';
-import type { Providers } from '~/agents/events/providers';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { ServerRequest } from '~/types/http';
 import { createProviders } from '~/agents/events/providers';
@@ -172,8 +172,14 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
   const ingress = `${(env.DOMAIN_SERVER || 'http://localhost:3080').replace(/\/+$/, '')}${INGRESS_PATH}`;
 
   const registry = deps.providers ?? createProviders({ fetch: deps.fetch, now });
-  /** The provider whose connections are made by an install and its callback. */
-  const flow = registry.all.find((provider) => provider.callback != null);
+  /**
+   * The provider whose connections are made by an install and its callback. A webhook source
+   * is made another way, so it is never this one.
+   */
+  const flow = registry.all.find(
+    (provider): provider is Described & { name: ConnectionBinding['provider'] } =>
+      provider.callback != null && provider.name !== 'webhook',
+  );
   const title = flow?.title ?? 'The provider';
 
   /**
