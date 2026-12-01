@@ -1623,6 +1623,43 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
   });
 
+  describe('a resume the run host refuses', () => {
+    it("ends the job with the code the client has words for when its subscription's host refused it", async () => {
+      const { RunRefusal } = jest.requireActual('@librechat/api');
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockRejectedValue(new RunRefusal('binding_mismatch', AGENT_ID));
+
+      const res = await post(approveBody());
+      expect(res.status).toBe(200);
+      await settled;
+
+      // What the approver's pane is sent and the job keeps: the typed code alone. Not the
+      // refusal's message, whose code is the run record's, and not the grant failure's MCP status.
+      expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
+        CONVO_ID,
+        JSON.stringify({ type: 'subscription_run_refused' }),
+        1000,
+      );
+      const [, stored] = mockGenerationJobManager.completeJob.mock.calls.at(-1);
+      expect(stored).not.toMatch(/binding_mismatch|mcp_/);
+    });
+
+    it('ends the job with the failure in its own words for any other error', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockRejectedValue(new Error('resume reconstruction failed'));
+
+      const res = await post(approveBody());
+      expect(res.status).toBe(200);
+      await settled;
+
+      expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
+        CONVO_ID,
+        'resume reconstruction failed',
+        1000,
+      );
+    });
+  });
+
   describe('temporal context restore', () => {
     it('restores the paused turn start from the durable job before initializeClient', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob({ createdAt: 1234 }));

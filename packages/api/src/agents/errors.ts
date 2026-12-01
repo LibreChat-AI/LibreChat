@@ -8,6 +8,7 @@ import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
+import { getRunRefusal } from '~/stream/admission';
 
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
 export const AGENT_ATTACHMENT_LIMIT_EXCEEDED = 'AGENT_ATTACHMENT_LIMIT_EXCEEDED';
@@ -426,10 +427,18 @@ export function getAgentErrorMetadata(
   }
   const candidate = error as { status?: unknown; statusCode?: unknown; code?: unknown };
   const status = candidate.status ?? candidate.statusCode;
+  // A turn a subscription's host refused is a grant failure to the run host, and carries that
+  // failure's MCP status as its code. Outward it is named for what it is, so a reader is never
+  // told to sign in to a server because a subscription was off. The code is one fixed word,
+  // which names nothing a content policy withholds.
+  const code = getRunRefusal(error) != null ? ErrorTypes.SUBSCRIPTION_RUN_REFUSED : undefined;
   return {
     ...(typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 600
       ? { status }
       : {}),
-    ...(!protectionEnabled && typeof candidate.code === 'string' ? { code: candidate.code } : {}),
+    ...(code != null && { code }),
+    ...(code == null && !protectionEnabled && typeof candidate.code === 'string'
+      ? { code: candidate.code }
+      : {}),
   };
 }

@@ -969,6 +969,7 @@
   "com_error_stateful_code_environment_not_allowed": "This deployment does not allow the persistent code environment this agent requested. Ask an administrator to enable it, or use an agent that runs code in a temporary environment.",
   "com_error_stream_expired": "The response stream has expired or already completed. Please try again.",
   "com_error_stt_limit": "You have reached the speech-to-text limit of {{0}} requests per {{1}}.",
+  "com_error_subscription_run_refused": "This run was not carried out. Its event subscription was turned off or changed, can no longer use what it needs, or the run had already ended. Check the subscription in the agent's Events section.",
   "com_error_terms_not_accepted": "Accept the terms and conditions to continue, then resend the message.",
   "com_error_token_balance": "You do not have enough token credits for this request. It needs {{0}} credits and your balance is {{1}}.",
   "com_error_token_balance_currency": "You do not have enough balance for this request. It costs {{0}} and your balance is {{1}}.",

@@ -6293,6 +6293,11 @@ export enum ErrorTypes {
    */
   STREAM_EXPIRED = 'stream_expired',
   /**
+   * An event subscription's run was not started or not continued: the subscription was off or
+   * changed, lost what it needs, or the run had already ended
+   */
+  SUBSCRIPTION_RUN_REFUSED = 'subscription_run_refused',
+  /**
    * Provider does not serve the requested model
    */
   MODEL_NOT_FOUND = 'model_not_found',
