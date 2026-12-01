@@ -179,6 +179,14 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       }
       label={authored != null ? authored.label : (messageLabel ?? '')}
       showAuthor={authored != null}
+      labelAdornment={
+        authored == null &&
+        !msg.isCreatedByUser &&
+        agent?.is_official === true &&
+        !hasConfiguredSender
+          ? host.renderOfficialAgentAdornment?.()
+          : undefined
+      }
       hoverLabel={
         /** The model is the conversation's agent's, not this author's, so it is not shown. */
         authored != null

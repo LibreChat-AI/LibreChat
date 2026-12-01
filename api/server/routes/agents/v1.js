@@ -1,13 +1,19 @@
 const express = require('express');
-const { generateCheckAccess, listModelSpecHandoffs } = require('@librechat/api');
+const { logger, SystemCapabilities } = require('@librechat/data-schemas');
+const {
+  generateCheckAccess,
+  createAgentOfficialStatusHandler,
+  listModelSpecHandoffs,
+} = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
   configMiddleware,
   strictConfigMiddleware,
   canAccessAgentResource,
 } = require('~/server/middleware');
+const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const v1 = require('~/server/controllers/agents/v1');
-const { getRoleByName } = require('~/models');
+const { getRoleByName, setAgentOfficialStatus } = require('~/models');
 const actions = require('./actions');
 const tools = require('./tools');
 const channels = require('./channels');
@@ -173,6 +179,22 @@ router.post(
   }),
   strictConfigMiddleware,
   v1.revertAgentVersion,
+);
+
+/**
+ * Marks or unmarks an agent as official (`manage:agents` required, and
+ * `interface.agentOfficialStatus.enabled` in librechat.yaml).
+ * @route PUT /agents/:id/official-status
+ * @param {string} req.params.id - Agent identifier.
+ * @param {boolean} req.body.is_official - The new official status state.
+ * @returns {{ id: string, is_official: boolean }} 200 - success response - application/json
+ */
+router.put(
+  '/:id/official-status',
+  checkAgentAccess,
+  requireCapability(SystemCapabilities.MANAGE_AGENTS),
+  configMiddleware,
+  createAgentOfficialStatusHandler({ setAgentOfficialStatus, logger }),
 );
 
 /**

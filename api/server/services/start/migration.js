@@ -31,7 +31,7 @@ const checkMigrations = () =>
         methods: { findRoleByIdentifier },
         PromptGroupModel: mongoose.models.PromptGroup,
       }),
-  });
+  }).then(() => undefined);
 
 module.exports = {
   checkMigrations: () => runAsSystem(checkMigrations),

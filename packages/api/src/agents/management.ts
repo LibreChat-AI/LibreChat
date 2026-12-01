@@ -50,6 +50,7 @@ export type AgentManagementResponse = Omit<
   id: string;
   provider: string;
   model: string | null;
+  is_official: boolean;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -99,6 +100,16 @@ export type AgentManagementError = {
     details?: Array<{ path: Array<string | number>; message: string }>;
   };
 };
+
+export function stripAgentOfficialStatusFromPayload(body: unknown): unknown {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return body;
+  }
+
+  const payload: Record<string, unknown> = { ...body };
+  delete payload.is_official;
+  return payload;
+}
 
 /**
  * Agent Management accepts the browser-supported configuration fields, but unlike the
@@ -191,6 +202,7 @@ export const agentManagementResponseSchema: z.ZodType<AgentManagementResponse> =
     id: z.string().min(1),
     provider: z.string(),
     model: z.string().nullable(),
+    is_official: z.boolean(),
     version: z.number().int().nonnegative(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
@@ -281,6 +293,7 @@ export function projectAgentManagementResponse(
     provider: source.provider,
     sdk_runtime: source.sdk_runtime,
     model: source.model,
+    is_official: source.is_official === true,
     version: getVersion(source),
     createdAt: toTimestamp(source.createdAt),
     updatedAt: toTimestamp(source.updatedAt),

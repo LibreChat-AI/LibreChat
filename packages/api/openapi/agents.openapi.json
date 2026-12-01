@@ -170,6 +170,15 @@
               "minLength": 1,
               "maxLength": 512
             }
+          },
+          {
+            "in": "query",
+            "name": "is_official",
+            "description": "When true, return only centrally official agents.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ],
         "responses": {
@@ -4231,6 +4240,10 @@
               "string",
               "null"
             ]
+          },
+          "is_official": {
+            "type": "boolean",
+            "description": "Whether this agent is centrally official."
           },
           "id": {
             "type": "string",

@@ -3861,6 +3861,14 @@ export const interfaceSchema = z
         retryDelaysMs: z.array(z.number().int().min(0).max(600_000)).max(20).optional(),
       })
       .optional(),
+    /** Central official status of agents. Off hides every badge, the marketplace filter and the
+     *  admin control; `description` replaces the badge's default tooltip text. */
+    agentOfficialStatus: z
+      .object({
+        enabled: z.boolean().optional(),
+        description: z.string().trim().max(300).optional(),
+      })
+      .optional(),
     fileSearch: z.boolean().optional(),
     fileCitations: z.boolean().optional(),
     traceViewer: traceViewerSchema.optional(),
@@ -4095,6 +4103,9 @@ export const interfaceSchema = z
     },
     marketplace: {
       use: false,
+    },
+    agentOfficialStatus: {
+      enabled: false,
     },
     mcpServers: {
       use: true,
@@ -4394,6 +4405,9 @@ export type TStartupConfig = {
    *  `POST /prompts/sync` route requires in addition to Langfuse settings access. Gates the
    *  "Sync prompts" action in the connection tab; absent (falsy) for an older server. */
   langfusePromptManageAccess?: boolean;
+  /** Whether this user holds `manage:agents` while `interface.agentOfficialStatus` is enabled,
+   *  which is what `PUT /agents/:id/official-status` requires. Absent when official status is off. */
+  canManageAgentOfficialStatus?: boolean;
   insightsEnabled?: boolean;
   /** `endpoints.agents.events.enabled`; signed in only. Without it the client never asks who
    *  may set events up. */

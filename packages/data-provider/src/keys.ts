@@ -168,6 +168,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  setAgentOfficialStatus = 'setAgentOfficialStatus',
   trashFile = 'trashFile',
   restoreFile = 'restoreFile',
   purgeFile = 'purgeFile',

@@ -7,11 +7,12 @@ import {
   useGetEndpointsQuery,
   useGetAgentCategoriesQuery,
 } from '~/data-provider';
+import { useAgentOfficialStatus, useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
 import SortDropdown, { SORT_OPTIONS, DEFAULT_SORT_OPTION } from './SortDropdown';
-import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
 import MarketplaceAdminSettings from './MarketplaceAdminSettings';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import OfficialAgentsFilter from './OfficialAgentsFilter';
 import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import { SidePanelGroup } from '~/components/SidePanel';
 import MineFilterToggle from './MineFilterToggle';
@@ -38,6 +39,9 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
       : DEFAULT_SORT_OPTION;
   }, [searchParams]);
   const mine: 0 | 1 = searchParams.get('mine') === '1' ? 1 : 0;
+  const { enabled: officialStatusEnabled } = useAgentOfficialStatus();
+  /** A shared `?is_official=true` link keeps nothing filtered once the feature is off. */
+  const official = officialStatusEnabled && searchParams.get('is_official') === 'true';
 
   const { data: config } = useGetStartupConfig();
   useDocumentTitle(
@@ -116,6 +120,16 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
     setSearchParams(params);
   };
 
+  const handleOfficialChange = (checked: boolean) => {
+    const params = new URLSearchParams(searchParams);
+    if (checked) {
+      params.set('is_official', 'true');
+    } else {
+      params.delete('is_official');
+    }
+    setSearchParams(params);
+  };
+
   const hasAccessToMarketplace = useHasAccess({
     permissionType: PermissionTypes.MARKETPLACE,
     permission: Permissions.USE,
@@ -152,14 +166,20 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
               <MarketplaceAdminSettings />
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 pb-3">
-              <div className="min-w-0 flex-1 basis-full lg:basis-0">
-                <CategoryTabs
-                  categories={categoriesQuery.data || []}
-                  activeTab={activeCategory}
-                  isLoading={categoriesQuery.isLoading}
-                  onChange={handleTabChange}
-                />
-              </div>
+              <CategoryTabs
+                categories={categoriesQuery.data || []}
+                activeTab={activeCategory}
+                isLoading={categoriesQuery.isLoading}
+                onChange={handleTabChange}
+                leadingContent={
+                  officialStatusEnabled && (
+                    <OfficialAgentsFilter
+                      checked={official}
+                      onCheckedChange={handleOfficialChange}
+                    />
+                  )
+                }
+              />
               <div className="ms-auto flex shrink-0 items-center gap-1.5">
                 <MineFilterToggle checked={mine === 1} onCheckedChange={handleMineChange} />
                 <SortDropdown value={sort} onChange={handleSortChange} />
@@ -182,6 +202,7 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
               scrollElementRef={scrollContainerRef}
               sort={sort}
               mine={mine}
+              official={official}
             />
           </div>
         </main>

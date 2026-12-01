@@ -5,6 +5,7 @@ import type t from 'librechat-data-provider';
 import { agentMorphId, CARD_HANDOFF_VARIANTS, MORPH_CLOSE_TRANSITION } from './morph';
 import AgentContact, { resolveAgentContact } from './AgentContact';
 import { getPlainDescription } from '~/components/ui/Description';
+import OfficialAgentIcon from './OfficialAgentIcon';
 import { cn, renderAgentAvatar } from '~/utils';
 import AgentCategoryBadge from './Category';
 import { useLocalize } from '~/hooks';
@@ -155,10 +156,12 @@ const AgentCard = memo(
             layout
             layoutId={agentMorphId('title', agent.id)}
             id={titleId}
-            className="text-text-primary mt-4 line-clamp-2 text-lg leading-6 font-semibold break-words"
+            aria-label={name}
+            className="text-text-primary mt-4 flex min-w-0 items-center gap-1.5 text-lg leading-6 font-semibold"
             {...shared}
           >
-            {name}
+            <span className="line-clamp-2 min-w-0">{name}</span>
+            {agent.is_official === true && <OfficialAgentIcon className="pointer-events-auto" />}
           </motion.h2>
 
           {/* The blurb is the same copy the dialog shows in full, so it is

@@ -288,6 +288,8 @@ export interface MessagesHost {
   renderMessageEditor?: (props: MessageBodySlotProps) => ReactNode;
   /** Renders the card of a wake-up turn a background task posted. */
   renderWakeup: (props: WakeupSlotProps) => ReactNode;
+  /** Renders an optional official-agent marker beside the message author. */
+  renderOfficialAgentAdornment?: () => ReactNode;
   /** Renders the owner's original text of a message stored with a privacy revision. */
   renderPrivateText: (props: MessageSlotProps) => ReactNode;
   /** Renders the background activity (subagent runs) launched from a row. */

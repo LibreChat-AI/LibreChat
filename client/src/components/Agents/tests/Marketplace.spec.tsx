@@ -20,6 +20,7 @@ const mockLocalize = jest.fn((key: string, options?: { count?: number; category?
     com_nav_toggle_nav: 'Open sidebar',
     com_agents_marketplace: 'Agent Marketplace',
     com_agents_filter_mine: 'Only Agents I created',
+    com_agents_filter_official_agents: 'Official',
     com_agents_my_agents: 'My agents',
     com_agents_sort_label: 'Sort by',
     com_agents_sort_newest: 'Newest first',
@@ -50,7 +51,14 @@ const mockLocalize = jest.fn((key: string, options?: { count?: number; category?
 let mockAppTitle: string | undefined;
 let mockHasAccess = true;
 
+let mockOfficialStatusEnabled = true;
+
 jest.mock('~/hooks', () => ({
+  useAgentOfficialStatus: () => ({
+    enabled: mockOfficialStatusEnabled,
+    description: 'Official agent',
+    canManage: false,
+  }),
   useLocalize: () => mockLocalize,
   useDocumentTitle: jest.requireActual('~/hooks/useDocumentTitle').default,
   useHasAccess: jest.fn(() => mockHasAccess),
@@ -281,6 +289,58 @@ describe('Marketplace controls and agent results', () => {
       expect(screen.queryByText('Other Agent')).not.toBeInTheDocument();
       expect(screen.getByText('Owned Agent')).toBeInTheDocument();
     });
+  });
+
+  it('filters official agents without dropping category or search', async () => {
+    renderMarketplace('/agents/productivity?q=invoice');
+    await screen.findByRole('list');
+
+    const officialFilter = screen.getByRole('button', { name: 'Official' });
+    expect(officialFilter).toHaveClass('h-8', 'rounded-full');
+    expect(
+      officialFilter.compareDocumentPosition(screen.getByRole('tab', { name: /Productivity/ })),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(officialFilter.parentElement).toBe(
+      screen.getByRole('tablist').parentElement?.parentElement,
+    );
+
+    fireEvent.click(officialFilter);
+
+    await waitFor(() => {
+      expect(currentUrl()).toBe('/agents/productivity?q=invoice&is_official=true');
+      expect(marketplace).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          category: 'productivity',
+          search: 'invoice',
+          is_official: true,
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Official' }));
+    await waitFor(() => {
+      expect(currentUrl()).toBe('/agents/productivity?q=invoice');
+    });
+    expect(marketplace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'productivity',
+        search: 'invoice',
+      }),
+    );
+    expect(marketplace.mock.calls[0][0]).not.toHaveProperty('is_official');
+  });
+
+  it('hides the official filter and ignores a shared filter link while official status is off', async () => {
+    mockOfficialStatusEnabled = false;
+    try {
+      renderMarketplace('/agents/productivity?is_official=true');
+      await screen.findByRole('list');
+
+      expect(screen.queryByRole('button', { name: 'Official' })).not.toBeInTheDocument();
+      expect(marketplace.mock.calls[0][0]).not.toHaveProperty('is_official');
+    } finally {
+      mockOfficialStatusEnabled = true;
+    }
   });
 
   it('announces search emptiness instead of claiming no owned agents', async () => {

@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilState, useRecoilValue } from 'recoil';
-import { EventSubagentActivityGroup } from '@librechat/chat/components';
 import { useUpdateFeedbackMutation } from 'librechat-data-provider/react-query';
+import { EventSubagentActivityGroup, MessageIcon } from '@librechat/chat/components';
 import {
   setDefaultMessagesHost,
   useStreamedAttachments,
@@ -31,6 +31,7 @@ import EditMessage from '~/components/Chat/Messages/Content/EditMessage';
 import useConversationSeenSource from '~/hooks/Conversations/seenSource';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useOptionalMessagesOperations } from './MessagesViewContext';
+import OfficialAgentIcon from '~/components/Agents/OfficialAgentIcon';
 import { PrivateText } from '~/components/Chat/Messages/PrivateText';
 import { FLAT_THREAD } from '~/components/Chat/Messages/Thread/flag';
 import MessageAudio from '~/components/Chat/Messages/MessageAudio';
@@ -163,6 +164,8 @@ export const appMessagesHost: MessagesHost = {
   useScreenshotTarget: () => useScreenshot().screenshotTargetRef,
   useAutoScroll: () => useAtomValue(autoScrollAtom),
   useSeenSource: useConversationSeenSource,
+  renderMessageIcon: (props) => <MessageIcon {...props} />,
+  renderOfficialAgentAdornment: () => <OfficialAgentIcon />,
   useEndpointsConfig,
   useMaximizeChatSpace: () => useRecoilValue(store.maximizeChatSpace),
   useFlatThread: () => FLAT_THREAD,
