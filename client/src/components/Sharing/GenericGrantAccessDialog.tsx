@@ -45,6 +45,7 @@ export default function GenericGrantAccessDialog({
   onGrantAccess,
   disabled = false,
   buttonClassName,
+  canSharePublic: sharePublic,
   children,
 }: {
   resourceDbId?: string | null;
@@ -54,6 +55,11 @@ export default function GenericGrantAccessDialog({
   onGrantAccess?: (shares: TPrincipal[], isPublic: boolean, publicRole?: AccessRoleIds) => void;
   disabled?: boolean;
   buttonClassName?: string;
+  /**
+   * Lets the caller share with everyone where no role permission says so: a resource whose
+   * sharing is held by a system capability (an event connection, by `manage:events`).
+   */
+  canSharePublic?: boolean;
   children?: React.ReactNode;
 }) {
   const localize = useLocalize();
@@ -64,7 +70,8 @@ export default function GenericGrantAccessDialog({
   const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const peopleSectionId = React.useId();
   const ownerErrorId = React.useId();
-  const canSharePublic = useCanSharePublic(resourceType);
+  const roleSharesPublic = useCanSharePublic(resourceType);
+  const canSharePublic = roleSharesPublic || sharePublic === true;
   const canEditAgentInsights =
     resourceType === ResourceType.AGENT && user?.role === SystemRoles.ADMIN;
   const { hasPeoplePickerAccess, peoplePickerTypeFilter } = usePeoplePickerPermissions();

@@ -329,6 +329,14 @@ export interface WatchToolHostDeps {
   watches: Pick<Watches, 'add' | 'list' | 'remove'>;
   /** The providers whose items can be followed, opened for this host. */
   providers: Pick<Providers, 'refer'>;
+  /**
+   * Whether the owner may use a connection: one not shared with them is never watched
+   * through. Absent, every connection of the tenant is usable, as before sharing.
+   */
+  usable?: (
+    connection: Connection,
+    user: { id: string; role?: string; tenantId?: string },
+  ) => Promise<boolean>;
 }
 
 /** What a run in a conversation is given to follow pull requests: its agent and the two tools. */
@@ -346,7 +354,7 @@ export interface RunWatchTools {
 export function createWatchToolHost(
   deps: WatchToolHostDeps,
 ): (run: {
-  user: Pick<IUser, 'id' | 'tenantId'>;
+  user: Pick<IUser, 'id' | 'tenantId' | 'role'>;
   agentId: string;
   conversationId?: string | null;
 }) => Promise<RunWatchTools | undefined> {
@@ -365,7 +373,16 @@ export function createWatchToolHost(
       agentId,
       conversationId,
       subscriptions,
-      connection: (id) => deps.connections.get(id),
+      connection: async (id) => {
+        const found = await deps.connections.get(id);
+        if (!found || !deps.usable) return found;
+        const owner = {
+          id: user.id,
+          ...(user.role != null && { role: user.role }),
+          ...(user.tenantId != null && { tenantId: user.tenantId }),
+        };
+        return (await deps.usable(found, owner)) ? found : null;
+      },
       refer: async (input) => deps.providers.refer(input, settings),
       watches: deps.watches,
       settings: async () => watchSettings(events),

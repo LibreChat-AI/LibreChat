@@ -9,8 +9,13 @@ import {
   createSubscriptions,
   createSubscriptionGrantStorage,
 } from '@librechat/data-schemas';
+import type {
+  Connection,
+  Subscription,
+  RunGrantView,
+  SubscriptionIdentity,
+} from 'librechat-data-provider';
 import type { RunGrantStorage, Subscriptions, Connections, IUser } from '@librechat/data-schemas';
-import type { RunGrantView, Subscription, SubscriptionIdentity } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { AgentAccess } from '~/schedules/access';
@@ -34,6 +39,8 @@ let connections: Connections;
 let storage: RunGrantStorage<SubscriptionIdentity>;
 let access: jest.Mock<Promise<AgentAccess>, [string, IUser]>;
 let view: jest.Mock<Promise<RunGrantView>, [SubscriptionIdentity]>;
+/** Which connections are shared with whom; every one with everyone unless a test says. */
+let usable: jest.Mock<Promise<boolean>, [Connection, IUser]>;
 let app: express.Express;
 
 /** Each request acts as the user its headers name, in that user's tenant as the app scopes it. */
@@ -44,6 +51,7 @@ function build(rules?: number): express.Express {
     access,
     grants: () => ({ view }) as unknown as RunGrantService<SubscriptionIdentity>,
     ...(rules != null && { bounds: async () => ({ listed: 20, rules }) }),
+    usable,
   });
   const server = express();
   server.use(express.json());
@@ -126,6 +134,7 @@ beforeEach(async () => {
   await mongoose.models.AgentEventSubscription.deleteMany({});
   await mongoose.models.AgentEventConnection.deleteMany({});
   access = jest.fn<Promise<AgentAccess>, [string, IUser]>(async () => 'ok');
+  usable = jest.fn<Promise<boolean>, [Connection, IUser]>(async () => true);
   view = jest.fn<Promise<RunGrantView>, [SubscriptionIdentity]>(
     async () => ({ state: 'missing' }) as RunGrantView,
   );
@@ -789,5 +798,48 @@ describe('a subscription to a webhook source', () => {
       .send({ filters: { types: ['invoice.paid'] } });
     expect(edited.body).toEqual({ code: 'subscription_invalid' });
     expect(await stored()).toBe(1);
+  });
+});
+
+describe('a connection that is not shared with the owner', () => {
+  /** Shared with the owner alone: anyone else is refused it. */
+  const sharedWithOwner = () =>
+    usable.mockImplementation(async (_connection, user) => user.id === OWNER);
+
+  it('cannot be subscribed to, and reads as missing so its existence is not given away', async () => {
+    const id = await bind();
+    sharedWithOwner();
+    const res = await create(id, {}, OTHER);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ code: 'connection_not_found' });
+    expect(await stored()).toBe(0);
+    expect(usable).toHaveBeenCalledWith(
+      expect.objectContaining({ id, resourceId: expect.any(String) }),
+      expect.objectContaining({ id: OTHER }),
+    );
+  });
+
+  it('is left out of the connections the caller can pick', async () => {
+    await bind(undefined, '1');
+    sharedWithOwner();
+    const theirs = await request(app).get('/connections').set('x-user', OTHER);
+    expect(theirs.body).toEqual({ connections: [] });
+    const mine = await request(app).get('/connections').set('x-user', OWNER);
+    expect(mine.body.connections).toHaveLength(1);
+  });
+
+  it('refuses an edit once the share is taken back, but still lets the owner turn it off', async () => {
+    const made = (await create(await bind())).body as Subscription;
+    usable.mockResolvedValue(false);
+    const prompt = await request(app)
+      .patch(`/subscriptions/${made.id}`)
+      .send({ prompt: 'Something else.' });
+    expect(prompt.status).toBe(404);
+    expect(prompt.body).toEqual({ code: 'connection_not_found' });
+    const on = await request(app).patch(`/subscriptions/${made.id}`).send({ enabled: true });
+    expect(on.status).toBe(404);
+    const off = await request(app).patch(`/subscriptions/${made.id}`).send({ enabled: false });
+    expect(off.status).toBe(200);
+    expect(off.body.enabled).toBe(false);
   });
 });

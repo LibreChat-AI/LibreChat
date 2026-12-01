@@ -18,4 +18,9 @@ module.exports = createAdminConnectionHandlers({
   fetch: createProxyAwareFetch(),
   recordAuditEntry: db.recordAuditEntry,
   auditFailClosed: isAuditFailClosed(),
+  // Lazy: the sharing service loads the permission service, which the handlers need only per request.
+  sharing: {
+    adopt: (connection) => require('./sharing').adopt(connection),
+    describe: (connections, user) => require('./sharing').describe(connections, user),
+  },
 });

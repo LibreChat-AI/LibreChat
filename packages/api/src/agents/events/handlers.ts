@@ -84,6 +84,12 @@ export interface SubscriptionHandlersDeps {
    * Absent, or without `rules`, the defaults every deployment starts with.
    */
   bounds?: () => Promise<Pick<RunSettings, 'listed'> & Partial<Pick<RunSettings, 'rules'>>>;
+  /**
+   * Whether the user may use a connection: it is shared with them. A connection they may not
+   * use is never listed for them and reads as missing when they pick it, so its existence is
+   * not given away. Absent, every connection of the tenant is usable, as before sharing.
+   */
+  usable?: (connection: Connection, user: IUser) => Promise<boolean>;
 }
 
 export interface SubscriptionHandlers {
@@ -237,9 +243,12 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     return subscription;
   };
 
-  const connection = async (id: string): Promise<Connection> => {
+  const usable = (found: Connection, user: IUser): Promise<boolean> =>
+    deps.usable ? deps.usable(found, user) : Promise.resolve(true);
+
+  const connection = async (id: string, user: IUser): Promise<Connection> => {
     const found = await deps.connections.get(id);
-    if (!found) throw new Refusal('connection_not_found');
+    if (!found || !(await usable(found, user))) throw new Refusal('connection_not_found');
     return found;
   };
 
@@ -330,7 +339,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       if (!parsed.success) throw new Refusal('subscription_invalid');
       const input = parsed.data;
       const [target] = await Promise.all([
-        connection(input.connection),
+        connection(input.connection, req.user),
         agent(input.agentId, req.user),
       ]);
       events(input.events, target);
@@ -354,8 +363,12 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       if (!current) throw new Refusal('subscription_not_found');
       const { expectedRevision, ...patch } = parsed.data;
       // Read only for an edit whose meaning depends on the provider.
-      if (shapes(patch)) {
-        const target = await connection(current.connection);
+      // Turning it off needs no access to the agent or its connection: an owner who lost
+      // either can still stop it.
+      const stopping =
+        patch.enabled === false && Object.keys(patch).every((key) => key === 'enabled');
+      if (shapes(patch) || !stopping) {
+        const target = await connection(current.connection, req.user);
         if (patch.events) events(patch.events, target);
         fits(patch, target);
         // The conditions are held to the events they will apply to: an edit of either is
@@ -365,9 +378,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
           conditions(when, patch.events ?? current.events, await rules());
         }
       }
-      // Turning it off needs no access to the agent: an owner who lost it can still stop it.
-      if (patch.enabled !== false || Object.keys(patch).some((key) => key !== 'enabled'))
-        await agent(current.agentId, req.user);
+      if (!stopping) await agent(current.agentId, req.user);
       const written = await deps.subscriptions.update(
         current.id,
         req.user.id,
@@ -388,19 +399,21 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       res.status(204).end();
     }),
 
-    connections: handler(async (_req, res) => {
-      // The store reads only the caller's side: their tenant's connections, or the tenantless.
-      // Each says what a subscription on it may set, so an editor offers nothing the server
-      // would refuse.
-      const connections: ConnectionChoice[] = (await deps.connections.list()).map(
-        ({ id, provider, account, status }) => ({
+    connections: handler(async (req, res) => {
+      // The store reads only the caller's side: their tenant's connections, or the tenantless,
+      // and of those only the ones shared with the caller. Each says what a subscription on it
+      // may set, so an editor offers nothing the server would refuse.
+      const listed = await deps.connections.list();
+      const allowed = await Promise.all(listed.map((found) => usable(found, req.user)));
+      const connections: ConnectionChoice[] = listed
+        .filter((_, i) => allowed[i])
+        .map(({ id, provider, account, status }) => ({
           id,
           provider,
           account: account.name,
           status,
           shape: SUBSCRIPTION_SHAPES[provider],
-        }),
-      );
+        }));
       res.json({ connections });
     }),
 

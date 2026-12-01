@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Ellipsis, Pause, Play, Trash } from 'lucide-react';
+import { Ellipsis, Pause, Play, Share2, Trash } from 'lucide-react';
+import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import { Alert, Button, Chip, DropdownPopup, Spinner } from '@librechat/client';
 import type {
   AdminConnections,
@@ -12,6 +13,7 @@ import type { TranslationKeys } from '~/hooks';
 import type { SetupProvider } from './pending';
 import { useEventSetupConnections, useEventSetupMutations } from '~/data-provider/Events';
 import { callbackUrl, isProvider, providerLabels, providers, leave } from './pending';
+import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { rowActionClasses } from '~/utils';
 import { setupErrorText } from './errors';
 import { useLocalize } from '~/hooks';
@@ -231,6 +233,11 @@ function Row({
   const removeRef = useRef<HTMLButtonElement | null>(null);
   const active = connection.status === 'active';
   const name = connection.account.name;
+  const owner = connection.access?.owner;
+  /** Sharing is the owner's, or anyone's who manages events; an older server says nothing. */
+  const canShare =
+    connection.access != null &&
+    (canManage || (connection.access.permissions & PermissionBits.SHARE) !== 0);
 
   const items = useMemo(
     () => [
@@ -266,14 +273,37 @@ function Row({
       data-testid="event-connection"
       className="group hover:bg-surface-secondary flex items-center gap-2 rounded-lg px-2 py-1.5"
     >
-      <span className="text-text-primary min-w-0 flex-1 truncate text-sm font-medium" title={name}>
-        {name}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-text-primary truncate text-sm font-medium" title={name}>
+          {name}
+        </span>
+        {owner?.name != null && (
+          <span className="text-text-secondary truncate text-xs">
+            {localize('com_ui_events_connection_owner', { 0: owner.name })}
+          </span>
+        )}
       </span>
       <Chip tone={active ? 'success' : 'warning'}>
         {localize(
           active ? 'com_ui_events_connection_active' : 'com_ui_events_connection_suspended',
         )}
       </Chip>
+      {canShare && connection.access != null && (
+        <GenericGrantAccessDialog
+          resourceDbId={connection.access.resourceId}
+          resourceName={name}
+          resourceType={ResourceType.EVENT_CONNECTION}
+          canSharePublic={canManage}
+        >
+          <button
+            type="button"
+            aria-label={localize('com_ui_events_connection_share', { 0: name })}
+            className={rowActionClasses({ open: false })}
+          >
+            <Share2 className="size-4" aria-hidden={true} />
+          </button>
+        </GenericGrantAccessDialog>
+      )}
       {canManage && (
         <>
           <DropdownPopup

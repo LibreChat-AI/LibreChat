@@ -105,6 +105,12 @@ const checkResourcePermissionAccess = (requiredPermission) =>
           requiredPermission,
           resourceIdParam: 'resourceId',
         });
+      } else if (resourceType === ResourceType.EVENT_CONNECTION) {
+        middleware = canAccessResource({
+          resourceType: ResourceType.EVENT_CONNECTION,
+          requiredPermission,
+          resourceIdParam: 'resourceId',
+        });
       } else if (resourceType === ResourceType.SHARED_LINK) {
         middleware = canAccessResource({
           resourceType: ResourceType.SHARED_LINK,

@@ -83,6 +83,39 @@ export interface Connection {
   status: ConnectionStatus;
   /** The user who bound the install or added the source. */
   createdBy: string;
+  /**
+   * The connection's id in the access control list (its database id). Who may use, edit or
+   * share it is held there, like an agent's or a prompt's. Absent from an older server.
+   */
+  resourceId?: string;
+}
+
+/**
+ * What kind of credential a connection is. Today each provider has one kind, so it is read
+ * from the provider; the reserved kinds are the ones later connection types add.
+ */
+export type ConnectionKind =
+  | 'github_app'
+  | 'linear_app'
+  | 'webhook'
+  | 'github_token'
+  | 'linear_key';
+
+/** The kind of a stored connection, from its provider. */
+export function connectionKind(connection: Pick<Connection, 'provider'>): ConnectionKind {
+  if (connection.provider === 'github') return 'github_app';
+  if (connection.provider === 'linear') return 'linear_app';
+  return 'webhook';
+}
+
+/** Who owns a connection and what the caller may do with it, as the setup list shows it. */
+export interface ConnectionAccess {
+  /** The connection's id in the access control list, for its share dialog. */
+  resourceId: string;
+  /** The owner, by id and name where the user is known. */
+  owner?: { id: string; name?: string };
+  /** The caller's permission bits on it (`PermissionBits`). */
+  permissions: number;
 }
 
 /** A connection as its picker shows it: nothing of the install beyond its account and state. */
@@ -126,7 +159,7 @@ export const ConnectionError = {
 export type ConnectionErrorCode = (typeof ConnectionError)[keyof typeof ConnectionError];
 
 /** A connection as the admin API describes it: everything but the tenant, which is the caller's. */
-export type AdminConnection = Omit<Connection, 'tenantId'>;
+export type AdminConnection = Omit<Connection, 'tenantId'> & { access?: ConnectionAccess };
 
 /** One provider a connection can be made to by installing the deployment's app. */
 export interface ConnectionSetup {

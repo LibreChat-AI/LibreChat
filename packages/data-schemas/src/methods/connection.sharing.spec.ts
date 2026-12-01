@@ -1,0 +1,120 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { PrincipalType, ResourceType } from 'librechat-data-provider';
+import type { ConnectionBinding, Connections } from './connection';
+import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { createAclEntryModel } from '~/models/aclEntry';
+import { createAclEntryMethods } from './aclEntry';
+import { createConnections } from './connection';
+
+jest.mock('~/config/winston', () => ({
+  error: jest.fn(),
+  warn: jest.fn(),
+  info: jest.fn(),
+  debug: jest.fn(),
+}));
+
+const DB_SETUP_TIMEOUT_MS = 60_000;
+const OWNER = '64b7f0c2a1b2c3d4e5f60718';
+
+let server: MongoMemoryServer;
+let connections: Connections;
+let acl: ReturnType<typeof createAclEntryMethods>;
+
+const as = <T>(tenantId: string, fn: () => Promise<T>): Promise<T> =>
+  tenantStorage.run({ tenantId }, fn);
+
+const install = (installation: string): ConnectionBinding => ({
+  provider: 'github',
+  installation,
+  account: { id: installation, name: `acct-${installation}` },
+  createdBy: OWNER,
+});
+
+async function bound(tenantId: string, installation: string) {
+  const result = await as(tenantId, async () => connections.bind(install(installation)));
+  if (!result.ok) throw new Error(`bind refused: ${result.error.code}`);
+  return result.value;
+}
+
+const grant = (tenantId: string, resourceId: string, type: PrincipalType, bits: number) =>
+  as(tenantId, async () =>
+    acl.grantPermission(
+      type,
+      type === PrincipalType.PUBLIC ? null : OWNER,
+      ResourceType.EVENT_CONNECTION,
+      resourceId,
+      bits,
+      OWNER,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    ),
+  );
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createAclEntryModel(mongoose);
+}, DB_SETUP_TIMEOUT_MS);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server?.stop();
+}, DB_SETUP_TIMEOUT_MS);
+
+beforeEach(async () => {
+  if (mongoose.models.AgentEventConnection) mongoose.deleteModel('AgentEventConnection');
+  connections = createConnections(mongoose);
+  acl = createAclEntryMethods(mongoose);
+  await runAsSystem(async () => {
+    await mongoose.connection.db?.collection('agenteventconnections').deleteMany({});
+    await mongoose.connection.db?.collection('aclentries').deleteMany({});
+  });
+});
+
+describe('connections nobody owns', () => {
+  it('names its ACL resource on every read', async () => {
+    const connection = await bound('tenant-a', '1');
+    expect(connection.resourceId).toMatch(/^[a-f0-9]{24}$/);
+    const listed = await as('tenant-a', () => connections.list());
+    expect(listed[0].resourceId).toBe(connection.resourceId);
+  });
+
+  it('lists every tenant’s unowned connections with who made each, and not owned ones', async () => {
+    const a = await bound('tenant-a', '1');
+    const b = await bound('tenant-b', '2');
+    await grant('tenant-a', a.resourceId!, PrincipalType.USER, 15);
+    expect(await connections.unowned()).toEqual([
+      { resourceId: b.resourceId, createdBy: OWNER, tenantId: 'tenant-b' },
+    ]);
+    expect(await connections.unowned([a.resourceId!])).toEqual([]);
+    expect(await connections.unowned([])).toEqual([]);
+  });
+
+  it('counts only an owner entry as owned: a public one alone leaves it unowned', async () => {
+    const a = await bound('tenant-a', '1');
+    await grant('tenant-a', a.resourceId!, PrincipalType.PUBLIC, 1);
+    expect(await connections.unowned()).toHaveLength(1);
+  });
+
+  it('writes one ACL entry when several replicas grant the same at once', async () => {
+    const a = await bound('tenant-a', '1');
+    await Promise.all(
+      Array.from({ length: 6 }, () => grant('tenant-a', a.resourceId!, PrincipalType.PUBLIC, 1)),
+    );
+    await Promise.all(
+      Array.from({ length: 6 }, () => grant('tenant-a', a.resourceId!, PrincipalType.USER, 15)),
+    );
+    const entries = await runAsSystem(async () =>
+      mongoose.connection.db
+        ?.collection('aclentries')
+        .find({ resourceId: new mongoose.Types.ObjectId(a.resourceId) })
+        .toArray(),
+    );
+    expect(entries).toHaveLength(2);
+    expect(entries?.every((entry) => entry.tenantId === 'tenant-a')).toBe(true);
+    expect(await connections.unowned()).toEqual([]);
+  });
+});

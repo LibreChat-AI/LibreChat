@@ -51,6 +51,14 @@ jest.mock('~/server/services/Agents/triggers', () => ({
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn(async () => ({})) }));
 jest.mock('~/server/services/Schedules/access', () => ({ resolveAgentFireAccess: jest.fn() }));
 jest.mock('~/server/services/Events/subject', () => ({ service: {}, bounds: () => ({}) }));
+// Every connection is shared with the caller here; its own spec covers the wiring.
+jest.mock('~/server/services/Events/sharing', () => ({
+  adopt: jest.fn(async () => undefined),
+  usable: jest.fn(async () => true),
+  describe: jest.fn(async (connections) =>
+    connections.map((c) => ({ resourceId: c.resourceId ?? 'r', permissions: 15 })),
+  ),
+}));
 
 function mockUsers() {
   return USERS;

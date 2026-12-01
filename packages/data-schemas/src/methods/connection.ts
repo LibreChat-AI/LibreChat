@@ -1,11 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { webhookSecretSchema, connectionNameSchema } from 'librechat-data-provider';
+import {
+  ResourceType,
+  PermissionBits,
+  webhookSecretSchema,
+  connectionNameSchema,
+} from 'librechat-data-provider';
 import type { Connection, ConnectionStatus } from 'librechat-data-provider';
 import type { ConnectionRecord, SealedSecret, StoredCredentials } from '~/models/connection';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventConnectionModel } from '~/models/connection';
 import { createChannelIndexGate } from './channelIndexes';
+import { createAclEntryModel } from '~/models/aclEntry';
+import { permissionBitSupersets } from './aclEntry';
 import { decryptV3, encryptV3 } from '~/crypto';
 
 const DUPLICATE_KEY = 11000;
@@ -122,6 +129,14 @@ export type Connections = {
   get: (id: string) => Promise<Connection | null>;
   /** The caller's connections, newest first. */
   list: () => Promise<Connection[]>;
+  /**
+   * Every tenant's connections that nobody owns in the access control list yet, with who made
+   * each: those bound before connections were shared credentials. For the startup migration
+   * that gives each its owner, so it reads across tenants.
+   */
+  unowned: (
+    resourceIds?: string[],
+  ) => Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>>;
   /**
    * The connection a ref names, whichever tenant holds it, or `null` when none does. This
    * is how a delivery's tenant is found, so it is for trusted callers only: an id taken from
@@ -251,6 +266,7 @@ function view(row: ConnectionRecord): Connection {
     ...(row.name != null && { name: row.name }),
     status: row.status,
     createdBy: row.createdBy,
+    resourceId: String((row as ConnectionRecord & { _id: unknown })._id),
   };
 }
 
@@ -304,6 +320,32 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
   async function list(): Promise<Connection[]> {
     const rows = await Model.find(mine()).sort({ createdAt: -1 }).lean<ConnectionRecord[]>();
     return rows.map(view);
+  }
+
+  async function unowned(
+    resourceIds?: string[],
+  ): Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>> {
+    if (resourceIds?.length === 0) return [];
+    return runAsSystem(async () => {
+      const filter = resourceIds ? { _id: { $in: resourceIds } } : {};
+      const rows = await Model.find(filter, { _id: 1, createdBy: 1, tenantId: 1 }).lean<
+        Array<{ _id: unknown; createdBy: string; tenantId?: string | null }>
+      >();
+      if (rows.length === 0) return [];
+      const owned = await createAclEntryModel(mongoose).distinct('resourceId', {
+        resourceType: ResourceType.EVENT_CONNECTION,
+        resourceId: { $in: rows.map((row) => row._id) },
+        permBits: { $in: permissionBitSupersets(PermissionBits.SHARE) },
+      });
+      const held = new Set(owned.map(String));
+      return rows
+        .filter((row) => !held.has(String(row._id)))
+        .map((row) => ({
+          resourceId: String(row._id),
+          createdBy: row.createdBy,
+          ...(row.tenantId != null && { tenantId: row.tenantId }),
+        }));
+    });
   }
 
   async function resolve(ref: ConnectionRef): Promise<Connection | null> {
@@ -595,6 +637,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     bind,
     get,
     list,
+    unowned,
     resolve,
     mark,
     remove,

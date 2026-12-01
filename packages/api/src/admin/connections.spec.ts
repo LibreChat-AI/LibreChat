@@ -438,6 +438,39 @@ describe('listing, suspending and removing', () => {
     return res.body.id as string;
   }
 
+  it('owns what it binds, and lists only what is shared with the caller, with its access', async () => {
+    const adopt = jest.fn(async () => undefined);
+    const access = {
+      resourceId: 'r1',
+      owner: { id: ADMIN, name: 'Admin' },
+      permissions: 15,
+    };
+    const describe = jest.fn(async () => [access]);
+    const app = build({ sharing: { adopt, describe } });
+    const made = await request(app)
+      .post('/connections')
+      .send({ installation: INSTALLATION, state: await start(app), code: CODE });
+    expect(made.status).toBe(201);
+    expect(adopt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: made.body.id,
+        createdBy: ADMIN,
+        resourceId: expect.any(String),
+      }),
+    );
+    const shared = await request(app).get('/connections');
+    expect(shared.body.connections).toEqual([
+      expect.objectContaining({ id: made.body.id, access }),
+    ]);
+    expect(describe).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: made.body.id })],
+      expect.objectContaining({ id: ADMIN, role: 'ADMIN', tenantId: TENANT }),
+    );
+    describe.mockResolvedValue([null] as never);
+    const hidden = await request(app).get('/connections');
+    expect(hidden.body.connections).toEqual([]);
+  });
+
   it("lists the caller's tenant's connections with the webhook URL to register", async () => {
     await bound(STRANGER);
     let res = await request(build()).get('/connections');

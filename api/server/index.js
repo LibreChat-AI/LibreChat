@@ -272,6 +272,11 @@ const startServer = async () => {
   }
 
   await runAsSystem(seedDatabase);
+  /* Agent event connections made before they were shared credentials get their owner and
+   * stay usable by their whole tenant. Awaited, so no delivery is refused for an unowned one. */
+  await require('./services/Events/sharing')
+    .migrate()
+    .catch((err) => logger.error('[events] connection owners could not be set', err));
   /* Recover stuck `status: 'pending'` records from a crash mid-render.
    * `runAsSystem` is required — `File` is tenant-isolated and strict
    * mode rejects unscoped queries. Lazy sweep in the preview endpoint

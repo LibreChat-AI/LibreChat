@@ -47,6 +47,8 @@ const handlers = createSubscriptionHandlers({
   grants: () => require('~/server/services/Events/subject').service,
   runs: createTriggerRuns(mongoose),
   bounds: () => require('~/server/services/Events/subject').bounds(),
+  usable: (connection, user) =>
+    require('~/server/services/Events/sharing').usable(connection, user),
 });
 
 const watches = createWatchHandlers({

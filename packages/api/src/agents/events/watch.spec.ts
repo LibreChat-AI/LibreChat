@@ -414,6 +414,29 @@ describe('createWatchToolHost', () => {
     expect(list).toHaveBeenCalledWith(OWNER, AGENT);
   });
 
+  it('watches only through a connection shared with the owner', async () => {
+    const client = app({ 'example-org/widgets': found() });
+    const connection = { id: 'conn_1', status: 'active', installation: '4400', resourceId: 'r1' };
+    const usable = jest.fn(async () => false);
+    const { resolve } = host({
+      connections: { get: jest.fn(async () => connection) },
+      providers: { refer: async (input: string) => refer(client)(input) },
+      usable,
+    });
+    const owner = { id: OWNER, role: 'USER', tenantId: undefined } as Pick<
+      IUser,
+      'id' | 'tenantId' | 'role'
+    >;
+    const run = await resolve({ user: owner, agentId: AGENT, conversationId: CONVO });
+    const refused = await run?.tools[0].invoke({ pullRequest: 'example-org/widgets#42' });
+    expect(JSON.parse(String(refused))).toEqual({ status: 'refused', reason: 'not_accessible' });
+    expect(usable).toHaveBeenCalledWith(connection, { id: OWNER, role: 'USER' });
+    expect(await watches.list(OWNER, CONVO)).toEqual([]);
+    usable.mockResolvedValue(true);
+    const watching = await run?.tools[0].invoke({ pullRequest: 'example-org/widgets#42' });
+    expect(JSON.parse(String(watching))).toMatchObject({ status: 'watching' });
+  });
+
   it("offers nothing when the only subscriptions are another tenant's or do not allow it", async () => {
     const list = jest.fn(async () => [
       subscription({ watch: false }),

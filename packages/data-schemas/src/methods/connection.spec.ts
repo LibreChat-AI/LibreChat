@@ -74,6 +74,7 @@ describe('bind', () => {
       account: { id: '77', name: 'octo' },
       status: 'active',
       createdBy: 'user-1',
+      resourceId: expect.stringMatching(/^[0-9a-f]{24}$/),
     });
     const rows = await stored();
     expect(rows).toHaveLength(1);

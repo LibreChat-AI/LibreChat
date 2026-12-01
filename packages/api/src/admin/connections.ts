@@ -18,6 +18,7 @@ import type { Response } from 'express';
 import type { EventSettings, EventsConfigSource } from '~/agents/events/settings';
 import type { Described, Providers } from '~/agents/events/providers';
 import type { AdminAuditEvent, RecordAuditEntry } from './audit';
+import type { ConnectionSharing } from '~/agents/events/sharing';
 import type { Install, Reply } from '~/agents/events/provider';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { ServerRequest } from '~/types/http';
@@ -55,6 +56,12 @@ export interface AdminConnectionDeps {
   auditFailClosed?: boolean;
   /** Unix time in milliseconds; the system clock when omitted. */
   now?: () => number;
+  /**
+   * Connections as shared credentials. `describe` says what the caller may do with each, and
+   * a list leaves out what is not shared with them; `adopt` gives a newly bound connection its
+   * owner. Absent, every connection is listed, as before sharing.
+   */
+  sharing?: Pick<ConnectionSharing, 'describe' | 'adopt'>;
 }
 
 /** Where a provider posts its app's deliveries, below the deployment's public origin. */
@@ -316,8 +323,19 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
     };
   }
 
-  const list = guard('list', 'Failed to list connections', async (_req, res) => {
-    const [found, events] = await Promise.all([connections.list(), resolve()]);
+  const list = guard('list', 'Failed to list connections', async (req, res) => {
+    const [stored, events] = await Promise.all([connections.list(), resolve()]);
+    const user = req.user;
+    const access =
+      deps.sharing && user?.id
+        ? await deps.sharing.describe(stored, {
+            id: user.id,
+            ...(user.role != null && { role: user.role }),
+            ...(user.tenantId != null && { tenantId: user.tenantId }),
+          })
+        : null;
+    const found = access ? stored.filter((_, i) => access[i] != null) : stored;
+    const shared = access?.filter((entry) => entry != null);
     const providers = flows.map((flow): ConnectionSetup => {
       const callback = settings(flow, events)?.setup.callback;
       return {
@@ -328,7 +346,10 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
       };
     });
     const body: AdminConnections = {
-      connections: found.map(view),
+      connections: found.map((connection, i) => {
+        const entry = shared?.[i];
+        return entry ? { ...view(connection), access: entry } : view(connection);
+      }),
       ingress: ingress(fallback?.name ?? 'github'),
       configured: providers[0]?.configured ?? false,
       providers,
@@ -436,6 +457,9 @@ export function createAdminConnectionHandlers(deps: AdminConnectionDeps): {
         ? refuse(res, 409, ConnectionError.taken, 'Installation is bound elsewhere')
         : refuse(res, 404, ConnectionError.missing, 'Connection not found');
     }
+    // A connection bound for the first time gets its owner, the binder, and is shared with
+    // the tenant as every connection was before sharing. A rebind leaves its sharing alone.
+    await deps.sharing?.adopt(done.value);
     return res.status(201).json(view(done.value));
   });
 
