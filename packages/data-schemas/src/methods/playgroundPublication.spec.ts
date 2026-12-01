@@ -228,6 +228,23 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     expect(await history.write(scope, { ...turn, text: 'different' }, guard)).toEqual({
       code: 'playground_stale',
     });
+    for (const change of [
+      { target: 'other' },
+      { role: 'user' as const },
+      { endpoint: 'agents' },
+      { model: 'other' },
+      { sender: 'Other' },
+      { iconURL: '/other.png' },
+    ]) {
+      expect(await history.write(scope, { ...turn, ...change }, guard)).toEqual({
+        code: 'playground_stale',
+      });
+    }
+    await Message.updateOne(
+      { ...scope, messageId: 'manual' },
+      { $set: { text: 'Edited after publication' } },
+    );
+    expect(await history.write(scope, turn, guard)).toEqual({ messageId: 'manual' });
     expect(await Message.countDocuments(scope)).toBe(3);
   });
 

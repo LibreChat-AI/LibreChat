@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Model } from 'mongoose';
 import type { IConversation, IMessage, ISharedLink } from '~/types';
 import type { StagedTurn } from './playgroundStage';
@@ -7,6 +8,24 @@ import { historyLeaseKey, LEASE_TTL_MS } from '~/utils/lease';
 import { retainSharedParents } from './shareParents';
 import { playgroundStage } from './playgroundStage';
 import { playgroundRows } from './playgroundRows';
+
+function requestDigest(turn: StagedTurn): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        turn.action,
+        turn.target,
+        turn.base,
+        turn.role,
+        turn.text,
+        turn.endpoint,
+        turn.model,
+        turn.sender,
+        turn.iconURL,
+      ]),
+    )
+    .digest('hex');
+}
 
 type Scope = { conversationId: string; user: string };
 type Result = { messageId: string } | { code: 'playground_stale' };
@@ -88,16 +107,25 @@ export function playgroundHistory(
       if (
         receipt.base !== turn.base ||
         receipt.action !== turn.action ||
-        receipt.target !== turn.target
+        receipt.target !== turn.target ||
+        (receipt.digest != null && receipt.digest !== requestDigest(turn))
       )
         return { code: 'playground_stale' };
       const saved = await read(scope, () =>
         Message.findOne({ ...scope, messageId: receipt.messageId, playgroundOrigin: true })
-          .select('text isCreatedByUser')
+          .select('text isCreatedByUser endpoint model sender iconURL')
           .lean()
           .exec(),
       );
-      return saved?.text === turn.text && saved.isCreatedByUser === (turn.role === 'user')
+      // A receipt predating digests can only be verified against its surviving row.
+      const legacyMatch =
+        saved?.text === turn.text &&
+        saved.isCreatedByUser === (turn.role === 'user') &&
+        (!turn.endpoint || saved.endpoint === turn.endpoint) &&
+        (!turn.model || saved.model === turn.model) &&
+        (!turn.sender || saved.sender === turn.sender) &&
+        (!turn.iconURL || saved.iconURL === turn.iconURL);
+      return saved && (receipt.digest != null || legacyMatch)
         ? { messageId: receipt.messageId }
         : { code: 'playground_stale' };
     }
@@ -174,6 +202,7 @@ export function playgroundHistory(
         action: turn.action,
         target: turn.target,
         requestId: turn.requestId,
+        digest: requestDigest(turn),
         messageId: turn.messageId,
         base: turn.base,
       });

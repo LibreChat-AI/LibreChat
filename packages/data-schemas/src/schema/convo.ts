@@ -44,6 +44,7 @@ const convoSchema: Schema<IConversation> = new Schema(
       type: new Schema(
         {
           requestId: String,
+          digest: String,
           messageId: String,
           target: String,
           action: String,

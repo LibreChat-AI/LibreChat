@@ -278,6 +278,7 @@ export interface IConversation extends Document {
   playgroundSequence?: number;
   playgroundPublication?: PlaygroundPublication;
   playgroundReceipt?: {
+    digest?: string;
     requestId: string;
     messageId: string;
     target: string;
