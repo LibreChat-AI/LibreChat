@@ -1,3 +1,4 @@
+import { discordChannelConfigSchema } from 'librechat-data-provider';
 import type { DiscordProviderClient, ExchangeDiscordGuild } from './client';
 import { createDiscordProviderClient } from './client';
 
@@ -180,6 +181,33 @@ it('constructs a guild-only authorization URL with minimal user scope and bound 
   });
   expect(result.value).not.toContain(clientSecret);
   expect(result.value).not.toContain(botToken);
+});
+
+it('verifies guilds with many roles and emoji using the configured default body limit', async () => {
+  const full = {
+    id: guildId,
+    name: 'Large guild',
+    roles: Array.from({ length: 250 }, (_, i) => ({
+      id: String(i + 1),
+      name: 'r'.repeat(100),
+      permissions: '274877975552',
+    })),
+    emojis: Array.from({ length: 250 }, (_, i) => ({
+      id: String(i + 1),
+      name: 'emoji',
+      roles: Array.from({ length: 12 }, (_, j) => String(BigInt(guildId) + BigInt(j))),
+    })),
+  };
+  payloads[`/guilds/${guildId}`] = full;
+  Object.assign(payloads['/oauth2/token'] as object, { guild: full });
+  const { maxResponseBytes } = discordChannelConfigSchema.parse({});
+  expect(Buffer.byteLength(JSON.stringify(full))).toBeGreaterThan(65536);
+  await expect(
+    makeClient({ ...configuration, maxResponseBytes }).exchangeGuild(exchange()),
+  ).resolves.toMatchObject({
+    ok: true,
+    value: { guildId, guildName: full.name },
+  });
 });
 
 it('ignores a forged callback guild hint and returns only verified metadata', async () => {
