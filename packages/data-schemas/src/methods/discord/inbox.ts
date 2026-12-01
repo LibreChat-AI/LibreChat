@@ -7,7 +7,18 @@ import { createChannelIndexGate } from '../channelIndexes';
 import { digest } from '../channelProtocol';
 import { tenant } from './authority';
 
-const admission = z.strictObject({
+export interface DiscordInboxSubmission {
+  applicationId: string;
+  eventId: string;
+  guildId: string;
+  channelId: string;
+  actorId: string;
+  bodyHash: string;
+  encryptedPayload: string;
+  expiresAt: Date;
+}
+
+const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   applicationId: channelSnowflakeSchema,
   eventId: channelSnowflakeSchema,
   guildId: channelSnowflakeSchema,
@@ -22,7 +33,6 @@ const admission = z.strictObject({
   expiresAt: z.date(),
 });
 
-export type DiscordInboxSubmission = z.infer<typeof admission>;
 type Outcome =
   | { ok: true; duplicate: boolean }
   | {
