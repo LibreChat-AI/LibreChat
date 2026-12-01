@@ -10,6 +10,7 @@ import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createDiscordInstallModel } from '~/models/discord/flow';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createBindingModel } from '~/models/discord/binding';
+import { createConsentModel } from '~/models/discord/consent';
 import { createAgentChannelModel } from '~/models/channel';
 import { createGuildModel } from '~/models/discord/guild';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -56,6 +57,13 @@ export async function eraseChannelPersistenceForUser(
     userId: owner.userId,
     tenantId: owner.tenantId || { $in: [null, ''] },
   });
+  const consents = createConsentModel(mongoose);
+  const account = { tenantId: owner.tenantId || { $in: [null, ''] }, userId: owner.userId };
+  for (;;) {
+    const row = await consents.findOne(account).select('_id revision').read('primary').lean();
+    if (!row) break;
+    await consents.deleteOne({ ...account, _id: row._id, revision: row.revision });
+  }
   const bindings = createBindingModel(mongoose);
   const partition = owner.tenantId || { $in: [null, ''] };
   await bindings.deleteMany({
