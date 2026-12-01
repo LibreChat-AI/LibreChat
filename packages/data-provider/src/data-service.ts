@@ -1426,6 +1426,15 @@ export function getConversationById(
   return request.get(endpoints.conversationById(id), signal ? { signal } : undefined);
 }
 
+/** Which of the given conversations are saved, with each one's `isShared`. A conversation whose
+ *  record is not written yet is left out of the answer rather than answered 404. */
+export function getSavedConversations(
+  ids: readonly string[],
+  signal?: AbortSignal,
+): Promise<t.TSavedConversationsResponse> {
+  return request.get(endpoints.savedConversations(ids), signal ? { signal } : undefined);
+}
+
 export function updateConversation(
   payload: t.TUpdateConversationRequest,
 ): Promise<t.TUpdateConversationResponse> {

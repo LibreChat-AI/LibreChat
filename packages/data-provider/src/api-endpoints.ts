@@ -181,6 +181,10 @@ export const conversations = (params: q.ConversationListParams) => {
 
 export const conversationById = (id: string) => `${conversationsRoot}/${id}`;
 
+/** Which of the given conversations are saved; absent ones are left out, never answered 404. */
+export const savedConversations = (ids: readonly string[]) =>
+  `${conversationsRoot}/saved?ids=${ids.map(encodeURIComponent).join(',')}`;
+
 export const parentSubagents = (parentConversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(parentConversationId)}/subagents`;
 

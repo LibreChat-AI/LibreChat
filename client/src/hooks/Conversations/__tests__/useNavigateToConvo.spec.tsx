@@ -29,7 +29,10 @@ jest.mock('librechat-data-provider', () => ({
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
     getConversationById: (...args: unknown[]) => mockGetConversationById(...(args as [string])),
-    getSharedLink: jest.fn().mockResolvedValue({ shareId: null, success: true }),
+    /* The running row asks which chats are saved before fetching one by id. */
+    getSavedConversations: jest.fn(async (ids: readonly string[]) => ({
+      conversations: ids.map((conversationId) => ({ conversationId, isShared: false })),
+    })),
   },
 }));
 

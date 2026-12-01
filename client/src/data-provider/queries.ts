@@ -91,24 +91,14 @@ const RUNNING_CONVERSATION_REFRESH_MS = 15_000;
 const RUNNING_CONVERSATION_MISSING_RETRY_MS = 2_000;
 const noRunningConversations: t.TConversation[] = [];
 
-/** The list endpoints derive `isShared` from active shared links; the record alone lacks it. */
-async function hasActiveSharedLink(
-  conversationId: string,
-  signal?: AbortSignal,
-): Promise<boolean | undefined> {
-  try {
-    const link = await dataService.getSharedLink(conversationId, signal);
-    return link.shareId != null;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Rows for running chats that no loaded sidebar list holds: chats filed in a project,
  * pinned chats, and chats past the pages fetched so far. Each row refreshes while it is
  * shown, so a title generated mid-run reaches it. A chat whose record is not written yet
- * reads as absent and is asked again within seconds, so a short run is not missed.
+ * reads as absent and is asked again within seconds, so a short run is not missed. Whether a
+ * record exists is asked first of `GET /api/convos/saved`, which leaves an unwritten chat out
+ * instead of answering 404: a brand-new chat runs before its record is written, and asking
+ * for it by id would fail, which the browser logs, on every poll until it is.
  *
  * The rows live under their own key so a pending or absent result never lands in the
  * cache the chat view reads; a complete record seeds that cache only where it is empty.
@@ -123,12 +113,18 @@ export const useRunningConversationsQuery = (
         queryKey: [QueryKeys.runningConversation, conversationId],
         queryFn: async ({ signal }): Promise<t.TConversation | null> => {
           try {
-            const [conversation, isShared] = await Promise.all([
-              dataService.getConversationById(conversationId, signal),
-              hasActiveSharedLink(conversationId, signal),
-            ]);
+            const saved = await dataService.getSavedConversations([conversationId], signal);
+            const row = saved.conversations.find(
+              (entry) => entry.conversationId === conversationId,
+            );
+            if (!row) {
+              return null;
+            }
+            const conversation = await dataService.getConversationById(conversationId, signal);
             signal?.throwIfAborted();
-            return isShared === undefined ? conversation : { ...conversation, isShared };
+            /* The list endpoints derive `isShared` from active shared links; the record alone
+               lacks it, and the saved check carries it. */
+            return { ...conversation, isShared: row.isShared };
           } catch (error) {
             if (isNotFoundError(error)) {
               return null;
