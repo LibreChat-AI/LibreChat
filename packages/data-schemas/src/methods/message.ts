@@ -27,7 +27,6 @@ import { createCheckpointWriter } from './checkpointPublication';
 import { sharedFileIds, getMessagesUpToTarget } from './share';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
-import { PlaygroundHistoryBusy } from './playgroundHistory';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
@@ -596,6 +595,7 @@ function markerProjection(select: string | undefined, witness?: RowWitness) {
 }
 
 function observe(row: Partial<IMessage>, witness: RowWitness) {
+  witness.observed = true;
   witness.pending ||= !!(row.playgroundEdge || row.playgroundTurn);
   witness.sequence = Math.max(witness.sequence, row.playgroundSequence ?? 0);
   for (const key of privateMarkers) delete row[key];
@@ -3369,58 +3369,7 @@ export function createMessageMethods(
         await query.lean<IMessage[]>(),
         typeof filter.user === 'string' ? filter.user : undefined,
       );
-      if (witness) {
-        const transcript = witness.parallel && history && !options.limit && options.sort == null;
-        let marked: Set<string> | undefined;
-        for (const row of rows) {
-          if (transcript && row.playgroundSequence) (marked ??= new Set()).add(row.messageId);
-          observe(row, witness);
-        }
-        if (marked) {
-          const prior = marked;
-          witness.refresh = async (next) => {
-            const changed = await getMessages(
-              { ...filter, playgroundSequence: { $gt: 0 } },
-              select,
-              options,
-              next,
-            );
-            if (Object.keys(filter).every((key) => key === 'user' || key === 'conversationId')) {
-              const parents = new Map(rows.map((row) => [row.messageId, row.parentMessageId]));
-              const refreshed = new Set(changed.map((row) => row.messageId));
-              for (const { messageId, parentMessageId: parent } of changed) {
-                if (
-                  parent &&
-                  parent !== Constants.NO_PARENT &&
-                  parents.get(messageId) !== parent &&
-                  (!parents.has(parent) || prior.has(parent)) &&
-                  !refreshed.has(parent)
-                ) {
-                  // A concurrent ordinary send created this unsequenced parent after the parallel read.
-                  throw new PlaygroundHistoryBusy();
-                }
-              }
-            }
-            const replacements = new Map(changed.map((row) => [row.messageId, row]));
-            let kept = 0;
-            for (const row of rows) {
-              const replacement = replacements.get(row.messageId);
-              if (replacement) {
-                rows[kept++] = replacement;
-                replacements.delete(row.messageId);
-              } else if (!prior.has(row.messageId)) {
-                rows[kept++] = row;
-              }
-            }
-            rows.length = kept;
-            for (const row of replacements.values()) rows.push(row);
-            if (replacements.size)
-              rows.sort(
-                (a, b) => Number(a.createdAt ?? -Infinity) - Number(b.createdAt ?? -Infinity),
-              );
-          };
-        }
-      }
+      if (witness) for (const row of rows) observe(row, witness);
       if (history) rows.forEach(redactCheckpoint);
       return rows;
     } catch (err) {
@@ -4650,10 +4599,18 @@ export function createMessageMethods(
   /**
    * Retrieves a single message from the database.
    */
-  async function getMessage({ user, messageId }: { user: string; messageId: string }) {
+  async function getMessage(
+    { user, messageId }: { user: string; messageId: string },
+    witness?: RowWitness,
+  ) {
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
-      return await Message.findOne({ user, messageId }).lean<IMessage>();
+      const query = Message.findOne({ user, messageId });
+      const projection = markerProjection(undefined, witness);
+      if (projection) query.select(projection);
+      const row = await query.lean<IMessage>();
+      if (row && witness) observe(row, witness);
+      return row;
     } catch (err) {
       logger.error('Error getting message:', err);
       throw err;
@@ -5248,7 +5205,7 @@ export function createMessageMethods(
     listSubagentTasksForThreads,
     getMessage: (identity) =>
       deps.readPlaygroundMessage
-        ? deps.readPlaygroundMessage(identity, () => getMessage(identity))
+        ? deps.readPlaygroundMessage(identity, (witness) => getMessage(identity, witness))
         : getMessage(identity),
     getRunAnswer,
     getBranchLinks: (scope) => readHistory(scope, (witness) => getBranchLinks(scope, witness)),

@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
-import { playgroundHistory, PlaygroundHistoryBusy } from './playgroundHistory';
+import { playgroundHistory } from './playgroundHistory';
 import { createMessageMethods, CLIENT_MESSAGE_SELECT } from './message';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 import { playgroundPublication } from './playgroundPublication';
@@ -331,7 +331,7 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
           expect(rows).toHaveLength(1);
           expect(rows[0]).not.toHaveProperty('playgroundSequence');
         }),
-      ).toEqual(transcript);
+      ).toEqual([1, 2]);
     } finally {
       message.mockRestore();
       conversation.mockRestore();
@@ -339,7 +339,7 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
   });
 
   it.each([false, true])(
-    'refreshes only sequenced rows across publication (concurrent ordinary parent=%s)',
+    'revalidates the full transcript across publication (concurrent ordinary parent=%s)',
     async (missing) => {
       await Message.insertMany([
         { ...scope, messageId: 'parent' },
@@ -379,16 +379,17 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
         const pending = methods.getMessages(scope, CLIENT_MESSAGE_SELECT, {
           ownership: Promise.resolve({ playgroundSequence: 1 }),
         });
-        if (missing) {
-          await expect(pending).rejects.toBeInstanceOf(PlaygroundHistoryBusy);
-        } else {
-          const result = await pending;
-          expect(result.map((row) => row.messageId).sort()).toEqual(['child', 'manual', 'parent']);
-          expect(result.find((row) => row.messageId === 'child')?.parentMessageId).toBe('manual');
-        }
+        const result = await pending;
+        const expected = [
+          'child',
+          'manual',
+          'parent',
+          ...(missing ? ['new-parent', 'new-manual'] : []),
+        ];
+        expect(result.map((row) => row.messageId).sort()).toEqual(expected.sort());
+        expect(result.find((row) => row.messageId === 'child')?.parentMessageId).toBe('manual');
         expect(query).toHaveBeenCalledTimes(2);
-        expect(query).toHaveBeenNthCalledWith(1, scope);
-        expect(query).toHaveBeenNthCalledWith(2, { ...scope, playgroundSequence: { $gt: 0 } });
+        expect(query).toHaveBeenNthCalledWith(2, scope);
       } finally {
         query.mockRestore();
       }

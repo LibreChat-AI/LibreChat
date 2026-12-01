@@ -37,7 +37,7 @@ export type RowWitness = {
   sequence: number;
   pending: boolean;
   parallel?: boolean;
-  refresh?: (next: RowWitness) => Promise<void>;
+  observed?: boolean;
 };
 export type PublicationRead = {
   enabled?: boolean;
@@ -56,7 +56,7 @@ export interface PlaygroundHistory {
   ): Promise<T>;
   readMessage<T extends Pick<IMessage, 'conversationId'>>(
     identity: { user: string; messageId: string },
-    load: () => Promise<T | null>,
+    load: (witness?: RowWitness) => Promise<T | null>,
   ): Promise<T | null>;
   repair(limit: number): Promise<number>;
 }
@@ -289,49 +289,44 @@ export function playgroundHistory(
     options?: PublicationRead,
   ): Promise<T> {
     let before: PublicationView | null;
-    if (options) {
-      // The ownership projection and a generation reader's probe both precede
-      // the rows whose sequence they certify. A disabled reader only probes
-      // when a row actually carries a reservation or publication sequence.
-      if (!options.enabled) {
-        const witness: RowWitness = { sequence: 0, pending: false, parallel: true };
-        const value = await load(witness);
-        const owner = await options.ownership;
-        if (!owner?.playgroundPublication && !witness.pending && witness.sequence === 0) {
-          return value;
-        }
-        before = options.ownership ? (owner ?? null) : await state(scope);
-        if (!before?.playgroundPublication && witness.refresh) {
-          // A parallel ownership read can see publication after the cursor read an old child; reload sequenced rows once.
-          const next = { sequence: 0, pending: false };
-          await witness.refresh(next);
-          if (!next.pending && next.sequence <= (before?.playgroundSequence ?? 0)) return value;
-          throw new PlaygroundHistoryBusy();
-        }
-      } else {
-        before = options.ownership ? await options.ownership : await state(scope);
-      }
-      const witness = { sequence: 0, pending: false };
-      if (!before?.playgroundPublication) {
-        const value = await load(witness);
-        if (!witness.pending && witness.sequence <= (before?.playgroundSequence ?? 0)) return value;
-        before = await state(scope);
-      }
-    } else {
+    if (options && !options.enabled) {
+      const witness: RowWitness = { sequence: 0, pending: false, parallel: true };
+      const value = await load(witness);
+      const owner = await options.ownership;
+      if (
+        !owner?.playgroundPublication &&
+        !owner?.playgroundSequence &&
+        !witness.pending &&
+        !witness.sequence
+      )
+        return value;
+      // The ownership projection raced the cursor. Start the fence after both finish.
       before = await state(scope);
+    } else {
+      before = options?.ownership ? await options.ownership : await state(scope);
     }
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       const active = before?.playgroundPublication;
       if (active?.published) {
         const turn = await stage.read(scope, active.operation);
         if (turn) await finish(scope, active.operation, turn);
       }
-      const value = await load();
+      const witness = { sequence: 0, pending: false };
+      const value = await load(witness);
+      if (
+        options?.enabled &&
+        !active &&
+        !before?.playgroundSequence &&
+        !witness.sequence &&
+        !witness.pending
+      )
+        return value;
       const after = await state(scope);
       if (
         before?.messageHistoryRevision === after?.messageHistoryRevision &&
         before?.playgroundSequence === after?.playgroundSequence &&
-        before?.playgroundPublication?.published === after?.playgroundPublication?.published &&
+        active?.operation === after?.playgroundPublication?.operation &&
+        active?.published === after?.playgroundPublication?.published &&
         (before == null) === (after == null)
       )
         return value;
@@ -385,26 +380,24 @@ export function playgroundHistory(
   }
   async function readMessage<T extends Pick<IMessage, 'conversationId'>>(
     identity: { user: string; messageId: string },
-    load: () => Promise<T | null>,
+    load: (witness?: RowWitness) => Promise<T | null>,
   ) {
-    const row = await load();
+    const witness: RowWitness = { sequence: 0, pending: false };
+    const row = await load(witness);
+    if (row && witness.observed && !witness.sequence && !witness.pending) return row;
     const current = await Conversation.findOne(
       row?.conversationId
         ? { user: identity.user, conversationId: row.conversationId }
-        : {
-            user: identity.user,
-            'playgroundReceipt.messageId': identity.messageId,
-            'playgroundPublication.published': true,
-          },
+        : { user: identity.user, 'playgroundReceipt.messageId': identity.messageId },
     )
-      .select('conversationId +playgroundPublication')
+      .select('conversationId messageHistoryRevision +playgroundPublication +playgroundSequence')
       .lean();
-    const active = current?.playgroundPublication;
-    if (!current || !active?.published) return row;
-    const scope = { user: identity.user, conversationId: current.conversationId };
-    const turn = await stage.read(scope, active.operation);
-    if (turn) await finish(scope, active.operation, turn);
-    return load();
+    if (!current) return row;
+    if (row && !current.playgroundSequence && !current.playgroundPublication) return row;
+    return read({ user: identity.user, conversationId: current.conversationId }, load, {
+      enabled: true,
+      ownership: Promise.resolve(current),
+    });
   }
   return { write, read, readMessage, repair };
 }
