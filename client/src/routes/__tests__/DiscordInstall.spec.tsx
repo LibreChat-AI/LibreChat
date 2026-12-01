@@ -47,7 +47,7 @@ it('carries the same installation through sign-in after the server requests reau
     isAxiosError: true,
     response: {
       status: 409,
-      data: { error: { code: 'reauthenticate', expiresAt: Date.now() + 60000 } },
+      data: { error: { code: 'reauthenticate', lifetimeMs: 60000 } },
     },
   });
   open(query);

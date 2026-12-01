@@ -222,7 +222,7 @@ export function createDiscordManagementHandlers(deps: {
             ok: false,
             error: {
               code: 'reauthenticate',
-              expiresAt: Date.now() + deps.flowLifetimeMs,
+              lifetimeMs: deps.flowLifetimeMs,
             },
           });
         } else res.sendStatus(401);

@@ -35,19 +35,20 @@ export function rememberInstall(path: string, user: Identity, expiresAt: number)
   }
 }
 
-export function takeInstall(path: string, user: Identity): boolean {
+export function takeInstall(path: string, user: Identity): number | undefined {
   try {
     const saved = sessionStorage.getItem(storageKey);
     sessionStorage.removeItem(storageKey);
-    if (!saved) return false;
+    if (!saved) return undefined;
     const [target, id, tenant, expiresAt] = pending.parse(JSON.parse(saved));
-    return (
+    if (
       target === path &&
       id === user.id &&
       tenant === (user.tenantId ?? null) &&
       Date.now() < expiresAt
-    );
+    )
+      return expiresAt;
   } catch {
-    return false;
+    return undefined;
   }
 }
