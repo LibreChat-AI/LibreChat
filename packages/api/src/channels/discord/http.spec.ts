@@ -596,6 +596,8 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       const target = {
         applicationId,
         installationId: randomUUID(),
+        installationOwner: userId,
+        applicationOwner: userId,
         guildId,
         channelId: '30',
         actorId,

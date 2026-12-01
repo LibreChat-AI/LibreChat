@@ -6,6 +6,8 @@ export interface ConsentRecord {
   tenantId?: string;
   applicationId: string;
   installationId: string;
+  installationOwner: string;
+  applicationOwner: string;
   guildId: string;
   channelId: string;
   actorId: string;
@@ -30,6 +32,8 @@ export function createConsentModel(db: typeof import('mongoose')): Model<Consent
     tenantId: { type: String, immutable: true },
     applicationId: { type: String, required: true, immutable: true },
     installationId: { type: String, required: true, immutable: true },
+    applicationOwner: { type: String, required: true, immutable: true },
+    installationOwner: { type: String, required: true, immutable: true },
     guildId: { type: String, required: true, immutable: true },
     channelId: { type: String, required: true, immutable: true },
     actorId: { type: String, required: true, immutable: true },
@@ -54,6 +58,8 @@ export function createConsentModel(db: typeof import('mongoose')): Model<Consent
   schema.index({ tenantId: 1, ticketHash: 1 }, { unique: true });
   schema.index({ tenantId: 1, linkId: 1 }, { unique: true });
   schema.index({ tenantId: 1, userId: 1 });
+  schema.index({ tenantId: 1, applicationOwner: 1 });
+  schema.index({ tenantId: 1, installationOwner: 1 });
   schema.index({ tenantId: 1, applicationId: 1, registrationGeneration: 1, state: 1 });
   schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   applyTenantIsolation(schema);

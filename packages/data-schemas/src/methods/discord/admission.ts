@@ -20,6 +20,8 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
     command?: { name: 'link' | 'status'; id?: string; version: number },
   ): Promise<{
     installationId: string;
+    installationOwner: string;
+    applicationOwner: string;
     installationRevision: string;
     bindingRevision: string | null;
     registrationGeneration: string | null;
@@ -82,6 +84,8 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
     ]);
     if (!appOwner || !guildOwner) return null;
     const result = {
+      installationOwner: guild.createdBy,
+      applicationOwner: guild.applicationOwner,
       installationId: guild._id,
       installationRevision: guild.revision,
       bindingRevision: null,
