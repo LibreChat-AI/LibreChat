@@ -70,6 +70,8 @@ afterAll(async () => {
 
 beforeEach(async () => {
   jest.mocked(logger.error).mockClear();
+  jest.mocked(logger.warn).mockClear();
+  jest.mocked(logger.info).mockClear();
   await ScheduleRun.deleteMany({});
   await ScheduleRun.collection.dropIndexes();
   await ScheduleRun.createIndexes();
@@ -116,67 +118,178 @@ function tally(answers: Array<object>): Record<string, number> {
   return counts;
 }
 
+/** An error the server answers a drop with. */
+const refused = (code: number): Error =>
+  Object.assign(new Error(`refused with code ${code}`), { code });
+
+/**
+ * A schedule's second running row, raised straight at the collection: the index the server
+ * names for the overlap, which is all a replica on an earlier release reads it by.
+ */
+async function overlapRaisedBy(): Promise<{ keyPattern?: Record<string, number>; name?: string }> {
+  await ScheduleRun.collection.insertOne({
+    scheduleId: 'sched_x',
+    scheduledFor: at,
+    status: 'started',
+  });
+  try {
+    await ScheduleRun.collection.insertOne({
+      scheduleId: 'sched_x',
+      scheduledFor: minutes(1),
+      status: 'started',
+    });
+  } catch (error) {
+    const { keyPattern, errmsg } = error as {
+      keyPattern?: Record<string, number>;
+      errmsg?: string;
+    };
+    return { keyPattern, name: /\bindex:\s+(\S+)/.exec(errmsg ?? '')?.[1] };
+  } finally {
+    await ScheduleRun.deleteMany({ scheduleId: 'sched_x' });
+  }
+  throw new Error('the second running row was written');
+}
+
+/** Has a subscription write drop the retired pair, from another process, and clears its row. */
+async function opened(): Promise<void> {
+  await earlier();
+  const opening = await createTriggerRuns(mongoose).reserve(delivery('opening'), fresh());
+  expect(opening).toHaveProperty('run');
+  await ScheduleRun.deleteMany({});
+  jest.mocked(logger.info).mockClear();
+}
+
 describe('the run indexes a start leaves', () => {
   it('declares the schedule-only pair, and neither index earlier releases declared', () => {
     expect(declared).toEqual(expect.arrayContaining(['occurrence', 'active']));
     expect(declared.filter((name) => RETIRED_NAMES.includes(name))).toEqual([]);
   });
 
-  it('drops both where an earlier release left all four, and keeps every other index', async () => {
+  it('keeps both where an earlier release built them, and asks for no drop', async () => {
+    await ScheduleRun.collection.dropIndexes();
     await earlier();
-    expect(await names()).toEqual([...declared, ...RETIRED_NAMES].sort());
-
-    await schedules.ensureScheduleIndexes();
-
-    expect(await names()).toEqual(declared);
-  });
-
-  it.each(RETIRED)('drops $name where it is the only one left', async (index) => {
-    await earlier([index]);
-
-    await schedules.ensureScheduleIndexes();
-
-    expect(await names()).toEqual(declared);
-  });
-
-  it('asks for no drop where neither is left, however often it runs', async () => {
     const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex');
 
     await schedules.ensureScheduleIndexes();
     await schedules.ensureScheduleIndexes();
 
     expect(drop).not.toHaveBeenCalled();
-    expect(await names()).toEqual(declared);
+    expect(await names()).toEqual([...declared, ...RETIRED_NAMES].sort());
   });
 
-  it('builds the schedule-only pair before it drops, from a collection that has only the old one', async () => {
+  it('leaves an overlap named by the index a replica on an earlier release reads it by', async () => {
+    // The order an upgraded deployment has them in: the earlier pair, then the schedule-only one.
     await ScheduleRun.collection.dropIndexes();
     await earlier();
-    const order: string[] = [];
-    const build = ScheduleRun.createIndexes.bind(ScheduleRun);
-    jest.spyOn(ScheduleRun, 'createIndexes').mockImplementation(async () => {
-      await build();
-      order.push('build');
-    });
-    const drop = ScheduleRun.collection.dropIndex.bind(ScheduleRun.collection);
-    jest.spyOn(ScheduleRun.collection, 'dropIndex').mockImplementation(async (name) => {
-      order.push(`drop ${String(name)}`);
-      return drop(name);
-    });
-
     await schedules.ensureScheduleIndexes();
 
-    expect(order).toEqual(['build', 'drop scheduleId_1_scheduledFor_1', 'drop scheduleId_1']);
+    expect(await overlapRaisedBy()).toEqual({
+      keyPattern: { scheduleId: 1 },
+      name: 'scheduleId_1',
+    });
+  });
+
+  it('cannot give that name back once the pair is dropped: a rebuilt pair is named second', async () => {
+    await earlier();
+
+    expect(await overlapRaisedBy()).toEqual({
+      keyPattern: { scheduleId: 1, status: 1 },
+      name: 'active',
+    });
+  });
+});
+
+describe("a subscription's first write", () => {
+  it('drops both where an earlier release left all four, keeps every other index, and writes', async () => {
+    await earlier();
+    expect(await names()).toEqual([...declared, ...RETIRED_NAMES].sort());
+
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
+
+    expect(await names()).toEqual(declared);
+    for (const name of RETIRED_NAMES) {
+      expect(logger.info).toHaveBeenCalledWith(
+        `[events] dropped run index ${name}, which earlier releases declared`,
+      );
+    }
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(RETIRED)('drops $name where it is the only one left', async (index) => {
+    await earlier([index]);
+
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
+
     expect(await names()).toEqual(declared);
   });
 
-  it('drops nothing when the build fails: each rule keeps the index that held it', async () => {
+  it('drops them for a skip as for a run', async () => {
     await earlier();
-    jest.spyOn(ScheduleRun, 'createIndexes').mockRejectedValue(new Error('build refused'));
 
-    await expect(schedules.ensureScheduleIndexes()).rejects.toThrow('build refused');
+    expect(
+      await runs.skip(delivery('trigger_a'), { user: owner, status: 'skipped_cap' }),
+    ).toHaveProperty('firedAt');
+
+    expect(await names()).toEqual(declared);
+  });
+
+  it("drops nothing for a schedule's write", async () => {
+    await earlier();
+
+    expect(await runs.reserve(occurrence('sched_a'), fresh())).toHaveProperty('run');
 
     expect(await names()).toEqual([...declared, ...RETIRED_NAMES].sort());
+  });
+
+  it('asks for no drop where neither is left, and lists the indexes once', async () => {
+    const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex');
+    const list = jest.spyOn(ScheduleRun, 'listIndexes');
+
+    for (const key of ['trigger_a', 'trigger_b', 'trigger_c']) {
+      expect(await runs.reserve(delivery(key), fresh(key))).toHaveProperty('run');
+    }
+
+    expect(drop).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops nothing while the schedule-only pair is not built: each rule keeps its index', async () => {
+    await ScheduleRun.collection.dropIndexes();
+    await earlier();
+    const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex');
+
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toEqual({ conflict: 'blocked' });
+
+    expect(drop).not.toHaveBeenCalled();
+    expect((await names()).filter((name) => RETIRED_NAMES.includes(name))).toEqual(
+      [...RETIRED_NAMES].sort(),
+    );
+  });
+
+  it('shares one check among the writes of a process that arrive together', async () => {
+    await earlier();
+    const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex');
+
+    const answers = await Promise.all(
+      Array.from({ length: 6 }, (_, n) => runs.reserve(delivery(`trigger_${n}`), fresh(`c${n}`))),
+    );
+
+    expect(tally(answers)).toEqual({ run: 6 });
+    expect(drop.mock.calls.map(([name]) => name)).toEqual(RETIRED_NAMES);
+  });
+
+  it('holds when several replicas write at once', async () => {
+    await earlier();
+
+    const answers = await Promise.all(
+      Array.from({ length: 6 }, (_, n) =>
+        createTriggerRuns(mongoose).reserve(delivery(`trigger_${n}`), fresh(`c${n}`)),
+      ),
+    );
+
+    expect(tally(answers)).toEqual({ run: 6 });
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(await names()).toEqual(declared);
   });
 
   it('takes an index a peer dropped first as dropped: the server answers code 27', async () => {
@@ -188,67 +301,53 @@ describe('the run indexes a start leaves', () => {
     jest.spyOn(ScheduleRun, 'listIndexes').mockResolvedValueOnce(stale as never);
     const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex');
 
-    await schedules.ensureScheduleIndexes();
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
 
     expect(drop.mock.calls.map(([name]) => name)).toEqual(RETIRED_NAMES);
     expect(logger.error).not.toHaveBeenCalled();
-    expect(await names()).toEqual(declared);
   });
 
-  it('holds when several replicas start at once', async () => {
+  it('answers blocked when a drop is refused, names the index by code alone, and schedules run on', async () => {
     await earlier();
-
-    await Promise.all(
-      Array.from({ length: 6 }, () => createScheduleMethods(mongoose).ensureScheduleIndexes()),
-    );
-
-    expect(logger.error).not.toHaveBeenCalled();
-    expect(await names()).toEqual(declared);
-  });
-
-  it('tries a drop again after a failure that passes', async () => {
-    await earlier();
-    const drop = jest
+    jest
       .spyOn(ScheduleRun.collection, 'dropIndex')
-      .mockRejectedValueOnce(new Error('read ECONNRESET'));
+      .mockRejectedValue(Object.assign(refused(13), { errmsg: 'not authorized on private_db' }));
 
-    await schedules.ensureScheduleIndexes();
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toEqual({ conflict: 'blocked' });
 
+    expect(jest.mocked(logger.error).mock.calls).toEqual([
+      [
+        '[events] run index scheduleId_1_scheduledFor_1 was not dropped (code 13): event subscription runs are refused until it is',
+      ],
+    ]);
+    expect(await ScheduleRun.countDocuments({})).toBe(0);
+    expect(await runs.reserve(occurrence('sched_a'), fresh())).toHaveProperty('run');
+  });
+
+  it('asks again after a refusal only once the wait is out, then writes', async () => {
+    await earlier();
+    let now = Date.now();
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex').mockRejectedValueOnce(refused(6));
+
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toEqual({ conflict: 'blocked' });
+    now += 59_000;
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toEqual({ conflict: 'blocked' });
+    expect(drop).toHaveBeenCalledTimes(1);
+
+    now += 1_000;
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
     expect(drop).toHaveBeenCalledTimes(3);
     expect(await names()).toEqual(declared);
   });
-
-  it('starts all the same when a drop is refused, and says which index is left', async () => {
-    await earlier();
-    const refused = Object.assign(new Error('not authorized on test to execute dropIndexes'), {
-      code: 13,
-    });
-    jest.spyOn(ScheduleRun.collection, 'dropIndex').mockRejectedValue(refused);
-
-    await expect(schedules.ensureScheduleIndexes()).resolves.toBeUndefined();
-
-    for (const name of RETIRED_NAMES) {
-      expect(logger.error).toHaveBeenCalledWith(
-        `[schedules] run index ${name} was not dropped (code 13): event subscription runs are refused until it is`,
-      );
-    }
-    expect(await names()).toEqual([...declared, ...RETIRED_NAMES].sort());
-    // Schedules run on: their rules are held by the schedule-only indexes either way.
-    expect(await runs.reserve(occurrence('sched_a'), fresh())).toHaveProperty('run');
-    expect(await runs.reserve(delivery('trigger_a'), fresh())).toEqual({ conflict: 'blocked' });
-  });
 });
 
-describe('where the drop is refused on a collection an earlier release indexed first', () => {
+describe('while the indexes earlier releases declared stand beside the schedule-only pair', () => {
   beforeEach(async () => {
     // The order an upgraded deployment has them in: the earlier pair, then the schedule-only one.
     await ScheduleRun.collection.dropIndexes();
     await earlier();
     await ScheduleRun.createIndexes();
-    jest
-      .spyOn(ScheduleRun.collection, 'dropIndex')
-      .mockRejectedValue(Object.assign(new Error('not authorized'), { code: 13 }));
-    await schedules.ensureScheduleIndexes();
   });
 
   it("reads a schedule's refusals as the rules they are, whichever index raises them", async () => {
@@ -267,11 +366,8 @@ describe('where the drop is refused on a collection an earlier release indexed f
   });
 });
 
-describe('once a start has dropped the indexes earlier releases declared', () => {
-  beforeEach(async () => {
-    await earlier();
-    await schedules.ensureScheduleIndexes();
-  });
+describe('once a subscription write has dropped the indexes earlier releases declared', () => {
+  beforeEach(opened);
 
   it("writes a subscription's rows, two that share an event time and are both running among them", async () => {
     expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
@@ -347,43 +443,84 @@ describe('once a start has dropped the indexes earlier releases declared', () =>
 });
 
 describe('while a replica still on an earlier release restarts beside this one', () => {
-  beforeEach(async () => {
-    await earlier();
-    await schedules.ensureScheduleIndexes();
-  });
+  beforeEach(opened);
 
-  it('answers blocked in a process that had not yet written a subscription row', async () => {
+  it('drops them again at the next write, in a process that had not yet written one', async () => {
     await earlier();
 
-    expect(await runs.reserve(delivery('trigger_a'), fresh())).toEqual({ conflict: 'blocked' });
-    expect(await runs.skip(delivery('trigger_b'), { user: owner, status: 'skipped_cap' })).toEqual({
-      conflict: 'blocked',
-    });
-    expect(await ScheduleRun.countDocuments({})).toBe(0);
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
+    expect(
+      await runs.skip(delivery('trigger_b'), { user: owner, status: 'skipped_cap' }),
+    ).toHaveProperty('firedAt');
+
+    expect(await names()).toEqual(declared);
+    expect(await ScheduleRun.countDocuments({})).toBe(2);
   });
 
-  it('throws, in a process that had, for the rows the rebuilt indexes hold as nulls', async () => {
+  it('drops them again and writes, in a process that had, without a restart', async () => {
     expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
     await earlier();
+    const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex');
 
     // Shares the first row's event time, and is a second running row with no `scheduleId`.
-    await expect(runs.reserve(delivery('trigger_b'), fresh())).rejects.toMatchObject({
-      code: 11000,
-    });
-    // Another event time, the first still running: the one-started-run index alone.
-    await expect(runs.reserve(delivery('trigger_c', minutes(1)), fresh())).rejects.toMatchObject({
-      code: 11000,
-      keyPattern: { scheduleId: 1 },
-    });
-    // A skip that collides is not recorded, and answers as one that found another row.
-    expect(
-      await runs.skip(delivery('trigger_d'), { user: owner, status: 'skipped_cap' }),
-    ).toBeNull();
-    expect(await ScheduleRun.countDocuments({})).toBe(1);
+    expect(await runs.reserve(delivery('trigger_b'), fresh('conversation-b'))).toHaveProperty(
+      'run',
+    );
+    // Another event time, the first two still running.
+    expect(await runs.reserve(delivery('trigger_c', minutes(1)), fresh('c'))).toHaveProperty('run');
 
-    // A row neither rebuilt index holds against another is still written.
-    await runs.finish(delivery('trigger_a'), { status: 'success' });
-    expect(await runs.reserve(delivery('trigger_c', minutes(1)), fresh())).toHaveProperty('run');
+    expect(drop.mock.calls.map(([name]) => name)).toEqual(RETIRED_NAMES);
+    expect(await names()).toEqual(declared);
+    expect(await ScheduleRun.countDocuments({ kind: 'subscription', status: 'started' })).toBe(3);
+  });
+
+  it('says a replica on an earlier release built them again when one process drops them twice', async () => {
+    await earlier();
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
+    expect(logger.warn).not.toHaveBeenCalled();
+    await earlier();
+
+    expect(await runs.reserve(delivery('trigger_b'), fresh('conversation-b'))).toHaveProperty(
+      'run',
+    );
+
+    expect(jest.mocked(logger.warn).mock.calls).toEqual(
+      RETIRED_NAMES.map((name) => [
+        `[events] run index ${name} was built again by a replica on an earlier release and dropped again: finish upgrading every replica`,
+      ]),
+    );
+  });
+
+  it('answers blocked, in a process that had written, when the drop is refused this time', async () => {
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
+    await earlier();
+    jest.spyOn(ScheduleRun.collection, 'dropIndex').mockRejectedValue(refused(13));
+
+    expect(await runs.reserve(delivery('trigger_b'), fresh('conversation-b'))).toEqual({
+      conflict: 'blocked',
+    });
+    expect(await runs.skip(delivery('trigger_c'), { user: owner, status: 'skipped_cap' })).toEqual({
+      conflict: 'blocked',
+    });
+    expect(await ScheduleRun.countDocuments({})).toBe(1);
+  });
+
+  it('answers blocked when the pair is built again between its drop and the second write', async () => {
+    expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
+    await earlier();
+    const drop = ScheduleRun.collection.dropIndex.bind(ScheduleRun.collection);
+    let drops = 0;
+    jest.spyOn(ScheduleRun.collection, 'dropIndex').mockImplementation(async (name) => {
+      const answer = await drop(name);
+      // The earlier release's restart lands again just after both are gone.
+      if (++drops === RETIRED.length) await earlier();
+      return answer;
+    });
+
+    expect(await runs.reserve(delivery('trigger_b'), fresh('conversation-b'))).toEqual({
+      conflict: 'blocked',
+    });
+    expect(await ScheduleRun.countDocuments({})).toBe(1);
   });
 
   it("still reads a schedule's refusals as the rules they are", async () => {
@@ -398,16 +535,6 @@ describe('while a replica still on an earlier release restarts beside this one',
       conflict: 'overlap',
     });
     expect(await ScheduleRun.countDocuments({})).toBe(1);
-  });
-
-  it('drops them again at the next start, and a process that was blocked then writes', async () => {
-    await earlier();
-    expect(await runs.reserve(delivery('trigger_a'), fresh())).toEqual({ conflict: 'blocked' });
-
-    await createScheduleMethods(mongoose).ensureScheduleIndexes();
-
-    expect(await names()).toEqual(declared);
-    expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
   });
 
   it('leaves that replica unable to rebuild them over two subscription rows they hold as one', async () => {

@@ -186,8 +186,8 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
 
 // One row per occurrence, on schedule rows only: a row with no `scheduleId`, as a
 // subscription's is, is not in it. Earlier releases held the rule on every row with
-// {scheduleId, scheduledFor}, which `ensureScheduleIndexes` drops; the key order here differs
-// so the two could coexist on MongoDB before 5.0, which refuses two indexes on one key pattern.
+// {scheduleId, scheduledFor}, which the first subscription write drops; the key order here
+// differs so the two coexist on MongoDB before 5.0, which refuses two indexes on one key pattern.
 scheduleRunSchema.index(
   { scheduledFor: 1, scheduleId: 1 },
   { name: 'occurrence', unique: true, partialFilterExpression: { scheduleId: { $exists: true } } },
@@ -207,7 +207,7 @@ scheduleRunSchema.index({ settledAt: 1 }, { expireAfterSeconds: SCHEDULE_RUN_TTL
 // fails with a duplicate-key error instead of racing.
 // On schedule rows only. Every row it holds is `started`, so `status` is one value across
 // it and {scheduleId, status} is unique exactly when `scheduleId` is. Earlier releases held
-// the rule on {scheduleId} for every started row, which `ensureScheduleIndexes` drops.
+// the rule on {scheduleId} for every started row, which the first subscription write drops.
 scheduleRunSchema.index(
   { scheduleId: 1, status: 1 },
   {
