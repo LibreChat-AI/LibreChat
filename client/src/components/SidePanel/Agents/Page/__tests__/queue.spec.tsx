@@ -62,6 +62,18 @@ describe('useQueuedSave', () => {
     expect(action).not.toHaveBeenCalled();
   });
 
+  it('counts typing after the save landed, while an upload it waits on still runs', async () => {
+    const { result } = setup();
+    const action = jest.fn();
+    act(() => result.current.queued.queue(action));
+    act(() => result.current.queued.land());
+    await act(async () => {
+      await typeInto(result.current.methods, 'Typed during the upload');
+    });
+    act(() => result.current.queued.run('agent_1'));
+    expect(action).not.toHaveBeenCalled();
+  });
+
   it('runs nothing once dropped, and an edit before queuing does not block a later save', async () => {
     const { result } = setup();
     const first = jest.fn();

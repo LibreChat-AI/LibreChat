@@ -13,12 +13,16 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
   /** Set once the save's own response arrives: what it writes back from then on is not an edit. */
   const landed = useRef(false);
 
-  /* Any update to a named field before the save lands is an edit: typing reports a `change`,
-     and a dialog that adds or removes a tool or skill writes with `setValue`. A reset names
-     no field, and the save's own write-backs come after it lands. */
+  /* Typing reports a `change` and counts until the action runs, through any upload the save
+     still waits on. A dialog that adds or removes a tool or skill writes with `setValue`,
+     which looks like the save's own write-backs, so such writes count only until it lands.
+     A reset names no field. */
   useEffect(() => {
-    const subscription = watch((_values, { name }) => {
-      if (name != null && action.current != null && !landed.current) {
+    const subscription = watch((_values, { name, type }) => {
+      if (name == null || action.current == null) {
+        return;
+      }
+      if (type === 'change' || !landed.current) {
         edited.current = true;
       }
     });
