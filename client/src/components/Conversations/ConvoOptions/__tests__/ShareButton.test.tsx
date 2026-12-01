@@ -1,5 +1,6 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
+import { Button as MockButton } from '@librechat/client';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import '@testing-library/jest-dom';
@@ -92,9 +93,9 @@ jest.mock('../SharedLinkButton', () => ({
           data-target-message-id={String(targetMessageId)}
         />
         {qrCodeEnabled && (
-          <button type="button" data-testid="qr-code-toggle" onClick={() => setShowQR(!showQR)}>
+          <MockButton type="button" data-testid="qr-code-toggle" onClick={() => setShowQR(!showQR)}>
             {showQR ? 'com_ui_hide_qr' : 'com_ui_show_qr'}
-          </button>
+          </MockButton>
         )}
       </>
     );
@@ -158,7 +159,8 @@ describe('ShareButton', () => {
     expect(document.querySelector('svg[width="200"]')).toBeInTheDocument();
   });
 
-  it('lets the action bar hide and restore the QR code', () => {
+  it('lets the action bar hide and restore the QR code when explicitly enabled', () => {
+    mockStartupConfig.interface = { sharedLinks: { qrCode: true } };
     renderShareButton();
 
     fireEvent.click(screen.getByTestId('qr-code-toggle'));

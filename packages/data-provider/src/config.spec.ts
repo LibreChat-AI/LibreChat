@@ -380,9 +380,10 @@ describe('shared-link QR configuration', () => {
     expect(interfaceSchema.parse(undefined).sharedLinks).toMatchObject({ qrCode: true });
   });
 
-  it('accepts an explicit QR-sharing override', () => {
-    expect(interfaceSchema.parse({ sharedLinks: { qrCode: false } }).sharedLinks).toEqual({
-      qrCode: false,
+  it.each([true, false])('accepts qrCode: %s alongside other shared-link options', (qrCode) => {
+    expect(interfaceSchema.parse({ sharedLinks: { share: true, qrCode } }).sharedLinks).toEqual({
+      share: true,
+      qrCode,
     });
   });
 });
