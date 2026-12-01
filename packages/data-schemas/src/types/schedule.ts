@@ -149,6 +149,9 @@ export interface IScheduleRun {
    * conditional update claimed it, so a replay or a second replica posts nothing.
    */
   reply?: IScheduleRunReply;
+  /** A person asked the item an event subscription's run answers to stop, while it ran. */
+  stopRequested?: boolean;
+  stopRequestedAt?: Date;
   resumeClaimedAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -161,7 +164,7 @@ export interface IScheduleRunReply {
   /** The comment thread a reply goes under, by the provider's id, when there is one. */
   thread?: string;
   /** Absent until someone claims the reply; then `sending`, and `sent` or `failed`. */
-  state?: 'sending' | 'stopping' | 'sent' | 'failed';
+  state?: 'sending' | 'sent' | 'failed';
   /** For `failed`, a stable code: see `SubscriptionRunReply`. */
   code?: string;
   /** When the state last moved. */

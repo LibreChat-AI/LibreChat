@@ -209,11 +209,7 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   reply: (row) =>
     row.reply?.state == null
       ? undefined
-      : {
-          // A stop under way reads as a reply under way.
-          state: row.reply.state === 'stopping' ? 'sending' : row.reply.state,
-          ...(row.reply.code != null && { code: row.reply.code }),
-        },
+      : { state: row.reply.state, ...(row.reply.code != null && { code: row.reply.code }) },
 };
 
 function set<K extends Field>(run: Partial<TriggerRun>, field: K, row: Row): void {
@@ -444,21 +440,17 @@ export type TriggerRuns = {
    */
   answering: (ref: TriggerRunRef) => Promise<TriggerRunAnswering | null>;
   /**
-   * Claims the reply of every run still answering `item`, which a person asked to stop, as
-   * `stopping`: neither another stop nor the run's own end posts while it is held. Each run is
-   * claimed by one caller only. Reads every tenant's rows the caller's scope lets it.
+   * Marks every run still answering `item` as asked to stop, in one update, and reads them back
+   * so their generations can be stopped. Their replies are not claimed: each run's own end
+   * posts once, as always, and posts that it stopped. `answered` says whether the item's latest
+   * run already posted its reply, when none is running. Reads every tenant's rows the caller's
+   * scope lets it.
    */
-  stopping: (item: string) => Promise<TriggerRunStopping[]>;
-  /**
-   * Ends a stop's claim: `stopped` once the run's generation is over, which records its reply
-   * as answered by the stop; `released` when it could not be stopped, which hands the reply back
-   * to the run's own end and to a later stop. Only a claim still `stopping` moves.
-   */
-  stopped: (ref: TriggerRunRef, outcome: 'stopped' | 'released') => Promise<void>;
+  requestStop: (item: string) => Promise<{ running: TriggerRunStopping[]; answered: boolean }>;
   /** Records how posting a claimed reply went. Only a record still `sending` moves. */
   answered: (
     ref: TriggerRunRef,
-    outcome: { state: 'sent' } | { state: 'failed'; code: string },
+    outcome: { state: 'sent'; code?: string } | { state: 'failed'; code: string },
   ) => Promise<void>;
   /**
    * A subscription's runs that someone has to finish, at most `limit` of each kind: ones still
@@ -481,6 +473,8 @@ export type TriggerRunAnswering = {
   reply: IScheduleRunReply;
   /** How the run ended, as its row holds it: what a reply is posted for, whoever claimed it. */
   status?: ScheduleRunStatus;
+  /** A person asked the item to stop while the run was going: the item is told it stopped. */
+  stopRequested?: boolean;
   conversationId?: string;
   /** When the run's generation was created, and when the run ended: its answer is between. */
   jobCreatedAt?: Date;
@@ -1247,85 +1241,73 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         {
           new: true,
           timestamps: false,
-          projection: { reply: 1, status: 1, conversationId: 1, jobCreatedAt: 1, settledAt: 1 },
+          projection: {
+            reply: 1,
+            status: 1,
+            stopRequested: 1,
+            conversationId: 1,
+            jobCreatedAt: 1,
+            settledAt: 1,
+          },
         },
       )
       .lean<
-        Pick<IScheduleRun, 'reply' | 'status' | 'conversationId' | 'jobCreatedAt' | 'settledAt'>
+        Pick<
+          IScheduleRun,
+          'reply' | 'status' | 'stopRequested' | 'conversationId' | 'jobCreatedAt' | 'settledAt'
+        >
       >();
     if (row?.reply == null) return null;
     return {
       reply: row.reply,
       status: row.status,
+      ...(row.stopRequested === true && { stopRequested: true }),
       ...(row.conversationId != null && { conversationId: row.conversationId }),
       ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
       ...(row.settledAt != null && { settledAt: row.settledAt }),
     };
   }
 
-  async function stopping(item: string): Promise<TriggerRunStopping[]> {
-    const live = {
-      kind: 'subscription',
-      'reply.item': item,
-      'reply.state': { $exists: false },
-      status: { $in: ACTIVE_RUN_STATUSES },
-    };
-    const rows = await Run().find(live, { _id: 1 }).limit(20).lean<Array<{ _id: unknown }>>();
-    const claimed: TriggerRunStopping[] = [];
-    for (const { _id } of rows) {
-      const row = await Run()
-        .findOneAndUpdate(
-          { _id, ...live },
-          { $set: { 'reply.state': 'stopping', 'reply.at': new Date() } },
-          { new: true, timestamps: false },
-        )
-        .lean<Row>();
-      if (row?.subject == null || row.deliveryKey == null) continue;
-      claimed.push({
-        ref: {
-          subject: { kind: 'subscription', id: row.subject },
-          delivery: { key: row.deliveryKey, event: { occurredAt: row.scheduledFor.getTime() } },
-        },
-        owner: String(row.user),
-        ...(row.tenantId != null && { tenantId: row.tenantId }),
-        ...(row.conversationId != null && { conversationId: row.conversationId }),
-        ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
-      });
-    }
-    return claimed;
-  }
-
-  async function stopped(ref: TriggerRunRef, outcome: 'stopped' | 'released'): Promise<void> {
-    const at = where(ref);
-    if (at == null) return;
-    if (outcome === 'stopped') {
-      await Run().updateOne(
-        { ...at, 'reply.state': 'stopping' },
-        { $set: { 'reply.state': 'sent', 'reply.code': 'stopped', 'reply.at': new Date() } },
-        { timestamps: false },
-      );
-      return;
-    }
-    // A run that ended while the stop held its reply was accounted for with nothing to post: it
-    // goes back to the sweep, whose accounting posts the reply now handed back.
-    const released = await Run()
-      .findOneAndUpdate(
-        { ...at, 'reply.state': 'stopping' },
-        { $unset: { 'reply.state': 1, 'reply.at': 1 } },
-        { new: true, timestamps: false, projection: { status: 1 } },
-      )
-      .lean<Pick<IScheduleRun, 'status'>>();
-    if (released == null || ACTIVE_RUN_STATUSES.includes(released.status)) return;
-    await Run().updateOne(
-      { ...at, status: { $nin: ACTIVE_RUN_STATUSES } },
-      { $set: { bookkept: false } },
+  async function requestStop(
+    item: string,
+  ): Promise<{ running: TriggerRunStopping[]; answered: boolean }> {
+    const live = { kind: 'subscription', 'reply.item': item, status: { $in: ACTIVE_RUN_STATUSES } };
+    await Run().updateMany(
+      live,
+      { $set: { stopRequested: true, stopRequestedAt: new Date() } },
       { timestamps: false },
     );
+    const rows = await Run().find(live).lean<Row[]>();
+    const running = rows.flatMap((row): TriggerRunStopping[] =>
+      row.subject != null && row.deliveryKey != null
+        ? [
+            {
+              ref: {
+                subject: { kind: 'subscription', id: row.subject },
+                delivery: {
+                  key: row.deliveryKey,
+                  event: { occurredAt: row.scheduledFor.getTime() },
+                },
+              },
+              owner: String(row.user),
+              ...(row.tenantId != null && { tenantId: row.tenantId }),
+              ...(row.conversationId != null && { conversationId: row.conversationId }),
+              ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
+            },
+          ]
+        : [],
+    );
+    if (running.length > 0) return { running, answered: false };
+    const latest = await Run()
+      .findOne({ kind: 'subscription', 'reply.item': item }, { reply: 1 })
+      .sort({ firedAt: -1 })
+      .lean<Pick<IScheduleRun, 'reply'>>();
+    return { running, answered: latest?.reply?.state === 'sent' };
   }
 
   async function answered(
     ref: TriggerRunRef,
-    outcome: { state: 'sent' } | { state: 'failed'; code: string },
+    outcome: { state: 'sent'; code?: string } | { state: 'failed'; code: string },
   ): Promise<void> {
     const at = where(ref);
     if (at == null) return;
@@ -1335,7 +1317,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         $set: {
           'reply.state': outcome.state,
           'reply.at': new Date(),
-          ...(outcome.state === 'failed' && { 'reply.code': outcome.code }),
+          ...(outcome.code != null && { 'reply.code': outcome.code }),
         },
       },
       { timestamps: false },
@@ -1345,8 +1327,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   return {
     answering,
     answered,
-    stopping,
-    stopped,
+    requestStop,
     stranded,
     count,
     get,

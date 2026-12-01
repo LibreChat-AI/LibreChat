@@ -1459,6 +1459,54 @@ describe("a subscription's runs on record", () => {
       expect((await reply(subscription, other))?.reply).toBeUndefined();
     });
 
+    describe('a person asking the item to stop', () => {
+      const stopped = () => createTriggerRuns(mongoose).requestStop(TARGET.item);
+
+      it('tells the item it stopped, once, when the stopped run ends', async () => {
+        const { post, sent } = replying(undefined, true);
+        const subscription = await made();
+        const { input } = await delivered(subscription);
+        await expect(stopped()).resolves.toMatchObject({ running: [expect.anything()] });
+        // What stopGeneration leaves: the run ends interrupted, with its partial answer saved.
+        await settled(input, 'error');
+        await sent;
+        await settled(input, 'error');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
+      });
+
+      it('still tells it so when the stop could not end the run, and the run finished', async () => {
+        const { post, sent } = replying(undefined, true);
+        const subscription = await made();
+        const { input } = await delivered(subscription);
+        await stopped();
+        await settled(input, 'success');
+        await sent;
+        expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
+      });
+
+      it("tells it so through the sweep when the process died before the run's end", async () => {
+        const { post, sent } = replying(undefined, true);
+        const subscription = await made();
+        const { req } = await delivered(subscription);
+        await stopped();
+        await mongoose.models.ScheduleRun.updateOne(
+          {
+            kind: 'subscription',
+            subject: subscription.id,
+            deliveryKey: req.body?.clientRequestId,
+          },
+          { $set: { firedAt: new Date(Date.now() - 3 * 3_600_000) } },
+        );
+        jobStore.delete(String(req.body?.conversationId));
+        await expect(host.reconcile()).resolves.toBe(1);
+        await sent;
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
+      });
+    });
+
     it('tells an item that waits on an answer that its paused run was halted', async () => {
       const { post, sent } = replying(undefined, true);
       const subscription = await made();

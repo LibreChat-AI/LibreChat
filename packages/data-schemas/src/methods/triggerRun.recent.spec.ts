@@ -240,24 +240,18 @@ describe("posting a subscription run's answer back", () => {
   });
 });
 
-describe('stopping the runs answering an item', () => {
+describe('a person asking an item to stop', () => {
   const session = { item: 'linear:session:s-1' };
 
-  it('claims each running turn once, and its own end then posts nothing', async () => {
+  it("flags the item's running turns in one update, and its own end then says it stopped", async () => {
     await runs.reserve(
       ref('s1'),
       fired(1, { conversationId: 'c-1', jobCreatedAt: at, reply: session }),
     );
     await runs.reserve(ref('s2'), fired(2, { reply: { item: 'linear:session:other' } }));
-    await runs.reserve(ref('s3'), fired(3, { reply: session }));
-    await runs.finish(ref('s3'), { status: 'success' });
-    const [first, second] = await Promise.all([
-      runs.stopping(session.item),
-      runs.stopping(session.item),
-    ]);
-    const claimed = [...first, ...second];
-    // Only the run still going, of this item, and by one caller.
-    expect(claimed).toEqual([
+    const { running, answered } = await runs.requestStop(session.item);
+    expect(answered).toBe(false);
+    expect(running).toEqual([
       {
         ref: {
           subject: { kind: 'subscription', id: 'sub_a' },
@@ -268,46 +262,21 @@ describe('stopping the runs answering an item', () => {
         jobCreatedAt: at,
       },
     ]);
-    // Held while the stop is under way: neither its own end nor another stop takes it.
-    expect(await runs.stopping(session.item)).toEqual([]);
-    await runs.stopped(claimed[0].ref, 'stopped');
+    // The reply is not held: the run's end claims it once, and learns it was asked to stop.
     await runs.finish(ref('s1'), { status: 'interrupted' });
+    expect(await runs.answering(ref('s1'))).toMatchObject({ stopRequested: true });
     expect(await runs.answering(ref('s1'))).toBeNull();
-    const [shown] = await runs
-      .recent(scope(), 3)
-      .then((rows) => rows.filter((row) => row.delivery.key === 's1'));
-    expect(shown.reply).toEqual({ state: 'sent', code: 'stopped' });
+    // Another item's run is untouched.
+    await runs.finish(ref('s2'), { status: 'success' });
+    expect(await runs.answering(ref('s2'))).not.toHaveProperty('stopRequested');
   });
-});
 
-describe('a stop that could not end its run', () => {
-  it("hands the reply back, to the run's own end and to a later stop", async () => {
-    const session = { item: 'linear:session:s-2' };
-    await runs.reserve(ref('r1'), fired(1, { reply: session }));
-    const [claimed] = await runs.stopping(session.item);
-    await runs.stopped(claimed.ref, 'released');
-    // A later stop claims it again.
-    const [again] = await runs.stopping(session.item);
-    expect(again.ref.delivery.key).toBe('r1');
-    await runs.stopped(again.ref, 'released');
-    // And the run's own end posts its reply.
-    await runs.finish(ref('r1'), { status: 'success' });
-    expect(await runs.answering(ref('r1'))).toMatchObject({ status: 'success' });
-  });
-});
-
-describe('a stop released after its run already ended', () => {
-  it('puts the run back for the sweep, whose accounting posts its reply', async () => {
-    const session = { item: 'linear:session:s-3' };
-    await runs.reserve(ref('e1'), fired(1, { reply: session }));
-    const [claimed] = await runs.stopping(session.item);
-    // The run ends, and is accounted for, while the stop holds its reply.
-    await runs.finish(ref('e1'), { status: 'success' });
-    expect(await runs.answering(ref('e1'))).toBeNull();
-    await runs.settled(ref('e1'));
-    await runs.stopped(claimed.ref, 'released');
-    const swept = await runs.stranded('subscription', new Date(Date.now() + 60_000), 10);
-    expect(swept.map(({ ref: found }) => found.delivery.key)).toContain('e1');
-    expect(await runs.answering(ref('e1'))).toMatchObject({ status: 'success' });
+  it('says when nothing is running whether the item was already answered', async () => {
+    expect(await runs.requestStop('linear:session:none')).toEqual({ running: [], answered: false });
+    await runs.reserve(ref('d1'), fired(1, { reply: session }));
+    await runs.finish(ref('d1'), { status: 'success' });
+    await runs.answering(ref('d1'));
+    await runs.answered(ref('d1'), { state: 'sent' });
+    expect(await runs.requestStop(session.item)).toEqual({ running: [], answered: true });
   });
 });

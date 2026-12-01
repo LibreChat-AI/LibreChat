@@ -172,13 +172,16 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     counted: {
       type: Boolean,
     },
+    /** A person asked the item an event subscription's run answers to stop, while it ran. */
+    stopRequested: { type: Boolean },
+    stopRequestedAt: { type: Date },
     /** Where an event subscription's run posts its answer back, and how that went. */
     reply: {
       type: new Schema(
         {
           item: { type: String, required: true, maxlength: 256 },
           thread: { type: String, maxlength: 64 },
-          state: { type: String, enum: ['sending', 'stopping', 'sent', 'failed'] },
+          state: { type: String, enum: ['sending', 'sent', 'failed'] },
           code: { type: String, maxlength: 64 },
           at: { type: Date },
         },

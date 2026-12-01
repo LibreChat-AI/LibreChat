@@ -100,6 +100,9 @@ export interface ReplyDeps {
 /** The words a waiting item is told when the run did not finish. */
 export const FAILED_REPLY = 'The agent could not finish this. Try again, or ask its owner.';
 
+/** What an item a person asked to stop is told, once the run they stopped has ended. */
+export const STOPPED_REPLY = 'Stopped.';
+
 /** The words a waiting item is told when the run finished without writing an answer. */
 export const EMPTY_REPLY =
   'The agent finished without a written answer. Its conversation shows what it did.';
@@ -141,6 +144,23 @@ export async function deliverReply(
     const succeeded = (claimed.status ?? input.status) === 'success';
     if (!succeeded && source.reply.awaits?.(target) !== true) {
       await deps.runs.answered(input.ref, { state: 'failed', code: 'run_failed' });
+      return;
+    }
+    // A person asked the item to stop while the run went: it is told so, however the run ended.
+    if (claimed.stopRequested === true) {
+      const posted = await source.reply.post(
+        String(connection.installation),
+        target,
+        STOPPED_REPLY,
+        input.key,
+        'answer',
+      );
+      await deps.runs.answered(
+        input.ref,
+        posted.ok
+          ? { state: 'sent', code: 'stopped' }
+          : { state: 'failed', code: CODES[posted.code] },
+      );
       return;
     }
     let body = FAILED_REPLY;
