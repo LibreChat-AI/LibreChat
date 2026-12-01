@@ -119,7 +119,8 @@ const recorded = (code: RunRefusalCode): code is keyof typeof RECORD => code in 
  * as it may; `ended`, the run a resume would continue is no longer active on record. From
  * the subscription and its grant: the grant failure's own reason, such as `binding_mismatch`
  * for one that is off or edited since its grant, `provider_missing` for a connection that is
- * not active, `rbac_denied` for an owner who lost the agent.
+ * not active, `rbac_denied` for an owner who lost the agent or whom the subscription's
+ * connection is no longer shared with.
  *
  * Every one is expected, never retried, and logged once by the host that raises it, as a
  * warning that names the subscription. Whoever catches one says nothing more above debug.
@@ -268,6 +269,12 @@ export function createSubscriptionHost(deps: {
   getRoleByName: CheckAccessParams['getRoleByName'];
   /** The owner's access to the agent now. Only `ok` lets a run start or a grant be made. */
   access: (agentId: string, user: IUser) => Promise<AgentAccess>;
+  /**
+   * Whether the owner may still use the subscription's connection: it is shared with them.
+   * Asked for every turn, so a share taken back stops the runs. Absent, every connection of
+   * the tenant is usable, as before sharing.
+   */
+  usable?: (connection: Connection, user: IUser) => Promise<boolean>;
   /** The record a subscription's runs are kept in. */
   runs: Pick<
     TriggerRuns,
@@ -751,12 +758,20 @@ export function createSubscriptionHost(deps: {
         // held by the grant's own read below, which finds nothing for anyone else.
         if (!subscription || !owner || subscription.agentId !== agentId || !subscription.enabled)
           return refuse('binding_mismatch', owner && subscription);
-        const [connection, allowed] = await Promise.all([
-          deps.getConnection(subscription.connection),
+        // Whether the connection is shared with the owner is asked as soon as it is read,
+        // beside whether they may run the agent, so neither waits on the other.
+        const [[connection, shared], allowed] = await Promise.all([
+          deps.getConnection(subscription.connection).then(async (found) => {
+            const usable = found != null && deps.usable ? await deps.usable(found, owner) : true;
+            return [found, usable] as const;
+          }),
           canUseAgent(agentId, owner),
         ]);
         if (connection?.status !== 'active') return refuse('provider_missing', subscription);
         if (!allowed) return refuse('rbac_denied', subscription);
+        // The owner may run the agent, but the connection the event came through has to be
+        // shared with them too: otherwise its events reach someone it was never shared with.
+        if (!shared) return refuse('rbac_denied', subscription);
         return { subscription, owner };
       };
       const { subscription, owner } = await admit().catch(async (error: unknown) => {

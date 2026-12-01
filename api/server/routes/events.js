@@ -47,6 +47,8 @@ const handlers = createSubscriptionHandlers({
   grants: () => require('~/server/services/Events/subject').service,
   runs: createTriggerRuns(mongoose),
   bounds: () => require('~/server/services/Events/subject').bounds(),
+  usable: (connection, user) =>
+    require('~/server/services/Events/sharing').usable(connection, user),
 });
 
 const watches = createWatchHandlers({
@@ -62,6 +64,7 @@ const requireReadEvents = requireCapability(SystemCapabilities.READ_EVENTS);
 const requireManageEvents = requireCapability(SystemCapabilities.MANAGE_EVENTS);
 const setup = createSetupHandlers({
   has: hasCapability,
+  getRoleByName,
   connections: createConnections(mongoose),
   subscriptions: createSubscriptions(mongoose),
   watches: createWatches(mongoose),
@@ -79,13 +82,13 @@ router.get('/setup/access', setup.access);
 router.get('/setup/dead', requireReadEvents, dead.list);
 router.post('/setup/dead/:id/requeue', requireManageEvents, dead.requeue);
 router.delete('/setup/dead/:id', requireManageEvents, dead.dismiss);
-router.get('/setup/connections', requireReadEvents, connections.list);
+router.get('/setup/connections', setup.listable, connections.list);
 router.post('/setup/connections/install', requireManageEvents, connections.install);
 router.post('/setup/connections', requireManageEvents, connections.bind);
 router.get('/setup/connections/:id/usage', requireReadEvents, setup.usage);
 router.patch('/setup/connections/:id', requireManageEvents, connections.mark);
 router.delete('/setup/connections/:id', requireManageEvents, connections.remove);
-router.get('/setup/sources', requireReadEvents, sources.list);
+router.get('/setup/sources', setup.listable, sources.list);
 router.post('/setup/sources', requireManageEvents, sources.create);
 router.post('/setup/sources/:id/rotate', requireManageEvents, sources.rotate);
 router.post('/setup/sources/:id/retire', requireManageEvents, sources.retire);

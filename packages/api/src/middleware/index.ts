@@ -25,6 +25,7 @@ export * from './concurrency';
 export * from './checkBalance';
 export * from './remoteAgentAuth';
 export * from './share';
+export * from './resources';
 export * from './terms';
 export * from './contentFilter';
 export * from './modelBoundContent';

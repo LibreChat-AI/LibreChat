@@ -14,6 +14,7 @@ import { useEventSetupConnections, useEventSetupMutations } from '~/data-provide
 import { callbackUrl, isProvider, providerLabels, providers, leave } from './pending';
 import { rowActionClasses } from '~/utils';
 import { setupErrorText } from './errors';
+import Share, { Owner } from './Share';
 import { useLocalize } from '~/hooks';
 import Remove from './Remove';
 
@@ -56,7 +57,8 @@ export default function Connections({
   go?: (url: string) => void;
 }) {
   const localize = useLocalize();
-  const list = useEventSetupConnections(access.read);
+  const lists = access.read || access.use === true;
+  const list = useEventSetupConnections(lists);
   const { install, mark, remove } = useEventSetupMutations();
   const [blocked, setBlocked] = useState(false);
   // Webhook sources are connections too; they are listed and made in their own section.
@@ -77,7 +79,7 @@ export default function Connections({
     });
   };
 
-  if (!access.read) {
+  if (!lists) {
     return (
       <p className="text-text-secondary text-sm">{localize('com_ui_events_connect_no_grant')}</p>
     );
@@ -266,14 +268,18 @@ function Row({
       data-testid="event-connection"
       className="group hover:bg-surface-secondary flex items-center gap-2 rounded-lg px-2 py-1.5"
     >
-      <span className="text-text-primary min-w-0 flex-1 truncate text-sm font-medium" title={name}>
-        {name}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-text-primary truncate text-sm font-medium" title={name}>
+          {name}
+        </span>
+        <Owner access={connection.access} />
       </span>
       <Chip tone={active ? 'success' : 'warning'}>
         {localize(
           active ? 'com_ui_events_connection_active' : 'com_ui_events_connection_suspended',
         )}
       </Chip>
+      <Share access={connection.access} name={name} canManage={canManage} />
       {canManage && (
         <>
           <DropdownPopup

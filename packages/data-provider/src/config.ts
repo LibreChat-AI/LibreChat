@@ -2663,6 +2663,15 @@ export const agentsEndpointSchema = baseEndpointSchema
            *  check is never reused, and a call that finds the owner's sign-in rejected drops it.
            *  Default 300. */
           readyTtlSeconds: z.number().int().min(0).max(3600).optional(),
+          /** Connections as shared credentials. `accessTtlSeconds` is how long an answer that a
+           *  subscription's owner may use its connection is reused when an event arrives; 0
+           *  checks every time. Only a yes is reused, and a failed check never is, so a
+           *  revoked share stops a subscription's runs within this long. Default 60. */
+          connections: z
+            .object({
+              accessTtlSeconds: z.number().int().min(0).max(3600).optional(),
+            })
+            .optional(),
         })
         .optional(),
       /** Header pull request chip: finds the pull request for the branch a conversation's code

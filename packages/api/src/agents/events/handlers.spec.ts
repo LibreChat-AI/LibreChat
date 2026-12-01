@@ -9,8 +9,13 @@ import {
   createSubscriptions,
   createSubscriptionGrantStorage,
 } from '@librechat/data-schemas';
+import type {
+  Connection,
+  Subscription,
+  RunGrantView,
+  SubscriptionIdentity,
+} from 'librechat-data-provider';
 import type { RunGrantStorage, Subscriptions, Connections, IUser } from '@librechat/data-schemas';
-import type { RunGrantView, Subscription, SubscriptionIdentity } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { AgentAccess } from '~/schedules/access';
@@ -34,6 +39,8 @@ let connections: Connections;
 let storage: RunGrantStorage<SubscriptionIdentity>;
 let access: jest.Mock<Promise<AgentAccess>, [string, IUser]>;
 let view: jest.Mock<Promise<RunGrantView>, [SubscriptionIdentity]>;
+/** Which connections are shared with whom; every one with everyone unless a test says. */
+let usable: jest.Mock<Promise<boolean>, [Connection, IUser]>;
 let app: express.Express;
 
 /** Each request acts as the user its headers name, in that user's tenant as the app scopes it. */
@@ -44,6 +51,7 @@ function build(rules?: number): express.Express {
     access,
     grants: () => ({ view }) as unknown as RunGrantService<SubscriptionIdentity>,
     ...(rules != null && { bounds: async () => ({ listed: 20, rules }) }),
+    usable,
   });
   const server = express();
   server.use(express.json());
@@ -126,6 +134,7 @@ beforeEach(async () => {
   await mongoose.models.AgentEventSubscription.deleteMany({});
   await mongoose.models.AgentEventConnection.deleteMany({});
   access = jest.fn<Promise<AgentAccess>, [string, IUser]>(async () => 'ok');
+  usable = jest.fn<Promise<boolean>, [Connection, IUser]>(async () => true);
   view = jest.fn<Promise<RunGrantView>, [SubscriptionIdentity]>(
     async () => ({ state: 'missing' }) as RunGrantView,
   );
@@ -528,27 +537,33 @@ describe('placeholders in the instructions', () => {
     expect(await stored()).toBe(2);
   });
 
-  it('refuses an edit that places a text field, and reads the connection only for one with fields', async () => {
+  it('refuses an edit that places a text field, reading the connection once per edit', async () => {
     const made = await create(await bind());
     const get = jest.spyOn(connections, 'get');
     const plain = await request(app)
       .patch(`/subscriptions/${made.body.id}`)
       .send({ prompt: 'Just look at it.' });
     expect(plain.status).toBe(200);
-    expect(get).not.toHaveBeenCalled();
+    // Every edit but turning it off reads the connection once, to check it is still shared;
+    // the placeholder check reuses that read.
+    expect(get).toHaveBeenCalledTimes(1);
 
     const refused = await request(app)
       .patch(`/subscriptions/${made.body.id}`)
       .send({ prompt: 'Title: {{title}}' });
     expect(refused.status).toBe(400);
     expect(refused.body).toEqual({ code: 'subscription_placeholder' });
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(2);
 
     const placed = await request(app)
       .patch(`/subscriptions/${made.body.id}`)
       .send({ prompt: 'Look at {{repo}}.' });
     expect(placed.status).toBe(200);
     expect(placed.body.prompt).toBe('Look at {{repo}}.');
+    expect(get).toHaveBeenCalledTimes(3);
+    const off = await request(app).patch(`/subscriptions/${made.body.id}`).send({ enabled: false });
+    expect(off.status).toBe(200);
+    expect(get).toHaveBeenCalledTimes(3);
     get.mockRestore();
   });
 });
@@ -789,5 +804,48 @@ describe('a subscription to a webhook source', () => {
       .send({ filters: { types: ['invoice.paid'] } });
     expect(edited.body).toEqual({ code: 'subscription_invalid' });
     expect(await stored()).toBe(1);
+  });
+});
+
+describe('a connection that is not shared with the owner', () => {
+  /** Shared with the owner alone: anyone else is refused it. */
+  const sharedWithOwner = () =>
+    usable.mockImplementation(async (_connection, user) => user.id === OWNER);
+
+  it('cannot be subscribed to, and reads as missing so its existence is not given away', async () => {
+    const id = await bind();
+    sharedWithOwner();
+    const res = await create(id, {}, OTHER);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ code: 'connection_not_found' });
+    expect(await stored()).toBe(0);
+    expect(usable).toHaveBeenCalledWith(
+      expect.objectContaining({ id, resourceId: expect.any(String) }),
+      expect.objectContaining({ id: OTHER }),
+    );
+  });
+
+  it('is left out of the connections the caller can pick', async () => {
+    await bind(undefined, '1');
+    sharedWithOwner();
+    const theirs = await request(app).get('/connections').set('x-user', OTHER);
+    expect(theirs.body).toEqual({ connections: [] });
+    const mine = await request(app).get('/connections').set('x-user', OWNER);
+    expect(mine.body.connections).toHaveLength(1);
+  });
+
+  it('refuses an edit once the share is taken back, but still lets the owner turn it off', async () => {
+    const made = (await create(await bind())).body as Subscription;
+    usable.mockResolvedValue(false);
+    const prompt = await request(app)
+      .patch(`/subscriptions/${made.id}`)
+      .send({ prompt: 'Something else.' });
+    expect(prompt.status).toBe(404);
+    expect(prompt.body).toEqual({ code: 'connection_not_found' });
+    const on = await request(app).patch(`/subscriptions/${made.id}`).send({ enabled: true });
+    expect(on.status).toBe(404);
+    const off = await request(app).patch(`/subscriptions/${made.id}`).send({ enabled: false });
+    expect(off.status).toBe(200);
+    expect(off.body.enabled).toBe(false);
   });
 });

@@ -754,6 +754,22 @@ describe('a subscription that is not live', () => {
     },
   );
 
+  it('refuses when the connection is no longer shared with the owner', async () => {
+    const subscription = await made();
+    await grant(subscription, { everything: true });
+    const usable = jest.fn(async () => false);
+    host = build({ usable });
+    const input = inputFor(delivery(subscription.id));
+    expect(await outcome(input)).toBe('rbac_denied');
+    expect(usable).toHaveBeenCalledWith(
+      expect.objectContaining({ id: connectionId, resourceId: expect.any(String) }),
+      expect.objectContaining({ id: OWNER }),
+    );
+    expect(grantExecution(input.context)).toBeUndefined();
+    usable.mockResolvedValue(true);
+    expect(await outcome(inputFor(delivery(subscription.id)))).toBe('placed');
+  });
+
   it("refuses when the owner's role no longer allows event subscriptions", async () => {
     const subscription = await made();
     await grant(subscription, { everything: true });

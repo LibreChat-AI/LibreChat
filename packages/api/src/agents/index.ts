@@ -27,6 +27,13 @@ export { createRedeliverer } from './events/redeliver';
 export type { Redeliverer, RedeliverDeps } from './events/redeliver';
 export { createRenewer } from './events/renew';
 export type { Renewer, RenewerDeps, RenewPass } from './events/renew';
+export { createConnectionSharing } from './events/sharing';
+export type {
+  Unowned,
+  SharingUser,
+  ConnectionSharing,
+  ConnectionSharingDeps,
+} from './events/sharing';
 export * from './events/handlers';
 export * from './events/setup';
 export * from './events/sources';

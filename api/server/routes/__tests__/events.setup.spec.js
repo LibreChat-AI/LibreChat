@@ -51,6 +51,16 @@ jest.mock('~/server/services/Agents/triggers', () => ({
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn(async () => ({})) }));
 jest.mock('~/server/services/Schedules/access', () => ({ resolveAgentFireAccess: jest.fn() }));
 jest.mock('~/server/services/Events/subject', () => ({ service: {}, bounds: () => ({}) }));
+// Every connection is shared with the caller here; its own spec covers the wiring.
+jest.mock('~/server/services/Events/sharing', () => ({
+  adopt: jest.fn(async () => undefined),
+  welcome: jest.fn(async () => undefined),
+  forget: jest.fn(async () => undefined),
+  usable: jest.fn(async () => true),
+  describe: jest.fn(async (connections) =>
+    connections.map((c) => ({ resourceId: c.resourceId ?? 'r', permissions: 15 })),
+  ),
+}));
 
 function mockUsers() {
   return USERS;
@@ -133,7 +143,7 @@ describe('agent event setup routes', () => {
     }
     const access = await as('plain', 'get', `${SETUP}/access`);
     expect(access.status).toBe(200);
-    expect(access.body).toEqual({ read: false, manage: false });
+    expect(access.body).toEqual({ read: false, manage: false, use: false });
   });
 
   it('lets a role with the read grant list and count, and nothing else', async () => {
@@ -143,12 +153,12 @@ describe('agent event setup routes', () => {
       expect([method, path, res.status]).toEqual([method, path, expected]);
     }
     const access = await as('reader', 'get', `${SETUP}/access`);
-    expect(access.body).toEqual({ read: true, manage: false });
+    expect(access.body).toEqual({ read: true, manage: false, use: false });
   });
 
   it('lets a role with the manage grant reach every handler, which then checks the request', async () => {
     const access = await as('manager', 'get', `${SETUP}/access`);
-    expect(access.body).toEqual({ read: true, manage: true });
+    expect(access.body).toEqual({ read: true, manage: true, use: false });
 
     const list = await as('manager', 'get', `${SETUP}/connections`);
     expect(list.status).toBe(200);
@@ -231,7 +241,7 @@ describe('agent event setup routes', () => {
 
   it("shows and changes nothing of another tenant's, whatever grant the caller holds there", async () => {
     const access = await as('stranger', 'get', `${SETUP}/access`);
-    expect(access.body).toEqual({ read: true, manage: true });
+    expect(access.body).toEqual({ read: true, manage: true, use: false });
 
     const list = await as('stranger', 'get', `${SETUP}/connections`);
     expect(list.body.connections).toEqual([]);

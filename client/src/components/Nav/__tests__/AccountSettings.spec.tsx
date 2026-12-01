@@ -84,6 +84,7 @@ describe('the event connections entry in the account menu', () => {
   it.each([
     ['may only read', { read: true, manage: false }],
     ['may manage', { read: true, manage: true }],
+    ['owns or uses a connection without a grant', { read: false, manage: false, use: true }],
   ])('is offered to someone who %s', async (_name, access) => {
     renderMenu(true, access);
     await open();

@@ -16,4 +16,5 @@ module.exports = createWatchToolHost({
   connections: createConnections(mongoose),
   watches: createWatches(mongoose),
   providers: createProviders({ fetch: createProxyAwareFetch() }),
+  usable: (connection, user) => require('./sharing').usable(connection, user),
 });

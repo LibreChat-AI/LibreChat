@@ -35,6 +35,13 @@ export type ConnectionRecord = Connection & {
    * An install has none.
    */
   slot?: number;
+  /**
+   * When the connection was given its first owner and shared with its tenant. Set once and
+   * never cleared, so a connection whose owner is later deleted is not shared out again.
+   */
+  adoptedAt?: Date;
+  /** When a replica claimed its adoption; a claim older than the lease is taken over. */
+  adoptingAt?: Date;
   credentials?: StoredCredentials;
 };
 
@@ -103,6 +110,8 @@ export function createAgentEventConnectionModel(
           list == null || (list.length >= 1 && list.length <= WEBHOOK_SECRETS_MAX),
       },
       slot: { type: Number, min: 0 },
+      adoptedAt: Date,
+      adoptingAt: Date,
       createdBy: { type: String, required: true },
       credentials: {
         type: new Schema<StoredCredentials>(

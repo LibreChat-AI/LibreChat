@@ -86,7 +86,12 @@ function withAgentEvents(config: RuntimeConfig, allowed: boolean): RuntimeConfig
  * to the roles as a start would. The config may only name environment variables;
  * `playwright.config.mock.ts` puts the app's throwaway credentials in the server's environment.
  */
-export async function setRuntimeEvents(request: APIRequestContext, token: string): Promise<void> {
+export async function setRuntimeEvents(
+  request: APIRequestContext,
+  token: string,
+  /** More of the events block, such as how long a connection share is reused. */
+  extra: Json = {},
+): Promise<void> {
   await rewriteRuntimeConfig(request, token, (base) => {
     const config = withAgentEvents(base, true);
     const endpoints = (config.endpoints ?? {}) as Json;
@@ -110,6 +115,7 @@ export async function setRuntimeEvents(request: APIRequestContext, token: string
               // Who may start a run is asked of the fake on every delivery, never remembered.
               accessTtlSeconds: 0,
             },
+            ...extra,
           },
         },
       },
