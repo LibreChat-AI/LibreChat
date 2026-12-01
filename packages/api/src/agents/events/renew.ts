@@ -2,8 +2,8 @@ import { logger } from '@librechat/data-schemas';
 import type { EventsConfigSource } from './settings';
 import type { Providers } from './providers';
 import type { Renewal } from './provider';
+import { eventSettings, renewSettings, RENEW_DEFAULTS } from './settings';
 import { isTopologySafeToArm } from '~/schedules/topology';
-import { eventSettings, renewSettings } from './settings';
 
 /** How soon after start the first pass runs, so a restart renews what lapsed meanwhile. */
 const FIRST_MS = 60_000;
@@ -12,7 +12,10 @@ const FIRST_MS = 60_000;
  * last four passes before it lapses, so one failed pass, or two, still leaves time.
  */
 const AHEAD = 4;
-/** The least time between passes when a provider asks for one sooner than the interval. */
+/**
+ * The least wait before a pass a stored deadline asks for, and how long after a deadline a
+ * replica that does not lead wakes to see whether the leader kept it.
+ */
 const SOONEST_MS = 30_000;
 
 export interface RenewPass {
@@ -20,8 +23,6 @@ export interface RenewPass {
   renewed: number;
   failed: number;
   end: 'done' | 'follower' | 'off';
-  /** The soonest a provider asked to be tried again, when sooner than the next pass. */
-  soonest?: Date;
 }
 
 export interface Renewer {
@@ -30,6 +31,13 @@ export interface Renewer {
   initialize: () => Promise<void>;
   /** Ends the timer and waits for a pass under way. */
   stop: () => Promise<void>;
+  /**
+   * How long until the next pass, from what is stored: the interval, or sooner when a provider
+   * holds an install due again before then. The leader waits for the deadline (never under
+   * `SOONEST_MS`); a replica that does not lead wakes `SOONEST_MS` after a deadline still to
+   * come, to take the lead if no leader kept it, and otherwise waits the interval.
+   */
+  wake: () => Promise<number>;
 }
 
 export interface RenewerDeps {
@@ -67,9 +75,28 @@ export function createRenewer(deps: RenewerDeps): Renewer {
     const sources = deps.providers
       .list(settings)
       .flatMap(({ provider, source }) =>
-        source.renew == null ? [] : [{ title: provider.title, renew: source.renew }],
+        source.renew == null
+          ? []
+          : [{ title: provider.title, renew: source.renew, due: source.due }],
       );
     return sources.length === 0 ? null : { sources, rule: renewSettings(config) };
+  }
+
+  /** The interval set now, read again each time so a reload that changes it takes effect. */
+  let intervalMs = RENEW_DEFAULTS.intervalMs;
+
+  async function wake(): Promise<number> {
+    const set = await read();
+    if (set == null) return intervalMs;
+    intervalMs = set.rule.intervalMs;
+    const dues = await Promise.all(set.sources.map(({ due }) => due?.() ?? null));
+    const soonest = Math.min(...dues.map((due) => due?.getTime() ?? Infinity));
+    if (soonest === Infinity) return intervalMs;
+    const until = soonest - now();
+    if (await deps.leads()) {
+      return Math.min(intervalMs, Math.max(SOONEST_MS, until));
+    }
+    return until > 0 ? Math.min(intervalMs, until + SOONEST_MS) : intervalMs;
   }
 
   async function pass(): Promise<RenewPass> {
@@ -87,12 +114,10 @@ export function createRenewer(deps: RenewerDeps): Renewer {
         before,
         intervalMs: set.rule.intervalMs,
         limit: set.rule.perPass,
+        leads: deps.leads,
       });
       total.renewed += done.renewed;
       total.failed += done.failed;
-      if (done.soonest != null && (total.soonest == null || done.soonest < total.soonest)) {
-        total.soonest = done.soonest;
-      }
       if (done.failed > 0) {
         logger.warn(`[events] ${title} tokens: ${done.renewed} renewed, ${done.failed} failed`);
       }
@@ -100,31 +125,35 @@ export function createRenewer(deps: RenewerDeps): Renewer {
     return total;
   }
 
-  /**
-   * The wait before the next pass: the interval, or sooner when a provider asked for a try
-   * before then, as a renewal whose outcome was lost does, but never under `SOONEST_MS`.
-   */
-  function next(done: RenewPass | undefined, intervalMs: number): number {
-    if (done?.soonest == null) return intervalMs;
-    return Math.min(intervalMs, Math.max(SOONEST_MS, done.soonest.getTime() - now()));
+  /** The wait `wake` answers, or the last interval known when the store cannot be read. */
+  async function upcoming(): Promise<number> {
+    try {
+      return await wake();
+    } catch (error) {
+      logger.error('[events] token renewal could not read when to run next', {
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      return intervalMs;
+    }
   }
 
-  function arm(wait: number, intervalMs: number): void {
+  /**
+   * Runs a pass after `wait`, then works out the next wait from what is stored, whatever the
+   * pass did: done, not leading, off, or thrown.
+   */
+  function arm(wait: number): void {
     if (stopped) return;
     timer = setTimeout(() => {
       running = pass()
-        .then(
-          (done) => done,
-          (error: unknown) => {
-            logger.error('[events] token renewal pass failed', {
-              error: error instanceof Error ? error.name : 'unknown',
-            });
-            return undefined;
-          },
-        )
-        .then((done) => {
+        .catch((error: unknown) => {
+          logger.error('[events] token renewal pass failed', {
+            error: error instanceof Error ? error.name : 'unknown',
+          });
+        })
+        .then(upcoming)
+        .then((next) => {
           running = undefined;
-          arm(next(done, intervalMs), intervalMs);
+          arm(next);
         });
     }, wait);
     timer.unref?.();
@@ -141,11 +170,12 @@ export function createRenewer(deps: RenewerDeps): Renewer {
       );
       return;
     }
-    arm(Math.min(FIRST_MS, set.rule.intervalMs), set.rule.intervalMs);
+    arm(Math.min(FIRST_MS, await upcoming()));
   }
 
   return {
     pass,
+    wake,
     async initialize(): Promise<void> {
       if (stopped || started) return;
       started = true;

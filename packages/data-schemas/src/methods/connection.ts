@@ -184,9 +184,11 @@ export type Connections = {
    */
   renew: (id: string, spent: string, next: HeldCredentials) => Promise<Renewed>;
   /**
-   * The connections of `provider` whose access token lapses before `before`, soonest first, at
-   * most `limit`, whichever tenant holds them. One whose last renewal failed is left out until
-   * the time it was deferred to has come at `now` (the system clock when omitted).
+   * The connections of `provider` to renew now, at most `limit`, whichever tenant holds them.
+   * First those recovering a renewal whose answer was lost and due again at `now` (the system
+   * clock when omitted), the longest recovering first, since each has a deadline; then those
+   * whose access token lapses before `before`, soonest first. One whose last renewal failed is
+   * left out until the time it was deferred to has come.
    */
   lapsing: (
     provider: Connection['provider'],
@@ -204,6 +206,12 @@ export type Connections = {
    * it.
    */
   defer: (id: string, until: Date, lost?: Date) => Promise<boolean>;
+  /**
+   * The soonest time a connection of `provider` that is recovering a renewal whose answer was
+   * lost is to be tried again, whichever tenant holds it; `null` when none is. Stored, so a
+   * process that restarts, or a replica that comes to lead, keeps the deadline.
+   */
+  recovering: (provider: Connection['provider']) => Promise<Date | null>;
 };
 
 const digest = (token: string): string => createHash('sha256').update(token).digest('hex');
@@ -498,28 +506,44 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     limit: number,
     now: Date = new Date(),
   ): Promise<Lapsing[]> {
-    const rows = await runAsSystem(async () =>
-      Model.find(
-        {
-          provider,
-          'credentials.expiresAt': { $lt: before },
-          $or: [
-            { 'credentials.retryAt': { $exists: false } },
-            { 'credentials.retryAt': { $lte: now } },
-          ],
-        },
-        {
-          id: 1,
-          installation: 1,
-          'credentials.expiresAt': 1,
-          'credentials.failures': 1,
-          'credentials.lostAt': 1,
-        },
-      )
-        .sort({ 'credentials.expiresAt': 1 })
-        .limit(limit)
-        .lean<ConnectionRecord[]>(),
+    const fields = {
+      id: 1,
+      installation: 1,
+      'credentials.expiresAt': 1,
+      'credentials.failures': 1,
+      'credentials.lostAt': 1,
+    };
+    const [recovering, rest] = await runAsSystem(async () =>
+      Promise.all([
+        Model.find(
+          {
+            provider,
+            'credentials.lostAt': { $exists: true },
+            'credentials.retryAt': { $lte: now },
+          },
+          fields,
+        )
+          .sort({ 'credentials.lostAt': 1 })
+          .limit(limit)
+          .lean<ConnectionRecord[]>(),
+        Model.find(
+          {
+            provider,
+            'credentials.expiresAt': { $lt: before },
+            'credentials.lostAt': { $exists: false },
+            $or: [
+              { 'credentials.retryAt': { $exists: false } },
+              { 'credentials.retryAt': { $lte: now } },
+            ],
+          },
+          fields,
+        )
+          .sort({ 'credentials.expiresAt': 1 })
+          .limit(limit)
+          .lean<ConnectionRecord[]>(),
+      ]),
     );
+    const rows = [...recovering, ...rest].slice(0, limit);
     return rows.flatMap((row) =>
       row.credentials == null
         ? []
@@ -550,6 +574,18 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return matchedCount === 1;
   }
 
+  async function recovering(provider: Connection['provider']): Promise<Date | null> {
+    const row = await runAsSystem(async () =>
+      Model.findOne(
+        { provider, 'credentials.lostAt': { $exists: true } },
+        { 'credentials.retryAt': 1 },
+      )
+        .sort({ 'credentials.retryAt': 1 })
+        .lean<ConnectionRecord>(),
+    );
+    return row?.credentials?.retryAt ?? null;
+  }
+
   return {
     bind,
     get,
@@ -569,5 +605,6 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     renew,
     lapsing,
     defer,
+    recovering,
   };
 }

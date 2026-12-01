@@ -279,6 +279,12 @@ describe('indexes', () => {
         partialFilterExpression: { slot: { $exists: true } },
       },
       { key: { provider: 1, 'credentials.expiresAt': 1 }, unique: false },
+      // Installs recovering a renewal whose answer was lost, by when each is tried again.
+      {
+        key: { provider: 1, 'credentials.retryAt': 1 },
+        unique: false,
+        partialFilterExpression: { 'credentials.lostAt': { $exists: true } },
+      },
     ]);
   });
 });

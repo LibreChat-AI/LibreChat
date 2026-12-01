@@ -11,6 +11,7 @@ describe('token renewal wiring', () => {
       pass: expect.any(Function),
       initialize: expect.any(Function),
       stop: expect.any(Function),
+      wake: expect.any(Function),
     });
   });
 

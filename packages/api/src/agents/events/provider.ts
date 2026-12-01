@@ -273,7 +273,10 @@ export interface Admission {
  * for the one who spent the refresh token, and list those lapsing soon. Every read here is for
  * a trusted caller and in system scope.
  */
-export type Credentials = Pick<Connections, 'credentials' | 'renew' | 'lapsing' | 'defer'>;
+export type Credentials = Pick<
+  Connections,
+  'credentials' | 'renew' | 'lapsing' | 'defer' | 'recovering'
+>;
 
 /** What one pass asks a provider to renew. */
 export interface Renewing {
@@ -283,6 +286,11 @@ export interface Renewing {
   intervalMs: number;
   /** Most installs renewed in this pass, soonest to lapse first. */
   limit: number;
+  /**
+   * Whether this replica still leads, asked before each install's refresh token is spent, so
+   * a replica that lost the lead during a pass spends no more.
+   */
+  leads: () => Promise<boolean>;
 }
 
 /** What one pass of renewing a provider's tokens did. */
@@ -291,11 +299,6 @@ export interface Renewal {
   renewed: number;
   /** Installs whose renewal was refused or failed; each is tried again on a later pass. */
   failed: number;
-  /**
-   * The soonest a renewal must be tried again sooner than the next pass would come, such as
-   * one whose outcome was lost while the provider still lets the same token recover it.
-   */
-  soonest?: Date;
 }
 
 /** What a provider's own client is built with. */
@@ -363,6 +366,12 @@ export interface Source {
    * counts as `failed` and is not thrown.
    */
   renew?(renewing: Renewing): Promise<Renewal>;
+  /**
+   * The soonest stored time an install must be tried again sooner than the next pass would
+   * come, such as one recovering a renewal whose answer was lost; `null` when none must.
+   * Read from storage, so a restarted process or a replica that comes to lead keeps it.
+   */
+  due?(): Promise<Date | null>;
   /** Absent while a connection cannot be made, such as before the app's OAuth client is set. */
   setup?: Setup;
 }

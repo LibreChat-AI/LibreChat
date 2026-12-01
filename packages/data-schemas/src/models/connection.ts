@@ -139,6 +139,12 @@ export function createAgentEventConnectionModel(
   );
   // The installs whose access token lapses soonest, for the job that renews them.
   schema.index({ provider: 1, 'credentials.expiresAt': 1 });
+  // The installs recovering a renewal whose answer was lost, by when each is tried again. Few
+  // are ever in this state, and the job reads the soonest after every pass.
+  schema.index(
+    { provider: 1, 'credentials.retryAt': 1 },
+    { partialFilterExpression: { 'credentials.lostAt': { $exists: true } } },
+  );
   applyTenantIsolation(schema);
   return mongoose.model<ConnectionRecord>('AgentEventConnection', schema);
 }

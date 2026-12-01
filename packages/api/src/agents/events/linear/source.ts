@@ -110,6 +110,7 @@ export function openLinear(settings: LinearSettings, deps: SourceDeps): Source {
       return ids.includes(actor) || (user != null && occurrence.author === user);
     },
     renew: renewing(app, store, now, deps.sleep ?? wait),
+    due: () => store.recovering('linear'),
   };
 }
 
@@ -187,9 +188,9 @@ type Outcome = 'renewed' | 'refused' | 'lost';
  *
  * A refusal puts the workspace off by `retryTime`. A lost outcome is different: Linear lets the
  * same refresh token recover what a lost refresh issued for `RECOVERY_MS`, so it is asked again
- * within the call after the `AGAIN_MS` waits, then every `RECOVERY_RETRY_MS` by a pass the
- * renewer runs for it, while that still lands inside the window counted from the first lost
- * try. Past the window, the token is put off by `retryTime` like a refusal. If Linear had
+ * within the call after the `AGAIN_MS` waits, then every `RECOVERY_RETRY_MS` while that still
+ * lands inside the window counted from the first lost try. Both times are stored, and `due`
+ * answers the soonest, so the renewer runs a pass then whichever process leads. Past the window, the token is put off by `retryTime` like a refusal. If Linear had
  * replaced the tokens, it then refuses the token and the workspace has to be connected again;
  * if the request never reached Linear, the token still works.
  */
@@ -231,13 +232,13 @@ function renewing(
     return saved.ok ? 'renewed' : 'refused';
   }
 
-  async function pass({ before, intervalMs, limit }: Renewing): Promise<Renewal> {
+  async function pass({ before, intervalMs, limit, leads }: Renewing): Promise<Renewal> {
     const lapsing = await store.lapsing('linear', before, limit, new Date(now()));
     const renewal: Renewal = { renewed: 0, failed: 0 };
     let stalled = 0;
     let retried = false;
     for (const { id, expiresAt, failures, lostAt } of lapsing) {
-      if (stalled >= STALLED) break;
+      if (stalled >= STALLED || !(await leads())) break;
       const sent = now();
       const outcome = await one(id, retried ? [] : AGAIN_MS);
       retried ||= outcome === 'lost';
@@ -252,9 +253,6 @@ function renewing(
       const retry = now() + RECOVERY_RETRY_MS;
       if (outcome === 'lost' && retry < first + RECOVERY_MS) {
         await store.defer(id, new Date(retry), new Date(first));
-        if (renewal.soonest == null || retry < renewal.soonest.getTime()) {
-          renewal.soonest = new Date(retry);
-        }
         continue;
       }
       await store.defer(id, retryTime(now(), intervalMs, failures + 1, expiresAt));

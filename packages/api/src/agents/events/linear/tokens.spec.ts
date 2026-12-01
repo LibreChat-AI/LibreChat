@@ -297,7 +297,11 @@ describe("renewing a Linear workspace's tokens", () => {
     slept = [];
   });
 
-  const renewer = (host: ReturnType<typeof linearHost>, leads = true, maxPerPass?: number) =>
+  const renewer = (
+    host: ReturnType<typeof linearHost>,
+    leads: boolean | (() => boolean) = true,
+    maxPerPass?: number,
+  ) =>
     createRenewer({
       getAppConfig: async () => ({
         endpoints: {
@@ -323,7 +327,7 @@ describe("renewing a Linear workspace's tokens", () => {
           slept.push(ms);
         },
       }),
-      leads: async () => leads,
+      leads: async () => (typeof leads === 'function' ? leads() : leads),
       now: () => clock,
     });
 
@@ -463,7 +467,7 @@ describe("renewing a Linear workspace's tokens", () => {
       const job = renewer(host);
       const first = await job.pass();
       expect(first).toMatchObject({ renewed: 0, failed: 1 });
-      expect(first.soonest).toEqual(new Date(SENT_AT + 5 * MINUTE));
+      expect(await job.wake()).toBe(5 * MINUTE);
       // A pass at the same moment asks nothing; the one the renewer runs five minutes on does.
       expect(await job.pass()).toMatchObject({ renewed: 0, failed: 0 });
       clock += 5 * MINUTE;
@@ -480,7 +484,7 @@ describe("renewing a Linear workspace's tokens", () => {
       const job = renewer(host);
       const first = await job.pass();
       expect(first).toMatchObject({ renewed: 0, failed: 1 });
-      expect(first.soonest).toBeUndefined();
+      expect(await job.wake()).toBe(INTERVAL);
       expect(slept).toEqual([]);
       clock += 5 * MINUTE;
       expect(await job.pass()).toMatchObject({ failed: 0 });
@@ -494,13 +498,14 @@ describe("renewing a Linear workspace's tokens", () => {
       // Tries at 0, 5, 10, 15 and 20 minutes are each followed by one five minutes on.
       for (let minute = 0; minute <= 20; minute += 5) {
         clock = SENT_AT + minute * MINUTE;
-        expect((await job.pass()).soonest).toEqual(new Date(clock + 5 * MINUTE));
+        expect(await job.pass()).toMatchObject({ failed: 1 });
+        expect(await job.wake()).toBe(5 * MINUTE);
       }
       // At 25 minutes a try five minutes on would fall outside the 30 that Linear allows.
       clock = SENT_AT + 25 * MINUTE;
       const last = await job.pass();
       expect(last).toMatchObject({ failed: 1 });
-      expect(last.soonest).toBeUndefined();
+      expect(await job.wake()).toBe(INTERVAL);
       const asked = host.refreshed.length;
       clock = SENT_AT + 30 * MINUTE;
       expect(await job.pass()).toMatchObject({ renewed: 0, failed: 0 });
@@ -510,6 +515,72 @@ describe("renewing a Linear workspace's tokens", () => {
       clock = lapses().getTime() - INTERVAL;
       expect(await job.pass()).toMatchObject({ failed: 1 });
       expect(host.refreshed.length).toBeGreaterThan(asked);
+    });
+
+    it("keeps a lost answer's deadline across a restart, and recovers inside the window", async () => {
+      await connections.grant(connectionId, held({ expiresAt: lapses() }));
+      const host = linearHost({ lose: 3 });
+      expect(await renewer(host).pass()).toMatchObject({ failed: 1 });
+      // A new process over the same store, whose first pass comes four minutes in.
+      clock += 4 * MINUTE;
+      const restarted = renewer(host);
+      expect(await restarted.pass()).toMatchObject({ renewed: 0, failed: 0 });
+      expect(await restarted.wake()).toBe(MINUTE);
+      clock += MINUTE;
+      expect(await restarted.pass()).toMatchObject({ renewed: 1, failed: 0 });
+      expect(host.refreshed).toEqual([REFRESH, REFRESH, REFRESH, REFRESH]);
+    });
+
+    it("hands a lost answer's deadline to the replica that comes to lead", async () => {
+      await connections.grant(connectionId, held({ expiresAt: lapses() }));
+      const host = linearHost({ lose: 3 });
+      let leader = 'a';
+      const a = renewer(host, () => leader === 'a');
+      const b = renewer(host, () => leader === 'b');
+      expect(await a.pass()).toMatchObject({ failed: 1 });
+      // B does not lead: it wakes half a minute after the stored deadline, not an interval on.
+      expect(await b.pass()).toEqual({ renewed: 0, failed: 0, end: 'follower' });
+      expect(await b.wake()).toBe(5 * MINUTE + 30_000);
+      // A stops leading before then; at B's wake, B leads and recovers inside the window.
+      leader = 'b';
+      clock += 5 * MINUTE + 30_000;
+      expect(await b.pass()).toMatchObject({ renewed: 1, failed: 0 });
+      expect(host.refreshed).toEqual([REFRESH, REFRESH, REFRESH, REFRESH]);
+      // The former leader spends nothing, and keeps no short timer.
+      expect(await a.pass()).toEqual({ renewed: 0, failed: 0, end: 'follower' });
+      expect(await a.wake()).toBe(INTERVAL);
+      expect(host.refreshed).toHaveLength(4);
+    });
+
+    it('arms no short timer on a replica that does not lead while a deadline is overdue', async () => {
+      await connections.grant(connectionId, held({ expiresAt: lapses() }));
+      const host = linearHost({ lose: 3 });
+      let leading = true;
+      const job = renewer(host, () => leading);
+      expect(await job.pass()).toMatchObject({ failed: 1 });
+      leading = false;
+      clock += 6 * MINUTE;
+      expect(await job.wake()).toBe(INTERVAL);
+      leading = true;
+      expect(await job.wake()).toBe(30_000);
+    });
+
+    it('spends no more refresh tokens once the replica stops leading during a pass', async () => {
+      await connections.grant(connectionId, held({ expiresAt: lapses() }));
+      const next = `${REFRESH}_next`;
+      await another(
+        'f3d2c1b0-0000-4000-8000-000000000020',
+        held({ refresh: next, expiresAt: new Date(lapses().getTime() + 10_000) }),
+      );
+      const host = linearHost();
+      let asked = 0;
+      // Leads at the start of the pass and for the first install, then loses the lead.
+      const job = renewer(host, () => {
+        asked += 1;
+        return asked <= 2;
+      });
+      expect(await job.pass()).toMatchObject({ renewed: 1, failed: 0 });
+      expect(host.refreshed).toEqual([REFRESH]);
     });
 
     it('asks no more installs in a pass after three lost in a row, leaving the rest unspent', async () => {

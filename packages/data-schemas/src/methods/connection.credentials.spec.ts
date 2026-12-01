@@ -223,6 +223,8 @@ describe('the system reads, where every read must name a tenant', () => {
     const later = new Date('2026-12-02T00:00:00.000Z');
     expect(await connections.lapsing('linear', later, 10)).toHaveLength(1);
     expect(await connections.defer(connection.id, later)).toBe(true);
+    expect(await connections.defer(connection.id, later, later)).toBe(true);
+    expect(await connections.recovering('linear')).toEqual(later);
   });
 });
 
@@ -268,6 +270,42 @@ describe('an install whose renewal failed', () => {
     const refused = await row();
     expect(refused.failures).toBe(1);
     expect(refused.lostAt).toBeUndefined();
+  });
+
+  it('is listed first while recovering a lost answer, ahead of tokens that lapse sooner', async () => {
+    const lapsing = await linear('tenant-a', '11111111-2222-4333-8444-555555555555');
+    const lost = await linear('tenant-a', '22222222-2222-4333-8444-555555555555');
+    await as('tenant-a', () => connections.grant(lapsing.id, pair({ expiresAt: at(9) })));
+    await as('tenant-a', () => connections.grant(lost.id, pair({ expiresAt: at(12) })));
+    expect(await connections.defer(lost.id, at(10), at(8))).toBe(true);
+    const listed = async (now: number, limit: number) =>
+      (await connections.lapsing('linear', at(13), limit, at(now))).map((row) => row.id);
+    // Not yet due again: only the other is listed.
+    expect(await listed(9, 10)).toEqual([lapsing.id]);
+    // Due again: listed first, and kept within a limit of one.
+    expect(await listed(10, 10)).toEqual([lost.id, lapsing.id]);
+    expect(await listed(10, 1)).toEqual([lost.id]);
+  });
+
+  it('answers the soonest stored time a recovering install is tried again', async () => {
+    const first = await linear('tenant-a', '11111111-2222-4333-8444-555555555555');
+    const second = await linear('tenant-a', '22222222-2222-4333-8444-555555555555');
+    const backing = await linear('tenant-a', '33333333-2222-4333-8444-555555555555');
+    for (const connection of [first, second, backing]) {
+      await as('tenant-a', () => connections.grant(connection.id, pair({ expiresAt: at(12) })));
+    }
+    expect(await connections.recovering('linear')).toBeNull();
+    // A refusal's backoff is no recovery deadline.
+    expect(await connections.defer(backing.id, at(9))).toBe(true);
+    expect(await connections.recovering('linear')).toBeNull();
+    expect(await connections.defer(first.id, at(11), at(8))).toBe(true);
+    expect(await connections.defer(second.id, at(10), at(8))).toBe(true);
+    expect(await connections.recovering('linear')).toEqual(at(10));
+    expect(await connections.recovering('github')).toBeNull();
+    // Saved tokens end the recovery.
+    const next = pair({ refresh: 'lin_oauth_refresh_two', expiresAt: at(20) });
+    expect(await connections.renew(second.id, pair().refresh, next)).toEqual({ ok: true });
+    expect(await connections.recovering('linear')).toEqual(at(11));
   });
 
   it('is listed again as usual, its failures cleared, once a renewal saves new tokens', async () => {
