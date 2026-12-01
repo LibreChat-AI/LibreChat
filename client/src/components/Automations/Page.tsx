@@ -269,6 +269,30 @@ function Automations({
   );
 }
 
+/**
+ * What the caller's automations did. Schedules' runs come with the schedules list, so a list
+ * still loading or failed is said as such, never shown as a history with no schedule in it.
+ */
+function Activity({
+  schedules,
+  canSchedules,
+  canEvents,
+  nameOf,
+  scheduleRuns,
+}: {
+  schedules: ReturnType<typeof useSchedulesQuery>;
+  canSchedules: boolean;
+  canEvents: boolean;
+  nameOf: (agentId: string) => string | undefined;
+  scheduleRuns: EventActivity[];
+}) {
+  if (canSchedules && schedules.isLoading) return <Loading />;
+  if (canSchedules && schedules.isError) {
+    return <Failed busy={schedules.isFetching} onRetry={() => void schedules.refetch()} />;
+  }
+  return <ActivityFeed scope="mine" nameOf={nameOf} enabled={canEvents} extra={scheduleRuns} />;
+}
+
 function Setup({
   access,
   hour12,
@@ -367,7 +391,13 @@ export default function AutomationsBody() {
         {focus != null ? (
           <ActivityList id={focus} />
         ) : (
-          <ActivityFeed scope="mine" nameOf={nameOf} enabled={canEvents} extra={scheduleRuns} />
+          <Activity
+            schedules={schedules}
+            canSchedules={canSchedules}
+            canEvents={canEvents}
+            nameOf={nameOf}
+            scheduleRuns={scheduleRuns}
+          />
         )}
       </TabsContent>
       {setup && (

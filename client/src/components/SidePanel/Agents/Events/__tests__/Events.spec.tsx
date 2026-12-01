@@ -218,6 +218,16 @@ describe('the subscription as its pipeline', () => {
     expect(screen.getByRole('navigation', { name: 'com_ui_events_steps' })).toBeInTheDocument();
   });
 
+  it('hands focus back to the chip a dialog was opened from', async () => {
+    renderEvents();
+    const row = await screen.findByTestId('event-pipeline');
+    const chip = row.querySelector('[data-step="conditions"]') as HTMLElement;
+    await userEvent.click(chip);
+    await screen.findByRole('heading', { name: 'com_ui_events_step_conditions' });
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(chip).toHaveFocus());
+  });
+
   it('draws the chips read only for a viewer who cannot change the subscription', async () => {
     renderEvents('agent-1', false);
     const row = await screen.findByTestId('event-pipeline');

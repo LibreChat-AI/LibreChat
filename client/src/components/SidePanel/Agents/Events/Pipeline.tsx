@@ -20,8 +20,8 @@ export default function Pipeline({
   steps: StepSummary[];
   /** What the source chip shows ahead of its own words: the connection's label. */
   source: React.ReactNode;
-  /** Absent, the chips are read only. */
-  onStep?: (step: Step) => void;
+  /** Absent, the chips are read only. The chip is handed on, for focus to return to it. */
+  onStep?: (step: Step, chip: HTMLButtonElement) => void;
 }) {
   const localize = useLocalize();
   return (
@@ -68,7 +68,7 @@ export default function Pipeline({
                 data-step={summary.step}
                 data-warning={summary.warning === true || undefined}
                 title={title}
-                onClick={() => onStep(summary.step)}
+                onClick={(event) => onStep(summary.step, event.currentTarget)}
                 className={cn(
                   classes,
                   'hover:bg-surface-hover focus-visible:ring-ring-primary cursor-pointer focus-visible:ring-2 focus-visible:outline-hidden',

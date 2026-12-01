@@ -226,6 +226,8 @@ export default function ScheduleCard({
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const editButtonRef = useRef<HTMLButtonElement>(null);
+  /** The pipeline chip a dialog was opened from, for focus to return to; null from the menu. */
+  const chipRef = useRef<HTMLButtonElement | null>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
 
   const mappedAgent = agentsMap?.[schedule.agent_id];
@@ -326,7 +328,10 @@ export default function ScheduleCard({
         ? [
             {
               label: localize('com_ui_schedule_consent_title'),
-              onClick: () => setConsentOpen(true),
+              onClick: () => {
+                chipRef.current = null;
+                setConsentOpen(true);
+              },
               ariaHasPopup: 'dialog' as const,
               hideOnClick: false,
               ref: consentButtonRef,
@@ -351,7 +356,10 @@ export default function ScheduleCard({
             },
             {
               label: localize('com_ui_edit'),
-              onClick: () => setEditOpen(true),
+              onClick: () => {
+                chipRef.current = null;
+                setEditOpen(true);
+              },
               icon: <Pencil className="icon-sm text-text-primary me-2" aria-hidden="true" />,
               ariaHasPopup: 'dialog' as const,
               hideOnClick: false,
@@ -470,7 +478,8 @@ export default function ScheduleCard({
               }
               onStep={
                 canWrite || canInspectConsent
-                  ? (step) => {
+                  ? (step, chip) => {
+                      chipRef.current = chip;
                       if (step === 'tools' && canInspectConsent) setConsentOpen(true);
                       else if (canWrite) setEditOpen(true);
                     }
@@ -501,7 +510,7 @@ export default function ScheduleCard({
           id={schedule.id}
           name={schedule.name}
           onOpenChange={setConsentOpen}
-          triggerRef={consentButtonRef}
+          triggerRef={chipRef.current != null ? chipRef : consentButtonRef}
         />
       )}
       {editOpen && (
@@ -509,7 +518,11 @@ export default function ScheduleCard({
           open={editOpen}
           onOpenChange={setEditOpen}
           schedule={schedule}
-          triggerRef={editButtonRef as React.MutableRefObject<HTMLButtonElement | null>}
+          triggerRef={
+            chipRef.current != null
+              ? chipRef
+              : (editButtonRef as React.MutableRefObject<HTMLButtonElement | null>)
+          }
         />
       )}
       <OGDialog

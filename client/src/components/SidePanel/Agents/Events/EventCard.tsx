@@ -80,7 +80,13 @@ export default function EventCard({
   // A rule the deployment cannot decide lets no event through, so the card says it stands idle.
   const undecided = decided != null && !decided.includes(subscription.actors);
   const steps = summarize(subscription, connection, grant.data?.state, undecided);
-  const openStep = (step: Step) => {
+  /**
+   * The chip a dialog was opened from, for focus to return to. A dialog opened from the menu
+   * returns to the menu's item instead, which stays while the dialog is open.
+   */
+  const chipRef = useRef<HTMLButtonElement | null>(null);
+  const openStep = (step: Step, chip: HTMLButtonElement) => {
+    chipRef.current = chip;
     if (step === 'tools') {
       setDialog('grant');
       return;
@@ -88,6 +94,7 @@ export default function EventCard({
     setSection(step);
     setDialog('edit');
   };
+  const fromChip = chipRef.current != null;
 
   const items = useMemo(
     () => [
@@ -111,7 +118,10 @@ export default function EventCard({
       },
       {
         label: localize('com_ui_events_grant_title'),
-        onClick: () => setDialog('grant'),
+        onClick: () => {
+          chipRef.current = null;
+          setDialog('grant');
+        },
         icon: <ShieldCheck className="icon-sm text-text-primary me-2" aria-hidden="true" />,
         ariaHasPopup: 'dialog' as const,
         hideOnClick: false,
@@ -122,7 +132,10 @@ export default function EventCard({
         ? [
             {
               label: localize('com_ui_edit'),
-              onClick: () => setDialog('edit'),
+              onClick: () => {
+                chipRef.current = null;
+                setDialog('edit');
+              },
               icon: <Pencil className="icon-sm text-text-primary me-2" aria-hidden="true" />,
               ariaHasPopup: 'dialog' as const,
               hideOnClick: false,
@@ -229,7 +242,7 @@ export default function EventCard({
             setDialog(null);
             setSection(undefined);
           }}
-          triggerRef={editRef}
+          triggerRef={fromChip ? chipRef : editRef}
         />
       )}
       {dialog === 'grant' && (
@@ -238,7 +251,7 @@ export default function EventCard({
           id={subscription.id}
           name={name}
           onOpenChange={(open) => !open && setDialog(null)}
-          triggerRef={grantRef}
+          triggerRef={fromChip ? chipRef : grantRef}
         />
       )}
       <ActivityDialog

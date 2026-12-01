@@ -48,6 +48,8 @@ let mockCanEvents = true;
 let mockCanChange = true;
 let mockSchedulesOn = true;
 let mockConnectionsFail = false;
+let mockSchedulesFail = false;
+const mockRefetchSchedules = jest.fn();
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
@@ -73,9 +75,13 @@ jest.mock('~/hooks/Agents/useAgentsMap', () => () => ({
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: { interface: { schedules: mockSchedulesOn } } }),
   useSchedulesQuery: () => ({
-    data: { schedules: [mockSchedule], limits: { mcpConsent: false } },
+    data: mockSchedulesFail
+      ? undefined
+      : { schedules: [mockSchedule], limits: { mcpConsent: false } },
     isLoading: false,
-    isError: false,
+    isError: mockSchedulesFail,
+    isFetching: false,
+    refetch: mockRefetchSchedules,
   }),
 }));
 jest.mock('~/data-provider/Events', () => ({
@@ -157,6 +163,8 @@ beforeEach(() => {
   mockCanChange = true;
   mockSchedulesOn = true;
   mockConnectionsFail = false;
+  mockSchedulesFail = false;
+  mockRefetchSchedules.mockClear();
 });
 
 describe('Automations', () => {
@@ -244,6 +252,14 @@ describe('Automations', () => {
     expect(
       screen.queryByRole('menuitem', { name: 'com_ui_automations_trigger_schedule' }),
     ).not.toBeInTheDocument();
+  });
+
+  it('says Activity could not be loaded when the schedules could not, and reads them again', async () => {
+    mockSchedulesFail = true;
+    renderPage('/automations?tab=activity');
+    expect(screen.queryByTestId('event-activity-entry')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(mockRefetchSchedules).toHaveBeenCalled();
   });
 
   it('says the page could not be loaded when the connections could not, with a retry', () => {
