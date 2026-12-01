@@ -2,7 +2,7 @@ import { useRef, useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
-import { Ellipsis, Pencil, ShieldCheck, Trash } from 'lucide-react';
+import { Ellipsis, FlaskConical, History, Pencil, ShieldCheck, Trash } from 'lucide-react';
 import {
   Chip,
   Label,
@@ -13,7 +13,6 @@ import {
   OGDialogTemplate,
 } from '@librechat/client';
 import type {
-  ScheduleRunStatus,
   SubscriptionActors,
   ConnectionChoice,
   AgentEventType,
@@ -21,6 +20,7 @@ import type {
 } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
 import {
+  CHAT_RUNS,
   eventErrorLabel,
   reasonLabels,
   actorLabels,
@@ -34,7 +34,9 @@ import { getMessageTimestamp, rowActionClasses } from '~/utils';
 import { ConnectionLabel } from '~/components/Events/Provider';
 import { useClockFormat, useLocalize } from '~/hooks';
 import EventDialog from './EventDialog';
+import ActivityDialog from './Activity';
 import EventGrant from './EventGrant';
+import TestDialog from './Test';
 
 /** One subscription: what it listens for, whether it is on, and what its runs may use. */
 export default function EventCard({
@@ -59,7 +61,11 @@ export default function EventCard({
   const { update, remove } = useEventSubscriptionMutations(agentId);
   const grant = useEventGrant(subscription.id);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [dialog, setDialog] = useState<'edit' | 'grant' | 'delete' | null>(null);
+  const [dialog, setDialog] = useState<'edit' | 'grant' | 'delete' | 'activity' | 'test' | null>(
+    null,
+  );
+  const activityRef = useRef<HTMLButtonElement | null>(null);
+  const testRef = useRef<HTMLButtonElement | null>(null);
   const editRef = useRef<HTMLButtonElement | null>(null);
   const grantRef = useRef<HTMLButtonElement | null>(null);
   const deleteRef = useRef<HTMLButtonElement | null>(null);
@@ -75,6 +81,24 @@ export default function EventCard({
 
   const items = useMemo(
     () => [
+      {
+        label: localize('com_ui_events_activity'),
+        onClick: () => setDialog('activity'),
+        icon: <History className="icon-sm text-text-primary me-2" aria-hidden="true" />,
+        ariaHasPopup: 'dialog' as const,
+        hideOnClick: false,
+        ref: activityRef,
+        render: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
+      },
+      {
+        label: localize('com_ui_events_test'),
+        onClick: () => setDialog('test'),
+        icon: <FlaskConical className="icon-sm text-text-primary me-2" aria-hidden="true" />,
+        ariaHasPopup: 'dialog' as const,
+        hideOnClick: false,
+        ref: testRef,
+        render: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
+      },
       {
         label: localize('com_ui_events_grant_title'),
         onClick: () => setDialog('grant'),
@@ -222,6 +246,18 @@ export default function EventCard({
           triggerRef={grantRef}
         />
       )}
+      <ActivityDialog
+        id={subscription.id}
+        open={dialog === 'activity'}
+        onOpenChange={(open) => !open && setDialog(null)}
+        triggerRef={activityRef}
+      />
+      <TestDialog
+        subscription={subscription}
+        open={dialog === 'test'}
+        onOpenChange={(open) => !open && setDialog(null)}
+        triggerRef={testRef}
+      />
       <DeleteEvent
         open={dialog === 'delete'}
         name={name}
@@ -232,19 +268,6 @@ export default function EventCard({
     </li>
   );
 }
-
-/**
- * The runs that have a conversation worth opening: one that began. A skipped or refused
- * delivery ran nothing, so its line leads nowhere even where its row names the conversation
- * it would have continued.
- */
-const OPENS: ReadonlySet<ScheduleRunStatus> = new Set([
-  'started',
-  'requires_action',
-  'success',
-  'error',
-  'interrupted',
-]);
 
 /**
  * What the latest event did for a subscription: started a run, waits for the owner, was
@@ -290,7 +313,7 @@ function LastRun({ id }: { id: string }) {
   // the full date and time are in the title.
   const fired = getMessageTimestamp(run.firedAt, i18n.language, hour12);
   const status = localize(runLabels[run.status]);
-  const conversation = OPENS.has(run.status) ? run.conversationId : undefined;
+  const conversation = CHAT_RUNS.has(run.status) ? run.conversationId : undefined;
   // Laid out as the Schedules card lays out a title and its trailing state: the time keeps
   // its own width and never breaks inside its phrase, and the status gives way by truncating,
   // with all of it in its title. The line holds for any status, time or panel width.

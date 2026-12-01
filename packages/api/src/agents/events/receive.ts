@@ -7,6 +7,7 @@ import type { EventsConfigSource, EventSettings } from './settings';
 import type { Route, RouteDeps, Routed } from './route';
 import type { Described, Providers } from './providers';
 import type { Occurrence } from './occurrence';
+import type { EventLog } from './log';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { eventSettings } from './settings';
 import { createRoute } from './route';
@@ -90,6 +91,8 @@ export interface ReceiveDeps {
    * it remembers, lives as long as its settings stay the same.
    */
   providers: Pick<Providers, 'describe' | 'get'>;
+  /** The log of what each event did for each subscription. Absent, nothing is written. */
+  log?: EventLog;
   now?: () => number;
 }
 
@@ -154,6 +157,7 @@ export function createReceive(deps: ReceiveDeps) {
         describe: deps.providers.describe,
         ...(source.own && { own: source.own }),
         ...(watches && { watches }),
+        ...(deps.log && { log: deps.log }),
         ...(deps.now && { now: deps.now }),
       });
       routes.set(source, route);
@@ -284,6 +288,7 @@ export function createReceive(deps: ReceiveDeps) {
         connection,
         window: settings.window,
         watch: settings.watch,
+        ...(settings.keepMs != null && { keepMs: settings.keepMs }),
       });
       return reply(accepted, { code: 'routed', ...routed });
     } catch (error) {

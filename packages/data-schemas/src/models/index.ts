@@ -33,6 +33,7 @@ import { createAgentApiKeyModel } from './agentApiKey';
 import { createTransactionModel } from './transaction';
 import { createPromptGroupModel } from './promptGroup';
 import { createSystemGrantModel } from './systemGrant';
+import { createAgentEventLogModel } from './eventLog';
 import { createAgentEventWatchModel } from './watch';
 import { createPluginAuthModel } from './pluginAuth';
 import { createSharedLinkModel } from './sharedLink';
@@ -133,6 +134,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   AgentEventConnection: ReturnType<typeof createAgentEventConnectionModel>;
   AgentEventSubscription: ReturnType<typeof createAgentEventSubscriptionModel>;
   AgentEventWatch: ReturnType<typeof createAgentEventWatchModel>;
+  AgentEventLog: ReturnType<typeof createAgentEventLogModel>;
   Schedule: ReturnType<typeof createScheduleModel>;
   ScheduleRun: ReturnType<typeof createScheduleRunModel>;
   RefreshTokenBridge: ReturnType<typeof createRefreshTokenBridgeModel>;
@@ -202,6 +204,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     AgentEventConnection: createAgentEventConnectionModel(mongoose),
     AgentEventSubscription: createAgentEventSubscriptionModel(mongoose),
     AgentEventWatch: createAgentEventWatchModel(mongoose),
+    AgentEventLog: createAgentEventLogModel(mongoose),
     Schedule: createScheduleModel(mongoose),
     ScheduleRun: createScheduleRunModel(mongoose),
     RefreshTokenBridge: createRefreshTokenBridgeModel(mongoose),

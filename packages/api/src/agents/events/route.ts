@@ -1,5 +1,7 @@
+import { logger } from '@librechat/data-schemas';
 import { createHash, randomUUID } from 'node:crypto';
 import { Constants, typeHolds, failedRule } from 'librechat-data-provider';
+import type { EventLogDecision, EventLogSettlement } from '@librechat/data-schemas';
 import type { Connection, Subscription, Watch } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
 import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
@@ -7,10 +9,14 @@ import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { WatchSettings, WindowSettings } from './settings';
 import type { Actor, Occurrence } from './occurrence';
 import type { Group, Verified } from './provider';
+import type { JsonValue } from '~/agents/json';
 import type { Described } from './providers';
 import type { AccessCheck } from './access';
+import type { EventLog } from './log';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { draftOf, logKey, retentionMs } from './log';
 import { claims, governs } from './controls';
 import { describe } from './providers';
 import { windowOf } from './settings';
@@ -82,6 +88,25 @@ export interface Delivery {
    * subscription that groups its runs starts a new conversation for every event.
    */
   watch?: Pick<WatchSettings, 'ttlMs'>;
+  /** How long the log keeps what this delivery did, in milliseconds. The default when absent. */
+  keepMs?: number;
+}
+
+/**
+ * What an enqueue reports back: whether it queued anything new, the queue's key for what is
+ * queued, and whether it starts a conversation or continues one.
+ */
+interface Queued {
+  fresh: boolean;
+  delivery?: string;
+  mode: 'start' | 'continue';
+}
+
+/** The subscription and event a decision is about; `watch` names a chat that follows it. */
+interface About {
+  subscription: Subscription;
+  occurrence: Occurrence;
+  watch?: string;
 }
 
 /**
@@ -137,6 +162,11 @@ export interface RouteDeps {
   ) =>
     | Pick<Described, 'title' | 'actorless' | 'itemless' | 'installs' | 'subject' | 'group'>
     | undefined;
+  /**
+   * The log of what each event did for each subscription. Absent, nothing is written and an
+   * event is told apart from one already handled by its queue key alone.
+   */
+  log?: EventLog;
   /** Whether an event is the deployment's own app acting. Absent, none is. */
   own?: (installation: string, occurrence: Occurrence) => Promise<boolean>;
   /**
@@ -236,7 +266,8 @@ function asked(occurrence: Occurrence, actor: Actor): { scope: string; actor: st
  * The event as the run receives it: what the turn shows about it and nothing else from the
  * delivery. Every field comes from the catalog, which copied each by name and bounded it.
  */
-function payload(occurrence: Occurrence, key: string) {
+/** What a queued event carries of its occurrence: the same for a real event and a test sample. */
+export function payload(occurrence: Occurrence, key: string): { [key: string]: JsonValue } {
   const { type, item, actor, repo, label, team, occurredAt } = occurrence;
   const { title, state, url, text, sha, branch, labels, kind, bytes } = occurrence;
   return {
@@ -385,7 +416,14 @@ export function createRoute(deps: RouteDeps): Route {
     digest: string,
     ms: number,
     into?: string,
-  ): Promise<boolean> => (await queue(subscription, occurrence, digest, ms, into)) === 'fresh';
+  ): Promise<Queued> => {
+    const queued = await queue(subscription, occurrence, digest, ms, into);
+    return {
+      fresh: queued.state === 'fresh',
+      mode: 'start',
+      ...(queued.state !== 'other' && { delivery: queued.delivery }),
+    };
+  };
 
   /**
    * `enqueue`, saying what became of the delivery: queued now (`fresh`), already queued as it is
@@ -398,7 +436,7 @@ export function createRoute(deps: RouteDeps): Route {
     digest: string,
     ms: number,
     into?: string,
-  ): Promise<'fresh' | 'again' | 'other'> => {
+  ): Promise<{ state: 'fresh' | 'again' | 'other'; delivery?: string }> => {
     const key = itemKey(occurrence.item);
     const id = fireId(occurrence, digest);
     const envelope = createAgentTriggerEnvelope({
@@ -433,10 +471,10 @@ export function createRoute(deps: RouteDeps): Route {
             : startLane(subscription.user, into),
         ...gathered([key, subscription.revision], ms),
       });
-      return receipt.replayed ? 'again' : 'fresh';
+      return { state: receipt.replayed ? 'again' : 'fresh', delivery: receipt.deliveryKey };
     } catch (error) {
       // The same delivery key with other content: queued before the subscription was edited.
-      if (conflicted(error)) return 'other';
+      if (conflicted(error)) return { state: 'other' };
       throw error;
     }
   };
@@ -454,7 +492,7 @@ export function createRoute(deps: RouteDeps): Route {
     occurrence: Occurrence,
     digest: string,
     ms: number,
-  ): Promise<boolean> => {
+  ): Promise<Queued> => {
     const key = itemKey(occurrence.item);
     const id = `${occurrence.item.provider}_${hash([digest, occurrence.type, key, watch.id])}`;
     const envelope = createAgentTriggerEnvelope({
@@ -485,9 +523,9 @@ export function createRoute(deps: RouteDeps): Route {
         orderingKey: lane(watch.user, watch.conversationId),
         ...gathered([key, subscription.revision, watch.id], ms),
       });
-      return !receipt.replayed;
+      return { fresh: !receipt.replayed, delivery: receipt.deliveryKey, mode: 'continue' };
     } catch (error) {
-      if (conflicted(error)) return false;
+      if (conflicted(error)) return { fresh: false, mode: 'continue' };
       throw error;
     }
   };
@@ -508,14 +546,14 @@ export function createRoute(deps: RouteDeps): Route {
     occurrence: Occurrence,
     digest: string,
     ms: number,
-  ): Promise<boolean> => {
+  ): Promise<Queued> => {
     const queued = await queue(subscription, occurrence, digest, ms, claim.conversationId);
-    if (queued === 'other') {
+    if (queued.state === 'other') {
       if (claim.pending) await deps.watches?.release?.(claim.id);
-      return false;
+      return { fresh: false, mode: 'start' };
     }
     if (claim.pending) await deps.watches?.publish?.(claim.id);
-    return queued === 'fresh';
+    return { fresh: queued.state === 'fresh', delivery: queued.delivery, mode: 'start' };
   };
 
   /** True when a watch may still continue its conversation under this subscription here. */
@@ -528,7 +566,7 @@ export function createRoute(deps: RouteDeps): Route {
     watch.connection === connection.id &&
     (watch.tenantId ?? null) === (connection.tenantId ?? null);
 
-  return async ({ verified, occurrences, connection, window, watch: follow }) => {
+  return async ({ verified, occurrences, connection, window, watch: follow, keepMs: keep }) => {
     const routed: Routed = { enqueued: 0, duplicates: 0, skipped: {} };
     /** Whether an event is about no item, so nothing gathers or follows it. */
     const alone = (occurrence: Occurrence) =>
@@ -536,11 +574,54 @@ export function createRoute(deps: RouteDeps): Route {
     /** How long a subscription's events are gathered for under this delivery's settings. */
     const span = (subscription: Subscription, occurrence: Occurrence) =>
       window == null || alone(occurrence) ? 0 : windowOf(subscription, window);
-    const skip = (reason: Skip) => {
-      routed.skipped[reason] = (routed.skipped[reason] ?? 0) + 1;
-    };
     /** What tells this delivery from another: the id its provider signed, or its body's digest. */
     const identity = verified.key ?? verified.digest;
+    const at = now();
+    const keepMs = keep ?? retentionMs(undefined);
+    /** Every decision of this delivery, written to the log at once. */
+    const decisions: EventLogDecision[] = [];
+    /** The events cleared to be queued, each with the entry that claims it. */
+    const planned: Array<{ key: string; run: () => Promise<Queued> }> = [];
+    /**
+     * The log's key for a decision, and the pair it shares with every chat the event reaches.
+     * The subscription's own route, whether it starts a chat or continues the one its group
+     * started, is keyed by the pair itself; a chat following the item by a watch, by its watch.
+     */
+    const named = (about: About) => {
+      const pair = logKey(identity, about.occurrence, about.subscription.id);
+      const key =
+        about.watch == null
+          ? pair
+          : logKey(identity, about.occurrence, about.subscription.id, about.watch);
+      return { key, pair };
+    };
+    /**
+     * Counts a skip, and logs it against the subscription it turned the event away from. A
+     * caller that names none, such as an event the deployment's own app caused, only counts.
+     */
+    const skip = (reason: Skip, about?: About, rule?: number) => {
+      routed.skipped[reason] = (routed.skipped[reason] ?? 0) + 1;
+      if (deps.log == null || about == null) return;
+      const { key, pair } = named(about);
+      decisions.push({
+        ...draftOf(key, pair, about.subscription, about.occurrence, at, keepMs),
+        outcome: 'skipped',
+        reason,
+        ...(rule != null && { rule }),
+      });
+    };
+    /** Holds an event cleared for a subscription until the whole delivery is decided. */
+    const plan = (about: About, run: () => Promise<Queued>) => {
+      const { key, pair } = named(about);
+      if (deps.log != null) {
+        decisions.push({
+          ...draftOf(key, pair, about.subscription, about.occurrence, at, keepMs),
+          outcome: 'pending',
+          mode: about.watch == null ? 'start' : 'continue',
+        });
+      }
+      planned.push({ key, run });
+    };
     /**
      * The install an event may be acted on through, or `null` when it is not the connection's.
      * A provider with installs names each event's, and the connection's stored id must read as
@@ -605,20 +686,7 @@ export function createRoute(deps: RouteDeps): Route {
     }
     const owned = new Set(claimed.values());
 
-    /** The first enqueue that failed, held in a box so a rejection with no reason still counts. */
-    let failure: { error: unknown } | undefined;
     const tasks: Promise<void>[] = [];
-    /** Settles one enqueue where it starts, so none is left as a rejection nothing handles. */
-    const settle = (run: () => Promise<boolean>) =>
-      run().then(
-        (fresh) => {
-          if (fresh) routed.enqueued += 1;
-          else routed.duplicates += 1;
-        },
-        (error: unknown) => {
-          failure ??= { error };
-        },
-      );
     for (const occurrence of occurrences) {
       const installation = through(occurrence);
       if (installation != null && (await deps.own?.(String(installation), occurrence))) {
@@ -643,14 +711,15 @@ export function createRoute(deps: RouteDeps): Route {
           continue;
         }
         watched.add(subscription.id);
+        const about: About = { subscription, occurrence, watch: watch.id };
         tasks.push(
           (async () => {
             const refused = await admits(subscription, occurrence, installation);
             if (refused != null) {
-              skip(refused);
+              skip(refused, about);
               return;
             }
-            await settle(() =>
+            plan(about, () =>
               continueWatch(
                 watch,
                 subscription,
@@ -674,13 +743,19 @@ export function createRoute(deps: RouteDeps): Route {
           skip('connection');
           continue;
         }
+        const about: About = { subscription, occurrence };
         if (installation == null) {
-          skip('installation');
+          skip('installation', about);
           continue;
         }
         const missed = match(subscription, occurrence);
         if (missed != null) {
-          skip(missed);
+          // A condition that failed is named by its place among the subscription's rules.
+          const rule =
+            missed === 'condition'
+              ? (failedRule(subscription.when, occurrence.type, fields(occurrence)) ?? undefined)
+              : undefined;
+          skip(missed, about, rule);
           continue;
         }
         const grouped = groupFor(subscription, occurrence);
@@ -689,7 +764,7 @@ export function createRoute(deps: RouteDeps): Route {
           grouped == null ? undefined : claimed.get(hash([subscription.id, grouped.key]));
         // One that starts none of its own has nowhere to go without one, or a watching chat.
         if (held == null && subscription.group?.only === true) {
-          skip('unfollowed');
+          skip('unfollowed', about);
           continue;
         }
         const claims = deps.watches?.claim;
@@ -700,14 +775,14 @@ export function createRoute(deps: RouteDeps): Route {
           (async () => {
             const refused = await admits(subscription, occurrence, installation);
             if (refused != null) {
-              skip(refused);
+              skip(refused, about);
               return;
             }
             const ms = span(subscription, occurrence);
             const origin = fireId(occurrence, identity);
             if (held != null) {
               // The event that started the conversation, delivered again, is the same start.
-              await settle(() =>
+              plan(about, () =>
                 held.origin === origin
                   ? start(held, subscription, occurrence, identity, ms)
                   : continueWatch(held, subscription, occurrence, identity, ms),
@@ -717,10 +792,10 @@ export function createRoute(deps: RouteDeps): Route {
             // An event of no group has a conversation of its own, and so has every event while
             // there is no store to hold a group's claim in.
             if (grouped == null || claims == null || ttlMs == null) {
-              await settle(() => enqueue(subscription, occurrence, identity, ms));
+              plan(about, () => enqueue(subscription, occurrence, identity, ms));
               return;
             }
-            await settle(async () => {
+            plan(about, async () => {
               const page = subscription.group?.by === 'item' ? pageOf(occurrence) : undefined;
               const claim = await claims(
                 {
@@ -754,6 +829,45 @@ export function createRoute(deps: RouteDeps): Route {
       (result): result is PromiseRejectedResult => result.status === 'rejected',
     );
     if (defect != null) throw defect.reason;
+
+    // One write decides the whole delivery. An event already queued for a subscription, however
+    // it was routed then, is not queued again.
+    const handled = deps.log != null ? await deps.log.decide(decisions) : new Set<string>();
+    /** The first enqueue that failed, held in a box so a rejection with no reason still counts. */
+    let failure: { error: unknown } | undefined;
+    const settlements: EventLogSettlement[] = [];
+    await Promise.all(
+      planned.map(async ({ key, run }) => {
+        if (handled.has(key)) {
+          routed.duplicates += 1;
+          return;
+        }
+        try {
+          const queued = await run();
+          if (queued.fresh) routed.enqueued += 1;
+          else routed.duplicates += 1;
+          // A replay names the run queued before, by this delivery or one racing it: the
+          // entry is that run's, not a duplicate of it.
+          settlements.push(
+            queued.delivery != null
+              ? { key, outcome: 'queued', delivery: queued.delivery, mode: queued.mode }
+              : { key, outcome: 'duplicate' },
+          );
+        } catch (error) {
+          failure ??= { error };
+          settlements.push({ key, outcome: 'failed', reason: 'unavailable' });
+        }
+      }),
+    );
+    if (deps.log != null && settlements.length > 0) {
+      // What was queued is queued whatever the log does next: a lost write leaves the entry
+      // pending, which a delivery of the same event claims again.
+      await deps.log
+        .settle(settlements)
+        .catch((error: unknown) =>
+          logger.warn('[events] event log could not be settled', getSafeErrorMetadata(error)),
+        );
+    }
     if (failure != null) throw failure.error;
     return routed;
   };

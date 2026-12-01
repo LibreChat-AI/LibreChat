@@ -2526,6 +2526,16 @@ export const agentsEndpointSchema = baseEndpointSchema
             .optional(),
           /** How agents may follow a pull request from a conversation. Each default is used when
            *  unset. */
+          /** The record of what each event did for each subscription: matched, skipped and why,
+           *  queued, or already handled. Its owner reads it as the subscription's activity. */
+          log: z
+            .object({
+              /** Days an entry is kept before the server removes it. Default 30. */
+              retentionDays: z.number().int().min(1).max(365).optional(),
+              /** Entries one read of a subscription's activity returns. Default 20. */
+              pageSize: z.number().int().min(1).max(100).optional(),
+            })
+            .optional(),
           watch: z
             .object({
               /** Most pull requests one conversation may follow at once. Default 5. */

@@ -20,10 +20,19 @@ import type {
   SubscriptionWhen,
   ConnectionChoice,
   SubscriptionRun,
+  EventActivity,
   Subscription,
   Connection,
 } from 'librechat-data-provider';
-import type { Subscriptions, Connections, TriggerRuns, IUser } from '@librechat/data-schemas';
+import type {
+  EventLogCursor,
+  EventLogEntry,
+  Subscriptions,
+  Connections,
+  TriggerRuns,
+  EventLogs,
+  IUser,
+} from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { RunGrantHandlers } from '~/agents/authority/handlers';
 import type { RunGrantService } from '~/agents/authority/service';
@@ -34,6 +43,7 @@ import { createRunGrantHandlers } from '~/agents/authority/handlers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { RUN_DEFAULTS } from './settings';
 import { ACTOR_RULES } from './controls';
+import { preview } from './preview';
 
 /** The fallback when the deployment sets no rule for who may start a run. */
 export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
@@ -77,13 +87,20 @@ export interface SubscriptionHandlersDeps {
    * The record of subscriptions' runs: an owner's latest, and whether a run can be put on
    * record here at all. Absent, no run is listed and the list says nothing of the record.
    */
-  runs?: Pick<TriggerRuns, 'recent' | 'recorded'>;
+  runs?: Pick<TriggerRuns, 'recent' | 'recorded'> & Partial<Pick<TriggerRuns, 'delivered'>>;
+  /**
+   * The log of what each event did for each subscription. Absent, a subscription's activity
+   * reads as empty.
+   */
+  log?: Pick<EventLogs, 'list'> & Partial<Pick<EventLogs, 'forget'>>;
   /**
    * The deployment's bounds on a subscription's runs, as its configuration now sets them:
    * the most runs one request may ask for, and the most conditions one subscription may hold.
    * Absent, or without `rules`, the defaults every deployment starts with.
    */
-  bounds?: () => Promise<Pick<RunSettings, 'listed'> & Partial<Pick<RunSettings, 'rules'>>>;
+  bounds?: () => Promise<
+    Pick<RunSettings, 'listed'> & Partial<Pick<RunSettings, 'rules' | 'activity'>>
+  >;
   /**
    * Whether the user may use a connection: it is shared with them. A connection they may not
    * use is never listed for them and reads as missing when they pick it, so its existence is
@@ -100,6 +117,10 @@ export interface SubscriptionHandlers {
   /** The latest runs of the caller's subscription in the request's path, the latest first. */
   runs: (req: ServerRequest, res: Response) => Promise<void>;
   connections: (req: ServerRequest, res: Response) => Promise<void>;
+  /** What the caller's subscription's latest events did, the latest first. */
+  activity: (req: ServerRequest, res: Response) => Promise<void>;
+  /** A sample of one event type run through the caller's subscription's rules; runs nothing. */
+  test: (req: ServerRequest, res: Response) => Promise<void>;
   /** The grant of the caller's subscription in the request's path: read, confirm, revoke. */
   grant: Pick<RunGrantHandlers, 'get' | 'confirm' | 'revoke'>;
 }
@@ -140,6 +161,52 @@ function shown(run: Awaited<ReturnType<TriggerRuns['recent']>>[number]): Subscri
     },
   ];
 }
+
+/** One log entry as its owner is shown it, with the run it started where one is on record. */
+function activityOf(
+  entry: EventLogEntry,
+  runs: ReadonlyMap<string, Awaited<ReturnType<TriggerRuns['delivered']>>[number]['run']>,
+): EventActivity {
+  const run = entry.delivery != null ? runs.get(entry.delivery) : undefined;
+  return {
+    id: entry.key,
+    type: entry.type,
+    ...(entry.occurredAt != null && { occurredAt: new Date(entry.occurredAt).toISOString() }),
+    receivedAt: new Date(entry.at).toISOString(),
+    ...(entry.label != null && { label: entry.label }),
+    ...(entry.url != null && { url: entry.url }),
+    ...(entry.actor != null && { actor: entry.actor }),
+    outcome: entry.outcome,
+    ...(entry.mode != null && { mode: entry.mode }),
+    ...(entry.reason != null && CODE.test(entry.reason) && { reason: entry.reason }),
+    ...(entry.rule != null && { rule: entry.rule }),
+    ...(run != null && {
+      run: {
+        status: run.status,
+        ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
+        ...(run.conversationId && { conversationId: run.conversationId }),
+      },
+    }),
+  };
+}
+
+/** Where the next page starts: the last entry's time and key, as one opaque string. */
+function cursorOf(entry: EventLogEntry): string {
+  return `${new Date(entry.at).toISOString()}~${entry.key}`;
+}
+
+/** Where a page of activity starts, read back from `cursorOf`, or nothing for the latest. */
+function startOf(before: unknown): EventLogCursor | undefined {
+  if (before === undefined) return undefined;
+  const [time, key, extra] = typeof before === 'string' ? before.split('~') : [];
+  const at = time != null && time.length <= 40 ? new Date(time) : null;
+  if (at == null || Number.isNaN(at.getTime()) || key == null || extra != null || !KEY.test(key))
+    throw new Refusal('subscription_invalid');
+  return { at, key };
+}
+
+/** A log entry's key as the log writes one. */
+const KEY = /^evl_[A-Za-z0-9_-]{1,64}$/;
 
 /** Event types a connection's provider sends, and only those the catalog lists. */
 function events(types: readonly string[], connection: Connection): void {
@@ -396,7 +463,57 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const current = await mine(req);
       if (!current || !(await deps.subscriptions.remove(current.id, req.user.id)))
         throw new Refusal('subscription_not_found');
+      // What its events did goes with it; a failure here leaves entries for the TTL to remove.
+      await deps.log
+        ?.forget?.(current.id, req.user.id)
+        .catch((error: unknown) =>
+          logger.warn(
+            '[events] event log of a removed subscription was kept',
+            getSafeErrorMetadata(error),
+          ),
+        );
       res.status(204).end();
+    }),
+
+    activity: handler(async (req, res) => {
+      const before = startOf((req.query as { before?: unknown }).before);
+      const size = (await deps.bounds?.())?.activity ?? RUN_DEFAULTS.activity;
+      const current = await mine(req);
+      if (!current) throw new Refusal('subscription_not_found');
+      const entries =
+        (await deps.log?.list(
+          { subscription: current.id, owner: req.user.id },
+          { ...(before != null && { before }), limit: size + 1 },
+        )) ?? [];
+      const page = entries.slice(0, size);
+      const keys = page.flatMap((entry) => (entry.delivery != null ? [entry.delivery] : []));
+      const runs =
+        keys.length === 0
+          ? []
+          : ((await deps.runs?.delivered?.(
+              {
+                subject: { kind: 'subscription', id: current.id },
+                owner: req.user.id,
+                tenantId: req.user.tenantId ?? null,
+              },
+              keys,
+            )) ?? []);
+      const byKey = new Map(runs.map(({ key, run }) => [key, run] as const));
+      const next = entries.length > size ? page[page.length - 1] : undefined;
+      res.json({
+        activity: page.map((entry) => activityOf(entry, byKey)),
+        ...(next != null && { next: cursorOf(next) }),
+      });
+    }),
+
+    test: handler(async (req, res) => {
+      const { type } = (req.body ?? {}) as { type?: unknown };
+      if (typeof type !== 'string' || !isAgentEventType(type))
+        throw new Refusal('subscription_invalid');
+      const current = await mine(req);
+      if (!current) throw new Refusal('subscription_not_found');
+      if (!current.events.includes(type)) throw new Refusal('subscription_invalid');
+      res.json(preview(current, type));
     }),
 
     connections: handler(async (req, res) => {

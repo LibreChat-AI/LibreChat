@@ -1,5 +1,6 @@
 import { isAxiosError } from 'axios';
 import type {
+  EventActivityOutcome,
   SubscriptionFilterKey,
   SubscriptionGroupBy,
   ConnectionProvider,
@@ -194,10 +195,66 @@ export const runLabels: Record<ScheduleRunStatus, TranslationKeys> = {
   refused: 'com_ui_events_run_refused',
 };
 
+/** How one event's run went, as its subscription's activity names it, entry by entry. */
+export const activityRunLabels: Record<ScheduleRunStatus, TranslationKeys> = {
+  started: 'com_ui_events_activity_run_started',
+  requires_action: 'com_ui_events_activity_run_waiting',
+  success: 'com_ui_events_activity_run_success',
+  error: 'com_ui_events_activity_run_error',
+  interrupted: 'com_ui_events_activity_run_interrupted',
+  skipped_overlap: 'com_ui_events_activity_run_skipped',
+  skipped_balance: 'com_ui_events_activity_run_skipped_balance',
+  skipped_cap: 'com_ui_events_activity_run_skipped_cap',
+  refused: 'com_ui_events_activity_run_refused',
+};
+
+/**
+ * The runs that have a conversation worth opening: one that began. A skipped or refused
+ * delivery ran nothing, so it leads nowhere even where its row names the conversation it
+ * would have started or continued.
+ */
+export const CHAT_RUNS: ReadonlySet<ScheduleRunStatus> = new Set([
+  'started',
+  'requires_action',
+  'success',
+  'error',
+  'interrupted',
+]);
+
 /**
  * Why a run ended as it did, for the server's codes that say more than the status does. A
  * code with no words here is not shown: the status still is.
  */
+/** What happened to an event, as its subscription's activity names it. */
+export const outcomeLabels: Record<EventActivityOutcome, TranslationKeys> = {
+  pending: 'com_ui_events_activity_pending',
+  queued: 'com_ui_events_activity_queued',
+  duplicate: 'com_ui_events_activity_duplicate',
+  skipped: 'com_ui_events_activity_skipped',
+  failed: 'com_ui_events_activity_failed',
+};
+
+/** Why a subscription's rules turned an event away, in plain words, by the router's code. */
+export const skipLabels: Record<string, TranslationKeys> = {
+  off: 'com_ui_events_skip_off',
+  event: 'com_ui_events_skip_event',
+  connection: 'com_ui_events_skip_connection',
+  target: 'com_ui_events_skip_target',
+  repository: 'com_ui_events_skip_repository',
+  branch: 'com_ui_events_skip_branch',
+  label: 'com_ui_events_skip_label',
+  type: 'com_ui_events_skip_type',
+  team: 'com_ui_events_skip_team',
+  state: 'com_ui_events_skip_state',
+  bot: 'com_ui_events_skip_bot',
+  linked: 'com_ui_events_skip_linked',
+  actor: 'com_ui_events_skip_actor',
+  unknown: 'com_ui_events_skip_unknown',
+  installation: 'com_ui_events_skip_installation',
+  watch: 'com_ui_events_skip_watch',
+  unavailable: 'com_ui_events_skip_unavailable',
+};
+
 export const reasonLabels: Record<string, TranslationKeys> = {
   binding_mismatch: 'com_ui_events_reason_changed',
   provider_missing: 'com_ui_events_reason_connection',

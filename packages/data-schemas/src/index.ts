@@ -71,6 +71,16 @@ export type {
   WatchAdd,
   Watches,
 } from './methods/watch';
+export { createEventLogs } from './methods/eventLog';
+export type {
+  EventLogs,
+  EventLogScope,
+  EventLogCursor,
+  EventLogEntry,
+  EventLogDraft,
+  EventLogDecision,
+  EventLogSettlement,
+} from './methods/eventLog';
 export type {
   ResponseOwner,
   ResponseStorage,

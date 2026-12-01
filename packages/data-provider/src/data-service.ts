@@ -37,6 +37,9 @@ import type {
   SubscriptionUpdateInput,
   SubscriptionsResponse,
   SubscriptionRunsResponse,
+  SubscriptionTestRequest,
+  SubscriptionTestResult,
+  EventActivityPage,
   Subscription,
 } from './types/subscriptions';
 import type {
@@ -2490,6 +2493,20 @@ export function getAgentEventSubscriptionRuns(
   limit?: number,
 ): Promise<SubscriptionRunsResponse> {
   return request.get(endpoints.agentEventSubscriptionRuns(id, limit));
+}
+/** What the subscription's latest events did, the latest first; `before` pages further back. */
+export function getAgentEventSubscriptionActivity(
+  id: string,
+  before?: string,
+): Promise<EventActivityPage> {
+  return request.get(endpoints.agentEventSubscriptionActivity(id, before));
+}
+/** Runs a sample of one event type through the subscription's rules; nothing is started. */
+export function testAgentEventSubscription(
+  id: string,
+  body: SubscriptionTestRequest,
+): Promise<SubscriptionTestResult> {
+  return request.post(endpoints.agentEventSubscriptionTest(id), body);
 }
 /** The caller's event grants: what the setup surfaces may show them. */
 export function getAgentEventSetupAccess(): Promise<EventSetupAccess> {
