@@ -239,6 +239,7 @@ import {
   type AgentTriggerProducerLeaseStatus,
   type AgentEventActorReceiptMetric,
   type AgentEventActorReceiptStorageMetrics,
+  type AgentEventItemDelivery,
 } from './triggerDelivery';
 import { createSkillSyncMethods, type SkillSyncMethods } from './skillSync';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
@@ -744,6 +745,7 @@ export type {
   AgentQueuedTurnMethods,
   AgentTriggerProducerLeaseStatus,
   AgentEventActorReceiptMetric,
+  AgentEventItemDelivery,
   AgentEventActorReceiptStorageMetrics,
   ScheduleMethods,
   AgentMethods,

@@ -23,6 +23,7 @@ import {
   CHAT_RUNS,
   eventErrorLabel,
   reasonLabels,
+  replyLabel,
   actorLabels,
   eventLabels,
   runLabels,
@@ -349,6 +350,7 @@ function LastRun({ id }: { id: string }) {
         )}
       </p>
       {reason != null && <p>{localize(reason)}</p>}
+      {run.reply != null && <p data-testid="event-last-reply">{localize(replyLabel(run.reply))}</p>}
     </div>
   );
 }

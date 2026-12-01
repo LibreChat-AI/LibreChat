@@ -8,9 +8,16 @@ import { grantLabels, groupWords } from './labels';
  * comes from, what lets it through, what the agent is asked, which chat it lands in, and what
  * the run may use. The card shows one chip per step and the dialog one section per step.
  */
-export type Step = 'source' | 'conditions' | 'input' | 'conversation' | 'tools';
+export type Step = 'source' | 'conditions' | 'input' | 'conversation' | 'tools' | 'after';
 
-export const STEPS: readonly Step[] = ['source', 'conditions', 'input', 'conversation', 'tools'];
+export const STEPS: readonly Step[] = [
+  'source',
+  'conditions',
+  'input',
+  'conversation',
+  'tools',
+  'after',
+];
 
 export const stepTitles: Record<Step, TranslationKeys> = {
   source: 'com_ui_events_step_source',
@@ -18,6 +25,7 @@ export const stepTitles: Record<Step, TranslationKeys> = {
   input: 'com_ui_events_step_input',
   conversation: 'com_ui_events_step_conversation',
   tools: 'com_ui_events_step_tools',
+  after: 'com_ui_events_after',
 };
 
 /**
@@ -44,7 +52,8 @@ export function summarize(
   const fields = placeholders(subscription.prompt).length;
   const grouping = groupWords(subscription.group?.by ?? 'event', connection?.provider ?? 'github');
   const grantLabel = grant != null ? grantLabels[grant] : undefined;
-  return [
+  const replies = subscription.after?.some((action) => action.kind === 'reply') === true;
+  const chips: StepSummary[] = [
     {
       step: 'source',
       key: 'com_ui_events_step_events',
@@ -79,4 +88,7 @@ export function summarize(
               : 'com_ui_events_step_tools_agent',
         },
   ];
+  // After the run is drawn only when something follows it: a card that posts nothing back is
+  // the pipeline it was before replies existed.
+  return replies ? [...chips, { step: 'after', key: 'com_ui_events_reply_summary' }] : chips;
 }

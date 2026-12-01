@@ -27,7 +27,7 @@ import type {
   TriggerRunReservation,
   TriggerRunGeneration,
 } from '~/types/triggerRun';
-import type { IScheduleRun, IScheduleRunDocument } from '~/types/schedule';
+import type { IScheduleRun, IScheduleRunReply, IScheduleRunDocument } from '~/types/schedule';
 import logger from '~/config/winston';
 
 export const DUPLICATE_KEY = 11000;
@@ -173,6 +173,7 @@ const columns: Record<Field, string> = {
   abortSource: 'abortSource',
   abortPersistedAt: 'abortPersistedAt',
   jobCreatedAt: 'jobCreatedAt',
+  reply: 'reply',
 };
 
 /**
@@ -204,6 +205,11 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   abortSource: (row) => row.abortSource,
   abortPersistedAt: (row) => row.abortPersistedAt,
   jobCreatedAt: (row) => row.jobCreatedAt,
+  // Where a reply goes is the run's own business; an owner's read is told how it went.
+  reply: (row) =>
+    row.reply?.state == null
+      ? undefined
+      : { state: row.reply.state, ...(row.reply.code != null && { code: row.reply.code }) },
 };
 
 function set<K extends Field>(run: Partial<TriggerRun>, field: K, row: Row): void {
@@ -427,6 +433,26 @@ export type TriggerRuns = {
    */
   count: (ref: TriggerRunRef) => Promise<boolean>;
   /**
+   * Claims posting an ended run's answer back, once: the reply record and the run's
+   * conversation for the one caller whose write moved the record to `sending`, `null` for
+   * every later one, for a run that has not ended, and for a run with no reply to post. Claim
+   * first, post after: a crash between the two leaves the reply unsent, never sent twice.
+   */
+  answering: (ref: TriggerRunRef) => Promise<TriggerRunAnswering | null>;
+  /**
+   * Marks every run still answering `item` as asked to stop, in one update, and reads them back
+   * so their generations can be stopped. Their replies are not claimed: each run's own end
+   * posts once, as always, and posts that it stopped. `answered` says whether the item's latest
+   * run already posted its reply, when none is running. Reads every tenant's rows the caller's
+   * scope lets it.
+   */
+  requestStop: (item: string) => Promise<{ running: TriggerRunStopping[]; answered: boolean }>;
+  /** Records how posting a claimed reply went. Only a record still `sending` moves. */
+  answered: (
+    ref: TriggerRunRef,
+    outcome: { state: 'sent'; code?: string } | { state: 'failed'; code: string },
+  ) => Promise<void>;
+  /**
    * A subscription's runs that someone has to finish, at most `limit` of each kind: ones still
    * active that fired before `before`, whose owner may have died, and ones that ended before
    * `before` but whose subscription's own step never landed. The least recently examined come
@@ -442,8 +468,37 @@ export type TriggerRuns = {
 };
 
 /** What an owner's read is handed of each of a subscription's latest runs. */
-type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId';
-const RECENT: readonly RecentField[] = ['delivery', 'status', 'firedAt', 'error', 'conversationId'];
+/** A claimed reply: where it goes, and the run's conversation and generation to read it from. */
+export type TriggerRunAnswering = {
+  reply: IScheduleRunReply;
+  /** How the run ended, as its row holds it: what a reply is posted for, whoever claimed it. */
+  status?: ScheduleRunStatus;
+  /** A person asked the item to stop while the run was going: the item is told it stopped. */
+  stopRequested?: boolean;
+  conversationId?: string;
+  /** When the run's generation was created, and when the run ended: its answer is between. */
+  jobCreatedAt?: Date;
+  settledAt?: Date;
+};
+
+/** A run answering an item that was asked to stop: the generation to stop, and its owner. */
+export type TriggerRunStopping = {
+  ref: RecordedRunRef;
+  owner: string;
+  tenantId?: string;
+  conversationId?: string;
+  jobCreatedAt?: Date;
+};
+
+type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId' | 'reply';
+const RECENT: readonly RecentField[] = [
+  'delivery',
+  'status',
+  'firedAt',
+  'error',
+  'conversationId',
+  'reply',
+];
 
 /** What a sweep is handed of a stranded run. */
 type StrandedField =
@@ -1171,7 +1226,108 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     return modifiedCount === 1;
   }
 
+  async function answering(ref: TriggerRunRef): Promise<TriggerRunAnswering | null> {
+    const at = where(ref);
+    if (at == null) return null;
+    const row = await Run()
+      .findOneAndUpdate(
+        {
+          ...at,
+          status: { $nin: [...ACTIVE_RUN_STATUSES] },
+          'reply.item': { $exists: true },
+          'reply.state': { $exists: false },
+        },
+        { $set: { 'reply.state': 'sending', 'reply.at': new Date() } },
+        {
+          new: true,
+          timestamps: false,
+          projection: {
+            reply: 1,
+            status: 1,
+            stopRequested: 1,
+            conversationId: 1,
+            jobCreatedAt: 1,
+            settledAt: 1,
+          },
+        },
+      )
+      .lean<
+        Pick<
+          IScheduleRun,
+          'reply' | 'status' | 'stopRequested' | 'conversationId' | 'jobCreatedAt' | 'settledAt'
+        >
+      >();
+    if (row?.reply == null) return null;
+    return {
+      reply: row.reply,
+      status: row.status,
+      ...(row.stopRequested === true && { stopRequested: true }),
+      ...(row.conversationId != null && { conversationId: row.conversationId }),
+      ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
+      ...(row.settledAt != null && { settledAt: row.settledAt }),
+    };
+  }
+
+  async function requestStop(
+    item: string,
+  ): Promise<{ running: TriggerRunStopping[]; answered: boolean }> {
+    const live = { kind: 'subscription', 'reply.item': item, status: { $in: ACTIVE_RUN_STATUSES } };
+    await Run().updateMany(
+      live,
+      { $set: { stopRequested: true, stopRequestedAt: new Date() } },
+      { timestamps: false },
+    );
+    const rows = await Run().find(live).lean<Row[]>();
+    const running = rows.flatMap((row): TriggerRunStopping[] =>
+      row.subject != null && row.deliveryKey != null
+        ? [
+            {
+              ref: {
+                subject: { kind: 'subscription', id: row.subject },
+                delivery: {
+                  key: row.deliveryKey,
+                  event: { occurredAt: row.scheduledFor.getTime() },
+                },
+              },
+              owner: String(row.user),
+              ...(row.tenantId != null && { tenantId: row.tenantId }),
+              ...(row.conversationId != null && { conversationId: row.conversationId }),
+              ...(row.jobCreatedAt != null && { jobCreatedAt: row.jobCreatedAt }),
+            },
+          ]
+        : [],
+    );
+    if (running.length > 0) return { running, answered: false };
+    const latest = await Run()
+      .findOne({ kind: 'subscription', 'reply.item': item }, { reply: 1 })
+      .sort({ firedAt: -1 })
+      .lean<Pick<IScheduleRun, 'reply'>>();
+    return { running, answered: latest?.reply?.state === 'sent' };
+  }
+
+  async function answered(
+    ref: TriggerRunRef,
+    outcome: { state: 'sent'; code?: string } | { state: 'failed'; code: string },
+  ): Promise<void> {
+    const at = where(ref);
+    if (at == null) return;
+    await Run().updateOne(
+      { ...at, 'reply.state': 'sending' },
+      {
+        $set: {
+          'reply.state': outcome.state,
+          'reply.at': new Date(),
+          ...(outcome.code != null && { 'reply.code': outcome.code }),
+        },
+      },
+      { timestamps: false },
+    );
+  }
+
   return {
+    answering,
+    answered,
+    requestStop,
     stranded,
     count,
     get,

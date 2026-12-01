@@ -223,6 +223,8 @@ export async function subscribe(
     /** Conditions an event has to meet, as the subscription stores them. */
     when?: { match: 'all' | 'any'; rules: Record<string, unknown>[] };
     group?: { by: 'item' | 'event' | 'repository' | 'single'; only?: boolean };
+    /** What happens after a run, such as posting its answer back. */
+    after?: Array<{ kind: 'reply' }>;
   },
 ): Promise<StoredSubscription> {
   const created = await json<StoredSubscription>(request, token, 'POST', SUBSCRIPTIONS, {
@@ -276,6 +278,20 @@ export async function removeSubscription(
     `${SUBSCRIPTIONS}/${encodeURIComponent(id)}`,
   );
   expect([200, 204, 404]).toContain(removed.status);
+}
+
+/** A comment the fake GitHub app was posted, as it keeps it. */
+export interface PostedComment {
+  repo: string;
+  number: number;
+  thread?: number;
+  body: string;
+}
+
+/** The comments posted back on the fake GitHub app, oldest first. */
+export async function postedComments(request: APIRequestContext): Promise<PostedComment[]> {
+  const res = await request.get(`https://${GIT_HOST}/__comments`, { ignoreHTTPSErrors: true });
+  return (await res.json()) as PostedComment[];
 }
 
 /** GitHub's own addresses in a payload, moved to the fake host the app is registered on. */
@@ -405,6 +421,8 @@ export function thread(conversationId: string): Promise<{ count: number; settled
 export interface RunLine {
   status: string;
   reason?: string;
+  /** How posting its answer back went, for a run whose subscription replies. */
+  reply?: { status: string; code?: string };
 }
 
 /** The subscription's latest runs, newest first: what its card's last-run line reads. */

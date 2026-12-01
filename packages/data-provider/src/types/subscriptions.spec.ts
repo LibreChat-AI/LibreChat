@@ -348,6 +348,8 @@ describe('what each provider lets a subscription set', () => {
       window: false,
       watch: false,
       conditions: true,
+      // A delivery came from no item, so there is nowhere to post an answer back.
+      reply: false,
     });
   });
 
@@ -360,6 +362,7 @@ describe('what each provider lets a subscription set', () => {
       window: false,
       watch: false,
       conditions: true,
+      reply: true,
     });
     expect(SUBSCRIPTION_SHAPES.github.filters).not.toContain('teams');
     expect(SUBSCRIPTION_SHAPES.github.filters).not.toContain('states');

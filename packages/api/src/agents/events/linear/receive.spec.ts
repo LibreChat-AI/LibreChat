@@ -9,6 +9,7 @@ import {
   issueCreated,
   issueUpdated,
   commentCreated,
+  sessionPrompted,
   signed,
   ISSUE,
   MEMBER,
@@ -95,14 +96,16 @@ function setup(listening: Subscription[] = [subscription()], now = SENT_AT) {
       ? CONNECTION
       : null,
   );
+  const cancel = jest.fn(async () => ({ stopped: 1, over: 0, failed: 0 }));
   const receive = createReceive({
     connections: { resolve, record: jest.fn() },
     match: jest.fn(async () => listening),
     enqueue,
+    cancel,
     providers: createProviders({ fetch, now: () => now }),
     now: () => now,
   });
-  return { receive, enqueue, resolve, queued };
+  return { receive, enqueue, resolve, queued, cancel };
 }
 
 describe('a signed Linear delivery', () => {
@@ -134,6 +137,23 @@ describe('a signed Linear delivery', () => {
       labels: ['bug', 'a11y'],
     });
     expect(envelope.event?.payload).not.toHaveProperty('repo');
+  });
+
+  it("ends a session's running turn when a person asks it to stop, and starts no run", async () => {
+    const sessions = [subscription({ events: ['linear.agent_session.prompted'] })];
+    const { receive, enqueue, cancel } = setup(sessions);
+    const result = await receive(settings(), 'linear', signed(sessionPrompted({ signal: 'stop' })));
+    expect(result).toEqual({ status: 200, body: { code: 'stopped' } });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledWith(
+      CONNECTION,
+      expect.objectContaining({ stop: true, item: expect.objectContaining({ kind: 'session' }) }),
+      expect.anything(),
+    );
+    // A prompt that is not a stop is a turn like any other.
+    const prompt = await receive(settings(), 'linear', signed(sessionPrompted()));
+    expect(prompt.body.code).toBe('routed');
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it('is one delivery when Linear sends the same event again under a later timestamp', async () => {

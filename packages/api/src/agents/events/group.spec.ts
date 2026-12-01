@@ -25,6 +25,7 @@ import {
 } from './fixtures.helper';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
 import { describe as known } from './providers';
+import { ProviderError } from './provider';
 import { normalize } from './catalog';
 import { createRoute } from './route';
 import { groupOf } from './group';
@@ -609,5 +610,32 @@ describe('the first burst of a grouped conversation, gathered by a window', () =
     const other = await routed()(windowed(connection, review(7, REPOSITORY_ID + 1), 'b'));
     expect(other).toEqual({ enqueued: 1, duplicates: 0, skipped: {} });
     expect(await modes()).toEqual(['fire', 'continue']);
+  });
+});
+
+describe('an event the deployment cannot tell from its own app', () => {
+  it('fails the whole delivery with nothing queued, and routes it once the app is known', async () => {
+    const connection = await bind();
+    await subscribe(connection, { bots: true, group: { by: 'item' } });
+    const both = [...review(), ...comment()];
+    const unknown = jest.fn(async (_installation: string, occurrence: Occurrence) => {
+      if (occurrence.type === COMMENT) throw new ProviderError("app's id unread", 'upstream');
+      return false;
+    });
+
+    await expect(route({ own: unknown })(delivery(connection, both))).rejects.toThrow(
+      ProviderError,
+    );
+    // Not even the review before it, nor its claim on the pull request: the delivery fails as
+    // one, with nothing of it begun, and is delivered again.
+    expect(await queued()).toEqual([]);
+    expect(await mongoose.models.AgentEventWatch.countDocuments({})).toBe(0);
+
+    const recognized = jest.fn(
+      async (_installation: string, occurrence: Occurrence) => occurrence.type === COMMENT,
+    );
+    const routed = await route({ own: recognized })(delivery(connection, both));
+    expect(routed.skipped).toEqual({ own: 1 });
+    expect(await queued()).toHaveLength(1);
   });
 });

@@ -33,6 +33,7 @@ import type { ExecutionContext, SavedRun } from '~/agents/authority/context';
 import type { SubscriptionHost, SubscriptionInput } from './subject';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { AgentAccess } from '~/schedules/access';
+import type { ReplyResult } from './provider';
 import {
   restoreExecutionContext,
   createTriggerExecutionContext,
@@ -1309,6 +1310,272 @@ describe("a subscription's runs on record", () => {
     } finally {
       await legacy(false);
     }
+  });
+
+  describe("posting a run's answer back", () => {
+    const TARGET = { item: 'github:pr:7001#42', thread: '3200' };
+
+    /** The host with a source that records each post, and the answer a run leaves. */
+    function replying(
+      post: jest.Mock<Promise<ReplyResult>, unknown[]> = jest.fn(
+        async (): Promise<ReplyResult> => ({ ok: true }),
+      ),
+      awaits = false,
+    ) {
+      let done!: () => void;
+      const sent = new Promise<void>((resolve) => (done = resolve));
+      const answer = jest.fn(async () => 'The checks are green.');
+      host = build({
+        reply: {
+          answer,
+          source: async () =>
+            ({
+              admit: () => null,
+              reply: {
+                awaits: () => awaits,
+                post: async (...args: unknown[]) => {
+                  const result = await post(...args);
+                  done();
+                  return result;
+                },
+              },
+            }) as never,
+        },
+      });
+      return { post, answer, sent };
+    }
+
+    /** A delivery about a pull request's review comment, started and on record. */
+    async function delivered(subscription: Subscription) {
+      const req = delivery(subscription.id);
+      Object.assign(req.body?.agentTrigger as object, {
+        detail: { item: { key: TARGET.item }, thread: TARGET.thread, title: 'Not a target' },
+      });
+      jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: Date.now() });
+      const input = inputFor(req);
+      await place(input);
+      return { req, input };
+    }
+
+    const reply = (subscription: Subscription, req: TriggerRequest) =>
+      mongoose.models.ScheduleRun.findOne({
+        subject: subscription.id,
+        deliveryKey: String(req.body?.clientRequestId),
+      }).lean<{ reply?: Record<string, unknown> }>();
+
+    const settled = (input: SubscriptionInput, status: 'success' | 'error' = 'success') =>
+      host.settle({
+        request: input.req,
+        executionContext: input.executionContext,
+        jobCreatedAt: createdAt(input.req),
+        conversationId: String(input.req.body?.conversationId),
+        status,
+      });
+
+    it("keeps where the answer goes on the run's row, and posts it once when the run ends", async () => {
+      const { post, answer, sent } = replying();
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        after: [{ kind: 'reply' }],
+      });
+      const { req, input } = await delivered(subscription);
+      expect((await reply(subscription, req))?.reply).toEqual(TARGET);
+      await settled(input);
+      await sent;
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(post).toHaveBeenCalledWith(
+        '4242',
+        TARGET,
+        'The checks are green.',
+        String(req.body?.clientRequestId),
+        'answer',
+      );
+      expect(answer).toHaveBeenCalledWith(
+        String(req.body?.conversationId),
+        OWNER,
+        expect.objectContaining({ from: expect.any(Date), to: expect.any(Date) }),
+      );
+      // A replayed settle posts nothing more.
+      await settled(input);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(post).toHaveBeenCalledTimes(1);
+      expect((await reply(subscription, req))?.reply).toMatchObject({ state: 'sent' });
+    });
+
+    it('keeps nothing and posts nothing for a subscription that does not reply', async () => {
+      const { post } = replying();
+      const subscription = await made();
+      const { req, input } = await delivered(subscription);
+      expect((await reply(subscription, req))?.reply).toBeUndefined();
+      await settled(input);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(post).not.toHaveBeenCalled();
+    });
+
+    it('tells an item that waits on an answer that a delivery over the cap will not run', async () => {
+      const { post, sent } = replying(undefined, true);
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        cap: { perHour: 1 },
+      });
+      await delivered(subscription);
+      const req = delivery(subscription.id);
+      Object.assign(req.body?.agentTrigger as object, { detail: { item: { key: TARGET.item } } });
+      await expect(place(inputFor(req))).rejects.toThrow();
+      await sent;
+      expect(post).toHaveBeenCalledWith(
+        '4242',
+        { item: TARGET.item },
+        expect.any(String),
+        String(req.body?.clientRequestId),
+        'error',
+      );
+    });
+
+    it('tells an item that waits on an answer that its first turn was refused, and nothing else', async () => {
+      const { post, sent } = replying(undefined, true);
+      const subscription = await made();
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      const req = delivery(subscription.id);
+      Object.assign(req.body?.agentTrigger as object, { detail: { item: { key: TARGET.item } } });
+      await expect(place(inputFor(req))).rejects.toThrow();
+      await sent;
+      expect(post).toHaveBeenCalledWith(
+        '4242',
+        { item: TARGET.item },
+        expect.any(String),
+        String(req.body?.clientRequestId),
+        'error',
+      );
+      // An item that waits on no answer keeps nothing on a refused row and is posted nothing.
+      const plain = replying(undefined, false);
+      const other = delivery(subscription.id);
+      Object.assign(other.body?.agentTrigger as object, { detail: { item: { key: TARGET.item } } });
+      await expect(place(inputFor(other))).rejects.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(plain.post).not.toHaveBeenCalled();
+      expect((await reply(subscription, other))?.reply).toBeUndefined();
+    });
+
+    describe('a person asking the item to stop', () => {
+      const stopped = () => createTriggerRuns(mongoose).requestStop(TARGET.item);
+
+      it('tells the item it stopped, once, when the stopped run ends', async () => {
+        const { post, sent } = replying(undefined, true);
+        const subscription = await made();
+        const { input } = await delivered(subscription);
+        await expect(stopped()).resolves.toMatchObject({ running: [expect.anything()] });
+        // What stopGeneration leaves: the run ends interrupted, with its partial answer saved.
+        await settled(input, 'error');
+        await sent;
+        await settled(input, 'error');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
+      });
+
+      it('still tells it so when the stop could not end the run, and the run finished', async () => {
+        const { post, sent } = replying(undefined, true);
+        const subscription = await made();
+        const { input } = await delivered(subscription);
+        await stopped();
+        await settled(input, 'success');
+        await sent;
+        expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
+      });
+
+      it("tells it so through the sweep when the process died before the run's end", async () => {
+        const { post, sent } = replying(undefined, true);
+        const subscription = await made();
+        const { req } = await delivered(subscription);
+        await stopped();
+        await mongoose.models.ScheduleRun.updateOne(
+          {
+            kind: 'subscription',
+            subject: subscription.id,
+            deliveryKey: req.body?.clientRequestId,
+          },
+          { $set: { firedAt: new Date(Date.now() - 3 * 3_600_000) } },
+        );
+        jobStore.delete(String(req.body?.conversationId));
+        await expect(host.reconcile()).resolves.toBe(1);
+        await sent;
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
+      });
+    });
+
+    it('tells an item that waits on an answer that its paused run was halted', async () => {
+      const { post, sent } = replying(undefined, true);
+      const subscription = await made();
+      const { req, input } = await delivered(subscription);
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: createdAt(req),
+        status: 'requires_action',
+      });
+      await subscriptions.update(subscription.id, OWNER, { enabled: false });
+      const conversationId = String(req.body?.conversationId);
+      const resume = { user: { id: OWNER }, body: { agent_id: AGENT, conversationId } };
+      const resumed = inputFor(
+        resume,
+        restoreExecutionContext(resume, {
+          userId: OWNER,
+          agent_id: AGENT,
+          trigger: input.executionContext!.source as SavedRun['trigger'],
+        }),
+      );
+      await expect(place(resumed)).rejects.toThrow();
+      await sent;
+      expect(post).toHaveBeenCalledWith(
+        '4242',
+        TARGET,
+        expect.any(String),
+        String(req.body?.clientRequestId),
+        'error',
+      );
+    });
+
+    it("reads the answer from the run's own generation, not a later turn's", async () => {
+      const { answer, sent } = replying();
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        after: [{ kind: 'reply' }],
+      });
+      const { input } = await delivered(subscription);
+      await settled(input);
+      await sent;
+      const [, , window] = answer.mock.calls[0] as unknown as [
+        string,
+        string,
+        { from?: Date; to?: Date },
+      ];
+      expect(window.from).toEqual(new Date(createdAt(input.req)!));
+      expect(window.to).toBeInstanceOf(Date);
+    });
+
+    it("records a provider's refusal on the run, and the run's own outcome stays", async () => {
+      const { sent } = replying(
+        jest.fn(async () => ({ ok: false as const, code: 'forbidden' as const })),
+      );
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        after: [{ kind: 'reply' }],
+      });
+      const { req, input } = await delivered(subscription);
+      await settled(input);
+      await sent;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await row(subscription, req)).toMatchObject({ status: 'success' });
+      expect((await reply(subscription, req))?.reply).toMatchObject({
+        state: 'failed',
+        code: 'reply_forbidden',
+      });
+    });
   });
 
   it("does not count a run older than the owner's turning it back on", async () => {

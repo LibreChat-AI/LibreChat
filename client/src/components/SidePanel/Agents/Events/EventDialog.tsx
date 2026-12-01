@@ -27,6 +27,7 @@ import type {
   SubscriptionWindow,
   SubscriptionShape,
   SubscriptionGroup,
+  SubscriptionAction,
   SubscriptionWhen,
   ConnectionChoice,
   AgentEventType,
@@ -165,7 +166,28 @@ type Fields = Pick<Subscription, 'events' | 'prompt' | 'actors' | 'bots' | 'watc
   window: SubscriptionWindow | null;
   when: SubscriptionWhen | null;
   group?: SubscriptionGroup | null;
+  /** Absent where the server offers no reply: then it is neither shown nor sent. */
+  after?: SubscriptionAction[] | null;
 };
+
+/** Whether a subscription's actions post its runs' answers back. */
+export const replying = (after?: readonly SubscriptionAction[] | null): boolean =>
+  after?.some((action) => action.kind === 'reply') === true;
+
+/**
+ * The actions a save stands for: replying or not, beside any other action stored, which the
+ * dialog does not show and keeps. `undefined` where the server offers no reply.
+ */
+export function afterFrom(
+  offered: boolean | undefined,
+  reply: boolean,
+  subscription?: Pick<Subscription, 'after'>,
+): SubscriptionAction[] | null | undefined {
+  if (offered !== true) return undefined;
+  const kept = (subscription?.after ?? []).filter((action) => action.kind !== 'reply');
+  const actions: SubscriptionAction[] = reply ? [...kept, { kind: 'reply' }] : kept;
+  return actions.length > 0 ? actions : null;
+}
 
 /**
  * How a subscription's runs are grouped before the owner picks: a new one the provider's
@@ -239,6 +261,8 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   // shows it as such: saving that unchanged writes nothing.
   const grouped = current.group ?? { by: 'event' };
   if (next.group != null && !same(grouped, next.group)) patch.group = next.group;
+  if (next.after !== undefined && !same(current.after ?? null, next.after))
+    patch.after = next.after;
   return Object.keys(patch).length ? patch : null;
 }
 
@@ -324,6 +348,7 @@ export default function EventDialog({
   const limit = useEventRuleLimit(agentId);
   const [by, setBy] = useState<SubscriptionGroupBy | undefined>();
   const [only, setOnly] = useState(subscription?.group?.only === true);
+  const [reply, setReply] = useState(() => replying(subscription?.after));
   const [filters, setFilters] = useState<FilterText>(
     () =>
       Object.fromEntries(
@@ -375,6 +400,8 @@ export default function EventDialog({
   // A server that offers no grouping predates it: nothing about it is shown or sent.
   const groups = shape.groups;
   const group = groupFrom(groups, by, only, subscription);
+  // A server that posts no replies says nothing of them: nothing is shown or sent.
+  const after = afterFrom(shape.reply, reply, subscription);
   const ready =
     connection !== '' &&
     events.length > 0 &&
@@ -413,6 +440,7 @@ export default function EventDialog({
         window: span,
         when,
         group,
+        after,
       });
       if (!patch) {
         onSuccess();
@@ -434,6 +462,7 @@ export default function EventDialog({
         ...(span && { window: span }),
         ...(when && { when }),
         ...(group != null && { group }),
+        ...(after != null && { after }),
       },
       { onSuccess },
     );
@@ -705,6 +734,38 @@ export default function EventDialog({
                 </div>
               )}
             </Section>
+            {shape.reply != null && (
+              <Section id={id} step="after">
+                <fieldset
+                  data-testid="event-after"
+                  className="space-y-2"
+                  aria-describedby={`${id}-reply-note`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id={`${id}-reply`}
+                      checked={shape.reply && reply}
+                      disabled={!shape.reply}
+                      aria-labelledby={`${id}-reply-label`}
+                      onCheckedChange={(checked) => setReply(checked === true)}
+                    />
+                    <Label id={`${id}-reply-label`} htmlFor={`${id}-reply`} className="text-sm">
+                      {localize('com_ui_events_reply')}
+                    </Label>
+                  </div>
+                  <p id={`${id}-reply-note`} className="text-text-secondary text-xs">
+                    {localize(
+                      shape.reply ? 'com_ui_events_reply_note' : 'com_ui_events_reply_unavailable',
+                    )}
+                  </p>
+                  {shape.reply && provider === 'linear' && (
+                    <p className="text-text-secondary text-xs">
+                      {localize('com_ui_events_reply_session_note')}
+                    </p>
+                  )}
+                </fieldset>
+              </Section>
+            )}
             {subscription && (
               <p className="text-text-secondary text-xs">{localize('com_ui_events_edit_note')}</p>
             )}

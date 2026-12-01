@@ -21,8 +21,9 @@ export const WEBHOOK_EVENT_TYPE = 'webhook.received';
  * event an operator has to enable on the GitHub App. For Linear, the body's `type` and `action`
  * in lower case. A webhook source has the one id above, whatever its sender calls an event.
  *
- * Linear's two agent-session events are not listed yet: they are answered through a session,
- * which nothing runs so far, so an agent cannot be subscribed to them.
+ * Linear's two agent-session events, a person mentioning or delegating to the app and a person
+ * writing into a session, are answered inside the session: the run's answer is posted back as
+ * the session's response.
  */
 export const AGENT_EVENT_TYPES = [
   'github.pull_request_review.submitted',
@@ -34,6 +35,8 @@ export const AGENT_EVENT_TYPES = [
   'linear.issue.create',
   'linear.issue.update',
   'linear.comment.create',
+  'linear.agent_session.created',
+  'linear.agent_session.prompted',
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 

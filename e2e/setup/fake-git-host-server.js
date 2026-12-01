@@ -16,7 +16,7 @@
 const fs = require('fs');
 const https = require('https');
 const { keepIdleConnections } = require('./keepalive');
-const { appRoute } = require('./fake-github-app');
+const { appRoute, comments } = require('./fake-github-app');
 
 const PORT = Number(process.env.E2E_GIT_HOST_PORT) || 8793;
 const HOST = `localhost:${PORT}`;
@@ -106,8 +106,13 @@ const server = https.createServer(
       send(res, 200, requests);
       return;
     }
+    if (url.pathname === '/__comments' && req.method === 'GET') {
+      send(res, 200, comments);
+      return;
+    }
     if (url.pathname === '/__reset' && req.method === 'POST') {
       requests.length = 0;
+      comments.length = 0;
       send(res, 200, { ok: true });
       return;
     }
@@ -116,20 +121,20 @@ const server = https.createServer(
       path: `${url.pathname}${url.search}`,
       authorized: (req.headers.authorization ?? '').startsWith('Bearer '),
     });
-    const answer = (form) =>
-      appRoute({ host: HOST, method: req.method, url, form }) ??
+    const answer = (form, raw) =>
+      appRoute({ host: HOST, method: req.method, url, form, raw }) ??
       (req.method === 'GET' ? route(url) : null) ?? [404, { message: 'Not Found' }];
     if (req.method !== 'POST') {
       send(res, ...answer());
       return;
     }
-    /** Only the OAuth code exchange posts a body, a short form; anything longer is cut off. */
+    /** The OAuth code exchange posts a short form and a comment a short JSON body; longer is cut off. */
     let body = '';
     req.setEncoding('utf8');
     req.on('data', (chunk) => {
       body = `${body}${chunk}`.slice(0, 4096);
     });
-    req.on('end', () => send(res, ...answer(new URLSearchParams(body))));
+    req.on('end', () => send(res, ...answer(new URLSearchParams(body), body)));
   },
 );
 
