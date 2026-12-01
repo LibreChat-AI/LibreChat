@@ -247,34 +247,42 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
         model.exists({ installationId, 'current.createdBy': actorId }),
       ).resolves.toBeNull();
     }));
-  it('keeps a replacement guild when a delayed erasure delete resumes', () =>
-    tenant(async () => {
-      const rows = createGuildModel(db);
-      const records = db.connection.db!.collection<GuildRecord>(rows.collection.name);
-      const original = await records.findOne({ _id: installationId });
-      if (!original) throw Error('Expected the original installation');
-      const revision = randomUUID();
-      const deleteOne = rows.collection.deleteOne.bind(rows.collection);
-      const delayed = jest
-        .spyOn(rows.collection, 'deleteOne')
-        .mockImplementationOnce(async (filter, options) => {
-          await records.replaceOne(
-            { _id: installationId, revision: installationRevision },
-            {
-              ...original,
-              revision,
-              createdBy: actorId,
-            },
-          );
-          return deleteOne(filter, options);
-        });
-      try {
-        await createUserMethods(db).deleteUserById(installer);
-      } finally {
-        delayed.mockRestore();
-      }
-      expect(await guilds.identify(installationId)).toMatchObject({ revision });
-    }));
+  it.each(['same owner', 'new owner'])(
+    'rejects a stale erasure snapshot with a %s replacement',
+    (kind) =>
+      tenant(async () => {
+        const rows = createGuildModel(db);
+        const records = db.connection.db!.collection<GuildRecord>(rows.collection.name);
+        const original = await records.findOne({ _id: installationId });
+        if (!original) throw Error('Expected the original installation');
+        const revision = randomUUID();
+        const deleteOne = rows.collection.deleteOne.bind(rows.collection);
+        let staleCount: number | undefined;
+        const delayed = jest
+          .spyOn(rows.collection, 'deleteOne')
+          .mockImplementationOnce(async (filter, options) => {
+            await records.replaceOne(
+              { _id: installationId, revision: installationRevision },
+              {
+                ...original,
+                revision,
+                createdBy: kind === 'same owner' ? installer : actorId,
+              },
+            );
+            const result = await deleteOne(filter, options);
+            staleCount = result.deletedCount;
+            return result;
+          });
+        try {
+          await createUserMethods(db).deleteUserById(installer);
+        } finally {
+          delayed.mockRestore();
+        }
+        expect(staleCount).toBe(0);
+        const remaining = await guilds.identify(installationId);
+        expect(remaining?.revision ?? null).toBe(kind === 'same owner' ? null : revision);
+      }),
+  );
 
   it('resumes interrupted account erasure while remaining guild records cannot grant authority', () =>
     tenant(async () => {
@@ -305,6 +313,7 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
       }
       expect(await rows.countDocuments({ createdBy: installer })).toBe(1);
       expect(await guilds.read(applicationId, '44')).toBeNull();
+      expect(await guilds.read(applicationId, '45')).toBeNull();
       expect(await guilds.identify(second.guild.installationId)).toBeNull();
       expect(await storage.read(input)).toBeNull();
       expect(
