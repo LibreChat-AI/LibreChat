@@ -59,7 +59,7 @@ export interface RedeliverDeps {
 /** What the job remembers of one provider between passes. */
 interface Memory {
   /** Attempts already asked for, by when, so the same one is never asked for twice. */
-  asked: Map<number, number>;
+  asked: Map<string, number>;
   /** Until when the provider asked not to be asked. */
   resume: number;
 }
@@ -78,8 +78,19 @@ interface Event {
   taken: boolean;
 }
 
+/** Orders two ids written as decimal digits without leading zeros, as the numbers they are. */
+function compare(a: string, b: string): number {
+  if (a.length !== b.length) {
+    return a.length - b.length;
+  }
+  if (a === b) {
+    return 0;
+  }
+  return a < b ? -1 : 1;
+}
+
 function before(a: Attempt, b: Attempt): boolean {
-  return a.at < b.at || (a.at === b.at && a.id < b.id);
+  return a.at < b.at || (a.at === b.at && compare(a.id, b.id) < 0);
 }
 
 /**
@@ -106,7 +117,7 @@ function rest(tries: number, intervalMs: number): number {
  *   is in the listing too and the count below is whole;
  * - it has been asked for fewer than `attempts` times, and has rested since the last.
  */
-export function pick(items: Iterable<Attempt>, rule: Rule): number[] {
+export function pick(items: Iterable<Attempt>, rule: Rule): string[] {
   const events = new Map<string, Event>();
   for (const item of items) {
     const taken = item.status >= 200 && item.status < 300;
@@ -139,7 +150,7 @@ export function pick(items: Iterable<Attempt>, rule: Rule): number[] {
     }
     due.push(event);
   }
-  due.sort((a, b) => a.first.at - b.first.at || a.first.id - b.first.id);
+  due.sort((a, b) => a.first.at - b.first.at || compare(a.first.id, b.first.id));
   return due.map((event) => event.last.id);
 }
 
@@ -198,7 +209,7 @@ export function createRedeliverer(deps: RedeliverDeps): Redeliverer {
     return sources.length === 0 ? null : { sources, rule };
   }
 
-  function remember({ asked }: Memory, id: number, at: number): void {
+  function remember({ asked }: Memory, id: string, at: number): void {
     asked.delete(id);
     if (asked.size >= MEMORY) {
       for (const oldest of asked.keys()) {
@@ -223,14 +234,15 @@ export function createRedeliverer(deps: RedeliverDeps): Redeliverer {
     if (waitMs != null) {
       kept.resume = now() + waitMs;
     }
-    logger.warn('[events] redelivery pass stopped', { code });
+    // The plain console prints the message and request context only, so the code goes in both.
+    logger.warn(`[events] redelivery pass stopped: ${code}`, { code });
     return { asked: count, end: code };
   }
 
   async function work({ title, redelivery, kept }: Asked, rule: RedeliverSettings): Promise<Pass> {
     const start = now();
     const since = start - rule.lookbackMs;
-    const seen = new Map<number, Attempt>();
+    const seen = new Map<string, Attempt>();
     let cursor: string | undefined;
     let whole = false;
     for (let page = 0; page < PAGES && !stopped && !whole; page++) {

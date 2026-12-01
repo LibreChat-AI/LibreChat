@@ -1087,8 +1087,8 @@ describe('createApp webhook deliveries', () => {
       ok: true,
       value: {
         items: [
-          { id: 7001, guid: listed.guid, at, status: 502, again: false },
-          { id: 7002, guid: listed.guid, at, status: 202, again: true },
+          { id: '7001', guid: listed.guid, at, status: 502, again: false },
+          { id: '7002', guid: listed.guid, at, status: 202, again: true },
         ],
         next: null,
       },
@@ -1098,6 +1098,26 @@ describe('createApp webhook deliveries', () => {
     expect(calls[0].method).toBe('GET');
     expect(bearer(calls[0]).split('.')).toHaveLength(3);
     expect(exchanges()).toHaveLength(0);
+  });
+
+  it('keeps an id past 2^53 exactly as GitHub wrote it', async () => {
+    const id = '3857169343074795521';
+    const text = JSON.stringify([listed]).replace('"id":7001', `"id":${id}`);
+    const { app } = harness({
+      permission: () =>
+        new Response(text, { status: 200, headers: { 'content-type': 'application/json' } }),
+    });
+    const reply = await app.deliveries();
+    expect(reply.ok && reply.value.items.map((item) => item.id)).toEqual([id]);
+    expect(String(JSON.parse(text)[0].id)).not.toBe(id);
+  });
+
+  it('asks for an attempt past 2^53 by its exact digits', async () => {
+    const { app, calls } = harness({ permission: () => json({}, 202) });
+    await expect(app.redeliver('3857169343074795521')).resolves.toEqual({ ok: true, value: true });
+    expect(calls[0].url).toBe(
+      'https://api.github.com/app/hook/deliveries/3857169343074795521/attempts',
+    );
   });
 
   it('takes the next cursor from the Link header and sends it back encoded', async () => {
@@ -1156,7 +1176,9 @@ describe('createApp webhook deliveries', () => {
   it.each([
     ['a list that is not one', { deliveries: [listed] }],
     ['an attempt without an id', [{ ...listed, id: undefined }]],
-    ['an id that is not a positive integer', [{ ...listed, id: '7001' }]],
+    ['an id written as text', [{ ...listed, id: '7001' }]],
+    ['an id that is not an integer', [{ ...listed, id: 7001.5 }]],
+    ['an id that is not positive', [{ ...listed, id: -7001 }]],
     ['a guid that is not text', [{ ...listed, guid: 7 }]],
     ['a guid that could not be one', [{ ...listed, guid: `${MARKER}/../x` }]],
     ['a time that does not parse', [{ ...listed, delivered_at: 'yesterday' }]],
@@ -1180,7 +1202,7 @@ describe('createApp webhook deliveries', () => {
 
   it('asks for one attempt again with the app token', async () => {
     const { app, calls, exchanges } = harness({ permission: () => json({}, 202) });
-    await expect(app.redeliver(7001)).resolves.toEqual({ ok: true, value: true });
+    await expect(app.redeliver('7001')).resolves.toEqual({ ok: true, value: true });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe('https://api.github.com/app/hook/deliveries/7001/attempts');
     expect(calls[0].method).toBe('POST');
@@ -1192,13 +1214,13 @@ describe('createApp webhook deliveries', () => {
     'answers no when GitHub will not send that one again (%i)',
     async (status) => {
       const { app } = harness({ permission: () => json({ message: MARKER }, status) });
-      await expect(app.redeliver(7001)).resolves.toEqual({ ok: true, value: false });
+      await expect(app.redeliver('7001')).resolves.toEqual({ ok: true, value: false });
     },
   );
 
   it('answers no, asking nothing, for an id that is not one', async () => {
     const { app, calls } = harness();
-    for (const id of [0, -1, 1.5, Number.NaN]) {
+    for (const id of ['0', '-1', '1.5', '', '07001', '1'.repeat(21), '7001/../x']) {
       await expect(app.redeliver(id)).resolves.toEqual({ ok: true, value: false });
     }
     expect(calls).toHaveLength(0);
@@ -1210,7 +1232,7 @@ describe('createApp webhook deliveries', () => {
   ] as const)('answers GitHub status %i as %s for both', async (status, code) => {
     const { app } = harness({ permission: () => json({ message: MARKER }, status) });
     await expect(app.deliveries()).resolves.toEqual({ ok: false, error: { code } });
-    await expect(app.redeliver(7001)).resolves.toEqual({ ok: false, error: { code } });
+    await expect(app.redeliver('7001')).resolves.toEqual({ ok: false, error: { code } });
   });
 
   it('answers a rate limit as limited with the wait GitHub asked for', async () => {
@@ -1219,20 +1241,20 @@ describe('createApp webhook deliveries', () => {
     });
     const limited = { ok: false, error: { code: 'limited', retryAfterMs: 30_000 } };
     await expect(app.deliveries()).resolves.toEqual(limited);
-    await expect(app.redeliver(7001)).resolves.toEqual(limited);
+    await expect(app.redeliver('7001')).resolves.toEqual(limited);
   });
 
   it('throws an outage for a server error or a request that fails', async () => {
     expect.hasAssertions();
     const down = harness({ permission: () => json({ message: MARKER }, 503) });
     await outage(down.app.deliveries(), 'upstream', 503);
-    await outage(down.app.redeliver(7001), 'upstream', 503);
+    await outage(down.app.redeliver('7001'), 'upstream', 503);
     const cut = harness({
       permission: () => {
         throw new Error(MARKER);
       },
     });
-    const thrown = await outage(cut.app.redeliver(7001), 'network');
+    const thrown = await outage(cut.app.redeliver('7001'), 'network');
     expect(JSON.stringify(thrown)).not.toContain(MARKER);
   });
 
@@ -1249,7 +1271,7 @@ describe('createApp webhook deliveries', () => {
     expect(cursor).toBe('c2');
     await expect(app.deliveries(cursor ?? undefined)).resolves.toMatchObject({
       ok: true,
-      value: { items: [{ id: 7000 }], next: null },
+      value: { items: [{ id: '7000' }], next: null },
     });
   });
 });

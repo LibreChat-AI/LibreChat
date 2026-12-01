@@ -177,8 +177,11 @@ export interface Watching {
 
 /** One attempt a provider made at delivering an event to the deployment's webhook. */
 export interface Attempt {
-  /** The attempt's own id, by which the provider is asked to make another. */
-  id: number;
+  /**
+   * The attempt's own id, by which the provider is asked to make another, as its decimal digits:
+   * GitHub's exceed `Number.MAX_SAFE_INTEGER`, so a number would name a different attempt.
+   */
+  id: string;
   /** The event's id, which every attempt at delivering it shares. */
   guid: string;
   /** When the attempt was made, in Unix milliseconds. */
@@ -200,7 +203,7 @@ export interface Redelivery {
   /** One page of the attempts the provider made at the webhook, newest first. */
   deliveries(cursor?: string): Promise<Reply<Attempts>>;
   /** Asks for attempt `id` again; `false` when the provider will not, as for one it no longer keeps. */
-  redeliver(id: number): Promise<Reply<boolean>>;
+  redeliver(id: string): Promise<Reply<boolean>>;
 }
 
 /** What a setup's callback handed back, once it reads. Opaque outside the provider. */
