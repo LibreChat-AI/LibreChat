@@ -170,6 +170,35 @@ describe('createSharePolicyMiddleware', () => {
     expect(next).toHaveBeenCalledTimes(2);
   });
 
+  it("lets a connection's owner share it with people, the ACL having checked them", async () => {
+    const { checkShareAccess, checkSharePublicAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+    });
+    getRoleByName.mockResolvedValue(createRole({}));
+    const people = createRequest({
+      params: { resourceType: ResourceType.EVENT_CONNECTION },
+      body: { updated: [{ type: PrincipalType.USER }] },
+    });
+    const res = createResponse();
+    await checkShareAccess(people, res, next);
+    await checkSharePublicAccess(people, res, next);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(2);
+
+    // Sharing it with everyone still takes the management capability.
+    const everyone = createResponse();
+    await checkSharePublicAccess(
+      createRequest({
+        params: { resourceType: ResourceType.EVENT_CONNECTION },
+        body: { public: true },
+      }),
+      everyone,
+      next,
+    );
+    expect(everyone.status).toHaveBeenCalledWith(403);
+  });
+
   it('keeps public sharing of other types to the role, whatever capability the user holds', async () => {
     const { checkSharePublicAccess } = createSharePolicyMiddleware({
       getRoleByName,

@@ -65,6 +65,13 @@ const resourceToPermissionType: Record<ResourceType, PermissionTypes | undefined
  */
 const publicByCapability: ReadonlySet<ResourceType> = new Set([ResourceType.EVENT_CONNECTION]);
 
+/**
+ * Resource types whose sharing with people is decided by the resource's own ACL alone: the
+ * permission routes have already required the SHARE bit on it, and roles carry no share
+ * permission for these types. Sharing with everyone stays with `publicByCapability`.
+ */
+const sharedByAcl: ReadonlySet<ResourceType> = new Set([ResourceType.EVENT_CONNECTION]);
+
 function formatError(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
@@ -187,6 +194,10 @@ export function createSharePolicyMiddleware({ getRoleByName, hasCapability }: Sh
       }
 
       if (await hasResourceManagementCapability(context.user, context.resourceType)) {
+        return next();
+      }
+
+      if (sharedByAcl.has(context.resourceType)) {
         return next();
       }
 
