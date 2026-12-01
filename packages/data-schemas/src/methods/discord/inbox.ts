@@ -1,0 +1,154 @@
+import { z } from 'zod';
+import { createHmac, randomInt } from 'node:crypto';
+import { channelSnowflakeSchema, discordChannelConfigSchema } from 'librechat-data-provider';
+import type { DiscordChannelConfig } from 'librechat-data-provider';
+import { createDiscordInboxModel } from '~/models/discord/inbox';
+import { createChannelIndexGate } from '../channelIndexes';
+import { digest } from '../channelProtocol';
+import { tenant } from './authority';
+
+const admission = z.strictObject({
+  applicationId: channelSnowflakeSchema,
+  eventId: channelSnowflakeSchema,
+  guildId: channelSnowflakeSchema,
+  channelId: channelSnowflakeSchema,
+  actorId: channelSnowflakeSchema,
+  /** Digest of the authenticated Discord request body, independent of encryption randomness. */
+  bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
+  encryptedPayload: z
+    .string()
+    .max(65536)
+    .regex(/^v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+$/),
+  expiresAt: z.date(),
+});
+
+export type DiscordInboxSubmission = z.infer<typeof admission>;
+type Outcome =
+  | { ok: true; duplicate: boolean }
+  | {
+      ok: false;
+      code: 'capacity' | 'event_conflict' | 'expired' | 'busy';
+    };
+
+const release = {
+  encryptedPayload: '',
+  actorKey: '',
+  channelKey: '',
+  applicationSlot: '',
+  actorSlot: '',
+  channelSlot: '',
+};
+
+function free(used: number[], limit: number): number | undefined {
+  if (used.length >= limit) return;
+  const slots = new Set(used);
+  // Ranks are restricted to the remaining capacity even if an operator lowered the limit.
+  let rank = randomInt(limit - used.length);
+  for (let slot = 0; slot < limit; slot++) {
+    if (slots.has(slot)) continue;
+    if (rank === 0) return slot;
+    rank--;
+  }
+}
+
+/** Enqueue and quota reservation share a single document and its unique indexes. */
+export function createDiscordInboxStorage(
+  db: typeof import('mongoose'),
+  routingKey: Buffer,
+  readPolicy: () => Promise<Partial<DiscordChannelConfig['inbox']>> = async () => ({}),
+) {
+  if (routingKey.length < 32)
+    throw new TypeError('Discord inbox routing key must be at least 32 bytes');
+  const hash = (value: object) =>
+    createHmac('sha256', routingKey).update(digest(value)).digest('hex');
+  const model = createDiscordInboxModel(db);
+  const ready = createChannelIndexGate(() => [model]);
+  return {
+    async submit(input: DiscordInboxSubmission, now: Date): Promise<Outcome> {
+      const parsed = admission.parse(input);
+      const time = z.date().parse(now).getTime();
+      if (parsed.expiresAt.getTime() <= time || parsed.expiresAt.getTime() > time + 900_000)
+        return { ok: false, code: 'expired' };
+      const partition = tenant();
+      const scope = { tenantId: partition ?? null, applicationId: parsed.applicationId };
+      const key = { ...scope, eventId: parsed.eventId };
+      const fingerprint = hash({
+        ...key,
+        actorId: parsed.actorId,
+        guildId: parsed.guildId,
+        channelId: parsed.channelId,
+        bodyHash: parsed.bodyHash,
+      });
+      const actorKey = hash({ ...scope, actor: parsed.actorId });
+      const channelKey = hash({ ...scope, channel: parsed.channelId, guild: parsed.guildId });
+      const limits = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
+      await ready();
+      const previous = async (): Promise<Outcome | null> => {
+        const row = await model
+          .findOne(key)
+          .select('+fingerprint state expiresAt')
+          .readConcern('majority')
+          .read('primary')
+          .lean();
+        if (!row) return null;
+        if (row.fingerprint !== fingerprint) return { ok: false, code: 'event_conflict' };
+        if (row.state === 'expired' || row.expiresAt <= now) return { ok: false, code: 'expired' };
+        return { ok: true, duplicate: true };
+      };
+      const stored = await previous();
+      if (stored) return stored;
+      await model.updateMany(
+        {
+          ...scope,
+          state: { $in: ['queued', 'processing'] },
+          expiresAt: { $lte: now },
+          applicationSlot: { $exists: true },
+        },
+        { $set: { state: 'expired' }, $unset: release },
+      );
+      // Retry an index collision a bounded number of times before asking the ingress to retry.
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const [applications, actors, channels] = await Promise.all([
+          model
+            .distinct('applicationSlot', { ...scope, applicationSlot: { $exists: true } })
+            .read('primary'),
+          model
+            .distinct('actorSlot', { ...scope, actorKey, actorSlot: { $exists: true } })
+            .read('primary'),
+          model
+            .distinct('channelSlot', { ...scope, channelKey, channelSlot: { $exists: true } })
+            .read('primary'),
+        ]);
+        const applicationSlot = free(applications, limits.maxPendingPerApplication);
+        const actorSlot = free(actors, limits.maxPendingPerActor);
+        const channelSlot = free(channels, limits.maxPendingPerChannel);
+        if (applicationSlot == null || actorSlot == null || channelSlot == null)
+          return (await previous()) ?? { ok: false, code: 'capacity' };
+        try {
+          await model.create({
+            tenantId: partition,
+            applicationId: parsed.applicationId,
+            eventId: parsed.eventId,
+            fingerprint,
+            actorKey,
+            channelKey,
+            applicationSlot,
+            actorSlot,
+            channelSlot,
+            encryptedPayload: parsed.encryptedPayload,
+            expiresAt: parsed.expiresAt,
+            purgeAt: new Date(time + limits.retentionMs),
+            state: 'queued',
+          });
+          return { ok: true, duplicate: false };
+        } catch (error) {
+          if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
+          const winner = await previous();
+          if (winner) return winner;
+          if ('eventId' in (error.keyPattern ?? {})) return { ok: false, code: 'event_conflict' };
+        }
+      }
+      return { ok: false, code: 'busy' };
+    },
+  };
+}

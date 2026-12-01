@@ -1,0 +1,144 @@
+import mongoose from 'mongoose';
+import { randomBytes } from 'node:crypto';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { createDiscordInboxModel } from '~/models/discord/inbox';
+import { tenantStorage } from '~/config/tenantContext';
+import { createDiscordInboxStorage } from './inbox';
+
+describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (topology) => {
+  const db = new mongoose.Mongoose();
+  const routingKey = randomBytes(32);
+  let mongo: MongoMemoryServer | MongoMemoryReplSet;
+  const scope = <T>(run: () => Promise<T>, tenantId = 'inbox') =>
+    tenantStorage.run({ tenantId }, run);
+  const input = {
+    applicationId: '123456789012345678',
+    eventId: '123456789012345679',
+    actorId: '123456789012345680',
+    channelId: '123456789012345681',
+    guildId: '123456789012345682',
+    bodyHash: 'ab'.repeat(32),
+    encryptedPayload: 'v3:' + 'cc'.repeat(16) + ':0123',
+  };
+  const make = (now: Date) => ({ ...input, expiresAt: new Date(+now + 60000) });
+  beforeAll(async () => {
+    mongo =
+      topology === 'standalone'
+        ? await MongoMemoryServer.create()
+        : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    await db.connect(mongo.getUri(), { autoIndex: false });
+  }, 60000);
+  beforeEach(async () => {
+    await createDiscordInboxModel(db).collection.deleteMany({});
+  });
+  afterAll(async () => {
+    await db.disconnect();
+    await mongo?.stop();
+  });
+
+  it('converges on one occurrence after concurrent delivery and a lost acknowledgement', async () => {
+    const now = new Date();
+    const item = make(now);
+    const store = createDiscordInboxStorage(db, routingKey);
+    const results = await scope(() =>
+      Promise.all([store.submit(item, now), store.submit(item, now)]),
+    );
+    expect(results).toContainEqual({ ok: true, duplicate: false });
+    expect(results).toContainEqual({ ok: true, duplicate: true });
+    const restarted = createDiscordInboxStorage(db, routingKey);
+    await expect(
+      scope(() =>
+        restarted.submit({ ...item, encryptedPayload: 'v3:' + 'ee'.repeat(16) + ':dead' }, now),
+      ),
+    ).resolves.toEqual({ ok: true, duplicate: true });
+    await expect(
+      scope(() => restarted.submit({ ...item, bodyHash: '00'.repeat(32) }, now)),
+    ).resolves.toEqual({ ok: false, code: 'event_conflict' });
+    await expect(scope(() => restarted.submit(item, now), 'other')).resolves.toEqual({
+      ok: false,
+      code: 'event_conflict',
+    });
+    const rows = await createDiscordInboxModel(db).collection.find().toArray();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ state: 'queued', encryptedPayload: item.encryptedPayload });
+    expect(JSON.stringify(rows)).not.toContain(item.actorId);
+  });
+
+  it('isolates actor and channel limits and respects a live capacity reduction', async () => {
+    const now = new Date();
+    const item = make(now);
+    let applicationLimit = 5;
+    const store = createDiscordInboxStorage(db, routingKey, async () => ({
+      maxPendingPerApplication: applicationLimit,
+      maxPendingPerActor: 1,
+      maxPendingPerChannel: 1,
+    }));
+    const independent = {
+      ...item,
+      actorId: '606',
+      channelId: '707',
+      eventId: '808',
+    };
+    await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+      ok: true,
+      duplicate: false,
+    });
+    await expect(
+      scope(() => store.submit({ ...independent, actorId: item.actorId }, now)),
+    ).resolves.toEqual({ ok: false, code: 'capacity' });
+    await expect(
+      scope(() => store.submit({ ...independent, channelId: item.channelId }, now)),
+    ).resolves.toEqual({ ok: false, code: 'capacity' });
+    await expect(scope(() => store.submit(independent, now))).resolves.toEqual({
+      ok: true,
+      duplicate: false,
+    });
+    applicationLimit = 1;
+    await expect(
+      scope(() =>
+        store.submit({ ...item, actorId: '909', channelId: '1010', eventId: '1111' }, now),
+      ),
+    ).resolves.toEqual({ ok: false, code: 'capacity' });
+  });
+
+  it('accepts a burst within all three quotas and rejects plaintext before persistence', async () => {
+    const now = new Date();
+    const item = make(now);
+    const store = createDiscordInboxStorage(db, routingKey);
+    await expect(
+      scope(() => store.submit({ ...item, encryptedPayload: 'private-token' }, now)),
+    ).rejects.toThrow();
+    const results = await scope(() =>
+      Promise.all(
+        Array.from({ length: 12 }, (_, i) =>
+          store.submit({ ...item, eventId: String(BigInt(item.eventId) + BigInt(i)) }, now),
+        ),
+      ),
+    );
+    expect(results).toEqual(Array.from({ length: 12 }, () => ({ ok: true, duplicate: false })));
+  });
+
+  it.each(['maxPendingPerApplication', 'maxPendingPerActor', 'maxPendingPerChannel'] as const)(
+    'enforces %s under concurrent delivery and reclaims expired slots',
+    async (limit) => {
+      const now = new Date();
+      const item = make(now);
+      const store = createDiscordInboxStorage(db, routingKey, async () => ({ [limit]: 1 }));
+      const second = { ...item, eventId: '123456789012345683' };
+      const results = await scope(() =>
+        Promise.all([store.submit(item, now), store.submit(second, now)]),
+      );
+      expect(results).toContainEqual({ ok: true, duplicate: false });
+      expect(results).toContainEqual({ ok: false, code: 'capacity' });
+      const later = item.expiresAt;
+      await expect(
+        scope(() => store.submit({ ...make(later), eventId: '123456789012345684' }, later)),
+      ).resolves.toEqual({ ok: true, duplicate: false });
+      const row = await createDiscordInboxModel(db).collection.findOne({ state: 'expired' });
+      expect(row).toBeTruthy();
+      expect(row).not.toHaveProperty('encryptedPayload');
+      expect(row).not.toHaveProperty('actorKey');
+      expect(row).not.toHaveProperty('applicationSlot');
+    },
+  );
+});
