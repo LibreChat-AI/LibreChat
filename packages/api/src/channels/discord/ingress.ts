@@ -6,8 +6,8 @@ import type {
 } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import { encryptCredential } from '~/crypto/credentials';
-import { manifestVersion } from './manifest';
 import { createDiscordControl } from './control';
+import { manifestVersion } from './manifest';
 
 export function createDiscordIngressRuntime(deps: {
   readSettings: () => Promise<DiscordChannelConfig>;
@@ -38,7 +38,13 @@ export function createDiscordIngressRuntime(deps: {
             900000,
         );
         if (expiresAt <= now) return 'conflict';
-        const admission = await deps.admission(security, event, event.command === 'confirm' ? undefined : { name: event.command, id: event.commandId, version: manifestVersion });
+        const admission = await deps.admission(
+          security,
+          event,
+          event.command === 'confirm'
+            ? undefined
+            : { name: event.command, id: event.commandId, version: manifestVersion },
+        );
         if (!admission) return 'conflict';
         if (!inbox) {
           const key = deps.credentialKey();
