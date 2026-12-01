@@ -90,13 +90,19 @@ export function scheduleActivity(schedule: TSchedule): EventActivity | null {
 function Automations({
   focus,
   nameOf,
+  pickable,
   canSchedules,
   canEvents,
+  canChangeEvents,
 }: {
   focus?: string;
   nameOf: (agentId: string) => string | undefined;
+  /** Every agent the caller can reach, for a new automation: not only those with one already. */
+  pickable: { id: string; name: string }[];
   canSchedules: boolean;
   canEvents: boolean;
+  /** Whether the caller may change a subscription: switch it, edit it, allow its tools. */
+  canChangeEvents: boolean;
 }) {
   const localize = useLocalize();
   const schedules = useSchedulesQuery({ enabled: canSchedules });
@@ -156,7 +162,7 @@ function Automations({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Create agents={agents.map((id) => ({ id, name: nameOf(id) ?? id }))} />
+        <Create agents={pickable} />
         <Dropdown
           value={agent}
           onChange={setAgent}
@@ -244,8 +250,7 @@ function Automations({
                     agentId={agentId}
                     subscription={subscription}
                     connections={choices}
-                    // The list is the caller's own; the server refuses an edit of an agent they lost.
-                    canWrite={true}
+                    canWrite={canChangeEvents}
                     decided={listed.data?.actors}
                     placeholders={listed.data?.placeholders === true}
                   />
@@ -296,12 +301,22 @@ export default function AutomationsBody() {
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.USE,
   });
+  const canChangeEvents = useHasAccess({
+    permissionType: PermissionTypes.AGENT_EVENTS,
+    permission: Permissions.CREATE,
+  });
   const access = useEventSetupAccess(isAuthenticated);
   const schedules = useSchedulesQuery({ enabled: canSchedules });
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
   const nameOf = (agentId: string) => agents?.[agentId]?.name ?? undefined;
+  const pickable = useMemo(
+    () => Object.entries(agents ?? {}).map(([id, agent]) => ({ id, name: agent?.name || id })),
+    [agents],
+  );
   const asked = params.get('tab');
   const manage = access.data?.manage === true;
+  // Connections are set up by whoever holds the events grants, with or without using events.
+  const setup = canEvents || access.data?.read === true || manage;
   const tab: Tab = isTab(asked) && (asked !== 'all' || manage) ? asked : 'automations';
   const focus = params.get('subscription') ?? undefined;
   const scheduleRuns = useMemo(
@@ -321,7 +336,7 @@ export default function AutomationsBody() {
       <TabsList aria-label={localize('com_ui_automations')} className="flex-wrap">
         <TabsTrigger value="automations">{localize('com_ui_automations')}</TabsTrigger>
         <TabsTrigger value="activity">{localize('com_ui_events_activity')}</TabsTrigger>
-        {canEvents && (
+        {setup && (
           <TabsTrigger value="connections">{localize('com_ui_events_connections')}</TabsTrigger>
         )}
         {manage && (
@@ -332,8 +347,10 @@ export default function AutomationsBody() {
         <Automations
           focus={focus}
           nameOf={nameOf}
+          pickable={pickable}
           canSchedules={canSchedules}
           canEvents={canEvents}
+          canChangeEvents={canChangeEvents}
         />
       </TabsContent>
       <TabsContent value="activity">
@@ -343,7 +360,7 @@ export default function AutomationsBody() {
           <ActivityFeed scope="mine" nameOf={nameOf} enabled={canEvents} extra={scheduleRuns} />
         )}
       </TabsContent>
-      {canEvents && (
+      {setup && (
         <TabsContent value="connections">
           <Setup access={access} hour12={hour12} />
         </TabsContent>

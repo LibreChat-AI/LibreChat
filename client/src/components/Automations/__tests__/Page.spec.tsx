@@ -43,19 +43,30 @@ const mockEvent: EventActivity = {
 };
 
 let mockManage = false;
+let mockRead = true;
 let mockCanEvents = true;
+let mockCanChange = true;
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useClockFormat: () => true,
   useAuthContext: () => ({ isAuthenticated: true }),
-  useHasAccess: ({ permissionType }: { permissionType: string }) =>
-    permissionType === 'AGENT_EVENTS' ? mockCanEvents : true,
+  useHasAccess: ({
+    permissionType,
+    permission,
+  }: {
+    permissionType: string;
+    permission: string;
+  }) => {
+    if (permissionType !== 'AGENT_EVENTS') return true;
+    return permission === 'CREATE' ? mockCanEvents && mockCanChange : mockCanEvents;
+  },
 }));
 jest.mock('~/hooks/Agents/useAgentsMap', () => () => ({
   'agent-1': { name: 'Digest agent' },
   'agent-2': { name: 'Review agent' },
+  'agent-3': { name: 'New agent' },
 }));
 jest.mock('~/data-provider', () => ({
   useSchedulesQuery: () => ({
@@ -76,7 +87,7 @@ jest.mock('~/data-provider/Events', () => ({
     isError: false,
   }),
   useEventSetupAccess: () => ({
-    data: { read: true, manage: mockManage, use: true },
+    data: { read: mockRead, manage: mockManage, use: mockCanEvents },
     isLoading: false,
   }),
   useEventActivity: () => ({ isLoading: false, isError: false, data: { pages: [] } }),
@@ -103,13 +114,21 @@ jest.mock('~/components/SidePanel/Schedules/ScheduleDialog', () => ({
 }));
 jest.mock('~/components/SidePanel/Agents/Events/EventCard', () => ({
   __esModule: true,
-  default: ({ subscription: row }: { subscription: Subscription }) => (
-    <li data-testid="subscription-row">{row.id}</li>
+  default: ({ subscription: row, canWrite }: { subscription: Subscription; canWrite: boolean }) => (
+    <li data-testid="subscription-row" data-can-write={canWrite}>
+      {row.id}
+    </li>
   ),
 }));
 jest.mock('~/components/SidePanel/Agents/Events/EventDialog', () => ({
   __esModule: true,
-  default: () => <div data-testid="event-dialog" />,
+  default: ({ decided, placeholders }: { decided?: string[]; placeholders?: boolean }) => (
+    <div
+      data-testid="event-dialog"
+      data-decided={decided?.join(',')}
+      data-placeholders={placeholders}
+    />
+  ),
 }));
 jest.mock('~/components/Events/Connections', () => () => <div data-testid="connections" />);
 jest.mock('~/components/Events/Sources', () => () => <div />);
@@ -125,7 +144,9 @@ function renderPage(path = '/automations') {
 
 beforeEach(() => {
   mockManage = false;
+  mockRead = true;
   mockCanEvents = true;
+  mockCanChange = true;
 });
 
 describe('Automations', () => {
@@ -168,12 +189,25 @@ describe('Automations', () => {
     ).toBeInTheDocument();
   });
 
-  it('hides the connections where the caller cannot use events', () => {
+  it('shows the connections to whoever holds an events grant, with or without using events', () => {
     mockCanEvents = false;
+    renderPage();
+    expect(screen.getByRole('tab', { name: 'com_ui_events_connections' })).toBeInTheDocument();
+  });
+
+  it('hides the connections from a caller with neither events nor a grant', () => {
+    mockCanEvents = false;
+    mockRead = false;
     renderPage();
     expect(
       screen.queryByRole('tab', { name: 'com_ui_events_connections' }),
     ).not.toBeInTheDocument();
+  });
+
+  it('draws subscriptions read only for a caller who may use events but not change them', () => {
+    mockCanChange = false;
+    renderPage();
+    expect(screen.getByTestId('subscription-row')).toHaveAttribute('data-can-write', 'false');
   });
 
   it('starts a schedule from New automation', async () => {
@@ -191,10 +225,18 @@ describe('Automations', () => {
     await userEvent.click(
       await screen.findByRole('menuitem', { name: 'com_ui_events_provider_github' }),
     );
-    expect(
-      await screen.findByRole('dialog', { name: 'com_ui_automations_pick_agent' }),
-    ).toBeInTheDocument();
+    const picker = await screen.findByRole('dialog', { name: 'com_ui_automations_pick_agent' });
     expect(screen.queryByTestId('event-dialog')).not.toBeInTheDocument();
+
+    /** Any agent the caller can reach, including one with no automation yet. */
+    await userEvent.click(within(picker).getByRole('combobox'));
+    await userEvent.click(await screen.findByRole('option', { name: 'New agent' }));
+    await userEvent.click(within(picker).getByRole('button', { name: 'com_ui_continue' }));
+
+    /** The dialog is held to the actor rules the deployment decides, and fills fields. */
+    const dialog = await screen.findByTestId('event-dialog');
+    expect(dialog).toHaveAttribute('data-decided', 'write');
+    expect(dialog).toHaveAttribute('data-placeholders', 'true');
   });
 });
 

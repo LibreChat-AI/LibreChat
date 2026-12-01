@@ -233,17 +233,24 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
     page: { before?: EventLogCursor; limit: number },
   ): Promise<EventLogEntry[]> {
     const { before } = page;
-    const filter: FilterQuery<EventLogRecord> = {
-      ...('tenant' in scope
+    const scoped: FilterQuery<EventLogRecord> =
+      'tenant' in scope
         ? tenantPartitionFilter('eventLog.list')
         : {
             ...(scope.subscription != null && { subscription: scope.subscription }),
             ...(scope.owner != null && { user: scope.owner }),
-          }),
-      ...(before != null && {
-        $or: [{ at: { $lt: before.at } }, { at: before.at, key: { $lt: before.key } }],
-      }),
-    };
+          };
+    // Joined, never spread together: the tenantless partition is itself an `$or`, which the
+    // cursor's `$or` would otherwise replace, dropping the tenant out of the read.
+    const filter: FilterQuery<EventLogRecord> =
+      before == null
+        ? scoped
+        : {
+            $and: [
+              scoped,
+              { $or: [{ at: { $lt: before.at } }, { at: before.at, key: { $lt: before.key } }] },
+            ],
+          };
     const rows = await Model.find(filter)
       .sort({ at: -1, key: -1 })
       .limit(page.limit)

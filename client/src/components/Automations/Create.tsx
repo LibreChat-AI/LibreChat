@@ -10,10 +10,10 @@ import {
   OGDialogTemplate,
 } from '@librechat/client';
 import type { ConnectionChoice, ConnectionProvider } from 'librechat-data-provider';
+import { useEventConnections, useAllEventSubscriptions } from '~/data-provider/Events';
 import ScheduleDialog from '~/components/SidePanel/Schedules/ScheduleDialog';
 import EventDialog from '~/components/SidePanel/Agents/Events/EventDialog';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
-import { useEventConnections } from '~/data-provider/Events';
 import { useHasAccess, useLocalize } from '~/hooks';
 
 type Trigger = 'schedule' | ConnectionProvider;
@@ -44,6 +44,8 @@ export default function Create({
     permission: Permissions.CREATE,
   });
   const connections = useEventConnections(canSubscribe);
+  /** What the deployment can hold a subscription to: its actor rules and whether it fills fields. */
+  const listed = useAllEventSubscriptions(canSubscribe);
   const [menuOpen, setMenuOpen] = useState(false);
   const [picked, setPicked] = useState<Trigger | null>(null);
   const [agentId, setAgentId] = useState('');
@@ -141,6 +143,8 @@ export default function Create({
         <EventDialog
           agentId={agentId}
           connections={choices}
+          decided={listed.data?.actors}
+          placeholders={listed.data?.placeholders === true}
           onOpenChange={(open) => !open && close()}
           triggerRef={triggerRef}
         />

@@ -326,6 +326,14 @@ describe('list', () => {
     expect(inB.map((entry) => entry.key)).toEqual(['evl_b']);
   });
 
+  it('keeps a tenantless reader in the tenantless partition while it pages', async () => {
+    await seed();
+    await log.decide([pending({ key: 'evl_none', tenantId: null })]);
+    const page = { before: { at: new Date(NOW.getTime() + DAY), key: 'evl_zzz' }, limit: 20 };
+    const listed = await log.list({ tenant: true }, page);
+    expect(listed.map((entry) => entry.key)).toEqual(['evl_none']);
+  });
+
   it("reads every owner's entries for a reader that names none", async () => {
     await seed();
     const listed = await tenantStorage.run({ tenantId: TENANT_A }, () =>
