@@ -152,7 +152,7 @@ import { getGoogleInputTokenLimit } from '~/endpoints/google/llm';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
-import { resolveTurnDeliveryRouting } from './files/delivery';
+import { resolveTurnDeliveryRouting, withOverBudgetFileIds } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
@@ -1749,7 +1749,7 @@ export async function initializeAgent(
     agent.provider = options.provider;
   }
 
-  const deliveryRouting = resolveTurnDeliveryRouting({
+  let deliveryRouting = resolveTurnDeliveryRouting({
     agent: {
       provider: agent.provider,
       endpoint: agent.endpoint,
@@ -2132,11 +2132,9 @@ export async function initializeAgent(
      * the endpoint dropped what it never receives and before any limit reads a route. */
     if (automaticDelivery && contextWindowKnown) {
       budgetCandidates = [...currentFiles, ...(resendFiles ? deferredProvisionFiles : [])];
-      deliveryRouting.overBudgetFileIds = planInlineAttachmentBudget(
-        budgetCandidates,
-        budgetParams,
-      );
-      if (deliveryRouting.overBudgetFileIds.size > 0) {
+      const overBudgetFileIds = planInlineAttachmentBudget(budgetCandidates, budgetParams);
+      deliveryRouting = withOverBudgetFileIds(deliveryRouting, overBudgetFileIds);
+      if (overBudgetFileIds.size > 0) {
         currentFiles = applyTurnDelivery(currentFiles, {
           routing: deliveryRouting,
           consumers: fileConsumers,
@@ -3046,7 +3044,10 @@ export async function initializeAgent(
     );
   }
   if (consumersChanged && automaticDelivery && contextWindowKnown) {
-    deliveryRouting.overBudgetFileIds = planInlineAttachmentBudget(budgetCandidates, budgetParams);
+    deliveryRouting = withOverBudgetFileIds(
+      deliveryRouting,
+      planInlineAttachmentBudget(budgetCandidates, budgetParams),
+    );
   }
   const finalizeAttachments = (files: Array<TFile | undefined> | undefined): IMongoFile[] => {
     const hydrated = toMongoFiles(files);

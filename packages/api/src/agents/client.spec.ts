@@ -13,7 +13,6 @@ import {
   countRetainedToolTokens,
   countFormattedMessageTokens,
   createCachedTokenCounter,
-  countFormattedMessageTokens,
   payloadParser,
   prependQuotes,
   prependFileContext,

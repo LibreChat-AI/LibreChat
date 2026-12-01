@@ -57,6 +57,14 @@ export function resolveTurnDeliveryRouting({
   });
 }
 
+/** Routing is frozen once registered, so a settled attachment budget yields a new registered route. */
+export function withOverBudgetFileIds(
+  routing: TurnDeliveryRouting,
+  overBudgetFileIds: ReadonlySet<string>,
+): TurnDeliveryRouting {
+  return registerRuntimeDeliveryRouting({ ...routing, overBudgetFileIds });
+}
+
 /** What a turn without Run Code reads in place of a spreadsheet stored for Run Code alone. */
 export const getDeferredTextNote = (filename?: string | null): string =>
   `The spreadsheet "${filename ?? 'attachment'}" was stored for Run Code and its contents were not extracted as text. It can only be read with Run Code (code execution). If Run Code is not available in this chat, tell the user to enable it and send the message again.`;
