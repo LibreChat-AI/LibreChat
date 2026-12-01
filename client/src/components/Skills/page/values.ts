@@ -79,14 +79,14 @@ export function toPayload(values: SkillValues, skill?: TSkill): TCreateSkill | T
     category:
       skill && values.category !== base.category ? values.category : values.category || undefined,
   };
-  /* The server reads a submitted body for its own always-apply line and takes a missing one
-     as off, so the switch's value rides along with any body to keep it as shown. */
-  if (sendsBody || values.alwaysApply !== base.alwaysApply) {
-    payload.alwaysApply = values.alwaysApply;
-  }
   if (values.mode !== base.mode) {
     const { name: _name, description: _description, ...rest } = skill?.frontmatter ?? {};
     payload.frontmatter = { ...rest, ...modeFrontmatter(values.mode) };
+  }
+  /* The server reads a submitted body or frontmatter for its own always-apply key and lets
+     it decide the flag, so the switch's value rides along with either to keep it as shown. */
+  if (sendsBody || payload.frontmatter != null || values.alwaysApply !== base.alwaysApply) {
+    payload.alwaysApply = values.alwaysApply;
   }
   return skill == null ? ({ ...payload, body: values.body } as TCreateSkill) : payload;
 }

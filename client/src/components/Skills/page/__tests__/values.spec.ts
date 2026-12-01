@@ -38,6 +38,17 @@ describe('invocation mode', () => {
     expect(payload).toHaveProperty('category', '');
   });
 
+  it('keeps always-apply as shown when only the invocation mode changes', () => {
+    const stored = {
+      ...skill,
+      alwaysApply: false,
+      frontmatter: { ...skill.frontmatter, 'always-apply': true },
+    } as unknown as TSkill;
+    const payload = toPayload({ ...toValues(stored), mode: InvocationMode.manual }, stored);
+    expect(payload).toMatchObject({ alwaysApply: false });
+    expect(payload).not.toHaveProperty('body');
+  });
+
   it('creates with the body and the switch as set', () => {
     const payload = toPayload({ ...toValues(skill), alwaysApply: true });
     expect(payload).toMatchObject({ body: 'b', alwaysApply: true });
