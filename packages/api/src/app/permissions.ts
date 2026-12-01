@@ -1,4 +1,10 @@
-import { logger, getTenantId, tenantStorage, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import {
+  logger,
+  getTenantId,
+  runAsSystem,
+  tenantStorage,
+  SYSTEM_TENANT_ID,
+} from '@librechat/data-schemas';
 import {
   SystemRoles,
   Permissions,
@@ -176,23 +182,43 @@ type RoleSyncAudit =
       getPartitionRole: (roleName: string) => Promise<IRole | null>;
     };
 
+type GetRoleByName = (
+  roleName: string,
+  fieldsToSelect?: string | string[],
+) => Promise<IRole | null>;
+
+/** The role methods `interface` permission seeding reads and writes through. */
+export type InterfacePermissionDeps = {
+  getRoleByName: GetRoleByName;
+  updateAccessPermissions: (
+    roleName: string,
+    permissionsUpdate: RolePermissions,
+    roleData?: IRole | null,
+  ) => Promise<void>;
+} & RoleSyncAudit;
+
+/**
+ * Applies librechat.yaml's `interface` permissions to the base roles. A permission type is
+ * written when the role lacks it or when `interface` sets it explicitly; any other stored value,
+ * such as one an admin changed through the roles routes, is kept (`hasExplicitConfig`). Startup
+ * and the admin config reload both run it, so a file edit lands the same way either way.
+ */
 export async function updateInterfacePermissions(
   params: {
     appConfig: AppConfig;
-    getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
-    updateAccessPermissions: (
-      roleName: string,
-      permissionsUpdate: Partial<Record<PermissionTypes, Record<string, boolean | undefined>>>,
-
-      roleData?: IRole | null,
-    ) => Promise<void>;
     /**
      * Optional tenant ID for scoping role updates to a specific tenant.
      * When provided (and not SYSTEM_TENANT_ID), runs inside `tenantStorage.run({ tenantId })`.
      * When omitted or SYSTEM_TENANT_ID, uses the caller's existing ALS context.
      */
     tenantId?: string;
-  } & RoleSyncAudit,
+    /**
+     * Runs the startup corrections that rewrite a stored value the file does not name (the
+     * `USER` `MCP_SERVERS.CREATE` correction). Defaults to true; a reload passes false so it
+     * keeps every value an admin set that the file leaves alone.
+     */
+    migrate?: boolean;
+  } & InterfacePermissionDeps,
 ): Promise<void> {
   const { tenantId } = params;
   if (tenantId && tenantId !== SYSTEM_TENANT_ID) {
@@ -200,8 +226,14 @@ export async function updateInterfacePermissions(
       updateInterfacePermissions({ ...params, tenantId: undefined }),
     );
   }
-  const { appConfig, getRoleByName, updateAccessPermissions, recordAuditEntry, getPartitionRole } =
-    params;
+  const {
+    appConfig,
+    migrate = true,
+    getRoleByName,
+    getPartitionRole,
+    recordAuditEntry,
+    updateAccessPermissions,
+  } = params;
 
   const loadedInterface = appConfig?.interfaceConfig;
   if (!loadedInterface) {
@@ -884,7 +916,7 @@ export async function updateInterfacePermissions(
      * for all roles. ADMIN should keep CREATE: true, but USER should have CREATE: false
      * unless explicitly configured otherwise in librechat.yaml.
      */
-    if (roleName === SystemRoles.USER) {
+    if (migrate && roleName === SystemRoles.USER) {
       const existingMcpPerms = existingPermissions?.[PermissionTypes.MCP_SERVERS];
       const mcpCreateExplicit =
         typeof interfaceConfig?.mcpServers === 'object' && 'create' in interfaceConfig.mcpServers;
@@ -957,4 +989,72 @@ export async function updateInterfacePermissions(
     webSearchDeniedRoles,
     hasExplicitConfig(interfaceConfig, PermissionTypes.WEB_SEARCH),
   );
+}
+
+/** Sets the given flags of one permission type, each by its own path; rejects when it fails. */
+type SetRolePermissions = (
+  roleName: string,
+  permissionType: string,
+  flags: Record<string, boolean>,
+  options?: { id?: string },
+) => Promise<IRole | null>;
+
+/**
+ * `updateInterfacePermissions` over the deployment's base config as currently loaded, in the
+ * system context startup seeds in, for a caller that reloads librechat.yaml after startup.
+ *
+ * Startup writes through `updateAccessPermissions`, which replaces a role's whole permissions map
+ * with the one it read and logs a failed write instead of rejecting. A reload runs while admins
+ * edit roles, so it writes each flag by its own path instead (`setRolePermissions`): an edit to
+ * another flag between the read and the write is kept, and a write that fails or finds no role
+ * rejects, once every write settled, so the caller can report the reload as failed. It skips the
+ * startup corrections (`migrate: false`), which would rewrite values the file does not name.
+ */
+export function createInterfacePermissionSync(
+  deps: {
+    getRoleByName: GetRoleByName;
+    getAppConfig: (options: { baseOnly: true }) => Promise<AppConfig>;
+    setRolePermissions: SetRolePermissions;
+  } & RoleSyncAudit,
+): () => Promise<void> {
+  const { getAppConfig, setRolePermissions, ...roles } = deps;
+  const updateAccessPermissions: InterfacePermissionDeps['updateAccessPermissions'] = async (
+    roleName,
+    update,
+    role,
+  ) => {
+    const id = role?._id != null ? String(role._id) : undefined;
+    const writes = Object.entries(update).map(async ([type, fields]) => {
+      const flags: Record<string, boolean> = {};
+      for (const [flag, value] of Object.entries(fields ?? {})) {
+        if (value !== undefined) {
+          flags[flag] = value;
+        }
+      }
+      if (Object.keys(flags).length === 0) {
+        return;
+      }
+      if (!(await setRolePermissions(roleName, type, flags, { id }))) {
+        throw new Error(`Role '${roleName}' was not found while applying '${type}'`);
+      }
+    });
+    /** Every write settles before a failure is reported, so none lands after a retry. */
+    const results = await Promise.allSettled(writes);
+    const failed = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (failed) {
+      throw failed.reason;
+    }
+  };
+  return () =>
+    runAsSystem(async () => {
+      const appConfig = await getAppConfig({ baseOnly: true });
+      await updateInterfacePermissions({
+        ...roles,
+        appConfig,
+        migrate: false,
+        updateAccessPermissions,
+      });
+    });
 }
