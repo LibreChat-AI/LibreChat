@@ -121,6 +121,21 @@ describe('useQueuedSave', () => {
     expect(action).toHaveBeenCalledWith('agent_1');
   });
 
+  it('counts an avatar picked while the save waits on its upload', async () => {
+    const { result } = setup();
+    const action = jest.fn();
+    act(() => result.current.queued.queue(action));
+    act(() => result.current.queued.land());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      result.current.methods.setValue('avatar_action' as 'name', 'upload', { shouldDirty: true });
+    });
+    act(() => result.current.queued.run('agent_1'));
+    expect(action).not.toHaveBeenCalled();
+  });
+
   it('runs nothing once dropped, and an edit before queuing does not block a later save', async () => {
     const { result } = setup();
     const first = jest.fn();

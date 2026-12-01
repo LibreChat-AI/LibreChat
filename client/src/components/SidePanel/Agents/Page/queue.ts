@@ -10,8 +10,6 @@ import type { FieldValues, UseFormWatch } from 'react-hook-form';
 export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch<T>) {
   const action = useRef<((agentId: string) => void) | null>(null);
   const edited = useRef(false);
-  /** Set once the save's own response arrives, after which it clears the avatar fields. */
-  const landed = useRef(false);
 
   /** True for the rest of the tick a reset or a landed save runs in: the save writes what it
    *  stored back with `setValue` right then, and those writes are the save's, not edits. */
@@ -25,8 +23,8 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
   }, []);
 
   /* Every update to a named field counts until the action runs, typed or written by a dialog
-     that adds or removes a tool or skill. The save writes back too, and only in two ways: a
-     reset, with what follows it in the same tick, and the avatar fields it clears. */
+     that adds or removes a tool or skill. The save's own write-backs come in quiet ticks: a
+     reset and what follows it, the tick the save lands in, and the avatar it stores later. */
   useEffect(() => {
     const subscription = watch((_values, { name }) => {
       if (action.current == null) {
@@ -36,7 +34,7 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
         hush();
         return;
       }
-      if (quiet.current || (landed.current && name.startsWith('avatar_'))) {
+      if (quiet.current) {
         return;
       }
       edited.current = true;
@@ -47,12 +45,10 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
   const queue = useCallback((next: (agentId: string) => void) => {
     action.current = next;
     edited.current = false;
-    landed.current = false;
   }, []);
 
   /** Called first when the save's response arrives, before it writes anything back. */
   const land = useCallback(() => {
-    landed.current = true;
     /* The save writes what it stored back in the same tick, before it waits on anything. */
     hush();
   }, [hush]);
@@ -74,5 +70,9 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
     [drop],
   );
 
-  return useMemo(() => ({ queue, land, drop, run }), [queue, land, drop, run]);
+  /** For the save's own later write-backs, such as the avatar it stored after an upload:
+   *  what is written in the rest of this tick is not an edit. */
+  const quietly = hush;
+
+  return useMemo(() => ({ queue, land, quietly, drop, run }), [queue, land, quietly, drop, run]);
 }

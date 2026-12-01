@@ -684,6 +684,8 @@ export default function AgentPanel() {
   const uploadAvatarMutation = useUploadAgentAvatarMutation({
     onSuccess: (updatedAgent) => {
       showToast({ message: localize('com_ui_upload_agent_avatar') });
+      /* The stored avatar, written back: not an edit made while a queued save waits. */
+      afterSave.quietly();
 
       setValue('avatar_preview', updatedAgent.avatar?.filepath ?? '', { shouldDirty: false });
       setValue('avatar_file', null, { shouldDirty: false });
@@ -882,6 +884,7 @@ export default function AgentPanel() {
       }
 
       if (avatarActionState === 'reset') {
+        afterSave.quietly();
         setValue('avatar_action', null, { shouldDirty: false });
         setValue('avatar_file', null, { shouldDirty: false });
         setValue('avatar_preview', '', { shouldDirty: false });
