@@ -146,4 +146,49 @@ describe('assistants addTitle content policy', () => {
       type: 'Error',
     });
   });
+
+  it('uses gpt-4o-mini by default instead of deprecated gpt-3.5-turbo', async () => {
+    const create = jest.fn().mockResolvedValue({
+      choices: [{ message: { content: 'Generated Title' } }],
+    });
+    mockInitializeClient.mockResolvedValue({
+      openai: { chat: { completions: { create } } },
+    });
+
+    await addTitle(
+      { user: { id: 'user-1' }, body: {} },
+      { text: 'hello', responseText: 'hi', conversationId: 'conv-default-model' },
+    );
+
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-4o-mini' }));
+  });
+
+  it('respects configured assistants or global titleModel and current_model', async () => {
+    const create = jest.fn().mockResolvedValue({
+      choices: [{ message: { content: 'Configured Title' } }],
+    });
+    mockInitializeClient.mockResolvedValue({
+      openai: { chat: { completions: { create } } },
+    });
+
+    await addTitle(
+      {
+        user: { id: 'user-1' },
+        body: { model: 'gpt-4.1' },
+        config: { endpoints: { assistants: { titleModel: 'gpt-4.1-mini' } } },
+      },
+      { text: 'hello', responseText: 'hi', conversationId: 'conv-endpoint-model' },
+    );
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'gpt-4.1-mini' }));
+
+    await addTitle(
+      {
+        user: { id: 'user-1' },
+        body: { model: 'gpt-4.1' },
+        config: { endpoints: { all: { titleModel: 'current_model' } } },
+      },
+      { text: 'hello', responseText: 'hi', conversationId: 'conv-current-model' },
+    );
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'gpt-4.1' }));
+  });
 });

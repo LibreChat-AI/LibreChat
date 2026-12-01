@@ -6,11 +6,31 @@ const {
   publishFallbackConversationTitle,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
-const { CacheKeys } = require('librechat-data-provider');
+const { CacheKeys, Constants, EModelEndpoint } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
 const initializeClient = require('./initalize');
 const { saveConvo, getConvo } = require('~/models');
 const { resolveConversationTitle } = require('../titlePolicy');
+
+const DEFAULT_TITLE_MODEL = 'gpt-4o-mini';
+
+/**
+ * Resolves the title model from endpoint configuration, falling back to a current small model.
+ * @param {ServerRequest} req
+ * @returns {string}
+ */
+const resolveTitleModel = (req) => {
+  const configured =
+    req?.config?.endpoints?.[EModelEndpoint.assistants]?.titleModel ??
+    req?.config?.endpoints?.all?.titleModel;
+  if (!configured) {
+    return DEFAULT_TITLE_MODEL;
+  }
+  if (configured === Constants.CURRENT_MODEL) {
+    return req?.body?.model || DEFAULT_TITLE_MODEL;
+  }
+  return configured;
+};
 
 /**
  * Generates a conversation title using OpenAI SDK
@@ -18,9 +38,10 @@ const { resolveConversationTitle } = require('../titlePolicy');
  * @param {OpenAI} params.openai - The OpenAI SDK client instance
  * @param {string} params.text - User's message text
  * @param {string} params.responseText - Assistant's response text
+ * @param {string} [params.model] - Model to use for title generation
  * @returns {Promise<string>}
  */
-const generateTitle = async ({ openai, text, responseText }) => {
+const generateTitle = async ({ openai, text, responseText, model = DEFAULT_TITLE_MODEL }) => {
   const titlePrompt = `Please generate a concise title (max 40 characters) for a conversation that starts with:
 User: ${text}
 Assistant: ${responseText}
@@ -28,7 +49,7 @@ Assistant: ${responseText}
 Title:`;
 
   const completion = await openai.chat.completions.create({
-    model: 'gpt-3.5-turbo',
+    model,
     messages: [
       {
         role: 'user',
@@ -66,7 +87,8 @@ const addTitle = async (req, { text, responseText, conversationId }) => {
 
   try {
     const { openai } = await initializeClient({ req });
-    const generatedTitle = await generateTitle({ openai, text, responseText });
+    const model = resolveTitleModel(req);
+    const generatedTitle = await generateTitle({ openai, text, responseText, model });
     const title = resolveConversationTitle(req, generatedTitle);
     if (title == null) {
       return;
