@@ -181,7 +181,7 @@ export function createPlaygroundAuthor(deps: {
       return null;
     const agentSelection = isAgentsEndpoint(endpoint);
     const configuredModel = agentSelection ? preset?.preset?.agent_id : preset?.preset?.model;
-    if (specs?.enforce && configuredModel && configuredModel !== model) return null;
+    if (configuredModel && configuredModel !== model) return null;
     if (agentSelection) {
       if (!(await deps.canUseAgent(req.user))) return null;
       const agent = await deps.getAgentWithVersionCount({ id: model });

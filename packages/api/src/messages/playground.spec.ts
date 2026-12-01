@@ -142,6 +142,17 @@ it('derives identity from configured models or a viewable agent and rejects host
     model: 'model-a',
     sender: 'Trail',
   });
+  const preset = {
+    name: 'hiking',
+    label: 'Hiking',
+    preset: { endpoint: 'openAI', model: 'model-b' },
+  };
+  expect(
+    await author(
+      { ...req, config: { modelSpecs: { enforce: false, list: [preset] } } },
+      { endpoint: 'openAI', model: 'model-a', spec: 'hiking' },
+    ),
+  ).toBeNull();
   expect(await author(req, { endpoint: 'agents', model: 'agent_trail' })).toBeNull();
   sources.checkPermission.mockResolvedValue(true);
   expect(await author(req, { endpoint: 'agents', model: 'agent_trail' })).toEqual({
