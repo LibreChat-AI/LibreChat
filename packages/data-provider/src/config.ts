@@ -4036,6 +4036,14 @@ export const interfaceSchema = z
            *  schedule's owner, so a deployment-wide value only makes sense with
            *  a per-user/per-role config override. */
           projectId: z.string().trim().min(1).optional(),
+          /** Run history in Automations' activity list: runs per page when the client does
+           *  not ask (default 20), and the most one page may hold (default 50). */
+          history: z
+            .object({
+              pageSize: z.number().int().min(1).max(200).optional(),
+              maxPageSize: z.number().int().min(1).max(500).optional(),
+            })
+            .optional(),
         }),
       ])
       .optional(),

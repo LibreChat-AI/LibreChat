@@ -1715,7 +1715,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .find(filter)
       .sort({ firedAt: -1, _id: -1 })
       .limit(page.limit)
-      .select('scheduleId scheduledFor firedAt status error conversationId durationMs')
+      .select('scheduleId scheduledFor firedAt status conversationId durationMs')
       .lean<IScheduleRun[]>();
   }
 

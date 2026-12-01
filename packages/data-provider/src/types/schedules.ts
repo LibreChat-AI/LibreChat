@@ -186,7 +186,9 @@ export type TSchedule = {
 };
 
 /** One fired run in an owner's history across their schedules. */
-export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds'> & { id: string };
+export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'error'> & {
+  id: string;
+};
 
 /** A page of run history, newest first; `next` asks for the page after it. */
 export type TScheduleRunHistory = { runs: TScheduleRunEntry[]; next?: string };

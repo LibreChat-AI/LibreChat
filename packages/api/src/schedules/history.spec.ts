@@ -1,12 +1,9 @@
 import type { Response } from 'express';
 import type { SchedulesHandlersDeps } from './handlers';
 import type { ServerRequest } from '~/types';
-import {
-  RUN_HISTORY_PAGE,
-  decodeRunCursor,
-  encodeRunCursor,
-  createSchedulesHandlers,
-} from './handlers';
+import { decodeRunCursor, encodeRunCursor, createSchedulesHandlers } from './handlers';
+import { DEFAULT_RUN_HISTORY_PAGE } from './types';
+import { runHistoryPage } from './service';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -38,9 +35,13 @@ function request(query: Record<string, string> = {}): ServerRequest {
   } as unknown as ServerRequest;
 }
 
-function handlers(listScheduleRunHistory: jest.Mock) {
+function handlers(
+  listScheduleRunHistory: jest.Mock,
+  history: { pageSize: number; maxPageSize: number } | undefined = DEFAULT_RUN_HISTORY_PAGE,
+) {
   return createSchedulesHandlers({
     methods: { listScheduleRunHistory },
+    getLimits: jest.fn().mockResolvedValue({ history }),
   } as unknown as SchedulesHandlersDeps);
 }
 
@@ -86,7 +87,7 @@ describe('schedule run history', () => {
     await handlers(list).listRunHistory(request({ before }), res);
     expect(list).toHaveBeenCalledWith('user-1', {
       before: { firedAt: new Date('2026-12-01T09:05:00.000Z'), id: ID_B },
-      limit: RUN_HISTORY_PAGE.default,
+      limit: DEFAULT_RUN_HISTORY_PAGE.pageSize,
     });
     expect(captured.body).not.toHaveProperty('next');
   });
@@ -94,7 +95,28 @@ describe('schedule run history', () => {
   it('holds the page size to its maximum', async () => {
     const list = jest.fn().mockResolvedValue([]);
     await handlers(list).listRunHistory(request({ limit: '500' }), respond().res);
-    expect(list).toHaveBeenCalledWith('user-1', { limit: RUN_HISTORY_PAGE.max });
+    expect(list).toHaveBeenCalledWith('user-1', { limit: DEFAULT_RUN_HISTORY_PAGE.maxPageSize });
+  });
+
+  it('reads page sizes from the deployment, and never sends a stored error', async () => {
+    const list = jest
+      .fn()
+      .mockResolvedValue([{ ...row(ID_A, 2), error: 'connect ECONNREFUSED 10.0.0.5:6379' }]);
+    const { res, captured } = respond();
+    await handlers(list, { pageSize: 5, maxPageSize: 8 }).listRunHistory(
+      request({ limit: '30' }),
+      res,
+    );
+    expect(list).toHaveBeenCalledWith('user-1', { limit: 8 });
+    const body = captured.body as { runs: Array<Record<string, unknown>> };
+    expect(body.runs[0]).not.toHaveProperty('error');
+    expect(JSON.stringify(captured.body)).not.toContain('ECONNREFUSED');
+  });
+
+  it('uses the defaults where the limits carry no history', async () => {
+    const list = jest.fn().mockResolvedValue([]);
+    await handlers(list, undefined).listRunHistory(request(), respond().res);
+    expect(list).toHaveBeenCalledWith('user-1', { limit: DEFAULT_RUN_HISTORY_PAGE.pageSize });
   });
 
   it('refuses a cursor this server did not issue, without reading', async () => {
@@ -110,5 +132,18 @@ describe('schedule run history', () => {
     const { res, captured } = respond();
     await handlers(list).listRunHistory(request(), res);
     expect(captured).toEqual({ status: 500, body: { code: 'schedule_runs_unavailable' } });
+  });
+});
+
+describe('runHistoryPage', () => {
+  it('keeps the defaults when nothing is set', () => {
+    expect(runHistoryPage(undefined)).toEqual({ pageSize: 20, maxPageSize: 50 });
+  });
+
+  it('holds a configured page size to the maximum', () => {
+    expect(runHistoryPage({ pageSize: 100, maxPageSize: 30 })).toEqual({
+      pageSize: 30,
+      maxPageSize: 30,
+    });
   });
 });

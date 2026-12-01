@@ -33,8 +33,8 @@ import {
   isValidTimezone,
 } from './cadence';
 import { PreflightError, preflightCode } from '~/agents/authority/preflight';
+import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
 import { RunGrantError } from '~/agents/authority/service';
-import { resolveScheduleProjectId } from './types';
 
 export interface SchedulesHandlersDeps {
   preflightMCP: ScheduleMCPPreflight;
@@ -382,9 +382,6 @@ export interface SchedulesHandlers {
   runScheduleNow: ScheduleHandler;
   listRunHistory: ScheduleHandler;
 }
-
-/** Most runs one history page holds, and how many when the caller does not say. */
-export const RUN_HISTORY_PAGE = { max: 50, default: 20 } as const;
 
 /** A history page's cursor: the last row's fire time and id, opaque to the client. */
 export function encodeRunCursor(run: { firedAt?: Date | null; _id?: unknown }): string | undefined {
@@ -1409,11 +1406,11 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       return;
     }
     const asked = Number(limit);
-    const size =
-      Number.isInteger(asked) && asked > 0
-        ? Math.min(asked, RUN_HISTORY_PAGE.max)
-        : RUN_HISTORY_PAGE.default;
     try {
+      // The page sizes are the deployment's for this caller, as every other schedule limit is.
+      const page = (await deps.getLimits(user)).history ?? DEFAULT_RUN_HISTORY_PAGE;
+      const size =
+        Number.isInteger(asked) && asked > 0 ? Math.min(asked, page.maxPageSize) : page.pageSize;
       const rows = await deps.methods.listScheduleRunHistory(user.id, {
         ...(cursor != null && { before: cursor }),
         limit: size,
@@ -1426,8 +1423,9 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
           scheduleId: run.scheduleId,
           scheduledFor: new Date(run.scheduledFor).toISOString(),
           ...(run.firedAt != null && { firedAt: new Date(run.firedAt).toISOString() }),
+          // A run's stored `error` can hold exception text from a failed enqueue or preflight,
+          // so it is never sent: the status is the code the list shows.
           status: run.status,
-          ...(run.error != null && { error: run.error }),
           ...(run.conversationId != null && { conversationId: run.conversationId }),
           ...(run.durationMs != null && { durationMs: run.durationMs }),
         })),
