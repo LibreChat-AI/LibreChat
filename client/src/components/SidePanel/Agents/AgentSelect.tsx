@@ -146,6 +146,7 @@ function AgentSelect({
         code_environment_ids: fullAgent.code_environment_ids ?? [],
         repositoryInstructions: fullAgent.repositoryInstructions,
         code_workspace_id: fullAgent.code_workspace_id,
+        code_additional_workspace_ids: fullAgent.code_additional_workspace_ids,
         git_identity: fullAgent.git_identity,
         instructionsSource: instructionsPrompt == null ? 'inline' : 'prompt',
         instructionsPrompt,
