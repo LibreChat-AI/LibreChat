@@ -7,13 +7,11 @@ import type {
 import type { HeldToken, StoredHook } from '@librechat/data-schemas';
 import type { HookCheck, Refusal, TokenHooks, TokenStore } from '../provider';
 import type { ListedHook, TokenClient } from './token';
+import type { Listed } from './catalog';
 import { ReconcileStopped } from '../provider';
 import { readTarget } from './token';
 import { entries } from './catalog';
 import { GitHubError } from './app';
-
-/** The prefix every GitHub event type the catalog lists carries. */
-const PREFIX = 'github.';
 
 /**
  * Where a subscription on a token connection needs webhooks: each repository entry of its
@@ -35,9 +33,9 @@ export function targetsOf(filters: Subscription['filters']): string[] {
 export function eventsOf(types: readonly string[]): string[] {
   const events = new Set<string>();
   for (const type of types) {
-    if (!type.startsWith(PREFIX)) continue;
-    const [name] = type.slice(PREFIX.length).split('.');
-    if (name) events.add(name);
+    if (Object.prototype.hasOwnProperty.call(entries, type)) {
+      events.add(entries[type as Listed].event);
+    }
   }
   return [...events];
 }
