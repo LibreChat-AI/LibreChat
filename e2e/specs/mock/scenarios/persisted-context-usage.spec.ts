@@ -154,12 +154,11 @@ test.describe('persisted context usage', () => {
       await expect(lastTurn.getByText('Cache write').locator('../..')).toContainText('50');
       await expect(lastTurn.getByTestId('usage-cost')).toContainText('$0.02');
       await testInfo.attach('message-usage', {
-        body: await page.getByRole('dialog', { name: 'Turn usage' }).screenshot(),
+        body: await page.getByRole('menu', { name: 'Turn usage' }).screenshot(),
         contentType: 'image/png',
       });
       await page.keyboard.press('Escape');
       await expect(lastTurn).toBeHidden();
-      await page.keyboard.press('Escape');
       await expect(menus.last()).toBeFocused();
       await menus.first().click();
       await page.getByTestId('message-usage-button').click();
@@ -168,7 +167,6 @@ test.describe('persisted context usage', () => {
       ).toContainText('100');
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('message-turn-usage')).toBeHidden();
-      await page.keyboard.press('Escape');
       await page.locator('#export-menu-button:visible, #header-menu-button:visible').click();
       await page.getByTestId('conversation-info-menu-item').click();
       const info = page.getByRole('dialog', { name: 'Conversation info' });

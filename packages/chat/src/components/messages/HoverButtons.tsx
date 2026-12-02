@@ -368,24 +368,19 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
         />
       )}
       {canDelete && (
-        <TooltipAnchor
-          description={deleteReason ?? localize('com_ui_delete_message')}
-          render={
-            <ActionButton
-              aria-label={localize('com_ui_delete_message')}
-              aria-description={deleteReason}
-              aria-disabled={deleteReason ? true : undefined}
-              variant="destructive-soft"
-              onClick={() => {
-                if (deleteReason) return;
-                setMenuOpen(false);
-                setConfirmDelete(true);
-              }}
-            >
-              {icons.delete}
-            </ActionButton>
-          }
-        />
+        <ActionButton
+          aria-label={localize('com_ui_delete_message')}
+          aria-description={deleteReason}
+          aria-disabled={deleteReason ? true : undefined}
+          destructive
+          onClick={() => {
+            if (deleteReason) return;
+            setMenuOpen(false);
+            setConfirmDelete(true);
+          }}
+        >
+          {icons.delete}
+        </ActionButton>
       )}
     </Options>
   );
