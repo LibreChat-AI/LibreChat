@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -71,7 +72,8 @@ function Management({
     mutationKey: [MutationKeys.discordGuildDisconnect, principal],
     mutationFn: (guild: DiscordGuildSummary) =>
       dataService.disconnectDiscordGuild(guild.installationId, guild.revision),
-    onError: async () => {
+    onError: async (error) => {
+      if (!axios.isAxiosError(error) || error.response?.status !== 409) return;
       setRemoving(null);
       setConflict(true);
       await refresh();
