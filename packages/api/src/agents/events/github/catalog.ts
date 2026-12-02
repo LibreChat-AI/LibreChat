@@ -300,11 +300,13 @@ function closed(body: Body): Part[] {
   if (typeof pull.merged !== 'boolean') {
     throw new Malformed('pull_request.merged');
   }
+  // A fast reopen can clear closed_at before GitHub snapshots the close delivery.
+  const at = !pull.merged && pull.closed_at === null ? 'updated_at' : 'closed_at';
   return [
     {
       number: id(pull, 'number', 'pull_request.number'),
       actor: actor(body, 'sender', 'sender'),
-      occurredAt: time(pull, 'closed_at', 'pull_request.closed_at'),
+      occurredAt: time(pull, at, `pull_request.${at}`),
       title: line(pull.title, TITLE),
       state: pull.merged ? 'merged' : 'closed',
       url: link(pull.html_url),
