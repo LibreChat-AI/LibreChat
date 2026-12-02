@@ -536,6 +536,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
                 const standing = await authority.standing(
                   {
                     identity: capturedIdentity,
+                    serverName,
                     revision: snapshot.enrollment!.revision,
                     stage,
                     ...(manual && { manual: true }),
