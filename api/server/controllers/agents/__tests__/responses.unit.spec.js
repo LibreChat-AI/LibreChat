@@ -212,6 +212,8 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  collectModelBoundAgentFiles: (...args) =>
+    jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
   createApiModelCallbacks: (...args) =>
     jest.requireActual('@librechat/api').createApiModelCallbacks(...args),
@@ -2267,6 +2269,7 @@ describe('createResponse controller', () => {
         toolRegistry: {},
         edges: [{ source: 'agent-123', target: 'agent-handoff' }],
         dynamicToolContextMap: {
+          agent_temporal_instructions: 'Instruction text with a file-policy-only match',
           execute_code: '  primary safe context',
           ignored_empty: '',
           file_search: 'primary context  ',
