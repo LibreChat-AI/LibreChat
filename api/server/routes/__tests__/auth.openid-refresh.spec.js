@@ -61,6 +61,7 @@ describe('OpenID token reuse from sign-in through refresh', () => {
   let request;
   let app;
   let idp;
+  let closeAuthentication;
 
   beforeAll(async () => {
     Object.assign(process.env, {
@@ -97,6 +98,9 @@ describe('OpenID token reuse from sign-in through refresh', () => {
     mongo = await MongoMemoryServer.create();
     await mongoose.connect(mongo.getUri());
     schemas.createModels(mongoose);
+    const models = require('~/models');
+    closeAuthentication = models.closeAuthentication;
+    await models.initializeAuthentication();
     const user = await mongoose.models.User.create({
       email: EMAIL,
       name: 'Reuse',
@@ -134,6 +138,7 @@ describe('OpenID token reuse from sign-in through refresh', () => {
   }, 180000);
 
   afterAll(async () => {
+    await closeAuthentication?.();
     await mongoose?.disconnect();
     await mongo?.stop();
     process.env = savedEnv;

@@ -3,7 +3,7 @@ import {
   CREDENTIAL_RETIREMENT_INCOMPLETE_CODE,
   TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE,
 } from 'librechat-data-provider';
-import type { AuthMethod, TwoFactorEnrollmentUpdate } from '@librechat/data-schemas';
+import type { AuthMethod, SessionRecord, TwoFactorEnrollmentUpdate } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
   TwoFactorConfigReader,
@@ -32,8 +32,8 @@ import {
   readTwoFactorConfig,
 } from './twoFactor';
 import { getAuthorizingCredential } from './gates';
-import { getRefreshGraceMs } from './localRefresh';
 import { sanitizeUserForResponse } from './user';
+import { getRefreshGraceMs } from './rotation';
 import { clearCloudFrontCookies } from '~/cdn';
 
 type LoginChallengeBody = { tempToken?: string; token?: string; backupCode?: string };
@@ -488,10 +488,7 @@ export function createEnrollmentControllers(
 }
 
 /** The refresh session the confirming tab holds, rotated rather than replaced. */
-export interface RotatableSession {
-  _id: { toString(): string };
-  expiration: Date;
-}
+export type RotatableSession = SessionRecord;
 
 export interface OptInConfirmationDependencies
   extends Pick<

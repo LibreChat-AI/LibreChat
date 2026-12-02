@@ -2809,6 +2809,7 @@ describe('refreshController – LibreChat path', () => {
       { lean: false, graceMs: 60_000 },
     );
     expect(generateRefreshToken).not.toHaveBeenCalled();
+    expect(setAuthTokens).not.toHaveBeenCalled();
     expect(deleteSession).toHaveBeenCalledWith({ sessionId: 'session-id' });
     expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
     expect(clearCloudFrontCookies).toHaveBeenCalledWith(res, {

@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
-import type { ISession, IUser } from '@librechat/data-schemas';
+import type { IUser } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import { createLocalRefreshHandler } from './localRefresh';
 import { createLogoutUser } from './logout';
@@ -50,22 +50,14 @@ async function createUser(): Promise<string> {
   return String(user._id);
 }
 
-/** `AuthService.setAuthTokens` as production wires it: a session it is handed gets rotated. */
-async function setAuthTokens(_userId: string, res: Response, session: ISession | null) {
-  if (session) {
-    res.cookie('refreshToken', await methods.generateRefreshToken(session));
-  }
-  return 'set-auth-tokens-access-token';
-}
-
 function createDeps(overrides: Partial<Deps> = {}): Deps {
   return {
     userProjection: '-password -__v -totpSecret -backupCodes -federatedTokens',
     getUserById: (userId, projection) => methods.getUserById(userId, projection),
     findSession: (query, options) => methods.findSession(query, options),
-    generateRefreshToken: (session) => methods.generateRefreshToken(session as ISession),
+    generateRefreshToken: methods.generateRefreshToken,
     generateToken: (user, expiresIn) => methods.generateToken(user as IUser, expiresIn),
-    setAuthTokens,
+    setAuthTokens: jest.fn().mockRejectedValue(new Error('Unexpected CI refresh shortcut')),
     setCloudFrontAuthCookies: jest.fn(),
     deleteSession: (query) => methods.deleteSession(query),
     deleteAllUserSessions: (query) => methods.deleteAllUserSessions(query),
@@ -250,8 +242,9 @@ describe('local refresh shared by several tabs', () => {
     const deps = createDeps();
     const first = await refresh(deps, initial);
     const logout = createLogoutUser({
-      findSession: (query, options) => methods.findSession(query, options),
-      deleteSession: (query) => methods.deleteSession(query),
+      findSession: methods.findSession,
+      deleteSession: methods.deleteSession,
+      logger: { error: jest.fn(), debug: jest.fn() },
     });
 
     const result = await logout({ user: { _id: userId } }, initial);
@@ -267,7 +260,7 @@ describe('local refresh shared by several tabs', () => {
     const deps = createDeps({
       generateRefreshToken: async (session) => {
         await methods.deleteAllUserSessions({ userId });
-        return methods.generateRefreshToken(session as ISession);
+        return methods.generateRefreshToken(session);
       },
     });
 

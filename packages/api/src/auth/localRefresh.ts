@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from 'librechat-data-provider';
 import { hashToken, REFRESH_TOKEN_ROTATED, DEFAULT_SESSION_EXPIRY } from '@librechat/data-schemas';
-import type { ISession, OIDCTokens } from '@librechat/data-schemas';
+import type { SessionRecord, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { TwoFactorConfigReader, TokenIssuance, TwoFactorAccount } from './twoFactor';
 import {
@@ -14,23 +14,12 @@ import {
   readTwoFactorConfig,
 } from './twoFactor';
 import { clearSessionHintCookie, setLocalSessionCookies } from '~/oauth/csrf';
+import { getRefreshGraceMs } from './rotation';
 import { math } from '~/utils/math';
 
+export { getRefreshGraceMs };
+
 const EXPIRED_REFRESH_MESSAGE = 'Refresh token expired or not found for this user';
-
-/**
- * Default of `REFRESH_TOKEN_GRACE_MS`, how long a refresh may still present the token that a
- * rotation replaced. Tabs share one refresh cookie, so one tab can send it while another tab's
- * refresh is replacing it. The window only has to outlast such a request, like the OpenID
- * refresh-token bridge's `OPENID_REFRESH_BRIDGE_GRACE_MS`.
- */
-const DEFAULT_ROTATION_GRACE_MS = 60_000;
-
-/** The `REFRESH_TOKEN_GRACE_MS` window, read per call like `SESSION_EXPIRY`. */
-export const getRefreshGraceMs = (): number =>
-  math(process.env.REFRESH_TOKEN_GRACE_MS, DEFAULT_ROTATION_GRACE_MS);
-
-type UserIdentifier = string | { toString(): string };
 
 type RefreshUser = Pick<
   TwoFactorAccount,
@@ -44,9 +33,6 @@ type RefreshUser = Pick<
   | 'credentialsChangedAt'
 >;
 
-type RefreshSession = Pick<ISession, 'expiration' | 'previousRefreshTokens' | 'authMethod'> & {
-  _id: UserIdentifier;
-};
 type SessionDeletionResult = { deletedCount?: number };
 type AuthResponseSource = TwoFactorAccount & { __v?: number; federatedTokens?: OIDCTokens };
 
@@ -57,9 +43,9 @@ interface LocalRefreshDependencies {
   findSession: (
     query: { userId: string; refreshToken: string },
     options: { lean: false; graceMs: number },
-  ) => Promise<RefreshSession | null>;
+  ) => Promise<SessionRecord | null>;
   /** Rotates a found session; rejects with `REFRESH_TOKEN_ROTATED` if another refresh did first. */
-  generateRefreshToken: (session: RefreshSession) => Promise<string>;
+  generateRefreshToken: (session: SessionRecord) => Promise<string>;
   generateToken: (user: RefreshUser, expiresIn: number) => Promise<string>;
   /** Issues the tokens of a new session, which only the CI shortcut uses. */
   setAuthTokens: (userId: string, res: Response, session: null, req: Request) => Promise<string>;
@@ -138,7 +124,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
   const mintAccessToken = (user: RefreshUser) =>
     deps.generateToken(user, math(process.env.SESSION_EXPIRY, DEFAULT_SESSION_EXPIRY));
 
-  const isReplaced = async (session: RefreshSession, refreshToken: string) => {
+  const isReplaced = async (session: SessionRecord, refreshToken: string) => {
     const replaced = session.previousRefreshTokens;
     if (!replaced?.length) {
       return false;
@@ -156,7 +142,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
    */
   const rotate = async (
     userId: string,
-    session: RefreshSession,
+    session: SessionRecord,
     refreshToken: string,
   ): Promise<{ refreshToken?: string } | null> => {
     if (!(await isReplaced(session, refreshToken))) {

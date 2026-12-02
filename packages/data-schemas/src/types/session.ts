@@ -18,6 +18,16 @@ export interface ISession extends Document {
   authMethod?: AuthMethod;
 }
 
+export interface SessionRecord {
+  _id: string;
+  user: string;
+  refreshTokenHash: string;
+  previousRefreshTokens?: ReplacedRefreshToken[];
+  expiration: Date;
+  tenantId?: string;
+  authMethod?: AuthMethod;
+}
+
 export interface CreateSessionOptions {
   expiration?: Date;
   /** Duration in milliseconds for session expiry. Default: 7 days */
@@ -38,6 +48,7 @@ export interface SessionSearchParams {
 }
 
 export interface SessionQueryOptions {
+  /** Compatibility option; results are always plain records. */
   lean?: boolean;
   /**
    * Also match a refresh token that a rotation replaced at most this many milliseconds ago. Tabs
@@ -57,7 +68,7 @@ export interface DeleteAllSessionsOptions {
 }
 
 export interface SessionResult {
-  session: Partial<ISession>;
+  session: SessionRecord;
   refreshToken: string;
 }
 

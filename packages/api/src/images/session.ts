@@ -1,5 +1,5 @@
 import { DEFAULT_REFRESH_TOKEN_EXPIRY, runAsSystem } from '@librechat/data-schemas';
-import type { ISession, AuthMethod, DeleteSessionParams } from '@librechat/data-schemas';
+import type { SessionMethods } from '@librechat/data-schemas';
 import { math } from '~/utils/math';
 
 export interface OpenIdSessionParams {
@@ -9,14 +9,7 @@ export interface OpenIdSessionParams {
   previousRefreshToken?: string;
 }
 
-export interface OpenIdSessionDeps {
-  upsertSession: (
-    userId: string,
-    refreshToken: string,
-    options: { expiration: Date; tenantId?: string; authMethod?: AuthMethod },
-  ) => Promise<ISession>;
-  deleteSession: (params: DeleteSessionParams) => Promise<{ deletedCount?: number }>;
-}
+export type OpenIdSessionDeps = Pick<SessionMethods, 'upsertSession' | 'deleteSession'>;
 
 /** Every Session this writes comes from an OpenID login or its refresh-token rotation, so it
  *  records `authMethod: 'openid'` itself; each rotation upserts a new Session doc. */
