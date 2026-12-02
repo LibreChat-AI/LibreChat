@@ -925,34 +925,22 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
           .lean<CatalogRecord[]>();
       }
 
-      // Partition into disjoint index-backed sets so both plain files (originalName: null / '')
-      // and originalName-bearing files (partial originalName index) paginate via bounded IXSCAN
-      // without scanning across partitions or running blocking sorts.
-      const [hasEmptyOriginalName, hasLegacyImageGen] = await Promise.all([
-        File.exists({ ...facetsMatch, originalName: '' }),
-        context && context !== FileContext.image_generation
-          ? Promise.resolve(null)
-          : File.exists({
-              ...facetsMatch,
-              context: FileContext.image_generation,
-              originalName: { $in: [null, ''] },
-            }),
-      ]);
-
-      const excludeLegacyImageGen = hasLegacyImageGen
-        ? [{ context: { $ne: FileContext.image_generation } }]
-        : [];
+      // Start all disjoint index-backed partitions in parallel with zero serial probes:
+      // plain files (originalName: null / '') use the compound filename index, originalName-bearing
+      // files use the partial originalName index, and legacy prefix-only image_generation files
+      // match only the narrow image_generation subset.
+      const excludeLegacyImageGen = { context: { $ne: FileContext.image_generation } };
       const filenameCursorClause = decoded ? [buildCursorPredicate(decoded)] : [];
 
       const fetchPlainNull =
-        context === FileContext.image_generation && hasLegacyImageGen
+        context === FileContext.image_generation
           ? Promise.resolve<CatalogRecord[]>([])
           : File.find({
               $and: [
                 ownerBase,
                 ...filterClauses,
                 { originalName: null },
-                ...excludeLegacyImageGen,
+                excludeLegacyImageGen,
                 ...filenameCursorClause,
               ],
             })
@@ -962,14 +950,14 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
               .lean<CatalogRecord[]>();
 
       const fetchPlainEmpty =
-        !hasEmptyOriginalName || (context === FileContext.image_generation && hasLegacyImageGen)
+        context === FileContext.image_generation
           ? Promise.resolve<CatalogRecord[]>([])
           : File.find({
               $and: [
                 ownerBase,
                 ...filterClauses,
                 { originalName: '' },
-                ...excludeLegacyImageGen,
+                excludeLegacyImageGen,
                 ...filenameCursorClause,
               ],
             })
@@ -998,11 +986,9 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
             .limit(limit + 1)
             .lean<CatalogRecord[]>();
 
-      const fetchLegacyImageGen = async (): Promise<
-        Array<CatalogRecord & { _sortName?: string | null }>
-      > => {
-        if (!hasLegacyImageGen) {
-          return [];
+      const fetchLegacyImageGen = (() => {
+        if (context && context !== FileContext.image_generation) {
+          return Promise.resolve<Array<CatalogRecord & { _sortName?: string | null }>>([]);
         }
         const aggOwnerBase: Record<string, unknown> = {
           ...ownerBase,
@@ -1029,13 +1015,13 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
           { $project: { text: 0 } },
         );
         return File.aggregate<CatalogRecord & { _sortName?: string | null }>(pipeline);
-      };
+      })();
 
       const [plainNullRows, plainEmptyRows, origRows, legacyRows] = await Promise.all([
         fetchPlainNull,
         fetchPlainEmpty,
         fetchOriginalName,
-        fetchLegacyImageGen(),
+        fetchLegacyImageGen,
       ]);
 
       if (plainEmptyRows.length === 0 && origRows.length === 0 && legacyRows.length === 0) {

@@ -573,7 +573,10 @@ function registerTopologySuite(mode: 'standalone' | 'replica-set') {
           cursor = page.nextCursor!;
         }
         const decoded = decodeFileCursor(cursor!, { sortBy, sortOrder });
-        const partitionClauses = sortBy === 'filename' ? [{ originalName: null }] : [];
+        const partitionClauses =
+          sortBy === 'filename'
+            ? [{ originalName: null }, { context: { $ne: FileContext.image_generation } }]
+            : [];
         const explain = (await File.find({
           $and: [
             { user, tenantId: null, trashedAt: null },
@@ -682,6 +685,7 @@ function registerTopologySuite(mode: 'standalone' | 'replica-set') {
         $and: [
           { user: genUser, tenantId: null, trashedAt: null },
           { originalName: null },
+          { context: { $ne: FileContext.image_generation } },
           buildCursorPredicate(decodedGen),
         ],
       })
