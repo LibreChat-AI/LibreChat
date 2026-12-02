@@ -54,7 +54,7 @@ export interface DiscordBindingStatus {
   assignedToThisAgent: boolean;
 }
 
-export type DiscordCommandName = 'link' | 'status';
+export type DiscordCommandName = 'link' | 'status' | 'ask';
 export interface DiscordCommandOwnership {
   id: string;
   definition: string;

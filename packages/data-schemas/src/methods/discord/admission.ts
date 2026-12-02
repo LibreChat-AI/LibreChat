@@ -1,3 +1,4 @@
+import type { DiscordCommandName } from 'librechat-data-provider';
 import { createApplicationModel } from '~/models/discord/application';
 import { createBindingModel } from '~/models/discord/binding';
 import { createGuildModel } from '~/models/discord/guild';
@@ -17,7 +18,7 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
   return async (
     app: DiscordApplicationAuthority,
     event: { applicationId: string; guildId: string; channelId: string },
-    command?: { name: 'link' | 'status'; id?: string; version: number },
+    command?: { name: DiscordCommandName; id?: string; version: number },
   ): Promise<{
     installationId: string;
     installationOwner: string;
