@@ -2877,7 +2877,12 @@ export async function createRun({
     const toolInstructions = joinInstructionMap(agent.toolContextMap);
     const dynamicToolInstructions = joinInstructionMap(agent.dynamicToolContextMap);
 
-    const systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    let systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    if (!isSubagent && grantExecution?.instructions != null) {
+      systemContent = systemContent
+        ? `${systemContent}\n${grantExecution.instructions}`
+        : grantExecution.instructions;
+    }
 
     let additionalInstructions = [dynamicToolInstructions, agent.additional_instructions ?? '']
       .join('\n')

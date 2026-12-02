@@ -104,6 +104,8 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   readonly coversTools: boolean;
   /** What a run under this subject says in the subject's words. Absent, in plain ones. */
   readonly wording?: PolicyWording;
+  /** Trusted model instructions supplied by the subject for this turn. */
+  readonly instructions?: string;
   /** Whether the grant asks the owner about any tool, so this run may pause. */
   readonly mayAsk: boolean;
   /** Whether the owner approves each use of this tool, by the name the run calls it. */
@@ -261,6 +263,8 @@ export interface RunGrantExecutionOptions {
   approvedToolCalls?: readonly string[];
   /** Attached for the completion turn of work a run sent to the background. */
   completion?: boolean;
+  /** Trusted model instructions supplied by the subject for this turn. */
+  instructions?: string;
   /**
    * What this delivery runs without. Read by `attach` alone, which keeps it for the request
    * whether or not the subject holds a grant.
@@ -467,6 +471,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       grantsTool: allows,
       coversTools: deps.coversTools === true,
       ...(deps.wording && { wording: deps.wording }),
+      ...(options.instructions != null && { instructions: options.instructions }),
       mayAsk: asking.size > 0 || askingAny.size > 0,
       asksAbout: (agentId: string, toolKey: string) =>
         asking.get(agentId)?.has(toolKey) === true || askingAny.has(toolKey),
