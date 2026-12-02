@@ -132,3 +132,23 @@ it('normalizes nullable Discord v10 fields across real-shaped command listings w
     planCommand('link', '123', remoteCommands.parse([{ ...listing[0], nsfw: true }]), initial, 10),
   ).toEqual({ action: 'conflict' });
 });
+
+it('adds ask to the prior manifest and keeps both owned command IDs', () => {
+  const commands = [command, { ...desired('status'), id: '101', application_id: '123' }];
+  const prior = {
+    ...initial,
+    version: 1,
+    owned: { ...initial.owned, status: { id: '101', definition: fingerprint(commands[1]) } },
+  };
+  for (const name of ['link', 'status'] as const) {
+    expect(planCommand(name, '123', commands, prior, 10)).toMatchObject({
+      action: 'adopt',
+      command: { id: prior.owned[name]?.id },
+    });
+  }
+  expect(planCommand('ask', '123', commands, prior, 10)).toEqual({ action: 'missing' });
+  expect(desired('ask').options).toMatchObject([
+    { name: 'prompt', type: 3, required: true },
+    { name: 'public', type: 5 },
+  ]);
+});
