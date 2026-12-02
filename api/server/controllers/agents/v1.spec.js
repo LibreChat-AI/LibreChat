@@ -4767,6 +4767,101 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(refreshS3Url).toHaveBeenCalledTimes(25);
     });
 
+    describe('avatarRefresh limits', () => {
+      const createS3Agents = async (count) => {
+        const created = [];
+        for (let i = 0; i < count; i++) {
+          created.push(
+            await Agent.create({
+              id: `agent_${nanoid(12)}`,
+              name: `Agent ${i}`,
+              description: `Agent ${i} description`,
+              provider: 'openai',
+              model: 'gpt-4',
+              author: userA,
+              avatar: { source: FileSources.s3, filepath: `path${i}.jpg` },
+              versions: [
+                {
+                  name: `Agent ${i}`,
+                  description: `Agent ${i} description`,
+                  provider: 'openai',
+                  model: 'gpt-4',
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+              ],
+            }),
+          );
+        }
+        findAccessibleResources.mockResolvedValue(created.map((agent) => agent._id));
+        findPubliclyAccessibleResources.mockResolvedValue([]);
+        return created;
+      };
+
+      /** Signs after a macrotask, so the signings in flight at once are one batch's. */
+      const trackSignings = () => {
+        const state = { inFlight: 0, peak: 0 };
+        refreshS3Url.mockImplementation(async (avatar) => {
+          state.inFlight++;
+          state.peak = Math.max(state.peak, state.inFlight);
+          await new Promise((resolve) => setImmediate(resolve));
+          state.inFlight--;
+          return avatar.filepath.replace('.jpg', '-new.jpg');
+        });
+        return state;
+      };
+
+      const listAgents = async (config) => {
+        const mockReq = { user: { id: userA.toString(), role: 'USER' }, query: {}, config };
+        const mockRes = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+        await getListAgentsHandler(mockReq, mockRes);
+        return mockRes;
+      };
+
+      test('applies the limits set under endpoints.agents.avatarRefresh', async () => {
+        await createS3Agents(3);
+        const signings = trackSignings();
+
+        const res = await listAgents({
+          endpoints: {
+            agents: {
+              avatarRefresh: {
+                maxAgents: 2,
+                batchSize: 1,
+                coverageTtlMs: 2 * 60 * 60 * 1000,
+                coverageLimit: 2,
+              },
+            },
+          },
+        });
+
+        expect(res.json).toHaveBeenCalled();
+        expect(refreshS3Url).toHaveBeenCalledTimes(2);
+        /* A two hour window signs again any URL that expires within four. */
+        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 4 * 60 * 60);
+        expect(signings.peak).toBe(1);
+        const [, entry, ttl] = mockCache.set.mock.calls[0];
+        expect(Object.keys(entry.coveredIds)).toHaveLength(2);
+        expect(ttl).toBeGreaterThan(2 * 60 * 60 * 1000 - 10_000);
+        expect(ttl).toBeLessThanOrEqual(2 * 60 * 60 * 1000);
+      });
+
+      test('keeps the limits the refresh ran under when none are configured', async () => {
+        await createS3Agents(25);
+        const signings = trackSignings();
+
+        await listAgents({ endpoints: { agents: {} } });
+
+        expect(refreshS3Url).toHaveBeenCalledTimes(25);
+        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600);
+        expect(signings.peak).toBe(20);
+        const [, entry, ttl] = mockCache.set.mock.calls[0];
+        expect(Object.keys(entry.coveredIds)).toHaveLength(25);
+        expect(ttl).toBeGreaterThan(30 * 60 * 1000 - 10_000);
+        expect(ttl).toBeLessThanOrEqual(30 * 60 * 1000);
+      });
+    });
+
     test('should skip agents without id or author', async () => {
       mockCache.get.mockResolvedValue(false);
 
