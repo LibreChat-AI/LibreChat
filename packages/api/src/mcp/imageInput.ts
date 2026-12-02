@@ -57,8 +57,14 @@ function declaresOwnMimeTypes(fileConfig: TFileConfig, endpoint: string): boolea
  * never counts, so a text-only model behind a custom endpoint keeps receiving no image input.
  * Assistants endpoints are always excluded because they submit only text tool outputs.
  */
+type ImageInputConfigRequest = {
+  config?: {
+    fileConfig?: TFileConfig;
+  };
+};
+
 export function resolveMCPImageInputMimeTypes(
-  req: Pick<ServerRequest, 'config'> | undefined,
+  req: ImageInputConfigRequest | undefined,
   ...endpoints: Array<string | undefined>
 ): string[] {
   const fileConfig = req?.config?.fileConfig;
