@@ -15,15 +15,27 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
   const message = jest.fn();
   const job = jest.fn();
   const stop = jest.fn();
+  const resume = jest.fn();
   const generation = createDiscordAskGeneration({
     dispatch: jest.fn(),
     job,
+    resume,
     message,
     stop,
   });
   beforeEach(() => {
     jest.resetAllMocks();
     job.mockResolvedValue({ status: 'complete', createdAt: 20, metadata: { userId: 'owner' } });
+  });
+  it('immediately hands off a generation-fenced pending MCP sign-in', async () => {
+    job.mockResolvedValue({ status: 'running', createdAt: 20, metadata: { userId: 'owner' } });
+    resume.mockResolvedValue({
+      pendingOAuthPrompts: [{ authURL: 'private', serverName: 'hidden' }],
+    });
+    expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toEqual({
+      content: 'Needs your input in LibreChat: <' + url + '>',
+    });
+    expect(resume).toHaveBeenCalledWith('stream', 20);
   });
   it.each([
     ['text only', [{ type: 'text', text: 'final' }], 'final'],
@@ -86,7 +98,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       conversationId: envelope.run.conversationId,
       responseMessageId: 'reply',
     }));
-    const host = createDiscordAskGeneration({ dispatch, job, message, stop });
+    const host = createDiscordAskGeneration({ dispatch, job, message, stop, resume });
     const event: AdmittedInteraction = {
       applicationId: '123',
       eventId: '456',

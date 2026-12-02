@@ -382,18 +382,20 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
 /** Resolve a globally unique Discord app without accepting a tenant from the webhook. */
 export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
   const model = createApplicationModel(db);
-  const apps = createDiscordApplicationStorage(db);
   return async (id: string): Promise<DiscordApplicationAuthority | null> => {
     const row = await runAsSystem(() =>
       model
         .findOne({ _id: channelSnowflakeSchema.parse(id), pendingUntil: { $exists: false } })
-        .select('tenantId')
+        .select('tenantId publicKey revision generation createdBy botUserId')
         .read('primary')
         .lean()
         .exec(),
     );
     if (!row) return null;
-    const app = await tenantStorage.run({ tenantId: row.tenantId }, () => apps.read(id));
+    const owner = await tenantStorage.run({ tenantId: row.tenantId }, () =>
+      active(db, row.createdBy, row.tenantId),
+    );
+    const app = owner ? metadata(row) : null;
     return app
       ? {
           tenantId: row.tenantId,
