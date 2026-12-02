@@ -455,12 +455,7 @@ function Setup({
   }
   return (
     <div className="flex flex-col gap-4">
-      <Panel>
-        <Connections access={access.data} />
-      </Panel>
-      <Panel>
-        <Sources access={access.data} />
-      </Panel>
+      <Connections access={access.data} webhooks={<Sources access={access.data} />} />
       <Panel>
         <Letters access={access.data} hour12={hour12} />
       </Panel>

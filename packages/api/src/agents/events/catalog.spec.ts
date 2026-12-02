@@ -2,7 +2,7 @@ import { AGENT_EVENT_TYPES, isAgentEventType } from 'librechat-data-provider';
 import type { AgentEventType } from 'librechat-data-provider';
 import type { Actor, Occurrence, Outcome, Repo } from './catalog';
 import type { Payload } from './fixtures.helper';
-import type { PullRequest } from './item';
+import type { Numbered } from './item';
 import {
   set,
   user,
@@ -14,6 +14,8 @@ import {
   INSTALLATION_ID,
   suitePullRequest,
   pullRequestClosed,
+  issueReopened,
+  issueOpened,
   issueCommentCreated,
   checkSuiteCompleted,
   reviewCommentCreated,
@@ -35,6 +37,8 @@ const fixtures: Record<Type, () => Payload> = {
   'github.issue_comment.created': issueCommentCreated,
   'github.check_suite.completed': checkSuiteCompleted,
   'github.pull_request.closed': pullRequestClosed,
+  'github.issues.opened': issueOpened,
+  'github.issues.reopened': issueReopened,
 };
 
 function read(type: Type, body: unknown = fixtures[type]()): Outcome {
@@ -42,16 +46,16 @@ function read(type: Type, body: unknown = fixtures[type]()): Outcome {
 }
 
 /**
- * An event about a pull request, which every GitHub event in the catalog is: it always names
- * the repository and the account that caused it.
+ * An event about a pull request or an issue, which every GitHub event in the catalog is: it
+ * always names the repository and the account that caused it.
  */
-type Pull = Occurrence & { item: PullRequest; actor: Actor; repo: Repo };
+type Pull = Occurrence & { item: Numbered; actor: Actor; repo: Repo };
 
 function pulls(occurrences: Occurrence[]): Pull[] {
   const about = (occurrence: Occurrence): occurrence is Pull =>
     'number' in occurrence.item && occurrence.actor != null && occurrence.repo != null;
   if (!occurrences.every(about)) {
-    throw new Error('expected every event to be about a pull request');
+    throw new Error('expected every event to be about a pull request or an issue');
   }
   return occurrences;
 }
@@ -102,6 +106,8 @@ describe('catalog', () => {
       'github.issue_comment.created',
       'github.check_suite.completed',
       'github.pull_request.closed',
+      'github.issues.opened',
+      'github.issues.reopened',
       'webhook.received',
       'linear.issue.create',
       'linear.issue.update',
@@ -241,6 +247,39 @@ describe('normalize', () => {
       });
     });
 
+    it("reads an opened issue as an issue, with its author's relation to the repository", () => {
+      const [event] = events('github.issues.opened');
+      expect(event).toEqual({
+        ...shared,
+        type: 'github.issues.opened',
+        item: { provider: 'github', kind: 'issue', repo: REPOSITORY_ID, number: 57 },
+        actor: { id: 5001, login: 'example-author', bot: false, association: 'contributor' },
+        occurredAt: Date.UTC(2026, 10, 21, 8, 0, 0),
+        title: 'The widget loader gives up too early',
+        url: `${HOME}/issues/57`,
+        text: 'It stops after one try when the network is slow.',
+        labels: LABELS,
+      });
+      expect(itemKey(event.item)).toBe(`github:issue:${REPOSITORY_ID}#57`);
+    });
+
+    it("dates a reopened issue by its update and leaves the author's relation off another account", () => {
+      const event = only('github.issues.reopened');
+      expect(event.item).toEqual({
+        provider: 'github',
+        kind: 'issue',
+        repo: REPOSITORY_ID,
+        number: 57,
+      });
+      expect(event.actor).toEqual({ id: 5004, login: 'example-maintainer', bot: false });
+      expect(event.occurredAt).toBe(Date.UTC(2026, 10, 21, 9, 30, 0));
+    });
+
+    it('leaves out an issues event that names a pull request', () => {
+      const body = set(issueOpened(), 'issue.pull_request', { url: `${HOME}/pull/57` });
+      expect(read('github.issues.opened', body)).toEqual(ignored('item'));
+    });
+
     it('reads a pull request closed without merging', () => {
       const body = set(pullRequestClosed(), 'pull_request.merged', false);
       expect(only('github.pull_request.closed', body).state).toBe('closed');
@@ -254,7 +293,7 @@ describe('normalize', () => {
   });
 
   describe('a delivery that is not an event', () => {
-    it.each([['ping'], ['push'], ['issues'], ['check_run'], ['__proto__'], ['constructor'], ['']])(
+    it.each([['ping'], ['push'], ['check_run'], ['__proto__'], ['constructor'], ['']])(
       'ignores the unlisted event %p',
       (event) => {
         expect(normalize('github', event, reviewSubmitted())).toEqual(ignored('event'));
@@ -687,7 +726,7 @@ describe('normalize', () => {
     });
 
     it('ships with a 2,000 character excerpt and ten events for a check suite', () => {
-      expect(LIMITS).toEqual({ excerpt: 2000, fanout: 10 });
+      expect(LIMITS).toEqual({ excerpt: 2000, linearSessionPrompt: 8192, fanout: 10 });
     });
 
     it('reads a time with an offset and a fraction', () => {

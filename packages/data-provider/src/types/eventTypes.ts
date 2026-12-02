@@ -31,6 +31,8 @@ export const AGENT_EVENT_TYPES = [
   'github.issue_comment.created',
   'github.check_suite.completed',
   'github.pull_request.closed',
+  'github.issues.opened',
+  'github.issues.reopened',
   WEBHOOK_EVENT_TYPE,
   'linear.issue.create',
   'linear.issue.update',

@@ -1,7 +1,7 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
-import { Constants } from '@librechat/agents';
+import { Run, Constants } from '@librechat/agents';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   Permissions,
@@ -53,6 +53,7 @@ import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
 import { keySubject } from '~/apiKeys/grants';
 import { createSafeUser } from '~/utils/env';
+import { createRun } from '~/agents/run';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const NOW = 1_800_000_000_000;
@@ -1346,10 +1347,13 @@ describe("a subscription's runs on record", () => {
     }
 
     /** A delivery about a pull request's review comment, started and on record. */
-    async function delivered(subscription: Subscription) {
+    async function delivered(
+      subscription: Subscription,
+      target: { item: string; thread?: string } = TARGET,
+    ) {
       const req = delivery(subscription.id);
       Object.assign(req.body?.agentTrigger as object, {
-        detail: { item: { key: TARGET.item }, thread: TARGET.thread, title: 'Not a target' },
+        detail: { item: { key: target.item }, thread: target.thread, title: 'Untrusted title' },
       });
       jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: Date.now() });
       const input = inputFor(req);
@@ -1381,6 +1385,51 @@ describe("a subscription's runs on record", () => {
       });
       const { req, input } = await delivered(subscription);
       expect((await reply(subscription, req))?.reply).toEqual(TARGET);
+      const grant = grantExecution(input.context);
+      expect(grant?.instructions).toContain('a reply in the GitHub pull request review thread');
+      expect(grant?.instructions).not.toContain('Untrusted title');
+
+      const create = jest.spyOn(Run, 'create');
+      jest.replaceProperty(process, 'env', { ...process.env, OPENAI_API_KEY: 'fixture-key' });
+      await createRun({
+        signal: new AbortController().signal,
+        grantExecution: grant,
+        agents: [
+          {
+            id: AGENT,
+            name: 'Triage',
+            description: null,
+            created_at: 0,
+            avatar: null,
+            provider: 'openAI',
+            model: 'gpt-4o',
+            model_parameters: {
+              model: 'gpt-4o',
+              temperature: null,
+              maxContextTokens: null,
+              max_context_tokens: null,
+              max_output_tokens: null,
+              top_p: null,
+              frequency_penalty: null,
+              presence_penalty: null,
+            },
+            instructions: 'Keep the answer concise.',
+          },
+        ],
+      });
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          graphConfig: expect.objectContaining({
+            agents: [
+              expect.objectContaining({
+                instructions: expect.stringContaining(
+                  'Keep the answer concise.\nLibreChat will post your final answer as a reply in the GitHub',
+                ),
+              }),
+            ],
+          }),
+        }),
+      );
       await settled(input);
       await sent;
       expect(post).toHaveBeenCalledTimes(1);
@@ -1408,9 +1457,87 @@ describe("a subscription's runs on record", () => {
       const subscription = await made();
       const { req, input } = await delivered(subscription);
       expect((await reply(subscription, req))?.reply).toBeUndefined();
+      expect(grantExecution(input.context)?.instructions).toBeUndefined();
       await settled(input);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(post).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['github', 'github:pr:7001#42', true, 'a comment on the GitHub pull request'],
+      ['github', 'github:issue:7001#57', true, 'a comment on the GitHub issue'],
+      [
+        'linear',
+        'linear:issue:00000000-0000-4000-8000-000000000001',
+        true,
+        'a comment on the Linear issue',
+      ],
+      [
+        'linear',
+        'linear:session:00000000-0000-4000-8000-000000000001',
+        false,
+        'a response in the Linear agent session',
+      ],
+    ] as const)(
+      'describes the destination saved for %s %s',
+      async (provider, item, explicit, destination) => {
+        replying(undefined, !explicit);
+        let connection = connectionId;
+        if (provider === 'linear') {
+          const bound = await connections.bind({
+            provider,
+            installation: '00000000-0000-4000-8000-000000000002',
+            account: { id: 'example-workspace', name: 'Example' },
+            createdBy: OWNER,
+          });
+          if (!bound.ok) throw new Error('Linear connection was not bound');
+          connection = bound.value.id;
+        }
+        const subscription = await subscriptions.create(OWNER, {
+          ...draft,
+          connection,
+          events:
+            provider === 'github'
+              ? draft.events
+              : ['linear.agent_session.created', 'linear.issue.create'],
+          ...(explicit && { after: [{ kind: 'reply' }] }),
+        });
+        const { input } = await delivered(subscription, { item });
+        expect(grantExecution(input.context)?.instructions).toContain(destination);
+      },
+    );
+
+    it('uses the original reply destination when resuming without the original request payload', async () => {
+      replying();
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        after: [{ kind: 'reply' }],
+      });
+      const { req, input } = await delivered(subscription);
+      const conversationId = String(req.body?.conversationId);
+      await host.settle({
+        executionContext: input.executionContext,
+        jobCreatedAt: createdAt(req),
+        status: 'requires_action',
+      });
+      await subscriptions.update(subscription.id, OWNER, { after: [] });
+      const resumed = { user: { id: OWNER }, body: { agent_id: AGENT, conversationId } };
+      const next = inputFor(
+        resumed,
+        restoreExecutionContext(resumed, {
+          userId: OWNER,
+          agent_id: AGENT,
+          trigger: input.executionContext!.source as SavedRun['trigger'],
+        }),
+      );
+      await place(next);
+      expect(grantExecution(next.context)?.instructions).toBe(
+        grantExecution(input.context)?.instructions,
+      );
+      expect(grantExecution(next.context)?.instructions).toContain(
+        'a reply in the GitHub pull request review thread',
+      );
     });
 
     it('tells an item that waits on an answer that a delivery over the cap will not run', async () => {

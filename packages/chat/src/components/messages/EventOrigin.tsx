@@ -20,6 +20,8 @@ const LABELS: Readonly<Record<string, string>> = {
   'github.issue_comment.created': 'com_ui_events_origin_comment',
   'github.check_suite.completed': 'com_ui_events_origin_checks',
   'github.pull_request.closed': 'com_ui_events_origin_closed',
+  'github.issues.opened': 'com_ui_events_origin_issue_opened',
+  'github.issues.reopened': 'com_ui_events_origin_issue_reopened',
 };
 
 type EventMessage = Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'> &

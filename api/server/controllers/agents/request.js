@@ -80,6 +80,7 @@ const {
   describeCreatedTurn,
 
   admitTurnTitle,
+  settleStoppedTurn,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -3011,6 +3012,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
               reconciliationError,
             );
           }
+          await settleStoppedTurn(settleTriggeredRun, req, {
+            aborted: job.abortController.signal.aborted,
+            current: () => GenerationJobManager.getJob(streamId),
+            conversationId,
+            jobCreatedAt,
+          });
           /** This controller lost terminal persistence ownership, so it cannot
            * prove the winning Stop/replacement has written the unfinished
            * response yet. Keep the conversation fence closed; a HITL resume

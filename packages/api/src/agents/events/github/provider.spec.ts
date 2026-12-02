@@ -7,6 +7,8 @@ import {
   set,
   reviewSubmitted,
   pullRequestClosed,
+  issueReopened,
+  issueOpened,
   issueCommentCreated,
   checkSuiteCompleted,
   reviewCommentCreated,
@@ -27,6 +29,8 @@ const fixtures: Record<Type, () => Payload> = {
   'github.issue_comment.created': issueCommentCreated,
   'github.check_suite.completed': checkSuiteCompleted,
   'github.pull_request.closed': pullRequestClosed,
+  'github.issues.opened': issueOpened,
+  'github.issues.reopened': issueReopened,
 };
 
 function sign(body: Uint8Array, secret = SECRET): string {

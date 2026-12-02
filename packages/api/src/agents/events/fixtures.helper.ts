@@ -259,6 +259,40 @@ export function pullRequestClosed(): Payload {
   };
 }
 
+/** An issue as GitHub sends it in an `issues` event: no `pull_request` member. */
+export function issue(number = 57): Payload {
+  return {
+    url: `${API}/repos/example-org/widgets/issues/${number}`,
+    html_url: `${HOST}/example-org/widgets/issues/${number}`,
+    id: 990000 + number,
+    node_id: `I_${number}`,
+    number,
+    title: 'The widget loader gives up too early',
+    user: user(),
+    state: 'open',
+    locked: false,
+    body: 'It stops after one try when the network is slow.',
+    created_at: '2026-11-21T08:00:00Z',
+    updated_at: '2026-11-21T09:30:00Z',
+    closed_at: null,
+    author_association: 'CONTRIBUTOR',
+    labels: LABELS.map((name, index) => tag(name, 7100 + index)),
+  };
+}
+
+/** `X-GitHub-Event: issues`, action `opened`, by the issue's own author. */
+export function issueOpened(): Payload {
+  return { ...envelope('opened', user()), issue: issue() };
+}
+
+/** `X-GitHub-Event: issues`, action `reopened`, by a maintainer rather than the author. */
+export function issueReopened(): Payload {
+  return {
+    ...envelope('reopened', user('example-maintainer', 5004)),
+    issue: { ...issue(), state: 'open' },
+  };
+}
+
 /** Sets `path` (dot-separated, numbers index arrays) in place; `undefined` deletes the key. */
 export function set(body: Payload, path: string, value: Json | undefined): Payload {
   const keys = path.split('.');
