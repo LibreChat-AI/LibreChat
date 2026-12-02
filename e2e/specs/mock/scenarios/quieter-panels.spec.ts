@@ -146,6 +146,16 @@ test.describe('quieter management panels', () => {
       };
 
       await expect(panel.getByTestId('schedule-card')).toHaveCount(count);
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 1024, height: 320 });
+      const main = page.getByRole('main');
+      await main.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await expect(quota).toBeInViewport();
+      await expect(newAutomation(page)).toBeInViewport();
+      if (viewport != null) await page.setViewportSize(viewport);
+
       await filter.fill(schedule.name);
       await expect(panel.getByTestId('schedule-card')).toHaveCount(1);
       await expect(panel.getByText('1 result found', { exact: true })).toBeAttached();

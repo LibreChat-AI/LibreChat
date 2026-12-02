@@ -117,6 +117,14 @@ test.describe('automations', () => {
     const subscriptionRow = agent.locator(`[data-subscription="${subscription.id}"]`);
     await expect(subscriptionRow.locator('[data-step="source"]')).toContainText('GitHub');
 
+    // The name filter still narrows both kinds in the restyled toolbar.
+    const filter = page.getByRole('textbox', { name: 'Filter by name...' });
+    await filter.fill(schedule.name);
+    await expect(scheduleRow).toBeVisible();
+    await expect(subscriptionRow).toHaveCount(0);
+    await filter.clear();
+    await expect(subscriptionRow).toBeVisible();
+
     /** A subscription's step opens its dialog on that step. */
     await subscriptionRow.locator('[data-step="conditions"]').click();
     const edit = page.getByRole('dialog', { name: 'Edit event subscription' });
@@ -137,6 +145,10 @@ test.describe('automations', () => {
     const entries = page.getByTestId('event-activity-entry').filter({ hasText: staged.agent.name });
     await expect(entries.filter({ hasText: 'Scheduled run' })).toHaveCount(2);
     await expect(entries.filter({ hasText: 'A pull request review is submitted' })).toHaveCount(1);
+
+    await page.goto('/automations?trigger=schedule');
+    await expect(scheduleRow).toBeVisible();
+    await expect(subscriptionRow).toHaveCount(0);
 
     /** The old Events address still lands here. */
     await page.goto('/events?tab=activity');
