@@ -1,5 +1,7 @@
-import { logger } from '@librechat/data-schemas';
-import { getRefreshGraceMs } from './localRefresh';
+import type { SessionMethods } from '@librechat/data-schemas';
+import type { SafeErrorMetadata } from '../utils/errors';
+import { getSafeErrorMetadata } from '../utils/errors';
+import { getRefreshGraceMs } from './rotation';
 
 type UserIdentifier = string | { toString(): string };
 
@@ -13,12 +15,11 @@ export interface LogoutResult {
   message: string;
 }
 
-interface LogoutDependencies {
-  findSession: (
-    query: { userId: string; refreshToken?: string },
-    options: { lean: true; graceMs: number },
-  ) => Promise<{ _id: UserIdentifier } | null>;
-  deleteSession: (query: { sessionId: string }) => Promise<unknown>;
+interface LogoutDependencies extends Pick<SessionMethods, 'findSession' | 'deleteSession'> {
+  logger: {
+    error(message: string, metadata: SafeErrorMetadata): void;
+    debug(message: string, metadata: SafeErrorMetadata): void;
+  };
 }
 
 /**
@@ -32,15 +33,15 @@ export function createLogoutUser(
   return async (req, refreshToken) => {
     try {
       const session = await deps.findSession(
-        { userId: req.user._id.toString(), refreshToken },
+        { userId: String(req.user._id), refreshToken },
         { lean: true, graceMs: getRefreshGraceMs() },
       );
 
       if (session) {
         try {
-          await deps.deleteSession({ sessionId: session._id.toString() });
+          await deps.deleteSession({ sessionId: session._id });
         } catch (error) {
-          logger.error('[logoutUser] Failed to delete session.', error);
+          deps.logger.error('[logoutUser] Failed to delete session.', getSafeErrorMetadata(error));
           return { status: 500, message: 'Failed to delete session.' };
         }
       }
@@ -48,13 +49,13 @@ export function createLogoutUser(
       try {
         req.session?.destroy();
       } catch (error) {
-        logger.debug('[logoutUser] Failed to destroy session.', error);
+        deps.logger.debug('[logoutUser] Failed to destroy session.', getSafeErrorMetadata(error));
       }
 
       return { status: 200, message: 'Logout successful' };
     } catch (error) {
-      logger.error('[logoutUser] Failed to log out.', error);
-      return { status: 500, message: 'Logout failed' };
+      deps.logger.error('[logoutUser] Failed to log out.', getSafeErrorMetadata(error));
+      return { status: 500, message: 'Failed to logout.' };
     }
   };
 }

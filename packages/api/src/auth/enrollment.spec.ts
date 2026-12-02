@@ -3,7 +3,6 @@ import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
-import type { ISession } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { StoredTwoFactorAccount, TwoFactorEnrollmentRequest } from './twoFactor';
 import type { EnrollmentControllerDependencies } from './enrollment';
@@ -254,12 +253,8 @@ describe('cancel2FASetup', () => {
   it('ends the session when the browser presents a token another tab just replaced', async () => {
     const { controllers } = createHarness();
     const userId = await seedUser();
-    const browser = await seedSession(userId);
-    const session = await methods.findSession(
-      { userId, refreshToken: browser.refreshToken },
-      { lean: false },
-    );
-    await methods.generateRefreshToken(session as ISession);
+    const browser = await methods.createSession(userId);
+    await methods.generateRefreshToken(Object.freeze(browser.session));
 
     await cancel(controllers, { userId, refreshToken: browser.refreshToken });
 
