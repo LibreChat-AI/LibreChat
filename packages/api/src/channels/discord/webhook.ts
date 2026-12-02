@@ -128,7 +128,6 @@ export function createDiscordWebhookClient(deps: {
     void response.body?.cancel().catch(() => {});
     if (
       response.status === 404 &&
-      reply &&
       input.ackDeadline &&
       now() < input.ackDeadline.getTime() &&
       input.ackDeadline.getTime() < latest
