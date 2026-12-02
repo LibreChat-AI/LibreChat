@@ -3014,6 +3014,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           }
           await settleStoppedTurn(settleTriggeredRun, req, {
             aborted: job.abortController.signal.aborted,
+            current: () => GenerationJobManager.getJob(streamId),
             conversationId,
             jobCreatedAt,
           });

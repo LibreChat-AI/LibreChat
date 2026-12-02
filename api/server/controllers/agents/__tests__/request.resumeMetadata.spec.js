@@ -5910,6 +5910,8 @@ describe('ResumableAgentController resume metadata', () => {
     ['settles an event run that Stop ended', true],
     ['leaves a replaced generation for its winner', false],
   ])('when Stop or a replacement wins terminal ownership, it %s', (_name, stopped) => {
+    // Either winner aborts the turn's signal, as the real manager does: only the job left
+    // behind tells a Stop (this generation, aborted) from a replacement (a newer one).
     it('records the outcome only for a stopped generation', async () => {
       const settleTriggeredRun = require('~/server/services/Events/settle');
       settleTriggeredRun.mockClear();
@@ -5922,7 +5924,10 @@ describe('ResumableAgentController resume metadata', () => {
         emitter: { on: jest.fn() },
       });
       mockGenerationJobManager.claimTerminalJob.mockImplementation(async () => {
-        if (stopped) abortController.abort();
+        abortController.abort();
+        mockGenerationJobManager.getJob.mockResolvedValue(
+          stopped ? { createdAt: 1000, status: 'aborted' } : { createdAt: 2000, status: 'running' },
+        );
         return null;
       });
       const userMessage = {
