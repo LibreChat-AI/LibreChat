@@ -22,6 +22,7 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
   ): Promise<{
     installationId: string;
     installationOwner: string;
+    askAgentId?: string;
     applicationOwner: string;
     installationRevision: string;
     bindingRevision: string | null;
@@ -122,6 +123,12 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
         .read('primary'),
     ]);
     if (!installation || !application) return null;
-    return live ? { ...result, bindingRevision: grant.current.token } : result;
+    return live
+      ? {
+          ...result,
+          bindingRevision: grant.current.token,
+          ...(command?.name === 'ask' && { askAgentId: grant.current.agentId }),
+        }
+      : result;
   };
 }

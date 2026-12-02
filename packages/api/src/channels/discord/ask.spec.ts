@@ -1,4 +1,9 @@
-import { discordAskAnswer, discordAskTurn, parseDiscordAskOptions } from './ask';
+import {
+  applyDiscordAskMemoryPolicy,
+  discordAskAnswer,
+  discordAskTurn,
+  parseDiscordAskOptions,
+} from './ask';
 
 describe('fresh Discord agent conversations', () => {
   const key = Buffer.alloc(32, 1);
@@ -53,17 +58,67 @@ describe('signed ask options', () => {
 
 describe('Discord answer projection', () => {
   const continuation = new URL('https://chat.example.test/c/385e4782-1725-4e79-a81d-dbdfd80cb3a6');
+  it.each(['tool approval', 'interactive question'])(
+    'publishes only the link for a pending %s',
+    (detail) => {
+      expect(discordAskAnswer(detail, continuation, 'input')).toEqual({
+        content: 'Needs your input in LibreChat: <' + continuation.href + '>',
+      });
+    },
+  );
   it('escapes mentions and keeps a short answer in the original response', () => {
     expect(discordAskAnswer('Hello @everyone', continuation, false)).toEqual({
       content: 'Hello @\u200beveryone',
     });
+  });
+  it('compares the Markdown attachment size in UTF-8 bytes at the signed limit', () => {
+    const text = '🌘'.repeat(1200);
+    const bytes = Buffer.byteLength(text);
+    expect(discordAskAnswer(text, continuation, false, bytes).attachment).toBe(text);
+    const over = discordAskAnswer(text, continuation, false, bytes - 1);
+    expect(over.attachment).toBeUndefined();
+    expect(over.content).toContain('Full answer in LibreChat: <' + continuation.href + '>');
+    expect(over.content.length).toBeLessThanOrEqual(2000);
   });
   it('splits a long answer into a bounded preview and a complete attachment including at the cutoff', () => {
     const answer = '🌘'.repeat(2500);
     const result = discordAskAnswer(answer, continuation, true);
     expect(result.attachment).toBe(answer);
     expect(result.content.length).toBeLessThanOrEqual(2000);
-    expect(result.content).toContain(continuation.href);
+    expect(result.content).toContain('Continuing in LibreChat: <' + continuation.href + '>');
     expect(result.content).not.toContain('�');
   });
+});
+
+describe('Discord request-local memory policy', () => {
+  it('requires a verified trigger and reapplies the opt-out on a trusted resumed job', () => {
+    const req = {
+      _isAgentTrigger: false,
+      user: { personalization: { memories: true } },
+      body: { agentTrigger: { event: { type: 'discord.ask', source: { type: 'discord' } } } },
+    };
+    applyDiscordAskMemoryPolicy(req);
+    expect(req.user.personalization.memories).toBe(true);
+    applyDiscordAskMemoryPolicy(req, {
+      delivery: { event: { id: 'opaque', type: 'discord.ask', occurredAt: 1 } },
+    });
+    expect(req.user.personalization.memories).toBe(false);
+  });
+  it.each([false, true])(
+    'disables personal memory for public=%s without changing stored preferences',
+    (visible) => {
+      const user = { personalization: { memories: true } };
+      const req = {
+        _isAgentTrigger: true,
+        user,
+        body: {
+          public: visible,
+          agentTrigger: { event: { type: 'discord.ask', source: { type: 'discord' } } },
+        },
+      };
+      applyDiscordAskMemoryPolicy(req);
+      expect(req.user.personalization.memories).toBe(false);
+      expect(user.personalization.memories).toBe(true);
+    },
+  );
 });

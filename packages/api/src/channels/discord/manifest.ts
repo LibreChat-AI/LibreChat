@@ -89,10 +89,24 @@ export function desired(name: CommandName): Definition {
     integration_types: [0],
   });
 }
+const option = z
+  .object({
+    type: z.number(),
+    name: z.string(),
+    description: z.string(),
+    required: z.boolean().default(false),
+    autocomplete: z.boolean().default(false),
+    name_localizations: z.record(z.string(), z.string()).nullable().default(null),
+    description_localizations: z.record(z.string(), z.string()).nullable().default(null),
+  })
+  .strict();
 export function fingerprint(value: Definition): string {
-  return createHash('sha256')
-    .update(JSON.stringify(definition.parse(value)))
-    .digest('hex');
+  const parsed = definition.parse(value);
+  parsed.options = parsed.options.map((value) => {
+    const normalized = option.safeParse(value);
+    return normalized.success ? normalized.data : value;
+  });
+  return createHash('sha256').update(JSON.stringify(parsed)).digest('hex');
 }
 export function verifiedCommand(
   value: unknown,

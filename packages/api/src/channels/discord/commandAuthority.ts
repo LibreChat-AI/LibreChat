@@ -3,6 +3,7 @@ import type {
   createDiscordApplicationLookup,
   createDiscordAdmissionLookup,
   createDiscordBindingStorage,
+  createDiscordConsentStorage,
 } from '@librechat/data-schemas';
 import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
 import { manifestVersion } from './manifest';
@@ -60,5 +61,29 @@ export function createDiscordCommandAuthority(deps: {
         registrationGeneration: current.registrationGeneration,
       },
     };
+  };
+}
+
+export function createDiscordAskOwner(
+  deps: Parameters<typeof createDiscordCommandAuthority>[0] & {
+    consent: Pick<ReturnType<typeof createDiscordConsentStorage>, 'actor'>;
+    canUse: (userId: string, agentId: string) => Promise<boolean>;
+  },
+): (
+  event: AdmittedInteraction,
+  admitted?: DiscordConsentAuthority | null,
+) => Promise<{ userId: string; revision: string; agentId: string } | null> {
+  const resolve = createDiscordCommandAuthority(deps);
+  return async (event, admitted) => {
+    const authority = admitted === undefined ? await resolve(event) : admitted;
+    if (!authority) return null;
+    const link = await deps.consent.actor(authority.destination);
+    if (
+      link?.state !== 'active' ||
+      !link.userId ||
+      !(await deps.canUse(link.userId, authority.agentId))
+    )
+      return null;
+    return { userId: link.userId, revision: link.revision, agentId: authority.agentId };
   };
 }
