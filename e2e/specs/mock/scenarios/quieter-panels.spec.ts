@@ -183,9 +183,11 @@ test.describe('quieter management panels', () => {
       await expect(menu).toBeFocused();
       await menu.press('Enter');
       await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
-      await expect(page.getByRole('dialog', { name: 'Edit schedule' })).toBeVisible();
-      await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: 'Edit schedule' })).toBeHidden();
+      // Editing opens the schedule's page, and its back control returns to the list.
+      await expect(page.getByRole('form', { name: 'Edit schedule' })).toBeVisible();
+      await expect(page).toHaveURL(/[?&]schedule=/);
+      await page.getByRole('button', { name: 'Back to automations' }).click();
+      await expect(page.getByRole('form', { name: 'Edit schedule' })).toBeHidden();
 
       await page.reload();
       await openAutomations(page);

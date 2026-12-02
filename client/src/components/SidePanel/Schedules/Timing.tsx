@@ -161,6 +161,7 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
                   control={control}
                   render={({ field }) => (
                     <MinutePicker
+                      portal={portal}
                       minute={field.value}
                       onChange={field.onChange}
                       label={localize('com_ui_schedule_minute')}
@@ -171,6 +172,7 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
                 />
               ) : (
                 <TimePicker
+                  portal={portal}
                   hour={hour}
                   minute={minute}
                   /* One control, so one change: setting hour and minute through separate

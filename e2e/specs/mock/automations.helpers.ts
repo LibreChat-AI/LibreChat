@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
+import { openAgentBuilder } from './agents.helpers';
 
 /**
  * Schedules are managed on the Automations page, which retired the Schedules side panel. Opens it
@@ -27,9 +28,25 @@ export function newAutomation(page: Page): Locator {
   return page.getByTestId('automations-new');
 }
 
-/** Opens a new schedule's dialog through New automation, as the Schedules panel's + used to. */
+/** Opens a new schedule's page through New automation; resolves to its form. */
 export async function startSchedule(page: Page): Promise<Locator> {
   await newAutomation(page).click();
+  await page.getByRole('menuitem', { name: 'Schedule', exact: true }).click();
+  const form = page.getByRole('form', { name: 'New schedule' });
+  await expect(form).toBeVisible();
+  return form;
+}
+
+/**
+ * Opens a new schedule's dialog from an agent's builder, the one place the dialog is still used:
+ * the builder is too narrow for the page. Resolves to the dialog.
+ */
+export async function startAgentSchedule(page: Page, agentName: string): Promise<Locator> {
+  const builder = await openAgentBuilder(page);
+  await builder.getByRole('combobox', { name: 'Agent', exact: true }).click();
+  await page.getByRole('option', { name: agentName }).click();
+  await expect(builder.getByLabel('Agent name')).toHaveValue(agentName);
+  await page.getByTestId('agent-automations').getByTestId('automations-new').click();
   await page.getByRole('menuitem', { name: 'Schedule', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'New schedule' });
   await expect(dialog).toBeVisible();

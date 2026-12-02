@@ -28,6 +28,11 @@ interface ScheduleCardProps {
    * step opens the dialog that changes it.
    */
   pipeline?: boolean;
+  /**
+   * Where there is room for the schedule's page, such as the Automations page, editing opens it
+   * through this instead of the dialog, which stays for the narrow agent builder.
+   */
+  onEdit?: (schedule: TSchedule) => void;
 }
 
 /**
@@ -155,6 +160,7 @@ export default function ScheduleCard({
   projectName,
   consentEnabled,
   pipeline = false,
+  onEdit,
 }: ScheduleCardProps) {
   const localize = useLocalize();
   const navigate = useNavigate();
@@ -224,11 +230,12 @@ export default function ScheduleCard({
               label: localize('com_ui_edit'),
               onClick: () => {
                 chipRef.current = null;
-                setEditOpen(true);
+                if (onEdit) onEdit(schedule);
+                else setEditOpen(true);
               },
               icon: <Pencil className="icon-sm text-text-primary me-2" aria-hidden="true" />,
-              ariaHasPopup: 'dialog' as const,
-              hideOnClick: false,
+              ariaHasPopup: onEdit ? undefined : ('dialog' as const),
+              hideOnClick: onEdit != null,
               ref: editButtonRef,
               render: (props) => <button {...props} />,
             },
@@ -244,7 +251,7 @@ export default function ScheduleCard({
           ]
         : []),
     ],
-    [localize, runNow, running, canInspectConsent, canWrite],
+    [localize, runNow, running, canInspectConsent, canWrite, onEdit, schedule],
   );
 
   const lastRunConvoId = schedule.lastRun?.conversationId;
@@ -343,6 +350,7 @@ export default function ScheduleCard({
                   ? (step, chip) => {
                       chipRef.current = chip;
                       if (step === 'tools' && canInspectConsent) setConsentOpen(true);
+                      else if (canWrite && onEdit) onEdit(schedule);
                       else if (canWrite) setEditOpen(true);
                     }
                   : undefined
