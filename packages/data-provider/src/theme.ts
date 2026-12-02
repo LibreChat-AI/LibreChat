@@ -593,10 +593,20 @@ export const formatSessionHint = ({ expires, owner }: SessionHint): string => `$
 
 const sessionHintPattern = new RegExp(`(?:^|;\\s*)${SESSION_HINT_COOKIE}=([^;]*)`);
 
-/** The decoded session hint value in a `document.cookie` string, or `undefined` when absent. */
+/**
+ * The decoded session hint value in a `document.cookie` string, or `undefined` when it is absent
+ * or its percent-encoding is malformed.
+ */
 export function readSessionHint(cookie: string): string | undefined {
   const value = sessionHintPattern.exec(cookie)?.[1];
-  return value ? decodeURIComponent(value) : undefined;
+  if (!value) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Reads a decoded session hint value, or `undefined` when it is malformed. */

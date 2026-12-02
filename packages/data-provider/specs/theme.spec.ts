@@ -153,4 +153,8 @@ describe('session hint', () => {
     expect(readSessionHint('my_session_hint=1~x; theme=dark')).toBeUndefined();
     expect(readSessionHint('')).toBeUndefined();
   });
+
+  it('reads a malformed percent-encoding as no hint instead of throwing', () => {
+    expect(readSessionHint('session_hint=%E0%A4%A; theme=dark')).toBeUndefined();
+  });
 });

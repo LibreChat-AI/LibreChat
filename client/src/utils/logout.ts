@@ -1,4 +1,4 @@
-import { readSessionHint } from 'librechat-data-provider';
+import { getClientLimit, readSessionHint } from 'librechat-data-provider';
 
 /**
  * Records that a logout did not reach the server. The refresh cookie is httpOnly, so only the
@@ -53,33 +53,43 @@ export const isLogoutPending = (): boolean => {
   }
 };
 
-/** How long a sign-in waits for a logout retry that is still in flight. */
-export const LOGOUT_RETRY_WAIT_MS = 3000;
-
 let retry: { done: Promise<void>; controller: AbortController } | undefined;
 
 /**
- * Sends the logout again and settles the mark from the answer. A success clears it. A 401 clears
- * it only when the session hint is gone after the response: the logout route clears the cookies
- * before it authenticates, but a server without that clear answers 401 and leaves them. An
- * aborted retry keeps the mark.
+ * Sends the logout again and settles the mark from the answer. The retry carries no bearer, so a
+ * current server answers 401 after its logout route has cleared the session cookies. The retry
+ * therefore ends the session in the browser; the refresh session on the server stays until it
+ * expires. A 401 clears the mark only when the session hint is gone after the response, because a
+ * server without that clear answers 401 and leaves the cookies. A 2xx, which a request with a
+ * bearer can get, also clears the mark. An aborted retry keeps the mark.
  */
 export const retryLogout = (request: (signal: AbortSignal) => Promise<unknown>): void => {
   const controller = new AbortController();
+  /** A failure while settling keeps the mark; `done` must still resolve, or every later sign-in
+   * would wait the full time and the failure would surface as an unhandled rejection. */
+  const settle = (answer: () => void): void => {
+    try {
+      answer();
+    } catch {
+      /* The mark stays. */
+    }
+  };
   const done = request(controller.signal).then(
-    () => {
-      if (!controller.signal.aborted) {
-        clearLogoutPending();
-      }
-    },
-    (error?: { response?: { status?: number } }) => {
-      if (controller.signal.aborted || error?.response?.status !== 401) {
-        return;
-      }
-      if (currentHint() === '') {
-        clearLogoutPending();
-      }
-    },
+    () =>
+      settle(() => {
+        if (!controller.signal.aborted) {
+          clearLogoutPending();
+        }
+      }),
+    (error?: { response?: { status?: number } }) =>
+      settle(() => {
+        if (controller.signal.aborted || error?.response?.status !== 401) {
+          return;
+        }
+        if (currentHint() === '') {
+          clearLogoutPending();
+        }
+      }),
   );
   const entry = { done, controller };
   retry = entry;
@@ -97,7 +107,7 @@ export const retryLogout = (request: (signal: AbortSignal) => Promise<unknown>):
  * no retry is in flight, so the caller can continue at once.
  */
 export const waitForLogoutRetry = (
-  timeoutMs: number = LOGOUT_RETRY_WAIT_MS,
+  timeoutMs: number = getClientLimit('logoutRetryMs'),
 ): Promise<void> | undefined => {
   const entry = retry;
   if (!entry) {

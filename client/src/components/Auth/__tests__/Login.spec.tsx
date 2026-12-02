@@ -8,6 +8,7 @@ import * as authMutations from '~/data-provider/Auth/mutations';
 import * as authQueries from '~/data-provider/Auth/queries';
 import AuthLayout from '~/components/Auth/AuthLayout';
 import Login from '~/components/Auth/Login';
+import { retryLogout } from '~/utils';
 
 jest.mock('librechat-data-provider/react-query');
 
@@ -211,6 +212,37 @@ test('Navigates to / on successful login', async () => {
   await userEvent.click(submitButton);
 
   waitFor(() => expect(window.location.pathname).toBe('/'));
+});
+
+test('keeps the form submitting while a logout retry is in flight, and sends one login', async () => {
+  let answer: () => void = () => undefined;
+  retryLogout(
+    () =>
+      new Promise((resolve) => {
+        answer = () => resolve({});
+      }),
+  );
+  const mutate = jest.fn();
+  const { getByLabelText } = setup({
+    // @ts-ignore - we don't need all parameters of the QueryObserverResult
+    useLoginUserReturnValue: { isLoading: false, mutate, isError: false },
+  });
+
+  const passwordInput = getByLabelText(/password/i);
+  const submitButton = getByTestId(document.body, 'login-button');
+  await userEvent.type(getByLabelText(/email/i), 'test@test.com');
+  await userEvent.type(passwordInput, 'password');
+  await userEvent.click(submitButton);
+  await waitFor(() => expect(submitButton).toBeDisabled());
+
+  await userEvent.click(submitButton);
+  await userEvent.type(passwordInput, '{Enter}');
+  expect(submitButton).toBeDisabled();
+  expect(mutate).not.toHaveBeenCalled();
+
+  answer();
+  await waitFor(() => expect(submitButton).toBeEnabled());
+  expect(mutate).toHaveBeenCalledTimes(1);
 });
 
 describe('OAuth rejection redirects', () => {

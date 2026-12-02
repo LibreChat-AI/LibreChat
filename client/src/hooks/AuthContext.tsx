@@ -332,14 +332,15 @@ const AuthContextProvider = ({
 
   const userQuery = useGetUserQuery({ enabled: !!(token ?? '') });
 
+  /** Returns the wait for a logout retry in flight, so the form stays submitting until then. */
   const login = useCallback(
-    (data: t.TLoginUser) => {
+    (data: t.TLoginUser): void | Promise<void> => {
       const wait = waitForLogoutRetry();
       if (!wait) {
         loginMutate(data);
         return;
       }
-      void wait.then(() => loginMutate(data));
+      return wait.then(() => loginMutate(data));
     },
     [loginMutate],
   );
@@ -361,7 +362,8 @@ const AuthContextProvider = ({
       return;
     }
     /** A failed logout may have left the refresh cookie behind: refreshing would sign the account
-     * back in, so the browser stays signed out and the logout is retried once per load. */
+     * back in, so the browser stays signed out and the logout is retried once per load. The check
+     * also drops a mark that a later sign-in replaced, and then the refresh runs. */
     if (isLogoutPending()) {
       if (!logoutRetriedRef.current) {
         logoutRetriedRef.current = true;

@@ -13,6 +13,7 @@ import {
   SystemRoles,
   QueryKeys,
   dataService,
+  DEFAULT_CLIENT_LIMITS,
   readTwoFactorSetupToken,
   clearTwoFactorSetupToken,
   persistTwoFactorSetupToken,
@@ -25,7 +26,6 @@ import {
   getCachedTTSAudio,
   markLogoutPending,
   clearLogoutPending,
-  LOGOUT_RETRY_WAIT_MS,
   setCachedTTSAudio,
   retainFileDeletion,
   getTTSCacheGeneration,
@@ -1759,7 +1759,9 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     renderProvider();
     markLogoutPending();
 
-    act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+    act(() => {
+      void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+    });
 
     expect(mockLoginMutate).toHaveBeenCalledTimes(1);
     expect(isLogoutPending()).toBe(true);
@@ -1795,7 +1797,9 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     renderProviderLive();
     expect(logoutRequest).toHaveBeenCalledTimes(1);
 
-    act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+    act(() => {
+      void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+    });
     await act(async () => {
       await Promise.resolve();
     });
@@ -1812,9 +1816,11 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     renderProviderLive();
     jest.useFakeTimers();
     try {
-      act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+      act(() => {
+        void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+      });
       await act(async () => {
-        jest.advanceTimersByTime(LOGOUT_RETRY_WAIT_MS - 1);
+        jest.advanceTimersByTime(DEFAULT_CLIENT_LIMITS.logoutRetryMs - 1);
       });
       expect(mockLoginMutate).not.toHaveBeenCalled();
 
@@ -1841,9 +1847,11 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     renderProviderLive();
     jest.useFakeTimers();
     try {
-      act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+      act(() => {
+        void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+      });
       await act(async () => {
-        jest.advanceTimersByTime(LOGOUT_RETRY_WAIT_MS);
+        jest.advanceTimersByTime(DEFAULT_CLIENT_LIMITS.logoutRetryMs);
       });
     } finally {
       jest.useRealTimers();
