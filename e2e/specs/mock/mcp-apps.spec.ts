@@ -725,13 +725,24 @@ test.describe('MCP Apps full integration', () => {
     await expect(legacyFrameElement).toHaveCSS('height', '120px');
 
     await expect(page.getByTestId('stop-generation-button')).toHaveCount(0);
+    await legacyFrame.getByTestId('legacy-action').click();
+    await expect(
+      messagesView(page).getByText('Review the message requested by this embedded app'),
+    ).toBeVisible();
+    await expect(
+      messagesView(page).getByText('Requested tool: legacy_action', { exact: false }),
+    ).toBeVisible();
+    expect(
+      (await readEvents(page)).filter((event) => event.method === 'tools/call:legacy_action'),
+    ).toHaveLength(0);
+
     const legacyActionGeneration = page.waitForResponse(
       (response) =>
         response.request().method() === 'POST' &&
         /^\/api\/(agents|ask)\//.test(new URL(response.url()).pathname),
       { timeout: 30_000 },
     );
-    await legacyFrame.getByTestId('legacy-action').click();
+    await messagesView(page).getByRole('button', { name: 'Send as new message' }).click();
     expect((await legacyActionGeneration).ok()).toBeTruthy();
     await expect(legacyFrame.getByTestId('legacy-expanded')).toBeVisible();
     await expect(legacyFrameElement).toHaveCSS('height', '360px');
