@@ -21,6 +21,8 @@ jest.mock('~/server/services/Files/process', () => ({
   processAgentFileUpload: jest.fn(),
 }));
 
+jest.mock('~/server/services/Files/OpenAI', () => ({ getOpenAIFileStream: jest.fn() }));
+
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(() => ({})),
 }));
@@ -68,7 +70,8 @@ jest.mock('~/config', () => ({
 
 const { processDeleteRequest } = require('~/server/services/Files/process');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-const { createCodeExecutionRouteKey } = require('@librechat/api');
+const { getOpenAIFileStream } = require('~/server/services/Files/OpenAI');
+const { ArchivedFileUnavailableError, createCodeExecutionRouteKey } = require('@librechat/api');
 
 // Import the router after mocks
 const router = require('./files');
@@ -1050,6 +1053,70 @@ describe('File Routes - Delete with Agent Access', () => {
   });
 
   describe('GET /files/download/:userId/:file_id', () => {
+    const archiveFile = async (source = FileSources.openai) => {
+      const file_id = uuidv4();
+      await createFile({
+        user: otherUserId,
+        file_id,
+        filename: 'archive.txt',
+        filepath: '/images/user/archive.txt',
+        bytes: 12,
+        type: 'text/plain',
+        source,
+      });
+      return file_id;
+    };
+
+    it.each([FileSources.openai, FileSources.azure])(
+      'streams a %s archive without resolving a new strategy',
+      async (source) => {
+        const id = await archiveFile(source);
+        getOpenAIFileStream.mockResolvedValueOnce(Readable.from(['archive text']));
+        const response = await request(app).get(`/files/download/${otherUserId}/${id}?direct=true`);
+        expect(response.status).toBe(200);
+        expect(response.body.toString()).toBe('archive text');
+        expect(response.headers['content-disposition']).toContain('archive.txt');
+        expect(JSON.parse(decodeURIComponent(response.headers['x-file-metadata']))).toMatchObject({
+          file_id: id,
+          source,
+        });
+        expect(getStrategyFunctions).not.toHaveBeenCalled();
+        const direct = await request(app).get(`/files/download-url/${otherUserId}/${id}`);
+        expect(direct.status).toBe(501);
+        expect(getOpenAIFileStream).toHaveBeenCalledTimes(1);
+        expect(getStrategyFunctions).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      [null, 502, 'File storage returned no content'],
+      [new ArchivedFileUnavailableError(), 503, 'Archived file storage is unavailable'],
+      [new Error('private provider response'), 500, 'Error downloading file'],
+    ])('maps archive lookup result %s to a safe %s response', async (result, status, body) => {
+      const id = await archiveFile();
+      if (result instanceof Error) getOpenAIFileStream.mockRejectedValueOnce(result);
+      else getOpenAIFileStream.mockResolvedValueOnce(result);
+      const response = await request(app).get(`/files/download/${otherUserId}/${id}`);
+      expect(response.status).toBe(status);
+      expect(response.text).toBe(body);
+      expect(response.headers['x-file-metadata']).toBeUndefined();
+    });
+
+    it('aborts the archive download when the source stream breaks', async () => {
+      const id = await archiveFile();
+      const stream = Readable.from(
+        (async function* () {
+          yield 'partial';
+          throw new Error('private provider stream failure');
+        })(),
+      );
+      getOpenAIFileStream.mockResolvedValueOnce(stream);
+      await expect(request(app).get(`/files/download/${otherUserId}/${id}`)).rejects.toThrow(
+        /aborted|socket hang up|ECONNRESET/i,
+      );
+      expect(stream.destroyed).toBe(true);
+    });
+
     it('streams proxied downloads by default when a direct URL is available', async () => {
       const userFileId = uuidv4();
       const getDownloadURL = jest.fn().mockResolvedValue('https://cdn.example.com/file.pdf?signed');

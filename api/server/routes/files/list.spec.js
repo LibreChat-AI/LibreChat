@@ -13,6 +13,8 @@ const mockRefreshS3FileUrls = jest.fn();
 jest.mock('@librechat/api', () => ({
   sendFileCatalog: jest.requireActual('@librechat/api').sendFileCatalog,
   createTrashHandlers: jest.requireActual('@librechat/api').createTrashHandlers,
+  createArchiveDownloadHandler: jest.requireActual('@librechat/api').createArchiveDownloadHandler,
+  rejectArchiveDownloadUrl: jest.requireActual('@librechat/api').rejectArchiveDownloadUrl,
   checkTrashedCodeOutput: jest.requireActual('@librechat/api').checkTrashedCodeOutput,
   handleFileListRequest: (...args) => mockHandleFileListRequest(...args),
   refreshS3FileUrls: (...args) => mockRefreshS3FileUrls(...args),

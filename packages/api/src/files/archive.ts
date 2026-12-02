@@ -1,17 +1,26 @@
 import path from 'node:path';
 import { ref } from 'firebase/storage';
 import { Readable } from 'node:stream';
-import { FileContext, FileSources, isUUID, mapModelToAzureConfig } from 'librechat-data-provider';
+import {
+  FileContext,
+  FileSources,
+  isUUID,
+  mapModelToAzureConfig,
+  checkOpenAIStorage,
+} from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { ArchiveFileKey } from 'librechat-data-provider';
 import type { ContainerClient } from '@azure/storage-blob';
 import type { FirebaseStorage } from 'firebase/storage';
+import type { NextFunction, Response } from 'express';
 import type { FileStorageDeletionObserver } from './dispatch';
 import { extractAzureBlobPath } from '~/storage/ownedBlobDelete';
 import { isEnabled, isUserProvided } from '~/utils/common';
 import { assertPathSegment } from '~/storage/validation';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { validateEndpointURL } from '~/auth/domain';
 import { constructAzureURL } from '~/utils/azure';
+import { pipeToResponse } from '~/utils/streams';
 import { resolveHeaders } from '~/utils/env';
 
 export class ArchivedFileUnavailableError extends Error {
@@ -485,5 +494,73 @@ export function createArchiveFileHandlers(
       const { body } = await client.files.content(file.file_id);
       return !body || body instanceof Readable ? body : Readable.fromWeb(body);
     },
+  };
+}
+
+type DownloadFile = ArchivedFile & { filename: string };
+type DownloadRequest = Request & { fileAccess: { file: DownloadFile } };
+
+/** Archive files are only served through the authenticated streaming route. */
+export function rejectArchiveDownloadUrl(
+  req: DownloadRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!checkOpenAIStorage(req.fileAccess.file.source ?? '')) {
+    next();
+    return;
+  }
+  res.status(501).send('Not Implemented');
+}
+
+/** Handles archive sources after file access has loaded and authorized the persisted record. */
+export function createArchiveDownloadHandler(deps: {
+  getStream: (req: Request, file: ArchivedFile) => Promise<Readable | null>;
+  getMetadata: (file: DownloadFile) => Record<string, unknown>;
+  getContentDisposition: (filename: string) => string;
+  logger: { error: (message: string, metadata: ReturnType<typeof getSafeErrorMetadata>) => void };
+}): (req: DownloadRequest, res: Response, next: NextFunction) => Promise<void> {
+  return async (req, res, next) => {
+    const { file } = req.fileAccess;
+    if (!checkOpenAIStorage(file.source ?? '')) {
+      next();
+      return;
+    }
+    let stream: Readable | null = null;
+    try {
+      stream = await deps.getStream(req, file);
+      if (res.destroyed || res.writableEnded) {
+        stream?.destroy();
+        return;
+      }
+      if (!stream) {
+        res.status(502).send('File storage returned no content');
+        return;
+      }
+      res.set({
+        'Content-Disposition': deps.getContentDisposition(file.filename),
+        'Content-Type': 'application/octet-stream',
+        'X-File-Metadata': encodeURIComponent(JSON.stringify(deps.getMetadata(file))),
+      });
+      pipeToResponse(stream, res, (error) =>
+        deps.logger.error('[DOWNLOAD ROUTE] Archive stream failed:', getSafeErrorMetadata(error)),
+      );
+    } catch (error) {
+      stream?.destroy();
+      if (res.destroyed || res.writableEnded) return;
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      if (error instanceof ArchivedFileUnavailableError) {
+        res.status(503).send('Archived file storage is unavailable');
+        return;
+      }
+      deps.logger.error('[DOWNLOAD ROUTE] Error downloading archive:', getSafeErrorMetadata(error));
+      res.removeHeader('Content-Disposition');
+      res.removeHeader('Content-Type');
+      res.removeHeader('X-File-Metadata');
+      res.status(500).send('Error downloading file');
+    }
   };
 }

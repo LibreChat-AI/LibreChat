@@ -4,7 +4,8 @@ const { logger, SystemCapabilities } = require('@librechat/data-schemas');
 const {
   logAxiosError,
   getSafeErrorMetadata,
-  ArchivedFileUnavailableError,
+  createArchiveDownloadHandler,
+  rejectArchiveDownloadUrl,
   getApprovalTtlMs,
   createTrashHandlers,
   getDeletionCandidates,
@@ -38,7 +39,6 @@ const {
   EModelEndpoint,
   EToolResources,
   PermissionBits,
-  checkOpenAIStorage,
   hasActivePiiPatterns,
   mergeFileConfig,
 } = require('librechat-data-provider');
@@ -593,38 +593,48 @@ const getDownloadFileMetadata = (file) => {
   }, {});
 };
 
-router.get('/download-url/:userId/:file_id', fileAccess, async (req, res) => {
-  try {
-    const { userId, file_id } = req.params;
-    logger.debug(`File download URL requested by user ${userId}: ${file_id}`);
-
-    const file = req.fileAccess.file;
-    const filename = cleanFileName(file.filename);
-    const downloadURL = checkOpenAIStorage(file.source)
-      ? null
-      : await getDirectDownloadURL({ req, file, customFilename: filename });
-
-    if (!downloadURL) {
-      logger.debug(
-        `File download URL requested by user ${userId} is not supported for source: ${file.source}`,
-      );
-      return res.status(501).send('Not Implemented');
-    }
-
-    res.setHeader('Cache-Control', 'no-store');
-    return res.status(200).json({
-      url: downloadURL,
-      filename,
-      type: file.type || 'application/octet-stream',
-      metadata: getDownloadFileMetadata(file),
-    });
-  } catch (error) {
-    logger.error('[DOWNLOAD URL ROUTE] Error generating file download URL:', error);
-    res.status(500).send('Error generating file download URL');
-  }
+const downloadArchive = createArchiveDownloadHandler({
+  getStream: getOpenAIFileStream,
+  getMetadata: getDownloadFileMetadata,
+  getContentDisposition,
+  logger,
 });
 
-router.get('/download/:userId/:file_id', fileAccess, async (req, res) => {
+router.get(
+  '/download-url/:userId/:file_id',
+  fileAccess,
+  rejectArchiveDownloadUrl,
+  async (req, res) => {
+    try {
+      const { userId, file_id } = req.params;
+      logger.debug(`File download URL requested by user ${userId}: ${file_id}`);
+
+      const file = req.fileAccess.file;
+      const filename = cleanFileName(file.filename);
+      const downloadURL = await getDirectDownloadURL({ req, file, customFilename: filename });
+
+      if (!downloadURL) {
+        logger.debug(
+          `File download URL requested by user ${userId} is not supported for source: ${file.source}`,
+        );
+        return res.status(501).send('Not Implemented');
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).json({
+        url: downloadURL,
+        filename,
+        type: file.type || 'application/octet-stream',
+        metadata: getDownloadFileMetadata(file),
+      });
+    } catch (error) {
+      logger.error('[DOWNLOAD URL ROUTE] Error generating file download URL:', error);
+      res.status(500).send('Error generating file download URL');
+    }
+  },
+);
+
+router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req, res) => {
   try {
     const { userId, file_id } = req.params;
     logger.debug(`File download requested by user ${userId}: ${file_id}`);
@@ -652,9 +662,8 @@ router.get('/download/:userId/:file_id', fileAccess, async (req, res) => {
       return res.send(textFile.text);
     }
 
-    const archive = checkOpenAIStorage(file.source);
-    const { getDownloadStream, getDownloadURL } = archive ? {} : getStrategyFunctions(file.source);
-    if (!archive && !getDownloadStream && !getDownloadURL) {
+    const { getDownloadStream, getDownloadURL } = getStrategyFunctions(file.source);
+    if (!getDownloadStream && !getDownloadURL) {
       logger.warn(
         `File download requested by user ${userId} has no download method implemented: ${file.source}`,
       );
@@ -670,59 +679,44 @@ router.get('/download/:userId/:file_id', fileAccess, async (req, res) => {
       );
     };
 
-    if (archive) {
-      const stream = await getOpenAIFileStream(req, file);
-      if (!stream) return res.status(502).send('File storage returned no content');
-      setHeaders();
-      pipeToResponse(stream, res, (error) =>
-        logger.error('[DOWNLOAD ROUTE] Archive stream failed:', getSafeErrorMetadata(error)),
+    if (getDownloadURL && req.query.direct === 'true') {
+      try {
+        const downloadURL = await getDirectDownloadURL({ req, file });
+        if (downloadURL) {
+          res.setHeader('Cache-Control', 'no-store');
+          return res.redirect(302, downloadURL);
+        }
+      } catch (error) {
+        logger.warn('[DOWNLOAD ROUTE] Falling back to stream after URL generation failed:', error);
+      }
+    }
+
+    if (!getDownloadStream) {
+      logger.warn(
+        `File download requested by user ${userId} has no stream method implemented: ${file.source}`,
       );
-    } else {
-      if (getDownloadURL && req.query.direct === 'true') {
-        try {
-          const downloadURL = await getDirectDownloadURL({ req, file });
-          if (downloadURL) {
-            res.setHeader('Cache-Control', 'no-store');
-            return res.redirect(302, downloadURL);
-          }
-        } catch (error) {
-          logger.warn(
-            '[DOWNLOAD ROUTE] Falling back to stream after URL generation failed:',
-            error,
-          );
-        }
-      }
-
-      if (!getDownloadStream) {
-        logger.warn(
-          `File download requested by user ${userId} has no stream method implemented: ${file.source}`,
-        );
-        return res.status(501).send('Not Implemented');
-      }
-
-      const fileStream = await getDownloadStream(req, resolveDownloadPath(file));
-
-      fileStream.on('error', (streamError) => {
-        logger.error('[DOWNLOAD ROUTE] Stream error:', streamError);
-        if (res.headersSent) {
-          if (!res.writableEnded) {
-            res.destroy();
-          }
-          return;
-        }
-        res.removeHeader('Content-Disposition');
-        res.removeHeader('Content-Type');
-        res.removeHeader('X-File-Metadata');
-        res.status(500).send('Error downloading file');
-      });
-
-      setHeaders();
-      fileStream.pipe(res);
+      return res.status(501).send('Not Implemented');
     }
+
+    const fileStream = await getDownloadStream(req, resolveDownloadPath(file));
+
+    fileStream.on('error', (streamError) => {
+      logger.error('[DOWNLOAD ROUTE] Stream error:', streamError);
+      if (res.headersSent) {
+        if (!res.writableEnded) {
+          res.destroy();
+        }
+        return;
+      }
+      res.removeHeader('Content-Disposition');
+      res.removeHeader('Content-Type');
+      res.removeHeader('X-File-Metadata');
+      res.status(500).send('Error downloading file');
+    });
+
+    setHeaders();
+    fileStream.pipe(res);
   } catch (error) {
-    if (error instanceof ArchivedFileUnavailableError) {
-      return res.status(503).send('Archived file storage is unavailable');
-    }
     logger.error('[DOWNLOAD ROUTE] Error downloading file:', getSafeErrorMetadata(error));
     res.status(500).send('Error downloading file');
   }
