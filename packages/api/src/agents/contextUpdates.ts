@@ -256,13 +256,28 @@ function createLocalTime(timezone?: string): (time: number) => LocalTime {
   };
 }
 
+export interface PromptClock {
+  turnStartedAt?: number;
+  conversationCreatedAt?: string;
+  body?: { timezone?: string } | null;
+}
+
+/** A day-change note in history can be pruned; the active run still needs its date. */
+export function formatRunDateContext(clock?: PromptClock): string | undefined {
+  const start = toTime(clock?.conversationCreatedAt);
+  const turn = toTime(clock?.turnStartedAt);
+  if (start == null || turn == null || start === turn) {
+    return;
+  }
+  const localTime = createLocalTime(clock?.body?.timezone);
+  const current = localTime(turn);
+  if (localTime(start).day !== current.day) {
+    return formatContextUpdate([`Current date for this run: ${current.date}`]);
+  }
+}
+
 export interface HistoryContextInput {
-  req: {
-    config?: PromptCacheConfig & PromptTimestampConfig;
-    turnStartedAt?: number;
-    conversationCreatedAt?: string;
-    body?: { timezone?: string } | null;
-  };
+  req: PromptClock & { config?: PromptCacheConfig & PromptTimestampConfig };
   messages: readonly ContextUpdateMessage[];
   agents: Iterable<{ dynamicToolContextMap?: Record<string, unknown> } | null | undefined>;
 }

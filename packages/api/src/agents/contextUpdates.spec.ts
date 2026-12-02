@@ -2,6 +2,7 @@ import { ContentTypes, Tools, replaceSpecialVars } from 'librechat-data-provider
 import type { ContextUpdateMessage } from './contextUpdates';
 
 import {
+  formatRunDateContext,
   splitConversationContext,
   createHistoryContextNote,
   findSummaryBoundaryIndex,
@@ -42,6 +43,23 @@ const build = (
     messages,
     agents: dated,
   });
+
+describe('formatRunDateContext', () => {
+  const clock = {
+    conversationCreatedAt: '2026-03-09T20:00:00.000Z',
+    turnStartedAt: Date.parse('2026-03-10T03:30:00.000Z'),
+  };
+
+  it('only adds a reminder when the trusted turn start is on a different local day', () => {
+    expect(
+      formatRunDateContext({ ...clock, body: { timezone: 'America/New_York' } }),
+    ).toBeUndefined();
+    expect(formatRunDateContext({ ...clock, body: { timezone: 'UTC' } })).toBe(
+      '<context_update>\nCurrent date for this run: 2026-03-10 (Tuesday)\n</context_update>',
+    );
+    expect(formatRunDateContext({ turnStartedAt: clock.turnStartedAt })).toBeUndefined();
+  });
+});
 
 describe('buildHistoryContextUpdates', () => {
   it('announces a change of the local date, not of the UTC date', () => {
