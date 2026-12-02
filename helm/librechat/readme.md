@@ -53,8 +53,12 @@ bulk Secret reference:
   `valueFrom.secretKeyRef`. Use this mechanism for per-key Secret injection.
 
 Clearing the LibreChat reference does **not** clear the bundled Meilisearch
-reference. With `meilisearch.enabled: true` (the default), also provision the
-Secret named by `meilisearch.auth.existingMasterKeySecret`, which defaults to
+reference. With `meilisearch.enabled: true` (the default), the chart sets
+`MEILI_HOST` and defaults `SEARCH` to `"true"` unless `SEARCH` is already
+defined in `librechat.configEnv` or `global.librechat.env` (keys in
+`global.librechat.existingSecretName` also take precedence over ConfigMap
+values). Also provision the Secret named by
+`meilisearch.auth.existingMasterKeySecret`, which defaults to
 `librechat-credentials-env`. It must contain `MEILI_MASTER_KEY`, and LibreChat's
 `MEILI_MASTER_KEY` must match it. If you rename that Secret, update
 `meilisearch.auth.existingMasterKeySecret` as well. Injecting a key into the
