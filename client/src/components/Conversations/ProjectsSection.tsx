@@ -44,6 +44,7 @@ import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { Collapse } from '~/components/ui';
@@ -188,6 +189,7 @@ const ProjectItem = memo(
   function ProjectItem({ project, toggleNav, defaultExpanded, isActive }: ProjectItemProps) {
     const localize = useLocalize();
     const navigate = useNavigate();
+    const askBeforeLeaving = useAskBeforeLeaving();
     const location = useLocation();
     const [searchParams, setSearchParams] = useSearchParams();
     const queryClient = useQueryClient();
@@ -272,9 +274,11 @@ const ProjectItem = memo(
     dropRef(projectRowRef);
 
     const openProject = useCallback(() => {
-      navigate(`/projects/${project._id}`);
-      toggleNav();
-    }, [navigate, project._id, toggleNav]);
+      askBeforeLeaving(() => {
+        navigate(`/projects/${project._id}`);
+        toggleNav();
+      });
+    }, [askBeforeLeaving, navigate, project._id, toggleNav]);
 
     const startChat = useCallback(
       (event: MouseEvent<HTMLAnchorElement>) => {
@@ -282,22 +286,25 @@ const ProjectItem = memo(
           return;
         }
         event.preventDefault();
-        clearMessagesCache(queryClient, conversationId);
-        queryClient.invalidateQueries([QueryKeys.messages]);
-        /** `navigate()` defers search-param updates; ChatRoute then sees a
-         *  project-scoped draft against an unscoped `/c/new` and wipes it.
-         *  Commit `?projectId` in the same turn, the same way the landing chip does. */
-        if (location.pathname === `/c/${Constants.NEW_CONVO}`) {
-          const nextParams = new URLSearchParams(searchParams);
-          nextParams.set('projectId', project._id);
-          setSearchParams(nextParams, { replace: true, flushSync: true });
-        } else {
-          navigate(projectChatPath);
-        }
-        newConversation({ template: { chatProjectId: project._id } });
-        toggleNav();
+        askBeforeLeaving(() => {
+          clearMessagesCache(queryClient, conversationId);
+          queryClient.invalidateQueries([QueryKeys.messages]);
+          /** `navigate()` defers search-param updates; ChatRoute then sees a
+           *  project-scoped draft against an unscoped `/c/new` and wipes it.
+           *  Commit `?projectId` in the same turn, the same way the landing chip does. */
+          if (location.pathname === `/c/${Constants.NEW_CONVO}`) {
+            const nextParams = new URLSearchParams(searchParams);
+            nextParams.set('projectId', project._id);
+            setSearchParams(nextParams, { replace: true, flushSync: true });
+          } else {
+            navigate(projectChatPath);
+          }
+          newConversation({ template: { chatProjectId: project._id } });
+          toggleNav();
+        });
       },
       [
+        askBeforeLeaving,
         conversationId,
         location.pathname,
         navigate,
@@ -504,6 +511,7 @@ interface ProjectsSectionProps {
 const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) => {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const askBeforeLeaving = useAskBeforeLeaving();
   const location = useLocation();
   const [isExpanded, setIsExpanded] = useLocalStorage('projectsSectionExpanded', true);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -524,9 +532,11 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const hasMore = (data?.pages[data.pages.length - 1]?.nextCursor ?? null) != null;
 
   const openProjects = useCallback(() => {
-    navigate('/projects');
-    toggleNav();
-  }, [navigate, toggleNav]);
+    askBeforeLeaving(() => {
+      navigate('/projects');
+      toggleNav();
+    });
+  }, [askBeforeLeaving, navigate, toggleNav]);
 
   const renderProjectsBody = () => {
     if (isLoading && projects.length === 0) {
@@ -638,10 +648,12 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
         <ProjectCreateDialog
           open={isCreateOpen}
           onOpenChange={setIsCreateOpen}
-          onCreated={(project) => {
-            navigate(`/projects/${project._id}`);
-            toggleNav();
-          }}
+          onCreated={(project) =>
+            askBeforeLeaving(() => {
+              navigate(`/projects/${project._id}`);
+              toggleNav();
+            })
+          }
         />
       )}
     </div>

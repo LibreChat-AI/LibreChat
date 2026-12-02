@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { atom } from 'jotai';
+import { useEffect, useCallback } from 'react';
+import { atom, useAtomValue } from 'jotai';
 import type { RefObject } from 'react';
 
 /** Saves the form on Ctrl+S or Cmd+S, the key every editor answers to. */
@@ -47,3 +47,21 @@ export function useUnloadGuard(active: boolean) {
  * hands it the move to make once the person has chosen. `null` while nothing is unsaved.
  */
 export const leaveGuardAtom = atom<((go: () => void) => void) | null>(null);
+
+/**
+ * Runs a move away from the page at once, or after the open editor's save-or-discard question
+ * when it holds unsaved edits. For a control outside the editor, such as a row in the sidebar.
+ */
+export function useAskBeforeLeaving() {
+  const guard = useAtomValue(leaveGuardAtom);
+  return useCallback(
+    (go: () => void) => {
+      if (guard) {
+        guard(go);
+      } else {
+        go();
+      }
+    },
+    [guard],
+  );
+}
