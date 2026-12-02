@@ -123,7 +123,7 @@ export function createDiscordPersonalLinks(deps: {
         return pending;
       };
       // Bound provider fan-out per Settings request. Credentials are shared only within this read.
-      await mapWithConcurrency(rows, 2, async (row) => {
+      await mapWithConcurrency(rows, config.personalLookupConcurrency, async (row) => {
         links.set(row.linkId, {
           state: row.state,
           view: await project(userId, row, provider, load),
