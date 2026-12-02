@@ -301,8 +301,29 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
   }
 
   async function visible(resourceIds: string[], user: SharingUser): Promise<ReadonlySet<string>> {
+    if (!user.id) return new Set();
     const bits = await permissions(resourceIds, user);
-    return new Set(resourceIds.filter((id) => ((bits.get(id) ?? 0) & PermissionBits.VIEW) !== 0));
+    const allowed = new Set<string>();
+    const denied: string[] = [];
+    for (const id of resourceIds) {
+      if (((bits.get(id) ?? 0) & PermissionBits.VIEW) !== 0) allowed.add(id);
+      else denied.push(id);
+    }
+    if (denied.length === 0) return allowed;
+
+    // Older replicas can still create connections without grants during a rolling upgrade.
+    const items = await deps.unowned(denied);
+    if (items.length === 0) return allowed;
+    for (const item of items)
+      await tenantStorage.run({ tenantId: item.tenantId }, () => grants(item));
+    const refreshed = await permissions(
+      items.map(({ resourceId }) => resourceId),
+      user,
+    );
+    for (const [id, permission] of refreshed) {
+      if ((permission & PermissionBits.VIEW) !== 0) allowed.add(id);
+    }
+    return allowed;
   }
 
   async function describe(

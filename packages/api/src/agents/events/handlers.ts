@@ -121,7 +121,7 @@ export interface SubscriptionHandlersDeps {
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
   /** Fresh view permission for activity. The execution allowance may still be cached. */
-  visible?: (resourceIds: string[], user: IUser) => Promise<ReadonlySet<string>>;
+  visible: (resourceIds: string[], user: IUser) => Promise<ReadonlySet<string>>;
   /**
    * Connections that are someone's own token, whose webhooks the deployment makes for their
    * subscriptions. Absent, a subscription on one is saved with no check and no webhook is made
@@ -452,10 +452,6 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     connections: readonly Connection[],
     user: IUser,
   ): Promise<string[]> => {
-    if (!deps.visible) {
-      const allowed = await Promise.all(connections.map((found) => usable(found, user)));
-      return connections.filter((_, index) => allowed[index]).map(({ id }) => id);
-    }
     const visible = await deps.visible(
       connections.flatMap(({ resourceId }) => (resourceId ? [resourceId] : [])),
       user,

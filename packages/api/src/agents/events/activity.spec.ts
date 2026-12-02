@@ -30,7 +30,7 @@ let app: express.Express;
 
 function build(
   withLog = true,
-  visible?: (resourceIds: string[]) => Promise<ReadonlySet<string>>,
+  visible: (resourceIds: string[]) => Promise<ReadonlySet<string>> = async (ids) => new Set(ids),
   size?: number,
 ): express.Express {
   const handlers = createSubscriptionHandlers({
@@ -40,7 +40,7 @@ function build(
     grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
     runs: createTriggerRuns(mongoose),
     ...(withLog && { log }),
-    ...(visible && { visible }),
+    visible,
     ...(size != null && { bounds: async () => ({ listed: 20, activity: size }) }),
   });
   const built = express();
@@ -364,7 +364,7 @@ describe('GET /activity and GET /setup/activity', () => {
 
   it('pages across subscriptions and refuses a bad page start', async () => {
     await seed();
-    app = createSubscriptionHandlersApp(1);
+    app = build(true, undefined, 1);
     const first = await request(app).get('/activity');
     expect(first.body.activity).toHaveLength(1);
     const next = await request(app).get('/activity').query({ before: first.body.next });
@@ -372,26 +372,6 @@ describe('GET /activity and GET /setup/activity', () => {
     expect((await request(app).get('/activity').query({ before: 'nope' })).status).toBe(400);
   });
 });
-
-/** The same app with a page size of `size`. */
-function createSubscriptionHandlersApp(size: number): express.Express {
-  const handlers = createSubscriptionHandlers({
-    subscriptions,
-    connections,
-    access: async () => 'ok',
-    grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
-    runs: createTriggerRuns(mongoose),
-    log,
-    bounds: async () => ({ listed: 20, activity: size }),
-  });
-  const built = express();
-  built.use((req: Request, _res: Response, next: NextFunction) => {
-    (req as Request & { user: Partial<IUser> }).user = { id: OWNER, role: 'USER' };
-    next();
-  });
-  built.get('/activity', handlers.feed as unknown as express.RequestHandler);
-  return built;
-}
 
 describe('POST /subscriptions/:id/test', () => {
   it('runs a sample its filters accept through its rules, and runs nothing', async () => {
