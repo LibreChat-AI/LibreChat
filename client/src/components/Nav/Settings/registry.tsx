@@ -35,6 +35,7 @@ import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
 import { sessionRailAutoOpen } from '~/components/Chat/Session/state';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
+import DiscordSettings from '~/components/Channels/discord/Settings';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
 import SidebarContent from '../SettingsTabs/General/SidebarContent';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
@@ -851,6 +852,15 @@ export const registry: SettingEntry[] = [
     Component: Passkeys,
   },
   // Account · Connected accounts
+  {
+    id: 'discordApplications',
+    tab: ACCOUNT,
+    section: 'connections',
+    labelKey: 'com_ui_discord_applications',
+    keywords: ['discord', 'application', 'bot', 'guild', 'commands', 'server'],
+    show: (ctx) => ctx.discordManagement === true,
+    Component: DiscordSettings,
+  },
   {
     id: 'slackWorkspaces',
     tab: ACCOUNT,

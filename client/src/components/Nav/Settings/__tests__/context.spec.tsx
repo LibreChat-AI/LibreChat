@@ -10,6 +10,10 @@ let mockUser: LegacyProviderUser | undefined;
 let mockStartup: Partial<TStartupConfig> | undefined;
 let mockConnection: TPullRequestConnection | undefined;
 
+jest.mock('~/components/Channels/discord/queries', () => ({
+  useDiscordApplications: (enabled: boolean) => ({ available: enabled }),
+}));
+
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: mockUser }),
   useHasAccess: () => false,
