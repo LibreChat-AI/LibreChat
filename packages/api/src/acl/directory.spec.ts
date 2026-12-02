@@ -110,7 +110,8 @@ describe('createGraphClientOptions', () => {
     }
   });
 
-  it('omits fetchOptions when no proxy is configured and provides the access token', () => {
+  it('omits fetchOptions when no dispatcher is supplied even if PROXY is set in env', () => {
+    process.env.PROXY = 'http://proxy.internal:8080';
     const options = createGraphClientOptions('graph-token');
     const done = jest.fn();
 
@@ -121,15 +122,7 @@ describe('createGraphClientOptions', () => {
     expect('fetchOptions' in options).toBe(false);
   });
 
-  it('attaches the shared OpenID proxy dispatcher when PROXY is configured', () => {
-    process.env.PROXY = 'http://proxy.internal:8080';
-
-    const options = createGraphClientOptions('graph-token');
-
-    expect(options.fetchOptions).toEqual({ dispatcher: getOpenIdProxyDispatcher() });
-  });
-
-  it('accepts an explicit dispatcher override', () => {
+  it('attaches the caller-supplied dispatcher to fetchOptions', () => {
     const dispatcher = { dispatch: jest.fn() } as unknown as Dispatcher;
 
     const options = createGraphClientOptions('graph-token', dispatcher);
@@ -169,7 +162,7 @@ describe('createGraphClientOptions', () => {
     const dispatchersToClose = new Set<Dispatcher>();
     try {
       process.env.PROXY = proxyUrl;
-      const proxyOptions = createGraphClientOptions('graph-token');
+      const proxyOptions = createGraphClientOptions('graph-token', getOpenIdProxyDispatcher());
       if (proxyOptions.fetchOptions?.dispatcher) {
         dispatchersToClose.add(proxyOptions.fetchOptions.dispatcher);
       }
@@ -180,7 +173,7 @@ describe('createGraphClientOptions', () => {
       connects.length = 0;
       delete process.env.PROXY;
       process.env.HTTPS_PROXY = proxyUrl;
-      const httpsProxyOptions = createGraphClientOptions('graph-token');
+      const httpsProxyOptions = createGraphClientOptions('graph-token', getOpenIdProxyDispatcher());
       if (httpsProxyOptions.fetchOptions?.dispatcher) {
         dispatchersToClose.add(httpsProxyOptions.fetchOptions.dispatcher);
       }
@@ -192,7 +185,7 @@ describe('createGraphClientOptions', () => {
       delete process.env.HTTPS_PROXY;
       process.env.PROXY = proxyUrl;
       process.env.NO_PROXY = '127.0.0.1';
-      const bypassOptions = createGraphClientOptions('graph-token');
+      const bypassOptions = createGraphClientOptions('graph-token', getOpenIdProxyDispatcher());
       if (bypassOptions.fetchOptions?.dispatcher) {
         dispatchersToClose.add(bypassOptions.fetchOptions.dispatcher);
       }

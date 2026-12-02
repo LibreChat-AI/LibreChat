@@ -5,6 +5,7 @@ const {
   createDirectoryTokenRunner,
   runDirectoryOperation,
   getTokenCacheTtlMs,
+  getOpenIdProxyDispatcher,
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
@@ -51,7 +52,7 @@ const createGraphClient = async (accessToken, sub, signal) => {
       signal,
     );
 
-    return Client.init(createGraphClientOptions(exchangedToken));
+    return Client.init(createGraphClientOptions(exchangedToken, getOpenIdProxyDispatcher()));
   } catch (error) {
     logger.error('[createGraphClient] Error creating Graph client:', error);
     throw error;

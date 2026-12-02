@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Dispatcher } from 'undici';
-import { getOpenIdProxyDispatcher } from '~/utils/proxy';
 
 export interface GraphClientInitOptions {
   authProvider: (done: (error: unknown, accessToken: string | null) => void) => void;
@@ -10,12 +9,12 @@ export interface GraphClientInitOptions {
 }
 
 /**
- * Build Microsoft Graph client init options for an exchanged token, attaching the shared
- * NO_PROXY-aware OpenID proxy dispatcher when a proxy environment variable is configured.
+ * Build Microsoft Graph client init options for an exchanged token, attaching
+ * the caller-supplied proxy dispatcher via `fetchOptions` when present.
  */
 export function createGraphClientOptions(
   accessToken: string,
-  dispatcher: Dispatcher | undefined = getOpenIdProxyDispatcher(),
+  dispatcher?: Dispatcher,
 ): GraphClientInitOptions {
   const authProvider: GraphClientInitOptions['authProvider'] = (done) => {
     done(null, accessToken);
