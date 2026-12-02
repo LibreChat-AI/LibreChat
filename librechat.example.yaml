@@ -722,10 +722,9 @@ registration:
 #     userWindowInMinutes: 2
 
 # Agent Actions domain restrictions (OpenAPI spec validation)
-# SECURITY: If not configured, SSRF targets are blocked (localhost, private IPs, .internal/.local TLDs).
-# Prefer `allowedAddresses` for permitting internal targets — adding a private IP to
-# `allowedDomains` switches the field into strict-whitelist mode and blocks every
-# public destination not also listed.
+# SECURITY: Private destinations are blocked even when a domain rule matches.
+# To permit an internal target, add its exact host:port to allowedAddresses.
+# If allowedDomains is set, the target must also match a domain rule.
 # Supports wildcards: '*.example.com' and protocol/port restrictions: 'https://api.example.com:8443'
 actions:
   allowedDomains:
@@ -771,10 +770,9 @@ actions:
 #     - '10.0.0.5:8080'
 
 # MCP Server domain restrictions for remote transports (SSE, WebSocket, HTTP)
-# SECURITY: If not configured, SSRF targets are blocked (localhost, private IPs, .internal/.local TLDs).
-# Prefer `allowedAddresses` for permitting internal targets — adding a private host to
-# `allowedDomains` switches the field into strict-whitelist mode and blocks every
-# public destination not also listed.
+# SECURITY: Private destinations are blocked even when a domain rule matches.
+# To permit an internal target, add its exact host:port to allowedAddresses.
+# If allowedDomains is set, the target must also match a domain rule.
 # Supports wildcards: '*.example.com' matches 'api.example.com', 'staging.example.com', etc.
 # Supports protocol/port restrictions: 'https://api.example.com:8443' restricts to specific protocol/port.
 # mcpSettings:

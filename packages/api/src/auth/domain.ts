@@ -288,12 +288,12 @@ export function getEffectivePort(
 
 /**
  * Core domain validation logic with configurable protocol support.
- * SECURITY: When no allowedDomains is configured, blocks SSRF-prone targets.
+ * SECURITY: Applies the address policy even when a domain rule matches.
  * @param domain - The domain to check (can include protocol/port)
  * @param allowedDomains - List of allowed domain patterns
  * @param supportedProtocols - Protocols to accept (others are rejected)
  * @param allowedAddresses - Optional admin exemption list of host:port pairs
- *   that bypass the private-IP block when no allowedDomains whitelist is active
+ *   that are exempt from the private-IP block
  */
 async function isDomainAllowedCore(
   domain: string,
@@ -311,18 +311,13 @@ async function isDomainAllowedCore(
     return false;
   }
 
-  /** If no domain restrictions configured, block SSRF targets but allow all else */
+  const effectivePort = getEffectivePort(inputSpec.protocol, inputSpec.port);
+  const safeAddress = async () =>
+    !isSSRFTarget(inputSpec.hostname, allowedAddresses, effectivePort) &&
+    !(await resolveHostnameSSRF(inputSpec.hostname, allowedAddresses, effectivePort));
+
   if (!Array.isArray(allowedDomains) || !allowedDomains.length) {
-    const effectivePort = getEffectivePort(inputSpec.protocol, inputSpec.port);
-    /** SECURITY: Block SSRF-prone targets when no allowlist is configured */
-    if (isSSRFTarget(inputSpec.hostname, allowedAddresses, effectivePort)) {
-      return false;
-    }
-    /** SECURITY: Resolve hostname and block if it points to a private/reserved IP */
-    if (await resolveHostnameSSRF(inputSpec.hostname, allowedAddresses, effectivePort)) {
-      return false;
-    }
-    return true;
+    return safeAddress();
   }
 
   /** When allowedDomains is configured, check against the list with protocol/port matching */
@@ -358,8 +353,7 @@ async function isDomainAllowedCore(
       }
     }
 
-    // All specified constraints matched
-    return true;
+    return safeAddress();
   }
 
   return false;

@@ -703,7 +703,6 @@ async function processRequiredActions(client, requiredActions) {
       const { action, requestBuilder, encrypted } = entry;
 
       // We've already decrypted the metadata, so we can pass it directly
-      const _allowedDomains = appConfig?.actions?.allowedDomains;
       const _allowedAddresses = appConfig?.actions?.allowedAddresses;
       tool = await createActionTool({
         userId: client.req.user.id,
@@ -712,7 +711,7 @@ async function processRequiredActions(client, requiredActions) {
         requestBuilder,
         // Note: intentionally not passing zodSchema, name, and description for assistants API
         encrypted, // Pass the encrypted values for OAuth flow
-        useSSRFProtection: !Array.isArray(_allowedDomains) || _allowedDomains.length === 0,
+        useSSRFProtection: true,
         allowedAddresses: _allowedAddresses,
         timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
       });
@@ -2050,7 +2049,6 @@ async function loadAgentTools({
     }
 
     const { action, encrypted, zodSchema, requestBuilder, functionSignature } = entry;
-    const _allowedDomains = appConfig?.actions?.allowedDomains;
     const _allowedAddresses = appConfig?.actions?.allowedAddresses;
     const tool = await createActionTool({
       userId: req.user.id,
@@ -2064,7 +2062,7 @@ async function loadAgentTools({
       streamId,
       jobCreatedAt,
       unattended,
-      useSSRFProtection: !Array.isArray(_allowedDomains) || _allowedDomains.length === 0,
+      useSSRFProtection: true,
       allowedAddresses: _allowedAddresses,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
@@ -2676,7 +2674,7 @@ async function loadActionToolsForExecution({
       requestBuilder,
       name: toolName,
       description: functionSignature.description,
-      useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+      useSSRFProtection: true,
       allowedAddresses,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });

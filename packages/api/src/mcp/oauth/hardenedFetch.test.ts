@@ -61,15 +61,15 @@ describe('createHardenedOAuthFetch', () => {
     );
   });
 
-  it('preserves admin-trusted allowedDomains bypass behavior', async () => {
+  it('applies connect-time protection to an allowlisted OAuth host', async () => {
     mockIsOAuthUrlAllowed.mockReturnValueOnce(true);
 
     await createHardenedOAuthFetch({
       allowedDomains: ['https://auth.example.com'],
     })('https://auth.example.com/token', { method: 'GET' });
 
-    expect(mockCreateSSRFSafeUndiciConnect).not.toHaveBeenCalled();
-    expect(mockFetch.mock.calls[0][1]).not.toHaveProperty('dispatcher');
+    expect(mockCreateSSRFSafeUndiciConnect).toHaveBeenCalledWith(undefined, '443');
+    expect(mockFetch.mock.calls[0][1]).toHaveProperty('dispatcher');
     expect(mockFetch.mock.calls[0][1]).toEqual(expect.objectContaining({ redirect: 'error' }));
   });
 
