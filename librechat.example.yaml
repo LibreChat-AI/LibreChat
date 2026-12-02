@@ -571,6 +571,8 @@ registration:
   # - "gmail.com"
   # How long a started social login may take to return from the provider (ms, default 600000)
   # oauthStateTtlMs: 600000
+  # Pending SAML sign-ins per process when Redis is disabled. Captured at startup.
+  # samlPendingRequests: 10000
   # OpenID discovery retries when the provider is unreachable (overrides OPENID_DISCOVERY_RETRY_* env vars)
   # openidDiscovery:
   #   startupAttempts: 1   # attempts before startup continues; 0 = background retries only

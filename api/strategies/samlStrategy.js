@@ -15,6 +15,8 @@ const {
   resolvePreAuthAppConfig,
   resolveSamlSubject,
   createSamlRequestStore,
+  createSamlRelayBinding,
+  withSamlRequestCorrelation,
   TRANSIENT_SAML_NAME_ID_FORMAT,
 } = require('@librechat/api');
 const getLogStores = require('~/cache/getLogStores');
@@ -190,12 +192,9 @@ function convertToUsername(input, defaultValue = '') {
  * @param {boolean} [existingUsersOnly=false] - If true, only existing users will be authenticated.
  * @returns {Function} The SAML callback function for passport.
  */
-function createSamlCallback(store, existingUsersOnly = false) {
+function createSamlCallback(existingUsersOnly = false) {
   return async (profile, done) => {
     try {
-      if (!(await store.accept(profile))) {
-        return done(null, false, { message: ErrorTypes.AUTH_FAILED });
-      }
       const subject = resolveSamlSubject(profile, process.env.SAML_IDP_ISSUER);
       if (subject.error) {
         logger.warn(`[samlStrategy] Rejected SAML subject: ${subject.error}`);
@@ -315,18 +314,25 @@ function getBaseSamlConfig() {
   };
 }
 
-async function setupSaml() {
+async function setupSaml(maxLocalRequests) {
   try {
     const baseConfig = getBaseSamlConfig();
-    const store = createSamlRequestStore(getLogStores(CacheKeys.SAML_REQUEST), 'saml');
+    const store = createSamlRequestStore(
+      getLogStores(CacheKeys.SAML_REQUEST),
+      'saml',
+      maxLocalRequests,
+    );
     const samlConfig = {
       cacheProvider: store.cacheProvider,
       ...baseConfig,
       callbackUrl: process.env.SAML_CALLBACK_URL,
     };
 
-    passport.use('saml', new SamlStrategy(samlConfig, createSamlCallback(store)));
-    setupSamlAdmin(baseConfig);
+    passport.use(
+      'saml',
+      new SamlStrategy(samlConfig, withSamlRequestCorrelation(store, createSamlCallback())),
+    );
+    setupSamlAdmin(baseConfig, maxLocalRequests);
   } catch (err) {
     logger.error('[samlStrategy]', err);
   }
@@ -337,20 +343,38 @@ async function setupSaml() {
  * Rejects users that don't already exist.
  * @param {object} [baseConfig] - Pre-parsed base SAML config to avoid redundant cert parsing.
  */
-function setupSamlAdmin(baseConfig) {
+function setupSamlAdmin(baseConfig, maxLocalRequests) {
   try {
-    const store = createSamlRequestStore(getLogStores(CacheKeys.SAML_REQUEST), 'samlAdmin');
+    const store = createSamlRequestStore(
+      getLogStores(CacheKeys.SAML_REQUEST),
+      'samlAdmin',
+      maxLocalRequests,
+    );
     const samlAdminConfig = {
       cacheProvider: store.cacheProvider,
       ...(baseConfig ?? getBaseSamlConfig()),
       callbackUrl: `${process.env.DOMAIN_SERVER}/api/admin/oauth/saml/callback`,
     };
 
-    passport.use('samlAdmin', new SamlStrategy(samlAdminConfig, createSamlCallback(store, true)));
+    passport.use(
+      'samlAdmin',
+      new SamlStrategy(
+        samlAdminConfig,
+        withSamlRequestCorrelation(store, createSamlCallback(true)),
+      ),
+    );
     logger.info('[samlStrategy] Admin SAML strategy registered.');
   } catch (err) {
     logger.error('[samlStrategy] setupSamlAdmin', err);
   }
 }
 
-module.exports = { setupSaml, getCertificateContent };
+const getRelayOptions = () => ({
+  secret: process.env.SAML_SESSION_SECRET,
+  secureCookie: /^https:\/\//i.test(process.env.DOMAIN_SERVER ?? ''),
+});
+
+const samlRelay = createSamlRelayBinding('saml', getRelayOptions);
+const adminSamlRelay = createSamlRelayBinding('samlAdmin', getRelayOptions);
+
+module.exports = { setupSaml, getCertificateContent, samlRelay, adminSamlRelay };

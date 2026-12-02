@@ -47,6 +47,8 @@ jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({}),
 }));
 jest.mock('@librechat/api', () => ({
+  createSamlRelayBinding: jest.requireActual('@librechat/api').createSamlRelayBinding,
+  withSamlRequestCorrelation: jest.requireActual('@librechat/api').withSamlRequestCorrelation,
   createSamlRequestStore: () => ({ cacheProvider: {}, accept: mockAccept }),
   findSamlUser: jest.requireActual('@librechat/api').findSamlUser,
   provisionSamlUser: jest.requireActual('@librechat/api').provisionSamlUser,
