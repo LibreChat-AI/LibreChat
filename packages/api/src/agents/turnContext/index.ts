@@ -36,3 +36,4 @@ export {
   prepareResumedTurnContext,
   storePendingContextAnchor,
 } from './prepare';
+export { getToolDispatch } from './tools';

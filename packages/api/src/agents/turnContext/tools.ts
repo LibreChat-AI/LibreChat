@@ -5,7 +5,7 @@ import {
   normalizeServerName,
 } from 'librechat-data-provider';
 import { TOOL_DISPATCHER_NAME } from '@librechat/agents';
-import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import type { LCTool, LCToolRegistry, ToolDispatchOptions } from '@librechat/agents';
 import type { ContextEntry, ContextSource, TurnContextAgent } from './registry';
 import { builtinCapability, builtinRank, isUndispatchable, schemaProfile } from './builtins';
 import { getToolDefinition } from '~/tools/registry/definitions';
@@ -451,6 +451,25 @@ export function planTools({
     mcpInstructions: formatMCPServerInstructions(instructions),
     toolContext,
   };
+}
+
+/**
+ * The dispatcher policy of an agent its tool plan gave the dispatcher: only the tools its
+ * definitions declare deferred are reachable. The run and its `tool_search` both take it, so
+ * search offers exactly what the dispatcher accepts. Undefined without the dispatcher.
+ */
+export function getToolDispatch(
+  agent: Pick<ToolPlanAgent, 'toolDispatch' | 'toolDefinitions'>,
+): ToolDispatchOptions | undefined {
+  if (agent.toolDispatch !== true) {
+    return undefined;
+  }
+  const dispatchable = new Set(
+    (agent.toolDefinitions ?? [])
+      .filter((def) => def.defer_loading === true)
+      .map((def) => def.name),
+  );
+  return { canDispatch: (name: string) => dispatchable.has(name) };
 }
 
 /** Applies a tool plan to the agent the run is built from, keeping the loaded tools aside. */

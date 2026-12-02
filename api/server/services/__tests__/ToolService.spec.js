@@ -3265,16 +3265,22 @@ describe('ToolService - Action Capability Gating', () => {
         toolDispatch,
       });
       const toolSearch = loadedTools.find((loaded) => loaded.name === 'tool_search');
-      return JSON.parse(await toolSearch.invoke({ query: 'order' }));
+      return String(await toolSearch.invoke({ query: 'order' }));
     };
 
     it('returns the schemas of found tools and points to the dispatcher', async () => {
-      const result = await search(true);
+      const result = JSON.parse(await search({}));
       expect(result.tools[0]).toMatchObject({
         name: 'lookup_mcp_gamma',
         parameters: { properties: { order: { type: 'string' } } },
       });
       expect(result.call_with).toContain('call_tool');
+    });
+
+    it('does not offer a found tool the dispatcher policy rejects', async () => {
+      const output = await search({ canDispatch: () => false });
+      expect(output).not.toContain('lookup_mcp_gamma');
+      expect(output).not.toContain('call_tool');
     });
   });
 

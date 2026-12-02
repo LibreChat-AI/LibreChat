@@ -25,6 +25,7 @@ const {
   createSkillStorageResolver,
   isDeploymentSkillFileSource,
   getDeploymentSkillDownloadStream,
+  getToolDispatch,
 } = require('@librechat/api');
 const {
   Permissions,
@@ -250,7 +251,7 @@ function buildAgentToolContext({ agent, config }) {
     endpointTokenConfig: config.endpointTokenConfig,
     toolRegistry: config.toolRegistry,
     /** Read at execution: the turn context's tool plan sets it after initialization. */
-    toolDispatch: () => config.toolDispatch === true,
+    toolDispatch: () => getToolDispatch(config),
     backgroundToolNames: config.backgroundToolNames,
     intentToolNames: config.intentToolNames,
     mcpAvailableTools: config.mcpAvailableTools,

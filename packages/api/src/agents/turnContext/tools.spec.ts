@@ -4,7 +4,7 @@ import type { ContextEntry, SendSnapshot, TurnContextAgent } from './registry';
 import type { LiveToolGroups } from './tools';
 import type { TurnContextMessage } from './anchor';
 import type { TurnPlan } from './ledger';
-import { collectToolGroups, getToolGroupKey, isToolGroupKey } from './tools';
+import { collectToolGroups, getToolDispatch, getToolGroupKey, isToolGroupKey } from './tools';
 import { applyTurnContext } from './anchor';
 import { planTurnContext } from './ledger';
 
@@ -585,5 +585,19 @@ describe('applying a tool plan', () => {
     );
     expect(agent.liveTools).toEqual({ toolDefinitions: loaded, toolRegistry: registry });
     expect(registry?.get('search_mcp_alpha')?.defer_loading).toBeUndefined();
+  });
+});
+
+describe('the dispatcher policy', () => {
+  it('reaches only the deferred tools of the definitions, and nothing without the dispatcher', () => {
+    const toolDefinitions: LCTool[] = [
+      { name: 'late_tool', defer_loading: true },
+      { name: 'bound_tool' },
+    ];
+    const policy = getToolDispatch({ toolDispatch: true, toolDefinitions });
+    expect(policy?.canDispatch?.('late_tool')).toBe(true);
+    expect(policy?.canDispatch?.('bound_tool')).toBe(false);
+    expect(policy?.canDispatch?.('unknown_tool')).toBe(false);
+    expect(getToolDispatch({ toolDefinitions })).toBeUndefined();
   });
 });
