@@ -44,6 +44,7 @@ export interface IUser extends Document {
    * cutoff that retires the ones minted while the account still had no second factor.
    */
   twoFactorEnrolledAt?: Date | null;
+  twoFactorSetupCancelledAt?: Date | null;
   totpSecret?: string;
   backupCodes?: Array<{
     codeHash: string;
@@ -108,6 +109,7 @@ export interface IUser extends Document {
  * concurrent regeneration, acknowledgement, or finalization loses the race and fails closed.
  */
 export interface TwoFactorEnrollmentGuard {
+  twoFactorSetupCancelledAt?: Date | null;
   pendingTotpSecret?: string;
   pendingBackupCodes?: NonNullable<IUser['pendingBackupCodes']>;
   twoFactorAcknowledgementNonceHash?: string;
@@ -120,6 +122,7 @@ export interface TwoFactorEnrollmentUpdate {
   backupCodes?: NonNullable<IUser['backupCodes']>;
   twoFactorEnabled?: boolean;
   twoFactorEnrolledAt?: Date;
+  twoFactorSetupCancelledAt?: Date;
   pendingTotpSecret?: string | null;
   pendingBackupCodes?: NonNullable<IUser['pendingBackupCodes']>;
   twoFactorAcknowledgementNonceHash?: string | null;
