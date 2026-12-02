@@ -100,6 +100,10 @@ export default function usePromptForm({
     const changes = groupChanges(data, group);
     const textChanged = selected != null && data.prompt !== selected.prompt;
     if (!textChanged && Object.keys(changes).length === 0 && pendingDeploy.current == null) {
+      /* Nothing to persist, such as edits that normalise away: a queued leave still completes. */
+      const leave = afterSave.current;
+      afterSave.current = null;
+      leave?.();
       return;
     }
     setSaving(true);

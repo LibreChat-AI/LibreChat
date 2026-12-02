@@ -154,6 +154,16 @@ describe('PromptPage', () => {
     expect(mockMakeProduction).not.toHaveBeenCalled();
   });
 
+  it('leaves on Save and leave when the edits normalise to nothing to save', async () => {
+    const onLeave = mount();
+    await userEvent.type(screen.getByLabelText(/com_ui_name/), ' ');
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back_to_prompts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_save' }));
+    await waitFor(() => expect(onLeave).toHaveBeenCalledTimes(1));
+    expect(mockUpdateGroup).not.toHaveBeenCalled();
+    expect(mockAddPrompt).not.toHaveBeenCalled();
+  });
+
   it('deploys the new version when the setting asks for it', async () => {
     mockAlwaysMakeProd = true;
     mount();

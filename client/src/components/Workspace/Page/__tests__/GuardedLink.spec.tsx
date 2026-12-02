@@ -3,8 +3,8 @@ import { Provider, createStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import GuardedLink from '../GuardedLink';
 import { leaveGuardAtom } from '../guard';
+import GuardedLink from '../GuardedLink';
 
 function setup(guard: ((go: () => void) => void) | null) {
   const store = createStore();

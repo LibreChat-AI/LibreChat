@@ -94,6 +94,10 @@ export default function useSkillForm({
     }
     if (skill) {
       if (!isDirty) {
+        /* Nothing to persist: a queued leave still completes. */
+        const leave = afterSave.current;
+        afterSave.current = null;
+        leave?.();
         return;
       }
       update.mutate(
