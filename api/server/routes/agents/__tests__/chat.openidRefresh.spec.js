@@ -118,6 +118,7 @@ let mongo;
 let userId;
 let mongoose;
 let GenerationJobManager;
+let closeAuthentication;
 
 beforeAll(async () => {
   Object.assign(process.env, ENV, { CONFIG_PATH: configPath });
@@ -168,6 +169,8 @@ beforeAll(async () => {
   const schemas = require('@librechat/data-schemas');
   schemas.createModels(mongoose);
   const models = require('~/models');
+  closeAuthentication = models.closeAuthentication;
+  await models.initializeAuthentication();
   await schemas.runAsSystem(async () => {
     await models.initializeRoles();
     const user = await mongoose.models.User.create({
@@ -213,6 +216,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await GenerationJobManager?.destroy();
+  await closeAuthentication?.();
   await mongoose?.disconnect();
   await mongo?.stop();
   await new Promise((resolve) => (idp ? idp.close(resolve) : resolve()));

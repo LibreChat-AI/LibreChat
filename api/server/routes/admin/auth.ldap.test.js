@@ -64,6 +64,7 @@ const entry = (uid, name) => ({
 let mongo;
 let seeded = false;
 const connections = [];
+const closeAuthentication = [];
 
 function setEnv(values) {
   for (const [key, value] of Object.entries(values)) {
@@ -101,6 +102,8 @@ async function loadApp(env) {
   connections.push(mongoose);
   schemas.createModels(mongoose);
   const models = require('~/models');
+  closeAuthentication.push(models.closeAuthentication);
+  await models.initializeAuthentication();
   if (!seeded) {
     seeded = true;
     await schemas.runAsSystem(async () => {
@@ -160,6 +163,7 @@ beforeEach(() => {
 });
 
 afterAll(async () => {
+  await Promise.all(closeAuthentication.map((close) => close()));
   await Promise.all(connections.map((mongoose) => mongoose.disconnect()));
   await mongo?.stop();
   setEnv(savedEnv);
