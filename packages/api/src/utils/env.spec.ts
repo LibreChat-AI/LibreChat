@@ -419,6 +419,18 @@ describe('resolveHeaders', () => {
     });
   });
 
+  it('does not let a custom name span adjacent placeholders', () => {
+    const headers = { 'X-Identity': '{{PREFIX}}{{LIBRECHAT_USER_ID}}' };
+    const user = createTestUser({ id: 'user-123' });
+    const customUserVars = {
+      'PREFIX}}{{LIBRECHAT_USER_ID': 'someone-else',
+      PREFIX: 'prefix:',
+    };
+    expect(resolveHeaders({ headers, user, customUserVars })).toEqual({
+      'X-Identity': 'prefix:user-123',
+    });
+  });
+
   it('does not fall back to a custom identity when the authenticated field is unavailable', () => {
     const headers = { 'X-User': '{{LIBRECHAT_USER_ID}}' };
     const customUserVars = { LIBRECHAT_USER_ID: 'someone-else' };
