@@ -7,6 +7,7 @@ import {
   buildThreadIndex,
   changedParentKeys,
   reconcileSiblingIdx,
+  promotedSiblingIndex,
   resolveThreadRows,
 } from '../../core/thread';
 import { siblingIdxFamily, siblingKey, useSiblingIndexes } from '../thread';
@@ -71,11 +72,32 @@ export default function useThreadRows(
     const previousIndex = previous && previous.rootKey === rootSiblingKey ? previous.index : null;
     for (const key of changedParentKeys(previousIndex, index)) {
       const atom = siblingIdxFamily(key === ROOT_KEY ? rootSiblingKey : key);
-      const nextIdx = reconcileSiblingIdx(
-        previousIndex?.children.get(key),
-        index.children.get(key) ?? [],
-        jotaiStore.get(atom),
-      );
+      const prior = previousIndex?.children.get(key);
+      const viewed = prior?.[prior.length - jotaiStore.get(atom) - 1];
+      const restoredParent = viewed && index.messages.get(viewed)?.parentMessageId;
+      if (viewed && restoredParent && index.children.get(key)?.includes(restoredParent)) {
+        const siblings = index.children.get(restoredParent);
+        const childIndex = siblings?.indexOf(viewed) ?? -1;
+        if (siblings && childIndex >= 0) {
+          jotaiStore.set(siblingIdxFamily(restoredParent), siblings.length - childIndex - 1);
+        }
+      }
+      const promoted = viewed
+        ? promotedSiblingIndex(
+            viewed,
+            previousIndex?.children.get(viewed),
+            jotaiStore.get(siblingIdxFamily(viewed)),
+            index.children.get(key) ?? [],
+            restoredParent,
+          )
+        : null;
+      const nextIdx =
+        promoted ??
+        reconcileSiblingIdx(
+          previousIndex?.children.get(key),
+          index.children.get(key) ?? [],
+          jotaiStore.get(atom),
+        );
       if (nextIdx != null) {
         jotaiStore.set(atom, nextIdx);
       }

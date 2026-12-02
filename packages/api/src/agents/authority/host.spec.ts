@@ -17,6 +17,8 @@ import { RunGrantPolicyError } from './policy';
 import { keySubject } from '~/apiKeys/grants';
 
 const user = { id: 'owner', tenantId: 'tenant' };
+/** Whom the host places a run for: the user the request authenticated, tenant included. */
+const principal = { userId: 'owner', tenantId: 'tenant' };
 const scheduleIdentity: ScheduledMCPIdentity = {
   scheduleId: 'schedule',
   ownerId: 'owner',
@@ -172,15 +174,47 @@ it("puts a key's delivery under the key before the run initializes", async () =>
   ).resolves.toBe('client');
   expect(h.order).toEqual(['key', 'key:attach', 'initialize']);
   expect(h.keyHost.resolve).toHaveBeenCalledWith({ req, executionContext, signal });
-  expect(h.keyHost.execution.attach).toHaveBeenCalledWith(
-    context,
-    keyIdentity,
-    'invoke',
-    false,
-    {},
-  );
+  expect(h.keyHost.execution.attach).toHaveBeenCalledWith(context, keyIdentity, 'invoke', false, {
+    principal,
+  });
   expect(h.built.schedule).toBe(0);
   expect(h.retain).not.toHaveBeenCalled();
+});
+
+describe('whom the host places a run for', () => {
+  /** A request made as `as`, claimed by a subject that resolves `identity`. */
+  const placed = async (
+    as: { id: string; tenantId?: string } | undefined,
+    identity: AgentKeyMCPIdentity = keyIdentity,
+  ) => {
+    const attach = jest.fn<
+      Promise<boolean>,
+      Parameters<SubjectAdapter<AgentKeyMCPIdentity>['execution']['attach']>
+    >(async () => true);
+    const subject: SubjectAdapter<AgentKeyMCPIdentity> = {
+      kind: 'subscription',
+      claims: () => true,
+      resolve: async () => ({ identity, context: createMCPRequestContext(), stage: 'invoke' }),
+      execution: { resolve: async () => undefined, attach },
+    };
+    await placeRun([subject], { req: { ...(as && { user: as }), body: {} } });
+    return attach.mock.calls[0][4];
+  };
+
+  it('is the user the request authenticated, not the identity its subject resolved', async () => {
+    // The subject names an owner in another tenant; the grant is left to refuse the pair.
+    const options = await placed(user, { ...keyIdentity, ownerId: 'other', tenantId: 'elsewhere' });
+    expect(options).toEqual({ principal });
+    expect(Object.isFrozen(options?.principal)).toBe(true);
+  });
+
+  it('carries no tenant for a user who has none', async () => {
+    expect(await placed({ id: 'owner' })).toEqual({ principal: { userId: 'owner' } });
+  });
+
+  it('is nobody for a request with no user, so the grant refuses every call', async () => {
+    expect(await placed(undefined)).toEqual({});
+  });
 });
 
 it('does not initialize a run the key refuses, and hands the refusal on as it is', async () => {
@@ -261,7 +295,7 @@ it('sends a schedule occurrence to the schedule and not to the key', async () =>
     scheduleIdentity,
     'invoke',
     true,
-    { manual: true, without },
+    { manual: true, principal, without },
   );
   expect(h.built.key).toBe(0);
   // An occurrence is not a completion turn: nothing is kept on its job.
@@ -479,6 +513,7 @@ it('runs a third kind of subject with nothing in the host written for it', async
   );
   expect(order).toEqual(['resolve', 'restore', 'attach', 'retain:subscription-1']);
   expect(subscription.execution.attach).toHaveBeenCalledWith(context, identity, 'invoke', false, {
+    principal,
     without,
   });
   expect(initialize).toHaveBeenCalledTimes(2);

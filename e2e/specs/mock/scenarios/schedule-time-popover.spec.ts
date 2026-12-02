@@ -1,7 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { NEW_CHAT_PATH } from '../helpers';
-import { openPanel } from './panels';
+import { openAutomations, startSchedule } from '../automations.helpers';
 
 /**
  * The schedule dialog centers itself with the `translate` property, which makes it the containing
@@ -11,13 +10,8 @@ import { openPanel } from './panels';
  */
 
 async function openScheduleDialog(page: Page): Promise<Locator> {
-  await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
-  await openPanel(page, 'schedules', 'Scheduled chats');
-  const panel = page.getByRole('region', { name: 'Scheduled chats', exact: true });
-  await panel.getByRole('button', { name: 'New schedule', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'New schedule' });
-  await expect(dialog).toBeVisible();
-  return dialog;
+  await openAutomations(page);
+  return startSchedule(page);
 }
 
 /** The popover surface holding a picker column, wherever it is rendered. */

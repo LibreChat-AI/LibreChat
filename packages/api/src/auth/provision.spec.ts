@@ -335,6 +335,23 @@ describe('provisionSamlUser', () => {
     });
   }
 
+  it('preserves a chosen name while updating the directory username in one write', async () => {
+    const existing = await User.create({
+      email,
+      provider: 'saml',
+      name: 'Chosen',
+      nameUserSet: true,
+    });
+    const writes = jest.spyOn(User, 'findOneAndUpdate');
+    try {
+      const result = await samlLogin(existing.toObject());
+      expect(result.user).toMatchObject({ name: 'Chosen', username: 'saml-user', samlId: nameID });
+      expect(writes).toHaveBeenCalledTimes(1);
+    } finally {
+      writes.mockRestore();
+    }
+  });
+
   it("claims the account a concurrent first login created with this login's profile", async () => {
     const winner = await samlLogin(null);
 

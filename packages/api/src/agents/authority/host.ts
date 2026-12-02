@@ -2,6 +2,7 @@ import type { RunGrantIdentity } from 'librechat-data-provider';
 import type { SubjectAdapter, SubjectInput } from './subject';
 import { isOwnedAbortError } from '~/utils/errors';
 import { RunGrantPolicyError } from './policy';
+import { actingPrincipal } from './principal';
 
 /**
  * The turn that reports work a run sent to the background: a request the trigger host makes
@@ -65,12 +66,15 @@ async function put<Identity extends RunGrantIdentity, Input extends SubjectInput
   const found = await adapter.resolve(input);
   if (!found) return;
   const without = await adapter.restore?.(input, found);
+  // Taken from the request, not from what the subject resolved: the grant then checks the
+  // identity the subject named against the user the server authenticated.
+  const principal = actingPrincipal(input.req.user);
   const placed = await adapter.execution.attach(
     found.context,
     found.identity,
     found.stage,
     found.require === 'grant',
-    { ...found.options, ...(without && { without }) },
+    { ...found.options, ...(principal && { principal }), ...(without && { without }) },
   );
   if (!placed && found.require === 'run')
     throw new RunGrantPolicyError('binding_mismatch', '', found.agentId);

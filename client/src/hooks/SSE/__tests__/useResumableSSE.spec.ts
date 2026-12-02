@@ -634,6 +634,9 @@ describe('useResumableSSE', () => {
       });
       expect(store.get(activeUsageResponseIdFamily(CONV_ID))).toBe('server-text-id');
       expect(store.get(pendingUsageFamily(CONV_ID)).eventCount).toBe(1);
+      expect(mockInvalidateQueries).not.toHaveBeenCalledWith([
+        QueryKeys.agentEventSubscriptionRuns,
+      ]);
       await act(async () => {
         sse._emit('message', {
           data: JSON.stringify({
@@ -651,6 +654,9 @@ describe('useResumableSSE', () => {
       });
       expect(store.get(activeUsageResponseIdFamily(CONV_ID))).toBeNull();
       expect(store.get(pendingUsageFamily(CONV_ID)).eventCount).toBe(0);
+      // The turn that just ended may have been an event's run: its card reads the end too.
+      expect(mockFinalHandler).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQueries).toHaveBeenCalledWith([QueryKeys.agentEventSubscriptionRuns]);
       // A finalized legacy stream closes without dispatching cancellation.
       sse.readyState = MOCK_SSE_CLOSED;
       unmount();
@@ -1047,6 +1053,20 @@ describe('useResumableSSE', () => {
       expect(detachedRun()).toBeNull();
     });
 
+    it('remembers the request id when the pane leaves before the POST returns', async () => {
+      (request.post as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
+      const chatHelpers = buildChatHelpers();
+      const submission = buildSubmission({ clientRequestId: 'pending-generation' });
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      unmount();
+      expect(detachedRun()).toMatchObject({
+        userMessageId: submission.userMessage.messageId,
+        clientRequestId: 'pending-generation',
+      });
+      expect(detachedRun()?.generationCreatedAt).toBeUndefined();
+    });
+
     it('records nothing for a run on a server that reports no epoch', async () => {
       (request.post as jest.Mock).mockResolvedValue({ streamId: 'stream-without-epoch' });
       const { unmount } = await renderLeavable();
@@ -1054,14 +1074,14 @@ describe('useResumableSSE', () => {
       expect(detachedRun()).toBeNull();
     });
 
-    it('records nothing for a regeneration, which waits for a manual send', async () => {
+    it('records a detached regeneration for exact outcome recovery', async () => {
       const chatHelpers = buildChatHelpers();
       const resumed = { ...resumeOf(4200), isRegenerate: true } as TSubmission;
       const { unmount } = renderHook(() => useResumableSSE(resumed, chatHelpers));
       await flushMicrotasks();
       await confirmResume();
       unmount();
-      expect(detachedRun()).toBeNull();
+      expect(detachedRun()).toMatchObject({ generationCreatedAt: 4200, isRegenerate: true });
     });
 
     it('carries a resumed epoch once the resume names its user message', async () => {
@@ -5579,8 +5599,9 @@ describe('useResumableSSE', () => {
     await flushMicrotasks();
 
     expect(mockFetchQuery).toHaveBeenCalledWith({
-      queryKey: [QueryKeys.messages, CONV_ID],
+      queryKey: [QueryKeys.messages, CONV_ID, expect.any(String)],
       queryFn: expect.any(Function),
+      cacheTime: 0,
     });
     expect(mockSettleAppliedSteerParts).toHaveBeenCalledWith(CONV_ID, persisted);
     unmount();

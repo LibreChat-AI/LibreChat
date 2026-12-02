@@ -2,7 +2,7 @@ import { useId, useCallback, useEffect, useMemo, useRef, useState, useContext } 
 import { cn, useLocalize } from '@librechat/client';
 import { Lightbulb, ChevronDown } from 'lucide-react';
 import { ContentTypes } from 'librechat-data-provider';
-import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
 import type { RailHover } from './rail';
 import {
@@ -42,7 +42,7 @@ import SearchVerticals from './verticals';
 import PhaseLabel from './PhaseLabel';
 import { useFoldParts } from './fold';
 
-type ActivityPhasePart = Extract<TMessageContentParts, { type: ContentTypes.ACTIVITY_LABEL }> & {
+type ActivityPhasePart = Extract<StoredContentPart, { type: ContentTypes.ACTIVITY_LABEL }> & {
   activity_label_type?: 'phase';
   activity_start_index?: number;
   activity_end_index?: number;
@@ -88,7 +88,7 @@ function SpanGlyph({
   parts,
   attachments,
 }: {
-  parts: ReadonlyArray<TMessageContentParts | undefined>;
+  parts: ReadonlyArray<StoredContentPart | undefined>;
   attachments?: TAttachment[];
 }): React.JSX.Element {
   const { names: mcpServerNames, icons: mcpIconMap } = useServerIcons();
@@ -135,7 +135,7 @@ function LivePhaseHeader({
   onAnnounce,
   railHover,
 }: {
-  parts: ReadonlyArray<TMessageContentParts | undefined>;
+  parts: ReadonlyArray<StoredContentPart | undefined>;
   animate: boolean;
   /** The rows are on screen: title the span by its newest label rather than
    *  repeat a line the reader can see below. */
@@ -276,9 +276,9 @@ export interface ActivityPhaseGroupProps {
   /** The span's parts while the run is still writing it. Present, the header
    *  reads the newest activity out of them — throttled — instead of a
    *  generated label, and renders as a live row rather than a settled one. */
-  liveParts?: ReadonlyArray<TMessageContentParts | undefined>;
+  liveParts?: ReadonlyArray<StoredContentPart | undefined>;
   /** The span's parts once settled, for the header's icon stack. */
-  spanParts?: ReadonlyArray<TMessageContentParts | undefined>;
+  spanParts?: ReadonlyArray<StoredContentPart | undefined>;
   onExpansionChange?: (expanded: boolean) => void;
   /** The app's embedded views for the phase's attachments, drawn under its files. */
   renderAppViews?: (attachments: TAttachment[]) => ReactNode;

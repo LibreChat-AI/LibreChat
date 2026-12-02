@@ -74,6 +74,7 @@ describe('bind', () => {
       account: { id: '77', name: 'octo' },
       status: 'active',
       createdBy: 'user-1',
+      resourceId: expect.stringMatching(/^[0-9a-f]{24}$/),
     });
     const rows = await stored();
     expect(rows).toHaveLength(1);
@@ -200,7 +201,7 @@ describe('bind', () => {
   });
 
   it.each([
-    ['a provider it does not know', install({ provider: 'linear' as 'github' }), /provider/],
+    ['a provider it does not know', install({ provider: 'gitlab' as 'github' }), /provider/],
     ['a bind with no provider', install({ provider: undefined }), /provider/],
     ['an install with no id', install({ installation: '' }), /installation/],
     ['an account with no id', install({ account: { id: '', name: 'octo' } }), /account\.id/],
@@ -256,18 +257,41 @@ describe('the collection', () => {
 });
 
 describe('indexes', () => {
-  it('are the three the reads and the bind rely on', async () => {
+  it('are the ones the reads, the bind, the source limit and the token renewal rely on', async () => {
     await Connection.createIndexes();
     const indexes = await Connection.listIndexes();
 
     expect(
       indexes
         .filter((index) => index.name !== '_id_')
-        .map(({ key, unique }) => ({ key, unique: unique === true })),
+        .map(({ key, unique, partialFilterExpression }) => ({
+          key,
+          unique: unique === true,
+          ...(partialFilterExpression != null && { partialFilterExpression }),
+        })),
     ).toEqual([
       { key: { id: 1 }, unique: true },
       { key: { provider: 1, installation: 1 }, unique: true },
       { key: { tenantId: 1, createdAt: -1 }, unique: false },
+      // A source's numbered place; no install holds one, so none is in this index.
+      {
+        key: { tenantId: 1, slot: 1 },
+        unique: true,
+        partialFilterExpression: { slot: { $exists: true } },
+      },
+      { key: { provider: 1, 'credentials.expiresAt': 1 }, unique: false },
+      // Installs recovering a renewal whose answer was lost, by when each is tried again.
+      {
+        key: { provider: 1, 'credentials.retryAt': 1 },
+        unique: false,
+        partialFilterExpression: { 'credentials.lostAt': { $exists: true } },
+      },
+      // Token connections by when their webhooks were last reconciled.
+      {
+        key: { kind: 1, hooksAt: 1 },
+        unique: false,
+        partialFilterExpression: { kind: 'github_token' },
+      },
     ]);
   });
 });
@@ -400,6 +424,246 @@ describe('mark', () => {
       as(TENANT_A, async () => connections.mark(held.id, 'removed' as 'active')),
     ).rejects.toThrow(/status/);
     expect(await as(TENANT_A, async () => connections.get(held.id))).toEqual(held);
+  });
+});
+
+describe('record', () => {
+  const T1 = new Date('2026-11-25T10:00:00.000Z');
+  const T2 = new Date('2026-11-25T10:00:01.000Z');
+  const T3 = new Date('2026-11-25T10:00:02.000Z');
+  const record = (id: string, state: 'active' | 'suspended' | 'removed', at: Date) =>
+    as(TENANT_A, async () => connections.record(id, state, at));
+  type Held = Awaited<ReturnType<typeof bound>>;
+  const statusOf = async (id: string) =>
+    (await as(TENANT_A, async () => connections.get(id)))?.status;
+
+  it('applies the first answer to a connection that has recorded none', async () => {
+    const held = await bound(TENANT_A);
+
+    expect(await record(held.id, 'suspended', T2)).toEqual({ ok: true });
+    expect(await statusOf(held.id)).toBe('suspended');
+    expect((await stored())[0].stateAt).toEqual(T2);
+  });
+
+  it('applies a newer answer', async () => {
+    const held = await bound(TENANT_A);
+    await record(held.id, 'suspended', T1);
+
+    expect(await record(held.id, 'active', T2)).toEqual({ ok: true });
+    expect(await statusOf(held.id)).toBe('active');
+    expect((await stored())[0].stateAt).toEqual(T2);
+  });
+
+  it('keeps an operator hold across a provider activation and a rebind', async () => {
+    const held = await bound(TENANT_A);
+    await as(TENANT_A, async () => connections.mark(held.id, 'suspended'));
+    expect(await record(held.id, 'active', T2)).toEqual({ ok: true });
+    expect((await connections.resolve({ id: held.id }))?.status).toBe('suspended');
+    await as(TENANT_A, async () =>
+      connections.bind({
+        provider: 'github',
+        installation: held.installation,
+        account: held.account,
+        createdBy: held.createdBy,
+        providerState: { status: 'active', at: T3 },
+      }),
+    );
+    expect(await statusOf(held.id)).toBe('suspended');
+  });
+
+  it('keeps a provider pause when the operator clears their hold', async () => {
+    const held = await bound(TENANT_A);
+    await as(TENANT_A, async () => connections.mark(held.id, 'suspended'));
+    expect(await record(held.id, 'suspended', T2)).toEqual({ ok: true });
+    await as(TENANT_A, async () => connections.mark(held.id, 'active'));
+    expect(await statusOf(held.id)).toBe('suspended');
+    expect(await record(held.id, 'active', T3)).toEqual({ ok: true });
+    expect(await statusOf(held.id)).toBe('active');
+  });
+
+  it('preserves an ambiguous legacy suspension until an operator resumes it', async () => {
+    const held = await bound(TENANT_A);
+    await as(TENANT_A, async () =>
+      mongoose.models.AgentEventConnection.updateOne(
+        { id: held.id },
+        { $set: { status: 'suspended' } },
+      ),
+    );
+    expect(await record(held.id, 'active', T2)).toEqual({ ok: true });
+    expect(await statusOf(held.id)).toBe('suspended');
+    await as(TENANT_A, async () => connections.mark(held.id, 'active'));
+    expect(await statusOf(held.id)).toBe('active');
+  });
+
+  it('refuses an older answer and says what is recorded', async () => {
+    const held = await bound(TENANT_A);
+    await record(held.id, 'active', T3);
+
+    expect(await record(held.id, 'suspended', T2)).toEqual({
+      ok: false,
+      error: { code: 'newer', status: 'active' },
+    });
+    expect(await statusOf(held.id)).toBe('active');
+    expect((await stored())[0].stateAt).toEqual(T3);
+  });
+
+  it('refuses an answer at the recorded time, saying what is recorded', async () => {
+    const held = await bound(TENANT_A);
+    await record(held.id, 'active', T2);
+
+    expect(await record(held.id, 'active', T2)).toEqual({
+      ok: false,
+      error: { code: 'newer', status: 'active' },
+    });
+    expect(await record(held.id, 'suspended', T2)).toEqual({
+      ok: false,
+      error: { code: 'newer', status: 'active' },
+    });
+    expect(await statusOf(held.id)).toBe('active');
+  });
+
+  it('removes only for an answer newer than the recorded one', async () => {
+    const held = await bound(TENANT_A);
+    await record(held.id, 'active', T2);
+
+    expect(await record(held.id, 'removed', T1)).toEqual({
+      ok: false,
+      error: { code: 'newer', status: 'active' },
+    });
+    expect(await record(held.id, 'removed', T2)).toEqual({
+      ok: false,
+      error: { code: 'newer', status: 'active' },
+    });
+    expect(await stored()).toHaveLength(1);
+    expect(await record(held.id, 'removed', T3)).toEqual({ ok: true });
+    expect(await stored()).toHaveLength(0);
+  });
+
+  it('answers missing for a connection that is gone', async () => {
+    expect(await record('conn_none', 'active', T1)).toEqual({
+      ok: false,
+      error: { code: 'missing' },
+    });
+    const held = await bound(TENANT_A);
+    await record(held.id, 'removed', T1);
+    expect(await record(held.id, 'active', T2)).toEqual({ ok: false, error: { code: 'missing' } });
+  });
+
+  it("never reaches another tenant's connection, whatever the time", async () => {
+    const held = await bound(TENANT_A);
+
+    expect(await as(TENANT_B, async () => connections.record(held.id, 'suspended', T3))).toEqual({
+      ok: false,
+      error: { code: 'missing' },
+    });
+    expect(await as(TENANT_B, async () => connections.record(held.id, 'removed', T3))).toEqual({
+      ok: false,
+      error: { code: 'missing' },
+    });
+    expect(await statusOf(held.id)).toBe('active');
+  });
+
+  describe("among the tenant's other connections", () => {
+    // The one named sits between two others by insertion, creation time and id, so a read or
+    // write that lost the id would reach a neighbour, whichever order it scanned in.
+    let older: Held;
+    let held: Held;
+    let newer: Held;
+
+    const named = async (installation: string, id: string, createdAt: string) => {
+      const connection = await bound(TENANT_A, install({ installation }));
+      await Connection.collection.updateOne(
+        { id: connection.id },
+        { $set: { id, createdAt: new Date(createdAt) } },
+      );
+      return { ...connection, id };
+    };
+
+    beforeEach(async () => {
+      older = await named('1000', 'conn_a', '2026-01-01T00:00:00Z');
+      held = await named('1001', 'conn_b', '2026-01-02T00:00:00Z');
+      newer = await named('1002', 'conn_c', '2026-01-03T00:00:00Z');
+    });
+
+    const untouched = async () => {
+      const rows = await stored();
+      for (const other of [older, newer]) {
+        const row = rows.find((candidate) => candidate.id === other.id);
+        expect(row?.status).toBe('active');
+        expect(row?.stateAt).toBeUndefined();
+      }
+    };
+
+    it('changes the status and time of the connection named and no other', async () => {
+      expect(await record(held.id, 'suspended', T2)).toEqual({ ok: true });
+
+      const row = (await stored()).find((candidate) => candidate.id === held.id);
+      expect(row?.status).toBe('suspended');
+      expect(row?.stateAt).toEqual(T2);
+      await untouched();
+    });
+
+    it('removes the connection named and no other', async () => {
+      expect(await record(held.id, 'removed', T2)).toEqual({ ok: true });
+
+      expect((await stored()).map((row) => row.id)).toEqual([older.id, newer.id]);
+      await untouched();
+    });
+
+    it("refuses with the named connection's own status, not a neighbour's", async () => {
+      await record(held.id, 'suspended', T3);
+      expect(await statusOf(held.id)).toBe('suspended');
+
+      expect(await record(held.id, 'active', T2)).toEqual({
+        ok: false,
+        error: { code: 'newer', status: 'suspended' },
+      });
+      expect(await record(held.id, 'removed', T2)).toEqual({
+        ok: false,
+        error: { code: 'newer', status: 'suspended' },
+      });
+      await untouched();
+    });
+
+    it('answers missing for an id nothing has, though the tenant has others', async () => {
+      expect(await record('conn_none', 'active', T3)).toEqual({
+        ok: false,
+        error: { code: 'missing' },
+      });
+      await untouched();
+    });
+  });
+
+  it('refuses a status there is not, and records nothing', async () => {
+    const held = await bound(TENANT_A);
+
+    await expect(
+      as(TENANT_A, async () => connections.record(held.id, 'paused' as 'active', T2)),
+    ).rejects.toThrow(/status/);
+    const [row] = await stored();
+    expect(row.status).toBe('active');
+    expect(row.stateAt).toBeUndefined();
+  });
+
+  it('leaves the recorded time to the provider: an operator change keeps it', async () => {
+    const held = await bound(TENANT_A);
+    await record(held.id, 'active', T2);
+
+    expect(await as(TENANT_A, async () => connections.mark(held.id, 'suspended'))).toEqual({
+      ...held,
+      status: 'suspended',
+    });
+    expect((await stored())[0].stateAt).toEqual(T2);
+  });
+
+  it('never returns the recorded time', async () => {
+    const held = await bound(TENANT_A);
+    await record(held.id, 'suspended', T2);
+
+    expect(await as(TENANT_A, async () => connections.get(held.id))).not.toHaveProperty('stateAt');
+    expect(await as(TENANT_A, async () => connections.list())).toEqual([
+      { ...held, status: 'suspended', operatorSuspended: false },
+    ]);
   });
 });
 

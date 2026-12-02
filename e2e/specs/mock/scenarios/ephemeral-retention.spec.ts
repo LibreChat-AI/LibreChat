@@ -434,11 +434,14 @@ test.describe('ephemeral retention', () => {
       /** The resume converts the conversation before the turn runs and saves the response
        *  after its text streams, so wait on the response row, not on the conversation. */
       await expect(async () => {
-        expectForcedTemporary(await readConversation(conversationId));
+        const parent = await readConversation(conversationId);
+        expectForcedTemporary(parent);
         const storedMessages = await readMessages(conversationId);
-        const responseMessage = storedMessages.find((message) => message.isTemporary === true);
-        expect(responseMessage, 'the resumed response must be saved temporary').toBeDefined();
-        expectForcedTemporary(responseMessage ?? null);
+        expect(storedMessages.length).toBeGreaterThanOrEqual(2);
+        for (const message of storedMessages) {
+          expectForcedTemporary(message);
+          expect(message.expiredAt).toEqual(parent?.expiredAt);
+        }
       }).toPass({ timeout: 10000 });
       const history = await requestResult(request, { path: '/api/convos?limit=25', token });
       expect(history.ok).toBe(true);
@@ -564,6 +567,12 @@ test.describe('ephemeral retention', () => {
         isCreatedByUser: true,
         text: 'Original question',
       },
+      {
+        messageId: randomUUID(),
+        parentMessageId: messageId,
+        isCreatedByUser: false,
+        text: 'Untouched reply',
+      },
     ]);
 
     await setRetentionMode(request, token, userId);
@@ -575,9 +584,14 @@ test.describe('ephemeral retention', () => {
     });
     expect(edit.ok, `Expected the edit to succeed: ${edit.text}`).toBe(true);
 
-    expectForcedTemporary(await readConversation(conversationId));
-    const [message] = await readMessages(conversationId);
-    expectForcedTemporary(message);
+    const parent = await readConversation(conversationId);
+    expectForcedTemporary(parent);
+    const messages = await readMessages(conversationId);
+    expect(messages).toHaveLength(2);
+    for (const message of messages) {
+      expectForcedTemporary(message);
+      expect(message.expiredAt).toEqual(parent?.expiredAt);
+    }
   });
 
   test('archiving a chat converts a chat saved before the mode @scenario:archiving-a-chat-converts-a-pre-existing-chat', async ({

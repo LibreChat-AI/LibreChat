@@ -3,8 +3,6 @@ import { Label, Radio } from '@librechat/client';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import InstructionsPromptFields, { fieldWrapperClass, LoadError } from './InstructionsPromptFields';
-import { isRestrictedInstructionsPrompt } from './instructionsPromptUtils';
-import RestrictedInstructionsPrompt from './RestrictedInstructionsPrompt';
 import { VariableEditor } from '~/components/Variables';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -62,8 +60,6 @@ export default function Instructions({
   const localize = useLocalize();
   const { control } = useFormContext<AgentForm>();
   const instructionsSource = useWatch({ control, name: 'instructionsSource' });
-  const instructionsPrompt = useWatch({ control, name: 'instructionsPrompt' });
-  const restricted = isRestrictedInstructionsPrompt(instructionsPrompt);
   const isPromptMode = instructionsSource === 'prompt';
   const isReady = promptStatus === 'ready';
   const [actionsContainer, setActionsContainer] = useState<HTMLDivElement | null>(null);
@@ -91,12 +87,7 @@ export default function Instructions({
         <div className={fieldWrapperClass}>{localize('com_ui_loading')}</div>
       )}
 
-      {isReady && isPromptMode && (
-        <>
-          <InstructionsPromptFields />
-          {restricted && <RestrictedInstructionsPrompt />}
-        </>
-      )}
+      {isReady && isPromptMode && <InstructionsPromptFields />}
 
       {isReady && (
         <Controller

@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
@@ -8,29 +9,35 @@ import {
   isAssistantsStop,
 } from '../helpers';
 import { openChatHistory, openSidebar } from './sidebar';
+import { withMongo } from '../db';
 
 type CreatedAssistant = { id: string };
 
 const MODEL = 'gpt-4o-mini';
+const NO_PARENT = '00000000-0000-0000-0000-000000000000';
 
 const uniqueLabel = (prefix: string) =>
   `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-async function createAssistant(page: Page, name: string): Promise<CreatedAssistant> {
+async function createAssistant(
+  page: Page,
+  name: string,
+  version: 'v1' | 'v2' = 'v2',
+): Promise<CreatedAssistant> {
   await page.goto('/c/new', { timeout: 10000 });
   const token = await getAccessToken(page);
   return requestJson<CreatedAssistant>(page, {
-    path: '/api/assistants/v2',
+    path: `/api/assistants/${version}`,
     token,
     method: 'POST',
     body: { endpoint: 'assistants', model: MODEL, name },
   });
 }
 
-async function deleteAssistant(page: Page, assistantId: string) {
+async function deleteAssistant(page: Page, assistantId: string, version: 'v1' | 'v2' = 'v2') {
   const token = await getAccessToken(page);
   await requestJson(page, {
-    path: `/api/assistants/v2/${encodeURIComponent(assistantId)}?endpoint=assistants&model=${MODEL}`,
+    path: `/api/assistants/${version}/${encodeURIComponent(assistantId)}?endpoint=assistants&model=${MODEL}`,
     token,
     method: 'DELETE',
     body: { endpoint: 'assistants' },
@@ -109,6 +116,187 @@ async function stopRun(page: Page): Promise<number> {
   });
   return stopped.status();
 }
+
+const PROVIDER = `http://127.0.0.1:${process.env.E2E_ASSISTANTS_PORT || '8890'}`;
+
+type ProviderRequest = { method: string; path: string; body?: { assistant_id?: string } };
+
+/** What the app sent the fake Assistants API, the threads it ran `assistantId` on, and how many
+ *  runs it started there. */
+async function providerRequests(page: Page, assistantId: string) {
+  const response = await page.request.get(`${PROVIDER}/__e2e/requests`);
+  const { requests } = (await response.json()) as { requests: ProviderRequest[] };
+  const threads = new Set<string>();
+  let runs = 0;
+  for (const { method, path, body } of requests) {
+    const thread = path.match(/^\/v1\/threads\/([^/]+)\/runs$/)?.[1];
+    if (method === 'POST' && thread && body?.assistant_id === assistantId) {
+      threads.add(thread);
+      runs += 1;
+    }
+  }
+  return { requests, threads, runs };
+}
+
+/** How many runs the app started for `assistantId`, and how often it read back (and billed)
+ *  each run it read: once by the stop, or once by the request that recovers a failed run. */
+async function runReads(page: Page, assistantId: string) {
+  const { requests, threads, runs } = await providerRequests(page, assistantId);
+  const reads = new Map<string, number>();
+  for (const { method, path } of requests) {
+    const [, thread, run] = path.match(/^\/v1\/threads\/([^/]+)\/runs\/([^/]+)$/) ?? [];
+    if (method === 'GET' && run && threads.has(thread)) {
+      reads.set(run, (reads.get(run) ?? 0) + 1);
+    }
+  }
+  return { runs, reads: [...reads.values()] };
+}
+
+/** How many times the app asked the provider to cancel a run of `assistantId`. */
+async function runCancels(page: Page, assistantId: string): Promise<number> {
+  const { requests, threads } = await providerRequests(page, assistantId);
+  return requests.filter(({ method, path }) => {
+    const thread = path.match(/^\/v1\/threads\/([^/]+)\/runs\/[^/]+\/cancel$/)?.[1];
+    return method === 'POST' && thread != null && threads.has(thread);
+  }).length;
+}
+
+/** Where each run the app started for `assistantId` stands at the provider. */
+async function runStatuses(page: Page, assistantId: string): Promise<string[]> {
+  const response = await page.request.get(`${PROVIDER}/__e2e/runs`);
+  const { runs } = (await response.json()) as {
+    runs: { assistant_id: string; status: string }[];
+  };
+  return runs.filter((run) => run.assistant_id === assistantId).map((run) => run.status);
+}
+
+type Version = 'v1' | 'v2';
+
+/** The headers the Assistants routes take from an API client. */
+async function clientHeaders(page: Page): Promise<Record<string, string>> {
+  return {
+    Authorization: `Bearer ${await getAccessToken(page)}`,
+    'Content-Type': 'application/json',
+    /** The Assistants routes refuse a client that does not identify as a browser. */
+    'User-Agent': await page.evaluate(() => navigator.userAgent),
+  };
+}
+
+/** A turn an API client sent to an assistant, streaming back to it. */
+type ClientTurn = {
+  /** Reads on until the stream carries `marker` or ends, and resolves with all it read. */
+  readUntil: (marker: string) => Promise<string>;
+  /** Drops the connection. */
+  drop: () => void;
+};
+
+/** Sends `text` to an assistant through a chat route the way an API client does. */
+async function sendAsClient(
+  page: Page,
+  { version, assistantId, text }: { version: Version; assistantId: string; text: string },
+): Promise<ClientTurn> {
+  const controller = new AbortController();
+  const response = await fetch(new URL(`/api/assistants/${version}/chat`, page.url()), {
+    method: 'POST',
+    headers: await clientHeaders(page),
+    body: JSON.stringify({
+      text,
+      sender: 'User',
+      endpoint: 'assistants',
+      model: MODEL,
+      assistant_id: assistantId,
+      messageId: randomUUID(),
+      parentMessageId: NO_PARENT,
+      conversationId: null,
+      isCreatedByUser: true,
+      clientTimestamp: new Date().toISOString(),
+    }),
+    signal: controller.signal,
+  });
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let transcript = '';
+  return {
+    readUntil: async (marker) => {
+      while (!transcript.includes(marker)) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        transcript += decoder.decode(value, { stream: true });
+      }
+      return transcript;
+    },
+    drop: () => controller.abort(),
+  };
+}
+
+/** Sends `text` to an assistant through a chat route the way an API client does, and drops the
+ *  connection once the stream carries `until`. Resolves with the conversation the turn created. */
+async function sendAndDrop(
+  page: Page,
+  {
+    version,
+    assistantId,
+    text,
+    until,
+  }: { version: Version; assistantId: string; text: string; until: string },
+): Promise<string> {
+  const turn = await sendAsClient(page, { version, assistantId, text });
+  let transcript = '';
+  try {
+    transcript = await turn.readUntil(until);
+  } finally {
+    turn.drop();
+  }
+  return /"conversationId":"([0-9a-f-]{36})"/.exec(transcript)?.[1] ?? '';
+}
+
+type SyncFrame = {
+  sync?: boolean;
+  conversationId?: string;
+  responseMessage?: { messageId?: string };
+};
+
+/** The abort key of a streamed turn: its conversation and the reply its first (`sync`) frame names. */
+function abortKeyOf(transcript: string): string {
+  for (const frame of transcript.split('\n\n')) {
+    const data = frame.split('\n').find((line) => line.startsWith('data: '));
+    try {
+      const event = JSON.parse(data?.slice('data: '.length) ?? 'null') as SyncFrame | null;
+      if (event?.sync === true) {
+        return `${event.conversationId}:${event.responseMessage?.messageId}`;
+      }
+    } catch {
+      /** The last frame may still be arriving. */
+    }
+  }
+  throw new Error('The stream named no conversation yet');
+}
+
+/** Stops a run through a chat route's stop, the way an API client does; resolves with the answer. */
+async function stopAsClient(page: Page, version: Version, abortKey: string) {
+  const response = await fetch(new URL(`/api/assistants/${version}/chat/abort`, page.url()), {
+    method: 'POST',
+    headers: await clientHeaders(page),
+    body: JSON.stringify({ abortKey, endpoint: 'assistants' }),
+  });
+  const text = await response.text();
+  return { status: response.status, final: text.includes('"final":true') };
+}
+
+/** How many transactions billing wrote for the conversation: two (prompt, completion) per read. */
+const billedFor = (conversationId: string) =>
+  withMongo((db) => db.collection('transactions').countDocuments({ conversationId }));
+
+/** A request that closes before its run settles checks the run's stop marker 2 s later, then
+ *  recovers the run if nothing else did; counting waits past that check and its read. */
+const RECOVERY_CHECK_MS = 6_000;
+
+/** A request whose run completed bills the run as its last step and settles right after;
+ *  counting waits past that settlement. */
+const SETTLE_MS = 2_000;
 
 /** A run that writes a whole message (`apart-one`), calls a tool, then streams a second one. */
 const PARTS = 'E2E_ASSISTANT_SLOW:E2E_ASSISTANT_PARTS';
@@ -478,9 +666,6 @@ test.describe('assistants stream', () => {
       await expect(messagesView(page).getByText(/achunk-005/)).toBeVisible({ timeout: 20_000 });
       expect(await stopRun(page)).toBe(200);
       await expect(page).toHaveURL(/\/c\/(?!new)[^/?]+/, { timeout: 15_000 });
-      /** The stopped request checks the run's stop marker again 2 s after it closes, and a run
-       *  started before that loses its own marker to the check, so its stop finds no run. */
-      await page.waitForTimeout(3_000);
 
       await send(page, second);
       await expect(messagesView(page).getByText(second)).toBeVisible({ timeout: 20_000 });
@@ -519,6 +704,367 @@ test.describe('assistants stream', () => {
       expect(await savedReplyParts(page)).toEqual([RUN_PARTS]);
     } finally {
       await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('a run sent right after a stop can be stopped too, and each run is read back and kept once @scenario:assistants-run-sent-right-after-stop-stops', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const label = uniqueLabel('assistant-stop-again');
+    const second = `E2E_ASSISTANT_SLOW:second-${label}`;
+    const assistant = await createAssistant(page, `E2E stop again ${label}`);
+    try {
+      await sendToAssistant(page, assistant.id, `E2E_ASSISTANT_SLOW:${label}`);
+      await expect(messagesView(page).getByText(/achunk-005/)).toBeVisible({ timeout: 20_000 });
+      expect(await stopRun(page)).toBe(200);
+
+      /** The next run starts while the stopped request is still settling, and streams on past the
+       *  moment that request checks its own run again, 2 s after it closed. */
+      await send(page, second);
+      await expect(messagesView(page).getByText(/achunk-012/)).toHaveCount(1, { timeout: 20_000 });
+      const [stopped] = await Promise.all([
+        page.waitForResponse(isAssistantsStop, { timeout: 30_000 }),
+        page.getByRole('button', { name: 'Stop generating' }).click(),
+      ]);
+      expect(stopped.status()).toBe(200);
+      await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0, {
+        timeout: 20_000,
+      });
+
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      expect(await runReads(page, assistant.id)).toEqual({ runs: 2, reads: [1, 1] });
+
+      /** The chat keeps one reply per run, each as it was when its stop cut it. */
+      await page.reload();
+      await expect(messagesView(page).getByText(second)).toBeVisible({ timeout: 20_000 });
+      expect(await savedReplyParts(page)).toEqual([['text'], ['text']]);
+    } finally {
+      await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('leaving a chat right after its run failed reads back and bills that run once @scenario:assistants-left-failed-run-recovered-once', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-drop-leave');
+    const assistant = await createAssistant(page, `E2E drop leave ${label}`);
+    try {
+      /** The fake Assistants API cuts the stream, and the app cancels, bills and reads the run back. */
+      const prompt = `E2E_ASSISTANT_SLOW:E2E_ASSISTANT_DROP:E2E_ASSISTANT_USAGE:${label}`;
+      await sendToAssistant(page, assistant.id, prompt);
+      await expect(messagesView(page).getByText(/achunk-005/)).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0, {
+        timeout: 30_000,
+      });
+      await expect(page).toHaveURL(/\/c\/(?!new)[^/?]+/, { timeout: 15_000 });
+      const conversationId = new URL(page.url()).pathname.split('/').pop() ?? '';
+      /** Leaving closes the run's stream while its request is still settling. */
+      await startNewChat(page);
+
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      const billed = await billedFor(conversationId);
+      expect({ ...(await runReads(page, assistant.id)), billed }).toEqual({
+        runs: 1,
+        reads: [1],
+        billed: 2,
+      });
+    } finally {
+      await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('a v1 client that leaves right after its run failed has that run read back and billed once @scenario:assistants-v1-left-failed-run-recovered-once', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-v1-drop-leave');
+    const assistant = await createAssistant(page, `E2E v1 drop leave ${label}`, 'v1');
+    try {
+      const prompt = `E2E_ASSISTANT_SLOW:E2E_ASSISTANT_DROP:E2E_ASSISTANT_USAGE:${label}`;
+      const conversationId = await sendAndDrop(page, {
+        version: 'v1',
+        assistantId: assistant.id,
+        text: prompt,
+        until: '"final":true',
+      });
+      expect(conversationId).toBeTruthy();
+
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      const billed = await billedFor(conversationId);
+      expect({ ...(await runReads(page, assistant.id)), billed }).toEqual({
+        runs: 1,
+        reads: [1],
+        billed: 2,
+      });
+    } finally {
+      await deleteAssistant(page, assistant.id, 'v1');
+    }
+  });
+
+  test('a client whose connection drops just before its run ends has that run billed once @scenario:assistants-dropped-connection-before-run-ends-bills-once', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-cut-late');
+    const assistant = await createAssistant(page, `E2E cut late ${label}`);
+    try {
+      /** The run completes a second after the connection drops, inside the 2 s the closed request
+       *  waits before it would recover the run itself. */
+      const prompt = `E2E_ASSISTANT_SLOW:E2E_ASSISTANT_BRIEF:E2E_ASSISTANT_USAGE:${label}`;
+      const conversationId = await sendAndDrop(page, {
+        version: 'v2',
+        assistantId: assistant.id,
+        text: prompt,
+        until: 'achunk-008',
+      });
+      expect(conversationId).toBeTruthy();
+
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      expect(await billedFor(conversationId)).toBe(2);
+    } finally {
+      await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('a run that completed but could not be tagged is billed once, even with the next message sent at once @scenario:assistants-completed-run-tag-failure-bills-once', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const label = uniqueLabel('assistant-tag-fail');
+    const second = `E2E_ASSISTANT_SLOW:second-${label}`;
+    const assistant = await createAssistant(page, `E2E tag fail ${label}`);
+    try {
+      /** The run completes, then tagging its message at the provider fails before the controller
+       *  bills it, so the request recovers the run itself, 2 s later. */
+      const prompt = `E2E_ASSISTANT_SLOW:E2E_ASSISTANT_BRIEF:E2E_ASSISTANT_USAGE:E2E_ASSISTANT_TAG_FAIL:${label}`;
+      await sendToAssistant(page, assistant.id, prompt);
+      await expect(messagesView(page).getByText(/achunk-012/)).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0, {
+        timeout: 20_000,
+      });
+      await expect(page).toHaveURL(/\/c\/(?!new)[^/?]+/, { timeout: 15_000 });
+      const conversationId = new URL(page.url()).pathname.split('/').pop() ?? '';
+
+      /** The next run takes the conversation's abort entry before that recovery starts. */
+      await send(page, second);
+      await expect(messagesView(page).getByText(/achunk-012/)).toHaveCount(2, { timeout: 20_000 });
+      expect(await stopRun(page)).toBe(200);
+
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      expect({
+        ...(await runReads(page, assistant.id)),
+        billed: await billedFor(conversationId),
+      }).toEqual({ runs: 2, reads: [1, 1], billed: 2 });
+    } finally {
+      await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('a completed assistant reply leaves its run uncancelled at the provider @scenario:assistants-completed-run-not-cancelled', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-done');
+    const assistant = await createAssistant(page, `E2E done ${label}`);
+    try {
+      await sendToAssistant(page, assistant.id, replyPrompt(label));
+      await expect(messagesView(page).getByText(`E2E assistant reply ${label}`)).toBeVisible({
+        timeout: 30_000,
+      });
+      await expect(page).toHaveURL(/\/c\/(?!new)[^/?]+/, { timeout: 15_000 });
+      const conversationId = new URL(page.url()).pathname.split('/').pop() ?? '';
+
+      await expect.poll(() => billedFor(conversationId), { timeout: 20_000 }).toBe(2);
+      await page.waitForTimeout(SETTLE_MS);
+      expect({
+        ...(await runReads(page, assistant.id)),
+        cancels: await runCancels(page, assistant.id),
+      }).toEqual({ runs: 1, reads: [], cancels: 0 });
+    } finally {
+      await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('a v1 client whose reply completed leaves its run uncancelled at the provider @scenario:assistants-v1-completed-run-not-cancelled', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-v1-done');
+    const assistant = await createAssistant(page, `E2E v1 done ${label}`, 'v1');
+    try {
+      /** Reads the reply through its final event, which the server ends the response with. */
+      const conversationId = await sendAndDrop(page, {
+        version: 'v1',
+        assistantId: assistant.id,
+        text: replyPrompt(label),
+        until: '"final":true',
+      });
+      expect(conversationId).toBeTruthy();
+
+      await expect.poll(() => billedFor(conversationId), { timeout: 20_000 }).toBe(2);
+      await page.waitForTimeout(SETTLE_MS);
+      expect({
+        ...(await runReads(page, assistant.id)),
+        cancels: await runCancels(page, assistant.id),
+      }).toEqual({ runs: 1, reads: [], cancels: 0 });
+    } finally {
+      await deleteAssistant(page, assistant.id, 'v1');
+    }
+  });
+
+  test('a stopped assistant run is cancelled at the provider once @scenario:assistants-stopped-run-cancelled-once', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-stop-once');
+    const assistant = await createAssistant(page, `E2E stop once ${label}`);
+    try {
+      await sendToAssistant(page, assistant.id, `E2E_ASSISTANT_SLOW:${label}`);
+      await expect(messagesView(page).getByText(/achunk-005/)).toBeVisible({ timeout: 20_000 });
+      expect(await stopRun(page)).toBe(200);
+
+      /** The stop cancels the run and reads it back; the stopped request then settles. */
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      expect({
+        ...(await runReads(page, assistant.id)),
+        cancels: await runCancels(page, assistant.id),
+      }).toEqual({ runs: 1, reads: [1], cancels: 1 });
+    } finally {
+      await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('a failed assistant run is cancelled at the provider once, by the request that recovers it @scenario:assistants-failed-run-cancelled-once', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-fail-once');
+    const assistant = await createAssistant(page, `E2E fail once ${label}`);
+    try {
+      await sendToAssistant(page, assistant.id, `E2E_ASSISTANT_SLOW:E2E_ASSISTANT_DROP:${label}`);
+      await expect(messagesView(page).getByText(/achunk-005/)).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0, {
+        timeout: 30_000,
+      });
+
+      /** The request cancels and reads back the run whose stream dropped, then settles. */
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      expect({
+        ...(await runReads(page, assistant.id)),
+        cancels: await runCancels(page, assistant.id),
+      }).toEqual({ runs: 1, reads: [1], cancels: 1 });
+    } finally {
+      await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('a stop the provider fails to cancel says so, and the run is still stopped, read back and billed once @scenario:assistants-stop-whose-cancel-fails-leaves-run-to-request', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-cancel-fails');
+    const prompt = `E2E_ASSISTANT_SLOW:E2E_ASSISTANT_CANCEL_FAIL:E2E_ASSISTANT_USAGE:${label}`;
+    const assistant = await createAssistant(page, `E2E cancel fails ${label}`);
+    try {
+      /** The fake Assistants API refuses the first cancel of this run, which streams on. */
+      await sendToAssistant(page, assistant.id, prompt);
+      await expect(messagesView(page).getByText(/achunk-005/)).toBeVisible({ timeout: 20_000 });
+
+      const [stopped] = await Promise.all([
+        page.waitForResponse(isAssistantsStop, { timeout: 30_000 }),
+        page.getByRole('button', { name: 'Stop generating' }).click(),
+      ]);
+      /** The stop did not stop the run, so it fails rather than answering with a read-back. */
+      expect(stopped.status()).toBe(500);
+      await expect(page).toHaveURL(/\/c\/(?!new)[^/?]+/, { timeout: 15_000 });
+      const conversationId = new URL(page.url()).pathname.split('/').pop() ?? '';
+
+      /** The request the stop closed cancels the run itself 2 s later, then reads it back and
+       *  bills it once. */
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      expect({
+        ...(await runReads(page, assistant.id)),
+        billed: await billedFor(conversationId),
+        statuses: await runStatuses(page, assistant.id),
+      }).toEqual({ runs: 1, reads: [1], billed: 2, statuses: ['cancelled'] });
+
+      /** The chat keeps the reply once, as far as it streamed before the run was cancelled. */
+      await page.reload();
+      await expect(messagesView(page).getByText(/achunk-005/)).toBeVisible({ timeout: 20_000 });
+      await expect(messagesView(page).getByText(/achunk-001/)).toHaveCount(1);
+      await expect(messagesView(page).getByText(/achunk-120/)).toHaveCount(0);
+    } finally {
+      await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('an API client whose stop the provider fails to cancel can stop the run again @scenario:assistants-stop-whose-cancel-fails-can-be-retried', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-cancel-retry');
+    const assistant = await createAssistant(page, `E2E cancel retry ${label}`);
+    let turn: ClientTurn | undefined;
+    try {
+      turn = await sendAsClient(page, {
+        version: 'v2',
+        assistantId: assistant.id,
+        text: `E2E_ASSISTANT_SLOW:E2E_ASSISTANT_CANCEL_FAIL:E2E_ASSISTANT_USAGE:${label}`,
+      });
+      const abortKey = abortKeyOf(await turn.readUntil('achunk-005'));
+      const [conversationId] = abortKey.split(':');
+      /** The fake Assistants API refuses the first cancel: the stop fails and the run streams on. */
+      expect(await stopAsClient(page, 'v2', abortKey)).toEqual({ status: 500, final: false });
+      await turn.readUntil('achunk-015');
+
+      /** The next stop finds the run, stops it, and reads it back; the stream then ends there. */
+      expect(await stopAsClient(page, 'v2', abortKey)).toEqual({ status: 200, final: true });
+      expect(await turn.readUntil('achunk-120')).not.toContain('achunk-120');
+
+      /** The request's own check, 2 s after its stream ended, leaves the run to that stop. */
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      expect({
+        ...(await runReads(page, assistant.id)),
+        billed: await billedFor(conversationId),
+        statuses: await runStatuses(page, assistant.id),
+      }).toEqual({ runs: 1, reads: [1], billed: 2, statuses: ['cancelled'] });
+    } finally {
+      turn?.drop();
+      await deleteAssistant(page, assistant.id);
+    }
+  });
+
+  test('a v1 client that drops its stream to stop a run the provider fails to cancel has its request stop the run @scenario:assistants-v1-stop-whose-cancel-fails-leaves-run-to-request', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = uniqueLabel('assistant-v1-cancel-fails');
+    const assistant = await createAssistant(page, `E2E v1 cancel fails ${label}`, 'v1');
+    let turn: ClientTurn | undefined;
+    try {
+      turn = await sendAsClient(page, {
+        version: 'v1',
+        assistantId: assistant.id,
+        text: `E2E_ASSISTANT_SLOW:E2E_ASSISTANT_CANCEL_FAIL:E2E_ASSISTANT_USAGE:${label}`,
+      });
+      const abortKey = abortKeyOf(await turn.readUntil('achunk-005'));
+      const [conversationId] = abortKey.split(':');
+      /** Like the app, the client closes the stream as it sends the stop. */
+      turn.drop();
+      expect(await stopAsClient(page, 'v1', abortKey)).toEqual({ status: 500, final: false });
+
+      /** The request the client closed cancels the run 2 s later, reads it back and bills it. */
+      await page.waitForTimeout(RECOVERY_CHECK_MS);
+      expect({
+        ...(await runReads(page, assistant.id)),
+        billed: await billedFor(conversationId),
+        statuses: await runStatuses(page, assistant.id),
+      }).toEqual({ runs: 1, reads: [1], billed: 2, statuses: ['cancelled'] });
+    } finally {
+      turn?.drop();
+      await deleteAssistant(page, assistant.id, 'v1');
     }
   });
 });

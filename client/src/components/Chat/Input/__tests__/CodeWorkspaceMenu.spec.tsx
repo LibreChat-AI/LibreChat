@@ -36,6 +36,7 @@ jest.mock('@librechat/client', () => {
   const {
     CheckboxGlyph,
     TooltipAnchor,
+    usePopoverZIndex,
     cn,
     mergeComposerClasses,
     disabledFillClasses,
@@ -50,6 +51,7 @@ jest.mock('@librechat/client', () => {
     composerControlClasses: () => 'composer-control',
     useToastContext: () => ({ showToast: mockShowToast }),
     TooltipAnchor,
+    usePopoverZIndex,
   };
 });
 

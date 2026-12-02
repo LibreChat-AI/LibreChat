@@ -8,6 +8,7 @@ const { ContentTypes, EImageOutputType } = require('librechat-data-provider');
 const {
   formatToolError,
   oaiToolkit,
+  assertImagePrompt,
   getImageData,
   extractBaseURL,
   getProxyDispatcher,
@@ -125,9 +126,7 @@ function createOpenAIImageTools(fields = {}) {
       },
       runnableConfig,
     ) => {
-      if (!prompt) {
-        throw new Error('Missing required field: prompt');
-      }
+      assertImagePrompt(prompt);
       const clientConfig = { ...closureConfig };
       const proxyDispatcher = getProxyDispatcher();
       if (proxyDispatcher) {
@@ -229,9 +228,7 @@ function createOpenAIImageTools(fields = {}) {
    */
   const imageEditTool = tool(
     async ({ prompt, image_ids, quality = 'auto', size = 'auto' }, runnableConfig) => {
-      if (!prompt) {
-        throw new Error('Missing required field: prompt');
-      }
+      assertImagePrompt(prompt);
 
       const clientConfig = { ...closureConfig };
       const proxyDispatcher = getProxyDispatcher();

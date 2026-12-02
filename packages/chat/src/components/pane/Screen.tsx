@@ -100,6 +100,7 @@ export default function ChatScreen({
   const view = getChatPaneView({
     conversationId,
     isLoading,
+    empty: conversation?.conversationId === conversationId && messages?.length === 0,
     hasMessages: messagesTree != null && messagesTree.length > 0,
   });
   const chrome = getChatPaneChrome({

@@ -1,10 +1,12 @@
-import { memo, useRef, useMemo, useEffect, useState, Suspense, useCallback } from 'react';
+import { memo, Fragment, useRef, useMemo, useEffect, useState, Suspense, useCallback } from 'react';
 import { useRecoilValue } from 'recoil';
+import { createPortal } from 'react-dom';
 import { useWatch } from 'react-hook-form';
 import { useAtom, useAtomValue } from 'jotai';
-import { useNavigate } from 'react-router-dom';
+import { DialogLayer } from '@librechat/client';
 import { isInlineablePastedText } from '@librechat/chat';
 import { useDirection } from '@radix-ui/react-direction';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   submitFromComposer,
   composerClearance,
@@ -76,6 +78,7 @@ import { useTargetContext } from '~/Providers/TargetContext';
 import useAttachTarget from '~/hooks/Input/useAttachTarget';
 import { handedComposerFilesFamily } from '~/store/handoff';
 import { chatDirectionAtom } from '~/store/chatDirection';
+import { sessionWorkspaceSlot } from '../Session/state';
 import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
@@ -243,6 +246,8 @@ const ChatForm = memo(function ChatForm({
     () => conversation?.conversationId ?? Constants.NEW_CONVO,
     [conversation?.conversationId],
   );
+  const { conversationId: routeId } = useParams();
+  const slot = useAtomValue(sessionWorkspaceSlot);
   const isNewConversation = conversationId === '' || conversationId === Constants.NEW_CONVO;
   /** A file switched off in the session rail is left out once that is saved, and a turn sent
    *  before then would still carry it, so sending waits for the save as it does for an upload. */
@@ -373,6 +378,14 @@ const ChatForm = memo(function ChatForm({
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
   const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
+  const workspaceInSession =
+    routed &&
+    !isNewConversation &&
+    (conversationId === routeId ||
+      ((routeId == null || routeId === Constants.NEW_CONVO) && conversationId === slot?.id)) &&
+    startupConfig?.interface?.sessionRail !== false;
+  const composerWorkspace = !workspaceInSession && codeWorkspace.visible;
+  const WorkspaceLayer = slot?.sheet ? DialogLayer : Fragment;
 
   /** Queued/steered sends carry their FULL submission context: explicit
    *  (possibly empty) overrides stop `ask` from vacuuming quotes or skill
@@ -745,10 +758,10 @@ const ChatForm = memo(function ChatForm({
         )
       }
       contextRail={
-        project || codeWorkspace.visible ? (
+        project || composerWorkspace ? (
           <>
             {project ? <ProjectLandingChip project={project} /> : null}
-            {codeWorkspace.visible ? (
+            {composerWorkspace ? (
               <div className="min-w-0">
                 <Suspense fallback={null}>
                   <CodeWorkspaceMenu
@@ -764,6 +777,22 @@ const ChatForm = memo(function ChatForm({
       }
       popovers={
         <>
+          {workspaceInSession &&
+            slot?.id === conversationId &&
+            (codeWorkspace.visible || !!conversation?.codeWorkspaces?.length) &&
+            createPortal(
+              <WorkspaceLayer>
+                <Suspense fallback={null}>
+                  <CodeWorkspaceMenu
+                    setConversation={setConversation}
+                    workspace={codeWorkspace}
+                    disabled={disableInputs || isSubmitting}
+                    session={conversation?.codeWorkspaces ?? []}
+                  />
+                </Suspense>
+              </WorkspaceLayer>,
+              slot.element,
+            )}
           {routed && (
             <Suspense fallback={null}>
               <Mention
@@ -907,7 +936,11 @@ const ChatForm = memo(function ChatForm({
           role="status"
           className="text-text-secondary px-5 pb-2 text-sm"
         >
-          {localize('com_error_code_workspace_required')}
+          {localize(
+            workspaceInSession
+              ? 'com_ui_session_workspace_required'
+              : 'com_error_code_workspace_required',
+          )}
         </p>
       )}
       {/* The composer is what keeps MCP connection and authorization state

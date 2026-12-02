@@ -136,12 +136,12 @@ function gateFails(results, mcpRun = '') {
   });
 }
 
-test('PR selection and fail-open defaults use forty memory shards and two Redis transport shards', () => {
+test('PR selection and fail-open defaults use forty memory shards and four Redis transport shards', () => {
   assert.equal(defaults.length, 2);
   assert.deepEqual(defaults[0], prMatrix);
-  assert.equal(prMatrix.include.length, 42);
+  assert.equal(prMatrix.include.length, 44);
   assertPartition(prMatrix, 'memory', 'full', 40);
-  assertPartition(prMatrix, 'redis', 'transport', 2);
+  assertPartition(prMatrix, 'redis', 'transport', 4);
 });
 
 test('nightly and default manual runs retain full-suite coverage on both stores', () => {
@@ -180,15 +180,44 @@ test('every shard has a unique job name and artifact namespace', () => {
   }
 });
 
-test('both suite commands consume the matrix shard without increasing worker concurrency', () => {
-  const full = shards.steps.find((entry) => entry.if === "matrix.suite == 'full'");
-  assert.match(full.run, /playwright-shards\.mjs plan[\s\S]*--shard '\$\{\{ matrix\.shard \}\}'/);
-  assert.match(full.run, /--test-list=e2e\/\.generated\/shard-tests\.txt/);
-  const transport = shards.steps.find((entry) => entry.if === "matrix.suite == 'transport'");
-  assert.match(transport.run, /--shard=\$\{\{ matrix\.shard \}\}/);
-  for (const step of [full, transport]) {
-    assert.doesNotMatch(step.run, /--workers/);
-  }
+test('every lane plans its shard from the recorded timings in its own config, on one worker', () => {
+  const step = shards.steps.find((entry) => entry.id === 'suite');
+  assert.equal(step.if, undefined);
+  assert.match(step.run, /playwright-shards\.mjs plan[\s\S]*--shard '\$\{\{ matrix\.shard \}\}'/);
+  assert.match(step.run, /--config="\$E2E_CONFIG" --list/);
+  assert.match(step.run, /--config="\$E2E_CONFIG" --test-list=e2e\/\.generated\/shard-tests\.txt/);
+  assert.doesNotMatch(step.run, /--workers/);
+  /** No step shards a lane by test count any more. */
+  assert.ok(shards.steps.every((entry) => !/--shard=/.test(entry.run ?? '')));
+  const lane = (suite, store) =>
+    Object.fromEntries(
+      ['E2E_CONFIG', 'E2E_SKIP', 'E2E_SHARD_RESERVE'].map((key) => [
+        key,
+        interpolate(
+          step.env[key],
+          {
+            matrix: { suite, stream_store: store },
+            needs: { codegraph_select: { outputs: { e2e_skip: 'specs/mock/a.spec.ts' } } },
+          },
+          {},
+        ),
+      ]),
+    );
+  assert.deepEqual(lane('full', 'memory'), {
+    E2E_CONFIG: 'e2e/playwright.config.mock.ts',
+    E2E_SKIP: 'specs/mock/a.spec.ts',
+    E2E_SHARD_RESERVE: '1:130',
+  });
+  assert.deepEqual(lane('full', 'redis'), {
+    E2E_CONFIG: 'e2e/playwright.config.mock.ts',
+    E2E_SKIP: 'specs/mock/a.spec.ts',
+    E2E_SHARD_RESERVE: '',
+  });
+  assert.deepEqual(lane('transport', 'redis'), {
+    E2E_CONFIG: 'e2e/playwright.config.redis.ts',
+    E2E_SKIP: '',
+    E2E_SHARD_RESERVE: '',
+  });
   const config = readFileSync(
     new URL('../../e2e/playwright.config.mock.ts', import.meta.url),
     'utf8',
@@ -197,7 +226,7 @@ test('both suite commands consume the matrix shard without increasing worker con
   assert.equal(shards['runs-on'], 'ubuntu-latest');
 });
 
-test('an explicit Redis skip drops both transport shards and no memory shard', (t) => {
+test('an explicit Redis skip drops every transport shard and no memory shard', (t) => {
   const { matrix, outputs } = select(t, decision(false, false));
   assert.equal(outputs.decided, 'true');
   assert.equal(outputs.mcp_run, 'false');
@@ -205,11 +234,11 @@ test('an explicit Redis skip drops both transport shards and no memory shard', (
   assertPartition(matrix, 'memory', 'full', 40);
 });
 
-test('missing or non-boolean Redis decisions retain both transport shards', (t) => {
+test('missing or non-boolean Redis decisions retain every transport shard', (t) => {
   for (const redis of [true, 'false', null, undefined]) {
     const { matrix } = select(t, decision(redis));
     assert.deepEqual(matrix, prMatrix);
-    assertPartition(matrix, 'redis', 'transport', 2);
+    assertPartition(matrix, 'redis', 'transport', 4);
   }
 });
 
@@ -274,7 +303,7 @@ test('every shard plans from the one copy of the timings its run resolved', (t) 
   const resolver = workflow.jobs.shard_timings;
   assert.equal(resolver.outputs.timings, '${{ steps.read.outputs.timings }}');
   assert.ok(shards.needs.includes('shard_timings'));
-  const full = shards.steps.find((entry) => entry.if === "matrix.suite == 'full'");
+  const full = shards.steps.find((entry) => entry.id === 'suite');
   assert.equal(full.env.E2E_SHARD_TIMINGS, '${{ needs.shard_timings.outputs.timings }}');
   assert.match(full.run, /--timings "\$TIMINGS"/);
   assert.ok(shards.steps.every((step) => !JSON.stringify(step.with ?? {}).includes('timings')));
@@ -285,7 +314,7 @@ test('every shard plans from the one copy of the timings its run resolved', (t) 
 });
 
 test('missing or malformed recorded timings leave every shard on the committed file', (t) => {
-  const full = shards.steps.find((entry) => entry.if === "matrix.suite == 'full'");
+  const full = shards.steps.find((entry) => entry.id === 'suite');
   assert.match(full.run, /^TIMINGS=e2e\/timings\.mock\.json\nif \[ -n "\$E2E_SHARD_TIMINGS" \]/);
   for (const cached of [undefined, '', '{not json', '[]', '{"files":[1]}', '{"files":{}}']) {
     assert.equal(handOff(t, cached), '', String(cached));

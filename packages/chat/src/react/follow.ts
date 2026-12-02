@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { TMessage, ChatEvent, ChatFinalFrame } from 'librechat-data-provider';
+import type { Agents, TMessage, ChatEvent, ChatFinalFrame } from 'librechat-data-provider';
 import type {
   ChatStatus,
   ChatGeneration,
@@ -118,7 +118,7 @@ export type FollowChatOptions = {
    * of a run it was following was gone. `messages` are its stored rows as just read, which hold
    * whatever an earlier run left.
    */
-  onIdle?: (messages: TMessage[]) => void;
+  onIdle?: (messages: TMessage[], terminal?: Agents.TerminalOutcome) => void;
 };
 
 /** A generation as a stream names it. */
@@ -433,6 +433,7 @@ export function useFollowChat({
     let driving = false;
     /** Reads of the stored rows in flight, each of which replaces the list when it lands. */
     let reads = 0;
+    let serverRows: TMessage[] = [];
     /** The reader's stop in flight, which the turn it ends waits for instead of reattaching. */
     let stopping: Promise<void> | undefined;
     /** The generation the stream in hand names, until it ends or is lost. */
@@ -752,7 +753,7 @@ export function useFollowChat({
             answering = {
               userMessageId: named,
               responseMessageId: resumed?.responseMessageId,
-              rerun: false,
+              rerun: resumed?.isRegenerate === true,
             };
           }
         }
@@ -832,6 +833,7 @@ export function useFollowChat({
         if (stale) {
           return;
         }
+        serverRows = page.messages;
         const held = chat.messages;
         const first = page.messages[0]?.messageId;
         const joinsAt = first == null ? -1 : held.findIndex((row) => row.messageId === first);
@@ -944,7 +946,7 @@ export function useFollowChat({
         }
       }
       if (how === 'gone' && answer != null && answer.active !== true) {
-        host.current.onIdle?.(chat.messages);
+        host.current.onIdle?.(serverRows, answer.terminalOutcome);
       }
       const steers = host.current.beside?.steers;
       if (steers != null && status?.active !== true) {
@@ -1129,7 +1131,7 @@ export function useFollowChat({
           settleFinishedSteers(steers, id, status, chat.messages);
         }
         if (status != null) {
-          host.current.onIdle?.(chat.messages);
+          host.current.onIdle?.(serverRows, status.terminalOutcome);
         }
       } catch {
         if (!stale) {
@@ -1336,11 +1338,20 @@ export function useFollowChat({
 
     return () => {
       stale = true;
-      if (generation != null && answering != null && !answering.rerun && !halted) {
+      if (generation != null && answering != null && !halted) {
         host.current.onDetached?.({
+          ...(answering.rerun && { isRegenerate: true }),
           userMessageId: answering.userMessageId,
           responseMessageId: answering.responseMessageId,
           generationCreatedAt: generation.createdAt,
+        });
+      }
+      if (generation == null && sent?.submission.clientRequestId && !halted) {
+        host.current.onDetached?.({
+          clientRequestId: sent.submission.clientRequestId,
+          userMessageId: sent.submission.userMessage.messageId,
+          responseMessageId: sent.submission.initialResponse?.messageId,
+          isRegenerate: sent.submission.isRegenerate,
         });
       }
       wake?.();

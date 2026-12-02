@@ -1,16 +1,13 @@
 import type { TMessage } from 'librechat-data-provider';
 import type { Page, Route } from '@playwright/test';
-import type { AgentDetail } from './agents.helpers';
-import { cleanupAgent, openAgentBuilder, uniqueAgentName } from './agents.helpers';
+import { cleanupAgent, createAgent, selectAgent, uniqueAgentName } from './agents.helpers';
 import {
-  MOCK_ENDPOINTS,
   MOCK_REPLY_TEXT,
   NEW_CHAT_PATH,
   messagesView,
   replyPrompt,
   replyText,
   getAccessToken,
-  requestJson,
   sendMessage,
 } from './helpers';
 import { expect, test, unroute } from './fixtures';
@@ -173,29 +170,6 @@ function handOffAtOnce(page: Page, predecessorText: string) {
     arm: () => page.route(STATUS_ROUTE, status),
     release: () => unroute(page, STATUS_ROUTE, status),
   };
-}
-
-async function createAgent(page: Page, token: string, name: string): Promise<AgentDetail> {
-  return requestJson<AgentDetail>(page, {
-    path: '/api/agents',
-    token,
-    method: 'POST',
-    body: {
-      name,
-      description: 'Playwright verification of the queued follow-up reveal.',
-      instructions: 'Follow the deterministic end-to-end request exactly.',
-      provider: MOCK_ENDPOINTS[0].label,
-      model: MOCK_ENDPOINTS[0].model,
-    },
-  });
-}
-
-async function selectAgent(page: Page, name: string): Promise<void> {
-  const form = await openAgentBuilder(page);
-  await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
-  await page.getByRole('option', { name }).click();
-  await expect(form.getByLabel('Agent name')).toHaveValue(name);
-  await form.getByRole('button', { name: 'Select Agent' }).click();
 }
 
 async function establishConversation(page: Page, label: string) {

@@ -1,7 +1,8 @@
 import { AGENT_EVENT_TYPES, isAgentEventType } from 'librechat-data-provider';
 import type { AgentEventType } from 'librechat-data-provider';
-import type { Occurrence, Outcome } from './catalog';
+import type { Actor, Occurrence, Outcome, Repo } from './catalog';
 import type { Payload } from './fixtures.helper';
+import type { PullRequest } from './item';
 import {
   set,
   user,
@@ -24,7 +25,11 @@ const TOKEN = `ghp_${'a1B2'.repeat(9)}`;
 const HOME = 'https://github.com/example-org/widgets';
 const PAGE = `${HOME}/pull/42`;
 
-const fixtures: Record<AgentEventType, () => Payload> = {
+/** GitHub's stored event types, which these fixtures cover; a webhook source's is read elsewhere. */
+type Type = Extract<AgentEventType, `github.${string}`>;
+const TYPES = AGENT_EVENT_TYPES.filter((type): type is Type => type.startsWith('github.'));
+
+const fixtures: Record<Type, () => Payload> = {
   'github.pull_request_review.submitted': reviewSubmitted,
   'github.pull_request_review_comment.created': reviewCommentCreated,
   'github.issue_comment.created': issueCommentCreated,
@@ -32,20 +37,35 @@ const fixtures: Record<AgentEventType, () => Payload> = {
   'github.pull_request.closed': pullRequestClosed,
 };
 
-function read(type: AgentEventType, body: unknown = fixtures[type]()): Outcome {
+function read(type: Type, body: unknown = fixtures[type]()): Outcome {
   return normalize('github', catalog[type].event, body);
 }
 
+/**
+ * An event about a pull request, which every GitHub event in the catalog is: it always names
+ * the repository and the account that caused it.
+ */
+type Pull = Occurrence & { item: PullRequest; actor: Actor; repo: Repo };
+
+function pulls(occurrences: Occurrence[]): Pull[] {
+  const about = (occurrence: Occurrence): occurrence is Pull =>
+    'number' in occurrence.item && occurrence.actor != null && occurrence.repo != null;
+  if (!occurrences.every(about)) {
+    throw new Error('expected every event to be about a pull request');
+  }
+  return occurrences;
+}
+
 /** The occurrences of a delivery that must have produced some. */
-function events(type: AgentEventType, body?: Payload): Occurrence[] {
+function events(type: Type, body?: Payload): Pull[] {
   const outcome = read(type, body);
   if (!outcome.ok) {
     throw new Error(`expected events, got ${JSON.stringify(outcome.error)}`);
   }
-  return outcome.value;
+  return pulls(outcome.value);
 }
 
-function only(type: AgentEventType, body?: Payload): Occurrence {
+function only(type: Type, body?: Payload): Pull {
   const [first, ...rest] = events(type, body);
   expect(rest).toHaveLength(0);
   return first;
@@ -68,10 +88,10 @@ describe('catalog', () => {
     expect(Object.keys(catalog).sort()).toEqual([...AGENT_EVENT_TYPES].sort());
   });
 
-  it('names each type after its provider, event and action', () => {
-    for (const type of AGENT_EVENT_TYPES) {
+  it('names each GitHub type after its provider, event and action', () => {
+    for (const type of TYPES) {
       const { provider, event, action } = catalog[type];
-      expect(`${provider}.${event}.${action}`).toBe(type);
+      expect(`${provider}.${event}.${action}`.toLowerCase()).toBe(type);
     }
   });
 
@@ -82,6 +102,12 @@ describe('catalog', () => {
       'github.issue_comment.created',
       'github.check_suite.completed',
       'github.pull_request.closed',
+      'webhook.received',
+      'linear.issue.create',
+      'linear.issue.update',
+      'linear.comment.create',
+      'linear.agent_session.created',
+      'linear.agent_session.prompted',
     ]);
   });
 
@@ -94,6 +120,28 @@ describe('catalog', () => {
 });
 
 describe('normalize', () => {
+  it('names the app a comment was written through, so an agent reply is told apart', () => {
+    for (const type of [
+      'github.issue_comment.created',
+      'github.pull_request_review_comment.created',
+    ] as const) {
+      const body = fixtures[type]() as { comment: Record<string, unknown> };
+      body.comment.performed_via_github_app = { id: 123456, slug: 'events-test' };
+      const outcome = read(type, body);
+      expect(outcome.ok && outcome.value[0].author).toBe('app:123456');
+      expect((read(type) as { value: Occurrence[] }).value[0].author).toBeUndefined();
+    }
+  });
+
+  it("replies under a review thread's first comment, since GitHub takes no reply to a reply", () => {
+    const body = fixtures['github.pull_request_review_comment.created']() as {
+      comment: Record<string, unknown>;
+    };
+    body.comment.in_reply_to_id = 3100;
+    const outcome = read('github.pull_request_review_comment.created', body);
+    expect(outcome.ok && outcome.value[0].thread).toBe('3100');
+  });
+
   describe('each listed event', () => {
     it('reads a submitted review', () => {
       expect(read('github.pull_request_review.submitted')).toEqual({
@@ -131,6 +179,8 @@ describe('normalize', () => {
             sha: HEAD_SHA,
             branch: 'main',
             labels: LABELS,
+            // A reply goes under the review comment, in its thread.
+            thread: '3200',
           },
         ],
       });
@@ -196,7 +246,7 @@ describe('normalize', () => {
       expect(only('github.pull_request.closed', body).state).toBe('closed');
     });
 
-    it.each(AGENT_EVENT_TYPES)('returns plain JSON for %s', (type) => {
+    it.each(TYPES)('returns plain JSON for %s', (type) => {
       const outcome = read(type);
       expect(JSON.parse(JSON.stringify(outcome))).toEqual(outcome);
       expect(Object.values(events(type)[0])).not.toContain(undefined);
@@ -216,7 +266,7 @@ describe('normalize', () => {
       expect(normalize('github', 'ping', 'zen')).toEqual(ignored('event'));
     });
 
-    it.each<[AgentEventType, string]>([
+    it.each<[Type, string]>([
       ['github.pull_request_review.submitted', 'dismissed'],
       ['github.pull_request_review.submitted', 'edited'],
       ['github.pull_request_review_comment.created', 'deleted'],
@@ -265,7 +315,7 @@ describe('normalize', () => {
       expect(read('github.pull_request_review.submitted', body)).toEqual(malformed('action'));
     });
 
-    it.each<[AgentEventType, string, Parameters<typeof set>[2], string]>([
+    it.each<[Type, string, Parameters<typeof set>[2], string]>([
       ['github.pull_request_review.submitted', 'review', undefined, 'review'],
       ['github.pull_request_review.submitted', 'review', [], 'review'],
       ['github.pull_request_review.submitted', 'pull_request', 'x', 'pull_request'],
@@ -420,7 +470,7 @@ describe('normalize', () => {
         'github.pull_request_review.submitted',
         set(reviewSubmitted(), 'repository.full_name', 'Another-Owner/Renamed.Widgets'),
       );
-      expect(after.repo.name).toBe('Another-Owner/Renamed.Widgets');
+      expect(after.repo?.name).toBe('Another-Owner/Renamed.Widgets');
       expect(itemKey(after.item)).toBe(itemKey(before.item));
       expect(itemKey(before.item)).toBe('github:pr:700100#42');
     });
@@ -431,7 +481,7 @@ describe('normalize', () => {
         'github.issue_comment.created',
         set(issueCommentCreated(), 'repository.id', 700999),
       );
-      expect(second.repo.name).toBe(first.repo.name);
+      expect(second.repo?.name).toBe(first.repo?.name);
       expect(itemKey(second.item)).not.toBe(itemKey(first.item));
     });
 
@@ -613,7 +663,7 @@ describe('normalize', () => {
 
     it('cuts a text where the caller says', () => {
       const body = set(issueCommentCreated(), 'comment.body', 'b'.repeat(300));
-      const cut = (type: AgentEventType, payload: Payload): string | undefined => {
+      const cut = (type: Type, payload: Payload): string | undefined => {
         const outcome = normalize('github', catalog[type].event, payload, {
           ...LIMITS,
           excerpt: 50,
@@ -710,7 +760,7 @@ describe('normalize', () => {
       );
       const numbers = (fanout: number): number[] => {
         const outcome = normalize('github', 'check_suite', body, { ...LIMITS, fanout });
-        return outcome.ok ? outcome.value.map((event) => event.item.number) : [];
+        return outcome.ok ? pulls(outcome.value).map((event) => event.item.number) : [];
       };
       expect(numbers(2)).toEqual([1, 2]);
       expect(numbers(1)).toEqual([1]);
@@ -742,7 +792,7 @@ describe('normalize', () => {
       expect(event.title).toBe('Rotate [redacted]');
     });
 
-    it.each(AGENT_EVENT_TYPES)('copies nothing it does not name from %s', (type) => {
+    it.each(TYPES)('copies nothing it does not name from %s', (type) => {
       const body = fixtures[type]();
       const marker = 'SECRET-MARKER';
       const plant = (node: Payload): void => {
@@ -781,7 +831,7 @@ describe('normalize', () => {
     [`${'o'.repeat(100)}/${'w'.repeat(100)}`],
   ])('accepts the repository name %s', (name) => {
     const body = set(reviewSubmitted(), 'repository.full_name', name);
-    expect(only('github.pull_request_review.submitted', body).repo.name).toBe(name);
+    expect(only('github.pull_request_review.submitted', body).repo?.name).toBe(name);
   });
 
   it('names the repository the event was delivered for', () => {

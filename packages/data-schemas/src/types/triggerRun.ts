@@ -42,6 +42,8 @@ export type TriggerRun = {
   abortPersistedAt?: Date;
   /** When the generation job running the run was created, on a subscription's row. */
   jobCreatedAt?: Date;
+  /** How posting the run's answer back went, on a subscription's row that replies. */
+  reply?: { state: 'sending' | 'sent' | 'failed'; code?: string };
 };
 
 /** A ref to a schedule's run, which always names a row: its schedule and the event's time. */
@@ -128,31 +130,50 @@ export type TriggerRunEnd = Extract<
  */
 type Replay = { resumeClaimStaleBefore?: Date };
 
-/** What a run ended as, as it is written onto the row of a run still active. */
-export type TriggerRunOutcome = Replay & {
-  status: TriggerRunEnd;
-  error?: string;
-  mcp?: ScheduleMCPOutcome[];
+/**
+ * The generation a run was put on record with: its conversation, and when the job that runs
+ * it was created. A write that names one changes the row only while the row holds the same,
+ * so another request for the same delivery, or a later turn of the conversation, changes
+ * nothing. The row is the proof, so the write is the same from any replica.
+ */
+export type TriggerRunGeneration = {
   conversationId?: string;
-  /** Erases the conversation the row reserved, in the same write: it was never created. */
-  clearConversationId?: boolean;
-  durationMs?: number;
+  jobCreatedAt: Date;
 };
 
+/** The generation a write is held to, when its caller names one. */
+type Held = { generation?: TriggerRunGeneration };
+
+/** What a run ended as, as it is written onto the row of a run still active. */
+export type TriggerRunOutcome = Replay &
+  Held & {
+    status: TriggerRunEnd;
+    error?: string;
+    mcp?: ScheduleMCPOutcome[];
+    conversationId?: string;
+    /** Erases the conversation the row reserved, in the same write: it was never created. */
+    clearConversationId?: boolean;
+    durationMs?: number;
+  };
+
 /** What the row of a run takes when the run pauses for its owner. */
-export type TriggerRunPause = Replay & {
-  conversationId?: string;
-  checkpointNamespace?: string;
-};
+export type TriggerRunPause = Replay &
+  Held & {
+    conversationId?: string;
+    checkpointNamespace?: string;
+  };
 
 /** The row of a run that never starts: its columns as given, with the skip it is recorded as. */
 export type TriggerRunSkip = TriggerRunRow & {
   status: Extract<ScheduleRunStatus, 'skipped_overlap' | 'skipped_balance'>;
 };
 
-/** The row of a subscription's run that never starts, which its hourly cap may also leave out. */
+/**
+ * The row of a subscription's run that never starts: left out by its hourly cap, or refused
+ * before it began, in which case the row's `error` holds the stable code for why.
+ */
 export type EventRunSkip = TriggerRunRow & {
-  status: TriggerRunSkip['status'] | 'skipped_cap';
+  status: TriggerRunSkip['status'] | 'skipped_cap' | 'refused';
 };
 
 /**

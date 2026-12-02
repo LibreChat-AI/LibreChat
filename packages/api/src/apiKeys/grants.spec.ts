@@ -36,6 +36,7 @@ import { captureTrigger } from '~/agents/authority/trigger';
 import { createRunPolicy } from '~/agents/authority/run';
 import { sanitizeJobMetadata } from '~/stream/metadata';
 import { getMCPRequestContext } from '~/mcp/request';
+import { createSafeUser } from '~/utils/env';
 
 const queryTool: Tool = {
   name: 'query',
@@ -304,7 +305,8 @@ function setup(
       const invocation = bindRunGrantInvocation(context, agentId, tool);
       if (!invocation) return 'unrestricted';
       await invocation.authorize({
-        user,
+        // What a tool call is handed: the user the run's config carries, who has no tenant.
+        user: createSafeUser(user) as { id: string },
         serverName: 'warehouse',
         serverConfig,
         toolName: tool,
@@ -367,6 +369,15 @@ it('lets a key use the tools its owner allowed for that agent, and no others', a
   const { call } = await s.run();
   await expect(call()).resolves.toBe('authorized');
   await expect(call('list')).rejects.toMatchObject(refused('tool_policy_denied'));
+});
+
+it("holds a tenant's key to its tenant by the request's user, not by the user a call names", async () => {
+  const s = setup();
+  await s.allow('agent_a', ['query']);
+  expect(s.user.tenantId).toBe('tenant');
+  expect(createSafeUser(s.user)).not.toHaveProperty('tenantId');
+  const { call } = await s.run();
+  await expect(call()).resolves.toBe('authorized');
 });
 
 it('keeps a grant to the agent it was made for', async () => {

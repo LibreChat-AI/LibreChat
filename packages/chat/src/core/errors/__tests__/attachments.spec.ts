@@ -8,6 +8,9 @@ import {
   findAttachmentRecovery,
 } from '../attachments';
 
+/** The headline the server writes above an unclassified upstream failure's payload. */
+const UPSTREAM_FALLBACK = 'The model provider could not complete this request.';
+
 describe('isAttachmentError', () => {
   it.each([
     ['a code environment upload rate limit', 'Error uploading code environment file: 429'],
@@ -55,6 +58,18 @@ describe('mayBeAttachmentError', () => {
       JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'bad' } }),
     ],
     ['provider prose', 'An error occurred while processing the request: 400 Bad Request'],
+    [
+      'a provider rejection with a status',
+      `${UPSTREAM_FALLBACK}\n${JSON.stringify({ type: ErrorTypes.UPSTREAM_MODEL_ERROR, status: 400 })}`,
+    ],
+    [
+      'an internal fault whose own text names the attachments',
+      `${UPSTREAM_FALLBACK}\n${JSON.stringify({
+        type: ErrorTypes.UPSTREAM_MODEL_ERROR,
+        internal: true,
+        message: "Cannot read properties of undefined (reading 'attachments')",
+      })}`,
+    ],
   ])('offers the files as a way out of %s', (_label, text) => {
     expect(mayBeAttachmentError(text)).toBe(true);
   });
@@ -71,6 +86,18 @@ describe('mayBeAttachmentError', () => {
     [
       'an Anthropic rate limit inside its generic envelope',
       JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } }),
+    ],
+    [
+      'an internal fault under a content policy',
+      `${UPSTREAM_FALLBACK}\n${JSON.stringify({ type: ErrorTypes.UPSTREAM_MODEL_ERROR, internal: true })}`,
+    ],
+    [
+      'an internal fault with its own text',
+      `${UPSTREAM_FALLBACK}\n${JSON.stringify({
+        type: ErrorTypes.UPSTREAM_MODEL_ERROR,
+        internal: true,
+        message: "Cannot read properties of undefined (reading 'length')",
+      })}`,
     ],
   ])('does not point at files for %s', (_label, text) => {
     expect(mayBeAttachmentError(text)).toBe(false);

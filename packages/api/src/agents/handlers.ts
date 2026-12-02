@@ -102,6 +102,7 @@ import {
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
   HOST_FILE_AUTHORING_ARTIFACT_KEY,
+  workspaceFileOperation,
   LIST_WORKSPACE_FILES_TOOL_NAME,
   SEARCH_WORKSPACE_TOOL_NAME,
   isCodeFileToolName,
@@ -7412,6 +7413,33 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (filtered != null) {
                       return filtered;
                     }
+                    let fileConfigurable = mergedConfigurable;
+                    const args = tc.args as { workspace?: unknown; path?: unknown };
+                    if (args?.workspace !== undefined && workspaceFileOperation(tc.name)) {
+                      const scope = getCodeExecutionContext(mergedConfigurable);
+                      const workspace =
+                        scope?.codeWorkspace?.workspaceId === args.workspace
+                          ? scope?.codeWorkspace
+                          : scope?.additionalCodeWorkspaces?.find(
+                              ({ workspaceId }) => workspaceId === args.workspace,
+                            );
+                      const hostPath =
+                        tc.name === SEARCH_WORKSPACE_TOOL_NAME ||
+                        tc.name === LIST_WORKSPACE_FILES_TOOL_NAME ||
+                        (typeof args.path === 'string' && args.path.startsWith('workspace/'));
+                      if (!workspace || !hostPath) {
+                        return errorResult(
+                          tc,
+                          'Choose an attached workspace and use a workspace/ path.',
+                        );
+                      }
+                      if (workspace !== scope?.codeWorkspace) {
+                        fileConfigurable = {
+                          ...mergedConfigurable,
+                          codeExecutionContext: { ...scope, codeWorkspace: workspace },
+                        };
+                      }
+                    }
                     let handlerResult: ToolExecuteResult;
                     try {
                       handlerResult = await observeToolExecution(
@@ -7430,7 +7458,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === Constants.READ_FILE) {
                             return handleReadFileCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               () => {
@@ -7441,7 +7469,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === SEARCH_WORKSPACE_TOOL_NAME) {
                             return handleWorkspaceSearchCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               runSignal,
@@ -7449,7 +7477,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === LIST_WORKSPACE_FILES_TOOL_NAME) {
                             return handleWorkspaceListCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               runSignal,
@@ -7457,7 +7485,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === CREATE_FILE_TOOL_NAME && isFileAuthoringCall) {
                             return handleCreateFileCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               sourceConfigurable,
@@ -7467,7 +7495,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === EDIT_FILE_TOOL_NAME && isFileAuthoringCall) {
                             return handleEditFileCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               sandboxContext,
