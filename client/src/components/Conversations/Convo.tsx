@@ -379,27 +379,24 @@ function Conversation({
     <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />
   ) : null;
 
+  const pullRequest = showPullRequest ? (
+    <PullRequestRowMark
+      conversationId={conversationId ?? ''}
+      labelId={pullRequestLabelId}
+      onDescribed={setPullRequestDescribed}
+      rowRef={containerRef}
+      selected={isActiveConvo || isPopoverActive}
+    />
+  ) : null;
+
   const leading = (
     <span
-      className={cn(
-        'flex shrink-0 items-center',
-        !workspace &&
-          (projectBadgeProjectId || (showPullRequest && pullRequestDescribed)) &&
-          'ps-2',
-      )}
+      className={cn('flex shrink-0 items-center', !workspace && projectBadgeProjectId && 'ps-2')}
     >
       {projectBadgeProjectId && (
         <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
       )}
-      {showPullRequest && (
-        <PullRequestRowMark
-          conversationId={conversationId ?? ''}
-          labelId={pullRequestLabelId}
-          onDescribed={setPullRequestDescribed}
-          rowRef={containerRef}
-          selected={isActiveConvo || isPopoverActive}
-        />
-      )}
+      {workspace && pullRequest}
     </span>
   );
 
@@ -559,6 +556,7 @@ function Conversation({
           }}
         />
       )}
+      {!workspace && <span className="flex shrink-0 items-center">{pullRequest}</span>}
       <div
         className={cn(
           'me-1 flex shrink-0 origin-left items-center justify-center rtl:origin-right',
