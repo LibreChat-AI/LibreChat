@@ -17,6 +17,7 @@ export interface DiscordInboxSubmission {
   actorId: string;
   bodyHash: string;
   confirmation?: boolean;
+  awaitFlush?: boolean;
   encryptedPayload: string;
   expiresAt: Date;
 }
@@ -33,6 +34,7 @@ const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   actorId: channelSnowflakeSchema,
   /** Digest of the authenticated Discord request body, independent of encryption randomness. */
   confirmation: z.boolean().optional(),
+  awaitFlush: z.boolean().optional(),
   bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
   encryptedPayload: discordInboxCiphertext,
   expiresAt: z.date(),
@@ -51,6 +53,9 @@ export const discordInboxRelease = {
   leaseId: '',
   leaseUntil: '',
   availableAt: '',
+  replyReadyAt: '',
+  ackReadyAt: '',
+  ackDeadline: '',
   actorKey: '',
   channelKey: '',
   applicationSlot: '',
@@ -200,6 +205,9 @@ export function createDiscordInboxStorage(
             actorSlot,
             channelSlot,
             encryptedPayload: parsed.encryptedPayload,
+            ...(parsed.awaitFlush
+              ? { replyReadyAt: new Date(time + 3000), ackDeadline: new Date(time + 3000) }
+              : {}),
             ...(parsed.confirmation ? { ackReadyAt: new Date(time + 3000) } : {}),
             expiresAt: parsed.expiresAt,
             purgeAt: new Date(time + limits.retentionMs),
@@ -227,10 +235,10 @@ export function createDiscordAckMarker(db: typeof import('mongoose')) {
         tenantId: tenant() ?? null,
         applicationId: channelSnowflakeSchema.parse(applicationId),
         eventId: channelSnowflakeSchema.parse(eventId),
-        ackReadyAt: { $exists: true },
-        state: 'queued',
+        state: { $in: ['queued', 'processing', 'reply'] },
+        $or: [{ ackReadyAt: { $exists: true } }, { replyReadyAt: { $exists: true } }],
       },
-      { $unset: { ackReadyAt: '' } },
+      { $unset: { ackReadyAt: '', replyReadyAt: '' } },
     );
   };
 }

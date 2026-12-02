@@ -67,6 +67,7 @@ export function createDiscordIngressRuntime(deps: {
             eventId: event.eventId,
             bodyHash,
             confirmation: event.command === 'confirm',
+            awaitFlush: true,
             expiresAt,
             encryptedPayload: await encryptCredential(
               JSON.stringify({
@@ -78,7 +79,7 @@ export function createDiscordIngressRuntime(deps: {
           },
           now,
         );
-        if (result.ok) return 'accepted';
+        if (result.ok) return result.duplicate ? 'duplicate' : 'accepted';
         if (result.code === 'capacity') return 'capacity';
         return result.code === 'busy' ? 'unavailable' : 'conflict';
       }),

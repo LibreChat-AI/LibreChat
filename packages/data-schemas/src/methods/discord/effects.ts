@@ -26,6 +26,7 @@ export interface DiscordEffectClaim extends DiscordEffectLease {
   encryptedPayload: string;
   expiresAt: Date;
   attempts: number;
+  ackDeadline?: Date;
   encryptedReply?: string;
 }
 
@@ -35,6 +36,9 @@ function due(now: Date) {
     $and: [
       { $or: [{ availableAt: null }, { availableAt: { $lte: now } }] },
       { $or: [{ ackReadyAt: null }, { ackReadyAt: { $lte: now } }] },
+      {
+        $or: [{ state: { $ne: 'reply' } }, { replyReadyAt: null }, { replyReadyAt: { $lte: now } }],
+      },
       { $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }] },
     ],
   };
@@ -121,6 +125,7 @@ export function createDiscordEffectStorage(
               leaseUntil: 1,
               availableAt: 1,
               ackReadyAt: 1,
+              replyReadyAt: 1,
               expiresAt: 1,
               processing: { $eq: ['$state', 'processing'] },
             },
@@ -191,6 +196,7 @@ export function createDiscordEffectStorage(
             encryptedPayload: row.encryptedPayload,
             expiresAt: row.expiresAt,
             attempts: row.attempts ?? 0,
+            ackDeadline: row.ackDeadline,
             encryptedReply: row.encryptedReply,
           };
         } catch (error) {
@@ -211,7 +217,11 @@ export function createDiscordEffectStorage(
       );
       return result.modifiedCount === 1;
     },
-    async defer(fence: DiscordEffectLease, availableAt: Date): Promise<boolean> {
+    async defer(
+      fence: DiscordEffectLease,
+      availableAt: Date,
+      consumedAckRetry = false,
+    ): Promise<boolean> {
       const nextAvailableAt = z.date().parse(availableAt);
       const now = await readServerTime(db);
       const result = await model.updateOne(
@@ -219,7 +229,7 @@ export function createDiscordEffectStorage(
         {
           $set: { availableAt: nextAvailableAt },
           $inc: { attempts: 1 },
-          $unset: { leaseId: '', leaseUntil: '' },
+          $unset: { leaseId: '', leaseUntil: '', ...(consumedAckRetry ? { ackDeadline: '' } : {}) },
         },
       );
       return result.modifiedCount === 1;

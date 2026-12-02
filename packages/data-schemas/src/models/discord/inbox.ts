@@ -19,6 +19,8 @@ export interface DiscordOccurrence {
   leaseUntil?: Date;
   availableAt?: Date;
   ackReadyAt?: Date;
+  replyReadyAt?: Date;
+  ackDeadline?: Date;
   attempts?: number;
   encryptedReply?: string;
   expiresAt: Date;
@@ -44,6 +46,8 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       leaseUntil: Date,
       availableAt: Date,
       ackReadyAt: Date,
+      replyReadyAt: Date,
+      ackDeadline: Date,
       attempts: Number,
       encryptedReply: { type: String, select: false },
       state: {

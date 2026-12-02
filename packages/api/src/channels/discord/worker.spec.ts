@@ -79,6 +79,7 @@ describe.each(['standalone', 'replica set'])(
             },
             eventId,
             confirmation: command === 'confirm',
+            awaitFlush: true,
             bodyHash: 'ab'.repeat(32),
             encryptedPayload: payload,
             expiresAt: new Date(+now + ttl),
@@ -116,6 +117,7 @@ describe.each(['standalone', 'replica set'])(
       request.mockResolvedValueOnce(Response.json({ retry_after: 20 }, { status: 429 }));
       expect(await work()).toBe(true);
       await submit('2', 'status');
+      await scoped(() => mark(applicationId, '2'));
       await work();
       request.mockResolvedValueOnce(Response.json({ id: '91' }));
       await work();
@@ -127,6 +129,40 @@ describe.each(['standalone', 'replica set'])(
         ['private-2', 'PATCH'],
       ]);
       expect(JSON.parse(String(request.mock.calls[2][1]?.body)).content).toBe('Linked');
+    });
+
+    it('prepares status immediately, waits for the flush and retries an early PATCH 404 exactly once', async () => {
+      await submit('6', 'status');
+      await work();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(await work()).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+      await scoped(() => mark(applicationId, '6'));
+      request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await work();
+      expect(dropped).not.toHaveBeenCalled();
+      const receipt = await db.models.DiscordInbox.collection.findOne({ eventId: '6' });
+      expect(receipt?.availableAt).toBeInstanceOf(Date);
+      expect(receipt?.ackDeadline).toBeUndefined();
+      // Advance the persisted retry deadline without sleeping or changing MongoDB's clock.
+      await db.models.DiscordInbox.collection.updateOne(
+        { eventId: '6' },
+        { $set: { availableAt: new Date(0) } },
+      );
+      request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await work();
+      expect(dropped).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['PATCH', 'PATCH']);
+    });
+
+    it('delivers after the fallback when the gateway marker is missing', async () => {
+      await submit('7', 'status', new Date(Date.now() - 3100));
+      await work();
+      request.mockResolvedValueOnce(Response.json({ id: '23' }));
+      await work();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0][1]?.method).toBe('PATCH');
+      expect(dropped).not.toHaveBeenCalled();
     });
 
     it('discards a confirmation whose deferred response never landed', async () => {

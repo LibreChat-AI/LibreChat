@@ -18,7 +18,7 @@ export interface DiscordInteraction {
   reference?: string;
   commandId?: string;
 }
-export type DiscordAdmission = 'accepted' | 'capacity' | 'conflict' | 'unavailable';
+export type DiscordAdmission = 'accepted' | 'duplicate' | 'capacity' | 'conflict' | 'unavailable';
 
 const signed = z.object({
   application_id: channelSnowflakeSchema,
@@ -208,12 +208,12 @@ export function createDiscordControl(deps: {
           security,
           createHash('sha256').update(raw).digest('hex'),
         );
-        if (result !== 'accepted') {
+        if (result !== 'accepted' && result !== 'duplicate') {
           const statuses = { capacity: 429, conflict: 409, unavailable: 503 } as const;
           res.sendStatus(statuses[result]);
           return;
         }
-        if (command === 'confirm') res.set('X-Discord-Admission', value.id);
+        if (result === 'accepted') res.set('X-Discord-Admission', value.id);
         res.json({ type: 5, data: { flags: 64 } });
       } catch {
         res.sendStatus(503);

@@ -17,8 +17,8 @@ import type {
   createDiscordManagementSettingsReader,
 } from './runtime';
 import { encryptCredential, decryptCredential } from '~/crypto/credentials';
+import { createDiscordCommandService, discordConsentKey } from './commands';
 import { createDiscordCommandAuthority } from './commandAuthority';
-import { createDiscordCommandService } from './commands';
 import { acceptsChannelServiceToken } from '../service';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
@@ -83,8 +83,8 @@ export function createDiscordExecutionRuntime(
         current,
         canUse,
         settings,
-        webBase: deps.webBase || 'http://localhost:3080',
-        key: Buffer.from(key, 'hex'),
+        webBase: deps.webBase ?? '',
+        key: discordConsentKey(key),
       });
       return execute(event, fence);
     },
