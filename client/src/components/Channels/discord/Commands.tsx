@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { Alert, Button } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
@@ -22,6 +23,10 @@ export default function Commands({
   const register = useMutation({
     mutationKey: [MutationKeys.discordRegister, principal, app.applicationId],
     mutationFn: () => dataService.registerDiscordCommands(app.applicationId, app.revision),
+    onError: async (error) => {
+      if (axios.isAxiosError(error) && error.response?.status === 409)
+        await client.invalidateQueries([QueryKeys.discordApplications, principal]);
+    },
     onSuccess: async () => {
       await client.invalidateQueries(key);
     },

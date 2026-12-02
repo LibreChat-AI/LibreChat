@@ -139,6 +139,7 @@ function Management({
           <div className="flex flex-wrap gap-2">
             <Button
               id={'discord-edit-' + app.applicationId}
+              disabled={form !== null}
               type="button"
               variant="outline"
               onClick={() => {
@@ -221,7 +222,21 @@ function Management({
                     {localize('com_ui_discord_disconnect')}
                   </Button>
                 ) : (
-                  <span>{localize('com_ui_slack_workspaces_disconnected')}</span>
+                  <>
+                    <span>{localize('com_ui_slack_workspaces_disconnected')}</span>
+                    <Link
+                      className="text-text-primary underline"
+                      to={
+                        '/channels/discord/install?' +
+                        new URLSearchParams({
+                          applicationId: guild.applicationId,
+                          installationId: guild.installationId,
+                        })
+                      }
+                    >
+                      {localize('com_ui_slack_reconnect_named', { 0: guild.name })}
+                    </Link>
+                  </>
                 )}
               </div>
             ))}

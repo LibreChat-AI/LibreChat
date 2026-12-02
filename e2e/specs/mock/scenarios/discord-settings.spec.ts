@@ -67,14 +67,14 @@ test('configures the first Discord app, registers commands, rotates credentials 
       applicationId: id,
       installationId,
       revision,
-      state: 'active',
+      state: connected ? 'active' : 'disconnected',
     };
     if (req.method() === 'DELETE') {
       expect(req.postDataJSON()).toEqual({ revision });
       connected = false;
       return route.fulfill({ json: { ...guild, state: 'disconnected' } });
     }
-    return route.fulfill({ json: { guilds: name && connected ? [guild] : [] } });
+    return route.fulfill({ json: { guilds: name ? [guild] : [] } });
   });
   await page.goto('/c/new');
   await (await accountButton(page)).click();
@@ -102,5 +102,8 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await settings.getByRole('button', { name: 'Save', exact: true }).click();
   await settings.getByRole('button', { name: 'Disconnect server' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Disconnect server' }).click();
-  await expect(settings.getByText('No Discord servers are connected.')).toBeVisible();
+  await expect(settings.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
+    'href',
+    '/channels/discord/install?applicationId=' + id + '&installationId=' + installationId,
+  );
 });
