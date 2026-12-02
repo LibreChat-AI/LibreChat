@@ -8,18 +8,24 @@ const useUserKey = (endpoint: string) => {
   const config = endpointsConfig?.[endpoint ?? ''];
 
   const { azure } = config ?? {};
+  const archive = isRetiredEndpoint(endpoint);
   let keyName = endpoint;
 
-  if (azure && !isRetiredEndpoint(endpoint)) {
+  if (azure && !archive) {
     keyName = EModelEndpoint.azureOpenAI;
   }
 
   const { mutateAsync, isLoading: isSaving } = useUpdateUserKeysMutation();
   const checkUserKey = useUserKeyQuery(keyName);
 
+  const status = checkUserKey.data;
   const getExpiry = useCallback(() => {
-    return checkUserKey.data?.expiresAt || undefined;
-  }, [checkUserKey.data]);
+    if (!status) {
+      return undefined;
+    }
+    // Preserve the composer’s existing fallback; archive settings distinguish an unset key.
+    return status.expiresAt || (archive ? undefined : 'never');
+  }, [status, archive]);
 
   const checkExpiry = useCallback(() => {
     const expiresAt = getExpiry();
