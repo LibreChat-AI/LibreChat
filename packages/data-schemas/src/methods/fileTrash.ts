@@ -30,6 +30,7 @@ export type ListTrashedFilesOptions = Scope &
     search?: string;
     sortOrder?: FileListSortOrder;
     includeTotal?: boolean;
+    cursorFormat?: 'opaque' | 'legacy';
   };
 
 interface FileTrashMethods {
@@ -158,6 +159,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       search,
       sortOrder = 'desc',
       includeTotal = false,
+      cursorFormat = 'opaque',
       ...scope
     }: ListTrashedFilesOptions,
     now = new Date(),
@@ -217,21 +219,26 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     const more = rows.length > limit;
     if (more) rows.pop();
     const last = rows[rows.length - 1];
+    let nextCursor: string | null = null;
+    if (more && last) {
+      if (cursorFormat === 'legacy' && sortOrder === 'desc') {
+        nextCursor = `${last.trashedAt.getTime()}.${last._id.toString()}`;
+      } else {
+        nextCursor = encodeFileCursor({
+          sortBy: 'trashedAt',
+          sortOrder,
+          value: last.trashedAt,
+          id: last._id.toString(),
+        });
+      }
+    }
     return {
       files: rows.map(({ _id, ...row }) => ({
         ...row,
         trashedAt: row.trashedAt.toISOString(),
         purgeAfter: row.purgeAfter.toISOString(),
       })),
-      nextCursor:
-        more && last
-          ? encodeFileCursor({
-              sortBy: 'trashedAt',
-              sortOrder,
-              value: last.trashedAt,
-              id: last._id.toString(),
-            })
-          : null,
+      nextCursor,
       ...(total !== undefined ? { total } : {}),
     };
   }

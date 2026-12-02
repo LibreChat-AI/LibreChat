@@ -137,7 +137,16 @@ export function createTrashHandlers(
     if (!req.user?.id) {
       return void res.sendStatus(401);
     }
-    const { cursor, search, sortOrder, limit } = req.query;
+    const { cursor, search, sortOrder, limit, paged } = req.query;
+    if (
+      paged !== undefined &&
+      paged !== 'true' &&
+      paged !== '1' &&
+      paged !== 'false' &&
+      paged !== '0'
+    ) {
+      return void res.sendStatus(400);
+    }
     const resolvedSortOrder: FileListSortOrder =
       sortOrder === undefined ? 'desc' : (sortOrder as FileListSortOrder);
     if (
@@ -156,10 +165,12 @@ export function createTrashHandlers(
       return void res.sendStatus(400);
     }
     let cleanCursor: string | undefined;
+    let isLegacyCursor = false;
     if (cursor !== undefined) {
       if (typeof cursor !== 'string' || cursor.length === 0) {
         return void res.sendStatus(400);
       }
+      isLegacyCursor = /^\d{1,15}\.[0-9a-f]{24}$/.test(cursor);
       try {
         decodeFileCursor(cursor, {
           sortBy: 'trashedAt',
@@ -171,6 +182,15 @@ export function createTrashHandlers(
         return void res.sendStatus(400);
       }
     }
+    // Preserve legacy timestamp.objectId cursor emission for unnegotiated requests during
+    // rolling deployments so older replicas never reject cursors emitted by newer replicas.
+    const wantsOpaqueCursor =
+      paged === 'true' ||
+      paged === '1' ||
+      sortOrder !== undefined ||
+      search !== undefined ||
+      limit !== undefined ||
+      (cleanCursor !== undefined && !isLegacyCursor);
     try {
       return void res.json(
         await deps.listTrashedFiles({
@@ -178,6 +198,7 @@ export function createTrashHandlers(
           tenantId: req.user.tenantId,
           limit: resolvedLimit,
           includeTotal: true,
+          cursorFormat: wantsOpaqueCursor ? 'opaque' : 'legacy',
           ...(resolvedSortOrder !== 'desc' && { sortOrder: resolvedSortOrder }),
           ...(typeof search === 'string' && search.length > 0 && { search }),
           ...(cleanCursor && { cursor: cleanCursor }),

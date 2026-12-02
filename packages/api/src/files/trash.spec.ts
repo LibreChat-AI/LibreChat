@@ -198,11 +198,12 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 25,
     includeTotal: true,
+    cursorFormat: 'opaque',
     search: 'notes',
     cursor: opaque,
   });
 
-  // Legacy timestamp.objectId cursors remain accepted for descending Trash
+  // Unnegotiated legacy cursor requests keep emitting legacy cursors for rolling-deployment safety
   await request(app)
     .get('/trash')
     .query({ cursor: '1000.' + id })
@@ -212,7 +213,28 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 100,
     includeTotal: true,
+    cursorFormat: 'legacy',
     cursor: '1000.' + id,
+  });
+
+  // Explicit paged=true negotiates opaque cursors on first page
+  await request(app).get('/trash?paged=true').expect(200);
+  expect(deps.listTrashedFiles).toHaveBeenLastCalledWith({
+    userId: 'alice',
+    tenantId: 'tenant',
+    limit: 100,
+    includeTotal: true,
+    cursorFormat: 'opaque',
+  });
+
+  // Unnegotiated first-page Trash request preserves legacy cursor emission
+  await request(app).get('/trash').expect(200);
+  expect(deps.listTrashedFiles).toHaveBeenLastCalledWith({
+    userId: 'alice',
+    tenantId: 'tenant',
+    limit: 100,
+    includeTotal: true,
+    cursorFormat: 'legacy',
   });
 
   const configured = setup({ id: 'alice', tenantId: 'tenant' }, 100, undefined, 600);
