@@ -7,7 +7,7 @@ import type {
   ChannelIdentityClient,
   ChannelIdentityError,
   ChannelIdentityResult,
-  ChannelLinkView,
+  ChannelConsentView,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { withBasePath } from '~/utils/redirect';
@@ -54,7 +54,7 @@ interface LinkProps {
   principalKey: string;
   ticket?: string;
   enabled?: boolean;
-  onTicketResult?: (result: ChannelIdentityResult<ChannelLinkView>) => void;
+  onTicketResult?: (result: ChannelIdentityResult<ChannelConsentView>) => void;
 }
 /** The host owns session and policy readiness; tickets never become query-key material. */
 export default function Link(props: LinkProps) {
@@ -123,7 +123,7 @@ function OwnedLink({
       if (!mounted.current) return;
       await queryClient.cancelQueries(key);
       if (!mounted.current) return;
-      const current = queryClient.getQueryData<ChannelIdentityResult<ChannelLinkView>>(key);
+      const current = queryClient.getQueryData<ChannelIdentityResult<ChannelConsentView>>(key);
       if (result.ok && current?.ok && current.value.state === 'pending') {
         queryClient.setQueryData(key, result);
       }
@@ -146,6 +146,7 @@ function OwnedLink({
       ? accept.data.error.code
       : undefined;
   const error = result && !result.ok ? result.error.code : mutationError;
+  const discord = ticket.startsWith('discord.');
   const accepted = data?.state === 'accepted';
   const active = data?.state === 'active';
   const nextStep = accepted || active;
@@ -161,7 +162,15 @@ function OwnedLink({
   let copy: (typeof pageCopy)[keyof typeof pageCopy] = pageCopy.pending;
   if (unusable) copy = pageCopy.unusable;
   else if (accepted || active) copy = pageCopy[data.state];
-  const canReturnToSlack = nextStep && !error && !preview.isError;
+  const discordCopy = unusable
+    ? { title: pageCopy.unusable.title, description: 'com_ui_discord_consent_expired' as const }
+    : {
+        title: 'com_ui_discord_consent_title' as const,
+        description: 'com_ui_discord_consent_disclosure' as const,
+      };
+  const display = discord ? discordCopy : copy;
+  const slack = data && 'identity' in data ? data.identity : undefined;
+  const canReturnToSlack = slack && nextStep && !error && !preview.isError;
   const retryable =
     preview.isError ||
     (accept.isError && data?.state === 'pending') ||
@@ -216,16 +225,20 @@ function OwnedLink({
                   <span className="bg-surface-tertiary text-text-primary flex size-6 items-center justify-center rounded-full">
                     {active ? <Check className="size-3.5" aria-hidden="true" /> : '2'}
                   </span>
-                  {localize('com_ui_channel_link_step_slack')}
+                  {localize(
+                    discord ? 'com_ui_discord_consent_step' : 'com_ui_channel_link_step_slack',
+                  )}
                 </li>
               </ol>
             )}
 
             <header className="space-y-3">
               <h1 id={`${id}-title`} className="text-2xl font-semibold tracking-tight">
-                {localize(copy.title)}
+                {localize(display.title)}
               </h1>
-              <p className="text-text-secondary text-sm leading-6">{localize(copy.description)}</p>
+              <p className="text-text-secondary text-sm leading-6">
+                {localize(display.description)}
+              </p>
             </header>
 
             <div className="border-border-light bg-surface-primary divide-border-light divide-y rounded-xl border">
@@ -235,10 +248,12 @@ function OwnedLink({
                   <p className="text-text-secondary text-xs">
                     {localize('com_ui_channel_link_account')}
                   </p>
-                  <p className="mt-0.5 text-sm font-medium break-words">{accountLabel}</p>
+                  <p className="mt-0.5 text-sm font-medium break-words">
+                    {discord ? data?.accountLabel : accountLabel}
+                  </p>
                 </div>
               </div>
-              {data && (
+              {slack && (
                 <div className="flex items-center gap-3 px-4 py-3.5">
                   <Bot className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                   <div className="min-w-0">
@@ -260,7 +275,9 @@ function OwnedLink({
             )}
             {accepted && (
               <Alert variant="info" role="status">
-                {localize('com_ui_channel_link_confirm_slack')}
+                {localize(
+                  discord ? 'com_ui_discord_consent_confirm' : 'com_ui_channel_link_confirm_slack',
+                )}
               </Alert>
             )}
             {(data?.state === 'expired' || timedOut) && (
@@ -304,7 +321,7 @@ function OwnedLink({
             )}
             {canReturnToSlack && (
               <Button asChild size="lg" className="w-full">
-                <a href={`slack://open?team=${encodeURIComponent(data.identity.teamId)}`}>
+                <a href={`slack://open?team=${encodeURIComponent(slack.teamId)}`}>
                   {localize('com_ui_channel_link_open_slack')}
                   <ExternalLink className="size-4" aria-hidden="true" />
                 </a>
@@ -330,7 +347,7 @@ function OwnedLink({
               </Button>
             )}
 
-            {data && (
+            {slack && (
               <details className="group border-border-light border-t pt-4">
                 <summary className="text-text-secondary hover:text-text-primary focus-visible:outline-focus-control flex cursor-pointer list-none items-center justify-between gap-2 rounded-sm text-xs focus-visible:outline-2 focus-visible:outline-offset-4">
                   {localize('com_ui_channel_link_details')}
@@ -342,21 +359,17 @@ function OwnedLink({
                 <dl className="text-text-secondary mt-4 grid gap-3 text-xs">
                   <div>
                     <dt>{localize('com_ui_channel_link_workspace')}</dt>
-                    <dd className="text-text-primary mt-1 font-mono break-all">
-                      {data.identity.teamId}
-                    </dd>
+                    <dd className="text-text-primary mt-1 font-mono break-all">{slack.teamId}</dd>
                   </div>
                   <div>
                     <dt>{localize('com_ui_channel_link_actor')}</dt>
                     <dd className="text-text-primary mt-1 font-mono break-all">
-                      {data.identity.externalUserId}
+                      {slack.externalUserId}
                     </dd>
                   </div>
                   <div>
                     <dt>{localize('com_ui_channel_link_agent')}</dt>
-                    <dd className="text-text-primary mt-1 font-mono break-all">
-                      {data.identity.agentId}
-                    </dd>
+                    <dd className="text-text-primary mt-1 font-mono break-all">{slack.agentId}</dd>
                   </div>
                 </dl>
               </details>
@@ -364,7 +377,11 @@ function OwnedLink({
           </div>
           <footer className="border-border-light bg-surface-primary text-text-secondary flex gap-2.5 border-t px-6 py-4 text-xs leading-5 sm:px-8">
             <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <p>{localize('com_ui_channel_link_boundary')}</p>
+            <p>
+              {localize(
+                discord ? 'com_ui_discord_consent_boundary' : 'com_ui_channel_link_boundary',
+              )}
+            </p>
           </footer>
         </section>
       </div>

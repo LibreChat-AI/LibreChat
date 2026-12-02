@@ -27,6 +27,30 @@ type Management = Parameters<typeof createDiscordManagementRuntime>[0];
 type ConfigReader = Parameters<typeof createDiscordManagementSettingsReader>[0];
 type Authority = Parameters<typeof createDiscordCommandAuthority>[0];
 
+export function createDiscordAgentAccess(
+  deps: Pick<Management, 'access' | 'findUser'>,
+): (userId: string, agentId: string) => Promise<boolean> {
+  return async (userId: string, agentId: string) => {
+    const [user, agent] = await Promise.all([
+      deps.findUser({ _id: userId }),
+      deps.access.findAgentIdentity(agentId),
+    ]);
+    if (!user || !agent || (user.tenantId || undefined) !== (getTenantId() || undefined))
+      return false;
+    const principals = await deps.access.getUserPrincipals({
+      userId,
+      role: user.role ?? null,
+      idOnTheSource: user.idOnTheSource ?? null,
+    });
+    const permissions = await deps.access.getEffectivePermissions(
+      principals,
+      ResourceType.AGENT,
+      agent._id,
+    );
+    return hasPermissions(permissions, PermissionBits.VIEW);
+  };
+}
+
 export function createDiscordExecutionRuntime(
   deps: Authority &
     ConfigReader &
@@ -53,25 +77,7 @@ export function createDiscordExecutionRuntime(
     rate: (route, scope) => deps.logger.warn('Discord interaction rate limited', { route, scope }),
   });
   const current = createDiscordCommandAuthority(deps);
-  const canUse = async (userId: string, agentId: string) => {
-    const [user, agent] = await Promise.all([
-      deps.findUser({ _id: userId }),
-      deps.access.findAgentIdentity(agentId),
-    ]);
-    if (!user || !agent || (user.tenantId || undefined) !== (getTenantId() || undefined))
-      return false;
-    const principals = await deps.access.getUserPrincipals({
-      userId,
-      role: user.role ?? null,
-      idOnTheSource: user.idOnTheSource ?? null,
-    });
-    const permissions = await deps.access.getEffectivePermissions(
-      principals,
-      ResourceType.AGENT,
-      agent._id,
-    );
-    return hasPermissions(permissions, PermissionBits.VIEW);
-  };
+  const canUse = createDiscordAgentAccess(deps);
   const work = createDiscordCommandWorker({
     effects: deps.effects(async () => (await settings()).discord?.inbox ?? {}),
     webhook,

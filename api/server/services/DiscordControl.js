@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const {
   createDiscordIngressRuntime,
+  createDiscordBrowserConsent,
+  createDiscordAgentAccess,
   createDiscordExecutionRuntime,
   createProxyAwareFetch,
   createDiscordManagementSettingsReader,
@@ -28,6 +30,13 @@ const common = {
   credentialKey: () => process.env.CREDS_KEY,
 };
 module.exports = {
+  browser: createDiscordBrowserConsent({
+    ...common,
+    readSettings,
+    consent: createDiscordConsentStorage(mongoose),
+    bindings: createDiscordBindingStorage(mongoose),
+    canUse: createDiscordAgentAccess({ access: db, findUser: db.findUser }),
+  }),
   ...createDiscordIngressRuntime({
     ...common,
     readSettings,

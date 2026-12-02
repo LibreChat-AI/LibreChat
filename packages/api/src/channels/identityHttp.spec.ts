@@ -310,3 +310,10 @@ test('acknowledges registered Slack callbacks before a slow outbound message upd
   }
   await settled;
 });
+
+test('rejects a malformed Discord acceptance revision at the HTTP boundary', async () => {
+  const result = await browser('/links/accept')
+    .send({ ticket: 'discord.' + 'A'.repeat(43), revision: 'invalid' })
+    .expect(400);
+  expect(result.body).toEqual({ ok: false, error: { code: 'invalid_ticket' } });
+});
