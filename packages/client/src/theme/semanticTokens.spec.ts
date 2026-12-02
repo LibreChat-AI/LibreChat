@@ -4,7 +4,11 @@ import type { IThemeRGB } from './types';
 import { highContrastDarkTheme, highContrastLightTheme } from './themes/highContrast';
 import { createTailwindColors } from './utils/createTailwindColors';
 import { defaultTheme } from './themes/default';
+import { klimaTheme } from './themes/klima';
 import { darkTheme } from './themes/dark';
+
+const klimaLightColors: IThemeRGB = klimaTheme.modes.light?.colors ?? {};
+const klimaDarkColors: IThemeRGB = klimaTheme.modes.dark?.colors ?? {};
 
 const sharedComponents = [
   'AnimatedSearchInput.tsx',
@@ -236,6 +240,7 @@ describe.each([
   ['dark', darkTheme],
   ['high contrast light', highContrastLightTheme],
   ['high contrast dark', highContrastDarkTheme],
+  ['klima dark', klimaDarkColors],
 ])('%s theme text contrast', (_name, theme: IThemeRGB) => {
   it('keeps neutral text at WCAG AA on every surface it renders on', () => {
     expect(belowAA(theme, neutralTextTokens, [...canvasSurfaces, 'rgb-surface-tertiary'])).toEqual(
@@ -330,6 +335,7 @@ describe.each([
   ['dark', darkTheme],
   ['high contrast light', highContrastLightTheme],
   ['high contrast dark', highContrastDarkTheme],
+  ['klima light', klimaLightColors],
 ])('%s series contrast', (_name, theme: IThemeRGB) => {
   it('keeps every series slot at the 3:1 mark floor on its consumer surfaces', () => {
     const failures = seriesTokens.flatMap((token) =>
@@ -360,6 +366,8 @@ describe.each([
   ['dark', darkTheme],
   ['high contrast light', highContrastLightTheme],
   ['high contrast dark', highContrastDarkTheme],
+  ['klima light', klimaLightColors],
+  ['klima dark', klimaDarkColors],
 ])('%s skill indicators', (_name, theme: IThemeRGB) => {
   it('keeps informational marks at the 3:1 floor on every skill surface', () => {
     const indicator = toRgb(theme, 'rgb-status-info');
@@ -442,6 +450,8 @@ describe.each([
   ['dark', darkTheme],
   ['high contrast light', highContrastLightTheme],
   ['high contrast dark', highContrastDarkTheme],
+  ['klima light', klimaLightColors],
+  ['klima dark', klimaDarkColors],
 ])('%s verified fill', (_name, theme: IThemeRGB) => {
   it('carries its check at the 3:1 mark floor', () => {
     const ratio = contrast(toRgb(theme, 'rgb-status-verified'), toRgb(theme, 'rgb-text-on-status'));
@@ -496,6 +506,7 @@ describe.each([
   ['dark', darkTheme],
   ['high contrast light', highContrastLightTheme],
   ['high contrast dark', highContrastDarkTheme],
+  ['klima dark', klimaDarkColors],
 ])('%s switch track', (_name, theme: IThemeRGB) => {
   it('keeps the unchecked track at the 3:1 mark floor against thumb and checked fill', () => {
     const track = toRgb(theme, 'rgb-switch-unchecked');
@@ -573,5 +584,49 @@ describe('syntax highlighting palette', () => {
 
     expect(hljsRules.length).toBeGreaterThan(0);
     expect(hljsRules.filter((body) => /#[0-9a-f]{3,8}|hsla?\(/i.test(body))).toEqual([]);
+  });
+});
+
+/** Guardrails the approved Klima mapping (klima/docs/theme-mapping.md) does not
+ *  meet yet. Each is marked `failing` so the suite tracks the gap: once the
+ *  mapping is corrected the test passes, Jest reports it, and the theme belongs
+ *  in the matching `describe.each` above instead. */
+describe('klima theme contrast gaps', () => {
+  /** neutral-500 secondary text on the neutral-100 inset/sunken surfaces: 4.39:1. */
+  it.failing('keeps light neutral text at WCAG AA on tertiary and code surfaces', () => {
+    expect(
+      belowAA(klimaLightColors, neutralTextTokens, [...canvasSurfaces, 'rgb-surface-tertiary']),
+    ).toEqual([]);
+  });
+
+  /** The kept LibreChat dark series-4/7 were tuned for a pure white label, and
+   *  the brand foreground is #f5f5f5: 2.83:1 and 2.79:1. */
+  it.failing('lets every dark series slot carry the status label at the 3:1 mark floor', () => {
+    seriesTokens.forEach((token) => {
+      expect(
+        contrast(toRgb(klimaDarkColors, token), toRgb(klimaDarkColors, 'rgb-text-on-status')),
+      ).toBeGreaterThanOrEqual(WCAG_MARK_MIN);
+    });
+  });
+
+  /** mint-600 (light) and mint-500 (dark) under #f5f5f5: 3.22:1 and 2.27:1. */
+  it.failing.each([
+    ['light', klimaLightColors],
+    ['dark', klimaDarkColors],
+  ])('carries the %s success fill label at WCAG AA', (_mode, theme: IThemeRGB) => {
+    expect(
+      contrast(toRgb(theme, 'rgb-status-success-strong'), toRgb(theme, 'rgb-text-on-status')),
+    ).toBeGreaterThanOrEqual(WCAG_AA_NORMAL);
+  });
+
+  /** neutral-400 on white: 2.54:1. Dark (neutral-500 on the #111827 page, 3.67:1) passes and
+   *  is checked in the switch track suite above. */
+  it.failing('keeps the light switch track at the 3:1 mark floor on the thumb', () => {
+    expect(
+      contrast(
+        toRgb(klimaLightColors, 'rgb-switch-unchecked'),
+        toRgb(klimaLightColors, 'rgb-surface-primary'),
+      ),
+    ).toBeGreaterThanOrEqual(WCAG_MARK_MIN);
   });
 });
