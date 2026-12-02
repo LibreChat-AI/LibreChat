@@ -8471,6 +8471,14 @@ describe('AgentClient - titleConvo', () => {
         expect(withoutDate.prompt[2].content).toBe('Next question');
       });
 
+      it('reuses rows with no prompt-only content in the memory payload', async () => {
+        const { prompt } = await client.buildMessages(history(), 'msg-3', {});
+
+        expect(client.memoryPayload[0]).toBe(prompt[0]);
+        expect(client.memoryPayload[1]).toBe(prompt[1]);
+        expect(client.memoryPayload[2]).not.toBe(prompt[2]);
+      });
+
       it('stamps every user message with its send time with promptMessageTimestamps', async () => {
         mockReq.config.endpoints = { [EModelEndpoint.agents]: { promptMessageTimestamps: true } };
 

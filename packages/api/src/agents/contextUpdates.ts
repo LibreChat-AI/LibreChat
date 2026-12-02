@@ -1,4 +1,5 @@
 import { Tools } from 'librechat-data-provider';
+import type { ReusedUserMessage } from '~/messages/history';
 import type { PromptCacheConfig } from './promptCache';
 import { getPromptTime, isStableContextEnabled } from './promptCache';
 import { isUsableSummaryPart } from './compaction';
@@ -36,27 +37,26 @@ function getRetainedFromMessageId(part: unknown): string | undefined {
  * summary keeps history from the message that carries it.
  */
 export function findSummaryBoundaryIndex(messages: readonly ContextUpdateMessage[]): number {
-  let boundary = 0;
-  const indexByMessageId = new Map<string, number>();
-  for (let i = 0; i < messages.length; i++) {
-    const { messageId, content } = messages[i];
-    if (typeof messageId === 'string' && messageId !== '') {
-      indexByMessageId.set(messageId, i);
-    }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const { content } = messages[i];
     if (!Array.isArray(content)) {
       continue;
     }
-    for (const part of content) {
+    for (let j = content.length - 1; j >= 0; j--) {
+      const part = content[j];
       if (!isUsableSummaryPart(part)) {
         continue;
       }
-      const retainedFromMessageId = getRetainedFromMessageId(part);
-      const retainedIndex =
-        retainedFromMessageId != null ? indexByMessageId.get(retainedFromMessageId) : undefined;
-      boundary = retainedIndex ?? i;
+      const retained = getRetainedFromMessageId(part);
+      if (retained != null) {
+        for (let k = i; k >= 0; k--) {
+          if (messages[k].messageId === retained) return k;
+        }
+      }
+      return i;
     }
   }
-  return boundary;
+  return 0;
 }
 
 /** `dynamicToolContextMap` key of agent instructions resolved from temporal special variables. */
@@ -121,6 +121,26 @@ interface PromptTimestampConfig {
 
 function isPromptMessageTimestampsEnabled(config?: PromptTimestampConfig | null): boolean {
   return config?.endpoints?.agents?.promptMessageTimestamps === true;
+}
+
+/** Request a stored timestamp only when this turn will rebuild a reused user row. */
+export function selectReusedUserMessage(
+  config: (PromptCacheConfig & PromptTimestampConfig) | undefined,
+  user: string | null,
+  id: string,
+  overrideUserId: string | undefined,
+  opts: { isEdited?: boolean; isCompaction?: boolean; overrideParentMessageId?: string | null },
+): ReusedUserMessage | undefined {
+  if (
+    !user ||
+    opts.isEdited ||
+    opts.isCompaction ||
+    (id !== overrideUserId && id !== opts.overrideParentMessageId) ||
+    !(isStableContextEnabled(config) || isPromptMessageTimestampsEnabled(config))
+  ) {
+    return undefined;
+  }
+  return { id };
 }
 
 /**
@@ -209,6 +229,17 @@ function createLocalTime(timezone?: string): (time: number) => LocalTime {
   };
 }
 
+export interface HistoryContextInput {
+  req: {
+    config?: PromptCacheConfig & PromptTimestampConfig;
+    turnStartedAt?: number;
+    conversationCreatedAt?: string;
+    body?: { timezone?: string } | null;
+  };
+  messages: readonly ContextUpdateMessage[];
+  agents: Iterable<{ dynamicToolContextMap?: Record<string, unknown> } | null | undefined>;
+}
+
 /**
  * Notes to prepend to the prompt copies of a request's history, by message index.
  * Every note derives from stored message times and the conversation start, so a
@@ -224,39 +255,31 @@ function createLocalTime(timezone?: string): (time: number) => LocalTime {
  * Notes are rendered in the request's timezone, so a user who switches timezones
  * mid-conversation re-renders earlier notes once (one prefix-cache miss).
  */
-export function buildHistoryContextUpdates({
+export function createHistoryContextNote({
   req,
   messages,
   agents,
-}: {
-  req: {
-    config?: PromptCacheConfig & PromptTimestampConfig;
-    turnStartedAt?: number;
-    conversationCreatedAt?: string;
-    body?: { timezone?: string } | null;
-  };
-  messages: readonly ContextUpdateMessage[];
-  agents: Iterable<{ dynamicToolContextMap?: Record<string, unknown> } | null | undefined>;
-}): Map<number, string> {
-  const updates = new Map<number, string>();
+}: HistoryContextInput):
+  | ((message: ContextUpdateMessage, i: number) => string | undefined)
+  | undefined {
   const trackDateChanges = isStableContextEnabled(req.config) && hasConversationDateContext(agents);
   const includeTimestamps = isPromptMessageTimestampsEnabled(req.config);
   if (!trackDateChanges && !includeTimestamps) {
-    return updates;
+    return;
   }
 
   const localTime = createLocalTime(req.body?.timezone);
   const anchor = trackDateChanges ? toTime(getPromptTime(req.config, req)) : undefined;
   let lastSeenDay = anchor != null ? localTime(anchor).day : undefined;
   const lastIndex = messages.length - 1;
-  for (let i = findSummaryBoundaryIndex(messages); i < messages.length; i++) {
-    const message = messages[i];
-    if (message.isCreatedByUser !== true) {
-      continue;
+  const boundary = findSummaryBoundaryIndex(messages);
+  return (message, i) => {
+    if (i < boundary || message.isCreatedByUser !== true) {
+      return;
     }
     const sentAt = toTime(message.createdAt ?? (i === lastIndex ? req.turnStartedAt : undefined));
     if (sentAt == null) {
-      continue;
+      return;
     }
 
     const local = localTime(sentAt);
@@ -270,9 +293,6 @@ export function buildHistoryContextUpdates({
     if (includeTimestamps) {
       lines.push(`Message sent: ${local.datetime}`);
     }
-    if (lines.length > 0) {
-      updates.set(i, formatContextUpdate(lines));
-    }
-  }
-  return updates;
+    return lines.length > 0 ? formatContextUpdate(lines) : undefined;
+  };
 }

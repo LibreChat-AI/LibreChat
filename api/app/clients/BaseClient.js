@@ -46,6 +46,8 @@ const {
   skillMessageFields,
   isTemporaryTurn,
   loadHistoryRows,
+  indexHistoryRows,
+  selectReusedUserMessage,
   stampMessageTrigger,
 } = require('@librechat/api');
 const {
@@ -463,7 +465,17 @@ class BaseClient {
     let responseMessageId =
       opts.responseMessageId ?? opts.preallocatedResponseMessageId ?? crypto.randomUUID();
     let head = isEdited ? responseMessageId : parentMessageId;
-    this.currentMessages = (await this.loadHistory(conversationId, head)) ?? [];
+    const reusedUserMessage = selectReusedUserMessage(
+      this.options?.req?.config,
+      user,
+      userMessageId,
+      overrideUserMessageId,
+      opts,
+    );
+    this.currentMessages =
+      (await (reusedUserMessage == null
+        ? this.loadHistory(conversationId, head)
+        : this.loadHistory(conversationId, head, reusedUserMessage))) ?? [];
     this.conversationId = conversationId;
 
     if (isEdited && !isContinued) {
@@ -486,6 +498,7 @@ class BaseClient {
       head,
       saveOptions,
       userMessageId,
+      reusedUserMessage,
       requestConvoId,
       conversationId,
       parentMessageId,
@@ -493,13 +506,14 @@ class BaseClient {
     };
   }
 
-  createUserMessage({ messageId, parentMessageId, conversationId, text }) {
+  createUserMessage({ messageId, parentMessageId, conversationId, text, createdAt }) {
     return stampMessageTrigger(this.options?.req, {
       messageId,
       parentMessageId,
       conversationId,
       sender: 'User',
       text,
+      ...(createdAt != null && { createdAt }),
       isCreatedByUser: true,
       ...(this.options?.req?._agentEventTriggerProjection != null && {
         subagentTriggerProjection: this.options.req._agentEventTriggerProjection,
@@ -550,7 +564,14 @@ class BaseClient {
    * already in history, or (for a compaction) the branch's leaf.
    * @returns {TMessage}
    */
-  resolveStartUserMessage({ opts, message, userMessageId, parentMessageId, conversationId }) {
+  resolveStartUserMessage({
+    opts,
+    message,
+    userMessageId,
+    parentMessageId,
+    conversationId,
+    reusedUserMessage,
+  }) {
     if (opts.isCompaction) {
       return this.getCompactionAnchor(parentMessageId);
     }
@@ -562,6 +583,7 @@ class BaseClient {
       parentMessageId,
       conversationId,
       text: message,
+      createdAt: reusedUserMessage?.createdAt,
     });
   }
 
@@ -571,6 +593,7 @@ class BaseClient {
       head,
       saveOptions,
       userMessageId,
+      reusedUserMessage,
       requestConvoId,
       conversationId,
       parentMessageId,
@@ -584,6 +607,7 @@ class BaseClient {
         opts,
         message,
         userMessageId,
+        reusedUserMessage,
         parentMessageId,
         conversationId,
       }),
@@ -1236,13 +1260,8 @@ class BaseClient {
     return responseMessage;
   }
 
-  async loadHistory(conversationId, parentMessageId = null) {
+  async loadHistory(conversationId, parentMessageId = null, reusedUserMessage) {
     logger.debug('[BaseClient] Loading history:', { conversationId, parentMessageId });
-
-    /** No message has the root sentinel as its id, so the chain walk from it is empty. */
-    if (parentMessageId === Constants.NO_PARENT) {
-      return [];
-    }
 
     const messages = await loadHistoryRows({
       getMessages: db.getMessages,
@@ -1250,6 +1269,7 @@ class BaseClient {
       conversationId,
       parentMessageId,
       request: this.options?.req,
+      reusedUserMessage,
     });
     /** A client that reads beyond the walk below (which stops at a checkpoint
      *  summary) receives every row of the branch here, back to its root; the rest keep nothing. */
@@ -1268,6 +1288,7 @@ class BaseClient {
       messages,
       parentMessageId,
       mapMethod,
+      reusedUserMessage,
     });
     if (this.shouldSummarize) {
       for (let i = _messages.length - 1; i >= 0; i--) {
@@ -1471,6 +1492,7 @@ class BaseClient {
     mapMethod = null,
     mapCondition = null,
     summary = false,
+    reusedUserMessage,
   }) {
     if (!messages || messages.length === 0) {
       return [];
@@ -1479,13 +1501,7 @@ class BaseClient {
     const orderedMessages = [];
     let currentMessageId = parentMessageId;
     const visitedMessageIds = new Set();
-    const messagesById = new Map();
-    for (const msg of messages) {
-      const messageId = msg.messageId ?? msg.id;
-      if (!messagesById.has(messageId)) {
-        messagesById.set(messageId, msg);
-      }
-    }
+    const messagesById = indexHistoryRows(messages, reusedUserMessage);
 
     while (currentMessageId) {
       if (visitedMessageIds.has(currentMessageId)) {

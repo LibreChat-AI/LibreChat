@@ -1152,6 +1152,32 @@ describe('ResumableAgentController resume metadata', () => {
     expect(mockStartupTelemetry.end).toHaveBeenCalledWith('error', expect.any(Error));
   });
 
+  it('pins the same temporal anchor in the durable job and agent request', async () => {
+    const conversationId = 'temporal-conversation';
+    const createdAt = new Date('2026-03-09T20:00:00.000Z');
+    const req = {
+      user: { id: 'user-123' },
+      body: {
+        text: 'Check the calendar.',
+        parentMessageId: 'original-response',
+        conversationId,
+        endpointOption: { endpoint: 'agents' },
+      },
+      resolvedConversation: { conversationId, createdAt },
+      config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
+    };
+    const initializeClient = jest.fn().mockRejectedValue(new Error('stop before tool loading'));
+
+    await AgentController(req, createResumableResponse(), jest.fn(), initializeClient, null);
+
+    expect(
+      mockGenerationJobManager.createJob.mock.calls[0][3].initialMetadata.conversationCreatedAt,
+    ).toBe(createdAt.toISOString());
+    expect(initializeClient.mock.calls[0][0].req.conversationCreatedAt).toBe(
+      createdAt.toISOString(),
+    );
+  });
+
   it('records a forced-temporary run as temporary, with a deadline, whatever the client sent', async () => {
     const conversationId = 'conversation-ephemeral';
     const initializeClient = jest.fn().mockRejectedValue(new Error('stop before tool loading'));

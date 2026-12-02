@@ -38,6 +38,7 @@ const {
   getChatProjectTurnFailure,
   resolveConversationAnchor,
   attachConversationCreatedAt,
+  getPromptAnchorMetadata,
   getAgentStartupTelemetry,
   acceptAgentStartupTelemetry,
   isSteerPreemptSupported,
@@ -1665,10 +1666,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   req._agentEventTriggerProjection = getAgentEventTriggerProjection(agentEventDelivery);
 
   try {
-    assertChatProjectInstructions({
-      context: await chatProjectContextPromise,
-      filters: req.config?.filters,
-    });
+    const [context, anchor] = await Promise.all([
+      chatProjectContextPromise,
+      conversationAnchorPromise,
+    ]);
+    assertChatProjectInstructions({ context, filters: req.config?.filters });
     const mcpRequestBody = createMCPRuntimeRequestBody({
       messageId: preallocatedResponseMessageId,
       conversationId: effectiveConversationId,
@@ -1716,6 +1718,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         idempotencyClaimToken: ownedIdempotencyClaim.claimToken,
       }),
       initialMetadata: {
+        ...getPromptAnchorMetadata(req.config, anchor.createdAt),
         messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
         conversationId,
         isNewConversation: isNewConvo,

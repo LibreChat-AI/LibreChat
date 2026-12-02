@@ -1,10 +1,21 @@
 import { ContentTypes, Tools, replaceSpecialVars } from 'librechat-data-provider';
 import type { ContextUpdateMessage } from './contextUpdates';
+
 import {
   splitConversationContext,
-  buildHistoryContextUpdates,
+  createHistoryContextNote,
   findSummaryBoundaryIndex,
 } from './contextUpdates';
+
+function buildHistoryContextUpdates(input: Parameters<typeof createHistoryContextNote>[0]) {
+  const note = createHistoryContextNote(input);
+  const updates = new Map<number, string>();
+  input.messages.forEach((message, index) => {
+    const text = note?.(message, index);
+    if (text != null) updates.set(index, text);
+  });
+  return updates;
+}
 
 const stable = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 const dated = [{ dynamicToolContextMap: { [Tools.web_search]: 'Conversation Date & Time' } }];
