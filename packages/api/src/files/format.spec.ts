@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
-import { convertImageBuffer } from './format';
+import { convertImageBuffer, generatedImageNames } from './format';
 
 const jpeg = async (): Promise<Buffer> =>
   sharp({ create: { width: 8, height: 8, channels: 3, background: '#d22' } })
@@ -73,5 +73,18 @@ describe('convertImageBuffer', () => {
         outputType: 'png',
       }),
     ).rejects.toThrow();
+  });
+});
+
+describe('generatedImageNames', () => {
+  it('keeps an existing extension even when the media type has no known extension', () => {
+    expect(generatedImageNames('id', 'résumé.png', null)).toEqual({
+      filename: 'résumé.png',
+      key: 'id-résumé.png',
+    });
+  });
+
+  it('requires a known extension for an extensionless name', () => {
+    expect(() => generatedImageNames('id', 'output', null)).toThrow('extension');
   });
 });

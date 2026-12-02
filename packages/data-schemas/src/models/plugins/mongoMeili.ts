@@ -81,7 +81,7 @@ export interface SchemaWithMeiliMethods extends Model<DocumentWithMeiliIndex> {
     index: Index<MeiliIndexable>,
     documents: Array<Record<string, unknown>>,
   ): Promise<void>;
-  cleanupExcludedMeiliIndex(): Promise<void>;
+  cleanupExcludedMeiliIndex(scope?: { user: string; conversationId: string }): Promise<void>;
   cleanupMeiliIndex(
     index: Index<MeiliIndexable>,
     primaryKey: string,
@@ -626,12 +626,34 @@ const createMeiliMongooseModel = ({
      * scanning the complete Meili index. The Mongo marker is cleared only
      * after Meili confirms deletion, so interrupted cleanup is retried.
      */
-    static async cleanupExcludedMeiliIndex(this: SchemaWithMeiliMethods): Promise<void> {
-      const excludedIndexedQuery = getExcludedIndexedQuery();
+    static async cleanupExcludedMeiliIndex(
+      this: SchemaWithMeiliMethods,
+      scope?: { user: string; conversationId: string },
+    ): Promise<void> {
+      const excludedIndexedQuery = scope
+        ? {
+            ...scope,
+            isTemporary: true,
+            $or: [
+              { _meiliIndex: true },
+              { _meiliIndexAttempted: true },
+              { _meiliIndex: false, _meiliCleanupVersion: null },
+            ],
+          }
+        : getExcludedIndexedQuery();
       if (excludedIndexedQuery == null) {
         return;
       }
 
+      if (scope) {
+        // An older detached indexing task must re-read the converted row before it
+        // can acknowledge a stale snapshot after this deletion.
+        await this.updateMany(
+          excludedIndexedQuery,
+          { $set: { _meiliIndexVersion: randomUUID() } },
+          { timestamps: false },
+        );
+      }
       const { batchSize, delayMs } = syncConfig;
       while (true) {
         const pendingExcludedDocuments = await this.find(excludedIndexedQuery)

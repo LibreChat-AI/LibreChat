@@ -15,6 +15,8 @@ import {
 import {
   queuedMessagesByConvoId,
   settledQueuedTurnReceiptsByConvoId,
+  detachedRunByConvoId,
+  requestDetachedResume,
   pendingQueuedTurnEnqueueIdsByConvoId,
 } from '../steer/queue';
 import { pendingSteersByConvoId, appliedSteerIdsByConvoId } from '../steer/atoms';
@@ -138,6 +140,9 @@ export default function useQueuedTurnReceipts({
         nextSettled.some((receipt, index) => receipt !== previousSettled[index])
       ) {
         jotaiStore.set(settledQueuedTurnReceiptsByConvoId(queueKey), nextSettled);
+        if (jotaiStore.get(detachedRunByConvoId(queueKey))) {
+          requestDetachedResume(jotaiStore, queueKey);
+        }
       }
       /** The receipt list is the durable steer-to-turn mapping: whatever FINAL
        *  this pane missed, a promoted turn retires its steer's local copies. */

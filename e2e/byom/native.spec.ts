@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { mkdir, open, readFile, readdir } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdir, open, readFile, readdir, writeFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
 import { initializeBrowser } from './browser.mjs';
@@ -28,6 +28,7 @@ interface Worker {
   child: ChildProcess;
   root: string;
   environmentId: string;
+  secondary?: string;
 }
 
 async function stop(child: ChildProcess) {
@@ -48,6 +49,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
   await page.context().addInitScript(initializeBrowser);
   const runDir = process.env.BYOM_ACCEPTANCE_DIR!;
   const cli = process.env.BYOM_CODE_CLI!;
+  const workspaceAttachments = process.env.BYOM_WORKSPACE_ATTACHMENTS === 'true';
   const workspaceTransitions = process.env.BYOM_WORKSPACE_TRANSITIONS === 'true';
   const workers: Worker[] = [];
   // Emit only conversation identifiers on failure, never raw browser arguments or worker logs.
@@ -101,6 +103,25 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     const directory = path.join(runDir, 'workers', label);
     const workspace = path.join(directory, 'workspace');
     await mkdir(workspace, { recursive: true, mode: 0o700 });
+    const secondary =
+      workspaceAttachments && label === 'a' ? path.join(directory, 'librechat') : undefined;
+    let roots = ['--worker-dir', workspace];
+    if (secondary) {
+      await mkdir(secondary, { mode: 0o700 });
+      const definitions = await Promise.all(
+        [
+          ['primary', workspace],
+          ['librechat', secondary],
+        ].map(async ([name, root]) => {
+          const config = path.join(directory, `${name}.yaml`);
+          await writeFile(config, JSON.stringify({ name, root, repo: 'fixture/shared' }), {
+            mode: 0o600,
+          });
+          return config;
+        }),
+      );
+      roots = definitions.flatMap((config) => ['--environment', config]);
+    }
     const identity = path.join(directory, 'identity.json');
     const env = Object.fromEntries(
       ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP'].flatMap((key) =>
@@ -143,14 +164,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     expect(exit, 'CLI pairing must succeed').toBe(0);
     const child = spawn(
       process.execPath,
-      [
-        cli,
-        'run',
-        '--worker-dir',
-        workspace,
-        '--allow-workspace-writes',
-        '--allow-workspace-commands',
-      ],
+      [cli, 'run', ...roots, '--allow-workspace-writes', '--allow-workspace-commands'],
       {
         cwd: directory,
         env: { ...env, LIBRECHAT_CODE_IDENTITY_FILE: identity },
@@ -158,7 +172,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       },
     );
     await log.close();
-    const worker = { child, root: workspace, environmentId: paired.environment.id };
+    const worker = { child, root: workspace, secondary, environmentId: paired.environment.id };
     workers.push(worker);
     await expect
       .poll(
@@ -190,6 +204,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
         stateful_code_sessions: true,
         stateful_code_environment: 'conversation',
         code_environment_id: worker.environmentId,
+        ...(worker.secondary && { code_workspace_id: 'primary' }),
       },
     });
     await page.goto(`/c/new?agent_id=${encodeURIComponent(agent.id)}`);
@@ -221,6 +236,9 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     const { conversationId } = (await admitted.json()) as { conversationId: string };
     if (decision) {
       const reviewPanel = page.locator('#pending-tool-approval-panel');
+      if (operation.startsWith('secondary')) {
+        await expect(reviewPanel.getByText('librechat', { exact: true })).toBeVisible();
+      }
       await expect(reviewPanel).toBeVisible({ timeout: 30_000 });
       /** The side effect must not occur before the user has decided. */
       if (operation === 'create')
@@ -309,9 +327,93 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     selectedApprovalMode = modes[mode];
   }
 
+  async function openSession() {
+    const rail = page.getByTestId('session-rail');
+    const button = page.getByTestId('header-background-tasks-button');
+    await expect(button).toBeVisible();
+    if ((await button.getAttribute('aria-expanded')) !== 'true') {
+      await button.click();
+    }
+    await expect(rail).toBeVisible();
+    return rail.getByTestId('session-workspaces');
+  }
+
   try {
     const a = await startWorker('a');
     const coding = await select(a);
+    if (workspaceAttachments) {
+      const repo = a.secondary!;
+      const remote = path.join(repo, 'remote.git');
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      git(repo, 'init');
+      git(repo, 'init', '--bare', remote);
+      git(repo, 'remote', 'add', 'origin', remote);
+      expect(await turn('create', 'Approve')).toContain('Created workspace/proof.txt');
+      await expect(page.getByTestId('code-approval-mode')).toBeVisible();
+      await expect(page.getByTestId('code-machine-status')).toHaveCount(0);
+      const workspaces = await openSession();
+      await expect(workspaces.getByText('fixture/shared (primary)', { exact: true })).toBeVisible();
+      await workspaces.getByRole('button', { name: /^Attach workspace/ }).click();
+      await page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' }).click();
+      await expect(
+        workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
+      ).toBeVisible();
+      await page.reload();
+      await openSession();
+      await expect(
+        workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
+      ).toBeVisible();
+      expect(await turn('secondaryCreate', 'Approve')).toContain('Created workspace/proof.txt');
+      await selectApprovalMode('Accept edits');
+      await turn('secondaryEdit');
+      expect(await turn('secondaryPush', 'Approve')).toContain('pushed-secondary');
+      expect(await turn('read')).toContain('native-original');
+      expect(await readFile(path.join(a.root, 'proof.txt'), 'utf8')).toBe('native-original');
+      expect(git(remote, 'show', 'refs/heads/canary:proof.txt')).toBe('native-edited');
+      await workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }).click();
+      await expect(
+        workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
+      ).toHaveCount(0);
+      expect(await turn('read')).toContain('native-original');
+      await page.setViewportSize({ width: 390, height: 844 });
+      const mobile = await openSession();
+      const sheet = page.getByRole('dialog', { name: 'Session' });
+      await expect(sheet).toBeVisible();
+      const attach = mobile.getByRole('button', { name: /^Attach workspace/ });
+      await attach.focus();
+      await page.keyboard.press('ArrowDown');
+      const option = page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' });
+      await expect(option).toBeFocused();
+      const layer = await sheet.evaluate((element) => Number(getComputedStyle(element).zIndex));
+      const menu = page.getByRole('menu').filter({ has: option });
+      expect(
+        await menu.evaluate((element) => Number(getComputedStyle(element).zIndex)),
+      ).toBeGreaterThan(layer);
+      await page.keyboard.press('Escape');
+      await expect(sheet).toBeVisible();
+      await expect(attach).toBeFocused();
+      await attach.click();
+      await page.getByRole('menuitem', { name: 'Attach fixture/shared (librechat)' }).click();
+      await mobile.getByRole('button', { name: 'Detach fixture/shared (librechat)' }).click();
+      await expect(
+        mobile.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
+      ).toHaveCount(0);
+      await page.getByRole('button', { name: 'Close session' }).click();
+      await expect(page.getByTestId('code-approval-mode')).toBeVisible();
+      await page.route('**/api/config', async (route) => {
+        const response = await route.fetch();
+        const config = await response.json();
+        await route.fulfill({
+          response,
+          json: { ...config, interface: { ...config.interface, sessionRail: false } },
+        });
+      });
+      await page.reload();
+      await expect(page.getByRole('button', { name: /^Additional workspaces/ })).toBeVisible();
+      await expect(page.getByTestId('session-rail')).toHaveCount(0);
+      return;
+    }
     if (workspaceTransitions) {
       const ordinary = await requestJson<{ id: string }>(page, {
         path: '/api/agents',
@@ -356,6 +458,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       await expect(codingOption).toBeVisible({ timeout: 30_000 });
       await codingOption.click();
       await expect(page).toHaveURL(new RegExp(`/c/${conversationId}$`));
+      await openSession();
       await expect(page.getByTestId('code-workspace')).toContainText('No workspace');
       expect(await chat('Continue without granting workspace access.')).toBe(conversationId);
       expect(await readDecision(conversationId)).toMatchObject({
@@ -363,6 +466,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
       });
       await page.reload();
       await expect(page.getByTestId('model-selector-button')).toContainText('Lia');
+      await openSession();
       await expect(page.getByTestId('code-workspace')).toContainText('No workspace');
       await page.getByTestId('code-workspace').click();
       await page.getByRole('menuitem', { name: /^Attach / }).click();
@@ -393,6 +497,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
         )
         .toBe('offline');
       await page.reload();
+      await openSession();
       const workspace = page.getByTestId('code-workspace');
       await expect(workspace).toBeVisible({ timeout: 30_000 });
       await workspace.click();
@@ -430,6 +535,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
     await turn('edit');
     expect(await readFile(path.join(a.root, 'proof.txt'), 'utf8')).toBe('native-edited');
     await page.reload();
+    await expect(page.getByTestId('code-approval-mode')).toContainText('Accept edits');
     expect(await turn('read')).toContain('native-edited');
     /** Accept edits does not weaken command execution approval. */
     expect(await turn('command', 'Approve')).toContain('native-command-ok');
@@ -446,7 +552,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
 
     const b = await startWorker('b');
     await select(b);
-    expect(await turn('read')).toMatch(/could not be read|not found|INVALID_PATH/i);
+    expect(await turn('read')).toMatch(/could not be read|not found|NOT_FOUND|INVALID_PATH/i);
     expect(await readdir(b.root)).not.toContain('proof.txt');
     expect(await turn('create', 'Approve')).toContain('Created workspace/proof.txt');
     expect(await readFile(path.join(b.root, 'proof.txt'), 'utf8')).toBe('native-original');

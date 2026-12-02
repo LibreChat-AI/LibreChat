@@ -11,6 +11,9 @@ jest.mock('@librechat/data-schemas', () => ({
 const mockHandleFileListRequest = jest.fn();
 const mockRefreshS3FileUrls = jest.fn();
 jest.mock('@librechat/api', () => ({
+  sendFileCatalog: jest.requireActual('@librechat/api').sendFileCatalog,
+  createTrashHandlers: jest.requireActual('@librechat/api').createTrashHandlers,
+  checkTrashedCodeOutput: jest.requireActual('@librechat/api').checkTrashedCodeOutput,
   handleFileListRequest: (...args) => mockHandleFileListRequest(...args),
   refreshS3FileUrls: (...args) => mockRefreshS3FileUrls(...args),
   resolveUploadErrorMessage: jest.fn(),
@@ -20,6 +23,7 @@ jest.mock('@librechat/api', () => ({
 jest.mock('~/models', () => ({
   findFileById: jest.fn(),
   getFiles: jest.fn(),
+  listCatalogFiles: jest.fn(),
   updateFile: jest.fn(),
   getAgents: jest.fn().mockResolvedValue([]),
   batchUpdateFiles: jest.fn(),
@@ -115,5 +119,47 @@ describe('GET /files wiring', () => {
       message: 'Error in request',
       error: 'database unavailable',
     });
+  });
+});
+
+describe('GET /files/catalog', () => {
+  const { listCatalogFiles } = require('~/models');
+
+  it('accepts filters and resumes the bounded page (@scenario:catalog)', async () => {
+    const id = '123456789012345678901234';
+    const page = { files: [{ file_id: 'older' }], nextCursor: null };
+    listCatalogFiles.mockResolvedValue(page);
+    const res = await request(buildApp())
+      .get('/files/catalog')
+      .query({
+        search: 'report+',
+        view: 'documents',
+        cursor: '42.' + id,
+      });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(page);
+    expect(listCatalogFiles).toHaveBeenCalledWith({
+      userId: 'user-123',
+      tenantId: undefined,
+      search: 'report+',
+      view: 'documents',
+      limit: 100,
+      before: { time: 42, id },
+    });
+  });
+
+  it.each([{ cursor: 'bad' }, { view: 'invalid' }])(
+    'rejects invalid catalog input',
+    async (query) => {
+      const res = await request(buildApp()).get('/files/catalog').query(query);
+      expect(res.status).toBe(400);
+    },
+  );
+
+  it('returns a safe error when a page cannot be loaded', async () => {
+    listCatalogFiles.mockRejectedValueOnce(new Error('private diagnostic'));
+    const res = await request(buildApp()).get('/files/catalog');
+    expect(res.status).toBe(500);
+    expect(res.text).not.toContain('private diagnostic');
   });
 });

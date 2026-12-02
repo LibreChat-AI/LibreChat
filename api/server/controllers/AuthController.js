@@ -1,3 +1,4 @@
+const { getAppConfig } = require('~/server/services/Config');
 const cookies = require('cookie');
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
@@ -210,6 +211,7 @@ const resetPasswordController = createResetPasswordController({
 });
 
 const refreshLocalSession = createLocalRefreshHandler({
+  getAppConfig,
   userProjection: AUTH_REFRESH_USER_PROJECTION,
   getUserById,
   findSession,

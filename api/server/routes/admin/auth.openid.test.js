@@ -54,7 +54,7 @@ jest.mock('~/cache/getLogStores', () =>
 );
 jest.mock('~/models', () => ({
   findUser: jest.fn(async () => ({ ...mockAdminUser })),
-  updateUser: jest.fn(async (_id, user) => user),
+  updateProviderUser: jest.fn(async (_id, user) => user),
   findRolesByNames: jest.fn(async () => []),
   findBalanceByUser: jest.fn(),
   recordAuditEntry: jest.fn(),

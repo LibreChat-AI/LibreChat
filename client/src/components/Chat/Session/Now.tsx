@@ -2,7 +2,7 @@ import { memo } from 'react';
 import { getToolDisplayLabel } from '@librechat/chat';
 import { ContentTypes } from 'librechat-data-provider';
 import { getToolCallIntent, useThreadTailPart } from '@librechat/chat/react';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
 import { useLocalize } from '~/hooks';
 
@@ -14,7 +14,7 @@ const TAIL_CHARS = 48;
  * the line being written; or that it is thinking. Anything else has no short telling.
  */
 export function describeTailPart(
-  part: TMessageContentParts,
+  part: StoredContentPart,
   localize: LocalizeFunction,
 ): string | null {
   if (part.type === ContentTypes.TOOL_CALL) {

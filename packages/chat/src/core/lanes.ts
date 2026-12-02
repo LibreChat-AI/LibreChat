@@ -1,5 +1,5 @@
 import { ContentTypes } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart } from 'librechat-data-provider';
 
 /** Column key for a lane part that carries no agent id of its own. */
 export const UNATTRIBUTED_LANE = 'unknown';
@@ -21,7 +21,7 @@ export function attributedLaneCount(agents: ReadonlySet<string>): number {
  * even when the destination's own steps carry none, so counting it would read
  * a sequential handoff as a second lane and split one run into columns.
  */
-export function isLaneMarkerPart(part: TMessageContentParts | undefined): boolean {
+export function isLaneMarkerPart(part: StoredContentPart | undefined): boolean {
   return part?.type === ContentTypes.AGENT_UPDATE;
 }
 
@@ -53,7 +53,7 @@ export const MIN_PARALLEL_LANES = 2;
 const laneAgentsCache = new WeakMap<object, ReadonlyMap<number, ReadonlySet<string>>>();
 
 export function laneAgentsByGroup(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
 ): ReadonlyMap<number, ReadonlySet<string>> {
   if (content == null) {
     return new Map();
@@ -91,7 +91,7 @@ export function laneAgentsByGroup(
  * slice asks this set instead of recounting.
  */
 export function parallelLaneGroups(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
 ): Set<number> {
   const groups = new Set<number>();
   for (const [groupId, agents] of laneAgentsByGroup(content)) {
@@ -112,7 +112,7 @@ export function parallelLaneGroups(
  * the content passed in is counted on its own.
  */
 export function hasParallelLanes(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
   laneGroups?: ReadonlySet<number>,
 ): boolean {
   if (laneGroups != null) {

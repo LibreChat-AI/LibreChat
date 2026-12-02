@@ -29,6 +29,17 @@ describe('diffMCPServerFields', () => {
 });
 
 describe('createMCPServerAuditor', () => {
+  it('uses the request audit policy for a server change', async () => {
+    const recordAuditEntry = jest.fn().mockRejectedValue(new Error('audit unavailable'));
+    const audit = createMCPServerAuditor({ recordAuditEntry });
+    await expect(
+      audit(Object.assign({}, req, { auditFailClosed: true }), {
+        action: 'mcp_server.created',
+        serverName: 'srv',
+      }),
+    ).rejects.toThrow('Failed to record audit entry');
+  });
+
   it('lists no fields for a delete', async () => {
     const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
     const audit = createMCPServerAuditor({ recordAuditEntry });

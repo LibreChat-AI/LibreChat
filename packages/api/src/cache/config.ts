@@ -10,7 +10,7 @@ interface Entry {
   expires?: number;
 }
 
-/** Size-bounded serialized APP_CONFIG entries with proactive expiry. */
+/** Size-bounded serialized entries with proactive expiry. */
 export class ConfigMemoryStore {
   private readonly entries = new Map<string, Entry>();
   private bytes = 0;

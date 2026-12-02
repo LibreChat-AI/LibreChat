@@ -16,12 +16,13 @@ describe('buildApprovalPreview', () => {
       name: 'bash_tool',
       source: 'librechat_code',
       tool_call_id: 'call-1',
-      arguments: { command: 'git status\u202etest' },
+      arguments: { command: 'git status\u202etest', workspace: 'librechat' },
     });
 
     expect(preview).toMatchObject({
       kind: 'command',
       toolName: 'bash_tool',
+      workspace: 'librechat',
       body: 'git status\\u202etest',
       truncated: false,
     });

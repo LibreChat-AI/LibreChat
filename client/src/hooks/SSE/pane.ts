@@ -5,6 +5,9 @@ import { Constants } from 'librechat-data-provider';
 import { isStoppedRun, resolveDetachedRunEnd, clearMatchingDrainAfterAbort } from '@librechat/chat';
 import {
   abortScrollFamily,
+  detachFirstQueue,
+  settleFirstQueue,
+  requestDetachedResume,
   showStopButtonByIndex,
   submissionByIndex,
   runEndByIndex,
@@ -117,15 +120,15 @@ export default function useResumablePane({
       clearDrainAfterAbort,
       refreshBalance,
       updateConversation: isAddedRequest ? undefined : setConversation,
-      resolveDetachedEnd: (conversationId, messages) => {
+      resolveDetachedEnd: (conversationId, messages, terminal) => {
         const detachedRun = jotaiStore.get(detachedRunByConvoId(conversationId));
         const resolvable =
           detachedRun != null && !isDetachedRunManual(jotaiStore.get, conversationId, detachedRun);
         return {
           resolvable,
           end:
-            resolvable && messages != null
-              ? resolveDetachedRunEnd(conversationId, detachedRun, messages)
+            resolvable && (messages != null || terminal != null)
+              ? resolveDetachedRunEnd(conversationId, detachedRun, messages, terminal)
               : null,
         };
       },
@@ -152,6 +155,24 @@ export default function useResumablePane({
     () => ({
       clearSupersededMarkers: (conversationId, isSameGeneration) =>
         clearSupersededRunMarkers(jotaiStore, conversationId, isSameGeneration),
+      detachFirstQueue: (submission, conversationId) =>
+        detachFirstQueue(
+          jotaiStore,
+          submission.clientRequestId ?? submission.userMessage.messageId,
+          conversationId,
+        ),
+      settleFirstQueue: (submission, conversationId, generationCreatedAt, responseMessageId) => {
+        const request = submission.clientRequestId ?? submission.userMessage.messageId;
+        if (settleFirstQueue(jotaiStore, request, conversationId) && conversationId) {
+          jotaiStore.set(detachedRunByConvoId(conversationId), {
+            generationCreatedAt,
+            clientRequestId: submission.clientRequestId,
+            userMessageId: submission.userMessage.messageId,
+            confirmedResponseMessageId: responseMessageId,
+          });
+          requestDetachedResume(jotaiStore, conversationId);
+        }
+      },
       isStopped: (conversationId, generationCreatedAt) =>
         isStoppedRun(jotaiStore.get(stopRequestedByConvoId(conversationId)), generationCreatedAt),
       rememberDetachedRun: (conversationId, detachedRun) =>

@@ -70,6 +70,7 @@ const messageSchema: Schema<IMessage> = new Schema(
     isUserSubmitted: {
       type: Boolean,
     },
+    artifactRevisions: { type: Object, default: undefined },
     userSubmittedPaths: {
       type: [String],
       default: undefined,
@@ -91,6 +92,14 @@ const messageSchema: Schema<IMessage> = new Schema(
     isTemporary: {
       type: Boolean,
       default: false,
+    },
+    checkpointReservation: {
+      type: new Schema({ token: String, scope: String, until: Date }, { _id: false }),
+      select: false,
+    },
+    snapshotOwner: {
+      type: new Schema({ streamId: String, createdAt: Number, version: Number }, { _id: false }),
+      select: false,
     },
     unfinished: {
       type: Boolean,
@@ -213,8 +222,11 @@ const messageSchema: Schema<IMessage> = new Schema(
         /** What an outside event was about, on a turn an event subscription started. */
         detail: {
           type: {
-            repo: { type: String, required: true },
-            number: { type: Number, required: true },
+            /** A pull request's repository and number; absent on any other item, which has `item`. */
+            repo: String,
+            number: Number,
+            /** The item as its provider spells it, on an event that is not about a pull request. */
+            item: String,
             actor: { type: String, required: true },
             bot: Boolean,
             url: String,
@@ -224,7 +236,33 @@ const messageSchema: Schema<IMessage> = new Schema(
             sha: String,
             branch: String,
             labels: { type: [String], default: undefined },
+            /** The other events a turn answers at once, each about the same pull request. */
+            more: {
+              type: [
+                {
+                  _id: false,
+                  type: { type: String, required: true },
+                  occurredAt: { type: Date, required: true },
+                  actor: { type: String, required: true },
+                  bot: Boolean,
+                  url: String,
+                  title: String,
+                  state: String,
+                  text: String,
+                  sha: String,
+                  branch: String,
+                  labels: { type: [String], default: undefined },
+                },
+              ],
+              default: undefined,
+            },
           },
+          _id: false,
+          default: undefined,
+        },
+        /** What a sender posted, on a turn an event about no item started. */
+        notice: {
+          type: { kind: String, text: String, bytes: Number },
           _id: false,
           default: undefined,
         },
@@ -383,6 +421,7 @@ const messageSchema: Schema<IMessage> = new Schema(
   { timestamps: true },
 );
 
+messageSchema.index({ 'checkpointReservation.scope': 1 }, { sparse: true });
 messageSchema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
 messageSchema.index({ createdAt: 1 });
 messageSchema.index({ messageId: 1, user: 1, tenantId: 1 }, { unique: true });

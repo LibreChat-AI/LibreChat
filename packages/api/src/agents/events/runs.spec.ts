@@ -10,8 +10,29 @@ describe('runSettings', () => {
 
   it('reads what the deployment sets, in minutes for the stale age', () => {
     expect(
-      runSettings({ runs: { perHour: 5, maxPerHour: 50, failures: 0, staleMinutes: 10 } }),
-    ).toEqual({ perHour: 5, maxPerHour: 50, failures: 0, staleMs: 600_000 });
+      runSettings({
+        runs: { perHour: 5, maxPerHour: 50, failures: 0, staleMinutes: 10, listed: 50 },
+        conditions: { maxRules: 7 },
+      }),
+    ).toEqual({
+      perHour: 5,
+      maxPerHour: 50,
+      failures: 0,
+      staleMs: 600_000,
+      listed: 50,
+      rules: 7,
+      activity: 20,
+    });
+  });
+
+  it('lets a subscription hold twenty conditions where the deployment sets no number', () => {
+    expect(runSettings({ runs: { perHour: 5 } }).rules).toBe(20);
+    expect(RUN_DEFAULTS.rules).toBe(20);
+  });
+
+  it('lets a request for history ask for twenty runs where the deployment sets no number', () => {
+    expect(runSettings({ runs: { perHour: 5 } }).listed).toBe(20);
+    expect(RUN_DEFAULTS.listed).toBe(20);
   });
 
   it('holds the default hourly runs to the ceiling', () => {

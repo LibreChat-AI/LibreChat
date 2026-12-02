@@ -3,6 +3,19 @@ import sharp from 'sharp';
 import { createHash } from 'node:crypto';
 import type { FormatEnum } from 'sharp';
 
+/** Keep the producer's filename separate from its unique storage key. */
+export function generatedImageNames(
+  id: string,
+  original: string,
+  extension: string | null,
+): { filename: string; key: string } {
+  if (!path.extname(original) && !extension) {
+    throw new Error('Could not determine the generated image extension');
+  }
+  const filename = path.extname(original) ? original : `${original}.${extension}`;
+  return { filename, key: `${id}-${filename}` };
+}
+
 type ImageFormatInput = {
   buffer: Buffer;
   type?: string;

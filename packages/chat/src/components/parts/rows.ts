@@ -9,18 +9,42 @@ export const TOOL_ROW_CLASSES = 'relative my-1.5 flex h-5 shrink-0 items-center 
 
 /**
  * At md and up, MessageNav lays its rail over the inline end of the message
- * list, and its 68px box takes every click there. `MessagesView` marks the
- * list it lays a rail over with `data-message-nav`, so a control at the end of
- * a block keeps 8px clear of the rail (in full-width chat) only where a rail
- * can sit. `pad` moves the content of a row or box that ends in a control;
- * `edge` moves a box, or a control pinned with absolute positioning, on top of
- * its own offset. A user turn's column takes the clearance for everything in
- * it, so nothing inside one adds its own.
+ * list, and its 68px box (4.25rem, set 0.5rem in from the list's edge) takes
+ * every click there. `MessagesView` marks the list it lays a rail over with
+ * `data-message-nav`, and a control at the end of a block keeps clear of the
+ * box only where the box reaches it. `pad` moves the content of a row or box
+ * that ends in a control; `edge` moves a box, or a control pinned with
+ * absolute positioning, on top of its own offset. Only controls move: the
+ * text of a row and a user bubble stay at the column's end, level with the
+ * rows around them.
+ *
+ * A centered column of width `cap` leaves `(list - gutter - cap) / 2` beside
+ * it and the box reaches 4.75rem in, so the two meet when the list is narrower
+ * than `cap` plus 9rem (twice the reach, less the 0.5rem scrollbar gutter).
+ * Each row kind has its own cap, set in `getMessageRowWidthClass`: 3xl at md
+ * and 4xl from xl for the default column, 58rem and 70rem for a row of
+ * parallel lanes (`nav-lanes`), and none in full-width chat (`nav-full`),
+ * where a row meets the rail at every width. `@max-[...]` reads the chat
+ * column the host declares as a size container, the one the composer's `cqw`
+ * reads, so a sidebar or a side panel that narrows the column turns the
+ * clearance on.
  */
-export const NAV_CLEARANCE = {
-  pad: 'md:in-[[data-message-nav]]:not-in-[.user-turn]:pe-17',
-  edge: 'md:in-[[data-message-nav]]:not-in-[.user-turn]:me-17',
-} as const;
+export const NAV_CLEARANCE: { readonly pad: string; readonly edge: string } = {
+  pad: [
+    'md:max-xl:in-[[data-message-nav]]:@max-[57rem]:pe-17',
+    'xl:in-[[data-message-nav]]:@max-[65rem]:pe-17',
+    'md:max-xl:in-[[data-message-nav]_.nav-lanes]:@max-[67rem]:pe-17',
+    'xl:in-[[data-message-nav]_.nav-lanes]:@max-[79rem]:pe-17',
+    'md:in-[[data-message-nav]_.nav-full]:pe-17',
+  ].join(' '),
+  edge: [
+    'md:max-xl:in-[[data-message-nav]]:@max-[57rem]:me-17',
+    'xl:in-[[data-message-nav]]:@max-[65rem]:me-17',
+    'md:max-xl:in-[[data-message-nav]_.nav-lanes]:@max-[67rem]:me-17',
+    'xl:in-[[data-message-nav]_.nav-lanes]:@max-[79rem]:me-17',
+    'md:in-[[data-message-nav]_.nav-full]:me-17',
+  ].join(' '),
+};
 
 /** The absolutely positioned line inside a tool row, shared by every progress header. */
 export const PROGRESS_TEXT_WRAPPER =

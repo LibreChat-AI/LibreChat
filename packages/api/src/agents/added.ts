@@ -20,6 +20,7 @@ import type { ModelSpecParsedBody } from '~/modelSpecs';
 import type { ParsedServerConfig } from '~/mcp/types';
 import {
   resolveEphemeralTools,
+  withRequestedMCPSelection,
   resolveEphemeralMCPServers,
   synthesizeToggleToolOptions,
 } from '~/agents/toggles';
@@ -96,7 +97,7 @@ interface LoadAddedAgentParams {
   req: {
     user?: { id?: string; role?: string };
     config?: Record<string, unknown>;
-    body?: { ephemeralAgent?: TEphemeralAgent };
+    body?: { ephemeralAgent?: TEphemeralAgent; spec?: string | null };
   };
   conversation: TConversation | null;
   primaryAgent?: Agent | null;
@@ -302,13 +303,17 @@ export async function loadAddedAgent(
    *  A pane whose spec gives the user no control over its tools is exempt:
    *  those toggles were never offered for it, so the other pane's choices must
    *  not silently strip the capabilities its spec configured. */
-  const requestAgent = resolveSpecUserToggles(req.body?.ephemeralAgent, modelSpec);
+  const requestAgent = resolveSpecUserToggles(
+    withRequestedMCPSelection(req.body?.ephemeralAgent),
+    modelSpec,
+  );
   const paneAgent = resolveSpecUserToggles(rest.ephemeralAgent, modelSpec);
   const ephemeralAgent: TEphemeralAgent | undefined =
     requestAgent || paneAgent ? { ...requestAgent, ...paneAgent } : undefined;
 
   const primaryIsEphemeral = primaryAgent && isEphemeralAgentId(primaryAgent.id);
-  if (primaryIsEphemeral && Array.isArray(primaryAgent.tools)) {
+  const governsOwnTools = (conversation.spec || '') !== (req.body?.spec || '');
+  if (primaryIsEphemeral && !governsOwnTools && Array.isArray(primaryAgent.tools)) {
     let endpointConfig = (appConfig?.endpoints as Record<string, unknown> | undefined)?.[
       endpoint
     ] as Record<string, unknown> | undefined;

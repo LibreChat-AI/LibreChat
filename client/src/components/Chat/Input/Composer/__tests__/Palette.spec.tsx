@@ -3,7 +3,7 @@ import { RecoilRoot } from 'recoil';
 import { getDefaultStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { composerLiftFamily } from '@librechat/chat/react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
 import type { PaletteEntry } from '~/hooks/Input/usePaletteEntries';
 import type { AttachEntry } from '~/hooks/Input/useAttachItems';
@@ -26,6 +26,12 @@ jest.mock('react-virtualized', () => {
   };
 });
 
+jest.mock('../Files', () => ({
+  __esModule: true,
+  default: () => null,
+  FILE_VIEWS: [{ value: 'all', labelKey: 'com_ui_all_proper' }],
+}));
+
 jest.mock('~/components/SharePoint', () => ({ SharePointPickerDialog: () => null }));
 
 const mockToggleFavorite = jest.fn();
@@ -40,7 +46,12 @@ jest.mock('~/hooks/Input/useToolFavorites', () => ({
 
 jest.mock('~/hooks/Input/useRecentFiles', () => ({
   __esModule: true,
-  default: () => ({ files: mockRecentFiles, attach: jest.fn() }),
+  default: () => ({
+    files: mockRecentFiles,
+    loading: mockFilesLoading,
+    retry: mockRetryFiles,
+    attach: jest.fn(),
+  }),
 }));
 
 jest.mock('~/hooks/Input/useAttachItems', () => ({
@@ -89,6 +100,8 @@ let mockFavoriteKeys: string[] = [];
 let mockMcpPinned = false;
 let mockSetMcpPinned: jest.Mock | undefined;
 let mockRecentFiles: Array<Record<string, unknown>> = [];
+let mockFilesLoading = false;
+let mockRetryFiles: jest.Mock | undefined;
 let mockAttachEntries: AttachEntry[] = [];
 let mockPopupHeight = 0;
 const defaultInnerHeight = window.innerHeight;
@@ -132,11 +145,13 @@ function renderPalette(
   over: {
     canAttach?: boolean;
     entries?: PaletteEntry[];
+    retrySkills?: () => void;
     onContainerClick?: () => void;
     dictating?: boolean;
     onCancel?: () => void;
     anchorBottom?: number | (() => number);
     anchor?: HTMLElement;
+    open?: boolean;
   } = {},
 ) {
   const anchorRef = { current: over.anchor ?? document.createElement('div') };
@@ -165,6 +180,7 @@ function renderPalette(
           setFilesLoading={jest.fn()}
           canAttach={over.canAttach ?? true}
           entries={over.entries ?? ENTRIES}
+          retrySkills={over.retrySkills}
           dictating={over.dictating}
           onCancel={over.onCancel}
           anchorRef={anchorRef as React.RefObject<HTMLElement>}
@@ -172,7 +188,9 @@ function renderPalette(
       </div>
     </RecoilRoot>,
   );
-  fireEvent.click(screen.getByTestId('composer-palette-button'));
+  if (over.open !== false) {
+    fireEvent.click(screen.getByTestId('composer-palette-button'));
+  }
   return { ...view, liftStore };
 }
 
@@ -210,6 +228,8 @@ describe('Palette', () => {
     mockMcpPinned = false;
     mockSetMcpPinned = undefined;
     mockRecentFiles = [];
+    mockFilesLoading = false;
+    mockRetryFiles = undefined;
     mockAttachEntries = ATTACH;
 
     mockPopupHeight = 0;
@@ -333,6 +353,42 @@ describe('Palette', () => {
       Array.from({ length: count }, (_, i) =>
         entry({ key: `${section}:item${i}`, itemId: `item${i}`, label: `item${i}`, section }),
       );
+
+    it('@scenario:files-loading keeps Show all available during the first fetch', () => {
+      mockFilesLoading = true;
+      renderPalette({ entries: [] });
+      expect(keys()).toContain('h:files');
+      expect(screen.getByRole('button', { name: 'Show all Your files' })).toBeInTheDocument();
+    });
+
+    it('@scenario:files-error offers a retry beside Show all after a file request fails', () => {
+      mockRetryFiles = jest.fn();
+      renderPalette({ entries: [] });
+      expect(screen.getByRole('button', { name: 'Show all Your files' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /load files.*retry/i }));
+      expect(mockRetryFiles).toHaveBeenCalledTimes(1);
+    });
+
+    it('@scenario:skills-error keeps retry available for an unmatched search in both views', async () => {
+      const retrySkills = jest.fn();
+      renderPalette({ canAttach: false, entries: many('skill', 1), retrySkills });
+      search('absent');
+      fireEvent.click(screen.getByRole('button', { name: /load all skills.*retry/i }));
+      expect(retrySkills).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Show all Skills' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_composer_retry_skills' }));
+      expect(retrySkills).toHaveBeenCalledTimes(2);
+    });
+
+    it('@scenario:handoff opens the file catalog with the typed search', async () => {
+      mockRecentFiles = [{ file_id: 'f1', filename: 'Report.pdf', type: 'application/pdf' }];
+      renderPalette({ entries: [] });
+      search('Report');
+      fireEvent.click(screen.getByRole('button', { name: 'Show all Your files' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByRole('searchbox')).toHaveValue('Report');
+    });
 
     it('caps skills, servers and files at five rows each', () => {
       mockRecentFiles = Array.from({ length: 7 }, (_, i) => ({
@@ -571,6 +627,7 @@ describe('Palette', () => {
      message field; the interaction that closed the palette does. */
   describe('focus after closing on a touch-primary device', () => {
     const realMatchMedia = window.matchMedia;
+    let anchor: HTMLElement;
     beforeEach(() => {
       window.matchMedia = ((query: string) => ({
         matches: query === '(pointer: coarse)',
@@ -585,6 +642,7 @@ describe('Palette', () => {
     });
     afterEach(() => {
       window.matchMedia = realMatchMedia;
+      anchor?.remove();
     });
 
     /** jsdom has no PointerEvent, so `pointerType` is defined on the event by hand. */
@@ -597,7 +655,7 @@ describe('Palette', () => {
     };
 
     const composer = () => {
-      const anchor = document.createElement('div');
+      anchor = document.createElement('div');
       const field = document.createElement('textarea');
       field.dataset.testid = 'text-input';
       anchor.appendChild(field);
@@ -605,19 +663,21 @@ describe('Palette', () => {
       return { anchor, field };
     };
 
-    it('returns a keyboard close to the message field', async () => {
+    it('focuses search on a keyboard open and returns to the message field on Escape', async () => {
       const { anchor, field } = composer();
-      renderPalette({ anchor });
+      const user = userEvent.setup();
+      renderPalette({ anchor, open: false });
+      act(() => screen.getByTestId('composer-palette-button').focus());
+      await user.keyboard('{Enter}');
       const input = await screen.findByTestId('composer-palette-search');
       await waitFor(() => expect(document.activeElement).toBe(input));
 
-      await userEvent.keyboard('{Escape}');
+      await user.keyboard('{Escape}');
 
       await waitFor(() =>
         expect(screen.queryByTestId('composer-palette-search')).not.toBeInTheDocument(),
       );
       await waitFor(() => expect(document.activeElement).toBe(field));
-      anchor.remove();
     });
 
     it('returns a mouse press outside to the message field after a touch inside', async () => {
@@ -634,7 +694,6 @@ describe('Palette', () => {
         expect(screen.queryByTestId('composer-palette-search')).not.toBeInTheDocument(),
       );
       await waitFor(() => expect(document.activeElement).toBe(field));
-      anchor.remove();
     });
 
     it('does not carry a touch session into the next opening', async () => {
@@ -661,7 +720,6 @@ describe('Palette', () => {
       });
 
       await waitFor(() => expect(document.activeElement).toBe(field));
-      anchor.remove();
     });
 
     it('leaves focus alone when a touch press closes it', async () => {
@@ -681,7 +739,6 @@ describe('Palette', () => {
       );
       await act(() => new Promise((resolve) => window.requestAnimationFrame(resolve)));
       expect(document.activeElement).not.toBe(field);
-      anchor.remove();
     });
   });
 

@@ -1,7 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { logger, scopedCacheKey } from '@librechat/data-schemas';
-import { Time, getSpeechText, findLastSeparatorIndex } from 'librechat-data-provider';
-import type { TMessage } from 'librechat-data-provider';
+import {
+  Time,
+  getSpeechText,
+  findLastSeparatorIndex,
+  isSpeechProviderConfigured,
+} from 'librechat-data-provider';
+import type { TMessage, TCustomConfig } from 'librechat-data-provider';
 import type { Readable } from 'node:stream';
 import type { Response } from 'express';
 import { logAxiosError, pipeSegment } from '~/utils';
@@ -18,6 +23,17 @@ type CachedSpeech = string | { text: string; complete?: boolean };
 export interface SpeechMessageCache {
   get(key: string): Promise<CachedSpeech | null | undefined>;
   set(key: string, value: CachedSpeech, ttl?: number): unknown;
+}
+
+/** Public TTS settings for the browser. Provider credentials stay on the server. */
+export function getPublicTTSSettings(tts: NonNullable<TCustomConfig['speech']>['tts']): {
+  ttsExternal: boolean;
+  cacheMaxEntries?: number;
+} {
+  return {
+    ttsExternal: tts?.cacheMaxEntries == null ? !!tts : isSpeechProviderConfigured(tts),
+    cacheMaxEntries: tts?.cacheMaxEntries,
+  };
 }
 
 /** Default cap on the text one text-to-speech request may synthesize. */

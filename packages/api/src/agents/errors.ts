@@ -8,6 +8,7 @@ import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
+import { getRunRefusal } from '~/stream/admission';
 
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
 export const AGENT_ATTACHMENT_LIMIT_EXCEEDED = 'AGENT_ATTACHMENT_LIMIT_EXCEEDED';
@@ -222,6 +223,84 @@ export function resolveModelStreamError(error: unknown): string | undefined {
     : `${MODEL_STREAM_FALLBACK[failure]}\n${JSON.stringify({ type: MODEL_STREAM_ERROR_TYPES[failure] })}`;
 }
 
+/** Faults of the JavaScript runtime, which no provider SDK uses to report a rejection. */
+const RUNTIME_FAULTS = [TypeError, RangeError, ReferenceError];
+/** Fetch reports its own transport failures as a `TypeError` too. */
+const TRANSPORT_MESSAGES = new Set(['fetch failed', 'terminated']);
+
+/**
+ * The runtime fault class a failed model call broke with in our own code rather than at the
+ * provider, or `undefined`: a `TypeError`, `RangeError` or `ReferenceError` with no HTTP status and
+ * no transport cause, such as a parser reading a field the response omitted. The provider never
+ * refused anything, so nothing the request carried is to blame.
+ */
+export function getInternalModelFault(error: unknown, status?: number): string | undefined {
+  if (status != null || error == null || typeof error !== 'object') {
+    return undefined;
+  }
+  const fault = RUNTIME_FAULTS.find((Fault) => error instanceof Fault);
+  if (fault == null) {
+    return undefined;
+  }
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && current != null; depth++) {
+    if (typeof current !== 'object') {
+      break;
+    }
+    const message = readErrorProperty(current, 'message');
+    if (typeof message === 'string' && TRANSPORT_MESSAGES.has(message)) {
+      return undefined;
+    }
+    if (typeof readErrorProperty(current, 'code') === 'string') {
+      return undefined;
+    }
+    current = readErrorProperty(current, 'cause');
+  }
+  return fault.name;
+}
+
+export function isInternalModelFault(error: unknown, status?: number): boolean {
+  return getInternalModelFault(error, status) != null;
+}
+
+const MAX_STACK_FRAMES = 8;
+const MAX_FRAME_CHARS = 240;
+
+/**
+ * The call sites of a stack trace without its message line. A runtime fault's message can quote a
+ * value it was handed (V8's "Cannot create property 'x' on string '…'"), but its frames name only
+ * code locations, so they are what a log may keep to find the line that broke. V8 writes the stack
+ * as `Name: message` and then the frames; the header is cut by its exact text, since a message can
+ * span lines, and a stack that does not begin with it was rewritten and yields nothing.
+ */
+export function getStackFrames(error: unknown): string[] {
+  if (error == null || typeof error !== 'object') {
+    return [];
+  }
+  const stack = readErrorProperty(error, 'stack');
+  const name = readErrorProperty(error, 'name');
+  const message = readErrorProperty(error, 'message');
+  if (typeof stack !== 'string' || typeof name !== 'string' || typeof message !== 'string') {
+    return [];
+  }
+  const header = message === '' ? name : `${name}: ${message}`;
+  if (!stack.startsWith(header)) {
+    return [];
+  }
+  const frames: string[] = [];
+  for (const line of stack.slice(header.length).split('\n')) {
+    const frame = line.trim();
+    if (!frame.startsWith('at ')) {
+      continue;
+    }
+    frames.push(frame.slice(0, MAX_FRAME_CHARS));
+    if (frames.length === MAX_STACK_FRAMES) {
+      break;
+    }
+  }
+  return frames;
+}
+
 /**
  * Provider failure text for OpenAI-compatible responses, which carry raw strings rather than the
  * typed payloads the LibreChat client localizes.
@@ -348,10 +427,18 @@ export function getAgentErrorMetadata(
   }
   const candidate = error as { status?: unknown; statusCode?: unknown; code?: unknown };
   const status = candidate.status ?? candidate.statusCode;
+  // A turn a subscription's host refused is a grant failure to the run host, and carries that
+  // failure's MCP status as its code. Outward it is named for what it is, so a reader is never
+  // told to sign in to a server because a subscription was off. The code is one fixed word,
+  // which names nothing a content policy withholds.
+  const code = getRunRefusal(error) != null ? ErrorTypes.SUBSCRIPTION_RUN_REFUSED : undefined;
   return {
     ...(typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 600
       ? { status }
       : {}),
-    ...(!protectionEnabled && typeof candidate.code === 'string' ? { code: candidate.code } : {}),
+    ...(code != null && { code }),
+    ...(code == null && !protectionEnabled && typeof candidate.code === 'string'
+      ? { code: candidate.code }
+      : {}),
   };
 }
