@@ -4,6 +4,7 @@ import type {
   TPendingSteer,
   TSteerAppliedEvent,
   TMessageContentParts,
+  StoredContentPart,
 } from 'librechat-data-provider';
 import type { PendingSteer, QueuedMessage, QueuedMessageOrigin } from './types';
 
@@ -18,7 +19,7 @@ export function isLegacyDeliveryUncertain(
 }
 
 /** Returns the steer content part when `part` is one, else undefined. */
-export function getSteerPart(part: TMessageContentParts | undefined): SteerPart | undefined {
+export function getSteerPart(part: StoredContentPart | undefined): SteerPart | undefined {
   return part?.type === ContentTypes.STEER ? (part as SteerPart) : undefined;
 }
 

@@ -14,8 +14,9 @@ import {
   SideChatHostProvider,
   ParentSubagentsProvider,
 } from '@librechat/chat/react';
-import type { SideChat } from '@librechat/chat/react';
+import type { ActiveSubagentPanel, SideChat } from '@librechat/chat/react';
 import useArtifactsRegistryLifetime from '~/hooks/Artifacts/useArtifactsRegistryLifetime';
+import { useSessionSubagentSelection } from '~/components/Chat/Session/foreground';
 import { MessageSurfaceContext } from '~/components/Chat/Messages/ui/surface';
 import useArtifactsLiveReply from '~/hooks/Artifacts/useArtifactsLiveReply';
 import DragDropWrapper from '~/components/Chat/Input/Files/DragDropWrapper';
@@ -47,6 +48,19 @@ const SideChatPanel = lazyWithRecovery(() =>
     import('~/components/Chat/Messages/hosts'),
   ]).then(([panel]) => panel),
 );
+
+function SessionSubagentPanel({
+  selection,
+  latestMessageId,
+  isSubmitting,
+}: {
+  selection: ActiveSubagentPanel;
+  latestMessageId: string | null;
+  isSubmitting: boolean;
+}) {
+  const resolved = useSessionSubagentSelection(selection, latestMessageId, isSubmitting);
+  return resolved == null ? null : <SubagentThreadPanel selection={resolved} />;
+}
 
 export default function Presentation({
   children,
@@ -219,11 +233,19 @@ export default function Presentation({
     return (
       <ParentSubagentsProvider conversationId={selectedSubagent.parentConversationId} enabled>
         <Suspense fallback={null}>
-          <SubagentThreadPanel selection={selectedSubagent} />
+          {selectedSubagent.sessionPart == null ? (
+            <SubagentThreadPanel selection={selectedSubagent} />
+          ) : (
+            <SessionSubagentPanel
+              selection={selectedSubagent}
+              latestMessageId={latestMessageId}
+              isSubmitting={isSubmitting}
+            />
+          )}
         </Suspense>
       </ParentSubagentsProvider>
     );
-  }, [conversationId, selectedSubagent]);
+  }, [conversationId, selectedSubagent, latestMessageId, isSubmitting]);
 
   const sideChatElement = useMemo(() => {
     if (sideChat == null) {

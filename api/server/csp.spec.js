@@ -21,6 +21,7 @@ const INDEX_HTML =
   '</head><body><div id="root"></div></body></html>';
 
 jest.mock('~/server/services/Config', () => ({
+  attachAuditPolicy: (_req, _res, next) => next(),
   syncStaticTools: jest.fn().mockResolvedValue(undefined),
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),

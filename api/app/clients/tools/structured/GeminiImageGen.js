@@ -9,6 +9,7 @@ const {
   geminiToolkit,
   loadServiceKey,
   ToolInputError,
+  assertImagePrompt,
   formatToolError,
   getBalanceConfig,
   getEnvProxyDispatcher,
@@ -323,9 +324,7 @@ function createGeminiImageTool(fields = {}) {
 
   const geminiImageGenTool = tool(
     async ({ prompt, image_ids, aspectRatio, imageSize }, runnableConfig) => {
-      if (!prompt) {
-        throw new Error('Missing required field: prompt');
-      }
+      assertImagePrompt(prompt);
 
       logger.debug('[GeminiImageGen] Generating image', { aspectRatio, imageSize });
 

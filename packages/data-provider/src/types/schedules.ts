@@ -41,7 +41,9 @@ export type ScheduleRunStatus =
   | 'skipped_overlap'
   | 'skipped_balance'
   /** An event subscription's delivery its hourly cap left out. */
-  | 'skipped_cap';
+  | 'skipped_cap'
+  /** An event subscription's delivery refused before its run started; the row keeps why. */
+  | 'refused';
 
 export const structuredCadenceSchema = z.object({
   frequency: z.enum(scheduleStructuredFrequencies),
@@ -183,6 +185,14 @@ export type TSchedule = {
   updatedAt: string;
 };
 
+/** One fired run in an owner's history across their schedules. */
+export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'error'> & {
+  id: string;
+};
+
+/** A page of run history, newest first; `next` asks for the page after it. */
+export type TScheduleRunHistory = { runs: TScheduleRunEntry[]; next?: string };
+
 export type TScheduleRun = {
   mcp?: ScheduleMCPOutcome[];
   scheduleId: string;
@@ -209,7 +219,18 @@ export type TScheduleLimits = {
   /** Operator-pinned destination project; when set it is the ONLY destination and
    *  the client must not offer a picker. */
   projectId?: string;
+  /** The server fills `{{field}}` placeholders in a schedule's prompt when it runs. Absent,
+   *  an older server sends the braces as written, so the dialog offers no fields. */
+  placeholders?: boolean;
 };
+
+/**
+ * What a schedule's prompt may place, filled in when the occurrence runs, in the schedule's
+ * timezone: `{{date}}` (2026-12-01), `{{time}}` (09:00), `{{weekday}}` (Monday) and
+ * `{{schedule}}`, the schedule's name. Any other name stays as written.
+ */
+export const SCHEDULE_PLACEHOLDERS = ['date', 'time', 'weekday', 'schedule'] as const;
+export type SchedulePlaceholder = (typeof SCHEDULE_PLACEHOLDERS)[number];
 
 export type TSchedulesResponse = {
   schedules: TSchedule[];

@@ -93,6 +93,7 @@ export interface StoppedReplyAnnouncement {
   endpoint?: string | null;
   model?: string | null;
   reply: PersistedReply;
+  finalEvent?: { conversation?: Record<string, unknown> | null };
   /**
    * The rows this turn already wrote, so the stamp write does not reload the whole history.
    * Taken as the caller holds them and normalized to plain ids here: the storage engine's own
@@ -117,6 +118,7 @@ export async function announceStoppedReply(
     endpoint,
     model,
     reply,
+    finalEvent,
     appendMessageIds = [],
     context,
   }: StoppedReplyAnnouncement,
@@ -126,7 +128,7 @@ export async function announceStoppedReply(
   }
   const writtenIds = appendMessageIds.flatMap((id) => (id == null ? [] : [String(id)]));
   try {
-    await deps.saveConvo(
+    const settled = await deps.saveConvo(
       ctx,
       {
         conversationId,
@@ -140,6 +142,21 @@ export async function announceStoppedReply(
         ...(writtenIds.length > 0 ? { appendMessageIds: writtenIds } : {}),
       },
     );
+    if (
+      finalEvent &&
+      settled &&
+      'lastResponseAt' in settled &&
+      settled.lastResponseAt &&
+      settled.lastResponseMessageId === reply.messageId
+    ) {
+      finalEvent.conversation = {
+        ...finalEvent.conversation,
+        conversationId,
+        lastResponseAt: settled.lastResponseAt,
+        lastResponseMessageId: settled.lastResponseMessageId,
+        updatedAt: settled.updatedAt,
+      };
+    }
     return true;
   } catch (error) {
     logger.warn(`[announceStoppedReply] ${context}`, error);

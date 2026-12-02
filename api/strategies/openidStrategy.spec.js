@@ -2,7 +2,12 @@ const undici = require('undici');
 const fetch = require('node-fetch');
 const jwtDecode = require('jsonwebtoken/decode');
 const { ErrorTypes, FileSources } = require('librechat-data-provider');
-const { findUser, updateUser, findRolesByNames, createUserIfAbsent } = require('~/models');
+const {
+  findUser,
+  updateProviderUser: updateUser,
+  findRolesByNames,
+  createUserIfAbsent,
+} = require('~/models');
 const {
   getOpenIdProxyDispatcher,
   resolveAppConfigForUser,
@@ -99,7 +104,7 @@ jest.mock('@librechat/api', () => {
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
   createUserIfAbsent: jest.fn(),
-  updateUser: jest.fn(),
+  updateProviderUser: jest.fn(),
   findRolesByNames: jest.fn(),
   findBalanceByUser: jest.fn(),
   recordAuditEntry: jest.fn(),

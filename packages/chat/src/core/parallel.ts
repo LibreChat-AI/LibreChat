@@ -1,4 +1,4 @@
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart } from 'librechat-data-provider';
 import type { PartWithIndex } from './content';
 import { MIN_PARALLEL_LANES, UNATTRIBUTED_LANE, isLaneMarkerPart } from './lanes';
 import { lastCursorContentIdx } from './parts/activityLabels';
@@ -24,7 +24,7 @@ export type ParallelSection = {
  * @returns Object containing parallel sections and sequential parts
  */
 export function groupParallelContent(
-  content: Array<TMessageContentParts | undefined> | undefined,
+  content: Array<StoredContentPart | undefined> | undefined,
   contentIndexOffset = 0,
   contentIndices?: ReadonlyArray<number>,
   laneGroups?: ReadonlySet<number>,
@@ -44,7 +44,7 @@ export function groupParallelContent(
     }
     const idx = contentIndices?.[localIdx] ?? localIdx + contentIndexOffset;
 
-    // Read metadata directly from content part (TMessageContentParts includes ContentMetadata)
+    // Read metadata directly from content part (StoredContentPart includes ContentMetadata)
     const { groupId } = part;
 
     // Check for placeholder (empty type) before narrowing - access agentId via casting
@@ -79,7 +79,7 @@ export function groupParallelContent(
     const parts = groupMap.get(groupId) ?? [];
 
     for (const { part, idx } of parts) {
-      // Read agentId directly from content part (TMessageContentParts includes ContentMetadata)
+      // Read agentId directly from content part (StoredContentPart includes ContentMetadata)
       const agentId = part.agentId ?? UNATTRIBUTED_LANE;
 
       if (!columnMap.has(agentId)) {
@@ -164,7 +164,7 @@ export function groupParallelContent(
 }
 
 export function lastParallelColumnCursorIdx(
-  parts: ReadonlyArray<{ part: TMessageContentParts; idx: number }>,
+  parts: ReadonlyArray<{ part: StoredContentPart; idx: number }>,
 ): number {
   const relativeIdx = lastCursorContentIdx(parts.map(({ part }) => part));
   return relativeIdx < 0 ? -1 : (parts[relativeIdx]?.idx ?? -1);

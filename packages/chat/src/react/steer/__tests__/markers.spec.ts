@@ -1,8 +1,13 @@
 import { createStore } from 'jotai';
+import { Constants } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { DetachedRun } from '../../../core';
 import {
+  settledQueuedTurnReceiptsByConvoId,
   settleDetachedRun,
+  detachFirstQueue,
+  settleFirstQueue,
+  queuedMessagesByConvoId,
   parkDetachedRunEnd,
   detachedRunByConvoId,
   pendingRunEndByConvoId,
@@ -33,6 +38,40 @@ const left = () => {
   return store;
 };
 
+describe('first-turn queue ownership', () => {
+  const composer = queuedMessagesByConvoId(Constants.NEW_CONVO);
+  const first = {
+    id: 'one',
+    text: 'first follow-up',
+    createdAt: 1,
+    files: [{ file_id: 'attachment' }],
+  };
+  const second = { id: 'two', text: 'second follow-up', createdAt: 2 };
+  it('moves only the original rows when a late reply names the chat', () => {
+    const store = createStore();
+    store.set(composer, [first]);
+    expect(detachFirstQueue(store, 'first-request')).toBe(true);
+    expect(store.get(composer)).toEqual([]);
+    store.set(composer, [second]);
+    expect(settleFirstQueue(store, 'first-request', 'first-chat')).toBe(true);
+    expect(settleFirstQueue(store, 'first-request', 'first-chat')).toBe(false);
+    expect(store.get(composer)).toEqual([second]);
+    expect(store.get(queuedMessagesByConvoId('first-chat'))).toEqual([first]);
+  });
+  it('restores every refused row as manual-only and leaves it in the composer on another detach', () => {
+    const store = createStore();
+    store.set(composer, [first]);
+    detachFirstQueue(store, 'refused');
+    store.set(composer, [second]);
+    settleFirstQueue(store, 'refused', null);
+    detachFirstQueue(store, 'second', 'second-chat');
+    expect(store.get(composer)).toEqual([
+      { ...first, needsExplicitSend: true, refusedFirstTurn: true },
+    ]);
+    expect(store.get(queuedMessagesByConvoId('second-chat'))).toEqual([second]);
+  });
+});
+
 describe('parkDetachedRunEnd', () => {
   it('parks the end the stored reply tells, under its conversation, and retires the marker', () => {
     const store = left();
@@ -45,6 +84,33 @@ describe('parkDetachedRunEnd', () => {
       outcome: 'completed',
       generationCreatedAt: 2000,
       responseMessageId: 'reply-2',
+    });
+  });
+
+  it('releases the local queue from the completed admitted successor', () => {
+    const store = left();
+    store.set(settledQueuedTurnReceiptsByConvoId(conversationId), [
+      {
+        clientRequestId: 'queued-request',
+        status: 'admitted',
+        effectivePredecessorCreatedAt: 2000,
+        generationCreatedAt: 3000,
+      },
+    ]);
+    const terminal = {
+      createdAt: 3000,
+      status: 'complete',
+      userMessageId: 'successor-user',
+      responseMessageId: 'successor-reply',
+    } as const;
+    const successor = reply({
+      messageId: terminal.responseMessageId,
+      parentMessageId: terminal.userMessageId,
+    });
+    parkDetachedRunEnd(store, conversationId, run, [reply(), successor], terminal);
+    expect(store.get(pendingRunEndByConvoId(conversationId))).toMatchObject({
+      generationCreatedAt: 3000,
+      responseMessageId: 'successor-reply',
     });
   });
 

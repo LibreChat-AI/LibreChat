@@ -1,8 +1,9 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from '@testing-library/react';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { useState } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { coveredByCompaction, EModelEndpoint } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { MessageAudioProps, MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
@@ -42,6 +43,7 @@ function renderButtons(
   isSubmitting = false,
   readOnly = false,
   message = answer,
+  displayed: typeof conversation & { messageDeletionLocked?: boolean } = conversation,
 ) {
   const chat = { index: 0, isSubmitting, readOnly } as ChatContract;
   return render(
@@ -52,7 +54,7 @@ function renderButtons(
           isLast={true}
           isEditing={false}
           message={message}
-          conversation={conversation}
+          conversation={displayed}
           enterEdit={jest.fn()}
           regenerate={jest.fn()}
           handleContinue={jest.fn()}
@@ -65,16 +67,149 @@ function renderButtons(
   );
 }
 
+const openOptions = () => fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+const deleteItem = () => {
+  openOptions();
+  return screen.getByRole('menuitem', { name: 'Delete message' });
+};
+
 describe('HoverButtons', () => {
+  it('disables a summarized ancestor but allows a later turn on the path', () => {
+    const checkpoint = { ...answer, summary: 'Saved context' };
+    const later = { ...question, parentMessageId: answer.messageId, messageId: 'later' };
+    const rows = [question, checkpoint, later];
+    const options = {
+      renderDeleteDialog: jest.fn(() => null),
+      useIsCompactionCovered: (_conversation: string | null | undefined, id: string) =>
+        coveredByCompaction(rows).has(id),
+    };
+    const { unmount } = renderButtons(options, false, false, question);
+    const locked = deleteItem();
+    expect(locked).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(locked);
+    expect(options.renderDeleteDialog).not.toHaveBeenCalled();
+    unmount();
+    renderButtons(options, false, false, later);
+    fireEvent.click(deleteItem());
+    expect(options.renderDeleteDialog).toHaveBeenCalled();
+  });
+
+  it('disables a mounted toolbar when a saved summary arrives', () => {
+    let update: (rows: TMessage[]) => void;
+    renderButtons(
+      {
+        renderDeleteDialog: () => <div role="dialog" />,
+        useIsCompactionCovered: (_conversation, id) => {
+          const [rows, setRows] = useState([question, answer]);
+          update = setRows;
+          return coveredByCompaction(rows).has(id);
+        },
+      },
+      false,
+      false,
+      question,
+    );
+    const action = deleteItem();
+    fireEvent.click(action);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    const checkpoint = { ...answer, hasCheckpointSummary: true };
+    act(() => update([question, checkpoint]));
+    expect(deleteItem()).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('opens the host confirmation only after an explicit click', () => {
+    const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
+    renderButtons({ renderDeleteDialog });
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    fireEvent.click(deleteItem());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(renderDeleteDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: answer.messageId, conversation }),
+    );
+  });
+
+  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
+    'explains why deletion is unavailable on %s',
+    (endpoint) => {
+      const renderDeleteDialog = jest.fn(() => null);
+      renderButtons({ renderDeleteDialog }, false, false, answer, { ...conversation, endpoint });
+      const action = deleteItem();
+      expect(action).toHaveAttribute('aria-disabled', 'true');
+      expect(action).toHaveAttribute(
+        'aria-description',
+        'Individual messages cannot be deleted in Assistants conversations.',
+      );
+      fireEvent.click(action);
+      expect(renderDeleteDialog).not.toHaveBeenCalled();
+    },
+  );
+
+  it('exposes the server-provided durable-history lock without exposing private state', () => {
+    const renderDeleteDialog = jest.fn(() => null);
+    renderButtons({ renderDeleteDialog }, false, false, answer, {
+      ...conversation,
+      messageDeletionLocked: true,
+    });
+    const action = deleteItem();
+    expect(action).toHaveAttribute('aria-disabled', 'true');
+    expect(action).toHaveAttribute('aria-description');
+    fireEvent.click(action);
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+  ])(
+    'withholds deletion while submitting=%s, readOnly=%s, queued=%s',
+    (sending, readOnly, queued) => {
+      renderButtons(
+        { renderDeleteDialog: () => null, useHasPendingTurn: () => queued },
+        sending,
+        readOnly,
+      );
+      const options = screen.queryByRole('button', { name: 'More options' });
+      if (options) fireEvent.click(options);
+      expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
+    },
+  );
   it.each([false, true])('offers usage for a response, streaming=%s', (streaming) => {
-    const renderMessageUsage = jest.fn(() => <span>Usage details</span>);
+    const renderMessageUsage = jest.fn(
+      ({ children }: { children?: React.ReactNode }) => children ?? <span>Usage details</span>,
+    );
     renderButtons({ renderMessageUsage }, streaming);
+    openOptions();
     expect(renderMessageUsage).toHaveBeenCalledWith({
       message: answer,
       conversationId: 'convo-1',
       isLast: true,
     });
     expect(screen.getByText('Usage details')).toBeInTheDocument();
+  });
+
+  it('omits an empty menu when the host cannot fork and has no usage', () => {
+    renderButtons(
+      { useForkConversation: () => null, renderMessageUsage: () => null },
+      false,
+      false,
+      question,
+    );
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+  });
+
+  it('shows only usage when it is the sole action during streaming', () => {
+    renderButtons(
+      {
+        useForkConversation: () => null,
+        renderMessageUsage: ({ children }) => children ?? <span>Turn details</span>,
+      },
+      true,
+    );
+    openOptions();
+    expect(screen.getByText('Turn details')).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
   });
 
   it('does not offer provider usage on a user message', () => {

@@ -5,7 +5,7 @@ import React, { useContext } from 'react';
 import { createPortal } from 'react-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
-import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart, TAttachment, TMessageContentParts } from 'librechat-data-provider';
 import type { ToolCallGroupProps } from '../ToolCallGroup';
 import {
   LoneGroupContext,
@@ -241,7 +241,7 @@ describe('ToolCallGroup folded-in thought', () => {
     isSubmitting: true,
     showThinking: false,
     lastContentIdx: 1,
-    renderPart: (_p: TMessageContentParts, idx: number) => <div key={idx} />,
+    renderPart: (_p: StoredContentPart, idx: number) => <div key={idx} />,
   } satisfies Omit<React.ComponentProps<typeof ToolCallGroup>, 'isLast'>;
 
   it('streams the thought at the tail of the group that holds the message cursor', () => {
@@ -343,7 +343,7 @@ describe('ToolCallGroup image hoisting', () => {
     isLast: false,
     showThinking: false,
     lastContentIdx: 1,
-    renderPart: (_p: TMessageContentParts, idx: number) => (
+    renderPart: (_p: StoredContentPart, idx: number) => (
       <div data-testid={`inner-${idx}`} key={idx}>
         {'inner'}
       </div>
@@ -461,7 +461,7 @@ describe('ToolCallGroup image hoisting', () => {
     const props = {
       ...baseProps,
       initialExpansionState: { isExpanded: true, userOverride: true },
-      renderPart: (_part: TMessageContentParts, idx: number) => <Action key={idx} />,
+      renderPart: (_part: StoredContentPart, idx: number) => <Action key={idx} />,
     };
     const { rerender } = renderGroup(props);
     const header = screen.getByRole('button', { expanded: true });
@@ -609,7 +609,7 @@ describe('ToolCallGroup image hoisting', () => {
       part: makePart(`t${idx}`),
       idx,
     }));
-    const renderPart = jest.fn((_p: TMessageContentParts, idx: number) => (
+    const renderPart = jest.fn((_p: StoredContentPart, idx: number) => (
       <div data-testid={`inner-${idx}`} key={idx}>
         {'inner'}
       </div>
@@ -704,7 +704,7 @@ describe('ToolCallGroup image hoisting', () => {
     renderGroup({
       ...baseProps,
       parts: approvalParts,
-      renderPart: (_p: TMessageContentParts, idx: number) => (
+      renderPart: (_p: StoredContentPart, idx: number) => (
         <div data-testid={`approval-${idx}`} key={idx}>
           {'approval'}
         </div>
@@ -778,7 +778,7 @@ describe('ToolCallGroup image hoisting', () => {
     renderGroup({
       ...baseProps,
       parts: nestedApprovalParts,
-      renderPart: (_p: TMessageContentParts, idx: number) => (
+      renderPart: (_p: StoredContentPart, idx: number) => (
         <div data-testid={`nested-${idx}`} key={idx}>
           {'nested'}
         </div>
@@ -808,7 +808,7 @@ describe('ToolCallGroup image hoisting', () => {
     renderGroup({
       ...baseProps,
       parts: nestedApprovalParts,
-      renderPart: (_p: TMessageContentParts, idx: number) => (
+      renderPart: (_p: StoredContentPart, idx: number) => (
         <div data-testid={`resolved-nested-${idx}`} key={idx}>
           {'nested'}
         </div>
@@ -825,7 +825,7 @@ describe('ToolCallGroup image hoisting', () => {
   });
 
   it('unmounts retained approval bodies after every approval in a collapsed group resolves', async () => {
-    const renderPart = (_p: TMessageContentParts, idx: number) => (
+    const renderPart = (_p: StoredContentPart, idx: number) => (
       <div data-testid={`retained-${idx}`} key={idx}>
         {'approval'}
       </div>
@@ -869,7 +869,7 @@ describe('ToolCallGroup image hoisting', () => {
   });
 
   it('waits for an active collapse transition before unmounting resolved approval bodies', () => {
-    const renderPart = (_p: TMessageContentParts, idx: number) => (
+    const renderPart = (_p: StoredContentPart, idx: number) => (
       <div data-testid={`transitioning-${idx}`} key={idx}>
         {'approval'}
       </div>
@@ -1202,7 +1202,7 @@ describe('ToolCallGroup image hoisting', () => {
   });
 
   it('moves focus to the header when a focused detached task settles and the group collapses', () => {
-    const renderPart = (_p: TMessageContentParts, idx: number) => (
+    const renderPart = (_p: StoredContentPart, idx: number) => (
       <button type="button" data-testid="row" key={idx}>
         {'row'}
       </button>
@@ -1812,7 +1812,7 @@ describe('ToolCallGroup failure fast path', () => {
       isLast: false,
       showThinking: false,
       lastContentIdx: 1,
-      renderPart: (_p: TMessageContentParts, idx: number) => (
+      renderPart: (_p: StoredContentPart, idx: number) => (
         <RevealProbe key={idx} onReveal={onReveal} />
       ),
     }) satisfies React.ComponentProps<typeof ToolCallGroup>;
@@ -1983,7 +1983,7 @@ describe('grouped tool preparation', () => {
       isLast: true,
       showThinking: false,
       lastContentIdx: 1,
-      renderPart: (_part: TMessageContentParts, idx: number) => <div key={idx} />,
+      renderPart: (_part: StoredContentPart, idx: number) => <div key={idx} />,
     };
     const { rerender } = renderGroup(props);
     fireEvent.click(screen.getByRole('button', { name: /^Preparing 2 actions/ }));
@@ -2028,7 +2028,7 @@ describe('grouped subagent preparation', () => {
     isLast: true,
     showThinking: false,
     lastContentIdx: parts.length - 1,
-    renderPart: (_part: TMessageContentParts, idx: number) => <div key={idx} />,
+    renderPart: (_part: StoredContentPart, idx: number) => <div key={idx} />,
   });
 
   it('names a batch of subagents being written by the agents it starts, then by the running agents', () => {
@@ -2080,7 +2080,7 @@ describe('legacy function preparation groups', () => {
       isLast: true,
       showThinking: false,
       lastContentIdx: 1,
-      renderPart: (_part: TMessageContentParts, idx: number) => <div key={idx} />,
+      renderPart: (_part: StoredContentPart, idx: number) => <div key={idx} />,
     });
     const { rerender } = renderGroup(props('{"query":"first', '{"query":"second'));
     fireEvent.click(screen.getByRole('button', { name: /^Preparing 2 actions/ }));
@@ -2117,7 +2117,7 @@ describe('ToolCallGroup sole tool', () => {
       isLast: false,
       showThinking: false,
       lastContentIdx: ids.length - 1,
-      renderPart: (_p: TMessageContentParts, idx: number) => <Probe key={idx} idx={idx} />,
+      renderPart: (_p: StoredContentPart, idx: number) => <Probe key={idx} idx={idx} />,
     }) satisfies React.ComponentProps<typeof ToolCallGroup>;
 
   it('keeps a flattened result interactive rather than inert', () => {
@@ -2194,7 +2194,7 @@ describe('ToolCallGroup sole tool', () => {
         <SoleToolContext.Provider value={false}>
           <ToolCallGroup
             {...props(['only'])}
-            renderPart={(_p: TMessageContentParts, idx: number) => <LoneProbe key={idx} />}
+            renderPart={(_p: StoredContentPart, idx: number) => <LoneProbe key={idx} />}
           />
         </SoleToolContext.Provider>
       </Host>,
@@ -2209,7 +2209,7 @@ describe('ToolCallGroup sole tool', () => {
     }
     renderGroup({
       ...props(['a', 'b']),
-      renderPart: (_p: TMessageContentParts, idx: number) => <LoneProbe key={idx} idx={idx} />,
+      renderPart: (_p: StoredContentPart, idx: number) => <LoneProbe key={idx} idx={idx} />,
     });
     fireEvent.click(screen.getByRole('button', { expanded: false }));
     expect(screen.getByTestId('lone-0')).toHaveTextContent('false');

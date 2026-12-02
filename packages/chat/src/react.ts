@@ -7,9 +7,15 @@ export * from './react/thread';
 export * from './react/latest';
 export { useShared } from './react/shared';
 export * from './react/approval';
-export { MessageContext, MessagePartIndex, useMessageContext } from './react/message';
+export {
+  ArtifactRevisionsContext,
+  MessageContext,
+  MessagePartIndex,
+  useMessageContext,
+} from './react/message';
 export {
   useMessagePartsHost,
+  createMessagePartsHost,
   MessagePartsHostProvider,
   setDefaultMessagePartsHost,
 } from './react/host';
@@ -59,6 +65,9 @@ export type { RevealedQueuedTurn } from './react/steer/atoms';
 export {
   runEndByIndex,
   resetQueueFamilies,
+  detachFirstQueue,
+  settleFirstQueue,
+  requestDetachedResume,
   isDetachedRunManual,
   parkDetachedRunEnd,
   settleDetachedRun,
@@ -183,8 +192,10 @@ export {
 } from './react/messages/messageLayout';
 export {
   useMessagesHost,
+  createMessagesHost,
   MessagesHostProvider,
   setDefaultMessagesHost,
+  setDefaultMessageIcon,
   MessageIconSlot,
 } from './react/messages/host';
 export type {
@@ -209,6 +220,7 @@ export type {
   MessageAudioButtonProps,
   MessageSlotProps,
   WakeupSlotProps,
+  EventSubscriptionSlotProps,
   MessageBodySlotProps,
 } from './react/messages/host';
 export { default as useStreamedAttachments } from './react/messages/useStreamedAttachments';

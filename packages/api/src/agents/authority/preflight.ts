@@ -29,6 +29,7 @@ import type { CheckAccessParams } from '~/middleware/access';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { RequirementDeps } from './requirements';
+import type { ExecutionPrincipal } from './principal';
 import type { ReadyCache, ReadyKey } from './ready';
 import {
   ScheduledMCPBearerError,
@@ -54,6 +55,7 @@ import { formatMCPServerTools } from '~/mcp/tools';
 import { checkAccess } from '~/middleware/access';
 import { detachOnAbort } from '~/utils/promises';
 import { getPluginAuthMap } from '~/agents/auth';
+import { actingPrincipal } from './principal';
 
 // The public schedule schema caps mcpPreflightConcurrency at 10. Keep the same
 // ceiling across every preflight owned by this process so concurrent runs
@@ -143,7 +145,7 @@ export interface PreflightCredentials<Identity extends RunGrantIdentity = Schedu
     identity: Identity,
     stage: RunGrantExecution['stage'],
     signal: AbortSignal | undefined,
-    options: { manual: boolean },
+    options: { manual: boolean; principal?: ExecutionPrincipal },
   ) => void;
 }
 
@@ -170,6 +172,8 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
         identity && deps.execution && !options.grant
           ? await deps.execution.resolve(identity, options.stage ?? 'invoke', {
               manual: options.manual === true,
+              // The owner the check was asked about; the user loaded below must be this one.
+              principal: actingPrincipal(principal),
             })
           : undefined;
     } catch (error) {
@@ -517,6 +521,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
           if (identity)
             credentials.attach?.(context, identity, options.stage ?? 'invoke', signal, {
               manual: options.manual === true,
+              principal: actingPrincipal(user),
             });
           try {
             throwIfAborted();

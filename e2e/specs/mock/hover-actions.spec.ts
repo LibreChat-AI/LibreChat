@@ -51,7 +51,7 @@ test.describe('message hover actions', () => {
 
     const streaming = assistantTurn(page);
     const streamingEdit = streaming.locator('button[id^="edit-"]');
-    const streamingFork = streaming.getByRole('button', { name: 'Open Fork Menu' });
+    const streamingFork = page.getByRole('menuitem', { name: 'Open Fork Menu' });
 
     /** Pin the window: if the stream already settled, every assertion below
      *  would be checking the wrong state and pass for the wrong reason. */
@@ -81,6 +81,7 @@ test.describe('message hover actions', () => {
     await expect(streamingElapsed).toHaveCount(0);
     await expect(streamingCopy).toBeEnabled();
     await expect(streamingEdit).toBeEnabled();
+    await streaming.getByRole('button', { name: 'More options' }).click();
     await expect(streamingFork).toBeEnabled();
   });
 
@@ -109,7 +110,7 @@ test.describe('message hover actions', () => {
       .filter({ has: page.locator('.user-turn') })
       .first();
     const editButton = row.locator('button[id^="edit-"]');
-    const forkButton = row.getByRole('button', { name: 'Open Fork Menu' });
+    const forkButton = row.getByRole('button', { name: 'More options' });
 
     /** Baseline: an idle action really does fade, so the assertions below are
      *  measuring the active state rather than a row that never hides anything. */
@@ -160,7 +161,7 @@ test.describe('message hover actions', () => {
       .filter({ has: page.locator('.user-turn') })
       .first();
     const editButton = row.locator('button[id^="edit-"]');
-    const forkButton = row.getByRole('button', { name: 'Open Fork Menu' });
+    const forkButton = row.getByRole('button', { name: 'More options' });
     const copyButton = row.getByRole('button', { name: 'Copy to clipboard' });
 
     await row.hover();

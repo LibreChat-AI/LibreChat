@@ -8,6 +8,7 @@ import { act, within, render, screen, waitFor, fireEvent } from '@testing-librar
 import type {
   FullToolCall,
   PartMetadata,
+  StoredContentPart,
   TMessage,
   TMessageContentParts,
 } from 'librechat-data-provider';
@@ -35,7 +36,7 @@ type Ask = (input: { text: string }) => void;
 
 const mockRecoveredQuery = jest.fn();
 const mockCopyMessage = jest.fn<void, [TMessage]>();
-const mockRenderedContent = jest.fn<void, [Array<TMessageContentParts | undefined>]>();
+const mockRenderedContent = jest.fn<void, [Array<StoredContentPart | undefined>]>();
 const mockPartScope = jest.fn<void, [ChatContract | null, Ask | undefined]>();
 const lastCall = <T,>(calls: T[]): T => calls[calls.length - 1];
 const mockParentAsk = jest.fn();
@@ -74,7 +75,7 @@ type AskPartsHost = MessagePartsHost & { useMessagesAsk: () => Ask };
 const hasAsk = (host: MessagePartsHost): host is AskPartsHost =>
   'useMessagesAsk' in host && typeof host.useMessagesAsk === 'function';
 
-function partLabel(part: TMessageContentParts | undefined): string {
+function partLabel(part: StoredContentPart | undefined): string {
   if (part?.type === ContentTypes.TEXT && typeof part.text === 'string') return part.text;
   if (part?.type === ContentTypes.THINK) return typeof part.think === 'string' ? part.think : '';
   if (part?.type === ContentTypes.TOOL_CALL && 'name' in part.tool_call) return part.tool_call.name;

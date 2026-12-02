@@ -2,8 +2,9 @@ const mockLimiter = jest.fn((_req, _res, next) => next());
 const mockRateLimit = jest.fn(() => mockLimiter);
 const mockEventLimiter = jest.fn((_req, _res, next) => next());
 
-jest.mock('express-rate-limit', () => mockRateLimit);
+jest.mock('express-rate-limit', () => ({ rateLimit: mockRateLimit }));
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../../../../packages/api/src/middleware/resourceLimiters.ts'),
   limiterCache: jest.fn((prefix) => ({ prefix })),
   removePorts: jest.fn(),
   createAgentEventLimiter: jest.fn(() => mockEventLimiter),

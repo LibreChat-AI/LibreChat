@@ -92,7 +92,7 @@ export interface PaletteEntry {
 }
 
 /** Accumulates skill pages so client-side search covers the full catalog. */
-function useAllSkills(enabled: boolean, openRevision: number): TSkillSummary[] {
+function useAllSkills(enabled: boolean, openRevision: number) {
   const { data, isError, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
     useSkillsInfiniteQuery({ limit: 50 }, { enabled });
 
@@ -130,7 +130,7 @@ function useAllSkills(enabled: boolean, openRevision: number): TSkillSummary[] {
     }
   }, [enabled, hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
 
-  return useMemo(() => {
+  const skills = useMemo(() => {
     if (!data?.pages) {
       return [];
     }
@@ -142,6 +142,7 @@ function useAllSkills(enabled: boolean, openRevision: number): TSkillSummary[] {
     }
     return all;
   }, [data?.pages]);
+  return { skills, retrySkills: enabled && isError ? refetch : undefined };
 }
 
 export default function usePaletteEntries({
@@ -169,7 +170,7 @@ export default function usePaletteEntries({
   /** Favorited `${itemType}:${itemId}` keys, so a name shared by several skill
    *  records is represented by the one the user starred. */
   favoriteKeys?: ReadonlySet<string>;
-}): PaletteEntry[] {
+}) {
   const localize = useLocalize();
   const context = useBadgeRowContext();
   const agentsMap = useAgentsMapContext();
@@ -242,7 +243,7 @@ export default function usePaletteEntries({
   /* A saved agent whose scope admits no skill renders no skill rows, so the
      catalog is not paged in for it. */
   const skillsListable = enabled && canUseSkills && skillsEnabled;
-  const allSkills = useAllSkills(
+  const { skills: allSkills, retrySkills } = useAllSkills(
     skillsListable && catalogEnabled && agentSkillIds?.length !== 0,
     catalogOpenRevision,
   );
@@ -263,7 +264,7 @@ export default function usePaletteEntries({
     [pendingManualSkills, setEphemeralAgent, setPendingManualSkills],
   );
 
-  return useMemo(() => {
+  const entries = useMemo(() => {
     const entries: PaletteEntry[] = [];
     if (!context || !enabled) {
       return entries;
@@ -628,4 +629,5 @@ export default function usePaletteEntries({
     fileSearchEnabled,
     user?.id,
   ]);
+  return { entries, retrySkills };
 }

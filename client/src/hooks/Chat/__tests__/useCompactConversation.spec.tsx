@@ -1,9 +1,9 @@
 import React from 'react';
 import { getDefaultStore } from 'jotai';
-import { ChatContext } from '@librechat/chat/react';
-import { ContentTypes } from 'librechat-data-provider';
-import { renderHook, act } from '@testing-library/react';
+import { ContentTypes, request } from 'librechat-data-provider';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { activeGenerationCreatedAtByConvoId, ChatContext } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ChatContract } from '../contract';
 import useCompactConversation, { compactingConversationAtom } from '../useCompactConversation';
@@ -71,6 +71,7 @@ const wrapper = ({ children }: { children: React.ReactNode }) => (
 describe('useCompactConversation', () => {
   beforeEach(() => {
     mockAsk.mockClear();
+    getDefaultStore().set(activeGenerationCreatedAtByConvoId('convo-1'), null);
     mockContext = {
       index: 0,
       isSubmitting: false,
@@ -101,6 +102,28 @@ describe('useCompactConversation', () => {
     hook.rerender();
     expect(hook.result.current.isCompacting).toBe(false);
     expect(getDefaultStore().get(compactingConversationAtom)).toBeNull();
+  });
+
+  it('queues against the active generation without submitting a second chat turn', async () => {
+    const queue = jest.spyOn(request, 'post').mockResolvedValue({ queued: true });
+    mockContext.isSubmitting = true;
+    getDefaultStore().set(activeGenerationCreatedAtByConvoId('convo-1'), 123);
+    const hook = renderHook(() => useCompactConversation(true), { wrapper });
+
+    expect(hook.result.current.canCompact).toBe(true);
+    act(() => hook.result.current.compact());
+    await waitFor(() => expect(hook.result.current.isQueued).toBe(true));
+    expect(queue).toHaveBeenCalledWith(expect.stringMatching(/\/api\/agents\/chat\/compact$/), {
+      conversationId: 'convo-1',
+      generationCreatedAt: 123,
+    });
+    expect(mockAsk).not.toHaveBeenCalled();
+    expect(hook.result.current.canCompact).toBe(false);
+
+    act(() => getDefaultStore().set(activeGenerationCreatedAtByConvoId('convo-1'), 124));
+    expect(hook.result.current.isQueued).toBe(false);
+    expect(hook.result.current.canCompact).toBe(true);
+    queue.mockRestore();
   });
 
   it('submits a compaction anchored on the leaf itself', () => {

@@ -7,13 +7,7 @@ const {
   processMessages: processThreadMessages,
 } = require('@librechat/api');
 const { Constants, defaultOrderQuery } = require('librechat-data-provider');
-const {
-  saveConvo,
-  getMessages,
-  spendTokens,
-  saveMessage,
-  stampConvoLastResponse,
-} = require('~/models');
+const { saveConvo, getMessages, spendTokens, saveMessage } = require('~/models');
 const { retrieveAndProcessFile } = require('~/server/services/Files/process');
 
 /**
@@ -243,7 +237,7 @@ async function addThreadMetadata({ openai, thread_id, messageId, messages }) {
  * @return {Promise<TMessage[]>} A promise that resolves to the updated messages
  */
 const syncMessages = (params) =>
-  syncThreadMessages({ saveMessage, saveConvo, stampConvoLastResponse, addThreadMetadata }, params);
+  syncThreadMessages({ saveMessage, saveConvo, addThreadMetadata }, params);
 
 /**
  * Keeps what a cancelled run streamed; see `saveCutOffReply` in `@librechat/api`.
