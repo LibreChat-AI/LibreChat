@@ -4,6 +4,9 @@ import { EToolResources, FileContext, FileSources, getCodeEnvRefs } from 'librec
 import type {
   TFile,
   FilePage,
+  FileListPage,
+  FileListFacets,
+  FileListFilter,
   FilePageOptions,
   FileCatalogFilter,
   CodeEnvRef,
@@ -28,6 +31,7 @@ import type {
 } from '~/types/file';
 import type { ReleaseResult } from './retentionFiles';
 import type { IChatProjectDocument } from '~/types';
+import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
 import { fileContentUpdate, writesFileContent } from './fileContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { readResponseArtifactCatalog } from './artifacts';
@@ -417,6 +421,20 @@ function serializeRunArtifact(
   return { ...fields, user: user.toString(), ...(_id == null ? {} : { _id: String(_id) }) };
 }
 
+const KNOWN_FILE_SOURCES: readonly string[] = Object.values(FileSources);
+const KNOWN_FILE_CONTEXTS: readonly string[] = Object.values(FileContext).filter(
+  (value) => value !== FileContext.unknown,
+);
+
+export type ListFilesPageOptions = FileListFilter & {
+  userId: string;
+  tenantId?: string | null;
+  limit: number;
+  cursor?: string;
+  includeFacets?: boolean;
+  includeTotal?: boolean;
+};
+
 type CatalogOptions = FileCatalogFilter &
   FilePageOptions & {
     userId: string;
@@ -448,6 +466,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   ) => Promise<ResponseArtifactFile[] | null>;
   findFileById: (file_id: string, options?: Record<string, unknown>) => Promise<IMongoFile | null>;
   listCatalogFiles: (options: CatalogOptions) => Promise<FilePage<TFile>>;
+  listFilesPage: (options: ListFilesPageOptions) => Promise<FileListPage>;
   getFiles: (
     filter: FilterQuery<IMongoFile>,
     _sortOptions?: Record<string, SortOrder> | null,
@@ -773,6 +792,126 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     return {
       files: files.map((file) => ({ ...file, _id: String(file._id), user: String(file.user) })),
       nextCursor: more ? `${last.updatedAt?.getTime() ?? -1}.${last._id}` : null,
+    };
+  }
+
+  async function listFilesPage({
+    userId,
+    tenantId,
+    limit,
+    cursor,
+    search,
+    source,
+    context,
+    sortBy = 'updatedAt',
+    sortOrder = 'desc',
+    includeFacets = !cursor,
+    includeTotal = !cursor,
+  }: ListFilesPageOptions): Promise<FileListPage> {
+    const decoded = cursor ? decodeFileCursor(cursor, { sortBy, sortOrder }) : null;
+    const ownerBase: Record<string, unknown> = {
+      user: userId,
+      tenantId: tenantId || null,
+      trashedAt: null,
+    };
+    const filterClauses: Record<string, unknown>[] = [];
+
+    if (search) {
+      const pattern = new RegExp(escapeRegExp(search), 'i');
+      filterClauses.push({ $or: [{ filename: pattern }, { originalName: pattern }] });
+    }
+    if (source === 'unknown') {
+      filterClauses.push({
+        $or: [{ source: null }, { source: { $nin: KNOWN_FILE_SOURCES } }],
+      });
+    } else if (source) {
+      ownerBase.source = source;
+    }
+    if (context === FileContext.unknown) {
+      filterClauses.push({
+        $or: [
+          { context: null },
+          { context: FileContext.unknown },
+          { context: { $nin: KNOWN_FILE_CONTEXTS } },
+        ],
+      });
+    } else if (context) {
+      ownerBase.context = context;
+    }
+
+    const baseFilter: FilterQuery<IMongoFile> =
+      filterClauses.length > 0 ? { $and: [ownerBase, ...filterClauses] } : ownerBase;
+    const pageFilter: FilterQuery<IMongoFile> = decoded
+      ? { $and: [ownerBase, ...filterClauses, buildCursorPredicate(decoded)] }
+      : baseFilter;
+
+    const direction: SortOrder = sortOrder === 'asc' ? 1 : -1;
+    const sortSpec: Record<string, SortOrder> = { [sortBy]: direction, _id: direction };
+    const File = mongoose.models.File as Model<IMongoFile>;
+
+    const facetsMatch = {
+      user: Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : userId,
+      tenantId: tenantId || null,
+      trashedAt: null,
+    };
+
+    const [rows, total, facetRows] = await Promise.all([
+      File.find(pageFilter)
+        .select({ text: 0 })
+        .sort(sortSpec)
+        .limit(limit + 1)
+        .lean<CatalogRecord[]>(),
+      includeTotal ? File.countDocuments(baseFilter) : Promise.resolve(undefined),
+      includeFacets
+        ? File.aggregate<FileListFacets>([
+            { $match: facetsMatch },
+            {
+              $group: {
+                _id: null,
+                sources: { $addToSet: { $ifNull: ['$source', null] } },
+                contexts: { $addToSet: { $ifNull: ['$context', null] } },
+              },
+            },
+          ])
+        : Promise.resolve(undefined),
+    ]);
+
+    const more = rows.length > limit;
+    if (more) {
+      rows.pop();
+    }
+    const last = rows[rows.length - 1];
+    let nextCursor: string | null = null;
+    if (more && last) {
+      let value: Date | string | number | null;
+      if (sortBy === 'updatedAt') {
+        value = last.updatedAt ?? null;
+      } else if (sortBy === 'bytes') {
+        value = last.bytes ?? null;
+      } else {
+        value = last.filename ?? null;
+      }
+      nextCursor = encodeFileCursor({
+        sortBy,
+        sortOrder,
+        value,
+        id: String(last._id),
+      });
+    }
+
+    const facets =
+      facetRows !== undefined
+        ? {
+            sources: facetRows[0]?.sources ?? [],
+            contexts: facetRows[0]?.contexts ?? [],
+          }
+        : undefined;
+
+    return {
+      files: rows.map((file) => ({ ...file, _id: String(file._id), user: String(file.user) })),
+      nextCursor,
+      ...(total !== undefined ? { total } : {}),
+      ...(facets !== undefined ? { facets } : {}),
     };
   }
 
@@ -2116,6 +2255,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     findFileById,
     getFiles,
     listCatalogFiles,
+    listFilesPage,
     getProjectFiles,
     getAvailableProjectFiles,
     getExpiredFiles,

@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { FileSources } from 'librechat-data-provider';
-import { getTenantId, runAsSystem } from '@librechat/data-schemas';
+import { encodeFileCursor, getTenantId, runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import { createTrashHandlers, startTrashPurge } from './trash';
 
@@ -169,19 +169,43 @@ it('returns the configured batch limit before performing any write', async () =>
   expect(deps.trashFile).not.toHaveBeenCalled();
 });
 
-it('rejects malformed cursors before querying and scopes a valid cursor to the caller', async () => {
+it('rejects malformed cursors before querying and accepts opaque and legacy cursors', async () => {
   const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' });
   await request(app).get('/trash?cursor=bad').expect(400);
+  await request(app).get('/trash?sortOrder=invalid').expect(400);
+  await request(app).get('/trash?limit=0').expect(400);
   expect(deps.listTrashedFiles).not.toHaveBeenCalled();
+
   const id = '0123456789abcdef01234567';
+  const opaque = encodeFileCursor({
+    sortBy: 'trashedAt',
+    sortOrder: 'desc',
+    value: new Date(1000),
+    id,
+  });
   await request(app)
     .get('/trash')
-    .query({ cursor: '1000.' + id })
+    .query({ cursor: opaque, search: 'notes', limit: '25' })
     .expect(200);
   expect(deps.listTrashedFiles).toHaveBeenCalledWith({
     userId: 'alice',
     tenantId: 'tenant',
+    limit: 25,
+    includeTotal: true,
+    search: 'notes',
+    cursor: opaque,
+  });
+
+  // Legacy timestamp.objectId cursors remain accepted for descending Trash
+  await request(app)
+    .get('/trash')
+    .query({ cursor: '1000.' + id })
+    .expect(200);
+  expect(deps.listTrashedFiles).toHaveBeenLastCalledWith({
+    userId: 'alice',
+    tenantId: 'tenant',
     limit: 100,
-    before: { time: 1000, id },
+    includeTotal: true,
+    cursor: '1000.' + id,
   });
 });

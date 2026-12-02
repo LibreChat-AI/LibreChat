@@ -932,8 +932,27 @@ export const getToolCalls = (params: q.GetToolCallParams): Promise<q.ToolCallRes
 
 /* Files */
 
-export const getTrashedFiles = (cursor?: string): Promise<f.FilePage<f.TrashedFile>> =>
-  request.get(endpoints.fileTrash(), cursor ? { params: { cursor } } : undefined);
+export const getTrashedFiles = (
+  cursorOrParams?: string | f.TrashListQueryParams,
+  signal?: AbortSignal,
+): Promise<f.TrashPage> => {
+  let params: Record<string, string | number> | undefined;
+  if (typeof cursorOrParams === 'string') {
+    params = { cursor: cursorOrParams };
+  } else if (cursorOrParams) {
+    params = Object.fromEntries(
+      Object.entries(cursorOrParams).filter(([, value]) => value !== undefined && value !== ''),
+    ) as Record<string, string | number>;
+  }
+
+  let config: { params?: Record<string, string | number>; signal?: AbortSignal } | undefined;
+  if (params && Object.keys(params).length > 0) {
+    config = { params, signal };
+  } else if (signal) {
+    config = { signal };
+  }
+  return request.get(endpoints.fileTrash(), config);
+};
 export const trashFile = (id: string): Promise<void> => request.post(endpoints.trashedFile(id));
 export const restoreFile = (id: string): Promise<void> => request.post(endpoints.restoreFile(id));
 async function changeFileTrash(path: string, fileIds: string[]): Promise<f.FileTrashResult> {
@@ -985,6 +1004,19 @@ export const getFiles = (params?: { limit?: number }): Promise<f.TFile[]> => {
     endpoints.files(),
     params?.limit != null ? { params: { limit: params.limit } } : undefined,
   );
+};
+
+export const getFilesPage = (
+  params: f.FileListQueryParams = {},
+  signal?: AbortSignal,
+): Promise<f.FileListPage> => {
+  const query: Record<string, string | number> = { paged: 'true' };
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') {
+      query[key] = value;
+    }
+  }
+  return request.get(endpoints.files(), { params: query, signal });
 };
 
 /**

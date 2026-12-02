@@ -362,8 +362,39 @@ export type TFilesUsageResponse = {
 
 export type FileCatalogView = 'all' | 'images' | 'documents';
 export type FileCatalogFilter = { search: string; view: FileCatalogView };
+export type FileListSortBy = 'updatedAt' | 'filename' | 'bytes';
+export type FileListSortOrder = 'asc' | 'desc';
+export type TrashSortBy = 'trashedAt';
+export type FileListFilter = {
+  search?: string;
+  source?: string;
+  context?: string;
+  sortBy?: FileListSortBy;
+  sortOrder?: FileListSortOrder;
+};
+export type FileListQueryParams = FileListFilter & {
+  cursor?: string;
+  limit?: number;
+};
+export type FileListFacets = {
+  sources: Array<string | null>;
+  contexts: Array<string | null>;
+};
 export type FilePageOptions = { limit?: number; before?: { time: number; id: string } };
 export type FilePage<T> = { files: T[]; nextCursor: string | null };
+export type FileListPage = FilePage<TFile> & {
+  total?: number;
+  facets?: FileListFacets;
+};
+export type TrashListQueryParams = {
+  cursor?: string;
+  limit?: number;
+  search?: string;
+  sortOrder?: FileListSortOrder;
+};
+export type TrashPage = FilePage<TrashedFile> & {
+  total?: number;
+};
 
 export type TrashedFile = Pick<
   TFile,
