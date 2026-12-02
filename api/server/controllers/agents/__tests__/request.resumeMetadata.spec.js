@@ -260,6 +260,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  projectsAccessFor: () => async () => true,
   completedOutcome: (...args) => jest.requireActual('@librechat/api').completedOutcome(...args),
   getTrustedNewConversationId: (...args) =>
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
@@ -267,6 +268,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').buildGenerationStartedResponse(...args),
   describeCreatedTurn: (...args) =>
     jest.requireActual('@librechat/api').describeCreatedTurn(...args),
+  admitTurnTitle: (...args) => jest.requireActual('@librechat/api').admitTurnTitle(...args),
   getPreliminaryResponseMessageId: jest.requireActual(
     '../../../../../packages/api/src/utils/message',
   ).getPreliminaryResponseMessageId,
@@ -331,6 +333,7 @@ jest.mock('@librechat/api', () => ({
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
+  attachConversationCreatedAt: jest.requireActual('@librechat/api').attachConversationCreatedAt,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
   AttachmentStorageError: jest.requireActual('@librechat/api').AttachmentStorageError,
   encodeAndFormatImages: jest.requireActual('@librechat/api').encodeAndFormatImages,
@@ -463,6 +466,8 @@ jest.mock('~/models', () => ({
 jest.mock('~/server/services/Endpoints/agents/eventChildLease', () => ({
   acquireEventChildGenerationLease: (...args) => mockAcquireEventChildGenerationLease(...args),
 }));
+
+jest.mock('~/server/services/Endpoints/agents/titles', () => require('~/test/helpers/titleTasks'));
 
 // Settles a triggered run that is not a schedule's; these requests are neither.
 jest.mock('~/server/services/Events/settle', () => jest.fn(async () => true));
@@ -1553,6 +1558,9 @@ describe('ResumableAgentController resume metadata', () => {
     await AgentController(req, res, jest.fn(), initializeClient, null);
     await nextTick();
 
+    const [, options] = sendMessage.mock.calls[0];
+    expect(options.preallocatedUserMessageId).toEqual(expect.any(String));
+    expect(options.preallocatedResponseMessageId).toEqual(expect.any(String));
     expect(mockSettleAgentQueuedTurnExecutionAdmission).toHaveBeenCalledWith(admissionSource, {
       userId: 'user-123',
       tenantId: 'tenant-1',
@@ -1560,6 +1568,8 @@ describe('ResumableAgentController resume metadata', () => {
       clientRequestId: 'queued-delivery-1',
       generationId: 'conversation-123',
       generationCreatedAt: 1000,
+      userMessageId: options.preallocatedUserMessageId,
+      responseMessageId: options.preallocatedResponseMessageId,
     });
     expect(initializeClient.mock.invocationCallOrder[0]).toBeLessThan(
       sendMessage.mock.invocationCallOrder[0],
@@ -3049,6 +3059,44 @@ describe('ResumableAgentController resume metadata', () => {
       1000,
       expect.objectContaining({ beforeErrorPublication: expect.any(Function) }),
     );
+  });
+
+  it("stores a start its subscription refused under the refusal's own code, and writes no turn for it", async () => {
+    const { RunRefusal } = jest.requireActual('@librechat/api');
+    const refusal = new RunRefusal('binding_mismatch', 'agent_1');
+    const initializeClient = jest.fn().mockRejectedValue(refusal);
+    // The body the trigger host builds for a delivery: it names no user message.
+    const req = {
+      _isAgentTrigger: true,
+      user: { id: 'user-123' },
+      body: {
+        text: 'Review the feedback.',
+        clientRequestId: 'trigger_delivery_1',
+        conversationId: 'conversation-123',
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config: {},
+    };
+    const res = createResumableResponse();
+
+    await AgentController(req, res, jest.fn(), initializeClient, null);
+
+    // To the run host the refusal is a grant failure and carries that failure's MCP status.
+    expect(refusal.code).toMatch(/^mcp_/);
+    const [streamId, stored, , hooks] = mockGenerationJobManager.completeJob.mock.calls.at(-1);
+    expect(streamId).toBe('conversation-123');
+    // What a pane attached to this job is sent, and the job keeps, names it for what it is.
+    expect(JSON.parse(stored)).toEqual({
+      status: 403,
+      code: 'subscription_run_refused',
+      error: 'subscription_run_refused: binding_mismatch',
+    });
+    expect(stored).not.toContain('mcp_');
+    // The turn itself is not written into the conversation: a trigger's body names no user
+    // message for an error row to hang under.
+    await hooks.beforeErrorPublication();
+    expect(mockSaveMessage).not.toHaveBeenCalled();
+    expect(mockSaveConvo).not.toHaveBeenCalled();
   });
 
   it('redacts a signed storage URL an initialization failure carries into the log', async () => {
@@ -5635,6 +5683,10 @@ describe('ResumableAgentController resume metadata', () => {
   );
 
   it('promotes a live compaction snapshot once its terminal write settles for reconciliation', async () => {
+    mockGetConvo.mockResolvedValue({
+      conversationId: 'conversation-123',
+      messageHistoryRevision: 'observed',
+    });
     const userMessage = {
       messageId: 'user-msg',
       parentMessageId: 'parent-msg',
@@ -5739,6 +5791,11 @@ describe('ResumableAgentController resume metadata', () => {
       jest.fn(),
       jest.fn().mockResolvedValue({ client }),
       null,
+    );
+    expect(mockGenerationJobManager.updateMetadata).toHaveBeenCalledWith(
+      'conversation-123',
+      { messageHistoryRevision: 'observed' },
+      1000,
     );
     const [promotedRow] = await Promise.all([promoted, finished]);
 
@@ -7243,6 +7300,7 @@ describe('ResumableAgentController resume metadata', () => {
 
   describe('immediate title persistence gate', () => {
     const { Constants } = require('librechat-data-provider');
+    const { titleAttempts } = require('~/test/helpers/titleTasks');
 
     /**
      * Starts a first turn that stays mid-run until the returned `release` is
@@ -7264,11 +7322,7 @@ describe('ResumableAgentController resume metadata', () => {
       });
 
       let convoReadyResolved = false;
-      const addTitle = jest.fn(async (_req, options) => {
-        void options?.convoReady?.then(() => {
-          convoReadyResolved = true;
-        });
-      });
+      const addTitle = jest.fn(async () => undefined);
 
       let turnConversationId;
       const client = {
@@ -7321,6 +7375,10 @@ describe('ResumableAgentController resume metadata', () => {
         jest.fn().mockResolvedValue({ client }),
         addTitle,
       );
+      /** The row gate the controller handed its title attempt. */
+      void titleAttempts.at(-1)?.ready?.then(() => {
+        convoReadyResolved = true;
+      });
       await nextTick();
       await nextTick();
 
@@ -7612,26 +7670,43 @@ describe('ResumableAgentController resume metadata', () => {
         config: {},
       };
 
-      await AgentController(
-        req,
-        createResumableResponse(),
-        jest.fn(),
-        jest.fn().mockResolvedValue({ client }),
-        addTitle,
-      );
+      const res = createResumableResponse();
+      await AgentController(req, res, jest.fn(), jest.fn().mockResolvedValue({ client }), addTitle);
       await finished;
       await nextTick();
       await nextTick();
 
-      return { addTitle, getTitleSignal: () => titleSignal };
+      return { addTitle, res, getTitleSignal: () => titleSignal };
     };
+
+    it('admits the title attempt before answering the start request', async () => {
+      const { titleTasks } = require('~/test/helpers/titleTasks');
+
+      const { res } = await runFirstTurn();
+
+      expect(titleTasks.admit).toHaveBeenCalledTimes(1);
+      expect(titleTasks.admit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'user-123',
+          conversationId: expect.any(String),
+          ctx: expect.objectContaining({ userId: 'user-123' }),
+        }),
+      );
+      expect(titleTasks.admit.mock.invocationCallOrder[0]).toBeLessThan(
+        res.json.mock.invocationCallOrder[0],
+      );
+    });
 
     it('skips deferred title generation when an empty preempt boundary truncates the first turn', async () => {
       resolveTitleTiming.mockReturnValueOnce('final');
+      const { titleAttempts } = require('~/test/helpers/titleTasks');
 
       const { addTitle } = await runFirstTurn({ run: preemptIncompleteRun });
 
       expect(addTitle).not.toHaveBeenCalled();
+      const attempt = titleAttempts.at(-1);
+      expect(attempt.run).not.toHaveBeenCalled();
+      expect(attempt.release).toHaveBeenCalled();
     });
     it('does not re-stamp an unfinished response already persisted by BaseClient', async () => {
       const stampedAt = new Date('2026-09-07T12:00:00.000Z');
@@ -7703,13 +7778,15 @@ describe('ResumableAgentController resume metadata', () => {
       const { addTitle } = await runFirstTurn();
 
       expect(addTitle).toHaveBeenCalledTimes(1);
-      expect(addTitle).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ response: expect.anything() }),
+      const [, options] = addTitle.mock.calls[0];
+      expect(options).toEqual(
+        expect.objectContaining({ text: 'First message', client: expect.anything() }),
       );
+      expect(options.immediate).toBeUndefined();
     });
 
-    it('does not acknowledge provider drain until deferred title persistence settles', async () => {
+    /** A follow-up turn waits on this drain, so it must never wait for the title. */
+    it('acknowledges provider drain while a deferred title is still generating', async () => {
       resolveTitleTiming.mockReturnValueOnce('final');
       let resolveTitle;
       const titlePending = new Promise((resolve) => {
@@ -7718,19 +7795,16 @@ describe('ResumableAgentController resume metadata', () => {
       const addTitle = jest.fn(() => titlePending);
 
       await runFirstTurn({ addTitle });
+      await nextTick();
+      await nextTick();
 
       expect(addTitle).toHaveBeenCalledTimes(1);
-      expect(mockGenerationJobManager.markProviderExecutionDrained).not.toHaveBeenCalled();
-
-      resolveTitle();
-      await nextTick();
-      await nextTick();
-
       expect(mockGenerationJobManager.markProviderExecutionDrained).toHaveBeenCalledWith(
         expect.any(String),
         1000,
         'provider-segment-1',
       );
+      resolveTitle();
     });
 
     it('cancels an in-flight immediate title when the turn ends preempt-incomplete', async () => {

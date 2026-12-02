@@ -17,6 +17,7 @@ export interface IUser extends Document {
    */
   id: string;
   name?: string;
+  nameUserSet?: boolean;
   username?: string;
   email: string;
   emailVerified: boolean;

@@ -199,6 +199,11 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
                     : previewTitle(preview, localize)}
                 </h3>
                 <p className="text-text-secondary text-xs">{localize(KIND_LABELS[preview.kind])}</p>
+                {preview.workspace && (
+                  <p className="text-text-secondary text-xs [overflow-wrap:anywhere]">
+                    {localize('com_ui_code_workspace')}: <bdi>{preview.workspace}</bdi>
+                  </p>
+                )}
               </div>
               <pre className="border-border-light bg-surface-tertiary text-text-primary max-h-52 overflow-auto rounded-lg border p-3 font-mono text-xs break-words whitespace-pre-wrap">
                 {preview.body || localize('com_ui_no_arguments')}

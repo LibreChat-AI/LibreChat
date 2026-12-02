@@ -472,7 +472,7 @@ describe('primeResources', () => {
         agentId: 'agent_shared',
       });
       expect(result.tool_resources?.[EToolResources.image_edit]).toEqual({
-        file_ids: ['accessible-image', 'inaccessible-image'],
+        file_ids: ['accessible-image'],
         files: [accessibleImage],
       });
     });
@@ -1396,6 +1396,7 @@ describe('primeResources', () => {
         [EToolResources.context]: {
           file_ids: ['ocr-file-1'],
         },
+        [EToolResources.file_search]: { file_ids: ['unverified'] },
       };
 
       const result = await primeResources({
@@ -1405,6 +1406,7 @@ describe('primeResources', () => {
         requestFileSet,
         attachments,
         tool_resources,
+        enabledToolResources: new Set([EToolResources.file_search]),
       });
 
       expect(logger.error).toHaveBeenCalledWith('Error priming resources', error);
@@ -3176,6 +3178,29 @@ describe('primeResources', () => {
         'pre-marker-search',
       ]);
       expect(result.provisionState?.codeEnvFiles).toEqual([]);
+    });
+
+    it('suspends missing tool files for the turn while preserving the agent configuration', async () => {
+      mockGetFiles.mockResolvedValue([]);
+      const tool_resources = {
+        [EToolResources.execute_code]: { file_ids: ['trashed'] },
+        [EToolResources.file_search]: { file_ids: ['trashed'] },
+      };
+      const result = await primeResources({
+        req: mockReq,
+        appConfig: mockAppConfig,
+        getFiles: mockGetFiles,
+        filterFiles: mockFilterFiles,
+        tool_resources,
+        attachments: undefined,
+        requestFileSet,
+        agentId: 'agent1',
+        enabledToolResources: new Set([EToolResources.execute_code, EToolResources.file_search]),
+      });
+      for (const key of [EToolResources.execute_code, EToolResources.file_search] as const) {
+        expect(result.tool_resources?.[key]?.file_ids).toEqual([]);
+        expect(tool_resources[key].file_ids).toEqual(['trashed']);
+      }
     });
 
     it('removes a screened-out file id from the runtime tool resources', async () => {

@@ -47,12 +47,12 @@ const loadInsightsView = () =>
 
 const loadProjectsView = () =>
   importWithRecovery(() => import('~/components/Projects')).then((m) => ({
-    Component: m.ProjectsView,
+    Component: m.ProjectsRoute,
   }));
 
 const loadProjectWorkspace = () =>
   importWithRecovery(() => import('~/components/Projects')).then((m) => ({
-    Component: m.ProjectWorkspace,
+    Component: m.ProjectWorkspaceRoute,
   }));
 
 /** These render messages (search results and reviewed conversations) or the agent marketplace,
@@ -61,6 +61,18 @@ const loadProjectWorkspace = () =>
 const loadResponseReview = () =>
   importWithRecovery(() => import('./ResponseReviewRoute')).then((m) => ({
     Component: m.default,
+  }));
+
+/** Where a provider returns after an install; nothing of it is needed until someone connects. */
+const loadEventsConnect = () =>
+  importWithRecovery(() => import('./EventsConnect')).then((m) => ({ Component: m.default }));
+
+/** Everything that runs an agent unattended: schedules and event subscriptions together. */
+const loadAutomations = () =>
+  importWithRecovery(() => import('./Automations')).then((m) => ({ Component: m.default }));
+const loadEventsRedirect = () =>
+  importWithRecovery(() => import('./Automations')).then((m) => ({
+    Component: m.EventsRedirect,
   }));
 
 const loadSearch = () =>
@@ -77,6 +89,16 @@ export const router = createBrowserRouter(
     {
       path: 'responses/:responseId/review',
       lazy: loadResponseReview,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'events/connect/:provider?',
+      lazy: loadEventsConnect,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'events',
+      lazy: loadEventsRedirect,
       errorElement: <RouteErrorBoundary />,
     },
     {
@@ -190,6 +212,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'insights',
                   lazy: loadInsightsView,
+                },
+                {
+                  path: 'automations',
+                  lazy: loadAutomations,
                 },
                 {
                   path: 'skills/new',

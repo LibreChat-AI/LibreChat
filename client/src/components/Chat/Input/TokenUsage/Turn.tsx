@@ -48,7 +48,7 @@ function TurnDetails({
   );
 }
 
-export default function Turn({ message, conversationId, isLast }: MessageUsageProps) {
+export default function Turn({ message, conversationId, isLast, children }: MessageUsageProps) {
   const localize = useLocalize();
   const { data: config } = useGetStartupConfig();
   const conversationKey = conversationId ?? message.conversationId ?? Constants.NEW_CONVO;
@@ -78,6 +78,7 @@ export default function Turn({ message, conversationId, isLast }: MessageUsagePr
   ) {
     return null;
   }
+  if (children != null) return <>{children}</>;
   const label = localize('com_ui_context_turn_usage');
 
   return (

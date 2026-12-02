@@ -7,6 +7,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
 
 jest.mock('~/server/services/Config', () => ({
+  attachAuditPolicy: (_req, _res, next) => next(),
   syncStaticTools: jest.fn().mockResolvedValue(undefined),
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
@@ -43,6 +44,14 @@ jest.mock('~/server/services/Agents/triggers', () => ({
 
 jest.mock('~/server/services/Events/reconcile', () => ({
   initialize: jest.fn(),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('~/server/services/Events/redeliver', () => ({
+  initialize: jest.fn().mockResolvedValue(undefined),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('~/server/services/Events/renew', () => ({
+  initialize: jest.fn().mockResolvedValue(undefined),
   stop: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('~/server/services/Schedules', () => ({
@@ -121,6 +130,26 @@ describe('Telemetry wiring', () => {
     expect(ingressIndex).toBeLessThan(jsonParserIndex);
     expect(tracingIndex).toBeLessThan(recorderIndex);
     expect(recorderIndex).toBeLessThan(agentsRouteIndex);
+  });
+});
+
+describe('Agent event ingress wiring', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+
+  it('mounts signed deliveries before every body parser and the session-guarded routes', () => {
+    const ingressIndex = source.indexOf("app.use('/api/agents/events/in', routes.ingress);");
+    const jsonParserIndex = source.indexOf(
+      "app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));",
+    );
+    const formParserIndex = source.indexOf(
+      "app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));",
+    );
+    const eventsIndex = source.indexOf("app.use('/api/agents/events', routes.events);");
+
+    expect(ingressIndex).toBeGreaterThan(-1);
+    expect(ingressIndex).toBeLessThan(jsonParserIndex);
+    expect(ingressIndex).toBeLessThan(formParserIndex);
+    expect(ingressIndex).toBeLessThan(eventsIndex);
   });
 });
 

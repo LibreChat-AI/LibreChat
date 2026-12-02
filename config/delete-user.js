@@ -13,10 +13,11 @@ const {
 const { User } = createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const {
-  eraseUserData,
+  eraseAccountData,
   createUserDeletionAttempt,
   GenerationJobManager,
   createStreamServices,
+  createCompactionRetirement,
   initializeFileStorage,
   openCheckpointDeletion,
   waitForKeyvRedisClient,
@@ -115,7 +116,11 @@ async function gracefulExit(code = 0) {
     }
     allProcessesStopped = true;
   } else {
-    GenerationJobManager.configure({ ...streamServices, cleanupOnComplete: false });
+    GenerationJobManager.configure({
+      ...streamServices,
+      cleanupOnComplete: false,
+      retireCompaction: createCompactionRetirement(methods),
+    });
     GenerationJobManager.initialize();
   }
 
@@ -220,7 +225,7 @@ async function gracefulExit(code = 0) {
         ? tenantStorage.run({ tenantId: user.tenantId, userId: uid }, operation)
         : operation();
     await runAsSystem(() =>
-      eraseUserData(
+      eraseAccountData(
         {
           userId: uid,
           deletionAttemptId: deletionAttempt.id,

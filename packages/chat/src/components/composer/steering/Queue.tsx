@@ -158,10 +158,21 @@ function QueueRow({
     | 'com_ui_queued_turn_reconciliation_required'
     | 'com_ui_steer_delivery_unconfirmed'
     | 'com_ui_queued_turn_failed' = 'com_ui_queued_turn_failed';
+  /** Why the row is in that state, for a status the label alone does not explain. */
+  let statusHint:
+    | 'com_ui_queued_turn_reconciliation_hint'
+    | 'com_ui_queued_turn_unconfirmed_hint'
+    | undefined;
   if (isIndeterminate) {
     statusLabel = 'com_ui_queued_turn_reconciliation_required';
+    statusHint = 'com_ui_queued_turn_reconciliation_hint';
   } else if (isUnconfirmed) {
     statusLabel = 'com_ui_steer_delivery_unconfirmed';
+  } else if (isRejected && message.server?.errorCode === 'ADMISSION_UNCONFIRMED') {
+    /* Gave up waiting to confirm an admission: the words may or may not have
+       reached the agent, so the owner checks the conversation before resending. */
+    statusLabel = 'com_ui_steer_delivery_unconfirmed';
+    statusHint = 'com_ui_queued_turn_unconfirmed_hint';
   }
   /* A server-owned row is a durable ordering boundary. Local rows may move
      only within their contiguous local segment; the client cannot persist a
@@ -649,7 +660,12 @@ function QueueRow({
           </span>
         )}
         {(isRejected || isUnconfirmed || isIndeterminate) && (
-          <span className="text-status-warning shrink-0 text-xs">{localize(statusLabel)}</span>
+          <span
+            className="text-status-warning shrink-0 text-xs"
+            title={statusHint != null ? localize(statusHint) : undefined}
+          >
+            {localize(statusLabel)}
+          </span>
         )}
         {heldByUser && !revealed && (
           <span className="text-text-secondary shrink-0 text-xs">

@@ -1,7 +1,5 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
-import { useSetAtom } from 'jotai';
-import { filesFamily } from '@librechat/chat/react';
-import { FileContext } from 'librechat-data-provider';
+import { Folder } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   flexRender,
@@ -11,6 +9,7 @@ import {
   getFilteredRowModel,
 } from '@tanstack/react-table';
 import {
+  Alert,
   Table,
   Button,
   Spinner,
@@ -20,57 +19,82 @@ import {
   TableHead,
   TrashIcon,
   FilterInput,
+  EmptyState,
   TableHeader,
   useMediaQuery,
 } from '@librechat/client';
-import type {
-  ColumnDef,
-  SortingState,
-  VisibilityState,
-  ColumnFiltersState,
-} from '@tanstack/react-table';
+import type { RowSelectionState, SortingState, ColumnFiltersState } from '@tanstack/react-table';
 import type { TFile } from 'librechat-data-provider';
-import { ColumnVisibilityDropdown } from './ColumnVisibilityDropdown';
 import { useDeleteFilesFromTable } from '~/hooks/Files';
-import { useLocalize, TranslationKeys } from '~/hooks';
+import { useColumns } from './Columns';
+import { Controls } from './Controls';
+import { useLocalize } from '~/hooks';
+import Confirm from './Confirm';
+import Actions from './Actions';
 import { cn } from '~/utils';
 
-interface DataTableProps<TData, TValue> {
-  columns: ColumnDef<TData, TValue>[];
-  data: TData[];
+const sortLabels = { asc: 'ascending', desc: 'descending', none: undefined } as const;
+
+import type { CaptureAttachments } from '~/hooks/Files/useDraftUndo';
+import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
+
+const ESTIMATED_ROW_HEIGHT = 60;
+
+function columnWidth(id: string, size: number) {
+  if (id === 'actions') return 'calc(var(--theme-icon-button-size-sm, 2rem) + 2rem)';
+  return size === Number.MAX_SAFE_INTEGER ? 'auto' : size;
 }
 
-const ESTIMATED_ROW_HEIGHT = 52;
-
-const contextMap: Record<string, TranslationKeys> = {
-  [FileContext.filename]: 'com_ui_name',
-  [FileContext.updatedAt]: 'com_ui_date',
-  [FileContext.filterSource]: 'com_ui_storage',
-  [FileContext.context]: 'com_ui_context',
-  [FileContext.bytes]: 'com_ui_size',
-};
-
-type Style = {
-  width?: number | string;
-  maxWidth?: number | string;
-  minWidth?: number | string;
-  zIndex?: number;
-};
-
-export default function DataTable<TData, TValue>({ columns, data }: DataTableProps<TData, TValue>) {
+export default function DataTable({
+  data,
+  onTrashed,
+  capture,
+}: {
+  data: TFile[];
+  onTrashed?: OnTrashed;
+  capture?: CaptureAttachments;
+}) {
   const localize = useLocalize();
   const [isDeleting, setIsDeleting] = useState(false);
-  const setFiles = useSetAtom(filesFamily(0));
-  const { deleteFiles } = useDeleteFilesFromTable(() => setIsDeleting(false));
+  const [snapshot, setSnapshot] = useState<TFile[]>([]);
+  const bulkTrigger = useRef<HTMLButtonElement>(null);
+  const [hasFailure, setHasFailure] = useState(false);
+  const { deleteFiles } = useDeleteFilesFromTable(onTrashed, capture);
 
-  const [rowSelection, setRowSelection] = useState({});
-  const [sorting, setSorting] = useState<SortingState>([]);
-  const isSmallScreen = useMediaQuery('(max-width: 768px)');
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const remove = useCallback(
+    async (files: TFile[]) => {
+      setIsDeleting(true);
+      setHasFailure(false);
+      try {
+        const failed = await deleteFiles(files);
+        setHasFailure(failed.size > 0);
+        setRowSelection((current) => {
+          const next = { ...current };
+          for (const file of files) {
+            if (failed.has(file.file_id)) {
+              next[file.file_id] = true;
+            } else {
+              delete next[file.file_id];
+            }
+          }
+          return next;
+        });
+      } finally {
+        setIsDeleting(false);
+      }
+    },
+    [deleteFiles],
+  );
+  const [sorting, setSorting] = useState<SortingState>([{ id: 'updatedAt', desc: true }]);
+  const isSmallScreen = useMediaQuery('(max-width: 639px)');
+  const columns = useColumns(isSmallScreen);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
+
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const table = useReactTable({
+    getRowId: (file) => file.file_id,
     data,
     columns,
     defaultColumn: {
@@ -81,14 +105,21 @@ export default function DataTable<TData, TValue>({ columns, data }: DataTablePro
     onSortingChange: setSorting,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
-    onColumnFiltersChange: setColumnFilters,
+    onColumnFiltersChange: (update) => {
+      setColumnFilters(update);
+      setRowSelection({});
+    },
     getFilteredRowModel: getFilteredRowModel(),
-    onColumnVisibilityChange: setColumnVisibility,
     onRowSelectionChange: setRowSelection,
     state: {
       sorting,
       columnFilters,
-      columnVisibility,
+      columnVisibility: {
+        source: false,
+        context: false,
+        updatedAt: !isSmallScreen,
+        bytes: !isSmallScreen,
+      },
       rowSelection,
     },
   });
@@ -118,71 +149,109 @@ export default function DataTable<TData, TValue>({ columns, data }: DataTablePro
       : 0;
   const visibleColumnCount = table.getVisibleLeafColumns().length;
 
+  const selected = table.getFilteredSelectedRowModel().rows.length;
+  const bulk = selected > 0 || snapshot.length > 0 || isDeleting;
   return (
-    <div className="flex h-full flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2 py-2 sm:gap-4 sm:py-4">
-        <Button
-          variant="outline"
-          onClick={() => {
-            setIsDeleting(true);
-            const filesToDelete = table
-              .getFilteredSelectedRowModel()
-              .rows.map((row) => row.original);
-            deleteFiles({ files: filesToDelete as TFile[], setFiles });
-            setRowSelection({});
-          }}
-          disabled={!table.getFilteredSelectedRowModel().rows.length || isDeleting}
-          className={cn('min-w-[2.5rem] transition-all duration-200', isSmallScreen && 'px-2 py-1')}
-        >
-          {isDeleting ? (
-            <Spinner className="size-3.5 sm:size-4" />
-          ) : (
-            <TrashIcon className="text-text-destructive size-3.5 sm:size-4" />
-          )}
-          {!isSmallScreen && <span className="ms-2">{localize('com_ui_delete')}</span>}
-        </Button>
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="flex items-center gap-2">
         <FilterInput
           inputId="files-filter"
           label={localize('com_files_filter')}
           value={(table.getColumn('filename')?.getFilterValue() as string | undefined) ?? ''}
           onChange={(event) => table.getColumn('filename')?.setFilterValue(event.target.value)}
           surface="dialog"
-          containerClassName="flex-1"
+          containerClassName="min-w-0 flex-1"
         />
-        <div className="relative focus-within:z-[100]">
-          <ColumnVisibilityDropdown
-            table={table}
-            contextMap={contextMap}
-            isSmallScreen={isSmallScreen}
-          />
+        <div className="relative grid min-w-0">
+          <div
+            aria-hidden={bulk}
+            inert={bulk ? '' : undefined}
+            className={cn(
+              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center justify-end gap-2 transition-opacity ease-out motion-reduce:transition-none',
+              bulk && 'absolute inset-e-0 opacity-0',
+            )}
+          >
+            <Controls table={table} />
+          </div>
+          <div
+            aria-hidden={!bulk}
+            inert={!bulk ? '' : undefined}
+            className={cn(
+              'duration-theme-fast col-start-1 row-start-1 flex flex-wrap items-center justify-end gap-2 transition-opacity ease-out motion-reduce:transition-none',
+              !bulk && 'absolute inset-e-0 opacity-0',
+            )}
+          >
+            <span className="text-text-secondary text-sm" role="status">
+              {localize('com_ui_selected_count', { count: selected })}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setRowSelection({});
+                document.getElementById('files-filter')?.focus({ preventScroll: true });
+              }}
+            >
+              {localize('com_ui_clear')}
+            </Button>
+            <Button
+              ref={bulkTrigger}
+              variant="outline"
+              size="sm"
+              aria-label={localize('com_ui_delete')}
+              aria-haspopup="dialog"
+              disabled={!selected || isDeleting}
+              onClick={() =>
+                setSnapshot(table.getFilteredSelectedRowModel().rows.map((row) => row.original))
+              }
+            >
+              {isDeleting ? (
+                <Spinner className="size-3.5 sm:size-4" />
+              ) : (
+                <TrashIcon className="size-3.5 sm:size-4" />
+              )}
+              {!isSmallScreen && <span className="ms-2">{localize('com_ui_delete')}</span>}
+            </Button>
+            {snapshot.length > 0 && (
+              <Confirm
+                files={snapshot}
+                triggerRef={bulkTrigger}
+                onClose={() => setSnapshot([])}
+                onConfirm={() => void remove(snapshot)}
+              />
+            )}
+          </div>
         </div>
       </div>
+      {hasFailure && <Alert variant="error">{localize('com_ui_delete_partial_failure')}</Alert>}
       <div
         ref={scrollRef}
-        className="relative grid h-full max-h-[calc(100vh-20rem)] min-h-[calc(100vh-20rem)] w-full flex-1 overflow-hidden overflow-x-auto overflow-y-auto rounded-md"
+        id="my-files-list"
+        tabIndex={-1}
+        role="region"
+        aria-label={localize('com_nav_my_files')}
+        className="border-border-light relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md border"
       >
         {/* Unwrapped: this div is the scroller the virtualizer observes, so the table
             must not add its own scrolling wrapper inside it. */}
         <Table
           unwrapped
           aria-rowcount={rows.length > 0 ? rows.length + 1 : undefined}
-          className="w-full min-w-[18.75rem] border-separate border-spacing-0"
+          className="w-full table-fixed"
         >
           <TableHeader sticky>
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id} aria-rowindex={1}>
                 {headerGroup.headers.map((header, _index) => {
-                  const size = header.getSize();
-                  const style: Style = {
-                    width: size === Number.MAX_SAFE_INTEGER ? 'auto' : size,
-                  };
-
                   return (
                     <TableHead
                       key={header.id}
+                      aria-sort={sortLabels[header.column.getIsSorted() || 'none']}
                       size="sm"
-                      className="px-2 whitespace-nowrap sm:px-4"
-                      style={{ ...style }}
+                      className="whitespace-nowrap"
+                      style={{
+                        width: columnWidth(header.column.id, header.getSize()),
+                      }}
                     >
                       {header.isPlaceholder
                         ? null
@@ -208,6 +277,7 @@ export default function DataTable<TData, TValue>({ columns, data }: DataTablePro
                   }
                   return (
                     <TableRow
+                      selectable
                       key={virtualRow.key}
                       ref={rowVirtualizer.measureElement}
                       data-index={virtualRow.index}
@@ -215,22 +285,23 @@ export default function DataTable<TData, TValue>({ columns, data }: DataTablePro
                       data-state={row.getIsSelected() && 'selected'}
                     >
                       {row.getVisibleCells().map((cell) => {
-                        const size = cell.column.getSize();
-                        const style: Style = {
-                          width: size === Number.MAX_SAFE_INTEGER ? 'auto' : size,
-                        };
-
                         return (
                           <TableCell
                             key={cell.id}
                             size="compact"
                             className={cn(
-                              'px-2 text-xs sm:px-4 sm:text-sm [tr[data-disabled=true]_&]:opacity-50',
-                              cell.column.id === 'select' ? 'overflow-visible' : 'overflow-x-auto',
+                              cell.column.id === 'select' ? 'overflow-visible' : 'overflow-hidden',
                             )}
-                            style={style}
                           >
-                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                            {cell.column.id === 'actions' ? (
+                              <Actions
+                                file={row.original}
+                                onDelete={remove}
+                                deleting={isDeleting}
+                              />
+                            ) : (
+                              flexRender(cell.column.columnDef.cell, cell.getContext())
+                            )}
                           </TableCell>
                         );
                       })}
@@ -245,29 +316,25 @@ export default function DataTable<TData, TValue>({ columns, data }: DataTablePro
               </>
             ) : (
               <TableRow>
-                <TableCell colSpan={columns.length} className="h-24 text-center">
-                  {localize('com_files_no_results')}
+                <TableCell colSpan={visibleColumnCount} className="h-24 text-center">
+                  <EmptyState
+                    icon={Folder}
+                    title={
+                      data.length
+                        ? localize('com_files_no_results')
+                        : localize('com_files_empty_library')
+                    }
+                  />
+                  {data.length > 0 && (
+                    <Button variant="link" onClick={() => table.resetColumnFilters()}>
+                      {localize('com_ui_clear_filters')}
+                    </Button>
+                  )}
                 </TableCell>
               </TableRow>
             )}
           </TableBody>
         </Table>
-      </div>
-
-      <div className="flex items-center justify-end gap-2 py-4">
-        <div className="text-text-secondary ms-2 flex-1 truncate text-xs sm:ms-4 sm:text-sm">
-          <span className="hidden sm:inline">
-            {localize('com_files_number_selected', {
-              0: `${table.getFilteredSelectedRowModel().rows.length}`,
-              1: `${table.getFilteredRowModel().rows.length}`,
-            })}
-          </span>
-          <span className="sm:hidden">
-            {`${table.getFilteredSelectedRowModel().rows.length}/${
-              table.getFilteredRowModel().rows.length
-            }`}
-          </span>
-        </div>
       </div>
     </div>
   );

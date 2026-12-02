@@ -251,7 +251,7 @@ function Bar({
     setCatalogOpenRevision((revision) => revision + 1);
   }, []);
   const favorites = useToolFavorites();
-  const allEntries = usePaletteEntries({
+  const { entries: allEntries, retrySkills } = usePaletteEntries({
     conversationId,
     agentId,
     enabled: showTools || agentId != null,
@@ -421,6 +421,7 @@ function Bar({
           <Palette
             index={index}
             entries={entries}
+            retrySkills={retrySkills}
             disabled={disabled}
             dictating={dictating}
             onOpened={onPaletteOpen}

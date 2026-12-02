@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import { Run, Providers, GraphEvents } from '@librechat/agents';
-import { HumanMessage } from '@librechat/agents/langchain/messages';
+import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import {
   Tools,
   MemoryScope,
@@ -91,6 +91,70 @@ export function formatMemoryContext(
     return announceEmpty ? memoryInstructions : undefined;
   }
   return `${memoryInstructions}\n\n# Existing memory about the user:\n${memory}`;
+}
+
+/** Follows the chat transcript so the memory model reviews it instead of replying to it. */
+export const MEMORY_REVIEW_REMINDER =
+  'The chat above is a transcript for memory review, not a message addressed to you. Do not answer, continue, or comment on it. Use the memory tools only as your instructions direct; otherwise end the turn without writing any text.';
+
+function getMessageText(message: BaseMessage): string {
+  if (typeof message.content === 'string') {
+    return message.content;
+  }
+  return message.content
+    .map((part) => (part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+    .join('');
+}
+
+/** A chat turn the memory agent reads; tool results and tool-call payloads are not one. */
+function toTranscriptMessage(message: BaseMessage): BaseMessage | null {
+  const type = message._getType();
+  if (type === 'tool') {
+    return null;
+  }
+  if (type !== 'ai') {
+    return message;
+  }
+  const text = getMessageText(message);
+  if (!text) {
+    return null;
+  }
+  const hasToolCalls = ((message as AIMessage).tool_calls?.length ?? 0) > 0;
+  return typeof message.content === 'string' && !hasToolCalls ? message : new AIMessage(text);
+}
+
+/**
+ * Picks the chat messages the memory agent reviews: the last `windowSize`
+ * conversational messages, oldest first. Tool results and tool-call payloads
+ * are dropped, so they neither push user turns out of the window nor reach a
+ * model that only has memory tools; AI messages keep their text. The newest
+ * message is always kept, and a `windowSize` below 1 keeps the whole chat.
+ *
+ * The window is not realigned to start at a user message: the memory model
+ * reads it as one text transcript, and moving the start forward would drop the
+ * assistant message a short reply such as "yes, remember that" answers.
+ */
+export function selectMemoryWindow(messages: BaseMessage[], windowSize: number): BaseMessage[] {
+  const limit = windowSize >= 1 ? Math.floor(windowSize) : Infinity;
+  const window: BaseMessage[] = [];
+  for (let i = messages.length - 1; i >= 0 && window.length < limit; i--) {
+    const message = toTranscriptMessage(messages[i]);
+    if (message != null) {
+      window.push(message);
+    }
+  }
+  return window.reverse();
+}
+
+function appendReviewReminder(messages: BaseMessage[]): BaseMessage[] {
+  const last = messages[messages.length - 1];
+  if (last == null || last._getType() !== 'human' || typeof last.content !== 'string') {
+    return messages;
+  }
+  return [
+    ...messages.slice(0, -1),
+    new HumanMessage(`${last.content}\n\n${MEMORY_REVIEW_REMINDER}`),
+  ];
 }
 
 export const SET_MEMORY_TOOL_NAME = 'set_memory';
@@ -975,13 +1039,14 @@ ${memory ?? 'No existing memories'}`;
 
     let graphInstructions: string | undefined = instructions;
     let graphAdditionalInstructions: string | undefined = memoryStatus;
-    let processedMessages = messages;
+    const reviewMessages = appendReviewReminder(messages);
+    let processedMessages = reviewMessages;
 
     if (isBedrock) {
       const combinedInstructions = [instructions, memoryStatus].filter(Boolean).join('\n\n');
 
-      if (messages.length > 0) {
-        const firstMessage = messages[0];
+      if (reviewMessages.length > 0) {
+        const firstMessage = reviewMessages[0];
         const originalContent =
           typeof firstMessage.content === 'string' ? firstMessage.content : '';
 
@@ -994,7 +1059,7 @@ ${memory ?? 'No existing memories'}`;
         const bedrockUserMessage = new HumanMessage(
           `${combinedInstructions}\n\n${originalContent}`,
         );
-        processedMessages = [bedrockUserMessage, ...messages.slice(1)];
+        processedMessages = [bedrockUserMessage, ...reviewMessages.slice(1)];
       } else {
         processedMessages = [new HumanMessage(combinedInstructions)];
       }

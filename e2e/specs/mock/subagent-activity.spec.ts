@@ -6,6 +6,7 @@ import {
   getAccessToken,
   conversationRow,
   MOCK_REPLY_TEXT,
+  sendMessage,
   sendMessageAndWaitForCompletion,
 } from './helpers';
 import { cleanupAgent, uniqueAgentName } from './agents.helpers';
@@ -297,6 +298,72 @@ test.describe('detached subagent activity', () => {
       await rail.getByRole('button', { name: 'Close session' }).click();
       await expect(rail).toHaveCount(0);
       await expect(toggle).toBeFocused();
+    } finally {
+      for (const agentId of createdAgentIds.reverse()) {
+        await cleanupAgent(page, agentId);
+      }
+    }
+  });
+
+  test('lists foreground subagents while running, after completion and after reload', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const label = 'foreground-rail';
+    const childNames = [uniqueAgentName('E2E Foreground A'), uniqueAgentName('E2E Foreground B')];
+    const createdAgentIds: string[] = [];
+
+    try {
+      await page.goto('/c/new');
+      const token = await getAccessToken(page);
+      const children: AgentDetail[] = [];
+      for (const name of childNames) {
+        const child = await createAgent(page, token, name);
+        children.push(child);
+        createdAgentIds.push(child.id);
+      }
+      const parent = await createAgent(page, token, uniqueAgentName('E2E Foreground Parent'), {
+        enabled: true,
+        allowSelf: false,
+        agent_ids: createdAgentIds.slice(),
+      });
+      createdAgentIds.push(parent.id);
+      await selectAgent(page, parent.name);
+      const response = await sendMessage(
+        page,
+        `E2E_FOREGROUND_SUBAGENT_ACTIVITY:${children.map((child) => child.id).join(',')}:${label}`,
+      );
+      expect(response.ok()).toBeTruthy();
+
+      const toggle = page.getByTestId('header-background-tasks-button');
+      const rail = page.getByRole('complementary', { name: 'Session' });
+      const rows = rail.getByTestId('session-row');
+      await expect(rail).toBeVisible({ timeout: 30_000 });
+      await expect(rows).toHaveCount(2);
+      await expect(rail.getByTestId('session-row-live').first()).toBeVisible();
+      await expect(rail.getByTestId('session-stop-all')).toHaveCount(0);
+
+      // Some providers reuse an intent across a parallel tool-call batch.
+      await expect(rows.filter({ hasText: childNames[1] })).toHaveCount(1);
+      const open = rows
+        .filter({ hasText: childNames[0] })
+        .getByRole('button', { name: /^Open subagent/ });
+      await open.click();
+      const panel = childActivityPanel(page);
+      await expect(panel).toBeVisible();
+      await expect(open).toHaveAttribute('aria-current', 'true');
+      const childAnswer = `E2E foreground child 1 complete ${label}`;
+      await expect(panel.getByText(childAnswer, { exact: false })).toBeVisible({ timeout: 30_000 });
+      await expect(rows.filter({ hasText: 'Completed' })).toHaveCount(2);
+      await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden();
+
+      await page.reload();
+      await expect(toggle).toHaveAccessibleName('Session');
+      await expect(rail).toHaveCount(0);
+      await toggle.click();
+      await expect(rows.filter({ hasText: 'Completed' })).toHaveCount(2);
+      await open.click();
+      await expect(panel.getByText(childAnswer, { exact: false })).toBeVisible({ timeout: 30_000 });
     } finally {
       for (const agentId of createdAgentIds.reverse()) {
         await cleanupAgent(page, agentId);

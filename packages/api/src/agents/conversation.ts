@@ -50,6 +50,30 @@ export interface ConversationAnchor<TConversation extends ConversationAnchorSour
   conversation: TConversation | null | undefined;
 }
 
+/** Capture the turn revision before generation, including conversations resolved after job creation. */
+export async function attachConversationCreatedAt<
+  T extends ConversationAnchorSource & { messageHistoryRevision?: string },
+>(
+  req: {
+    body: { conversationId?: string };
+    conversationCreatedAt?: string;
+    resolvedConversation?: T | null;
+    observedHistory?: { revision?: string };
+  },
+  conversationId: string,
+  anchor: Promise<ConversationAnchor<T>>,
+  initial: string | undefined,
+  persistRevision: (revision: string) => Promise<unknown>,
+): Promise<void> {
+  req.body.conversationId = conversationId;
+  const resolved = await anchor;
+  req.conversationCreatedAt = resolved.createdAt;
+  if (resolved.conversation !== undefined) req.resolvedConversation = resolved.conversation;
+  const revision = req.resolvedConversation?.messageHistoryRevision;
+  req.observedHistory = { revision };
+  if (revision && revision !== initial) await persistRevision(revision);
+}
+
 interface ResolveConversationAnchorOptions<TConversation extends ConversationAnchorSource> {
   isNewConversation: boolean;
   loadConversation: () => Promise<TConversation | null | undefined>;

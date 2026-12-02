@@ -2,7 +2,8 @@
  * Admin config writes through the real router, handlers, database methods, config service and
  * cache invalidation reload librechat.yaml, which is how a running server picks up an edit to a
  * base-only section such as `filters`. A request with nothing to write commits nothing and
- * reloads nothing; the e2e content-filter helpers rely on a write that always commits.
+ * reloads nothing; the e2e content-filter helpers rely on a write that always commits. The reload
+ * route applies the file's `interface` permissions to the stored roles as a start does.
  * Only the caller's identity and capabilities and the structured-tool scan are stubbed.
  */
 const fs = require('fs');
@@ -14,7 +15,7 @@ const request = require('supertest');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { createModels } = require('@librechat/data-schemas');
-const { Constants } = require('librechat-data-provider');
+const { Constants, SystemRoles, Permissions, PermissionTypes } = require('librechat-data-provider');
 
 const mockAdmin = { id: new mongoose.Types.ObjectId().toString(), role: 'ADMIN' };
 
@@ -175,5 +176,49 @@ describe('admin config writes and librechat.yaml', () => {
     expect(repeat.status).toBe(200);
     expect(repeat.body.written).toBe(false);
     expect(await served()).toEqual([committed, committed]);
+  });
+});
+
+describe('POST /api/admin/config/reload and role permissions', () => {
+  /** The stored permission types of a base role, past the role cache. */
+  async function stored(name) {
+    const role = await mongoose.models.Role.findOne({ name }).lean();
+    return role?.permissions;
+  }
+
+  it('applies interface permissions from the reloaded file and keeps the ones it does not name', async () => {
+    const { getRoleByName, updateAccessPermissions } = require('~/models');
+    /** The roles as a start leaves them, before anyone edits them. */
+    await getRoleByName(SystemRoles.ADMIN);
+    await getRoleByName(SystemRoles.USER);
+    /** An admin's edit through PUT /api/roles/USER/agents. */
+    await updateAccessPermissions(SystemRoles.USER, {
+      [PermissionTypes.AGENTS]: { [Permissions.USE]: false },
+    });
+    expect((await stored(SystemRoles.ADMIN))[PermissionTypes.AGENT_EVENTS]).toEqual({
+      [Permissions.USE]: false,
+      [Permissions.CREATE]: false,
+    });
+
+    fs.writeFileSync(
+      configPath,
+      yaml.dump({
+        version: Constants.CONFIG_VERSION,
+        interface: { agentEvents: { use: true, create: true } },
+      }),
+    );
+    const response = await request(app).post('/api/admin/config/reload');
+
+    expect(response.status).toBe(200);
+    for (const name of [SystemRoles.ADMIN, SystemRoles.USER]) {
+      expect((await stored(name))[PermissionTypes.AGENT_EVENTS]).toEqual({
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+      });
+    }
+    expect((await stored(SystemRoles.USER))[PermissionTypes.AGENTS][Permissions.USE]).toBe(false);
+    /** What a request's permission check reads, through the role cache. */
+    const cached = await getRoleByName(SystemRoles.ADMIN);
+    expect(cached.permissions[PermissionTypes.AGENT_EVENTS][Permissions.USE]).toBe(true);
   });
 });
