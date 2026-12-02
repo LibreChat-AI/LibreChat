@@ -30,6 +30,22 @@ export type ReleaseResult = { examined: number; released: number };
  * Calls `visit` for everything that still references one of `ids`: the conversations, messages and
  * shared links that outlast `after` or never end, and the chat projects, schedules and agents,
  * which never end.
+ *
+ * Not every record that carries a file ID is a holder:
+ * - A queued turn's `files` are not read. The turn lives and dies with its conversation, and
+ *   `deleteConvos` removes the queue with it.
+ * - Skill files are not read. A skill's `file_id` names its own stored blob, written under context
+ *   `skill_file`, which `UNHELD_CONTEXTS` keeps out of every hold and conversion, so retention
+ *   never marks one.
+ * - A shared link is read through its `fileSnapshots`, except the links of the chat being converted
+ *   (`exclude`). Those follow that chat's deadline, which the conversion gives them, and its
+ *   delete routes.
+ *
+ * Deleting an expired upload detaches it from the chat projects and agents that name it
+ * (`detachFilesFromProjects`, `removeAgentResourceFilesFromAllAgents`) without telling their
+ * owners. That is intended: a marked upload stays while either holds it, and a dated one is swept
+ * as before.
+ *
  * The lookups are independent, so they start together unless a transaction session is supplied,
  * which runs one operation at a time.
  */
