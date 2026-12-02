@@ -687,7 +687,7 @@ describe('normalize', () => {
     });
 
     it('ships with a 2,000 character excerpt and ten events for a check suite', () => {
-      expect(LIMITS).toEqual({ excerpt: 2000, fanout: 10 });
+      expect(LIMITS).toEqual({ excerpt: 2000, linearSessionPrompt: 8192, fanout: 10 });
     });
 
     it('reads a time with an offset and a fraction', () => {

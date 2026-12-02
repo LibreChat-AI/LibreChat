@@ -1636,6 +1636,9 @@ describe('agent events config', () => {
     ['an excerpt under 16 characters', { limits: { excerpt: 15 } }],
     ['an excerpt over 65,536 characters', { limits: { excerpt: 65_537 } }],
     ['a fractional excerpt', { limits: { excerpt: 100.5 } }],
+    ['a Linear session prompt under 16 characters', { limits: { linearSessionPrompt: 15 } }],
+    ['a Linear session prompt over 65,536 characters', { limits: { linearSessionPrompt: 65_537 } }],
+    ['a fractional Linear session prompt limit', { limits: { linearSessionPrompt: 100.5 } }],
     ['a fan-out of zero', { limits: { fanout: 0 } }],
     ['a fan-out over 100', { limits: { fanout: 101 } }],
     ['a switch that is not a boolean', { enabled: 'yes' }],
@@ -1696,6 +1699,16 @@ describe('agent events config', () => {
   ])('accepts %s', (_name, events) => {
     expect(parse(events).success).toBe(true);
   });
+
+  it.each([16, 65_536])(
+    'keeps a Linear session prompt limit of %s characters',
+    (linearSessionPrompt) => {
+      const result = parse({ limits: { linearSessionPrompt } });
+      expect(result.success && result.data.endpoints?.agents?.events?.limits).toEqual({
+        linearSessionPrompt,
+      });
+    },
+  );
 
   it('keeps the most runs a history request may ask for, and none where it is unset', () => {
     const set = parse({ enabled: true, runs: { listed: 50 } });
