@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { createDiscordWebhookPause } from '@librechat/data-schemas';
 
-type Outcome = { state: 'ok' | 'discard' } | { state: 'retry'; at: Date };
+type Outcome = { state: 'ok' | 'discard' } | { state: 'retry'; at: Date; consumedAckRetry?: true };
 export interface DiscordPrivateReply {
   content: string;
   components?: Array<{
@@ -57,6 +57,7 @@ export function createDiscordWebhookClient(deps: {
     attempts: number;
     timeoutMs: number;
     reply?: DiscordPrivateReply;
+    ackDeadline?: Date;
   }): Promise<Outcome> => {
     const { expiresAt, token, applicationId, reply } = input;
     const start = now();
@@ -108,7 +109,10 @@ export function createDiscordWebhookClient(deps: {
       const raw = response.headers.get('x-ratelimit-scope');
       const local = raw === 'shared' || raw === 'user' ? raw : 'interaction';
       const global =
-        body.global || raw === 'global' || response.headers.get('x-ratelimit-global') === 'true';
+        body.global ||
+        raw === 'global' ||
+        response.headers.get('x-ratelimit-global') === 'true' ||
+        (!raw && response.headers.get('content-type')?.startsWith('text/html'));
       const scope = global ? 'global' : local;
       const header = Number(response.headers.get('retry-after'));
       const delay = Math.max(
@@ -122,6 +126,15 @@ export function createDiscordWebhookClient(deps: {
       return retry(at);
     }
     void response.body?.cancel().catch(() => {});
+    if (
+      response.status === 404 &&
+      reply &&
+      input.ackDeadline &&
+      now() < input.ackDeadline.getTime() &&
+      input.ackDeadline.getTime() < latest
+    ) {
+      return { state: 'retry', at: input.ackDeadline, consumedAckRetry: true };
+    }
     if (response.status === 200) return { state: 'ok' };
     return response.status >= 500 ? retry(now() + backoff()) : { state: 'discard' };
   };

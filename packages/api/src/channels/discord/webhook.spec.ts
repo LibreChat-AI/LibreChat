@@ -71,6 +71,19 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     expect(await two(call('second'))).toEqual({ state: 'ok' });
     expect(rate.mock.calls).toEqual([['GET @original', 'global']]);
   });
+  it('shares an outbound-IP pause on an HTML rate-limit response', async () => {
+    request.mockResolvedValueOnce(
+      new Response('Limited', {
+        status: 429,
+        headers: { 'Content-Type': 'text/html', 'Retry-After': '4' },
+      }),
+    );
+    const first = await worker()(call('one'));
+    expect(first).toEqual({ state: 'retry', at: new Date(clock + 4000) });
+    expect(await worker()(call('two'))).toEqual(first);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(rate.mock.calls).toEqual([['GET @original', 'global']]);
+  });
   it.each([401, 403, 404])('stops immediately on %s', async (status) => {
     request.mockResolvedValueOnce(new Response(null, { status }));
     expect(await worker()(call('private'))).toEqual({ state: 'discard' });

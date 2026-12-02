@@ -1,4 +1,5 @@
 {
+  "unconfigured": "Ask a LibreChat administrator to configure the public LibreChat address, then run /link again.",
   "verification": "Verification code",
   "unbound": "This channel isn't connected to an agent.",
   "unboundLink": "This channel isn't connected to a LibreChat agent yet. Ask a server admin to connect it in LibreChat Settings.",
