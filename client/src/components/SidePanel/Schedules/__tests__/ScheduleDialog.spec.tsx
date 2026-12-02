@@ -4,7 +4,7 @@ import { ToastProvider } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import type { TSchedule, RunGrantView } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import ScheduleDialog from '../ScheduleDialog';
@@ -13,6 +13,7 @@ const mockUseClockFormat = jest.fn(() => true);
 const mockUseWeekStart = jest.fn(() => 0);
 
 jest.mock('~/hooks', () => ({
+  useProjectsAccess: () => ({ loaded: true, canUse: true, canCreate: true }),
   useLocalize: () => (key: string) => key,
   useClockFormat: () => mockUseClockFormat(),
   useWeekStart: () => mockUseWeekStart(),
@@ -36,6 +37,7 @@ let mockLimits: {
   requireProject: boolean;
   projectId?: string;
   mcpConsent?: boolean;
+  placeholders?: boolean;
 } = {
   maxPerUser: 10,
   minIntervalMinutes: 0,
@@ -187,6 +189,23 @@ describe('ScheduleDialog', () => {
    * outside Radix's focus trap, where it cannot be clicked, tabbed into, or typed
    * in — and the trap fighting Ariakit for focus locks the page up.
    */
+  it('inserts a field into the prompt where the server fills them in', async () => {
+    mockLimits = { ...mockLimits, placeholders: true };
+    renderDialog();
+    const prompt = screen.getByRole('textbox', { name: /com_ui_prompt/ }) as HTMLTextAreaElement;
+    await userEvent.type(prompt, 'Digest for ');
+    await userEvent.click(screen.getByTestId('schedule-fields'));
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_schedule_field_weekday {{weekday}}' }),
+    );
+    expect(prompt).toHaveValue('Digest for {{weekday}}');
+  });
+
+  it('offers no fields where the server sends the braces as written', () => {
+    renderDialog();
+    expect(screen.queryByTestId('schedule-fields')).not.toBeInTheDocument();
+  });
+
   it('opens the agent list inside the dialog rather than portaling it away', async () => {
     const user = userEvent.setup();
     renderDialog();
@@ -254,6 +273,34 @@ describe('ScheduleDialog', () => {
     expect(submit).toHaveAttribute('form', 'schedule-form');
   });
 
+  it.each([
+    ['a new schedule', undefined],
+    ['an edited schedule', storedSchedule()],
+  ])('never submits the form it opens inside, for %s', (_label, schedule) => {
+    const outer = jest.fn((event: { preventDefault: () => void }) => event.preventDefault());
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ToastProvider>
+            {/* As in the agent builder, whose configuration form holds the Automations section. */}
+            <form onSubmit={outer}>
+              <ScheduleDialog
+                open={true}
+                onOpenChange={jest.fn()}
+                schedule={schedule as TSchedule | undefined}
+              />
+            </form>
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.submit(document.getElementById('schedule-form') as HTMLFormElement);
+    expect(outer).not.toHaveBeenCalled();
+  });
+
   it('describes both text fields with placeholders', () => {
     renderDialog();
 
@@ -301,12 +348,13 @@ describe('ScheduleDialog', () => {
     const prompt = screen.getByPlaceholderText('com_ui_schedule_prompt_placeholder');
     expect(prompt).toHaveAccessibleName('com_ui_prompt');
     expect(prompt).toHaveAttribute('aria-required', 'true');
-    expect(prompt).toHaveAttribute('aria-describedby', 'schedule-prompt-message');
+    expect(prompt).not.toHaveAttribute('aria-describedby');
     expect(prompt).toHaveAttribute('aria-invalid', 'false');
 
     await user.click(screen.getByRole('button', { name: 'com_ui_create' }));
 
     await waitFor(() => expect(prompt).toHaveAttribute('aria-invalid', 'true'));
+    expect(prompt).toHaveAttribute('aria-describedby', 'schedule-prompt-message');
     expect(document.getElementById('schedule-prompt-message')).toHaveTextContent(
       'com_ui_field_required',
     );

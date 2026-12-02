@@ -52,6 +52,42 @@ describe('mountSubmission', () => {
     );
   });
 
+  it.each([
+    ['an untitled chat', { title: 'New Chat' }, true],
+    ['a chat with no title yet', { title: null }, true],
+    ['a titled chat', { title: 'Saved title' }, false],
+    ['a chat the user renamed', { title: 'New Chat', titleSetByUser: true }, false],
+  ])('asks again for a pending title when re-attaching %s', (_case, cached, queued) => {
+    const { host, run } = setup();
+    (host.cache.getConversation as jest.Mock).mockReturnValue({
+      conversationId: 'c-1',
+      ...cached,
+    });
+    mountSubmission(run, host, {
+      ...submission,
+      resumeStreamId: 'c-1',
+      resumeGenerationCreatedAt: 2000,
+      resumeGenerationProtocolVersion: 2,
+    } as TSubmission);
+    if (queued) {
+      expect(host.cache.queueTitleGeneration).toHaveBeenCalledWith('c-1', { restored: true });
+    } else {
+      expect(host.cache.queueTitleGeneration).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not ask for a title when re-attaching a temporary chat', () => {
+    const { host, run } = setup();
+    mountSubmission(run, host, {
+      ...submission,
+      isTemporary: true,
+      resumeStreamId: 'c-1',
+      resumeGenerationCreatedAt: 2000,
+      resumeGenerationProtocolVersion: 2,
+    } as TSubmission);
+    expect(host.cache.queueTitleGeneration).not.toHaveBeenCalled();
+  });
+
   it('starts a new chat, creates its optimistic records and attaches', async () => {
     const { host, run } = setup();
     (host.start as jest.Mock).mockResolvedValue({ streamId: 'c-9', generationCreatedAt: 5 });

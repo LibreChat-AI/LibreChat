@@ -468,6 +468,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           files: req.body.files,
           isTemporary: req.body.isTemporary,
           turnStartedAt: req.turnStartedAt,
+          conversationCreatedAt: req.conversationCreatedAt,
           isScheduledFire: req._isScheduledFire,
           timezone: req.body.timezone,
           checkpointNamespace,
@@ -1623,6 +1624,43 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
   });
 
+  describe('a resume the run host refuses', () => {
+    it("ends the job with the code the client has words for when its subscription's host refused it", async () => {
+      const { RunRefusal } = jest.requireActual('@librechat/api');
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockRejectedValue(new RunRefusal('binding_mismatch', AGENT_ID));
+
+      const res = await post(approveBody());
+      expect(res.status).toBe(200);
+      await settled;
+
+      // What the approver's pane is sent and the job keeps: the typed code alone. Not the
+      // refusal's message, whose code is the run record's, and not the grant failure's MCP status.
+      expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
+        CONVO_ID,
+        JSON.stringify({ type: 'subscription_run_refused' }),
+        1000,
+      );
+      const [, stored] = mockGenerationJobManager.completeJob.mock.calls.at(-1);
+      expect(stored).not.toMatch(/binding_mismatch|mcp_/);
+    });
+
+    it('ends the job with the failure in its own words for any other error', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockRejectedValue(new Error('resume reconstruction failed'));
+
+      const res = await post(approveBody());
+      expect(res.status).toBe(200);
+      await settled;
+
+      expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
+        CONVO_ID,
+        'resume reconstruction failed',
+        1000,
+      );
+    });
+  });
+
   describe('temporal context restore', () => {
     it('restores the paused turn start from the durable job before initializeClient', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob({ createdAt: 1234 }));
@@ -1631,6 +1669,34 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       await settled;
       expect(capturedInit.turnStartedAt).toBe(1234);
     });
+
+    it.each([true, false])(
+      'restores the conversation anchor before rebuilding (pinned: %s)',
+      async (pinned) => {
+        const jobAnchor = '2026-03-09T20:00:00.000Z';
+        const storedAnchor = '2026-03-09T20:00:01.000Z';
+        requestConfigOverrides = {
+          endpoints: {
+            agents: { checkpointer: { type: 'mongo' }, promptCache: { stableContext: true } },
+          },
+        };
+        mockGetConvo.mockResolvedValue({
+          conversationId: CONVO_ID,
+          createdAt: new Date(storedAnchor),
+        });
+        mockGenerationJobManager.getJob.mockResolvedValue(
+          makeToolApprovalJob({
+            createdAt: Date.parse('2026-03-10T09:00:00.000Z'),
+            metadata: pinned ? { conversationCreatedAt: jobAnchor } : {},
+          }),
+        );
+
+        const res = await post(approveBody({ conversationCreatedAt: '2000-01-01T00:00:00.000Z' }));
+        expect(res.status).toBe(200);
+        await settled;
+        expect(capturedInit.conversationCreatedAt).toBe(pinned ? jobAnchor : storedAnchor);
+      },
+    );
 
     /**
      * `approvals.resolve` atomically records capability and flips the job to
@@ -2717,6 +2783,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
   });
 
   describe('project context resume fencing', () => {
+    beforeEach(() => {
+      mockGetRoleByName.mockResolvedValue({ name: 'USER', permissions: {} });
+    });
+
     const projectConversation = {
       conversationId: CONVO_ID,
       chatProjectId: 'project-1',

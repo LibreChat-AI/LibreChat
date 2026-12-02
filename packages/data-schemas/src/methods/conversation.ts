@@ -3,6 +3,7 @@ import {
   RetentionMode,
   isForcedTemporaryRetention,
   UNSEEN_REPLY_WATERMARK,
+  canonicalizeCodeWorkspaceSelections,
 } from 'librechat-data-provider';
 import type {
   AnyBulkWriteOperation,
@@ -70,6 +71,7 @@ import { isCompactionSemanticIndexProjection } from '~/types/compaction';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
 import { runAfterTransaction } from '~/utils/postCommit';
 import { isValidObjectIdString } from '~/utils/objectId';
@@ -78,6 +80,9 @@ import logger from '~/config/winston';
 
 const ACTOR_CHECKPOINT_FIELDS = [
   'agentEventActor',
+  'messageDeletionInProgress',
+  'messageHistoryRevision',
+  'agentEventActorEpoch',
   'agentEventActorCleanup',
   'agentEventActorReconciliations',
   'agentEventActorSuspension',
@@ -526,6 +531,10 @@ export interface ConversationMethods {
     convoMap: Record<string, unknown>;
   }>;
   getConvo(user: string, conversationId: string): Promise<IConversation | null>;
+  getConvoForDisplay(
+    user: string,
+    conversationId: string,
+  ): Promise<(IConversation & { messageDeletionLocked?: boolean }) | null>;
   getConvoTitleState(user: string, conversationId: string): Promise<ConversationTitleState | null>;
   getSubagentThreadForParent(input: {
     user: string;
@@ -568,6 +577,7 @@ export interface ConversationMethods {
     settlementAuthority?: AgentEventActorSettlementAuthority;
   }): Promise<AgentEventActorCommitResult>;
   storeAgentEventActorSuspension(input: {
+    expectedEpoch?: number;
     user: string;
     conversationId: string;
     tenantId?: string;
@@ -889,6 +899,23 @@ export function createConversationMethods(
     }
   }
 
+  /** Expose the history-edit capability without returning private actor state to the browser. */
+  async function getConvoForDisplay(user: string, conversationId: string) {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const stored = await Conversation.findOne({ user, conversationId })
+      .select('+agentEventActor +agentEventActorSuspension')
+      .lean<IConversation>();
+    if (!stored) return null;
+    const { agentEventActor, agentEventActorSuspension } = stored;
+    delete stored.agentEventActor;
+    delete stored.agentEventActorSuspension;
+    const locked =
+      agentEventActor?.checkpoint != null ||
+      agentEventActor?.summary != null ||
+      (agentEventActorSuspension != null && agentEventActorSuspension.status !== 'closed');
+    return locked ? Object.assign(stored, { messageDeletionLocked: true }) : stored;
+  }
+
   async function getConvoTitleState(
     user: string,
     conversationId: string,
@@ -1036,6 +1063,7 @@ export function createConversationMethods(
 
   /** Publishes one SDK-issued suspension, or atomically replaces its exact claimed predecessor. */
   async function storeAgentEventActorSuspension(input: {
+    expectedEpoch?: number;
     user: string;
     conversationId: string;
     tenantId?: string;
@@ -1071,6 +1099,8 @@ export function createConversationMethods(
             'agentEventActorSuspension.resumeAttemptId': input.previous.resumeAttemptId,
           };
     const ownership = {
+      messageDeletionInProgress: null,
+      agentEventActorEpoch: input.expectedEpoch || null,
       user: input.user,
       conversationId: input.conversationId,
       subagentThread: { $exists: true },
@@ -1400,6 +1430,7 @@ export function createConversationMethods(
      * epoch observed at preparation. `null` matches a document that has never
      * been invalidated. */
     const expectedFilter: FilterQuery<IConversation> = {
+      messageDeletionInProgress: null,
       agentEventActorEpoch: input.expectedEpoch === 0 ? null : input.expectedEpoch,
       /** A legacy turn in flight has not yet persisted its messages, so no
        * fork rebuild can be complete — refuse the commit outright rather than
@@ -2635,6 +2666,13 @@ export function createConversationMethods(
 
       const responseDeadline =
         update.expiredAt instanceof Date ? update.expiredAt : retentionOnInsert?.expiredAt;
+      /** Files the conversation lists are made safe before it is saved, as for a message. */
+      await holdFiles(
+        mongoose,
+        Array.isArray(update.files) ? (update.files as string[]) : [],
+        holdScope(userId),
+        { expiredAt: responseDeadline },
+      );
       if (forcedTemporary && responseDeadline) {
         // Only the insert may set a deadline directly. Existing parents select a single
         // deadline through stampForcedRetention, even when two cached turns race.
@@ -3571,6 +3609,16 @@ export function createConversationMethods(
   )) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
+      const primary = (selections: NonNullable<IConversation['codeWorkspaces']>): string =>
+        JSON.stringify(
+          canonicalizeCodeWorkspaceSelections(selections).map(
+            ({ additionalWorkspaceIds: _additionalWorkspaceIds, ...selection }) => selection,
+          ),
+        );
+      const preserveLane =
+        codeEnvironmentMode === 'attached' &&
+        expected.codeWorkspaces?.length &&
+        primary(expected.codeWorkspaces) === primary(codeWorkspaces);
       return await Conversation.findOneAndUpdate(
         {
           conversationId,
@@ -3583,7 +3631,7 @@ export function createConversationMethods(
         codeEnvironmentMode === 'attached'
           ? {
               $set: { codeEnvironmentMode, codeWorkspaces },
-              $unset: { laneGit: 1 },
+              ...(preserveLane ? {} : { $unset: { laneGit: 1 } }),
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             }
           : {
@@ -3606,6 +3654,14 @@ export function createConversationMethods(
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+      await holdRows(
+        mongoose,
+        conversations.map((convo) => ({
+          user: convo.user,
+          expiredAt: convo.expiredAt,
+          ids: Array.isArray(convo.files) ? (convo.files as string[]) : [],
+        })),
+      );
 
       /**
        * Validate project ownership before persisting (mirrors saveConvo). Bulk
@@ -3932,7 +3988,23 @@ export function createConversationMethods(
       try {
         const decoded = JSON.parse(Buffer.from(cursor, 'base64').toString());
         const { primary, secondary, id } = decoded;
+        if (
+          (primary != null && typeof primary !== 'string') ||
+          (primary == null && !sortFieldIsNullable) ||
+          typeof secondary !== 'string' ||
+          (id !== undefined && (typeof id !== 'string' || !isValidObjectIdString(id)))
+        ) {
+          throw new TypeError('Invalid conversation cursor fields');
+        }
         const secondaryValue = new Date(secondary);
+        const primaryValue =
+          primary == null || finalSortBy === 'title' ? primary : new Date(primary);
+        if (
+          !Number.isFinite(secondaryValue.getTime()) ||
+          (primaryValue instanceof Date && !Number.isFinite(primaryValue.getTime()))
+        ) {
+          throw new TypeError('Invalid conversation cursor date');
+        }
         const descending = finalSortDirection !== 'asc';
         const op = descending ? '$lt' : '$gt';
         const sortsBySecondary = finalSortBy === secondaryField;
@@ -3965,7 +4037,6 @@ export function createConversationMethods(
             clauses.push({ [finalSortBy]: { $ne: null } });
           }
         } else {
-          const primaryValue = finalSortBy === 'title' ? primary : new Date(primary);
           clauses.push({ [finalSortBy]: { [op]: primaryValue } });
           if (!sortsBySecondary) {
             clauses.push({
@@ -4927,6 +4998,7 @@ export function createConversationMethods(
     getConvosQueried,
     getConvo,
     getConvoTitleState,
+    getConvoForDisplay,
     getSubagentThreadForParent,
     listSubagentThreadsForParent,
     getAgentEventBinding,

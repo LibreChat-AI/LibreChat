@@ -69,6 +69,9 @@ mcpSettings:
     - http://127.0.0.1:8767
     # __E2E_MCP_APPS_ALLOWED_DOMAIN__
     # __E2E_DYNAMIC_MCP_ALLOWED_DOMAIN__
+  allowedAddresses:
+    - 127.0.0.1:8767
+    # __E2E_MCP_ALLOWED_ADDRESSES__
 
 actions:
   allowedDomains:

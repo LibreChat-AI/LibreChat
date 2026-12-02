@@ -67,6 +67,9 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  Alert: ({ children, variant: _variant }: { children: React.ReactNode; variant?: string }) => (
+    <div role="alert">{children}</div>
+  ),
   Button: ({
     children,
     variant: _variant,

@@ -80,6 +80,8 @@ export function createUserMethods(
   findOwnerContactUsers: (
     ownerIds: string[],
   ) => Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>>;
+  /** Users' display names (name, else username) by id; an id that is not a user is left out. */
+  getUserNames: (ids: string[]) => Promise<Map<string, string>>;
   countUsers: (filter?: FilterQuery<IUser>) => Promise<number>;
   createUser: (
     data: CreateUserRequest,
@@ -96,6 +98,11 @@ export function createUserMethods(
     updateData: Partial<IUser>,
     expectedState?: FilterQuery<IUser>,
     options?: { preserveExpiresAt?: boolean },
+  ) => Promise<IUser | null>;
+  updateProviderUser: (
+    userId: string,
+    data: Partial<IUser>,
+    guard?: FilterQuery<IUser>,
   ) => Promise<IUser | null>;
   awaitAuthUserDocEviction: (userId: string) => Promise<void>;
   consumeBackupCode: (userId: string, codeHash: string) => Promise<boolean>;
@@ -476,7 +483,7 @@ export function createUserMethods(
         runValidators: true,
       },
     ).lean<IUser>();
-    await invalidateAuthUserDocCache(userId);
+    if (updated) await invalidateAuthUserDocCache(userId);
     return updated;
   }
 
@@ -543,29 +550,39 @@ export function createUserMethods(
     return true;
   }
 
+  /** Both branches keep the provider identity guard, including when an edit races login. */
+  async function updateProviderUser(
+    userId: string,
+    data: Partial<IUser>,
+    guard: FilterQuery<IUser> = {},
+  ) {
+    if (data.name === undefined) {
+      return updateUser(userId, data, guard);
+    }
+    if (!data.nameUserSet) {
+      const synced = await updateUser(userId, data, { ...guard, nameUserSet: { $ne: true } });
+      if (synced) return synced;
+    }
+    const fields = { ...data };
+    delete fields.name;
+    delete fields.nameUserSet;
+    return updateUser(userId, fields, { ...guard, nameUserSet: true });
+  }
+
   /** Atomically updates a SAML user only when the incoming identity can claim the document. */
   async function claimSamlIdentity(
     userId: string,
     samlId: string,
     profileData: Pick<Partial<IUser>, 'username' | 'name'>,
   ): Promise<IUser | null> {
-    const User = mongoose.models.User;
-    const updated = await User.findOneAndUpdate(
+    return updateProviderUser(
+      userId,
+      { ...profileData, samlId },
       {
-        _id: userId,
         provider: 'saml',
         $or: [{ samlId }, { samlId: { $exists: false } }, { samlId: null }, { samlId: '' }],
       },
-      {
-        $set: { ...profileData, samlId },
-        $unset: { expiresAt: '' },
-      },
-      { new: true, runValidators: true },
-    ).lean<IUser>();
-    if (updated) {
-      await invalidateAuthUserDocCache(userId);
-    }
-    return updated;
+    );
   }
 
   /**
@@ -1236,7 +1253,23 @@ export function createUserMethods(
       : null;
   }
 
+  async function getUserNames(ids: string[]): Promise<Map<string, string>> {
+    const valid = [...new Set(ids)].filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (valid.length === 0) return new Map();
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const users = await User.find({ _id: { $in: valid } }, { name: 1, username: 1 }).lean<
+      Array<Pick<IUser, '_id' | 'name' | 'username'>>
+    >();
+    const names = new Map<string, string>();
+    for (const user of users) {
+      const name = user.name || user.username;
+      if (name) names.set(String(user._id), name);
+    }
+    return names;
+  }
+
   return {
+    getUserNames,
     findScheduleOwner,
     findUser,
     findUsers,
@@ -1247,6 +1280,7 @@ export function createUserMethods(
     updateUser,
     awaitAuthUserDocEviction,
     consumeBackupCode,
+    updateProviderUser,
     claimSamlIdentity,
     updateTwoFactorEnrollment,
     acceptTerms,

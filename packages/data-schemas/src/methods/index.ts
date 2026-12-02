@@ -239,6 +239,7 @@ import {
   type AgentTriggerProducerLeaseStatus,
   type AgentEventActorReceiptMetric,
   type AgentEventActorReceiptStorageMetrics,
+  type AgentEventItemDelivery,
 } from './triggerDelivery';
 import { createSkillSyncMethods, type SkillSyncMethods } from './skillSync';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
@@ -658,6 +659,8 @@ export function createMethods(
   };
 }
 
+export { ChatProjectError } from './chatProject';
+export type { ChatProjectErrorCode } from './chatProject';
 export {
   InvalidAvailableProjectFilesCursorError,
   parseAvailableProjectFilesCursor,
@@ -744,6 +747,7 @@ export type {
   AgentQueuedTurnMethods,
   AgentTriggerProducerLeaseStatus,
   AgentEventActorReceiptMetric,
+  AgentEventItemDelivery,
   AgentEventActorReceiptStorageMetrics,
   ScheduleMethods,
   AgentMethods,

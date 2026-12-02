@@ -1,4 +1,9 @@
-const { createRedeliverer, createProxyAwareFetch, isLeader } = require('@librechat/api');
+const {
+  isLeader,
+  createProviders,
+  createRedeliverer,
+  createProxyAwareFetch,
+} = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config/app');
 
 // Thin wiring over the TypeScript implementation in packages/api: the job that asks the event
@@ -7,6 +12,6 @@ const { getAppConfig } = require('~/server/services/Config/app');
 module.exports = createRedeliverer({
   getAppConfig,
   env: process.env,
-  fetch: createProxyAwareFetch(),
+  providers: createProviders({ fetch: createProxyAwareFetch() }),
   leads: isLeader,
 });

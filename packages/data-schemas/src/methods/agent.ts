@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  CacheKeys,
   Constants,
   EToolResources,
   PermissionBits,
@@ -13,11 +14,27 @@ import {
 import type { FilterQuery, Model, PipelineStage, ProjectionType, Types } from 'mongoose';
 import type { AgentSortOption, AgentToolResources } from 'librechat-data-provider';
 import type { IAgent, IAclEntry, IMongoFile, IUser, ActionQuery, CacheStore } from '~/types';
+import type { AuthorOrderRecord, AuthorOversizeRecord } from '~/utils/authorOrder';
+import {
+  AUTHOR_ORDER_MAX_IDS,
+  authorOrderScopeKey,
+  authorOversizeKey,
+  isOrderFingerprint,
+  orderFingerprint,
+  holdAuthorOrder,
+  findAuthorOrder,
+  isAuthorOversize,
+  indexOfPackedId,
+  packIds,
+  packedCount,
+  slicePackedIds,
+} from '~/utils/authorOrder';
 import { evictAuthUserDocsForUsers, isAuthUserDocCacheEnabled } from '~/utils/eviction';
 import { withCodeEnvironmentReferences } from './codeEnvironment';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS } from './aclEntry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { releaseAgentFavorites } from '~/utils/favorites';
+import { holdFiles, holdScope } from './fileHolds';
 import { filterExistingSkillIds } from './skill';
 import logger from '~/config/winston';
 
@@ -266,6 +283,12 @@ interface AgentSortCursor {
    * Absent from a cursor a server without the catch-up issued, which then gets no catch-up.
    */
   readAt?: number;
+  /**
+   * `author` only: the fingerprint of the held order that served the page that issued the cursor.
+   * The next page resumes by position only in an order with this fingerprint. Absent from a
+   * cursor the uncached pipeline issued, which resumes by the boundary's author key.
+   */
+  order?: string;
 }
 
 export type AgentSortCursorFailure = 'ordering-mismatch' | 'unreadable';
@@ -443,12 +466,15 @@ function decodeAgentSortCursor(
       Number.isSafeInteger(decoded.readAt)
         ? decoded.readAt
         : undefined;
+    const order =
+      sort === 'author' && isOrderFingerprint(decoded.order) ? decoded.order : undefined;
     return {
       kind: 'usable',
       cursor: {
         primary,
         secondary: decoded.secondary,
         ...(readAt === undefined ? {} : { readAt }),
+        ...(order === undefined ? {} : { order }),
       },
     };
   } catch {
@@ -527,6 +553,8 @@ function encodeAgentSortCursor(
   lastAgent: Record<string, unknown>,
   /** `popular`: when the issuing page started reading; see {@link AgentSortCursor.readAt}. */
   readAt?: number,
+  /** `author`: the held order that served the page; see {@link AgentSortCursor.order}. */
+  order?: string,
 ): string {
   const { field, valueType, version } = AGENT_SORT_CONFIG[sort];
   const rawValue = lastAgent[field];
@@ -563,7 +591,12 @@ function encodeAgentSortCursor(
   const secondary = String(lastAgent._id);
   if (version > 1) {
     return Buffer.from(
-      JSON.stringify({ sort, version, boundary: { primary, secondary } }),
+      JSON.stringify({
+        sort,
+        version,
+        boundary: { primary, secondary },
+        ...(order === undefined ? {} : { order }),
+      }),
     ).toString('base64');
   }
 
@@ -601,13 +634,45 @@ function requiresSkillsDisable(scope: unknown): boolean {
  * `code_interpreter` is excluded (it belongs to the Assistants API, not
  * `AgentToolResources`) to avoid emitting dead MongoDB clauses.
  */
-const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [
+export const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [
   EToolResources.execute_code,
   EToolResources.file_search,
   EToolResources.image_edit,
   EToolResources.context,
   EToolResources.ocr,
 ];
+
+/**
+ * Every file id an agent document, or an update to one, puts in its tool resources: a whole
+ * `tool_resources` value, a `$set` of one, and an `$addToSet` or `$push` of a single id or an
+ * `$each` list, each also by dotted path.
+ */
+export function toolResourceFileIds(update: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') ids.push(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (value != null && typeof value === 'object' && '$each' in value) {
+      collect((value as { $each: unknown }).$each);
+    }
+  };
+  const scan = (fields: unknown): void => {
+    if (fields == null || typeof fields !== 'object') return;
+    for (const [path, value] of Object.entries(fields)) {
+      if (path === 'tool_resources') {
+        for (const key of TOOL_RESOURCE_KEYS) {
+          collect((value as AgentToolResources | null | undefined)?.[key]?.file_ids);
+        }
+      } else if (/^tool_resources\.[^.]+\.file_ids$/.test(path)) {
+        collect(value);
+      } else if (/^tool_resources\.[^.]+$/.test(path)) {
+        collect((value as { file_ids?: unknown } | null | undefined)?.file_ids);
+      }
+    }
+  };
+  for (const fields of [update, update.$set, update.$addToSet, update.$push]) scan(fields);
+  return ids;
+}
 
 /** Graphs read per cleanup pass; bounds application memory the way the server-side update did. */
 export const EDGE_CLEANUP_BATCH = 200;
@@ -771,6 +836,11 @@ export interface AgentDeps {
   isExternalSkillId?: (id: string) => boolean;
   /** Returns a cache store for the given key, so favorite cleanup can evict cached auth users. */
   getCache?: (key: string) => CacheStore | undefined;
+  /** Bounds of the author-order cache; the defaults apply when omitted. */
+  authorOrder?: {
+    /** Most agents one scope's author order may hold before it is left uncached. */
+    maxIds?: number;
+  };
 }
 
 /** Plain projection used to discover runnable agent graphs without exposing Mongoose. */
@@ -1398,6 +1468,15 @@ export function createAgentMethods(
         extractMCPServerNames(agentData.tools as string[] | undefined),
     };
 
+    /** An agent keeps what its tool resources reference for as long as it lives. */
+    if (agentData.author != null) {
+      await holdFiles(
+        mongoose,
+        toolResourceFileIds(agentData),
+        holdScope(String(agentData.author)),
+        {},
+      );
+    }
     return await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(agentData),
@@ -1851,6 +1930,14 @@ export function createAgentMethods(
             : { $or: [{ mcpServerNames: [] }, { mcpServerNames: null }] },
         ],
       };
+    }
+    if (currentAgent?.author != null) {
+      await holdFiles(
+        mongoose,
+        toolResourceFileIds(updateData),
+        holdScope(String(currentAgent.author)),
+        {},
+      );
     }
     const updatedAgent = await withCodeEnvironmentReferences(
       mongoose,
@@ -2335,6 +2422,7 @@ export function createAgentMethods(
       projection.stateful_code_sessions = 1;
       projection.code_environment_id = 1;
       projection.code_workspace_id = 1;
+      projection.code_additional_workspace_ids = 1;
       projection.code_environment_ids = 1;
       projection.repositoryInstructions = 1;
       projection.agent_ids = 1;
@@ -2391,6 +2479,171 @@ export function createAgentMethods(
         return decoded.cursor;
       }
       throw new AgentSortCursorError(decoded.kind);
+    };
+
+    /**
+     * Pages an author-ordered walk from an order held for its length. The order is the agents in
+     * author order and nothing else: building it joins every accessible agent to its owner, so
+     * the first page of a walk builds it afresh and holds it, and the pages after it only read
+     * it, find the cursor's agent in it, and resolve authors for the one page they return.
+     *
+     * A cursor names the order that served its page by fingerprint, and a page resumes by position
+     * only in that order. A scope holds the few most recent distinct orders its walks built, so a
+     * walk keeps its own while another walk of the scope starts from changed data. Once its order
+     * has been pushed out, has expired, or never reached this process, the page is served by the
+     * pipeline that resumes by the cursor's author key, as every walk was before orders were held.
+     * A page never resumes by position in an order its cursor did not come from, because the
+     * agent at that position may since have moved.
+     *
+     * The cache is an accelerator and never the authority. A missing, unreadable or failing
+     * store, an order too large to hold, a filter that cannot be keyed, a cursor that names an
+     * order that is not held, and a cursor whose agent is no longer in its order all return
+     * `null`, and the caller runs the pipeline that resolves everything from the database.
+     *
+     * Staleness is limited to the walk: while its order is held, a rename or an ownership transfer
+     * after the first page does not move an agent within the walk under way, and the next walk
+     * starts from fresh data. The agents come back through the same filter on every page, so one
+     * deleted or no longer matching since is left out, and the key names the viewer's accessible
+     * ids, so a change in access starts a new order rather than reusing the old one.
+     */
+    const listFromCachedAuthorOrder = async (
+      stages: PipelineStage[],
+      cursor: AgentSortCursor | null,
+    ): Promise<ReturnType<typeof buildEnvelope> | null> => {
+      const store = deps.getCache?.(CacheKeys.AGENT_AUTHOR_ORDER);
+      if (store == null || !isPaginated || !normalizedLimit) {
+        return null;
+      }
+      const named = cursor?.order;
+      if (cursor != null && named === undefined) {
+        /* The page that issued this cursor was not served from a held order, so there is none
+           to resume in; the cursor's author key says where it was. */
+        return null;
+      }
+      const scope = authorOrderScopeKey({
+        tenantId,
+        query: baseQuery,
+        version: AGENT_SORT_CONFIG.author.version,
+      });
+      if (scope === undefined) {
+        return null;
+      }
+      const maxIds = deps.authorOrder?.maxIds ?? AUTHOR_ORDER_MAX_IDS;
+
+      const readRecord = async (key: string): Promise<unknown> => {
+        try {
+          return await store.get(key);
+        } catch (error) {
+          logger.warn('[getListAgentsByAccess] Author order cache read failed', error);
+          return undefined;
+        }
+      };
+      const writeRecord = async (
+        key: string,
+        record: AuthorOrderRecord | AuthorOversizeRecord,
+      ): Promise<void> => {
+        try {
+          await store.set(key, record);
+        } catch (error) {
+          logger.warn('[getListAgentsByAccess] Author order cache write failed', error);
+        }
+      };
+      /** `null` when the scope holds more agents than an order may. */
+      const buildOrder = async (): Promise<string | null> => {
+        const rows = (await Agent.aggregate([
+          { $match: baseQuery },
+          ...stages,
+          { $project: { _id: 1, authorSortKey: 1 } },
+          { $sort: { authorSortKey: 1, _id: 1 } },
+          { $limit: maxIds + 1 },
+        ])) as Array<{ _id: Types.ObjectId }>;
+        return rows.length > maxIds ? null : packIds(rows.map((row) => String(row._id)));
+      };
+
+      /* A walk's first page always starts from the database and holds what it builds; a later
+         page reads the order its cursor names, and never builds one to resume in. */
+      let order: string;
+      let fingerprint: string;
+      if (named === undefined) {
+        if (isAuthorOversize(await readRecord(authorOversizeKey(scope)))) {
+          /* A scope this size is not retried until the mark expires, rather than at every walk. */
+          return null;
+        }
+        const built = await buildOrder();
+        if (built == null) {
+          await writeRecord(authorOversizeKey(scope), { v: 1, oversize: true });
+          return null;
+        }
+        order = built;
+        fingerprint = orderFingerprint(built);
+        /* The orders other walks of this scope are still reading stay beside the new one. */
+        await writeRecord(
+          scope,
+          holdAuthorOrder(await readRecord(scope), { id: fingerprint, ids: built }),
+        );
+      } else {
+        const held = findAuthorOrder(await readRecord(scope), named);
+        if (held == null) {
+          return null;
+        }
+        order = held;
+        fingerprint = named;
+      }
+      const boundaryAt =
+        cursor == null ? -1 : indexOfPackedId(order, cursor.secondary.toLowerCase());
+      if (cursor != null && boundaryAt < 0) {
+        /* The cursor's agent has left the order's scope since the page that named it, so there
+           is no place to resume from; the cursor's own key says where it was. */
+        return null;
+      }
+
+      /* A window can come back empty when everything in it was deleted or stopped matching
+         since the order was built, so the walk moves on to the next one rather than ending. */
+      let offset = cursor == null ? 0 : boundaryAt + 1;
+      for (let attempt = 0; attempt < 5 && offset < packedCount(order); attempt++) {
+        const window = slicePackedIds(order, offset, offset + normalizedLimit + 1);
+        const hasMore = window.length > normalizedLimit;
+        const pageIds = window.slice(0, normalizedLimit);
+        const found = (await Agent.aggregate([
+          {
+            $match: {
+              $and: [
+                baseQuery,
+                { _id: { $in: pageIds.map((id) => new mongoose.Types.ObjectId(id)) } },
+              ],
+            },
+          },
+          ...stages,
+          {
+            $project: {
+              ...projection,
+              authorDisplayName: 1,
+              authorSortKey: 1,
+              owner_contact: 1,
+            },
+          },
+        ])) as Array<Record<string, unknown>>;
+        const byId = new Map(found.map((agent) => [String(agent._id), agent]));
+        const rows = pageIds
+          .map((id) => byId.get(id))
+          .filter((agent): agent is Record<string, unknown> => agent != null);
+        if (rows.length === 0) {
+          offset += normalizedLimit;
+          continue;
+        }
+        const data = rows.map((agent) => {
+          if (agent.owner_contact == null) {
+            delete agent.owner_contact;
+          }
+          agent[AGENT_OWNER_CONTACT_RESOLVED_FIELD] = true;
+          return finalizeAgent(agent);
+        });
+        const nextCursor = hasMore
+          ? encodeAgentSortCursor(sort, rows[rows.length - 1], undefined, fingerprint)
+          : null;
+        return buildEnvelope(data, hasMore, nextCursor);
+      }
+      return offset >= packedCount(order) ? buildEnvelope([], false, null) : null;
     };
 
     /* A stored count is only a ranking once every agent in scope has a sound one. An agent
@@ -2570,13 +2823,14 @@ export function createAgentMethods(
     }
 
     if (sort === 'author') {
-      const pipeline: PipelineStage[] = [{ $match: baseQuery }];
+      /* The joins and the computed author key, applied after `$match: baseQuery`. */
+      const stages: PipelineStage[] = [];
       /* Resolve the same owner contact used by the agent card before sorting. The join
          matches on `resourceId` alone because a compound `localField` is not a thing, so
          the resource type is asserted in the filter below: `AGENT` and `REMOTE_AGENT`
          entries share an agent's `_id`, and `attachOwnerContacts` counts only the
          `AGENT` ones as ownership. */
-      pipeline.push({
+      stages.push({
         $lookup: {
           from: 'aclentries',
           localField: '_id',
@@ -2587,7 +2841,7 @@ export function createAgentMethods(
           as: '_ownerAclEntries',
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           _ownerAclEntries: {
             $filter: {
@@ -2600,7 +2854,7 @@ export function createAgentMethods(
           },
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           _ownerId: {
             $let: {
@@ -2640,7 +2894,7 @@ export function createAgentMethods(
           },
         },
       });
-      pipeline.push({
+      stages.push({
         $lookup: {
           from: 'users',
           localField: '_ownerId',
@@ -2650,7 +2904,7 @@ export function createAgentMethods(
           as: '_ownerUser',
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           _ownerUser: {
             $filter: {
@@ -2663,7 +2917,7 @@ export function createAgentMethods(
           },
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           /* Trimmed once so the sort key and the owner contact below read exactly the
            * same values. Every operand is checked for BSON string type first because
@@ -2679,7 +2933,7 @@ export function createAgentMethods(
           _hasOwnerUser: { $gt: [{ $size: { $ifNull: ['$_ownerUser', []] } }, 0] },
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           authorDisplayName: {
             $switch: {
@@ -2734,15 +2988,22 @@ export function createAgentMethods(
           },
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           authorSortKey: { $toLower: '$authorDisplayName' },
         },
       });
 
+      const decodedCursor = readCursor();
+
+      const cached = await listFromCachedAuthorOrder(stages, decodedCursor);
+      if (cached != null) {
+        return cached;
+      }
+
+      const pipeline: PipelineStage[] = [{ $match: baseQuery }, ...stages];
       // Applied after the `$addFields` above, since it compares against the computed
       // sort key rather than a stored field.
-      const decodedCursor = readCursor();
       if (decodedCursor) {
         pipeline.push({
           $match: buildAgentSortCursorCondition(
@@ -3023,6 +3284,7 @@ export function createAgentMethods(
       'sdk_runtime',
       'code_environment_id',
       'code_workspace_id',
+      'code_additional_workspace_ids',
       'code_environment_ids',
       'repositoryInstructions',
       'git_identity',
@@ -3039,6 +3301,12 @@ export function createAgentMethods(
       Object.keys(unsetOnRestore).length > 0
         ? { $set: revertToVersion, $unset: unsetOnRestore }
         : { $set: revertToVersion };
+    await holdFiles(
+      mongoose,
+      toolResourceFileIds(revertToVersion),
+      holdScope(String(agent.author)),
+      {},
+    );
     const revertedAgent = await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(revertToVersion),

@@ -1,3 +1,4 @@
+import { ChatProjectError } from '@librechat/data-schemas';
 import { MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH } from 'librechat-data-provider';
 import type { Response } from 'express';
 import { createProjectHandlers } from './handlers';
@@ -47,6 +48,82 @@ function setup(overrides: Partial<Parameters<typeof createProjectHandlers>[0]> =
 }
 
 describe('ChatProject handlers', () => {
+  it.each([
+    ['Project files are turned off', 403, 'CHAT_PROJECT_FILES_OFF'],
+    ['Project file too large', 400, 'CHAT_PROJECT_FILE_TOO_LARGE'],
+    ['Project file type not allowed', 400, 'CHAT_PROJECT_FILE_TYPE'],
+    ['Project storage limit reached', 409, 'CHAT_PROJECT_STORAGE_LIMIT'],
+  ] as const)('maps the attach refusal "%s" to %i %s', async (message, status, code) => {
+    const { handlers } = setup({
+      addChatProjectFile: jest.fn().mockRejectedValue(new ChatProjectError(code, message)),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(request({ params: { projectId }, body: { file_id: 'f' } }), res);
+
+    expect(result.statusCode).toBe(status);
+    expect(result.body).toEqual({ error: message, code });
+  });
+
+  it('answers 500 for an attach failure that is not a typed refusal', async () => {
+    const { handlers } = setup({
+      addChatProjectFile: jest.fn().mockRejectedValue(new Error('Project files are turned off')),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(request({ params: { projectId }, body: { file_id: 'f' } }), res);
+    expect(result.statusCode).toBe(500);
+  });
+
+  describe('turned-off fields and the project cap', () => {
+    const off = { projects: { maxInstructionsLength: 0, maxDescriptionLength: 0 } };
+
+    it.each([
+      ['create', { name: 'P', instructions: 'Be terse.' }],
+      ['create', { name: 'P', description: 'About' }],
+      ['update', { instructions: 'Be terse.' }],
+      ['update', { description: 'About' }],
+    ])('refuses a turned-off field on %s', async (action, body) => {
+      const { handlers, deps } = setup();
+      const { res, result } = response();
+      const req = request({ body, config: off, params: { projectId } });
+      await (action === 'create'
+        ? handlers.createProject(req, res)
+        : handlers.updateProject(req, res));
+
+      expect(result.statusCode).toBe(400);
+      expect(String((result.body as { error: string }).error)).toMatch(/turned off/);
+      expect(deps.createChatProject).not.toHaveBeenCalled();
+      expect(deps.updateChatProject).not.toHaveBeenCalled();
+    });
+
+    it('still accepts clearing a turned-off field', async () => {
+      const { handlers, deps } = setup();
+      const { res, result } = response();
+      await handlers.updateProject(
+        request({
+          body: { instructions: '', description: '' },
+          config: off,
+          params: { projectId },
+        }),
+        res,
+      );
+      expect(result.statusCode).toBe(200);
+      expect(deps.updateChatProject).toHaveBeenCalled();
+    });
+
+    it('answers 409 with a stable code when the user is at the cap', async () => {
+      const { handlers } = setup({
+        createChatProject: jest
+          .fn()
+          .mockRejectedValue(new ChatProjectError('CHAT_PROJECT_LIMIT', 'Project limit reached')),
+      });
+      const { res, result } = response();
+      await handlers.createProject(request({ body: { name: 'P' } }), res);
+
+      expect(result.statusCode).toBe(409);
+      expect(result.body).toEqual({ error: 'Project limit reached', code: 'CHAT_PROJECT_LIMIT' });
+    });
+  });
+
   it.each([
     ['non-string', 42],
     ['oversized', 'x'.repeat(MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH + 1)],

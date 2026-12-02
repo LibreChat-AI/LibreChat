@@ -1,8 +1,9 @@
 /**
  * @jest-environment jsdom
  */
-import { EModelEndpoint } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { coveredByCompaction, EModelEndpoint } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { MessageAudioProps, MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
@@ -42,6 +43,7 @@ function renderButtons(
   isSubmitting = false,
   readOnly = false,
   message = answer,
+  displayed: typeof conversation & { messageDeletionLocked?: boolean } = conversation,
 ) {
   const chat = { index: 0, isSubmitting, readOnly } as ChatContract;
   return render(
@@ -52,7 +54,7 @@ function renderButtons(
           isLast={true}
           isEditing={false}
           message={message}
-          conversation={conversation}
+          conversation={displayed}
           enterEdit={jest.fn()}
           regenerate={jest.fn()}
           handleContinue={jest.fn()}
@@ -65,99 +67,159 @@ function renderButtons(
   );
 }
 
-const saved = (feedback: Record<string, string>) =>
-  ({ ...answer, feedback }) as unknown as TMessage;
-
-function renderFeedback(message = answer) {
-  const handleFeedback = jest.fn();
-  const chat = { index: 0, isSubmitting: false, readOnly: false } as ChatContract;
-  render(
-    <ChatContext.Provider value={chat}>
-      <MessagesHostProvider host={createMessagesHost()}>
-        <HoverButtons
-          index={0}
-          isLast={true}
-          isEditing={false}
-          message={message}
-          conversation={conversation}
-          enterEdit={jest.fn()}
-          regenerate={jest.fn()}
-          handleContinue={jest.fn()}
-          copyToClipboard={jest.fn()}
-          getCanCopy={() => true}
-          latestMessageId={answer.messageId}
-          handleFeedback={handleFeedback}
-        />
-      </MessagesHostProvider>
-    </ChatContext.Provider>,
-  );
-  return handleFeedback;
-}
+const openOptions = () => fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+const deleteItem = () => {
+  openOptions();
+  return screen.getByRole('menuitem', { name: 'Delete message' });
+};
 
 describe('HoverButtons', () => {
-  it('asks for a comment when a thumbs up is other feedback', async () => {
-    const handleFeedback = renderFeedback();
-    fireEvent.click(screen.getByRole('button', { name: 'Love this' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Other feedback' }));
-    const comment = await screen.findByPlaceholderText(
-      'Please provide any additional feedback here',
-    );
-    fireEvent.change(comment, { target: { value: 'Saved me an hour' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  it('disables a summarized ancestor but allows a later turn on the path', () => {
+    const checkpoint = { ...answer, summary: 'Saved context' };
+    const later = { ...question, parentMessageId: answer.messageId, messageId: 'later' };
+    const rows = [question, checkpoint, later];
+    const options = {
+      renderDeleteDialog: jest.fn(() => null),
+      useIsCompactionCovered: (_conversation: string | null | undefined, id: string) =>
+        coveredByCompaction(rows).has(id),
+    };
+    const { unmount } = renderButtons(options, false, false, question);
+    const locked = deleteItem();
+    expect(locked).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(locked);
+    expect(options.renderDeleteDialog).not.toHaveBeenCalled();
+    unmount();
+    renderButtons(options, false, false, later);
+    fireEvent.click(deleteItem());
+    expect(options.renderDeleteDialog).toHaveBeenCalled();
+  });
 
-    expect(handleFeedback).toHaveBeenLastCalledWith({
-      feedback: expect.objectContaining({
-        rating: 'thumbsUp',
-        text: 'Saved me an hour',
-        tag: expect.objectContaining({ key: 'other_feedback' }),
-      }),
+  it('disables a mounted toolbar when a saved summary arrives', () => {
+    let update: (rows: TMessage[]) => void;
+    renderButtons(
+      {
+        renderDeleteDialog: () => <div role="dialog" />,
+        useIsCompactionCovered: (_conversation, id) => {
+          const [rows, setRows] = useState([question, answer]);
+          update = setRows;
+          return coveredByCompaction(rows).has(id);
+        },
+      },
+      false,
+      false,
+      question,
+    );
+    const action = deleteItem();
+    fireEvent.click(action);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    const checkpoint = { ...answer, hasCheckpointSummary: true };
+    act(() => update([question, checkpoint]));
+    expect(deleteItem()).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('draws Delete message as a plain menu row in the destructive ink, without a tooltip', () => {
+    renderButtons({ renderDeleteDialog: () => null });
+    const remove = deleteItem();
+    expect(remove).toHaveClass('text-text-destructive');
+    expect(remove.className).not.toMatch(/bg-surface-destructive|destructive-soft/);
+    fireEvent.mouseEnter(remove);
+    fireEvent.focus(remove);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('opens the host confirmation only after an explicit click', () => {
+    const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
+    renderButtons({ renderDeleteDialog });
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    fireEvent.click(deleteItem());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(renderDeleteDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: answer.messageId, conversation }),
+    );
+  });
+
+  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
+    'explains why deletion is unavailable on %s',
+    (endpoint) => {
+      const renderDeleteDialog = jest.fn(() => null);
+      renderButtons({ renderDeleteDialog }, false, false, answer, { ...conversation, endpoint });
+      const action = deleteItem();
+      expect(action).toHaveAttribute('aria-disabled', 'true');
+      expect(action).toHaveAttribute(
+        'aria-description',
+        'Individual messages cannot be deleted in Assistants conversations.',
+      );
+      fireEvent.click(action);
+      expect(renderDeleteDialog).not.toHaveBeenCalled();
+    },
+  );
+
+  it('exposes the server-provided durable-history lock without exposing private state', () => {
+    const renderDeleteDialog = jest.fn(() => null);
+    renderButtons({ renderDeleteDialog }, false, false, answer, {
+      ...conversation,
+      messageDeletionLocked: true,
     });
+    const action = deleteItem();
+    expect(action).toHaveAttribute('aria-disabled', 'true');
+    expect(action).toHaveAttribute('aria-description');
+    fireEvent.click(action);
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
   });
 
-  it('reopens the comment of a saved thumbs up instead of removing it', async () => {
-    const handleFeedback = renderFeedback(
-      saved({ rating: 'thumbsUp', tag: 'other_feedback', text: 'Kept' }),
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Love this' }));
-
-    expect(await screen.findByDisplayValue('Kept')).toBeInTheDocument();
-    expect(handleFeedback).not.toHaveBeenCalled();
-  });
-
-  it('keeps the category of saved feedback when its comment is edited after a reload', async () => {
-    const handleFeedback = renderFeedback(
-      saved({ rating: 'thumbsDown', tag: 'other', text: 'First' }),
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Needs improvement' }));
-    fireEvent.change(await screen.findByDisplayValue('First'), { target: { value: 'Edited' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-
-    expect(handleFeedback).toHaveBeenLastCalledWith({
-      feedback: expect.objectContaining({
-        rating: 'thumbsDown',
-        text: 'Edited',
-        tag: expect.objectContaining({ key: 'other' }),
-      }),
-    });
-  });
-
-  it('still removes a saved thumbs up without a comment', () => {
-    const handleFeedback = renderFeedback(saved({ rating: 'thumbsUp', tag: 'accurate_reliable' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Love this' }));
-
-    expect(handleFeedback).toHaveBeenCalledTimes(1);
-    expect(handleFeedback.mock.calls[0][0].feedback).toBeUndefined();
-  });
-
+  it.each([
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+  ])(
+    'withholds deletion while submitting=%s, readOnly=%s, queued=%s',
+    (sending, readOnly, queued) => {
+      renderButtons(
+        { renderDeleteDialog: () => null, useHasPendingTurn: () => queued },
+        sending,
+        readOnly,
+      );
+      const options = screen.queryByRole('button', { name: 'More options' });
+      if (options) fireEvent.click(options);
+      expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
+    },
+  );
   it.each([false, true])('offers usage for a response, streaming=%s', (streaming) => {
-    const renderMessageUsage = jest.fn(() => <span>Usage details</span>);
+    const renderMessageUsage = jest.fn(
+      ({ children }: { children?: React.ReactNode }) => children ?? <span>Usage details</span>,
+    );
     renderButtons({ renderMessageUsage }, streaming);
+    openOptions();
     expect(renderMessageUsage).toHaveBeenCalledWith({
       message: answer,
       conversationId: 'convo-1',
       isLast: true,
     });
     expect(screen.getByText('Usage details')).toBeInTheDocument();
+  });
+
+  it('omits an empty menu when the host cannot fork and has no usage', () => {
+    renderButtons(
+      { useForkConversation: () => null, renderMessageUsage: () => null },
+      false,
+      false,
+      question,
+    );
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+  });
+
+  it('shows only usage when it is the sole action during streaming', () => {
+    renderButtons(
+      {
+        useForkConversation: () => null,
+        renderMessageUsage: ({ children }) => children ?? <span>Turn details</span>,
+      },
+      true,
+    );
+    openOptions();
+    expect(screen.getByText('Turn details')).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
   });
 
   it('does not offer provider usage on a user message', () => {

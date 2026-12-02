@@ -51,6 +51,7 @@ const {
   isContentTraversalLimitError,
   prependContentTraversalFragments,
   assertModelBoundContent,
+  collectModelBoundAgentFiles,
   reportLocatorTraversalFailure,
   hasModelBoundContentProtection,
   createApiModelCallbacks,
@@ -101,6 +102,7 @@ const {
   waitForAgentExecutionWrites,
   resolveToolRoleGrants,
   resolveApiConversationProject,
+  projectsAccessFor,
   resolveAdmittedCodeEnvironmentDecision,
   createTerminalRunErrorObserver,
   announceReply,
@@ -245,39 +247,6 @@ function createToolLoader({
  */
 function convertToInternalMessages(input) {
   return convertInputToMessages(input);
-}
-
-/**
- * Collect file-derived context exactly as it will be exposed to the model.
- * Dynamic tool context uses the same synthesis as packages/api/src/agents/run.ts.
- * @param {Array} agents
- * @returns {Array}
- */
-function collectModelBoundAgentFiles(agents) {
-  const files = [];
-  const seenFiles = new Set();
-  for (const agent of agents) {
-    for (const attachment of [
-      ...(agent?.attachments ?? []),
-      ...(agent?.requestAttachments ?? []),
-      ...(agent?.agentContextAttachments ?? []),
-    ]) {
-      if (attachment == null || seenFiles.has(attachment)) {
-        continue;
-      }
-      seenFiles.add(attachment);
-      files.push(attachment);
-    }
-
-    const dynamicToolInstructions = Object.values(agent?.dynamicToolContextMap ?? {})
-      .filter((value) => typeof value === 'string' && value !== '')
-      .join('\n')
-      .trim();
-    if (dynamicToolInstructions !== '') {
-      files.push({ content: dynamicToolInstructions });
-    }
-  }
-  return files;
 }
 
 function extractResponseRequestContent(request, messageFragments) {
@@ -541,6 +510,8 @@ const executeResponse = async (envelope, { req, res }) => {
             getConvo: db.getConvo,
             getChatProject: db.getChatProject,
             getProjectFiles: db.getProjectFiles,
+            canUseProjects: projectsAccessFor(principal, db),
+            projectsConfig: req.config?.projects,
             logger,
             logPrefix: '[Responses API]',
           },

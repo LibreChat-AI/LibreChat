@@ -65,6 +65,9 @@ export interface GenerationJobMetadata {
   isTemporary?: boolean;
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
+  messageHistoryRevision?: string;
+  /** Exact prompt-time anchor of the originating turn, retained across a HITL pause. */
+  conversationCreatedAt?: string;
   /** Exact durable delivery whose accepted continuation created this generation. */
   agentEventDeliveryKey?: string;
   /** Original actor invocation when the current mailbox delivery is an internal completion. */
@@ -117,6 +120,11 @@ export interface GenerationJobMetadata {
    */
   discoveredTools?: string[];
   authoredSkills?: AuthoredSkillBinding[];
+  /**
+   * Skills the paused turn's branch had invoked before it, by name. A resume primes their
+   * files again (with the paused turn's own) without reading the conversation.
+   */
+  invokedSkills?: string[];
   /** Bounded collector state for continuing a phase across HITL resume. */
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */

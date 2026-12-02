@@ -7,10 +7,10 @@ import { Constants, QueryKeys } from 'librechat-data-provider';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   ChevronDown,
-  ChevronRight,
   Ellipsis,
   Folder,
   FolderPlus,
+  FolderOpen,
   Folders,
   Pencil,
   Trash2,
@@ -40,11 +40,13 @@ import {
   useConversationsInfiniteQuery,
 } from '~/data-provider';
 import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
+import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
-import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { Collapse } from '~/components/ui';
 import Convo from './Convo';
 import store from '~/store';
@@ -54,7 +56,7 @@ const INLINE_CHAT_LIMIT = 8;
 /** `cn` is what resolves the base utilities this variant overrides. */
 const iconButtonClassName = cn(
   buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
-  'shrink-0',
+  'shrink-0 no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100',
 );
 
 const noop = () => {};
@@ -187,6 +189,7 @@ const ProjectItem = memo(
   function ProjectItem({ project, toggleNav, defaultExpanded, isActive }: ProjectItemProps) {
     const localize = useLocalize();
     const navigate = useNavigate();
+    const askBeforeLeaving = useAskBeforeLeaving();
     const location = useLocation();
     const [searchParams, setSearchParams] = useSearchParams();
     const queryClient = useQueryClient();
@@ -271,9 +274,11 @@ const ProjectItem = memo(
     dropRef(projectRowRef);
 
     const openProject = useCallback(() => {
-      navigate(`/projects/${project._id}`);
-      toggleNav();
-    }, [navigate, project._id, toggleNav]);
+      askBeforeLeaving(() => {
+        navigate(`/projects/${project._id}`);
+        toggleNav();
+      });
+    }, [askBeforeLeaving, navigate, project._id, toggleNav]);
 
     const startChat = useCallback(
       (event: MouseEvent<HTMLAnchorElement>) => {
@@ -281,22 +286,25 @@ const ProjectItem = memo(
           return;
         }
         event.preventDefault();
-        clearMessagesCache(queryClient, conversationId);
-        queryClient.invalidateQueries([QueryKeys.messages]);
-        /** `navigate()` defers search-param updates; ChatRoute then sees a
-         *  project-scoped draft against an unscoped `/c/new` and wipes it.
-         *  Commit `?projectId` in the same turn, the same way the landing chip does. */
-        if (location.pathname === `/c/${Constants.NEW_CONVO}`) {
-          const nextParams = new URLSearchParams(searchParams);
-          nextParams.set('projectId', project._id);
-          setSearchParams(nextParams, { replace: true, flushSync: true });
-        } else {
-          navigate(projectChatPath);
-        }
-        newConversation({ template: { chatProjectId: project._id } });
-        toggleNav();
+        askBeforeLeaving(() => {
+          clearMessagesCache(queryClient, conversationId);
+          queryClient.invalidateQueries([QueryKeys.messages]);
+          /** `navigate()` defers search-param updates; ChatRoute then sees a
+           *  project-scoped draft against an unscoped `/c/new` and wipes it.
+           *  Commit `?projectId` in the same turn, the same way the landing chip does. */
+          if (location.pathname === `/c/${Constants.NEW_CONVO}`) {
+            const nextParams = new URLSearchParams(searchParams);
+            nextParams.set('projectId', project._id);
+            setSearchParams(nextParams, { replace: true, flushSync: true });
+          } else {
+            navigate(projectChatPath);
+          }
+          newConversation({ template: { chatProjectId: project._id } });
+          toggleNav();
+        });
       },
       [
+        askBeforeLeaving,
         conversationId,
         location.pathname,
         navigate,
@@ -314,13 +322,13 @@ const ProjectItem = memo(
       () => [
         {
           id: `${menuId}-open`,
-          label: localize('com_ui_open_project'),
+          label: localize('com_ui_open'),
           icon: <Folder className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: openProject,
         },
         {
           id: `${menuId}-rename`,
-          label: localize('com_ui_edit_project'),
+          label: localize('com_ui_edit'),
           icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: () => {
             const input = workspaceNameInput(project._id);
@@ -381,14 +389,9 @@ const ProjectItem = memo(
             aria-label={project.name}
             className="focus-visible:ring-text-primary flex w-full max-w-full min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 ps-1.5 pe-16 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           >
-            <ChevronRight
-              className={cn(
-                'text-text-tertiary h-3.5 w-3.5 shrink-0 transition-transform duration-200 rtl:-scale-x-100',
-                expanded && 'rotate-90 rtl:-rotate-90',
-              )}
-              aria-hidden="true"
-            />
-            <Folder className="text-text-secondary h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="text-text-secondary size-4 shrink-0" aria-hidden="true">
+              <SidebarIcon icon={expanded ? FolderOpen : Folder} className="size-4" />
+            </span>
             <span className="max-w-full min-w-0 truncate wrap-anywhere">{project.name}</span>
           </button>
           <div
@@ -397,21 +400,9 @@ const ProjectItem = memo(
                menu. Each control reveals itself. */
             className="absolute inset-e-1 top-1/2 flex -translate-y-1/2 items-center gap-1"
           >
-            <TooltipAnchor
-              description={localize('com_ui_new_chat_in_project', { name: project.name })}
-              render={
-                <a
-                  href={projectChatPath}
-                  aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
-                  className={rowActionClasses({ visible: isMenuOpen })}
-                  onClick={startChat}
-                >
-                  <NewChatIcon className="h-4 w-4" />
-                </a>
-              }
-            />
             {reached ? (
               <DropdownPopup
+                data-icon-motion="off"
                 portal={true}
                 focusLoop={true}
                 unmountOnHide={true}
@@ -433,7 +424,7 @@ const ProjectItem = memo(
                 items={menuItems}
               />
             ) : (
-              /* Touch has no hover, and Shift+Tab lands here first: hand what it is asked to the trigger. */
+              /* Touch has no hover, and keyboard focus can land here first: hand what it is asked to the trigger. */
               <button
                 ref={placeholder}
                 type="button"
@@ -457,6 +448,21 @@ const ProjectItem = memo(
                 <Ellipsis className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
+            <TooltipAnchor
+              description={localize('com_ui_new_chat_in_project', { name: project.name })}
+              render={
+                <a
+                  href={projectChatPath}
+                  aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
+                  className={rowActionClasses({ visible: isMenuOpen })}
+                  onClick={startChat}
+                >
+                  <span className="text-text-primary flex" aria-hidden="true">
+                    <SidebarIcon icon={NewChatIcon} className="h-4 w-4" enabled={false} />
+                  </span>
+                </a>
+              }
+            />
           </div>
         </div>
         <Collapse open={expanded}>
@@ -505,9 +511,11 @@ interface ProjectsSectionProps {
 const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) => {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const askBeforeLeaving = useAskBeforeLeaving();
   const location = useLocation();
   const [isExpanded, setIsExpanded] = useLocalStorage('projectsSectionExpanded', true);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const { canCreate } = useProjectsAccess();
   const conversation = useRecoilValue(store.conversationByIndex(0));
   const conversationProjectId = conversation?.chatProjectId ?? null;
   /** A project workspace route wins so a leftover conversation scope cannot
@@ -524,9 +532,11 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const hasMore = (data?.pages[data.pages.length - 1]?.nextCursor ?? null) != null;
 
   const openProjects = useCallback(() => {
-    navigate('/projects');
-    toggleNav();
-  }, [navigate, toggleNav]);
+    askBeforeLeaving(() => {
+      navigate('/projects');
+      toggleNav();
+    });
+  }, [askBeforeLeaving, navigate, toggleNav]);
 
   const renderProjectsBody = () => {
     if (isLoading && projects.length === 0) {
@@ -534,6 +544,12 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
         <div className="flex justify-start py-2 ps-2">
           <Spinner tone="secondary" className="h-4 w-4" />
         </div>
+      );
+    }
+
+    if (projects.length === 0 && !canCreate) {
+      return (
+        <p className="text-text-secondary py-1.5 ps-2 text-sm">{localize('com_ui_no_projects')}</p>
       );
     }
 
@@ -549,7 +565,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           onClick={() => setIsCreateOpen(true)}
           className="flex w-full justify-start"
         >
-          <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <SidebarIcon icon={FolderPlus} className="h-4 w-4 shrink-0" />
           <span className="truncate">{localize('com_ui_new_project')}</span>
         </Button>
       );
@@ -588,7 +604,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   }
 
   return (
-    <div className="flex flex-col px-3 pt-3 text-sm">
+    <div className="group/section flex flex-col px-3 pt-3 text-sm">
       <div className="flex h-8 w-full items-center pe-1">
         <button
           type="button"
@@ -597,13 +613,16 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           aria-expanded={isExpanded}
         >
           <span className="truncate select-none">{localize('com_ui_projects')}</span>
-          <ChevronDown
+          {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
+          <span
+            aria-hidden="true"
             className={cn(
-              'h-3 w-3 shrink-0 transition-transform duration-200',
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
               isExpanded ? '' : '-rotate-90',
             )}
-            aria-hidden="true"
-          />
+          >
+            <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+          </span>
         </button>
         <TooltipAnchor
           description={localize('com_ui_all_projects')}
@@ -614,7 +633,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
               className={iconButtonClassName}
               onClick={openProjects}
             >
-              <Folders className="h-4 w-4" aria-hidden="true" />
+              <SidebarIcon icon={Folders} className="size-4" />
             </button>
           }
         />
@@ -625,14 +644,18 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
         <div className="pt-0.5">{renderProjectsBody()}</div>
       </Collapse>
 
-      <ProjectCreateDialog
-        open={isCreateOpen}
-        onOpenChange={setIsCreateOpen}
-        onCreated={(project) => {
-          navigate(`/projects/${project._id}`);
-          toggleNav();
-        }}
-      />
+      {canCreate && (
+        <ProjectCreateDialog
+          open={isCreateOpen}
+          onOpenChange={setIsCreateOpen}
+          onCreated={(project) =>
+            askBeforeLeaving(() => {
+              navigate(`/projects/${project._id}`);
+              toggleNav();
+            })
+          }
+        />
+      )}
     </div>
   );
 };

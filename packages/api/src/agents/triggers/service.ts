@@ -176,6 +176,11 @@ export interface AgentTriggerDeliveryPersistence {
   enqueueAgentTriggerDelivery: (
     input: PreparedAgentTriggerDelivery,
   ) => Promise<{ delivery: AgentTriggerStoredRecord; replayed: boolean }>;
+  joinAgentTriggerBatch?: (
+    input: PreparedAgentTriggerDelivery,
+  ) => Promise<
+    { joined: true; delivery: AgentTriggerStoredRecord; replayed: boolean } | { joined: false }
+  >;
   claimNextAgentTriggerDelivery: (
     input: Parameters<AgentTriggerDeliveryStore['claimNext']>[0] & {
       workerCapabilities?: string[];
@@ -249,6 +254,14 @@ export interface AgentTriggerService {
     envelope: unknown,
     options?: AgentTriggerEnqueueOptions,
   ) => Promise<AgentTriggerDeliveryReceipt>;
+  /**
+   * Puts a windowed delivery into the open batch at the tail of its lane, or nowhere: a
+   * delivery that finds no batch it may join is not queued, and `joined: false` says so.
+   */
+  join: (
+    envelope: unknown,
+    options: AgentTriggerEnqueueOptions,
+  ) => Promise<{ joined: false } | { joined: true; replayed: boolean; deliveryKey: string }>;
   getDelivery: (deliveryKey: string) => Promise<AgentTriggerStoredRecord | null>;
   getDeliveryStatus: (
     deliveryKey: string,
@@ -362,7 +375,7 @@ function publicReceiptStatus(
   if (status === 'batched' || status === 'capability_pending') {
     return 'pending';
   }
-  if (status === 'capability_staging') {
+  if (status === 'capability_staging' || status === 'joining') {
     return 'staging';
   }
   if (status === 'capability_dead') {
@@ -838,6 +851,23 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
         availableAt: effective?.availableAt ?? queued.delivery.availableAt,
         replayed: queued.replayed,
       };
+    },
+    join: async (envelope, options) => {
+      const methods = requireMethods();
+      // A store without join-only admission joins nothing: the caller routes the event as before.
+      if (methods.joinAgentTriggerBatch == null) return { joined: false };
+      const join = methods.joinAgentTriggerBatch;
+      const prepared = prepareAgentTriggerDelivery(envelope, options);
+      await requireActivePrincipal(String(prepared.user));
+      const result = await runAsSystem(async () =>
+        withMaintenanceRecovery(
+          () => join(prepared),
+          () => purgeRecoveryLoop?.wake(),
+        ),
+      );
+      return result.joined
+        ? { joined: true, replayed: result.replayed, deliveryKey: result.delivery.deliveryKey }
+        : { joined: false };
     },
     getDelivery: (deliveryKey) =>
       runAsSystem(async () => requireMethods().getAgentTriggerDelivery(deliveryKey)),

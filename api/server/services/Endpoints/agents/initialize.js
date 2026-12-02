@@ -8,6 +8,7 @@ const {
   createConcurrencyLimiter,
   loadSkillStates,
   resolveInitializationProjectContext,
+  projectsAccessFor,
   initializeAgent,
   primeInvokedSkillsForProfiles,
   createWorkspaceAttachmentPrimer,
@@ -57,12 +58,14 @@ const {
   initializeWithAuthority,
   retainScheduleMCPCompletion,
   scheduleExecution,
+  grantExecution,
   scheduleSubject,
   subscriptionSubject,
   keySubject,
   getMCPRequestContext,
   createSubagentCodeRouting,
   hasEntityEmbeddings,
+  isStableContextEnabled,
   AgentNotFoundError,
 } = require('@librechat/api');
 const {
@@ -625,6 +628,7 @@ const initializeClientWithProvider = async ({
       codeApiMaxRetryWaitMs: appConfig?.endpoints?.agents?.codeApiMaxRetryWaitMs,
       timeoutMs: appConfig?.endpoints?.agents?.workspaceAttachments?.timeoutMs,
       concurrency: appConfig?.endpoints?.agents?.workspaceAttachments?.concurrency,
+      uploadOrder: isStableContextEnabled(appConfig),
     },
   });
 
@@ -670,6 +674,8 @@ const initializeClientWithProvider = async ({
       getConvo: db.getConvo,
       getChatProject: db.getChatProject,
       getProjectFiles: db.getProjectFiles,
+      canUseProjects: projectsAccessFor(req.user, db),
+      projectsConfig: req.config?.projects,
     },
   );
 
@@ -705,6 +711,7 @@ const initializeClientWithProvider = async ({
       conversationId,
       requestedMode: runtimeRequestBody?.codeEnvironmentMode,
       requestedSelections: runtimeRequestBody?.codeWorkspaces,
+      defaultSelections: grantExecution(getMCPRequestContext(req, res))?.codeWorkspaces,
       readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
     });
   req.resolvedConversation = admittedConversation;

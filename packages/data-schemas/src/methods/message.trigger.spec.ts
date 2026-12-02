@@ -87,6 +87,27 @@ describe("a message's trigger detail", () => {
     expect(row?.trigger?.detail).not.toHaveProperty('more');
   });
 
+  it('keeps that the repository and number name an issue', async () => {
+    const issue = {
+      ...detail,
+      kind: 'issue' as const,
+      number: 57,
+      url: 'https://github.com/acme/widgets/issues/57',
+    };
+    await Message.create({
+      messageId: 'issue',
+      conversationId: 'convo-1',
+      user: 'user-1',
+      trigger: {
+        event: { type: 'github.issues.opened', occurredAt: '2025-11-24T16:00:00Z' },
+        subject: { kind: 'subscription', id: 'sub_1' },
+        detail: issue,
+      },
+    });
+    const row = await stored('issue');
+    expect(row?.trigger?.detail).toEqual(issue);
+  });
+
   it('refuses another event that names no type, time or account', async () => {
     for (const broken of [
       { occurredAt: '2025-11-24T16:01:00.000Z', actor: 'mona' },
@@ -105,5 +126,27 @@ describe("a message's trigger detail", () => {
         }),
       ).rejects.toThrow(/more/);
     }
+  });
+});
+
+describe("a message's trigger notice", () => {
+  it('keeps what a sender posted for an event about no item, and nothing else', async () => {
+    await Message.create({
+      messageId: 'posted',
+      conversationId: 'convo-1',
+      user: 'user-1',
+      trigger: {
+        event: { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00Z' },
+        subject: { kind: 'subscription', id: 'sub_1' },
+        notice: { kind: 'invoice.paid', text: '{"type":"invoice.paid"}', bytes: 23, extra: 'x' },
+      },
+    });
+    const row = await stored('posted');
+    expect(row?.trigger?.notice).toEqual({
+      kind: 'invoice.paid',
+      text: '{"type":"invoice.paid"}',
+      bytes: 23,
+    });
+    expect(row?.trigger).not.toHaveProperty('detail');
   });
 });

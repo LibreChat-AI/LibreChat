@@ -71,6 +71,34 @@ afterEach(() => {
   restoreAuthUserCacheEnv();
 });
 
+describe('provider name sync', () => {
+  it('syncs legacy names and preserves a later choice across concurrent identity writes', async () => {
+    const user = await User.create({ email: 'name@example.com', provider: 'saml' });
+    const id = String(user._id);
+    const profile = { username: 'login', name: 'Directory' };
+    expect((await methods.claimSamlIdentity(id, 'subject', profile))?.name).toBe('Directory');
+    await Promise.all([
+      methods.updateUser(id, { name: 'Chosen', nameUserSet: true }),
+      methods.updateProviderUser(id, { name: 'Old snapshot' }),
+    ]);
+    expect(
+      await methods.claimSamlIdentity(id, 'subject', { ...profile, username: 'new' }),
+    ).toMatchObject({ name: 'Chosen', username: 'new' });
+    const snapshot = await methods.findUser({ _id: id });
+    expect(snapshot?.nameUserSet).toBe(true);
+    const writes = jest.spyOn(User, 'findOneAndUpdate');
+    try {
+      expect(
+        await methods.updateProviderUser(id, { ...snapshot, name: 'Directory' }),
+      ).toMatchObject({ name: 'Chosen' });
+      expect(writes).toHaveBeenCalledTimes(1);
+    } finally {
+      writes.mockRestore();
+    }
+    expect(await methods.claimSamlIdentity(id, 'different', profile)).toBeNull();
+  });
+});
+
 describe('consumeBackupCode', () => {
   async function createRecoveryUser() {
     return User.create({
@@ -218,6 +246,34 @@ describe('User Methods - Database Tests', () => {
 
       expect(rows).toEqual([{ _id: owner._id, name: 'Ada Owner', username: 'ada' }]);
       expect(rows[0]).not.toHaveProperty('email');
+    });
+  });
+  describe('getUserNames', () => {
+    test('names users by name, else username, and leaves out ids that are not users', async () => {
+      const named = await User.create({
+        name: 'Ada Owner',
+        email: 'ada-names@example.com',
+        provider: 'local',
+      });
+      const bare = await User.create({
+        name: '',
+        username: 'bare',
+        email: 'bare@example.com',
+        provider: 'local',
+      });
+      const names = await methods.getUserNames([
+        named._id.toString(),
+        bare._id.toString(),
+        new mongoose.Types.ObjectId().toString(),
+        'not-an-id',
+      ]);
+      expect(names).toEqual(
+        new Map([
+          [named._id.toString(), 'Ada Owner'],
+          [bare._id.toString(), 'bare'],
+        ]),
+      );
+      expect(await methods.getUserNames([])).toEqual(new Map());
     });
   });
   describe('findUser', () => {

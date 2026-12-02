@@ -1,5 +1,7 @@
 import { useMemo } from 'react';
 import { Folder } from 'lucide-react';
+import { QueryKeys } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
 import type { TChatProject } from 'librechat-data-provider';
 import type { OptionWithIcon } from '~/common';
 import { useProjectsInfiniteQuery } from '~/data-provider';
@@ -13,16 +15,33 @@ const PROJECT_LIST_PARAMS = {
 } as const;
 
 function useLoadedProjects(enabled: boolean) {
-  const { data, fetchNextPage, isFetchingNextPage, isLoading } = useProjectsInfiniteQuery(
-    PROJECT_LIST_PARAMS,
-    { enabled },
-  );
+  const { data, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch } =
+    useProjectsInfiniteQuery(PROJECT_LIST_PARAMS, { enabled });
   const projects = useMemo<TChatProject[]>(
     () => data?.pages.flatMap((page) => page.projects) ?? [],
     [data?.pages],
   );
   const hasNextPage = data?.pages[data.pages.length - 1]?.nextCursor != null;
-  return { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading };
+  const queryClient = useQueryClient();
+  /** Asks again for what failed: the next page, or the pages already shown when it was a
+   *  refresh of them that failed. */
+  const retry = () => {
+    const meta: { fetchMore?: { direction?: string } } | undefined = queryClient.getQueryState([
+      QueryKeys.projects,
+      PROJECT_LIST_PARAMS,
+    ])?.fetchMeta;
+    void (meta?.fetchMore?.direction === 'forward' ? fetchNextPage() : refetch());
+  };
+  return {
+    projects,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoading,
+    isError,
+    refetch,
+    retry,
+  };
 }
 
 /**
@@ -53,11 +72,14 @@ export interface ChatProjectPicker {
   fetchNextPage: () => void;
   isFetchingNextPage: boolean;
   isLoading: boolean;
+  isError: boolean;
+  /** Asks again for the request that failed, a refresh or the next page. */
+  retry: () => void;
 }
 
 /** Picker-shaped projects for the schedule dialog's single combobox. */
 export function useChatProjectPicker(enabled = true): ChatProjectPicker {
-  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading } =
+  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError, retry } =
     useLoadedProjects(enabled);
 
   /** One pass builds both the option list and the name lookup the display value reads. */
@@ -75,5 +97,14 @@ export function useChatProjectPicker(enabled = true): ChatProjectPicker {
     return { items: options, namesById: names };
   }, [projects]);
 
-  return { items, namesById, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading };
+  return {
+    items,
+    namesById,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoading,
+    isError,
+    retry,
+  };
 }

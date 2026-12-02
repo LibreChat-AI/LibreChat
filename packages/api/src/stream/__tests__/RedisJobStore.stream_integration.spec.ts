@@ -639,6 +639,56 @@ describe('RedisJobStore Integration Tests', () => {
     },
   );
 
+  it('accepts and claims queued compaction atomically across replicas', async () => {
+    if (ioredisClient == null) return;
+    const { RedisJobStore } = await import('../implementations/RedisJobStore');
+    const owner = new RedisJobStore(ioredisClient);
+    const route = new RedisJobStore(ioredisClient);
+    const id = 'queued-compaction';
+    const providerExecutionId = 'owner-segment';
+    const { createdAt } = await owner.createJob(id, 'owner', id, undefined, {
+      providerExecutionId,
+    });
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'enable', providerExecutionId)).toBe(
+      true,
+    );
+    expect(
+      await route.updateQueuedCompaction(id, createdAt - 1, 'queue', providerExecutionId),
+    ).toBe(false);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
+      true,
+    );
+    await route.updateJob(id, { providerExecutionId: 'old-resume-worker' }, createdAt);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue', 'old-resume-worker')).toBe(
+      false,
+    );
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'claim', providerExecutionId)).toBe(
+      false,
+    );
+    await route.updateJob(id, { providerExecutionId }, createdAt);
+    const claims = await Promise.all([
+      owner.updateQueuedCompaction(id, createdAt, 'claim', providerExecutionId),
+      route.updateQueuedCompaction(id, createdAt, 'close', providerExecutionId),
+    ]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
+      true,
+    );
+    expect(await owner.updateQueuedCompaction(id, createdAt, 'claim', providerExecutionId)).toBe(
+      false,
+    );
+    const replacement = await owner.createJob(id, 'owner', id, undefined, { providerExecutionId });
+    expect(
+      await owner.updateQueuedCompaction(id, replacement.createdAt, 'enable', providerExecutionId),
+    ).toBe(true);
+    expect(
+      await owner.updateQueuedCompaction(id, replacement.createdAt, 'close', providerExecutionId),
+    ).toBe(false);
+    expect(
+      await route.updateQueuedCompaction(id, replacement.createdAt, 'queue', providerExecutionId),
+    ).toBe(false);
+  });
+
   describe('Job CRUD Operations', () => {
     test('should create and retrieve a job', async () => {
       if (!ioredisClient) {
@@ -2134,6 +2184,7 @@ describe('RedisJobStore Integration Tests', () => {
         authoredSkills: [
           { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
         ],
+        invokedSkills: ['earlier-skill'],
         userSubmittedPaths: ['/content/0/tool_call/args'],
         userSubmittedMessageFieldPaths: [{ path: '/content/0/tool_call/output', field: 'answer' }],
       });
@@ -2154,6 +2205,7 @@ describe('RedisJobStore Integration Tests', () => {
       expect(turn1?.agentEventLegacyTurnToken).toBe('legacy-hitl-token');
       expect(turn1?.discoveredTools).toEqual(['deep_tool']);
       expect(turn1?.authoredSkills).toHaveLength(1);
+      expect(turn1?.invokedSkills).toEqual(['earlier-skill']);
       expect(turn1?.userSubmittedPaths).toEqual(['/content/0/tool_call/args']);
       expect(turn1?.userSubmittedMessageFieldPaths).toEqual([
         { path: '/content/0/tool_call/output', field: 'answer' },
@@ -2175,6 +2227,8 @@ describe('RedisJobStore Integration Tests', () => {
       expect(turn2?.agentEventLegacyTurnToken).toBeUndefined();
       expect(turn2?.discoveredTools).toBeUndefined();
       expect(turn2?.authoredSkills).toBeUndefined();
+      /** A later turn's resume must not prime the skills of an earlier turn's branch. */
+      expect(turn2?.invokedSkills).toBeUndefined();
       expect(turn2?.userSubmittedPaths).toBeUndefined();
       expect(turn2?.userSubmittedMessageFieldPaths).toBeUndefined();
 

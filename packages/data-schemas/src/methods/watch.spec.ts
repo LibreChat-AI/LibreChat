@@ -1,9 +1,10 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { Model } from 'mongoose';
-import type { WatchDraft, Watches } from './watch';
+import type { WatchClaimDraft, WatchDraft, Watches } from './watch';
 import type { WatchRecord } from '~/models/watch';
 import { WATCH_LABEL_MAX_LENGTH, WATCH_URL_MAX_LENGTH } from '~/models/watch';
+import { _resetStrictCache } from '~/models/plugins/tenantIsolation';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createSubscriptions } from './subscription';
 import { createModels } from '~/models';
@@ -415,6 +416,30 @@ describe('reads and removal', () => {
   });
 });
 
+describe('count', () => {
+  const CONN = { id: 'conn_1', tenantId: TENANT_A };
+
+  it("counts every owner's watches on the connection that have not ended", async () => {
+    await added();
+    await added({ conversationId: 'convo_2' }, other);
+    await added({ connection: 'conn_2', conversationId: 'convo_3' });
+
+    expect(await watches.count(CONN, NOW)).toBe(2);
+    expect(await watches.count({ id: 'conn_2', tenantId: TENANT_A }, NOW)).toBe(1);
+    expect(await watches.count(CONN, new Date(NOW.getTime() + 15 * DAY))).toBe(0);
+  });
+
+  it("reads the connection's tenant, whatever scope the caller is in", async () => {
+    await added();
+    // A user belongs to one tenant: another tenant's watch is another user's.
+    await added({ conversationId: 'convo_4' }, new mongoose.Types.ObjectId().toString(), TENANT_B);
+
+    expect(await watches.count(CONN, NOW)).toBe(1);
+    expect(await as(TENANT_B, async () => watches.count(CONN, NOW))).toBe(1);
+    expect(await watches.count({ id: 'conn_1' }, NOW)).toBe(0);
+  });
+});
+
 describe('following', () => {
   it("finds the connection's watches on the items, in the connection's tenant only", async () => {
     await added();
@@ -562,5 +587,166 @@ describe('the collection', () => {
   it('refuses a page address past its bound', async () => {
     const url = `https://github.com/${'a'.repeat(WATCH_URL_MAX_LENGTH)}`;
     await expect(new Rows({ ...row, url }).validate()).rejects.toThrow(/\burl\b/);
+  });
+});
+
+describe('claim', () => {
+  let conversations = 0;
+  const claimDraft = (overrides: Partial<WatchClaimDraft> = {}): WatchClaimDraft => ({
+    ...draft({ conversationId: `convo_claim_${(conversations += 1)}` }),
+    user: owner,
+    tenantId: TENANT_A,
+    origin: 'github_origin_1',
+    ...overrides,
+  });
+
+  it('claims a key for the subscription in its own tenant, whatever scope the caller is in', async () => {
+    const claimed = await watches.claim(claimDraft(), 14 * DAY, NOW);
+    expect(claimed.won).toBe(true);
+    expect(claimed.value).toMatchObject({
+      user: owner,
+      tenantId: TENANT_A,
+      subscription: 'sub_1',
+      item: 'github:pr:101#7',
+      origin: 'github_origin_1',
+      expiresAt: new Date(NOW.getTime() + 14 * DAY).toISOString(),
+    });
+    // The conversation it starts reads it as one of its own watches.
+    const listed = await as(TENANT_A, () => watches.list(owner, claimed.value.conversationId, NOW));
+    expect(listed.map((watch) => watch.id)).toEqual([claimed.value.id]);
+  });
+
+  it('holds a claim pending until its start is published, from any scope', async () => {
+    const claimed = await watches.claim(claimDraft(), 14 * DAY, NOW);
+    expect(claimed.value.pending).toBe(true);
+    await watches.publish(claimed.value.id);
+    const read = await as(TENANT_A, () => watches.get(claimed.value.id, owner, NOW));
+    expect(read).not.toHaveProperty('pending');
+    // Publishing again, or a watch a chat made, changes nothing.
+    await watches.publish(claimed.value.id);
+    const plain = await added();
+    if (!plain.ok) throw new Error('expected the watch to be added');
+    expect(plain.value).not.toHaveProperty('pending');
+  });
+
+  it('claims, publishes and releases outside any tenant scope with tenant isolation strict', async () => {
+    const strict = process.env.TENANT_ISOLATION_STRICT;
+    process.env.TENANT_ISOLATION_STRICT = 'true';
+    _resetStrictCache();
+    try {
+      const published = await watches.claim(claimDraft(), 14 * DAY, NOW);
+      await watches.publish(published.value.id);
+      const given = await watches.claim(claimDraft({ item: 'github:pr:101#8' }), 14 * DAY, NOW);
+      await watches.release(given.value.id);
+      // A tenantless subscription's claim, read back when a second event loses it.
+      const tenantless = { item: 'github:pr:101#9', tenantId: undefined };
+      const first = await watches.claim(claimDraft(tenantless), 14 * DAY, NOW);
+      const second = await watches.claim(
+        claimDraft({ ...tenantless, origin: 'o2' }),
+        14 * DAY,
+        NOW,
+      );
+      expect([first.won, second.won, second.value.id]).toEqual([true, false, first.value.id]);
+      await watches.release(first.value.id);
+    } finally {
+      if (strict == null) delete process.env.TENANT_ISOLATION_STRICT;
+      else process.env.TENANT_ISOLATION_STRICT = strict;
+      _resetStrictCache();
+    }
+    const rows = await stored();
+    expect(rows.map((row) => [row.item, row.pending])).toEqual([['github:pr:101#7', undefined]]);
+  });
+
+  it('releases only a claim whose start was never published', async () => {
+    const published = await watches.claim(claimDraft(), 14 * DAY, NOW);
+    await watches.publish(published.value.id);
+    await watches.release(published.value.id);
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it("renews a group's claim in place under its own subscription", async () => {
+    const mine = await watches.claim(claimDraft(), DAY, NOW);
+    const renewed = await as(TENANT_A, () =>
+      watches.add(owner, draft({ conversationId: mine.value.conversationId }), bounds()),
+    );
+    if (!renewed.ok) throw new Error('expected the watch to be renewed');
+    expect(renewed).toMatchObject({ created: false });
+    expect(renewed.value).toMatchObject({
+      id: mine.value.id,
+      subscription: 'sub_1',
+      origin: 'github_origin_1',
+      expiresAt: new Date(NOW.getTime() + 14 * DAY).toISOString(),
+    });
+  });
+
+  it('makes a claim renewed under another subscription that one’s watch, without a collision', async () => {
+    const mine = await watches.claim(claimDraft(), DAY, NOW);
+    // The other subscription holds its own claim on the same pull request, elsewhere.
+    await watches.claim(claimDraft({ subscription: 'sub_2' }), DAY, NOW);
+    const renewed = await as(TENANT_A, () =>
+      watches.add(
+        owner,
+        draft({ conversationId: mine.value.conversationId, subscription: 'sub_2' }),
+        bounds(),
+      ),
+    );
+    if (!renewed.ok) throw new Error('expected the watch to be renewed');
+    expect(renewed).toMatchObject({ created: false });
+    expect(renewed.value).toMatchObject({ id: mine.value.id, subscription: 'sub_2' });
+    expect(renewed.value).not.toHaveProperty('origin');
+    expect(renewed.value).not.toHaveProperty('pending');
+    // sub_1 has given the item up, so its next event claims afresh.
+    const again = await watches.claim(claimDraft({ origin: 'github_origin_9' }), DAY, NOW);
+    expect(again.won).toBe(true);
+  });
+
+  it('gives the claim already held to a second event, which starts nothing of its own', async () => {
+    const first = await watches.claim(claimDraft(), 14 * DAY, NOW);
+    const second = await watches.claim(claimDraft({ origin: 'github_origin_2' }), 14 * DAY, NOW);
+    expect(second).toEqual({ won: false, value: first.value });
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it('lets exactly one of many events arriving together claim a new key', async () => {
+    const claims = await Promise.all(
+      Array.from({ length: 12 }, (_, n) =>
+        watches.claim(claimDraft({ origin: `github_origin_${n}` }), 14 * DAY, NOW),
+      ),
+    );
+    expect(claims.filter((claim) => claim.won)).toHaveLength(1);
+    expect(new Set(claims.map((claim) => claim.value.conversationId)).size).toBe(1);
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it('replaces a claim that has ended but that the server has not removed yet', async () => {
+    const old = await watches.claim(claimDraft(), DAY, NOW);
+    const later = new Date(NOW.getTime() + 2 * DAY);
+    const fresh = await watches.claim(claimDraft({ origin: 'github_origin_2' }), DAY, later);
+    expect(fresh.won).toBe(true);
+    expect(fresh.value.id).not.toBe(old.value.id);
+    expect((await stored()).map((row) => row.id)).toEqual([fresh.value.id]);
+  });
+
+  it('holds keys apart: other subscriptions, other keys, and watches a chat made', async () => {
+    // A chat following the same pull request is not a claim, and does not stand in for one.
+    await added();
+    const mine = await watches.claim(claimDraft(), 14 * DAY, NOW);
+    const theirs = await watches.claim(claimDraft({ subscription: 'sub_2' }), 14 * DAY, NOW);
+    const repo = await watches.claim(claimDraft({ item: 'github:repo:101' }), 14 * DAY, NOW);
+    expect([mine.won, theirs.won, repo.won]).toEqual([true, true, true]);
+    expect(await stored()).toHaveLength(4);
+  });
+
+  it('stores no tenant for a subscription with none', async () => {
+    const claimed = await watches.claim(claimDraft({ tenantId: undefined }), 14 * DAY, NOW);
+    expect(claimed.value.tenantId).toBeUndefined();
+    const [row] = await stored();
+    expect(row.tenantId).toBeUndefined();
+  });
+
+  it('lets a write the store cannot keep fail instead of reading it as a lost claim', async () => {
+    await expect(
+      watches.claim(claimDraft({ label: 'x'.repeat(WATCH_LABEL_MAX_LENGTH + 1) }), DAY, NOW),
+    ).rejects.toThrow(/label/);
   });
 });

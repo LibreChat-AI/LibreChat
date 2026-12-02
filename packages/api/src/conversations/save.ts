@@ -11,7 +11,9 @@ type SavedMessageId = NonNullable<SaveConvoOptions['appendMessageIds']>[number];
 type ConversationStore = Pick<ConversationMethods, 'getConvo' | 'saveConvo'>;
 
 /** Retention context a message or conversation write runs under. */
-export type ConversationWriteContext = Parameters<SaveConvo>[0];
+export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
+  messageHistoryRevision?: string;
+};
 
 /** The request state a turn's conversation writes read and update. */
 export interface TurnConversationRequest {
@@ -20,6 +22,7 @@ export interface TurnConversationRequest {
   config?: { interfaceConfig?: AppConfig['interfaceConfig'] };
   /** Server-captured creation time, stamped only when a write inserts the row. */
   conversationCreatedAt?: string;
+  observedHistory?: { revision?: string };
   /** `null` once looked up and absent; unset until something has read it. */
   resolvedConversation?: Partial<IConversation> | null;
   _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
@@ -82,8 +85,12 @@ export function getConversationWriteContext(
   req?: TurnConversationRequest,
 ): ConversationWriteContext {
   const resolved = hasResolvedConversation(req) ? req?.resolvedConversation : null;
+  const revision = req?.observedHistory
+    ? req.observedHistory.revision
+    : resolved?.messageHistoryRevision;
   return {
     userId: req?.user?.id ?? '',
+    ...(revision && { messageHistoryRevision: revision }),
     isTemporary:
       req?._agentEventBindingRetention?.isTemporary ??
       resolved?.isTemporary ??

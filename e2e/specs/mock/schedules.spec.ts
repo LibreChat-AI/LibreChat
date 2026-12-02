@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { getAccessToken, requestJson } from './helpers';
+import { openAutomations } from './automations.helpers';
 
 const uniqueName = (prefix: string) => `${prefix} ${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
 
@@ -54,26 +55,8 @@ async function seedSchedule(page: Page, token: string, agentId: string): Promise
   return schedule;
 }
 
-async function openSchedulesPanel(page: Page) {
-  const navButton = page.getByRole('button', { name: 'Scheduled chats' });
-  await expect(navButton).toBeVisible();
-  // The nav button TOGGLES: clicking it while schedules is the active, expanded
-  // panel collapses the sidebar. The active panel persists to localStorage, so
-  // after a reload schedules may already be active but still loading its query
-  // (a spinner, no region yet). Clicking then would collapse it. Branch on
-  // aria-pressed: only click to activate when it isn't already the active panel,
-  // then wait for the query to resolve and render the region.
-  const isActive = (await navButton.getAttribute('aria-pressed')) === 'true';
-  if (!isActive) {
-    await navButton.click();
-  }
-  const panel = page.getByRole('region', { name: 'Scheduled chats' });
-  await expect(panel).toBeVisible({ timeout: 15000 });
-  return panel;
-}
-
 test.describe('scheduled chats', () => {
-  test('lists a schedule and toggles + deletes it through the panel', async ({ page }) => {
+  test('lists a schedule and toggles + deletes it on the Automations page', async ({ page }) => {
     test.setTimeout(120000);
     await page.goto('/c/new', { timeout: 15000 });
 
@@ -81,14 +64,14 @@ test.describe('scheduled chats', () => {
     const agent = await ensureAgent(page, token);
     const schedule = await seedSchedule(page, token, agent.id);
 
-    // The seeded schedule renders as a card in the panel (full backend round-trip).
-    await openSchedulesPanel(page);
+    // The seeded schedule renders as a card on the Automations page (full backend round-trip).
+    await openAutomations(page);
     const card = page.getByTestId('schedule-card').filter({ hasText: schedule.name });
     await expect(card).toBeVisible({ timeout: 15000 });
 
     // It survives a full reload (persisted through the real backend + DB).
     await page.reload();
-    await openSchedulesPanel(page);
+    await openAutomations(page);
     const reloadedCard = page.getByTestId('schedule-card').filter({ hasText: schedule.name });
     await expect(reloadedCard).toBeVisible({ timeout: 15000 });
 

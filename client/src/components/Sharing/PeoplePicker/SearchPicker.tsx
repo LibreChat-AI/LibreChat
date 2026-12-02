@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Search } from 'lucide-react';
 import debounce from 'lodash/debounce';
 import * as Ariakit from '@ariakit/react';
-import { Input, Spinner, Skeleton, useNestedPopoverStyle } from '@librechat/client';
+import { Input, Spinner, Skeleton, useHeldEscape, useNestedPopoverStyle } from '@librechat/client';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -79,6 +79,19 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
    */
   const keepScroll = (event: React.SyntheticEvent) => event.stopPropagation();
 
+  const clearQuery = () => {
+    debouncedOnQueryChange.cancel();
+    setLocalQuery('');
+    onQueryChange('');
+  };
+
+  /** Escape closes the list and clears the search in one press. Inside an `OGDialog` the dialog
+   *  holds that Escape back for the list, and the hook takes it from there. */
+  useHeldEscape(combobox, () => {
+    clearQuery();
+    combobox.hide();
+  });
+
   const onPickHandler = (option: TOption) => {
     debouncedOnQueryChange.cancel();
     setLocalQuery('');
@@ -111,16 +124,6 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
             render={<Input />}
             ref={inputRef}
             onFocus={() => setOpen(true)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && combobox.getState().open) {
-                e.preventDefault();
-                e.stopPropagation();
-                setLocalQuery('');
-                onQueryChange('');
-                debouncedOnQueryChange.cancel();
-                combobox.hide();
-              }
-            }}
             store={combobox}
             setValueOnClick={false}
             setValueOnChange={false}
@@ -146,6 +149,13 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
         autoFocusOnShow={false}
         modal={false}
         autoFocusOnHide={false}
+        /* Outside a dialog Ariakit answers Escape itself. Marking it handled keeps a container
+           that also closes on Escape open, the way the dialog's hold does. */
+        hideOnEscape={(event) => {
+          event.preventDefault();
+          clearQuery();
+          return true;
+        }}
         // Shared modal depth determines portal stacking and pointer interaction.
         style={popoverStyle}
         onWheel={keepScroll}

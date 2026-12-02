@@ -10,11 +10,13 @@ import {
   SelectList,
   SelectPopover,
   SelectProvider,
+  useSelectStore,
 } from '@ariakit/react';
 import type { SelectRendererBaseItemProps } from '@ariakit/react-components/select/select-renderer';
 import useRemScale from '~/hooks/useRemScale';
 import './AnimatePopover.css';
 import { JSX } from 'react/jsx-runtime';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledFillClasses } from '~/utils';
 
 type MultiSelectItem<T extends string> = T | { label: string; value: T };
@@ -186,14 +188,18 @@ export default function MultiSelect<T extends string>({
     );
   };
 
+  const select = useSelectStore({
+    value: selectedValues,
+    setValue: handleValueChange,
+    open: isPopoverOpen,
+    setOpen: handleOpenChange,
+  });
+  /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
+  useHeldEscape(select);
+
   return (
     <div className={className}>
-      <SelectProvider
-        value={selectedValues}
-        setValue={handleValueChange}
-        open={isPopoverOpen}
-        setOpen={handleOpenChange}
-      >
+      <SelectProvider store={select}>
         {label && (
           <SelectLabel className={cn('text-text-primary mb-1 block text-sm', labelClassName)}>
             {label}

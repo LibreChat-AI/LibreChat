@@ -13,6 +13,7 @@ const mockProjects = [
   { _id: 'p1', name: 'Home' },
   { _id: 'p2', name: 'Guardrails' },
 ];
+const mockListed = { current: mockProjects };
 
 jest.mock('~/data-provider', () => {
   const { useInfiniteQuery } = jest.requireActual('@tanstack/react-query');
@@ -23,7 +24,7 @@ jest.mock('~/data-provider', () => {
       .useUpdateProjectMutation,
     useActiveJobs: () => ({ data: undefined }),
     useProjectsInfiniteQuery: () => ({
-      data: { pages: [{ projects: mockProjects, nextCursor: null }] },
+      data: { pages: [{ projects: mockListed.current, nextCursor: null }] },
       isLoading: false,
     }),
     /** The real observer, so the spec sees what a disabled query actually reports. */
@@ -47,7 +48,9 @@ jest.mock('../dnd', () => ({
   useEffectiveProjectId: () => () => null,
 }));
 
+const mockProjectsAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 jest.mock('~/hooks', () => ({
+  useProjectsAccess: () => mockProjectsAccess.current,
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
   useNewConvo: () => ({ newConversation: () => undefined }),
@@ -262,7 +265,7 @@ describe('sidebar project editing', () => {
   );
   const edit = (row: number) => {
     fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[row]);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_edit_project' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_edit' }));
   };
 
   it('focuses the mounted workspace draft for the same project @scenario:focus-draft', async () => {
@@ -314,4 +317,33 @@ describe('sidebar project editing', () => {
       ).toHaveValue(name);
     },
   );
+});
+
+describe('ProjectsSection without PROJECTS.CREATE', () => {
+  afterEach(() => {
+    mockListed.current = mockProjects;
+    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: true };
+  });
+
+  it('offers to create the first project only to a role that may', () => {
+    mockListed.current = [];
+    renderSection();
+    expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeInTheDocument();
+  });
+
+  it('says there are no projects instead of offering one it would refuse', () => {
+    mockListed.current = [];
+    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
+    renderSection();
+
+    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_no_projects')).toBeInTheDocument();
+  });
+
+  it('keeps listing existing projects', () => {
+    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
+    renderSection();
+
+    expect(screen.getByText('Home')).toBeInTheDocument();
+  });
 });

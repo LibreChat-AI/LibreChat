@@ -1,15 +1,23 @@
 import { PassThrough } from 'node:stream';
 import { createHash, createHmac, generateKeyPairSync, timingSafeEqual } from 'node:crypto';
-import type { AgentEventProvider, Connection } from 'librechat-data-provider';
+import type {
+  AgentEventProvider,
+  AgentEventType,
+  Subscription,
+  Connection,
+} from 'librechat-data-provider';
 import type { Request, Response } from 'express';
+import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
+import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
+import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { Inbound, Provider, Verdict, Verified } from './provider';
 import type { ReceiveDeps, Received } from './receive';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { EventSettings } from './settings';
-import type { Providers } from './providers';
 import { createProviders, describe as described, openProviders, providers } from './providers';
+import { MAX_BODY_BYTES, WATCH_DEFAULTS, WINDOW_DEFAULTS } from './settings';
+import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { createIngressHandler, createReceive } from './receive';
-import { MAX_BODY_BYTES, WINDOW_DEFAULTS } from './settings';
 import { reviewSubmitted } from './fixtures.helper';
 
 const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -17,6 +25,10 @@ const KEY = rsa.privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
 const GITHUB_SECRET = 'whsec-test-only-not-real';
 const NAME: string = 'hook';
 const HOOK = NAME as AgentEventProvider;
+/** The fake provider's two events; the second reports on nobody's action. */
+const [FIRED, MISSED] = ['hook.alert.fired', 'hook.heartbeat.missed'].map(
+  (type: string) => type as AgentEventType,
+);
 
 /** What a source of the fake provider is posted to and signed with. */
 interface Sources {
@@ -68,12 +80,31 @@ function hookProvider(): Provider<Sources> & { verify: jest.Mock; opened: jest.M
     title: 'Hook',
     accepted: 200,
     entries: {},
+    actorless: [MISSED],
     verify,
     opened,
     read: () => ({ ok: true, value: [] }),
+    /** One event about the alert the body names: an item with an id of the provider's own. */
     parse(verified) {
-      if (!bodies.has(verified)) throw new Error('parse takes only a delivery that verify passed');
-      return { ok: true, value: [] };
+      const body = bodies.get(verified);
+      if (body == null) throw new Error('parse takes only a delivery that verify passed');
+      const { alert, missed, bot } = JSON.parse(Buffer.from(body).toString('utf8')) as {
+        alert: string;
+        missed?: boolean;
+        bot?: boolean;
+      };
+      return {
+        ok: true,
+        value: [
+          {
+            type: missed ? MISSED : FIRED,
+            item: { provider: HOOK, kind: 'alert', id: alert },
+            actor: { id: 1, login: 'pager', bot: bot === true },
+            repo: { id: 1, name: 'ops/alerts' },
+            occurredAt: 1_795_000_000_000,
+          },
+        ],
+      };
     },
     settings: () => null,
     key: (sources) => JSON.stringify(sources),
@@ -104,23 +135,57 @@ function settings(
   return {
     limits: { excerpt: 2000, fanout: 10 },
     maxBodyBytes: MAX_BODY_BYTES,
+    webhook: null,
     github: {
       app: { id: '12345', key: KEY, host: 'github.com', timeoutMs: 10_000 },
       secret: GITHUB_SECRET,
       accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: false,
+      hookPages: 10,
     },
+    linear: null,
     window: WINDOW_DEFAULTS,
+    watch: WATCH_DEFAULTS,
     hook: SOURCES,
     ...overrides,
   };
 }
 
-function setup() {
+const subscription = (overrides: Partial<Subscription> = {}): Subscription => ({
+  id: 'sub_alerts',
+  user: 'user_example',
+  connection: 'conn_a',
+  agentId: 'agent_oncall',
+  events: [FIRED, MISSED],
+  target: 'new',
+  prompt: 'Look at this alert.',
+  actors: 'any',
+  bots: false,
+  enabled: true,
+  watch: false,
+  revision: 3,
+  ...overrides,
+});
+
+function setup(listening: Subscription[] = []) {
   const hook = hookProvider();
   const resolve = jest.fn(async () => null);
   const record = jest.fn();
-  const match = jest.fn(async () => []);
-  const enqueue = jest.fn();
+  const match = jest.fn(async () => listening);
+  const enqueue = jest.fn(
+    async (
+      envelope: AgentTriggerEnvelope,
+      _options: AgentTriggerEnqueueOptions,
+    ): Promise<AgentTriggerDeliveryReceipt> => ({
+      id: envelope.deliveryId,
+      deliveryKey: envelope.deliveryId,
+      status: 'pending',
+      availableAt: new Date(0),
+      replayed: false,
+    }),
+  );
   const deps: ReceiveDeps = {
     connections: { resolve, record },
     match,
@@ -130,8 +195,13 @@ function setup() {
   return { hook, resolve, match, enqueue, deps, receive: createReceive(deps) };
 }
 
-function posted(address: string | undefined, secret: string, id?: string): Inbound {
-  const body = Buffer.from(JSON.stringify({ alert: 'disk full' }));
+function posted(
+  address: string | undefined,
+  secret: string,
+  id?: string,
+  alert: Record<string, unknown> = {},
+): Inbound {
+  const body = Buffer.from(JSON.stringify({ alert: 'disk-full-01', ...alert }));
   return {
     body,
     headers: {
@@ -155,9 +225,11 @@ function gitHubReview(secret = GITHUB_SECRET): Inbound {
 }
 
 describe('the provider registry', () => {
-  it('lists GitHub, and nothing that is not a provider', () => {
-    expect(Object.keys(providers)).toEqual(['github']);
+  it('lists GitHub, Linear and webhook sources, and nothing that is not a provider', () => {
+    expect(Object.keys(providers)).toEqual(['github', 'linear', 'webhook']);
     expect(described('github')?.title).toBe('GitHub');
+    expect(described('linear')?.title).toBe('Linear');
+    expect(described('webhook')?.title).toBe('Webhook');
     expect(described('hook')).toBeUndefined();
     expect(described('toString')).toBeUndefined();
     expect(described('__proto__')).toBeUndefined();
@@ -184,10 +256,49 @@ describe('the provider registry', () => {
     ]);
   });
 
-  it('opens GitHub alone when nothing else is listed', () => {
+  it('opens only the providers whose settings resolve', () => {
     const registry = createProviders({ fetch });
     expect(registry.describe('hook')).toBeUndefined();
     expect(registry.list(settings()).map(({ provider }) => provider.name)).toEqual(['github']);
+  });
+});
+
+describe('reading what an agent wrote as an item to follow', () => {
+  it('reads a pull request by the host GitHub is configured on, with the means to follow it', () => {
+    const registry = createProviders({ fetch });
+    const referred = registry.refer('https://github.com/example-org/widgets/pull/42', settings());
+    expect(referred?.reference).toBe('example-org/widgets#42');
+    expect(referred?.watch?.find).toEqual(expect.any(Function));
+    const enterprise = settings();
+    const onHost = {
+      ...enterprise,
+      github:
+        enterprise.github?.app == null
+          ? null
+          : {
+              ...enterprise.github,
+              host: 'ghe.example.com',
+              app: { ...enterprise.github.app, host: 'ghe.example.com' },
+            },
+    };
+    expect(registry.refer('https://ghe.example.com/a/b/pull/3', onHost)?.reference).toBe('a/b#3');
+    expect(registry.refer('https://github.com/a/b/pull/3', onHost)).toBeNull();
+  });
+
+  it('still reads one while GitHub is not configured, without the means to follow it', () => {
+    const registry = createProviders({ fetch });
+    const referred = registry.refer('example-org/widgets#42', settings({ github: null }));
+    expect(referred).toEqual({ reference: 'example-org/widgets#42' });
+  });
+
+  it('reads nothing that no provider takes, and asks nothing of a provider that follows nothing', () => {
+    const hook = hookProvider();
+    const registry = openProviders({ hook, ...providers }, { fetch });
+    expect(registry.refer('not a pull request', settings())).toBeNull();
+    // The fake provider is listed first and follows nothing; GitHub still reads its own.
+    expect(registry.refer('example-org/widgets#42', settings())?.reference).toBe(
+      'example-org/widgets#42',
+    );
   });
 });
 
@@ -274,6 +385,98 @@ describe('a delivery from a provider that is not GitHub', () => {
   });
 });
 
+describe('an event of a provider that is not GitHub', () => {
+  it('starts a run through the same router, under an id and an item key of its own', async () => {
+    const { receive, enqueue, match } = setup([subscription()]);
+    const result = await receive(settings(), NAME, posted('conn_a', 'hook-secret-a'));
+    expect(result).toEqual<Received>({
+      status: 200,
+      body: { code: 'routed', enqueued: 1, duplicates: 0, skipped: {} },
+    });
+    expect(match).toHaveBeenCalledWith(expect.objectContaining({ id: 'conn_a' }), FIRED);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    const [envelope, options] = enqueue.mock.calls[0];
+    expect(envelope.mode).toBe('fire');
+    expect(envelope.deliveryId).toMatch(/^hook_[0-9a-f]{64}$/);
+    expect(envelope.principal).toEqual(expect.objectContaining({ userId: 'user_example' }));
+    expect(envelope.event).toEqual(
+      expect.objectContaining({
+        id: envelope.deliveryId,
+        type: FIRED,
+        source: { type: SUBSCRIPTION_SOURCE, id: 'sub_alerts' },
+        payload: expect.objectContaining({
+          provider: HOOK,
+          item: {
+            provider: HOOK,
+            kind: 'alert',
+            id: 'disk-full-01',
+            key: 'hook:alert:disk-full-01',
+          },
+        }),
+      }),
+    );
+    expect(options.orderingKey).toMatch(/^event_[0-9a-f]{64}$/);
+  });
+
+  it('is not held to an install: the provider has none, so the connection is all there is', async () => {
+    // GitHub reads a connection's stored install as a number and drops what is not one. This
+    // connection's is not a number, and its events name no install.
+    const { receive } = setup([subscription()]);
+    const result = await receive(settings(), NAME, posted('conn_a', 'hook-secret-a'));
+    expect(result.body.skipped).toEqual({});
+    expect(result.body.enqueued).toBe(1);
+  });
+
+  it('starts nothing for a subscription that asks for write access: there is nobody to ask', async () => {
+    const { receive, enqueue } = setup([subscription({ actors: 'write' })]);
+    const result = await receive(settings(), NAME, posted('conn_a', 'hook-secret-a'));
+    expect(result.body).toEqual({
+      code: 'routed',
+      enqueued: 0,
+      duplicates: 0,
+      skipped: { unknown: 1 },
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("applies no actor rule to the events it says report on nobody's action", async () => {
+    const strict = [subscription({ actors: 'write' })];
+    const fired = setup(strict);
+    const bot = await fired.receive(
+      settings(),
+      NAME,
+      posted('conn_a', 'hook-secret-a', undefined, { bot: true }),
+    );
+    expect(bot.body.skipped).toEqual({ bot: 1 });
+
+    const missed = setup(strict);
+    const result = await missed.receive(
+      settings(),
+      NAME,
+      posted('conn_a', 'hook-secret-a', undefined, { bot: true, missed: true }),
+    );
+    expect(result.body).toEqual({ code: 'routed', enqueued: 1, duplicates: 0, skipped: {} });
+    expect(missed.enqueue.mock.calls[0][0].event.type).toBe(MISSED);
+  });
+
+  it('tells deliveries apart by the id the provider signs, where it signs one', async () => {
+    const { receive, enqueue } = setup([subscription()]);
+    const ids = async (inbound: Inbound) => {
+      await receive(settings(), NAME, inbound);
+      return enqueue.mock.calls[enqueue.mock.calls.length - 1][0].deliveryId;
+    };
+    // The same signed id over two different bodies is one delivery, sent again.
+    const first = await ids(posted('conn_a', 'hook-secret-a', 'msg_1', { attempt: 1 }));
+    const again = await ids(posted('conn_a', 'hook-secret-a', 'msg_1', { attempt: 2 }));
+    expect(again).toBe(first);
+    expect(await ids(posted('conn_a', 'hook-secret-a', 'msg_2', { attempt: 1 }))).not.toBe(first);
+    // Without one, the body is the identity, as it is for GitHub.
+    const bare = await ids(posted('conn_a', 'hook-secret-a', undefined, { attempt: 1 }));
+    expect(await ids(posted('conn_a', 'hook-secret-a', undefined, { attempt: 1 }))).toBe(bare);
+    expect(await ids(posted('conn_a', 'hook-secret-a', undefined, { attempt: 2 }))).not.toBe(bare);
+  });
+});
+
 describe('the ingress handler', () => {
   function request(params: Record<string, string>, inbound: Inbound): Request {
     const stream = new PassThrough();
@@ -301,11 +504,10 @@ describe('the ingress handler', () => {
   it('hands a provider the rest of the path a delivery was posted to, when the route carries one', async () => {
     const { deps, hook } = setup();
     const admit = jest.fn(({ address }: Inbound) => (address === 'conn_a' ? SOURCES.conn_a : null));
-    // A registry of the caller's own making: the handler asks it for nothing but these three.
-    const registry: Providers = {
+    // A registry of the caller's own making: the receiver asks it for nothing but these two.
+    const registry: ReceiveDeps['providers'] = {
       describe: (name) => (name === NAME ? hook : undefined),
       get: (name) => (name === NAME ? { admit } : undefined),
-      list: () => [],
     };
     const handler = createIngressHandler({
       ...deps,

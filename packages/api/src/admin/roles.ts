@@ -11,6 +11,7 @@ import {
 } from '@librechat/data-schemas';
 import type {
   IRole,
+  SystemCapability,
   IUser,
   ConfigRecord,
   AdminMember,
@@ -25,6 +26,7 @@ import type {
 import type { FilterQuery, Types } from 'mongoose';
 import type { Response } from 'express';
 import type { z } from 'zod';
+import type { CapabilityUser } from '~/middleware/capabilities';
 import type { ServerRequest } from '~/types/http';
 import type { RecordAuditEntry } from './audit';
 import type { CascadeStep } from './cascade';
@@ -135,6 +137,16 @@ export type RoleListItem = { _id: Types.ObjectId | string; name: string; descrip
  * partition, and a member added or removed by id must be a user of it too.
  */
 export interface AdminRolesDeps {
+  getMembershipGrants: (params: {
+    principalType: typeof PrincipalType.ROLE;
+    principalId: string;
+    tenantId?: string;
+  }) => Promise<Array<Pick<ISystemGrant, 'capability'>>>;
+  getHeldCapabilities: (
+    user: CapabilityUser,
+    capabilities: SystemCapability[],
+  ) => Promise<Set<SystemCapability>>;
+
   /** The roles of the caller's tenant partition (`listRoles`). */
   listRoles: (options?: { limit?: number; offset?: number }) => Promise<RoleListItem[]>;
   countRoles: () => Promise<number>;
@@ -1262,6 +1274,32 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     }
   }
 
+  async function canChangeMembership(req: ServerRequest, roles: string[]): Promise<boolean> {
+    const id = req.user?.id ?? req.user?._id?.toString();
+    if (!id || !req.user) {
+      return false;
+    }
+    // Some admin-only routes authorize the built-in role independently of system grants.
+    if (roles.includes(SystemRoles.ADMIN) && req.user.role !== SystemRoles.ADMIN) {
+      return false;
+    }
+    const tenantId = getActivePartition();
+    const grants = await Promise.all(
+      [...new Set(roles)].map((principalId) =>
+        deps.getMembershipGrants({ principalType: PrincipalType.ROLE, principalId, tenantId }),
+      ),
+    );
+    const required = [...new Set(grants.flat().map(({ capability }) => capability))];
+    if (!required.length) {
+      return true;
+    }
+    const held = await deps.getHeldCapabilities(
+      { id, role: req.user.role ?? '', tenantId, idOnTheSource: req.user.idOnTheSource ?? null },
+      required,
+    );
+    return required.every((capability) => held.has(capability));
+  }
+
   async function addRoleMemberHandler(req: ServerRequest, res: Response) {
     try {
       const { name } = req.params as RoleNameParams;
@@ -1294,6 +1332,12 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
 
       if (user.role === name) {
         return res.status(200).json({ success: true });
+      }
+
+      if (!(await canChangeMembership(req, [name, user.role ?? SystemRoles.USER]))) {
+        return res
+          .status(403)
+          .json({ error: 'Insufficient permissions to change role membership', code: 'FORBIDDEN' });
       }
 
       if (user.role === SystemRoles.ADMIN && name !== SystemRoles.ADMIN) {
@@ -1438,6 +1482,12 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
 
       if (user.role !== name) {
         return res.status(400).json({ error: 'User is not a member of this role' });
+      }
+
+      if (!(await canChangeMembership(req, [name, SystemRoles.USER]))) {
+        return res
+          .status(403)
+          .json({ error: 'Insufficient permissions to change role membership', code: 'FORBIDDEN' });
       }
 
       if (name === SystemRoles.ADMIN) {

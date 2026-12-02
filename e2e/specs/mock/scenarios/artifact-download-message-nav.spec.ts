@@ -268,6 +268,38 @@ async function setWidth(page: Page, fullWidth: boolean) {
   }, fullWidth);
 }
 
+/** Leaves the conversation list open or collapsed through its toggle, and waits for the chat
+ *  column to stop resizing under it. */
+async function setSidebar(page: Page, open: boolean) {
+  const close = page.getByRole('button', { name: 'Close sidebar' }).first();
+  const reopen = page.getByRole('button', { name: 'Open sidebar' }).first();
+  await expect(close.or(reopen)).toBeVisible();
+  if ((await close.isVisible()) !== open) {
+    await (open ? reopen : close).click();
+    await expect(open ? close : reopen).toBeVisible();
+  }
+  let width = -1;
+  await expect
+    .poll(
+      async () => {
+        const last = width;
+        width = (await page.locator('main').boundingBox())?.width ?? -1;
+        return width === last;
+      },
+      { intervals: [200] },
+    )
+    .toBe(true);
+}
+
+/** The horizontal edges of the first box `locator` matches. */
+async function edges(locator: Locator, name: string) {
+  const box = await locator.first().boundingBox();
+  if (box == null) {
+    throw new Error(`${name} has no box`);
+  }
+  return { left: box.x, right: box.x + box.width };
+}
+
 test('artifact downloads stay clickable beneath the message navigation rail across preview states and chat widths @scenario:artifact-download-clears-message-nav', async ({
   page,
 }) => {
@@ -444,7 +476,7 @@ test('message actions and editor buttons stay clickable beneath the message navi
       content: [text(lines(30))],
     });
     const prompt = row(page, 'Finish the spreadsheet.');
-    for (const name of ['Copy to clipboard', 'Edit', 'Open Fork Menu']) {
+    for (const name of ['Copy to clipboard', 'Edit', 'More options']) {
       await expectClearOfRail(
         page,
         `user turn ${name}`,
@@ -765,5 +797,168 @@ test('reasoning, search, question and card controls stay clickable beneath the m
     const carousel = page.getByRole('button', { name: 'Scroll right' });
     const strip = carousel.locator('xpath=..');
     await expectClearOfRail(page, 'carousel Scroll right', carousel, strip);
+  }
+});
+
+const LONG_PROMPT =
+  'Please review the attached quarterly analysis and compare the regional totals against last ' +
+  'year, then list every region whose growth is below the company average, explain the likely ' +
+  'cause for each, and finish with three concrete next steps for the planning meeting.';
+
+/** Where the rail's box falls against the chat column of each row kind. A laptop with the sidebar
+ *  open, and full-width chat at any width, put the default column against it; a wide window or a
+ *  collapsed sidebar leaves that column well short. A row of parallel lanes has a wider column,
+ *  so it meets the rail in more of these layouts, except where it is within a few pixels of
+ *  doing so (`lanes: null`), which a scrollbar's width could tip. */
+const COLUMN_LAYOUTS = [
+  {
+    name: 'laptop, sidebar open',
+    width: 1280,
+    full: false,
+    sidebar: true,
+    reaches: true,
+    lanes: true,
+  },
+  {
+    name: 'laptop, sidebar closed',
+    width: 1280,
+    full: false,
+    sidebar: false,
+    reaches: false,
+    lanes: null,
+  },
+  {
+    name: 'desktop, sidebar open',
+    width: 1920,
+    full: false,
+    sidebar: true,
+    reaches: false,
+    lanes: false,
+  },
+  {
+    name: 'tablet, sidebar closed',
+    width: 1024,
+    full: false,
+    sidebar: false,
+    reaches: false,
+    lanes: true,
+  },
+  {
+    name: 'tablet, sidebar open',
+    width: 1024,
+    full: false,
+    sidebar: true,
+    reaches: true,
+    lanes: true,
+  },
+  {
+    name: 'desktop, full width',
+    width: 1920,
+    full: true,
+    sidebar: true,
+    reaches: true,
+    lanes: true,
+  },
+] as const;
+
+test('user bubbles and tool rows stay level with the message column, and clear the navigation rail only where it reaches them @scenario:message-column-clears-message-nav', async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  await page.goto('/');
+  for (const [index, layout] of COLUMN_LAYOUTS.entries()) {
+    await page.setViewportSize({ width: layout.width, height: 900 });
+    await setWidth(page, layout.full);
+    await openThread(page, `column-nav-${Date.now()}-${index}`, {
+      firstReply: {
+        text: '',
+        content: [
+          { type: 'text', text: 'Lane one answered.', groupId: 1, agentId: 'agent_lane_one' },
+          { type: 'text', text: 'Lane two answered.', groupId: 1, agentId: 'agent_lane_two' },
+        ],
+      },
+      secondPrompt: { text: LONG_PROMPT },
+      content: [
+        call('b1', 'bash_tool', { command: 'echo hi' }, 'hi'),
+        text('After the command.'),
+        call('x1', 'execute_code', { lang: 'py', code: "print('hi')" }, 'hi\n'),
+        text('After the script.'),
+      ],
+    });
+    await setSidebar(page, layout.sidebar);
+    await expect(page.locator(RAIL)).toBeVisible();
+
+    const prompt = row(page, 'Please review');
+    await prompt.hover();
+    const rail = await edges(page.locator(RAIL), 'rail');
+    const column = await edges(page.getByText('After the command.'), 'reply text');
+    const bubble = await edges(prompt.getByTestId('message-body'), 'user bubble');
+    const tool = page.getByRole('button', { name: /^Ran command/ }).first();
+    const toolRow = await edges(tool, 'tool row');
+    const chevron = await edges(tool.locator('svg').last(), 'tool row chevron');
+    const actions = await edges(
+      prompt.getByRole('button', { name: 'More options', exact: true }),
+      'user turn actions',
+    );
+
+    const laneBranch = page
+      .getByRole('button', { name: 'Create branch from this response' })
+      .last();
+    const branch = await edges(laneBranch, 'lane Branch');
+    const laneHeader = await edges(laneBranch.locator('xpath=..'), 'lane header');
+
+    /* A control left at the column's end would sit within 8px of the rail's box. */
+    const reaches = column.right > rail.left - 8;
+    const at = `${layout.name} (${layout.width}px)`;
+    expect(reaches, `${at}: where the rail meets the column`).toBe(layout.reaches);
+
+    const flush = (value: number, edge: number) => Math.abs(value - edge) <= 1;
+    expect
+      .soft(flush(bubble.right, column.right), `${at}: user bubble ends at the column's end`)
+      .toBe(true);
+    expect
+      .soft(flush(toolRow.left, column.left), `${at}: tool row starts with the reply text`)
+      .toBe(true);
+    if (reaches) {
+      expect
+        .soft(toolRow.right, `${at}: tool row ends clear of the rail`)
+        .toBeLessThanOrEqual(rail.left - 7);
+      expect
+        .soft(chevron.right, `${at}: tool row chevron ends clear of the rail`)
+        .toBeLessThanOrEqual(rail.left - 7);
+      expect
+        .soft(actions.right, `${at}: user turn actions end clear of the rail`)
+        .toBeLessThanOrEqual(rail.left - 7);
+    } else {
+      expect
+        .soft(flush(toolRow.right, column.right), `${at}: tool row ends at the column's end`)
+        .toBe(true);
+      expect
+        .soft(
+          flush(chevron.right, column.right),
+          `${at}: tool row chevron ends at the column's end`,
+        )
+        .toBe(true);
+      expect
+        .soft(flush(actions.right, bubble.right), `${at}: user turn actions end with the bubble`)
+        .toBe(true);
+    }
+
+    if (layout.lanes != null) {
+      const lanesReach = laneHeader.right > rail.left - 8;
+      expect(lanesReach, `${at}: where the rail meets the lanes`).toBe(layout.lanes);
+      if (lanesReach) {
+        expect
+          .soft(branch.right, `${at}: lane Branch ends clear of the rail`)
+          .toBeLessThanOrEqual(rail.left - 7);
+      } else {
+        expect
+          .soft(
+            flush(branch.right, laneHeader.right),
+            `${at}: lane Branch ends at its header's end`,
+          )
+          .toBe(true);
+      }
+    }
   }
 });

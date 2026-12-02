@@ -83,6 +83,10 @@ const rolePermissionsSchema = new Schema(
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
     },
+    [PermissionTypes.PROJECTS]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+    },
     [PermissionTypes.AGENT_EVENTS]: {
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
@@ -128,6 +132,8 @@ const roleSchema: Schema<IRole> = new Schema({
   permissions: {
     type: rolePermissionsSchema,
   },
+  /** One-time role migrations already applied, so a start never repeats one. */
+  migrations: { type: [String], default: undefined },
   tenantId: {
     type: String,
     index: true,

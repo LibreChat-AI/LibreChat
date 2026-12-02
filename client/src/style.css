@@ -77,11 +77,8 @@ html {
 }
 .t-icon-swap .t-icon {
   grid-area: 1 / 1;
-  transition:
-    opacity var(--icon-swap-dur) var(--icon-swap-ease),
-    filter var(--icon-swap-dur) var(--icon-swap-ease),
-    transform var(--icon-swap-dur) var(--icon-swap-ease);
-  will-change: opacity, filter, transform;
+  /* Instant by default: icons only move inside an icon-motion scope (below). */
+  transition: none;
 }
 .t-icon-swap[data-state='a'] .t-icon[data-icon='a'],
 .t-icon-swap[data-state='b'] .t-icon[data-icon='b'] {
@@ -95,6 +92,18 @@ html {
   filter: blur(var(--icon-swap-blur));
   transform: scale(var(--icon-swap-start-scale));
   pointer-events: none;
+}
+/* Icons only move inside an icon-motion scope (the sidebar and the account menu); anywhere
+   else a swap such as Copy to Check is instant, like the rest of the static icons. */
+[data-icon-motion-scope] .t-icon-swap .t-icon {
+  transition:
+    opacity var(--icon-swap-dur) var(--icon-swap-ease),
+    filter var(--icon-swap-dur) var(--icon-swap-ease),
+    transform var(--icon-swap-dur) var(--icon-swap-ease);
+}
+/* A part of a scope that opts out, such as the sidebar's panel content, stays instant too. */
+[data-icon-motion='off'] .t-icon-swap .t-icon {
+  transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .t-icon-swap .t-icon {
@@ -848,6 +857,13 @@ html[data-input-modality='keyboard']
 .popover-ui[data-enter] {
   opacity: 1;
   scale: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover-ui {
+    transition: none;
+    scale: 1;
+  }
 }
 
 .popover-ui.popover-from-left {

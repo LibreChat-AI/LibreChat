@@ -108,6 +108,17 @@ const GAPS: Gap[] = [
           : before === 'rgb(33, 33, 33)' && after === 'rgb(0, 0, 0)',
       ),
   },
+  {
+    id: 'wakeup-panel',
+    why: 'A subagent\'s wake-up card offers "View activity" only inside a `ChatSurfaceProvider`, which opens the activity panel the subagents host loads. A page with no server has neither, so its card shows the report without the button. A capability of the host, listed so the check notices if the default changes.',
+    matches: (difference) =>
+      difference.fixture === 'wakeup' &&
+      difference.opened &&
+      difference.row === 4 &&
+      difference.part === 'body' &&
+      difference.kind === 'missing' &&
+      difference.key === 'button:View activity',
+  },
 ];
 
 async function buildOutsideHost(): Promise<void> {

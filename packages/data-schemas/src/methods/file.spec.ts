@@ -2398,6 +2398,35 @@ describe('File Methods', () => {
       expect(files.map((file) => file.file_id)).toEqual([expiredFileId]);
     });
 
+    it('skips a file that is still marked with a retention hold', async () => {
+      const userId = new mongoose.Types.ObjectId();
+      const now = new Date('2030-01-01T00:00:00.000Z');
+      const held = uuidv4();
+      const released = uuidv4();
+      for (const file_id of [held, released]) {
+        await fileMethods.createFile(
+          {
+            file_id,
+            user: userId,
+            filename: `${file_id}.txt`,
+            filepath: `/uploads/${file_id}.txt`,
+            type: 'text/plain',
+            bytes: 100,
+            expiredAt: new Date('2029-12-31T00:00:00.000Z'),
+          },
+          true,
+        );
+      }
+      await mongoose.models.File.updateOne(
+        { file_id: held },
+        { $set: { retentionHold: new Date('2029-12-31T00:00:00.000Z') } },
+      );
+
+      const files = await fileMethods.getExpiredFiles(100, { now });
+
+      expect(files.map((file) => file.file_id)).toEqual([released]);
+    });
+
     /** Seeds a sweep-eligible file, then drives its retry state through the
      *  same methods the sweep itself uses. */
     const seedExpiredFile = async ({

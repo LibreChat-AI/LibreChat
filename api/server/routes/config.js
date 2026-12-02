@@ -27,13 +27,16 @@ const {
   loadConversationListLimits,
   getClientLimits,
   resolvePullRequestCapabilities,
+  eventsCapabilities,
   resolvePreLoginAppConfig,
   withSafePolicyLinks,
+  resolveCompactionCapabilities,
 } = require('@librechat/api');
 const {
   DEFAULT_MCP_APP_CSP_LIMITS,
   EModelEndpoint,
   defaultSocialLogins,
+  nameChangeEnabled,
   resolveMCPAppsPolicy,
   resolveInsightsConfig,
 } = require('librechat-data-provider');
@@ -172,6 +175,7 @@ function buildPostLoginPayload(appConfig) {
     allowAccountDeletion:
       process.env.ALLOW_ACCOUNT_DELETION === undefined ||
       isEnabled(process.env.ALLOW_ACCOUNT_DELETION),
+    allowNameChange: nameChangeEnabled(appConfig?.nameChange),
     allowEmailChange: resolveEmailChangeSettings(appConfig?.emailChange).enabled,
     maxPasskeysPerUser: resolveMaxPasskeysPerUser(appConfig?.passkeys),
   };
@@ -350,7 +354,9 @@ router.get('/', async function (req, res) {
       ).enabled,
       /** Lets the client skip the pull request lookup entirely when the feature is off. */
       ...resolvePullRequestCapabilities(appConfig, process.env),
-      compactionEnabled: appConfig?.summarization?.enabled !== false,
+      /** Lets the client skip asking who may set agent events up when they are off. */
+      ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
+      ...resolveCompactionCapabilities(appConfig),
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
       mcpApps: resolveMCPAppsPolicy(
         appConfig?.mcpSettings?.apps,

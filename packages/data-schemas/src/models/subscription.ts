@@ -6,7 +6,11 @@ import {
   subscriptionCapSchema,
   subscriptionEventsSchema,
   subscriptionWindowSchema,
+  subscriptionCodeWorkspacesSchema,
+  subscriptionGroupSchema,
+  subscriptionAfterSchema,
   subscriptionFiltersSchema,
+  subscriptionWhenSchema,
   subscriptionEnrollmentSchema,
   SUBSCRIPTION_PROMPT_MAX_LENGTH,
 } from 'librechat-data-provider';
@@ -63,7 +67,25 @@ export function createAgentEventSubscriptionModel(
         default: undefined,
         validate: within(subscriptionFiltersSchema),
       },
+      /** Absent on a subscription with no conditions, and on one stored before they existed. */
+      when: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionWhenSchema),
+      },
       target: { type: String, enum: subscriptionTargets, required: true },
+      /** Absent on a subscription stored before grouping, which starts one per event. */
+      group: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionGroupSchema),
+      },
+      /** Absent on a subscription stored before it, and on one that does nothing after a run. */
+      after: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionAfterSchema),
+      },
       prompt: { type: String, required: true, maxlength: SUBSCRIPTION_PROMPT_MAX_LENGTH },
       actors: { type: String, enum: subscriptionActors, required: true },
       bots: { type: Boolean, required: true },
@@ -76,6 +98,11 @@ export function createAgentEventSubscriptionModel(
         type: Schema.Types.Mixed,
         default: undefined,
         validate: within(subscriptionWindowSchema),
+      },
+      codeWorkspaces: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionCodeWorkspacesSchema),
       },
       enabled: { type: Boolean, required: true },
       /** Absent on a subscription stored before watching existed, which reads as `false`. */

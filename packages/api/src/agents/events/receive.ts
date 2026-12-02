@@ -7,9 +7,11 @@ import type { EventsConfigSource, EventSettings } from './settings';
 import type { Route, RouteDeps, Routed } from './route';
 import type { Described, Providers } from './providers';
 import type { Occurrence } from './occurrence';
+import type { EventLog } from './log';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { eventSettings } from './settings';
 import { createRoute } from './route';
+import { itemKey } from './item';
 
 /**
  * Why a delivery was answered as it was. Every code is safe to send back: none echoes the
@@ -28,6 +30,8 @@ import { createRoute } from './route';
  * - `installation`: the provider reported a change to the install itself; the connection now
  *   holds the install's state as the provider reports it at this moment.
  * - `routed`: matched against the connection's subscriptions.
+ * - `stopped`: a person asked the agent working on an item to stop; its running turn is ended
+ *   and no run starts.
  * - `unavailable`: the store, the queue or the provider failed; the provider marks the
  *   delivery failed, and a later redelivery is absorbed by the body's digest (or, for an
  *   install change, applies the install's state as it then is).
@@ -43,6 +47,7 @@ export type ReceiveCode =
   | 'suspended'
   | 'installation'
   | 'routed'
+  | 'stopped'
   | 'unavailable';
 
 export interface Received {
@@ -64,10 +69,17 @@ export interface Received {
 
 export interface ReceiveDeps {
   connections: Pick<Connections, 'resolve' | 'record'>;
+  /**
+   * Ends the running turns of an item a person asked to stop (`createCancel`). Absent, such an
+   * event is acknowledged and starts nothing.
+   */
+  cancel?: (connection: Connection, occurrence: Occurrence, source: Source) => Promise<unknown>;
   /** The enabled subscriptions on a connection that listen for an event type. */
   match: RouteDeps['match'];
   /** The trigger service's in-process enqueue. */
   enqueue: RouteDeps['enqueue'];
+  /** The trigger service's join-only enqueue, for a group's first burst. */
+  join?: RouteDeps['join'];
   /**
    * The conversations following the items an event is about, and the read of the subscription
    * each follows under. Absent, every event goes to subscriptions alone.
@@ -75,12 +87,23 @@ export interface ReceiveDeps {
   watches?: {
     following: Watches['following'];
     subscription: Subscriptions['get'];
+    /**
+     * Claims a group's key for a subscription that groups its runs into conversations. Absent,
+     * such a subscription starts a conversation for every event.
+     */
+    claim?: Watches['claim'];
+    /** Marks a claim's start as queued. */
+    publish?: Watches['publish'];
+    /** Gives up a claim whose start was never queued. */
+    release?: Watches['release'];
   };
   /**
    * The providers a delivery may name, opened for this receiver: each one's client, and what
    * it remembers, lives as long as its settings stay the same.
    */
-  providers: Providers;
+  providers: Pick<Providers, 'describe' | 'get'>;
+  /** The log of what each event did for each subscription. Absent, nothing is written. */
+  log?: EventLog;
   now?: () => number;
 }
 
@@ -129,6 +152,9 @@ export function createReceive(deps: ReceiveDeps) {
   const watches: RouteDeps['watches'] = followed && {
     following: followed.following,
     subscription: (id) => runAsSystem(() => followed.subscription(id)),
+    ...(followed.claim && { claim: followed.claim }),
+    ...(followed.publish && { publish: followed.publish }),
+    ...(followed.release && { release: followed.release }),
   };
   /** One router per opened provider, so what a provider remembers is reused across deliveries. */
   const routes = new WeakMap<Source, Route>();
@@ -138,8 +164,12 @@ export function createReceive(deps: ReceiveDeps) {
       route = createRoute({
         match: deps.match,
         enqueue: deps.enqueue,
+        ...(deps.join && { join: deps.join }),
         access: source.actors ?? null,
+        describe: deps.providers.describe,
+        ...(source.own && { own: source.own }),
         ...(watches && { watches }),
+        ...(deps.log && { log: deps.log }),
         ...(deps.now && { now: deps.now }),
       });
       routes.set(source, route);
@@ -159,6 +189,7 @@ export function createReceive(deps: ReceiveDeps) {
     lifecycle: Lifecycle,
     provider: Described['name'],
     source: Source,
+    accepted: number,
   ): Promise<Received> {
     if (source.install == null) {
       throw new Error('A provider that reports install changes must say what state one is in');
@@ -168,7 +199,7 @@ export function createReceive(deps: ReceiveDeps) {
       installation: lifecycle.installation,
     });
     if (connection == null) {
-      return reply(202, { code: 'unbound' });
+      return reply(accepted, { code: 'unbound' });
     }
     // Two lookups can be sent in the same millisecond, and then neither time is newer. A
     // refusal that recorded a different state is settled by asking again, once.
@@ -211,7 +242,13 @@ export function createReceive(deps: ReceiveDeps) {
     inbound: Inbound,
   ): Promise<Received> {
     const provider = deps.providers.describe(name);
-    if (settings == null || provider == null) {
+    // A provider whose installs name a delivery's connection is posted to one address; only
+    // one without installs is posted to one address per connection.
+    if (
+      settings == null ||
+      provider == null ||
+      (inbound.address != null && provider.installs != null && provider.addressed !== true)
+    ) {
       return reply(404, { code: 'not_found' });
     }
     if (inbound.body.byteLength > settings.maxBodyBytes) {
@@ -222,12 +259,17 @@ export function createReceive(deps: ReceiveDeps) {
       logger.warn(`[events] a delivery arrived but the ${provider.title} settings do not resolve`);
       return reply(503, { code: 'unconfigured' });
     }
+    if (source.maxBodyBytes != null && inbound.body.byteLength > source.maxBodyBytes) {
+      return reply(413, { code: 'too_large' });
+    }
     // Only how the delivery was addressed is read here; nothing its body says is.
     const admission = await source.admit(inbound);
     if (admission == null) {
       return reply(401, { code: 'signature' });
     }
-    const verdict = verified(provider, inbound, admission.secrets);
+    const verdict = source.verify
+      ? source.verify(inbound, admission)
+      : verified(provider, inbound, admission.secrets);
     if (!verdict.ok) {
       return reply(401, { code: 'signature' });
     }
@@ -238,7 +280,7 @@ export function createReceive(deps: ReceiveDeps) {
     try {
       const lifecycle = provider.lifecycle?.(delivery);
       if (lifecycle != null) {
-        return await reconcile(lifecycle, provider.name, source);
+        return await reconcile(lifecycle, provider.name, source, accepted);
       }
       const outcome = provider.parse(delivery, settings.limits);
       if (!outcome.ok) {
@@ -256,12 +298,36 @@ export function createReceive(deps: ReceiveDeps) {
         logger.info(`[events] ${label} dropped: ${connection.id} is suspended`);
         return reply(accepted, { code: 'suspended' });
       }
+      // A person asking an item to stop starts no run: its running turn is ended, without
+      // holding up the answer to the sender.
+      const stops = outcome.value.filter((occurrence) => occurrence.stop === true);
+      const cancel = deps.cancel;
+      for (const occurrence of cancel != null ? stops : []) {
+        void cancel?.(connection, occurrence, source).catch((error: unknown) =>
+          logger.warn(`[events] ${label} stop could not be done`, getSafeErrorMetadata(error)),
+        );
+      }
+      const occurrences = outcome.value.filter((occurrence) => occurrence.stop !== true);
+      if (occurrences.length === 0) {
+        return reply(accepted, { code: 'stopped' });
+      }
       const routed = await routeFor(source)({
         verified: delivery,
-        occurrences: outcome.value,
+        occurrences,
         connection,
         window: settings.window,
+        watch: settings.watch,
+        ...(settings.keepMs != null && { keepMs: settings.keepMs }),
       });
+      // An item that expects a sign that an agent took it up is shown one once a run is queued,
+      // without holding up the answer to the sender.
+      const acknowledge = source.reply?.acknowledge;
+      if (routed.enqueued > 0 && acknowledge != null) {
+        for (const occurrence of occurrences) {
+          const key = `${itemKey(occurrence.item)}@${occurrence.occurredAt}`;
+          void acknowledge(connection.installation, occurrence, key).catch(() => undefined);
+        }
+      }
       return reply(accepted, { code: 'routed', ...routed });
     } catch (error) {
       logger.error(`[events] ${label} could not be received`, getSafeErrorMetadata(error));
@@ -332,8 +398,10 @@ export interface IngressDeps extends ReceiveDeps {
 }
 
 /**
- * The HTTP side of `receive`, for `POST /api/agents/events/in/:provider`. It must be mounted
- * before any body parser, since the signature is checked over the body's raw bytes.
+ * The HTTP side of `receive`, for `POST /api/agents/events/in/:provider`, and for
+ * `POST /api/agents/events/in/:provider/:address` where a provider keeps a secret per
+ * connection. It must be mounted before any body parser, since the signature is checked over
+ * the body's raw bytes.
  */
 export function createIngressHandler(deps: IngressDeps) {
   const receive = createReceive(deps);

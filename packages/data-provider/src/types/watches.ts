@@ -19,6 +19,20 @@ export interface Watch {
   label: string;
   /** The pull request's page, when it is an http(s) address. */
   url?: string;
+  /**
+   * Present on the watch a subscription made for the conversation the first event of a group
+   * started, under its `group`: that delivery's id. `item` is then the group's key, such as a
+   * pull request's or a repository's. A subscription holds one such watch per key, so a later
+   * event with the key continues this conversation instead of starting another, and the same
+   * delivery sent again is still known as the one that started it.
+   */
+  origin?: string;
+  /**
+   * True on such a watch until the delivery that starts its conversation is queued. A turn that
+   * continues the conversation meanwhile is queued apart from it, so it cannot hold that start
+   * back.
+   */
+  pending?: boolean;
   /** When it was made, as an ISO date. */
   createdAt: string;
   /** When it ends on its own, as an ISO date. */

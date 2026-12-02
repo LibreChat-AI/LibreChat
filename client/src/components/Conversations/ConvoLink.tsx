@@ -12,6 +12,11 @@ interface ConvoLinkProps {
   /** The avatar's ring is decorative, so the label carries the running state. */
   isGenerating?: boolean;
   title: string | null;
+  subtitle?: string;
+  /** A line under the subtitle, such as the date, on a page tile. */
+  meta?: React.ReactNode;
+  /** Lays the link out as the body of a workspace page tile. */
+  tile?: boolean;
   onRename: () => void;
   isSmallScreen: boolean;
   localize: (key: TranslationKeys, options?: TOptions) => string;
@@ -46,6 +51,9 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
   isUnseen,
   isGenerating = false,
   title,
+  subtitle,
+  meta,
+  tile = false,
   onRename,
   isSmallScreen,
   localize,
@@ -75,7 +83,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
       delete viewport.dataset.titleRevealed;
       const overflow = text.getBoundingClientRect().width - viewport.getBoundingClientRect().width;
       setIsOverflowing(overflow > 0);
-      if (!isHovered || isSmallScreen || reducedMotion.matches || overflow <= 0) {
+      if (!isHovered || subtitle || isSmallScreen || reducedMotion.matches || overflow <= 0) {
         return;
       }
 
@@ -128,15 +136,16 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
       cancelAnimationFrame(frame);
       delete viewport.dataset.titleRevealed;
     };
-  }, [isHovered, isSmallScreen, displayTitle]);
+  }, [isHovered, isSmallScreen, displayTitle, subtitle]);
 
   return (
     <button
       type="button"
       data-conversation-link=""
       className={cn(
-        'focus-visible:ring-text-primary flex w-full min-w-0 grow cursor-pointer items-center gap-2 self-stretch overflow-hidden rounded-lg px-2 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
-        isActiveConvo || isPopoverActive ? 'bg-surface-nav-selected' : '',
+        'focus-visible:ring-text-primary flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+        tile ? 'items-start gap-3 rounded-2xl px-3.5 py-3' : 'items-center gap-2 rounded-lg px-2',
+        !tile && (isActiveConvo || isPopoverActive) ? 'bg-surface-nav-selected' : '',
       )}
       aria-current={isActiveConvo ? 'page' : undefined}
       aria-keyshortcuts={keyShortcuts}
@@ -154,27 +163,38 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
       }
     >
       {children}
-      <span
-        ref={titleRef}
-        className={cn(
-          isUnseen && !isGenerating && 'font-semibold',
-          'min-w-0 flex-1 overflow-hidden [mask-size:100%_100%] [mask-position:left] [mask-repeat:no-repeat] [text-align:start] whitespace-nowrap [transition-property:mask-size] duration-0 ease-linear [--convo-title-fade-width:24px] [--convo-title-reveal-duration:800ms] [&:dir(rtl)]:[mask-position:right]',
-          isOverflowing &&
-            '[mask-image:linear-gradient(to_right,currentColor_calc(100%_-_var(--convo-title-fade-width)),transparent)] [&:dir(rtl)]:[mask-image:linear-gradient(to_left,currentColor_calc(100%_-_var(--convo-title-fade-width)),transparent)]',
-          'data-[title-revealed=true]:[mask-size:calc(100%_+_var(--convo-title-fade-width))_100%] data-[title-revealed=true]:duration-(--convo-title-reveal-duration)',
-        )}
-        onDoubleClick={(e) => {
-          if (isSmallScreen) {
-            return;
-          }
-          e.preventDefault();
-          e.stopPropagation();
-          onRename();
-        }}
-      >
-        <span ref={textRef} className="inline-block">
-          {displayTitle}
+      <span className="min-w-0 flex-1">
+        <span
+          ref={titleRef}
+          className={cn(
+            isUnseen && !isGenerating && 'font-semibold',
+            tile && 'text-sm font-medium',
+            'block min-w-0 flex-1 overflow-hidden [mask-size:100%_100%] [mask-position:left] [mask-repeat:no-repeat] [text-align:start] whitespace-nowrap [transition-property:mask-size] duration-0 ease-linear [--convo-title-fade-width:24px] [--convo-title-reveal-duration:800ms] [&:dir(rtl)]:[mask-position:right]',
+            isOverflowing &&
+              '[mask-image:linear-gradient(to_right,currentColor_calc(100%_-_var(--convo-title-fade-width)),transparent)] [&:dir(rtl)]:[mask-image:linear-gradient(to_left,currentColor_calc(100%_-_var(--convo-title-fade-width)),transparent)]',
+            'data-[title-revealed=true]:[mask-size:calc(100%_+_var(--convo-title-fade-width))_100%] data-[title-revealed=true]:duration-(--convo-title-reveal-duration)',
+          )}
+          onDoubleClick={(e) => {
+            if (isSmallScreen) {
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            onRename();
+          }}
+        >
+          <span ref={textRef} className="inline-block">
+            {displayTitle}
+          </span>
         </span>
+        {subtitle && (
+          <span className="text-text-secondary mt-1 block truncate text-xs font-normal">
+            {subtitle}
+          </span>
+        )}
+        {meta != null && (
+          <span className="text-text-tertiary mt-1 block text-xs font-normal">{meta}</span>
+        )}
       </span>
     </button>
   );

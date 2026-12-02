@@ -98,6 +98,7 @@ export * from './prompts';
 export * from './projects';
 /* Conversations */
 export * from './conversations';
+export * from './titles';
 /* Messages */
 export * from './messages';
 /* Skills */
@@ -140,6 +141,7 @@ export * from './shared-links/config';
 export * from './shared-links/files';
 export * from './shared-links/http';
 export * from './shared-links/protection';
+export * from './shared-links/publication';
 export * from './shared-links/session';
 /* Stream */
 export * from './stream';

@@ -451,6 +451,28 @@ describe('fireSchedule', () => {
     });
   });
 
+  it('fills the prompt’s placeholders for the occurrence before sending it', async () => {
+    const { methods } = makeMethods();
+    const enqueueTrigger = jest.fn<
+      ReturnType<ScheduleEngineDeps['enqueueTrigger']>,
+      Parameters<ScheduleEngineDeps['enqueueTrigger']>
+    >(async () => undefined);
+    const occurrence = dueAt();
+    await fireSchedule(
+      makeDeps(methods, { enqueueTrigger }),
+      makeSchedule({ prompt: 'Digest {{weekday}} {{ticket}}' } as never),
+      LIMITS,
+      occurrence,
+    );
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'long',
+    }).format(occurrence);
+    expect(enqueueTrigger.mock.calls[0][0]).toMatchObject({
+      input: `Digest ${weekday} {{ticket}}`,
+    });
+  });
+
   it('records a definite trigger admission rejection as an error', async () => {
     const { methods, calls } = makeMethods();
     const result = await fireSchedule(

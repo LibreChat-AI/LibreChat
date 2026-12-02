@@ -1,3 +1,4 @@
+export * from './access';
 export * from './avatars';
 export * from './attachments';
 export * from './chain';
@@ -8,8 +9,12 @@ export * from './checkpointer';
 export * from './checkpoints/deletion';
 export * from './compatibility';
 export * from './compaction';
+export * from './stop';
+export * from './queuedCompaction';
 export * from './contact';
 export * from './context';
+export * from './contextUpdates';
+export * from './historyPrompt';
 export * from './control';
 export * from './conversation';
 export * from './creates';
@@ -24,9 +29,25 @@ export * from './events/subject';
 export * from './events/reconcile';
 export { createRedeliverer } from './events/redeliver';
 export type { Redeliverer, RedeliverDeps } from './events/redeliver';
+export { createRenewer } from './events/renew';
+export type { Renewer, RenewerDeps, RenewPass } from './events/renew';
+export { createConnectionSharing } from './events/sharing';
+export type {
+  Unowned,
+  SharingUser,
+  ConnectionSharing,
+  ConnectionSharingDeps,
+} from './events/sharing';
 export * from './events/handlers';
+export * from './events/setup';
+export * from './events/sources';
+export * from './events/tokens';
 export * from './events/receive';
 export { createProviders } from './events/providers';
+export { createAnswerReader, createReplySources } from './events/reply';
+export type { ReplyDeps } from './events/reply';
+export { createCancel } from './events/cancel';
+export type { CancelDeps, Cancelled } from './events/cancel';
 export type { Providers } from './events/providers';
 export * from './events/watch';
 export * from './execution';
@@ -60,6 +81,7 @@ export * from './input';
 export * from './plan';
 export * from './policy';
 export * from './prewarm';
+export * from './promptCache';
 export * from './ptc';
 export * from './openai';
 export * from './transactions';
