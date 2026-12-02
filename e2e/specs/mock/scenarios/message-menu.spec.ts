@@ -61,6 +61,34 @@ test.describe('message menu side panels', () => {
     await expect(more).toBeFocused();
   });
 
+  test('Tab walks the fork form inside its panel and Enter forks @scenario:message-menu-fork-tab', async ({
+    page,
+  }) => {
+    const { more } = await openMenu(page, uniqueLabel('menu-fork-tab'));
+    await more.click();
+    await page.getByRole('menuitem', { name: 'Fork', exact: true }).click();
+    const panel = page.getByRole('menu', { name: 'Fork', exact: true });
+    await expect(panel).toBeVisible();
+    await panel.getByRole('radio', { name: 'Up to here' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(panel.getByRole('button', { name: 'More options' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(panel.getByRole('checkbox', { name: "Don't ask again" })).toBeFocused();
+    await page.keyboard.press('Tab');
+    const submit = panel.getByRole('button', { name: 'Fork', exact: true });
+    await expect(submit).toBeFocused();
+    const [request] = await Promise.all([
+      page.waitForRequest(
+        (req) => req.method() === 'POST' && req.url().includes('/api/convos/fork'),
+        {
+          timeout: 30000,
+        },
+      ),
+      page.keyboard.press('Enter'),
+    ]);
+    expect(request.postDataJSON()).toMatchObject({ splitAtTarget: false });
+  });
+
   test('rows carry no tooltip and Delete message shares their row style @scenario:message-menu-rows', async ({
     page,
   }) => {
