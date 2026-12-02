@@ -21,17 +21,10 @@ import { normalizeString } from '~/utils/text';
 import { traceIdForMessage } from './trace';
 
 type LangfuseRunConfig = NonNullable<RunConfig['langfuse']>;
-type LangfusePrivacyPolicy = { mode: 'metricsOnly'; redactionText?: string };
 type LangfuseRunConfigWithTraceAttributes = LangfuseRunConfig & {
   librechatTraceAttributes?: Record<string, string | number | boolean | null | undefined>;
   mediaUploadEnabled?: boolean;
   additionalHeaders?: Record<string, string>;
-  /**
-   * Content privacy policy enforced by the span processor. Runtimes that do not
-   * export `LANGFUSE_PRIVACY_ENFORCEMENT_SUPPORTED` ignore the field, which the
-   * fail-closed gate below turns into disabled export.
-   */
-  privacy?: LangfusePrivacyPolicy;
 };
 type LangfuseTenantDestination = NonNullable<ReturnType<typeof resolveLangfuseTenantDestination>>;
 type TenantExportBlockReason =
@@ -104,7 +97,7 @@ function applyCentralEnvConfig(langfuse: LangfuseRunConfigWithTraceAttributes): 
 /** Active only for `metricsOnly`; `full` and absent both keep current behavior. */
 function resolveActivePrivacy(
   privacy?: NonNullable<AppConfig['langfuse']>['privacy'],
-): LangfusePrivacyPolicy | undefined {
+): LangfuseRunConfig['privacy'] {
   if (privacy?.mode !== 'metricsOnly') {
     return undefined;
   }
