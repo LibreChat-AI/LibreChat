@@ -20,6 +20,7 @@ import type {
   SubscriptionGroup,
   SubscriptionAction,
   SubscriptionWhen,
+  ConnectionHookRefusal,
   ConnectionChoice,
   SubscriptionRun,
   EventActivity,
@@ -131,13 +132,20 @@ export interface SubscriptionHandlersDeps {
 export interface TokenUpkeep {
   /**
    * Whether webhooks for these filters can be made with the connection's token: `ok`, no
-   * repository to make one on (`repositories`), not allowed (`forbidden`), or GitHub could not
-   * be asked (`unavailable`).
+   * repository to make one on (`repositories`), no such token connection held (`connection`),
+   * GitHub could not be asked (`unavailable`), or not allowed, naming where and what the token
+   * lacks there where GitHub said (`forbidden`).
    */
   check: (
     connection: Connection,
     filters: Subscription['filters'] | null | undefined,
-  ) => Promise<'ok' | 'repositories' | 'forbidden' | 'unavailable'>;
+  ) => Promise<
+    | 'ok'
+    | 'repositories'
+    | 'connection'
+    | 'unavailable'
+    | { code: 'forbidden'; detail: ConnectionHookRefusal }
+  >;
   /**
    * Records that a connection's webhooks must be brought in line again, and wakes the job that
    * does it. Awaited: a save whose change could not be recorded fails rather than reporting
@@ -170,7 +178,11 @@ export interface SubscriptionHandlers {
 }
 
 class Refusal extends Error {
-  constructor(readonly code: SubscriptionCode) {
+  constructor(
+    readonly code: SubscriptionCode,
+    /** Sent with the code for `subscription_hooks`: names only, never a provider's text. */
+    readonly detail?: ConnectionHookRefusal,
+  ) {
     super(code);
   }
 }
@@ -388,8 +400,9 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     if (target.kind !== 'github_token' || deps.tokens == null) return;
     const answer = await deps.tokens.check(target, filters);
     if (answer === 'repositories') throw new Refusal('subscription_repositories');
-    if (answer === 'forbidden') throw new Refusal('subscription_hooks');
+    if (answer === 'connection') throw new Refusal('connection_not_found');
     if (answer === 'unavailable') throw new Refusal('connection_unavailable');
+    if (answer !== 'ok') throw new Refusal('subscription_hooks', answer.detail);
   };
 
   /** The most conditions one subscription may hold, as the deployment now sets it. */
@@ -428,7 +441,8 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         const code = error instanceof Refusal ? error.code : 'subscription_unavailable';
         if (!(error instanceof Refusal))
           logger.error('[events] Subscription request failed', getSafeErrorMetadata(error));
-        res.status(statuses[code]).json({ code });
+        const detail = error instanceof Refusal ? error.detail : undefined;
+        res.status(statuses[code]).json({ code, ...(detail != null && { detail }) });
       }
     };
 

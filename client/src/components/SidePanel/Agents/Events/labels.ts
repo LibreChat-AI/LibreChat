@@ -12,6 +12,7 @@ import type {
   SubscriptionRunReply,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { hookRefusal, needLabels } from '~/components/Events/needs';
 
 /**
  * The words for one grouping on one provider: what an option reads as, the sentence that says
@@ -285,6 +286,30 @@ const errorLabels: Record<string, TranslationKeys> = {
 export function eventErrorLabel(error: unknown): TranslationKeys {
   const code = isAxiosError<{ code?: unknown }>(error) ? error.response?.data?.code : undefined;
   return (typeof code === 'string' && errorLabels[code]) || 'com_ui_events_error';
+}
+
+/**
+ * A refused request in words. A `subscription_hooks` refusal that names its repository or
+ * organization, and what the token lacks there, says both; any other reads by its code alone.
+ */
+export function eventErrorMessage(
+  error: unknown,
+  localize: (key: TranslationKeys, values?: Record<string, string | number>) => string,
+): string {
+  const data = isAxiosError<{ code?: unknown; detail?: unknown }>(error)
+    ? error.response?.data
+    : undefined;
+  const refusal = data?.code === 'subscription_hooks' ? hookRefusal(data.detail) : null;
+  if (refusal?.need != null) {
+    return localize('com_ui_events_error_hooks_need', {
+      0: refusal.target,
+      1: localize(needLabels[refusal.need]),
+    });
+  }
+  if (refusal != null) {
+    return localize('com_ui_events_error_hooks_target', { 0: refusal.target });
+  }
+  return localize(eventErrorLabel(error));
 }
 
 /** How posting a run's answer back went, as its owner reads it. An unknown code reads plainly. */

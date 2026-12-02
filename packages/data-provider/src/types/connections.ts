@@ -169,6 +169,29 @@ export type ConnectionHookError =
   | 'unavailable';
 
 /** One of a token connection's webhooks: where it is, and how it stands. Never its secret. */
+/**
+ * What GitHub said a token lacks to manage webhooks, read from its response headers and named
+ * for the UI, never GitHub's own text: a fine-grained token's permission (`repository_hooks`,
+ * shown as Webhooks; `organization_hooks`, an organization's Webhooks), or a classic token's
+ * scope (`admin:repo_hook`, `admin:org_hook`).
+ */
+export const connectionHookNeeds = [
+  'repository_hooks',
+  'organization_hooks',
+  'admin:repo_hook',
+  'admin:org_hook',
+] as const;
+export type ConnectionHookNeed = (typeof connectionHookNeeds)[number];
+
+/**
+ * Where a token connection may not make a webhook a subscription needs, and what its token
+ * lacks there when GitHub said: the `detail` of a `subscription_hooks` refusal.
+ */
+export interface ConnectionHookRefusal {
+  target: string;
+  need?: ConnectionHookNeed;
+}
+
 export interface ConnectionHook {
   /** `owner/name` for a repository's webhook; `owner` alone for an organization's. */
   target: string;
@@ -176,6 +199,8 @@ export interface ConnectionHook {
   events: string[];
   status: ConnectionHookStatus;
   error?: ConnectionHookError;
+  /** For a `forbidden` one, what the token lacks, where GitHub said. */
+  need?: ConnectionHookNeed;
 }
 
 /** Who owns a connection and what the caller may do with it, as the setup list shows it. */

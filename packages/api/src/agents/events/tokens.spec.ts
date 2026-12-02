@@ -223,12 +223,27 @@ describe('the upkeep a subscription save asks for', () => {
     );
     await expect(upkeep().check(connection, { repositories: ['octo/*'] })).resolves.toBe('ok');
     expect(hooks.check).toHaveBeenCalledWith(connection.id, ['octo']);
-    hooks.check.mockResolvedValueOnce('credential');
-    await expect(upkeep().check(connection, { repositories: ['a/b'] })).resolves.toBe('forbidden');
-    hooks.check.mockResolvedValueOnce('limited');
+    hooks.check.mockResolvedValueOnce({
+      code: 'forbidden',
+      target: 'a/b',
+      need: 'admin:repo_hook',
+    });
+    await expect(upkeep().check(connection, { repositories: ['a/b'] })).resolves.toEqual({
+      code: 'forbidden',
+      detail: { target: 'a/b', need: 'admin:repo_hook' },
+    });
+    hooks.check.mockResolvedValueOnce({ code: 'credential', target: 'a/b' });
+    await expect(upkeep().check(connection, { repositories: ['a/b'] })).resolves.toEqual({
+      code: 'forbidden',
+      detail: { target: 'a/b' },
+    });
+    hooks.check.mockResolvedValueOnce('unavailable');
     await expect(upkeep().check(connection, { repositories: ['a/b'] })).resolves.toBe(
       'unavailable',
     );
+    // A connection whose token is no longer held is not the token's refusal.
+    hooks.check.mockResolvedValueOnce('gone');
+    await expect(upkeep().check(connection, { repositories: ['a/b'] })).resolves.toBe('connection');
   });
 
   it('lets a change that could not be recorded fail the request', async () => {

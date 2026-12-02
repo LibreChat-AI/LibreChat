@@ -2,6 +2,7 @@ import { Schema } from 'mongoose';
 import {
   connectionKinds,
   connectionStatuses,
+  connectionHookNeeds,
   connectionProviders,
   WEBHOOK_SECRETS_MAX,
   CONNECTION_NAME_MAX_LENGTH,
@@ -9,6 +10,7 @@ import {
 import type {
   ConnectionHookStatus,
   ConnectionHookError,
+  ConnectionHookNeed,
   ConnectionStatus,
   Connection,
 } from 'librechat-data-provider';
@@ -88,6 +90,8 @@ export interface StoredHook {
   events: string[];
   status: ConnectionHookStatus;
   error?: ConnectionHookError;
+  /** What the token lacks for a `forbidden` one, where GitHub said. */
+  need?: ConnectionHookNeed;
 }
 
 /**
@@ -193,6 +197,7 @@ export function createAgentEventConnectionModel(
                 type: String,
                 enum: ['forbidden', 'missing', 'credential', 'limited', 'unavailable'],
               },
+              need: { type: String, enum: [...connectionHookNeeds] },
             },
             { _id: false },
           ),

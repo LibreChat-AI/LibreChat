@@ -107,4 +107,25 @@ describe("a token connection's webhooks", () => {
     rerender(<Hooks hooks={[]} />);
     expect(screen.getByText('com_ui_events_hooks_none')).toBeInTheDocument();
   });
+
+  it('says what the token needs where GitHub named it', () => {
+    render(
+      <Hooks
+        hooks={[
+          {
+            target: 'octo/widgets',
+            events: ['check_suite'],
+            status: 'failed',
+            error: 'forbidden',
+            need: 'repository_hooks',
+          },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByText(
+        'com_ui_events_hook_failed_need:octo/widgets,com_ui_events_need_repository_hooks',
+      ),
+    ).toBeInTheDocument();
+  });
 });

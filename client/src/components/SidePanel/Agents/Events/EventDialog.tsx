@@ -42,7 +42,7 @@ import {
   eventLabels,
   filterNotes,
   filterLabels,
-  eventErrorLabel,
+  eventErrorMessage,
 } from './labels';
 import { ConnectionLabel, ProviderIcon, useConnectionText } from '~/components/Events/Provider';
 import { useEventSubscriptionMutations, useEventRuleLimit } from '~/data-provider/Events';
@@ -770,7 +770,7 @@ export default function EventDialog({
               <p className="text-text-secondary text-xs">{localize('com_ui_events_edit_note')}</p>
             )}
             {mutation.isError && (
-              <Alert variant="error">{localize(eventErrorLabel(mutation.error))}</Alert>
+              <Alert variant="error">{eventErrorMessage(mutation.error, localize)}</Alert>
             )}
           </form>
         }

@@ -19,7 +19,10 @@
  *   POST /api/v3/repositories/:id/pulls/:n/comments/:c/replies  one under a review comment
  *   POST /login/oauth/access_token                             a user token for `CODE`
  *
- * And what a GitHub token connection asks with an account's own token (`TOKEN`):
+ * And what a GitHub token connection asks with an account's own token. `TOKEN` is fine-grained
+ * with Webhooks (read and write) and without Administration, as the connect form asks for: the
+ * repository reads `permissions.admin: false` and its webhooks are still the token's to manage.
+ * `TOKEN_WITHOUT_WEBHOOKS` is the same account's token without Webhooks, refused on every hook:
  *
  *   GET    /api/v3/user                                        the account the token is
  *   GET    /api/v3/repos/:owner/:name/hooks?per_page&page      its webhooks, paged with `Link`
@@ -50,12 +53,23 @@ const API = '/api/v3';
 const comments = [];
 /** The account's own token a token connection is added with; any other is refused as GitHub does. */
 const TOKEN = 'ghp_e2eEventsAccountToken';
+const TOKEN_WITHOUT_WEBHOOKS = 'ghp_e2eEventsTokenWithoutWebhooks';
 const ACCOUNT_USER = { id: 5103, login: 'example-maintainer' };
 /** Webhooks made on the held repository, in order. */
 const hooks = [];
 let nextHook = 1;
 
 function hookRoute({ host, method, url, json, rest, token }) {
+  if (token === TOKEN_WITHOUT_WEBHOOKS) {
+    // As GitHub answered the live test: 404, naming the permission it would have accepted.
+    return [
+      404,
+      { message: 'Not Found' },
+      {
+        'x-accepted-github-permissions': `repository_hooks=${method === 'GET' ? 'read' : 'write'}`,
+      },
+    ];
+  }
   if (token !== TOKEN) {
     return [401, { message: 'Bad credentials' }];
   }
@@ -125,8 +139,8 @@ function repositoryRoute(host, rest) {
         full_name: REPOSITORY.name,
         private: true,
         html_url: `https://${host}/${REPOSITORY.name}`,
-        // The account a token connection is added with administers it, so it may make webhooks.
-        permissions: { admin: true, push: true, pull: true },
+        // A token scoped to webhooks holds no Administration: GitHub reads that as `admin: false`.
+        permissions: { admin: false, push: true, pull: true },
       },
     ];
   }
@@ -205,7 +219,9 @@ function appRoute({ host, method, url, form, json, raw, token }) {
     return [200, { state: 'active', role: 'admin', organization: ACCOUNT }];
   }
   if (rest === '/user' && method === 'GET') {
-    return token === TOKEN ? [200, ACCOUNT_USER] : [401, { message: 'Bad credentials' }];
+    return token === TOKEN || token === TOKEN_WITHOUT_WEBHOOKS
+      ? [200, ACCOUNT_USER]
+      : [401, { message: 'Bad credentials' }];
   }
   const hooksPath = `/repos/${REPOSITORY.name}/hooks`;
   if (rest === hooksPath || rest.startsWith(`${hooksPath}/`)) {
@@ -237,4 +253,5 @@ module.exports = {
   WRITERS,
   CODE,
   TOKEN,
+  TOKEN_WITHOUT_WEBHOOKS,
 };
