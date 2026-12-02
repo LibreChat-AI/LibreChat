@@ -714,6 +714,7 @@ async function processRequiredActions(client, requiredActions) {
         encrypted, // Pass the encrypted values for OAuth flow
         useSSRFProtection: !Array.isArray(_allowedDomains) || _allowedDomains.length === 0,
         allowedAddresses: _allowedAddresses,
+        maxResponseBytes: appConfig?.actions?.maxResponseBytes,
         timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
       });
       if (!tool) {
@@ -2066,6 +2067,7 @@ async function loadAgentTools({
       unattended,
       useSSRFProtection: !Array.isArray(_allowedDomains) || _allowedDomains.length === 0,
       allowedAddresses: _allowedAddresses,
+      maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
 
@@ -2678,6 +2680,7 @@ async function loadActionToolsForExecution({
       description: functionSignature.description,
       useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
       allowedAddresses,
+      maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
 
