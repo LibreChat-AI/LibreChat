@@ -18,14 +18,25 @@ export function formatUIAction(
   const name = result.type === 'tool' ? result.payload?.toolName : result.payload?.intent;
   if (typeof name !== 'string' || name.length === 0) return;
   if (name.length > limit) return OVERSIZED_UI_ACTION;
+  const prefix = `Requested ${result.type}: ${name}\n\n`;
+  if (prefix.length > limit) return OVERSIZED_UI_ACTION;
   try {
-    let remaining = limit - name.length;
-    const params = JSON.stringify(result.payload.params ?? {}, (key, value) => {
-      remaining -= key.length + (typeof value === 'string' ? value.length : 1) + 1;
+    let remaining = limit - prefix.length;
+    const params = JSON.stringify(result.payload.params ?? {}, function (key, value: unknown) {
+      const array = Array.isArray(this);
+      if (
+        !array &&
+        (value === undefined || typeof value === 'function' || typeof value === 'symbol')
+      ) {
+        return value;
+      }
+      // Count only characters guaranteed to appear in JSON. Array indexes
+      // and omitted object entries do not appear in the serialized value.
+      remaining -= (array ? 0 : key.length) + (typeof value === 'string' ? value.length : 1);
       if (remaining < 0) throw OVERSIZED_UI_ACTION;
       return value;
     });
-    const text = `Requested ${result.type}: ${name}\n\n${params}`;
+    const text = prefix + params;
     return text.length <= limit ? text : OVERSIZED_UI_ACTION;
   } catch (error) {
     return error === OVERSIZED_UI_ACTION ? OVERSIZED_UI_ACTION : undefined;
