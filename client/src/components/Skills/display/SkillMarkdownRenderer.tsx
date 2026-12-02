@@ -2,7 +2,7 @@ import { memo, useMemo } from 'react';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import supersub from 'remark-supersub';
-import { Link, useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import type { AnchorHTMLAttributes } from 'react';
 import type { PluggableList } from 'unified';
@@ -14,6 +14,7 @@ import {
 } from '~/components/Chat/Messages/Content/rehype';
 import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { skillHref } from '~/components/Skills/utils/links';
 
 const REMARK_PLUGINS: PluggableList = [
@@ -116,9 +117,9 @@ function SkillMarkdownLink({
   }
 
   return (
-    <Link to={fileRoute} {...props}>
+    <GuardedLink to={fileRoute} {...props}>
       {children}
-    </Link>
+    </GuardedLink>
   );
 }
 

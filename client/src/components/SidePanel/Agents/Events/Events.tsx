@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
-import { Link } from 'react-router-dom';
 import { Info, LayoutList, Plug, Plus } from 'lucide-react';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
 import {
@@ -11,6 +10,7 @@ import {
   useEventConnections,
   useEventSubscriptions,
 } from '~/data-provider/Events';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useClockFormat, useLocalize } from '~/hooks';
 import Manage from '~/components/Events/Manage';
 import { eventsFocusAtom } from './focus';
@@ -122,14 +122,14 @@ export default function Events({
           </InfoHoverCard>
         </div>
         {!embedded && (
-          <Link
+          <GuardedLink
             to="/automations"
             aria-label={localize('com_ui_automations_open')}
             title={localize('com_ui_automations_open')}
             className="text-text-secondary hover:text-text-primary focus-visible:ring-text-primary inline-flex size-7 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-hidden"
           >
             <LayoutList className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </Link>
+          </GuardedLink>
         )}
         {access?.read && !none && (
           <Button
