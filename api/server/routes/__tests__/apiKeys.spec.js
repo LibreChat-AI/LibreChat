@@ -19,6 +19,8 @@ jest.mock('~/models', () => ({
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/PermissionService', () => ({ findAccessibleResources: jest.fn() }));
 jest.mock('~/server/middleware', () => ({
+  checkBan: (req, res, next) =>
+    req.user.id === 'owner' && req.get('x-test-ban') ? res.sendStatus(403) : next(),
   requireJwtAuth: (req, _res, next) => {
     req.user = { id: 'owner', role: 'USER', tenantId: 'tenant' };
     next();
@@ -27,7 +29,12 @@ jest.mock('~/server/middleware', () => ({
 
 const { getAppConfig } = require('~/server/services/Config/app');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
-const { getRoleByName, getAgentApiKeyById, getAgentModelSummaries } = require('~/models');
+const {
+  createAgentApiKey,
+  getRoleByName,
+  getAgentApiKeyById,
+  getAgentModelSummaries,
+} = require('~/models');
 const router = require('../apiKeys');
 
 describe('API key routes', () => {
@@ -38,6 +45,11 @@ describe('API key routes', () => {
     getRoleByName.mockResolvedValue({
       permissions: { [PermissionTypes.REMOTE_AGENTS]: { [Permissions.USE]: true } },
     });
+  });
+
+  it('blocks banned principals before creating a key', async () => {
+    await request(app).post('/api/api-keys').set('x-test-ban', '1').send({}).expect(403);
+    expect(createAgentApiKey).not.toHaveBeenCalled();
   });
 
   it('lists keys without the grants flag where key runs are not limited', async () => {
