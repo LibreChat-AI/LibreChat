@@ -61,6 +61,7 @@ function Result() {
     'com_ui_discord_install_incomplete';
   const afterLogin = new URLSearchParams(retry ? search : undefined);
   if (connected) afterLogin.set('result', 'connected');
+  else if (failure && Object.hasOwn(failureMessages, failure)) afterLogin.set('error', failure);
   return (
     <main className="mx-auto flex max-w-xl flex-col items-start gap-4 p-6">
       <h1 ref={title} tabIndex={-1} className="text-xl font-semibold">
