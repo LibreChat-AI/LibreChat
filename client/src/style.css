@@ -256,7 +256,7 @@ html {
   --theme-control-height: 2.25rem;
   --theme-space-compact: 0.375rem;
   --theme-space-normal: 0.75rem;
-  --theme-font-family: Inter, sans-serif;
+  --theme-font-family: 'Be Vietnam Pro', system-ui, sans-serif;
   --theme-elevation-surface: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
   --theme-motion-fast: 150ms;
   --theme-motion-normal: 200ms;
@@ -634,80 +634,43 @@ html.high-contrast.dark .btn-neutral:hover {
 
 @font-face {
   font-display: swap;
-  font-family: Inter;
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 300;
+  src: url('$fonts/BeVietnamPro-Light.woff2') format('woff2');
+}
+
+@font-face {
+  font-display: swap;
+  font-family: 'Be Vietnam Pro';
   font-style: normal;
   font-weight: 400;
-  src: url('$fonts/Inter-Regular.woff2') format('woff2');
-  size-adjust: 94%;
+  src: url('$fonts/BeVietnamPro-Regular.woff2') format('woff2');
 }
 
 @font-face {
   font-display: swap;
-  font-family: Inter;
-  font-style: italic;
-  font-weight: 400;
-  src: url('$fonts/Inter-Italic.woff2') format('woff2');
-  size-adjust: 94%;
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Inter;
+  font-family: 'Be Vietnam Pro';
   font-style: normal;
   font-weight: 500;
-  src: url('$fonts/Inter-SemiBold.woff2') format('woff2');
-  size-adjust: 94%;
+  src: url('$fonts/BeVietnamPro-Medium.woff2') format('woff2');
 }
 
 @font-face {
   font-display: swap;
-  font-family: Inter;
-  font-style: italic;
-  font-weight: 500;
-  src: url('$fonts/Inter-SemiBoldItalic.woff2') format('woff2');
-  size-adjust: 94%;
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Inter;
+  font-family: 'Be Vietnam Pro';
   font-style: normal;
-  font-weight: 600;
-  src: url('$fonts/Inter-Bold.woff2') format('woff2');
-  size-adjust: 94%;
+  /* Klima caps type at semibold: bold, extrabold and black (700-900) render with this face. */
+  font-weight: 600 900;
+  src: url('$fonts/BeVietnamPro-SemiBold.woff2') format('woff2');
 }
 
 @font-face {
   font-display: swap;
-  font-family: Inter;
-  font-style: italic;
-  font-weight: 600;
-  src: url('$fonts/Inter-BoldItalic.woff2') format('woff2');
-  size-adjust: 94%;
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Roboto Mono;
-  font-style: normal;
-  font-weight: 400;
-  src: url('$fonts/roboto-mono-latin-400-normal.woff2') format('woff2');
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Roboto Mono;
-  font-style: normal;
-  font-weight: 700;
-  src: url('$fonts/roboto-mono-latin-700-normal.woff2') format('woff2');
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Roboto Mono;
+  font-family: 'Be Vietnam Pro';
   font-style: italic;
   font-weight: 400;
-  src: url('$fonts/roboto-mono-latin-400-italic.woff2') format('woff2');
+  src: url('$fonts/BeVietnamPro-Italic.woff2') format('woff2');
 }
 
 select {
@@ -1984,7 +1947,6 @@ html {
   height: 12px;
   font-family:
     system-ui,
-    Inter,
     Söhne Circle,
     -apple-system,
     Segoe UI,
@@ -2004,7 +1966,6 @@ html {
     content: '⬤';
     font-family:
       system-ui,
-      Inter,
       Söhne Circle,
       -apple-system,
       Segoe UI,
@@ -2029,7 +1990,6 @@ html {
     content: '⬤';
     font-family:
       system-ui,
-      Inter,
       Söhne Circle,
       -apple-system,
       Segoe UI,
