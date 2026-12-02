@@ -44,3 +44,23 @@ export function toWorkspaceLinks(links: NavLink[], options: WorkspaceLinkOptions
     return { ...link, onClick: () => guarded(() => onClick()) };
   });
 }
+
+/**
+ * The sidebar's links beside the chat: a section is a panel and stays in place, but an action
+ * that opens a page leaves whatever editor is open on this one, so it asks the leave guard first.
+ */
+export function toPanelLinks(
+  links: NavLink[],
+  guard: ((go: () => void) => void) | null,
+): NavLink[] {
+  if (guard == null) {
+    return links;
+  }
+  return links.map((link) => {
+    const { onClick } = link;
+    if (!link.navigates || onClick == null) {
+      return link;
+    }
+    return { ...link, onClick: () => guard(() => onClick()) };
+  });
+}

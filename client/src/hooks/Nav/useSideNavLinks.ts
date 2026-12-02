@@ -177,6 +177,7 @@ export default function useSideNavLinks({
         label: '',
         icon: Workflow,
         id: 'automations',
+        navigates: true,
         onClick: () => navigate('/automations'),
       });
     }

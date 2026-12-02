@@ -65,6 +65,8 @@ export type NavLink = {
   icon: LucideIcon | React.FC;
   Component?: React.ComponentType;
   onClick?: (e?: React.MouseEvent) => void;
+  /** The action leaves the page it is on, so an editor with unsaved edits is asked first. */
+  navigates?: boolean;
   variant?: 'default' | 'ghost';
   disabled?: boolean;
   id: string;

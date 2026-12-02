@@ -13,7 +13,7 @@ import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSecti
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
-import { toWorkspaceLinks } from './workspaceLinks';
+import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
 import { getRoutePanelLinks } from './routePanels';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
@@ -113,6 +113,7 @@ export default function useUnifiedSidebarLinks() {
       icon: BarChart3,
       id: 'insights',
       disabled: !isInsightsRoute && isInsightsAccessLoading,
+      navigates: true,
       onClick: () => {
         if (!location.pathname.startsWith('/insights')) {
           navigate('/insights');
@@ -137,7 +138,7 @@ export default function useUnifiedSidebarLinks() {
 
   return useMemo(() => {
     if (presentation !== 'workspace') {
-      return links;
+      return toPanelLinks(links, guard);
     }
     return toWorkspaceLinks(links, {
       guard,
