@@ -84,6 +84,7 @@ module.exports = {
         /** Square sizes: icon buttons as wide as their row is tall (never under the 24px target
          *  floor, like the height they follow), the checkbox, and icons. */
         'theme-button': 'max(var(--theme-button-height, 2.5rem), 24px)',
+        'theme-button-sm': 'max(var(--theme-button-height-sm, 2.25rem), 24px)',
         'theme-button-xs': 'max(var(--theme-button-height-xs, 1.75rem), 24px)',
         'theme-icon-button-sm': 'max(var(--theme-icon-button-size-sm, 2rem), 24px)',
         'theme-checkbox': 'var(--theme-checkbox-size, 1rem)',

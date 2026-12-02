@@ -230,7 +230,7 @@ test.describe('scheduled chat execution', () => {
   });
 
   /**
-   * Edits through the real dialog and proves the change round-trips the backend.
+   * Edits through the schedule's page and proves the change round-trips the backend.
    *
    * Seeded over the API rather than created through the UI on purpose: creation
    * requires the agent picker, whose list comes from a React Query cache that an
@@ -256,19 +256,19 @@ test.describe('scheduled chat execution', () => {
     const persisted = page.getByTestId('schedule-card').filter({ hasText: name });
     await expect(persisted).toContainText(/Runs weekly/i, { timeout: 15000 });
 
-    // EDIT through the dialog: rename and move the cadence to Custom. The dialog
+    // EDIT through the page: rename and move the cadence to Custom. The page
     // pre-populates the agent from the schedule, so no picker interaction is needed.
     await persisted.getByRole('button', { name: 'Schedule options' }).click();
     await page.getByRole('menuitem', { name: 'Edit' }).click();
-    const editDialog = page.getByRole('dialog');
+    const editDialog = page.getByRole('form', { name: 'Edit schedule' });
     const renamed = `${name} edited`;
     await editDialog.locator('#schedule-name').fill(renamed);
     await editDialog.getByRole('radio', { name: 'Custom' }).click();
     await editDialog.getByTestId('schedule-cron-input').fill('0 9 * * *');
 
-    // Custom adds a hint and validation message. On a 720px viewport, the dialog
-    // itself must scroll so the footer remains reachable.
-    const save = editDialog.getByRole('button', { name: 'Save' });
+    // Custom adds a hint and validation message. On a 720px viewport, the page
+    // scrolls so Save remains reachable.
+    const save = page.getByRole('button', { name: 'Save', exact: true }).first();
     await save.scrollIntoViewIfNeeded();
     await expect(save).toBeInViewport();
     /** The reload discards a request still in flight, so the save has to land before it. */

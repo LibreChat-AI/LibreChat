@@ -360,9 +360,7 @@ test.describe('sidebar', () => {
     const rail = page.getByTestId('nav-panel-memories');
     await rail.click();
     await expect(rail).toHaveAttribute('aria-pressed', 'true');
-    const filter = page
-      .getByPlaceholder('Filter memories...')
-      .or(page.getByLabel('Filter memories...'));
+    const filter = page.getByPlaceholder('Search memories').or(page.getByLabel('Search memories'));
     await expect(filter.first()).toBeVisible();
 
     await page.getByTestId('nav-agents-marketplace-button').click();

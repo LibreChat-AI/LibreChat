@@ -8,9 +8,10 @@ import './Field.css';
  *  a row with icon Buttons, so it takes their height role and the row stays one height when a
  *  theme sizes fields and buttons apart. `floating` is the sign-in form field whose label rests
  *  inside it and lifts on focus. `flush` draws no border or ring because the surrounding frame owns
- *  the indicator, and `embedded` fills a list or popover row edge to edge. */
+ *  the indicator, and `embedded` fills a list or popover row edge to edge. `seated` leaves room at
+ *  its end for one icon Button drawn inside the field, which a phone draws larger. */
 export const INPUT_VARIANTS: Record<
-  'default' | 'inline' | 'title' | 'title-sm' | 'floating' | 'flush' | 'embedded',
+  'default' | 'inline' | 'title' | 'title-sm' | 'floating' | 'flush' | 'embedded' | 'seated',
   string
 > = {
   default: '',
@@ -20,6 +21,7 @@ export const INPUT_VARIANTS: Record<
   floating: floatingField,
   flush: fieldFlush,
   embedded: fieldEmbedded,
+  seated: 'pe-10 max-md:pe-12',
 };
 
 export type InputProps = React.InputHTMLAttributes<HTMLInputElement> & {

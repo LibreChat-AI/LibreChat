@@ -89,3 +89,6 @@ export type {
   DataTableProps as VirtualizedDataTableProps,
 } from './DataTable/DataTable.types';
 export { floatingLabel } from './floating';
+
+export { IconMotion } from './IconMotion';
+export { ActionIcon } from './IconMotion/ActionIcon';

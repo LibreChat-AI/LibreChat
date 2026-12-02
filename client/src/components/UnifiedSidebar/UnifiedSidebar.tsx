@@ -3,11 +3,12 @@ import { useAtom } from 'jotai';
 import { useForm } from 'react-hook-form';
 import { ChatProvider } from '@librechat/chat/react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { pxToRem, useRemScale, useMediaQuery } from '@librechat/client';
+import { Button, pxToRem, useRemScale, useMediaQuery } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { ChatFormValues } from '~/common';
 import {
   COLLAPSED_WIDTH,
+  LABELED_WIDTH,
   EXPANDED_MIN,
   TRANSITION_MS,
   EASING,
@@ -22,6 +23,7 @@ import { MobileHeader, MobileBottomBar, MobileShortcutTargets } from './mobile';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
+import { workspacePanel } from '~/components/Workspace/presentation';
 import { ChatFormProvider, ActivePanelProvider } from '~/Providers';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
@@ -54,11 +56,16 @@ function SidebarChatProvider({ children }: { children: ReactNode }) {
 function UnifiedSidebar({
   isSliding = false,
   switchToHistory,
+  showLabels = false,
+  presentation = 'panel',
 }: {
   isSliding?: boolean;
   /** The user's "new chat returns to the chat list" preference. App-global
    *  shell state the sidebar only reads, so the host passes it in. */
   switchToHistory: boolean;
+  /** Effective layout, resolved against any enforced organization setting by the host. */
+  showLabels?: boolean;
+  presentation?: 'panel' | 'workspace';
 }) {
   const localize = useLocalize();
   const location = useLocation();
@@ -76,7 +83,13 @@ function UnifiedSidebar({
 
   const links = useUnifiedSidebarLinks();
   const isInsightsRoute = location.pathname.startsWith('/insights');
-  const panelExpanded = expanded && !isInsightsRoute;
+  const workspaceActiveId =
+    presentation === 'workspace' ? workspacePanel(location.pathname) : undefined;
+  const routeActiveId = isInsightsRoute ? 'insights' : workspaceActiveId;
+  const panelExpanded = expanded && !isInsightsRoute && presentation !== 'workspace';
+  const railWidth = showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH;
+  /** Stored widths describe the compact layout, so switching labels preserves panel space. */
+  const labelWidth = railWidth - COLLAPSED_WIDTH;
 
   /** The aside's max width is a viewport percentage, so the announced range has to track
    *  the viewport rather than a render-time snapshot of it. */
@@ -87,11 +100,11 @@ function UnifiedSidebar({
   }, []);
 
   /** Keep the handle's announced range in the same baseline units as stored widths. */
-  const resizeMax = (viewportWidth * 0.4) / remScale;
-  const resizeMin = Math.min(EXPANDED_MIN, resizeMax);
+  const resizeMax = (viewportWidth * 0.4) / remScale + labelWidth;
+  const resizeMin = Math.min(EXPANDED_MIN + labelWidth, resizeMax);
   const resizeNow = panelExpanded
-    ? Math.min(Math.max(sidebarWidth, resizeMin), resizeMax)
-    : COLLAPSED_WIDTH;
+    ? Math.min(Math.max(sidebarWidth + labelWidth, resizeMin), resizeMax)
+    : railWidth;
 
   const handleCollapse = useCallback(
     (afterSlide?: () => void) => {
@@ -131,7 +144,10 @@ function UnifiedSidebar({
         }
         rafId = requestAnimationFrame(() => {
           rafId = null;
-          const next = Math.max(minWidth, Math.min(measure(e.clientX) / remScale, maxWidth));
+          const next = Math.max(
+            minWidth,
+            Math.min(measure(e.clientX) / remScale - labelWidth, maxWidth),
+          );
           setSidebarWidth(next);
         });
       };
@@ -156,7 +172,7 @@ function UnifiedSidebar({
       document.addEventListener('mousemove', move);
       document.addEventListener('mouseup', up);
     },
-    [remScale],
+    [remScale, labelWidth],
   );
 
   const handleResizeKeyboard = useCallback(
@@ -224,6 +240,7 @@ function UnifiedSidebar({
   const sidebarContent = isSmallScreen ? (
     <div
       id={MOBILE_DRAWER_ID}
+      data-icon-motion-scope="sidebar"
       className={cn(
         /** The close swipe reads horizontal touches here (the drawer holds no
          * horizontal scrollers), while pinch-zoom stays with the browser:
@@ -265,7 +282,7 @@ function UnifiedSidebar({
             onNewChat={handleCollapse}
             switchToHistory={switchToHistory}
             onLeaveInsights={handleLeaveInsights}
-            routeActiveId={isInsightsRoute ? 'insights' : undefined}
+            routeActiveId={routeActiveId}
           />
           {/* Above the panel rather than inside it: the marketplace is a
               destination like the panels themselves, not a row of whichever
@@ -274,13 +291,40 @@ function UnifiedSidebar({
           <div className="shrink-0 px-3 pt-2 empty:hidden">
             <AgentMarketplaceButton layout="row" onNavigate={handleCollapse} />
           </div>
-          <nav id="chat-history-nav" className="bg-surface-sidebar min-h-0 flex-1 overflow-hidden">
-            <SidePanelNav links={links} />
+          <nav
+            id="chat-history-nav"
+            /* The page links here are navigation and keep their motion; a panel's own
+               actions stay still. */
+            data-icon-motion={presentation === 'workspace' ? undefined : 'off'}
+            className="bg-surface-sidebar min-h-0 flex-1 overflow-hidden"
+          >
+            {presentation === 'workspace' ? (
+              <div className="flex h-full flex-col gap-1 overflow-y-auto p-3">
+                {links.map((link) => (
+                  <Button
+                    key={link.id}
+                    variant="nav"
+                    size="nav-row"
+                    disabled={link.disabled}
+                    aria-pressed={link.id === workspacePanel(location.pathname)}
+                    onClick={(event) => {
+                      link.onClick?.(event);
+                      handleCollapse();
+                    }}
+                  >
+                    <link.icon className="size-5 shrink-0" />
+                    <span>{localize(link.title)}</span>
+                  </Button>
+                ))}
+              </div>
+            ) : (
+              <SidePanelNav links={links} />
+            )}
           </nav>
           <MobileShortcutTargets
             links={links}
             onLeaveInsights={handleLeaveInsights}
-            routeActiveId={isInsightsRoute ? 'insights' : undefined}
+            routeActiveId={routeActiveId}
           />
           <MobileBottomBar links={links} />
         </ActivePanelProvider>
@@ -290,13 +334,15 @@ function UnifiedSidebar({
     <SidebarChatProvider>
       <ActivePanelProvider>
         <aside
-          className="relative flex h-full shrink-0 overflow-hidden"
+          data-icon-motion-scope="sidebar"
+          /* Reduced motion drops the width animation; the class outranks the inline transition. */
+          className="relative flex h-full shrink-0 overflow-hidden motion-reduce:transition-none!"
           style={{
-            width: pxToRem(panelExpanded ? sidebarWidth : COLLAPSED_WIDTH),
+            width: pxToRem(panelExpanded ? sidebarWidth + labelWidth : railWidth),
             minWidth: panelExpanded
-              ? `min(${pxToRem(EXPANDED_MIN)}, 40%)`
-              : pxToRem(COLLAPSED_WIDTH),
-            maxWidth: panelExpanded ? '40%' : pxToRem(COLLAPSED_WIDTH),
+              ? `min(${pxToRem(EXPANDED_MIN + labelWidth)}, calc(40% + ${pxToRem(labelWidth)}))`
+              : pxToRem(railWidth),
+            maxWidth: panelExpanded ? `calc(40% + ${pxToRem(labelWidth)})` : pxToRem(railWidth),
             transition: isResizing
               ? 'none'
               : `width ${TRANSITION_MS}ms ${EASING}, min-width ${TRANSITION_MS}ms ${EASING}, max-width ${TRANSITION_MS}ms ${EASING}`,
@@ -307,12 +353,14 @@ function UnifiedSidebar({
             links={links}
             expanded={panelExpanded}
             width={resizeNow}
-            minWidth={panelExpanded ? resizeMin : COLLAPSED_WIDTH}
-            maxWidth={panelExpanded ? resizeMax : COLLAPSED_WIDTH}
+            minWidth={panelExpanded ? resizeMin : railWidth}
+            maxWidth={panelExpanded ? resizeMax : railWidth}
             onCollapse={handleCollapse}
             onExpand={handlePanelExpand}
             onLeaveInsights={handleLeaveInsights}
             switchToHistory={switchToHistory}
+            showLabels={showLabels}
+            workspace={presentation === 'workspace'}
             onResizeStart={handleResizeStart}
             onResizeKeyboard={handleResizeKeyboard}
           />

@@ -43,6 +43,8 @@ type ModelSelectorContextType = {
 
 const ModelSelectorContext = createContext<ModelSelectorContextType | undefined>(undefined);
 
+const NO_SPECS: t.TModelSpec[] = [];
+
 export function useModelSelectorContext() {
   const context = useContext(ModelSelectorContext);
   if (context === undefined) {
@@ -61,11 +63,22 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
   const agentsMap = useAgentsMapContext();
   const assistantsMap = useAssistantsMapContext();
   const { data: endpointsConfig } = useGetEndpointsQuery();
-  const { endpoint, model, spec, agent_id, assistant_id, getConversation, newConversation } =
-    useModelSelectorChatContext();
+  const {
+    endpoint,
+    model,
+    spec,
+    agent_id,
+    assistant_id,
+    getConversation,
+    newConversation,
+    only,
+    onSelectModel,
+  } = useModelSelectorChatContext();
   const localize = useLocalize();
   const { announcePolite } = useLiveAnnouncer();
-  const modelSpecs = useModelSpecs(startupConfig);
+  const configuredSpecs = useModelSpecs(startupConfig);
+  /** A host that stores only an endpoint and a model has no use for a spec. */
+  const modelSpecs = only ? NO_SPECS : configuredSpecs;
 
   const permissionLevel = useAgentDefaultPermissionLevel();
   /**
@@ -97,6 +110,7 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
     assistantsMap,
     startupConfig,
     endpointsConfig,
+    only,
   });
 
   const getModelDisplayName = useCallback(
@@ -203,6 +217,10 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
 
   const handleSelectEndpoint = useCallback(
     (endpoint: Endpoint) => {
+      /** A host that needs a model cannot take an endpoint on its own. */
+      if (onSelectModel) {
+        return;
+      }
       if (!endpoint.hasModels) {
         if (endpoint.value) {
           onSelectEndpoint?.(endpoint.value);
@@ -214,12 +232,14 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
         });
       }
     },
-    [onSelectEndpoint],
+    [onSelectEndpoint, onSelectModel],
   );
 
   const handleSelectModel = useCallback(
     (endpoint: Endpoint, model: string) => {
-      if (isAgentsEndpoint(endpoint.value)) {
+      if (onSelectModel) {
+        onSelectModel(endpoint.value, model);
+      } else if (isAgentsEndpoint(endpoint.value)) {
         onSelectEndpoint?.(endpoint.value, {
           agent_id: model,
           model: agentsMap?.[model]?.model ?? '',
@@ -242,7 +262,15 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       const announcement = localize('com_ui_model_selected', { 0: modelDisplayName });
       announcePolite({ message: announcement, isStatus: true });
     },
-    [agentsMap, announcePolite, assistantsMap, getModelDisplayName, localize, onSelectEndpoint],
+    [
+      agentsMap,
+      announcePolite,
+      assistantsMap,
+      getModelDisplayName,
+      localize,
+      onSelectEndpoint,
+      onSelectModel,
+    ],
   );
 
   const value = useMemo(

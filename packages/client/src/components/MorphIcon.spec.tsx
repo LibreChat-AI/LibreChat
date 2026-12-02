@@ -1,5 +1,6 @@
 import React from 'react';
-import { Download } from 'lucide';
+import { canonicalD } from 'morphicons/dom';
+import { Check, Copy, Download } from 'lucide';
 import { render } from '@testing-library/react';
 import { MorphIcon } from './MorphIcon';
 
@@ -10,6 +11,20 @@ import { MorphIcon } from './MorphIcon';
  * every decorative icon as a redundant graphic.
  */
 describe('MorphIcon accessibility defaults', () => {
+  it('switches copy feedback immediately without starting an animation loop', () => {
+    const { container, rerender } = render(<MorphIcon icon={Copy} />);
+    const frame = jest.spyOn(window, 'requestAnimationFrame');
+    try {
+      rerender(<MorphIcon icon={Check} />);
+      expect(container.querySelector('path')).toHaveAttribute('d', canonicalD(Check));
+      rerender(<MorphIcon icon={Copy} />);
+      expect(container.querySelector('path')).toHaveAttribute('d', canonicalD(Copy));
+      expect(frame).not.toHaveBeenCalled();
+    } finally {
+      frame.mockRestore();
+    }
+  });
+
   it('hides the icon from assistive technology when no label is given', () => {
     const { container } = render(<MorphIcon icon={Download} size={16} />);
     const svg = container.querySelector('svg');
