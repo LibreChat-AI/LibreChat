@@ -10,6 +10,7 @@ import {
   messagesView,
   requestJson,
   sendMessage,
+  mockReply,
 } from '../helpers';
 
 /**
@@ -96,6 +97,21 @@ const optionRow = (scope: Scope, name: string) =>
   scope.getByRole('button', { name: new RegExp(`${escapeRegExp(name)}$`) });
 
 const uniqueLabel = () => `${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
+
+/**
+ * Answers a batch still waiting in the chat with Skip and waits for the resumed turn to end. A
+ * run left waiting stays among the user's active jobs after its agent is deleted; once a later
+ * spec deletes its conversation, the next page that sees that job end asks for a conversation
+ * that no longer exists, and the browser logs the 404 as a console error.
+ */
+async function settleBatch(page: Page) {
+  const skip = messagesView(page).getByRole('button', { name: 'Skip', exact: true });
+  if (!(await skip.isVisible())) {
+    return;
+  }
+  await Promise.all([page.waitForRequest(isResumeRequest), skip.click()]);
+  await expect(page.getByTestId('stop-generation-button')).toBeHidden({ timeout: 30000 });
+}
 
 test.describe('ask question keyboard control', () => {
   test('a batch is answered and submitted from the keyboard alone @scenario:ask-batch-completes-from-keyboard', async ({
@@ -190,6 +206,7 @@ test.describe('ask question keyboard control', () => {
       await expect(composer).toBeFocused();
       expect(resumes).toEqual([]);
     } finally {
+      await settleBatch(page);
       await cleanupAgent(page, agentId);
     }
   });
@@ -233,6 +250,59 @@ test.describe('ask question keyboard control', () => {
         notes: DECLINED,
       });
       expect(resumes).toHaveLength(1);
+    } finally {
+      await cleanupAgent(page, agentId);
+    }
+  });
+
+  test('a settled batch is one record line whose answers open on demand @scenario:ask-settled-record-opens-on-demand', async ({
+    page,
+  }) => {
+    test.setTimeout(120000);
+    const label = uniqueLabel();
+    let agentId: string | undefined;
+
+    try {
+      const agent = await createAgent(page);
+      agentId = agent.id;
+      const chat = await openBatch(page, agent, label);
+      const field = answerField(chat, questionsFor(label).environment);
+      await expect(field).toBeVisible();
+      await Promise.all([page.waitForRequest(isResumeRequest), field.press('Escape')]);
+
+      /* The resumed turn regroups the message's parts as it streams, so a click before it ends
+         can land on a card that is then replaced. Open the record once the turn is over. */
+      await expect(mockReply(page)).toBeVisible({ timeout: 30000 });
+      await expect(page.getByTestId('stop-generation-button')).toBeHidden({ timeout: 30000 });
+
+      const record = chat.getByTestId('ask-user-question-call');
+      const toggle = record.getByRole('button');
+      await expect(toggle).toBeVisible();
+
+      /* The collapse rule lives in the shared stylesheet, which the app's own sheet follows in
+         the bundle. Read what the cascade resolved rather than which rule was authored. */
+      const panel = chat.locator('.disclosure-collapse');
+      const resolved = () =>
+        panel.evaluate((node) => {
+          const style = getComputedStyle(node);
+          return { display: style.display, opacity: style.opacity, rows: style.gridTemplateRows };
+        });
+
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect.poll(resolved).toEqual({ display: 'grid', opacity: '0', rows: '0px' });
+
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect
+        .poll(async () => {
+          const { display, opacity, rows } = await resolved();
+          return { display, opacity, open: rows !== '0px' && rows !== 'none' };
+        })
+        .toEqual({ display: 'grid', opacity: '1', open: true });
+
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect.poll(resolved).toEqual({ display: 'grid', opacity: '0', rows: '0px' });
     } finally {
       await cleanupAgent(page, agentId);
     }

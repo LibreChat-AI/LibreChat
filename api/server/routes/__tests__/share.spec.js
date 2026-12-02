@@ -78,6 +78,10 @@ const mockCreateShareContentPreflight = jest.fn((filters, options = {}) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../../../../packages/api/src/shared-links/publication'),
+  withConversationHistory: (_db, _user, _conversation, action) => action(async () => {}),
+  createSharedFileResolver: jest.requireActual('../../../../packages/api/src/shared-links/files')
+    .createSharedFileResolver,
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),
   resolveDownloadPath: (file) => file.storageKey || file.filepath,
   assertModelBoundContent: (...args) => mockAssertModelBoundContent(...args),
@@ -802,6 +806,7 @@ describe('share routes', () => {
       'user-123',
       true,
       new Date('2030-01-01T00:00:00.000Z'),
+      expect.any(Function),
     );
     expect(mockSharedLinksAccess).toHaveBeenCalled();
   });
@@ -1261,7 +1266,7 @@ describe('share routes', () => {
       undefined,
       true,
       undefined,
-      undefined,
+      expect.any(Function),
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).not.toHaveBeenCalled();
   });
@@ -1407,7 +1412,14 @@ describe('share fork route', () => {
     forkSharedConversation.mockResolvedValue(forkResult);
 
     const response = await request(
-      buildApp({ user: { id: 'user-123', role: 'USER', tenantId: 'tenant-viewer' } }),
+      buildApp({
+        user: {
+          id: 'user-123',
+          role: 'USER',
+          tenantId: 'tenant-viewer',
+          idOnTheSource: 'viewer-source-id',
+        },
+      }),
     )
       .post('/api/share/share-123/fork')
       .send({ targetMessageIndex: 3, shareRevision: '2026-01-01T00:00:00.000Z' });
@@ -1419,6 +1431,7 @@ describe('share fork route', () => {
       shareResourceId: 'resource-123',
       requestUserId: 'user-123',
       userRole: 'USER',
+      idOnTheSource: 'viewer-source-id',
       userTenantId: 'tenant-viewer',
       targetMessageIndex: 3,
       shareRevision: '2026-01-01T00:00:00.000Z',
@@ -1870,6 +1883,7 @@ describe('share-scoped file routes', () => {
     getSharedLinkFile.mockResolvedValue({
       file: { file_id: 'file-1', source: 'local' },
       hasSnapshots: true,
+      owner: 'share-owner',
     });
     getFiles.mockResolvedValue([{ status: 'ready', text: 'extracted text', textFormat: 'text' }]);
 
@@ -1882,7 +1896,7 @@ describe('share-scoped file routes', () => {
       text: 'extracted text',
       textFormat: 'text',
     });
-    expect(getFiles).toHaveBeenCalledWith({ file_id: 'file-1' }, null, {});
+    expect(getFiles).toHaveBeenCalledWith({ file_id: 'file-1', user: 'share-owner' }, null, {});
   });
 
   it('404s for a file not in the snapshot without rebuilding it', async () => {

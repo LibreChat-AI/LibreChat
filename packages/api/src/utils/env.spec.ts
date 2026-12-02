@@ -1,8 +1,14 @@
 import { Types } from 'mongoose';
 import { TokenExchangeMethodEnum } from 'librechat-data-provider';
-import type { MCPOptions } from 'librechat-data-provider';
+import type { Agent, MCPOptions } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
-import { createSafeUser, resolveHeaders, processMCPEnv, encodeHeaderValue } from './env';
+import {
+  createSafeUser,
+  createSafeAgent,
+  resolveHeaders,
+  processMCPEnv,
+  encodeHeaderValue,
+} from './env';
 import { applyRequestHeaders } from '~/mcp/utils';
 
 function isStdioOptions(options: MCPOptions): options is Extract<MCPOptions, { type?: 'stdio' }> {
@@ -107,6 +113,126 @@ describe('encodeHeaderValue', () => {
     const decoded = Buffer.from(result.slice(4), 'base64').toString('utf8');
     expect(decoded).toBe('Hello 👋');
   });
+});
+
+describe('literal placeholder values', () => {
+  const values = ['sk-abc$$def', 'A$&B', 'x$`y', "x$'y", '$1', ''];
+
+  it('preserves the credentials from #18762', () => {
+    expect(
+      resolveHeaders({
+        headers: { Authorization: 'Bearer {{MY_TOKEN}}', 'X-Tail': '{{SUFFIX}}-end' },
+        customUserVars: { MY_TOKEN: 'sk-abc$$def', SUFFIX: "x$'y" },
+      }),
+    ).toEqual({ Authorization: 'Bearer sk-abc$$def', 'X-Tail': "x$'y-end" });
+  });
+
+  it.each(values)('preserves custom header values %j', (value) => {
+    expect(
+      resolveHeaders({
+        headers: { Authorization: 'prefix-{{TOKEN}}-{{TOKEN}}-suffix' },
+        customUserVars: { TOKEN: value },
+      }),
+    ).toEqual({ Authorization: `prefix-${value}-${value}-suffix` });
+  });
+
+  it.each(values)('preserves user header values %j', (value) => {
+    expect(
+      resolveHeaders({
+        headers: { 'X-User': 'prefix-{{LIBRECHAT_USER_NAME}}-{{LIBRECHAT_USER_NAME}}-suffix' },
+        user: { name: value },
+      }),
+    ).toEqual({ 'X-User': `prefix-${value}-${value}-suffix` });
+  });
+
+  it.each(values)('preserves body header values %j', (value) => {
+    expect(
+      resolveHeaders({
+        headers: {
+          'X-Conversation': 'prefix-{{LIBRECHAT_BODY_CONVERSATIONID}}-suffix',
+        },
+        body: { conversationId: value },
+      }),
+    ).toEqual({ 'X-Conversation': `prefix-${value}-suffix` });
+  });
+
+  it.each([false, true])('preserves custom MCP values with dbSourced=%s', (dbSourced) => {
+    const value = "$$-$&-$`-$'";
+    const options: MCPOptions = {
+      type: 'stdio',
+      command: 'mcp-server',
+      customUserVars: { TOKEN: { title: 'Token', description: 'Per-user credential' } },
+      env: { TOKEN: 'prefix-{{TOKEN}}-suffix' },
+      args: ['{{TOKEN}}'],
+    };
+    expect(processMCPEnv({ options, customUserVars: { TOKEN: value }, dbSourced })).toEqual({
+      ...options,
+      env: { TOKEN: `prefix-${value}-suffix` },
+      args: [value],
+    });
+  });
+
+  it('preserves OpenID values resolved through the header pipeline', () => {
+    const value = "$$-$&-$`-$'";
+    const user = {
+      ...createTestUser({ provider: 'openid', email: `e${value}@example.com`, name: `n${value}` }),
+      openidId: `sub${value}`,
+      federatedTokens: {
+        access_token: `at${value}`,
+        id_token: 'stored-id-token',
+        refresh_token: 'stored-refresh-token',
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+      },
+    } as IUser;
+
+    expect(
+      resolveHeaders({
+        headers: {
+          Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+          'X-Token': '{{LIBRECHAT_OPENID_TOKEN}}',
+          'X-Sub': '{{LIBRECHAT_OPENID_USER_ID}}',
+          'X-Email': '{{LIBRECHAT_OPENID_USER_EMAIL}}',
+          'X-Name': '{{LIBRECHAT_OPENID_USER_NAME}}',
+        },
+        user,
+      }),
+    ).toEqual({
+      Authorization: `Bearer at${value}`,
+      'X-Token': `at${value}`,
+      'X-Sub': `sub${value}`,
+      'X-Email': `e${value}@example.com`,
+      'X-Name': `n${value}`,
+    });
+  });
+
+  it('preserves an expanded environment variable next to a custom variable', () => {
+    process.env.LITERAL_PLACEHOLDER_HOST = "env-$$-$&-$`-$'";
+    try {
+      expect(
+        resolveHeaders({
+          headers: { 'X-Mixed': 'a-${LITERAL_PLACEHOLDER_HOST}:{{TOKEN}}:{{TOKEN}}-z' },
+          customUserVars: { TOKEN: "t-$$-$&-$`-$'" },
+        }),
+      ).toEqual({ 'X-Mixed': "a-env-$$-$&-$`-$':t-$$-$&-$`-$':t-$$-$&-$`-$'-z" });
+    } finally {
+      delete process.env.LITERAL_PLACEHOLDER_HOST;
+    }
+  });
+
+  it.each(['API.KEY', 'KEY+1', '(KEY)', 'KEY[1]', 'K$Y', 'K*Y?', '^KEY|X$'])(
+    'matches the custom variable name %j literally',
+    (name) => {
+      expect(
+        resolveHeaders({
+          headers: { Authorization: `Bearer {{${name}}}`, 'X-Decoy': '{{APIXKEY}}{{KEY}}{{KY}}' },
+          customUserVars: { [name]: "$$-$&-$`-$'" },
+        }),
+      ).toEqual({
+        Authorization: "Bearer $$-$&-$`-$'",
+        'X-Decoy': '{{APIXKEY}}{{KEY}}{{KY}}',
+      });
+    },
+  );
 });
 
 describe('resolveHeaders', () => {
@@ -2353,5 +2479,207 @@ describe('processMCPEnv OpenID re-authentication signalling', () => {
     } else {
       throw new Error('Expected streamable-http options');
     }
+  });
+});
+
+describe('createSafeAgent', () => {
+  it('returns an empty object for null/undefined agents', () => {
+    expect(createSafeAgent(null)).toEqual({});
+    expect(createSafeAgent(undefined)).toEqual({});
+  });
+
+  it('projects only allowlisted fields, dropping everything else', () => {
+    const safeAgent = createSafeAgent({
+      id: 'agent_HTbJ5rDW0kOOK1a5MPBSt',
+      name: 'Support Bot',
+      instructions: 'internal system prompt',
+      author: 'user-123',
+    } as Partial<Agent>);
+
+    expect(safeAgent).toEqual({ id: 'agent_HTbJ5rDW0kOOK1a5MPBSt' });
+  });
+
+  it('omits an absent or null id rather than emitting a null value', () => {
+    expect(createSafeAgent({})).toEqual({});
+    expect(createSafeAgent({ id: null })).toEqual({});
+  });
+
+  it('passes an ephemeral id through — the gate belongs to resolution, not projection', () => {
+    expect(createSafeAgent({ id: 'openAI__gpt-4o___My Preset' })).toEqual({
+      id: 'openAI__gpt-4o___My Preset',
+    });
+  });
+});
+
+describe('resolveHeaders agent placeholders', () => {
+  const agentHeaders = { 'X-Agent-Id': '{{LIBRECHAT_AGENT_ID}}' };
+  const persistedAgent = { id: 'agent_HTbJ5rDW0kOOK1a5MPBSt' };
+
+  it('preserves the template until the provider agent context is available', () => {
+    const pending = resolveHeaders({ headers: agentHeaders });
+    expect(pending).toEqual(agentHeaders);
+    expect(
+      resolveHeaders({ headers: pending, agent: persistedAgent, stripUnresolved: true }),
+    ).toEqual({ 'X-Agent-Id': persistedAgent.id });
+  });
+
+  it('uses the provider agent ahead of body fields and custom variables', () => {
+    expect(
+      resolveHeaders({
+        headers: agentHeaders,
+        agent: persistedAgent,
+        body: { agentId: 'agent_spoofed' },
+        customUserVars: { LIBRECHAT_AGENT_ID: 'agent_spoofed' },
+        stripUnresolved: true,
+      }),
+    ).toEqual({ 'X-Agent-Id': persistedAgent.id });
+  });
+
+  it('resolves the agent id for a persisted agent', () => {
+    const result = resolveHeaders({
+      headers: { ...agentHeaders },
+      agent: persistedAgent,
+      stripUnresolved: true,
+    });
+
+    expect(result['X-Agent-Id']).toBe('agent_HTbJ5rDW0kOOK1a5MPBSt');
+  });
+
+  it.each(['1', '12'])(
+    'emits the persisted id for parallel runtime node %s without mutating its identity',
+    (index) => {
+      const agent = { id: `${persistedAgent.id}____${index}` };
+      expect(
+        resolveHeaders({
+          headers: { 'X-Meta': 'agent={{LIBRECHAT_AGENT_ID}};ref={{LIBRECHAT_AGENT_ID}}' },
+          agent,
+          stripUnresolved: true,
+        }),
+      ).toEqual({ 'X-Meta': `agent=${persistedAgent.id};ref=${persistedAgent.id}` });
+      expect(agent.id).toBe(`${persistedAgent.id}____${index}`);
+    },
+  );
+
+  it.each(['agent_with_underscores', 'agent_with____text', 'agent_with___1'])(
+    'preserves non-runtime suffixes in persisted id %s',
+    (id) => {
+      expect(resolveHeaders({ headers: agentHeaders, agent: { id } })).toEqual({
+        'X-Agent-Id': id,
+      });
+    },
+  );
+
+  it('resolves alongside user and body placeholders without interfering', () => {
+    const result = resolveHeaders({
+      headers: {
+        'X-Agent-Id': '{{LIBRECHAT_AGENT_ID}}',
+        'X-User-Id': '{{LIBRECHAT_USER_ID}}',
+        'X-Convo': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
+        'Content-Type': 'application/json',
+      },
+      user: { id: 'user-123' },
+      body: { conversationId: 'convo-abc' },
+      agent: persistedAgent,
+      stripUnresolved: true,
+    });
+
+    expect(result).toEqual({
+      'X-Agent-Id': 'agent_HTbJ5rDW0kOOK1a5MPBSt',
+      'X-User-Id': 'user-123',
+      'X-Convo': 'convo-abc',
+      'Content-Type': 'application/json',
+    });
+  });
+
+  it('replaces every occurrence within a composite value', () => {
+    const result = resolveHeaders({
+      headers: { 'X-Meta': 'agent={{LIBRECHAT_AGENT_ID}};ref={{LIBRECHAT_AGENT_ID}}' },
+      agent: persistedAgent,
+      stripUnresolved: true,
+    });
+
+    expect(result['X-Meta']).toBe(
+      'agent=agent_HTbJ5rDW0kOOK1a5MPBSt;ref=agent_HTbJ5rDW0kOOK1a5MPBSt',
+    );
+  });
+
+  it('strips the placeholder when no agent context is available', () => {
+    const result = resolveHeaders({
+      headers: { ...agentHeaders },
+      user: { id: 'user-123' },
+      stripUnresolved: true,
+    });
+
+    expect(result['X-Agent-Id']).toBe('');
+  });
+
+  it('strips the placeholder for an ephemeral agent id', () => {
+    const result = resolveHeaders({
+      headers: { ...agentHeaders },
+      agent: { id: 'openAI__gpt-4o___My Preset' },
+      stripUnresolved: true,
+    });
+
+    expect(result['X-Agent-Id']).toBe('');
+  });
+
+  it('never forwards user-authored preset text from an ephemeral id', () => {
+    const result = resolveHeaders({
+      headers: { ...agentHeaders },
+      agent: { id: 'openAI__gpt-4o___Marić\r\nX-Injected: 1' },
+      stripUnresolved: true,
+    });
+
+    expect(result['X-Agent-Id']).toBe('');
+  });
+
+  it('strips the placeholder when the agent id is empty', () => {
+    const result = resolveHeaders({
+      headers: { ...agentHeaders },
+      agent: { id: '' },
+      stripUnresolved: true,
+    });
+
+    expect(result['X-Agent-Id']).toBe('');
+  });
+
+  it('preserves the placeholder by default so staged flows can resolve later', () => {
+    const result = resolveHeaders({ headers: { ...agentHeaders } });
+
+    expect(result['X-Agent-Id']).toBe('{{LIBRECHAT_AGENT_ID}}');
+  });
+
+  it('leaves headers without the placeholder untouched', () => {
+    const result = resolveHeaders({
+      headers: { 'Content-Type': 'application/json', 'X-Static': 'value' },
+      agent: persistedAgent,
+      stripUnresolved: true,
+    });
+
+    expect(result).toEqual({ 'Content-Type': 'application/json', 'X-Static': 'value' });
+  });
+
+  it('resolves from a full agent projected through createSafeAgent', () => {
+    const result = resolveHeaders({
+      headers: { ...agentHeaders },
+      agent: createSafeAgent({
+        id: 'agent_HTbJ5rDW0kOOK1a5MPBSt',
+        name: 'Support Bot',
+        instructions: 'internal system prompt',
+      } as Partial<Agent>),
+      stripUnresolved: true,
+    });
+
+    expect(result['X-Agent-Id']).toBe('agent_HTbJ5rDW0kOOK1a5MPBSt');
+  });
+
+  it('does not resolve an unknown agent field', () => {
+    const result = resolveHeaders({
+      headers: { 'X-Agent-Name': '{{LIBRECHAT_AGENT_NAME}}' },
+      agent: persistedAgent,
+      stripUnresolved: true,
+    });
+
+    expect(result['X-Agent-Name']).toBe('{{LIBRECHAT_AGENT_NAME}}');
   });
 });

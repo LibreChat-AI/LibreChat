@@ -1,8 +1,9 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from '@testing-library/react';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { useState } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { coveredByCompaction, EModelEndpoint } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { MessageAudioProps, MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
@@ -37,8 +38,14 @@ const answer = {
   text: 'The answer is 4.',
 } as TMessage;
 
-function renderButtons(overrides: Partial<MessagesHost> = {}, isSubmitting = false) {
-  const chat = { index: 0, isSubmitting } as ChatContract;
+function renderButtons(
+  overrides: Partial<MessagesHost> = {},
+  isSubmitting = false,
+  readOnly = false,
+  message = answer,
+  displayed: typeof conversation & { messageDeletionLocked?: boolean } = conversation,
+) {
+  const chat = { index: 0, isSubmitting, readOnly } as ChatContract;
   return render(
     <ChatContext.Provider value={chat}>
       <MessagesHostProvider host={createMessagesHost(overrides)}>
@@ -46,8 +53,8 @@ function renderButtons(overrides: Partial<MessagesHost> = {}, isSubmitting = fal
           index={0}
           isLast={true}
           isEditing={false}
-          message={answer}
-          conversation={conversation}
+          message={message}
+          conversation={displayed}
           enterEdit={jest.fn()}
           regenerate={jest.fn()}
           handleContinue={jest.fn()}
@@ -60,7 +67,157 @@ function renderButtons(overrides: Partial<MessagesHost> = {}, isSubmitting = fal
   );
 }
 
+const openOptions = () => fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+const deleteItem = () => {
+  openOptions();
+  return screen.getByRole('menuitem', { name: 'Delete message' });
+};
+
 describe('HoverButtons', () => {
+  it('disables a summarized ancestor but allows a later turn on the path', () => {
+    const checkpoint = { ...answer, summary: 'Saved context' };
+    const later = { ...question, parentMessageId: answer.messageId, messageId: 'later' };
+    const rows = [question, checkpoint, later];
+    const options = {
+      renderDeleteDialog: jest.fn(() => null),
+      useIsCompactionCovered: (_conversation: string | null | undefined, id: string) =>
+        coveredByCompaction(rows).has(id),
+    };
+    const { unmount } = renderButtons(options, false, false, question);
+    const locked = deleteItem();
+    expect(locked).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(locked);
+    expect(options.renderDeleteDialog).not.toHaveBeenCalled();
+    unmount();
+    renderButtons(options, false, false, later);
+    fireEvent.click(deleteItem());
+    expect(options.renderDeleteDialog).toHaveBeenCalled();
+  });
+
+  it('disables a mounted toolbar when a saved summary arrives', () => {
+    let update: (rows: TMessage[]) => void;
+    renderButtons(
+      {
+        renderDeleteDialog: () => <div role="dialog" />,
+        useIsCompactionCovered: (_conversation, id) => {
+          const [rows, setRows] = useState([question, answer]);
+          update = setRows;
+          return coveredByCompaction(rows).has(id);
+        },
+      },
+      false,
+      false,
+      question,
+    );
+    const action = deleteItem();
+    fireEvent.click(action);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    const checkpoint = { ...answer, hasCheckpointSummary: true };
+    act(() => update([question, checkpoint]));
+    expect(deleteItem()).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('opens the host confirmation only after an explicit click', () => {
+    const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
+    renderButtons({ renderDeleteDialog });
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    fireEvent.click(deleteItem());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(renderDeleteDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: answer.messageId, conversation }),
+    );
+  });
+
+  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
+    'explains why deletion is unavailable on %s',
+    (endpoint) => {
+      const renderDeleteDialog = jest.fn(() => null);
+      renderButtons({ renderDeleteDialog }, false, false, answer, { ...conversation, endpoint });
+      const action = deleteItem();
+      expect(action).toHaveAttribute('aria-disabled', 'true');
+      expect(action).toHaveAttribute(
+        'aria-description',
+        'Individual messages cannot be deleted in Assistants conversations.',
+      );
+      fireEvent.click(action);
+      expect(renderDeleteDialog).not.toHaveBeenCalled();
+    },
+  );
+
+  it('exposes the server-provided durable-history lock without exposing private state', () => {
+    const renderDeleteDialog = jest.fn(() => null);
+    renderButtons({ renderDeleteDialog }, false, false, answer, {
+      ...conversation,
+      messageDeletionLocked: true,
+    });
+    const action = deleteItem();
+    expect(action).toHaveAttribute('aria-disabled', 'true');
+    expect(action).toHaveAttribute('aria-description');
+    fireEvent.click(action);
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+  ])(
+    'withholds deletion while submitting=%s, readOnly=%s, queued=%s',
+    (sending, readOnly, queued) => {
+      renderButtons(
+        { renderDeleteDialog: () => null, useHasPendingTurn: () => queued },
+        sending,
+        readOnly,
+      );
+      const options = screen.queryByRole('button', { name: 'More options' });
+      if (options) fireEvent.click(options);
+      expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
+    },
+  );
+  it.each([false, true])('offers usage for a response, streaming=%s', (streaming) => {
+    const renderMessageUsage = jest.fn(
+      ({ children }: { children?: React.ReactNode }) => children ?? <span>Usage details</span>,
+    );
+    renderButtons({ renderMessageUsage }, streaming);
+    openOptions();
+    expect(renderMessageUsage).toHaveBeenCalledWith({
+      message: answer,
+      conversationId: 'convo-1',
+      isLast: true,
+    });
+    expect(screen.getByText('Usage details')).toBeInTheDocument();
+  });
+
+  it('omits an empty menu when the host cannot fork and has no usage', () => {
+    renderButtons(
+      { useForkConversation: () => null, renderMessageUsage: () => null },
+      false,
+      false,
+      question,
+    );
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+  });
+
+  it('shows only usage when it is the sole action during streaming', () => {
+    renderButtons(
+      {
+        useForkConversation: () => null,
+        renderMessageUsage: ({ children }) => children ?? <span>Turn details</span>,
+      },
+      true,
+    );
+    openOptions();
+    expect(screen.getByText('Turn details')).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
+  });
+
+  it('does not offer provider usage on a user message', () => {
+    const renderMessageUsage = jest.fn(() => null);
+    renderButtons({ renderMessageUsage }, false, false, question);
+    expect(renderMessageUsage).not.toHaveBeenCalled();
+  });
+
   it('draws no read-aloud control when the host renders none', () => {
     renderButtons();
 
@@ -106,5 +263,86 @@ describe('HoverButtons', () => {
     renderButtons({ useGetMessages: () => () => [question, answer] }, true);
 
     expect(screen.queryByTestId('regenerate-generation-button')).toBeNull();
+  });
+
+  it('keeps copy and withholds rerun and edit where the reader takes no turn', () => {
+    renderButtons({ useGetMessages: () => () => [question, answer] }, false, true);
+
+    expect(screen.queryByTestId('regenerate-generation-button')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Copy to clipboard' })).toBeInTheDocument();
+  });
+  /**
+   * A send replaces the pane's chat contract several times, as the tail moves, and each
+   * replacement reaches every mounted toolbar in the thread.
+   */
+  describe('when the pane replaces its chat contract', () => {
+    function mount() {
+      /** Called once in each render of the toolbar. */
+      const useHasPendingTurn = jest.fn(() => false);
+      const host = createMessagesHost({
+        useGetMessages: () => () => [question, answer],
+        useHasPendingTurn,
+      });
+      /** One row's props, held across renders the way a memoized row holds them. */
+      const row = {
+        index: 0,
+        isLast: true,
+        isEditing: false,
+        message: answer,
+        conversation,
+        enterEdit: jest.fn(),
+        regenerate: jest.fn(),
+        handleContinue: jest.fn(),
+        copyToClipboard: jest.fn(),
+        getCanCopy: () => true,
+        latestMessageId: answer.messageId,
+      };
+      const under = (chat: Partial<ChatContract>) => (
+        <ChatContext.Provider
+          value={{ index: 0, isSubmitting: false, readOnly: false, ...chat } as ChatContract}
+        >
+          <MessagesHostProvider host={host}>
+            <HoverButtons {...row} />
+          </MessagesHostProvider>
+        </ChatContext.Provider>
+      );
+      const view = render(under({}));
+      return {
+        renders: useHasPendingTurn,
+        replace: (chat: Partial<ChatContract>) => view.rerender(under(chat)),
+      };
+    }
+
+    it('does not render the toolbar again while the fields it reads are the same', () => {
+      const { renders, replace } = mount();
+
+      replace({ latestMessageId: 'user-2' });
+      replace({ latestMessageId: 'assistant-2', latestMessageDepth: 3 });
+
+      expect(renders).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('regenerate-generation-button')).toBeInTheDocument();
+    });
+
+    it('renders the toolbar again when a run starts and when it ends', () => {
+      const { renders, replace } = mount();
+
+      replace({ isSubmitting: true });
+      expect(renders).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId('regenerate-generation-button')).toBeNull();
+
+      replace({ isSubmitting: false });
+      expect(renders).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId('regenerate-generation-button')).toBeInTheDocument();
+    });
+
+    it('renders the toolbar again when the reader stops taking turns', () => {
+      const { renders, replace } = mount();
+
+      replace({ readOnly: true });
+
+      expect(renders).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId('regenerate-generation-button')).toBeNull();
+    });
   });
 });

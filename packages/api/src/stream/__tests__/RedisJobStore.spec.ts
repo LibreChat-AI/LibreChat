@@ -123,6 +123,7 @@ describe('RedisJobStore', () => {
       generationEpochKey,
       receiptsKey,
       receiptOrderKey,
+      terminalOutcomeKey,
       from,
       actionId,
       createdAt,
@@ -149,11 +150,12 @@ describe('RedisJobStore', () => {
       generationEpochKey,
       receiptsKey,
       receiptOrderKey,
+      terminalOutcomeKey,
       from,
       actionId,
       createdAt,
     ]).toEqual([
-      10,
+      11,
       'stream:{stream-epoch}:job',
       'stream:{stream-epoch}:seq',
       'stream:{stream-epoch}:chunks',
@@ -164,6 +166,7 @@ describe('RedisJobStore', () => {
       'stream:{stream-epoch}:generation-epoch',
       'stream:{stream-epoch}:steer-receipts',
       'stream:{stream-epoch}:steer-receipt-order',
+      'stream:{stream-epoch}:terminal-outcome',
       'running',
       '',
       '123456',
@@ -200,7 +203,7 @@ describe('RedisJobStore', () => {
 
     // ARGV[5] is the terminal job TTL. The persistence owner/recovery path
     // gets five minutes even when ordinary completed records are immediate.
-    expect(evalTransition.mock.calls.find((call) => call[1] === 10)?.[16]).toBe('300');
+    expect(evalTransition.mock.calls.find((call) => call[1] === 11)?.[17]).toBe('300');
   });
 
   test('retains the generation epoch beyond the paused job TTL', async () => {
@@ -217,13 +220,13 @@ describe('RedisJobStore', () => {
       expectCreatedAt: 123456,
     });
 
-    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 10)!;
+    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 11)!;
     expect(transitionCall[0]).toContain(
       'redis.call("SET", KEYS[8], currentCreatedAt, "EX", ttl + generationEpochGraceTtl)',
     );
-    expect(transitionCall[16]).toBe('4621');
-    expect(transitionCall[17]).toBe('0');
-    expect(transitionCall[21]).toBe('300');
+    expect(transitionCall[17]).toBe('4621');
+    expect(transitionCall[18]).toBe('0');
+    expect(transitionCall[22]).toBe('300');
   });
 
   test('seeds the guarded epoch when reaping a legacy job without a marker', async () => {
@@ -271,6 +274,9 @@ describe('RedisJobStore', () => {
       '60000',
       '300',
       '300',
+      '0',
+      'Generation timed out',
+      '86400',
     ]);
   });
 
@@ -304,7 +310,8 @@ describe('RedisJobStore', () => {
     expect(lrange).not.toHaveBeenCalled();
   });
 
-  test('writes initial metadata in the atomic job creation', async () => {
+  const retentionDeadlines = ['2030-01-01T00:00:00.000Z', '', 'invalid'];
+  test.each(retentionDeadlines)('round-trips job metadata %p', async (retentionExpiresAt) => {
     const evalJobCreation = jest
       .fn()
       .mockImplementation((...args: unknown[]) => ['', '', args[Number(args[1]) + 3]]);
@@ -337,7 +344,10 @@ describe('RedisJobStore', () => {
       agent_id: 'agent-1',
       compact: true,
       isTemporary: false,
-      retentionExpiresAt: '2030-01-01T00:00:00.000Z',
+      isNewConversation: false,
+      retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
+      responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       agentEventDeliveryKey: 'completion-delivery-1',
       agentEventInvocationKey: 'original-delivery-1',
       agentEventInvocationGenerationCreatedAt: 987654,
@@ -369,6 +379,7 @@ describe('RedisJobStore', () => {
       authoredSkills: [
         { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
       ],
+      invokedSkills: ['earlier-skill', 'another-skill'],
       contextMeta: {
         calibrationRatio: 1.25,
         encoding: 'claude',
@@ -412,6 +423,8 @@ describe('RedisJobStore', () => {
      * degrading to ordinary steering in every Redis deployment.
      */
     expect(job.preemptCapable).toBe(true);
+    /** A resume primes these again; dropped on read, the branch's earlier skills lose their files. */
+    expect(job.invokedSkills).toEqual(['earlier-skill', 'another-skill']);
     /** The abort paths read this flag from a reloaded job, so it has to
      *  survive the Redis round trip for a stopped compaction to be stamped. */
     expect(job.compact).toBe(true);
@@ -456,7 +469,10 @@ describe('RedisJobStore', () => {
       model: 'test-model',
       agent_id: 'agent-1',
       isTemporary: false,
-      retentionExpiresAt: '2030-01-01T00:00:00.000Z',
+      isNewConversation: false,
+      retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
+      responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       scheduleId: 'schedule-1',
       scheduleMCPCompletion: {
         scheduleId: 'original-schedule',
@@ -525,7 +541,10 @@ describe('RedisJobStore', () => {
       }),
       agent_id: 'agent-1',
       isTemporary: '0',
-      retentionExpiresAt: '2030-01-01T00:00:00.000Z',
+      isNewConversation: '0',
+      retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
+      responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       scheduleId: 'schedule-1',
       scheduledFor: '2026-08-17T12:00:00.000Z',
       scheduleConfigRevision: '4',
@@ -616,6 +635,97 @@ describe('RedisJobStore', () => {
     await expect(store.getJob('stream-detached-terminal')).resolves.toMatchObject({
       agentEventDetachedTerminalEvidence: evidence,
     });
+  });
+
+  it('round-trips the exact prompt anchor on a different job facade', async () => {
+    const conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+    const evalJobCreation = jest
+      .fn()
+      .mockImplementation((...args: unknown[]) => ['', '', args[Number(args[1]) + 3]]);
+    const store = new RedisJobStore({
+      isCluster: true,
+      eval: evalJobCreation,
+      hgetall: jest.fn(() => jobHashFromCreationCall(evalJobCreation.mock.calls[0])),
+      sadd: jest.fn().mockResolvedValue(1),
+      srem: jest.fn().mockResolvedValue(1),
+      expire: jest.fn().mockResolvedValue(1),
+    } as unknown as Cluster);
+
+    await store.createJob('stream-anchor', 'user-1', 'conversation-1', undefined, {
+      conversationCreatedAt,
+    });
+
+    const { GenerationJobManagerClass } = await import('../GenerationJobManager');
+    const { InMemoryEventTransport } = await import('../implementations/InMemoryEventTransport');
+    const peer = new GenerationJobManagerClass();
+    peer.configure({ jobStore: store, eventTransport: new InMemoryEventTransport() });
+    await expect(peer.getJob('stream-anchor')).resolves.toMatchObject({
+      metadata: { conversationCreatedAt },
+    });
+  });
+
+  describe('the trigger that started a run', () => {
+    const trigger = {
+      subject: { kind: 'key' as const, id: 'key-1' },
+      delivery: {
+        key: 'trigger_abc',
+        event: { id: 'event-1', type: 'review.submitted', occurredAt: 1_000 },
+      },
+    };
+    const stored = (fields: Record<string, string>) =>
+      new RedisJobStore({
+        isCluster: true,
+        hgetall: jest.fn().mockResolvedValue({
+          streamId: 'stream-trigger',
+          userId: 'user-1',
+          status: 'requires_action',
+          createdAt: '100',
+          syncSent: '0',
+          ...fields,
+        }),
+      } as unknown as Cluster);
+
+    test('is written as one hash field and read back', async () => {
+      const evalJobCreation = jest
+        .fn()
+        .mockImplementation((...args: unknown[]) => ['', '', args[Number(args[1]) + 3]]);
+      const store = new RedisJobStore({
+        isCluster: true,
+        eval: evalJobCreation,
+        hgetall: jest.fn(() => jobHashFromCreationCall(evalJobCreation.mock.calls[0])),
+        sadd: jest.fn().mockResolvedValue(1),
+        srem: jest.fn().mockResolvedValue(1),
+        expire: jest.fn().mockResolvedValue(1),
+      } as unknown as Cluster);
+
+      const job = await store.createJob('stream-trigger', 'user-1', 'conversation-1', undefined, {
+        trigger,
+      });
+
+      expect(jobHashFromCreationCall(evalJobCreation.mock.calls[0]).trigger).toBe(
+        JSON.stringify(trigger),
+      );
+      expect(job.trigger).toEqual(trigger);
+      await expect(store.getJob('stream-trigger')).resolves.toMatchObject({ trigger });
+    });
+
+    test('is absent on a job saved without it, whose schedule fields read as before', async () => {
+      const job = await stored({ scheduleId: 'schedule-1', scheduleManual: '1' }).getJob(
+        'stream-trigger',
+      );
+
+      expect(job).toMatchObject({ scheduleId: 'schedule-1', scheduleManual: true });
+      expect(job?.trigger).toBeUndefined();
+    });
+
+    test.each(['null', '"key-1"', '{', '{"subject":{"kind":"user","id":"owner"}}'])(
+      'is never read as an ordinary job when it is malformed: %s',
+      async (value) => {
+        await expect(stored({ trigger: value }).getJob('stream-trigger')).rejects.toThrow(
+          'run_trigger_invalid',
+        );
+      },
+    );
   });
 
   test('atomically resets predecessor state when creating a replacement', async () => {
@@ -737,6 +847,25 @@ describe('RedisJobStore', () => {
     await expect(store.createJob('stream-terminal-create', 'user-1')).rejects.toThrow(
       'Generation job was replaced during creation',
     );
+  });
+
+  test('copies the content of a hosted run without touching Redis', async () => {
+    const redis = { isCluster: true, eval: jest.fn() } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+    const live = [{ type: 'text', text: 'one ' }];
+    store.setContentParts('stream-host-copy', live as never, 101);
+
+    const copy = store.copyHostContent('stream-host-copy', 101);
+    /** The run keeps writing; the copy holds what it had at the call. */
+    live[0] = { type: 'text', text: 'one two ' };
+
+    expect(copy).toEqual([{ type: 'text', text: 'one ' }]);
+    await expect(store.getContentParts('stream-host-copy', 101)).resolves.toEqual({
+      content: [{ type: 'text', text: 'one two ' }],
+    });
+    expect(store.copyHostContent('stream-host-copy', 100)).toBeNull();
+    expect(store.copyHostContent('stream-not-hosted')).toBeNull();
+    expect(redis.eval).not.toHaveBeenCalled();
   });
 
   test('guards local content caches by creation epoch', async () => {
@@ -931,7 +1060,7 @@ describe('RedisJobStore', () => {
     const redis = {
       isCluster: true,
       eval: jest.fn(async (_script: string, keyCount: number, ...args: string[]) => {
-        if (keyCount === 10) {
+        if (keyCount === 11) {
           durableHash = { ...durableHash, status: 'requires_action' };
         } else {
           const [ownerKey, streamId] = args;
@@ -993,14 +1122,16 @@ describe('RedisJobStore', () => {
     const deleteCall = evalCommand.mock.calls[1];
     expect(deleteCall[0]).toContain('HGET", KEYS[1], "createdAt"');
     expect(deleteCall.slice(1)).toEqual([
-      5,
+      6,
       'stream:{stream-guarded}:job',
       'stream:{stream-guarded}:chunks',
       'stream:{stream-guarded}:runsteps',
       'stream:{stream-guarded}:steers',
       'stream:{stream-guarded}:steers-claimed',
+      'stream:{stream-guarded}:terminal-outcome',
       '100',
       '0',
+      '300',
     ]);
   });
 
@@ -1118,10 +1249,10 @@ describe('RedisJobStore', () => {
     expect(sadd.mock.invocationCallOrder[0]).toBeLessThan(
       evalTransition.mock.invocationCallOrder[0],
     );
-    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 10)!;
-    expect(transitionCall[16]).toBe('86400');
-    expect(transitionCall[18]).toBe('86400');
+    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 11)!;
+    expect(transitionCall[17]).toBe('86400');
     expect(transitionCall[19]).toBe('86400');
+    expect(transitionCall[20]).toBe('86400');
   });
 
   test('pre-arms detached completion recovery outside the legacy terminal index', async () => {
@@ -1178,7 +1309,7 @@ describe('RedisJobStore', () => {
       'stream:terminal_host_action',
       '["stream-detached-host-action",100]',
     ]);
-    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 10)!;
+    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 11)!;
     expect(transitionCall).toContain('status');
     expect(transitionCall).toContain('detached_terminal_pending_v1');
     expect(transitionCall).toContain('detachedAgentEventTerminalStatus');

@@ -1,22 +1,24 @@
 import { useState } from 'react';
-import { Copy, Check } from 'lucide';
+import { Copy, Check, Trash2 } from 'lucide';
 import { Button, MorphIcon, useLocalize, TooltipAnchor } from '@librechat/client';
 import type { TMessage, SearchResultData } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { MarkdownVariant } from '../../react/messages/host';
-import { useMessagesHost } from '../../react/messages/host';
+import { MessageUsageSlot, useMessagesHost } from '../../react/messages/host';
 
 type THoverButtons = {
   message: TMessage;
   searchResults?: { [key: string]: SearchResultData };
   /** The renderer this row's message was displayed with, when it is not the authorship default. */
   variant?: MarkdownVariant;
+  agentThread?: boolean;
 };
 
 export default function MinimalHoverButtons({
   message,
   searchResults,
   variant,
+  agentThread,
 }: THoverButtons): ReactNode {
   const localize = useLocalize();
   const { useMessageCopy } = useMessagesHost();
@@ -44,6 +46,22 @@ export default function MinimalHoverButtons({
           </Button>
         }
       />
+      {agentThread && (
+        <TooltipAnchor
+          description={localize('com_ui_delete_message_agent_thread')}
+          render={
+            <Button
+              variant="message-hover-reveal"
+              aria-disabled="true"
+              aria-label={localize('com_ui_delete_message')}
+              aria-description={localize('com_ui_delete_message_agent_thread')}
+            >
+              <MorphIcon icon={Trash2} size="1.125rem" />
+            </Button>
+          }
+        />
+      )}
+      {!message.isCreatedByUser && <MessageUsageSlot message={message} />}
     </div>
   );
 }

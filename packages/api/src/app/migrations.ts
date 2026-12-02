@@ -7,18 +7,21 @@ import { logAgentMigrationWarning } from '~/agents/migration';
 export interface StartupMigrationChecks {
   /** Warns about documents missing search tokens; logs its own failures. */
   probeSearchTokens: () => Promise<void>;
+  /** Warns about agents missing a stored favourite count; logs its own failures. */
+  probeAgentFavoriteCounts: () => Promise<void>;
   checkAgentPermissions: () => Promise<MigrationCheckResult>;
   checkPromptPermissions: () => Promise<PromptMigrationCheckResult>;
 }
 
 /**
- * Startup dry-run checks: missing search tokens and the agent and prompt permission
- * migrations. The three are independent reads, so they run together; each logs its own
- * failure and none stops the others or startup.
+ * Startup dry-run checks: missing search tokens, missing agent favourite counts, and the agent
+ * and prompt permission migrations. They are independent reads, so they run together; each logs
+ * its own failure and none stops the others or startup.
  */
 export async function checkStartupMigrations(checks: StartupMigrationChecks): Promise<void> {
   await Promise.all([
     checks.probeSearchTokens(),
+    checks.probeAgentFavoriteCounts(),
     checks
       .checkAgentPermissions()
       .then(logAgentMigrationWarning)

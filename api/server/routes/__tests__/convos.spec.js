@@ -42,7 +42,7 @@ jest.mock('@librechat/api', () =>
 );
 jest.mock('@librechat/data-schemas', () => require(MOCKS).dataSchemas());
 jest.mock('librechat-data-provider', () => require(MOCKS).dataProvider());
-jest.mock('~/models', () => require(MOCKS).sharedModels());
+jest.mock('~/models', () => ({ ...require(MOCKS).sharedModels(), getConvoForDisplay: jest.fn() }));
 jest.mock('~/server/services/Config', () => require(MOCKS).appConfig());
 jest.mock('~/server/middleware/requireJwtAuth', () => require(MOCKS).requireJwtAuth());
 jest.mock('~/server/middleware', () => require(MOCKS).middlewarePassthrough());
@@ -56,6 +56,7 @@ jest.mock('~/server/services/Endpoints/assistants', () => require(MOCKS).assista
 jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () =>
   require(MOCKS).subagentThreadStore(),
 );
+jest.mock('~/server/services/Endpoints/agents/titles', () => require('~/test/helpers/titleTasks'));
 jest.mock('~/server/services/Endpoints/agents/backgroundCompletion', () => ({
   pendingBackgroundToolCompletions: { list: jest.fn() },
 }));
@@ -68,9 +69,12 @@ describe('Convos Routes', () => {
     deleteConvos,
     deleteMessages,
     getConvo,
+    getConvoForDisplay,
     saveConvo,
     markConvoSeen,
     markConvoUnread,
+    setConvoFileExclusion,
+    getConvoExcludedFiles,
   } = require('~/models');
   const {
     deleteOwnedAgentCheckpoints,
@@ -210,30 +214,30 @@ describe('Convos Routes', () => {
 
   describe('GET /:conversationId', () => {
     it('returns an ordinary owned conversation', async () => {
-      getConvo.mockResolvedValue({ conversationId: 'ordinary', title: 'Ordinary' });
+      getConvoForDisplay.mockResolvedValue({ conversationId: 'ordinary', title: 'Ordinary' });
 
       const response = await request(app).get('/api/convos/ordinary');
 
       expect(response.status).toBe(200);
       expect(response.body).toEqual({ conversationId: 'ordinary', title: 'Ordinary' });
-      expect(getConvo).toHaveBeenCalledWith('test-user-123', 'ordinary');
+      expect(getConvoForDisplay).toHaveBeenCalledWith('test-user-123', 'ordinary');
     });
 
     it('returns the same not-found response for an owned child thread', async () => {
-      getConvo.mockResolvedValue({
+      getConvoForDisplay.mockResolvedValue({
         conversationId: 'child',
         subagentThread: { parentConversationId: 'parent' },
       });
 
       const childResponse = await request(app).get('/api/convos/child');
-      getConvo.mockResolvedValue(null);
+      getConvoForDisplay.mockResolvedValue(null);
       const missingResponse = await request(app).get('/api/convos/missing');
 
       expect(childResponse.status).toBe(404);
       expect(childResponse.text).toBe('');
       expect(childResponse.status).toBe(missingResponse.status);
       expect(childResponse.text).toBe(missingResponse.text);
-      expect(getConvo).toHaveBeenNthCalledWith(1, 'test-user-123', 'child');
+      expect(getConvoForDisplay).toHaveBeenNthCalledWith(1, 'test-user-123', 'child');
     });
   });
 
@@ -249,6 +253,58 @@ describe('Convos Routes', () => {
       await request(app).get('/api/convos/ordinary/pull-request');
 
       expect(getConvo).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /:conversationId/files/exclusion', () => {
+    it('leaves files out of the caller’s conversation and answers with the list', async () => {
+      setConvoFileExclusion.mockResolvedValue({ ok: true, value: ['file-a'] });
+
+      const response = await request(app)
+        .post('/api/convos/ordinary/files/exclusion')
+        .send({ fileIds: ['file-a'], excluded: true });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ excludedFiles: ['file-a'] });
+      expect(setConvoFileExclusion).toHaveBeenCalledWith(
+        'test-user-123',
+        'ordinary',
+        ['file-a'],
+        true,
+      );
+    });
+
+    it('answers not found for a conversation the caller does not own', async () => {
+      setConvoFileExclusion.mockResolvedValue({ ok: false, error: { code: 'not_found' } });
+
+      const response = await request(app)
+        .post('/api/convos/someone-elses/files/exclusion')
+        .send({ fileIds: ['file-a'], excluded: true });
+
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({ error: 'Conversation not found', code: 'not_found' });
+    });
+
+    it('reads the list for the caller, and not the conversation itself', async () => {
+      getConvoExcludedFiles.mockResolvedValue(['file-a']);
+
+      const response = await request(app).get('/api/convos/ordinary/files/exclusion');
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ excludedFiles: ['file-a'] });
+      expect(getConvoExcludedFiles).toHaveBeenCalledWith('ordinary', 'test-user-123');
+      expect(getConvo).not.toHaveBeenCalled();
+    });
+
+    it('refuses a change that names no files before reaching the conversation', async () => {
+      setConvoFileExclusion.mockClear();
+
+      const response = await request(app)
+        .post('/api/convos/ordinary/files/exclusion')
+        .send({ fileIds: [], excluded: true });
+
+      expect(response.status).toBe(400);
+      expect(setConvoFileExclusion).not.toHaveBeenCalled();
     });
   });
 
@@ -1596,6 +1652,17 @@ describe('Convos Routes', () => {
         expect.objectContaining({ beforeDelete: expect.any(Function) }),
       );
 
+      /** A late title can never recreate the row; the delete also ends its pending attempt. */
+      const { titleTasks } = require('~/server/services/Endpoints/agents/titles');
+      expect(titleTasks.cancel).toHaveBeenCalledWith({
+        userId: 'test-user-123',
+        tenantId: undefined,
+        conversationId: mockConversationId,
+      });
+      expect(titleTasks.cancel.mock.invocationCallOrder[0]).toBeGreaterThan(
+        deleteConvos.mock.invocationCallOrder[0],
+      );
+
       /** Verify deleteToolCalls was called */
       expect(deleteToolCalls).toHaveBeenCalledWith('test-user-123', mockConversationId);
 
@@ -2179,7 +2246,12 @@ describe('Convos Routes', () => {
   });
 
   describe('POST /archive/all', () => {
+    const { configMiddleware } = require('~/server/middleware');
     const { archiveAllConvos } = require('~/models');
+
+    afterEach(() => {
+      configMiddleware.mockImplementation((req, res, next) => next());
+    });
 
     it('delegates archive-all requests through the package API handler', async () => {
       archiveAllConvos.mockResolvedValue({ archivedCount: 4 });
@@ -2189,7 +2261,23 @@ describe('Convos Routes', () => {
       expect(response.status).toBe(200);
       expect(response.body).toEqual({ archivedCount: 4 });
       expect(archiveAllHandler).toHaveBeenCalledTimes(1);
-      expect(archiveAllConvos).toHaveBeenCalledWith('test-user-123');
+      expect(archiveAllConvos).toHaveBeenCalledWith('test-user-123', undefined);
+    });
+
+    /** Nothing mounts the config ahead of the convos router, so without loading it here the
+     * sweep never sees the retention mode it applies to the chats it archives. */
+    it('loads the config before the handler and hands it the retention mode', async () => {
+      const interfaceConfig = { retentionMode: 'ephemeral', temporaryChatRetention: 24 };
+      configMiddleware.mockImplementation((req, res, next) => {
+        req.config = { ...req.config, interfaceConfig };
+        next();
+      });
+      archiveAllConvos.mockResolvedValue({ archivedCount: 1 });
+
+      const response = await request(app).post('/api/convos/archive/all');
+
+      expect(response.status).toBe(200);
+      expect(archiveAllConvos).toHaveBeenCalledWith('test-user-123', interfaceConfig);
     });
   });
 

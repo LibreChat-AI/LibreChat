@@ -39,6 +39,23 @@ export const CREATE_FILE_TOOL_NAME = 'create_file';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
 export const SEARCH_WORKSPACE_TOOL_NAME = 'search_workspace';
 export const LIST_WORKSPACE_FILES_TOOL_NAME = 'list_workspace_files';
+export function workspaceFileOperation(name: string): CodeWorkspaceOperation | undefined {
+  switch (name) {
+    case AgentConstants.READ_FILE:
+      return 'read_file';
+    case CREATE_FILE_TOOL_NAME:
+      return 'write_file';
+    case EDIT_FILE_TOOL_NAME:
+      return 'edit_file';
+    case SEARCH_WORKSPACE_TOOL_NAME:
+      return 'search_text';
+    case LIST_WORKSPACE_FILES_TOOL_NAME:
+      return 'list_files';
+    default:
+      return undefined;
+  }
+}
+
 export const HOST_FILE_AUTHORING_ARTIFACT_KEY = '__librechat_file_authoring';
 export const FILE_AUTHORING_TOOL_NAMES: ReadonlySet<string> = new Set([
   CREATE_FILE_TOOL_NAME,
@@ -481,6 +498,8 @@ export interface RegisterCodeExecutionToolsParams {
   workspaceLinkedWorktrees?: boolean;
   /** The worker advertises its native SRT sandbox; describe the read-only filesystem to the model. */
   workspaceNativeSandbox?: boolean;
+  /** Background commands are sent detached; tell the model they overlap later commands. */
+  workspaceDetachedCommands?: boolean;
   /**
    * When `true`, the registered `bash_tool` description includes the
    * LLM-facing `{{tool<idx>turn<turn>}}` reference syntax guide so the
@@ -1175,6 +1194,7 @@ function createBashToolDef(
   workspaceLinkedWorktrees = false,
   workspaceCommandTimeoutDefaultMs?: number,
   workspaceNativeSandbox = false,
+  workspaceDetachedCommands = false,
 ): LCTool {
   /* Passed as a variable (not an inline literal) so the extra
    * `statefulSessions` key stays assignable against pinned SDK versions
@@ -1188,6 +1208,7 @@ function createBashToolDef(
           enableToolOutputReferences,
           workspaceEnvironment,
           workspaceNativeSandbox,
+          workspaceDetachedCommands,
         )
       : buildBashExecutionToolDescription(descriptionOpts),
     parameters: (workspaceTools
@@ -1214,6 +1235,7 @@ function buildBashToolDef(opts: {
   /** The worker runs `.worktrees/<name>` in its own lane; advertise `cwd` routing to the model. */
   workspaceLinkedWorktrees?: boolean;
   workspaceNativeSandbox?: boolean;
+  workspaceDetachedCommands?: boolean;
 }): LCTool {
   /* Stateful defs are built on demand: the stateless pair covers the
    * default path, and per-run construction is negligible next to init. */
@@ -1227,6 +1249,7 @@ function buildBashToolDef(opts: {
       opts.workspaceLinkedWorktrees === true,
       opts.workspaceCommandTimeoutDefaultMs,
       opts.workspaceNativeSandbox === true,
+      opts.workspaceDetachedCommands === true,
     );
   }
   return opts.enableToolOutputReferences
@@ -1264,6 +1287,7 @@ export function registerCodeExecutionTools(
     workspaceEnvironment,
     workspaceLinkedWorktrees,
     workspaceNativeSandbox,
+    workspaceDetachedCommands,
     enableToolOutputReferences = false,
     statefulSessions = false,
   } = params;
@@ -1296,6 +1320,7 @@ export function registerCodeExecutionTools(
         workspaceEnvironment,
         workspaceLinkedWorktrees,
         workspaceNativeSandbox,
+        workspaceDetachedCommands,
       }),
     );
   }

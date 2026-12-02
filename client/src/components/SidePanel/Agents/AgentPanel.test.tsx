@@ -2,10 +2,12 @@
  * @jest-environment jsdom
  */
 import * as React from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { QueryClient, QueryObserver, QueryClientProvider } from '@tanstack/react-query';
+import type { Agent, TAgentsEndpoint } from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
-import type { Agent } from 'librechat-data-provider';
 import type { useModelCatalog } from '~/data-provider/Endpoints/models';
 import type { AgentForm, AgentModelPanelProps } from '~/common';
 import type { InstructionsPromptStatus } from './Instructions';
@@ -47,9 +49,20 @@ let mockAgentConfigStatus: InstructionsPromptStatus | undefined;
 let mockAgentSelectAgentQueryData: Agent | undefined;
 let mockUserRole = 'USER';
 let mockHasPermission = true;
+let mockPermissionBits: number | undefined;
+let mockRolePermissions: Record<string, boolean> = {};
+let mockChannelsProps: unknown;
+let mockAutomationsProps: unknown;
+let mockPersonalApprovalModesEnabled = true;
+type AgentConfigFixture = Pick<TAgentsEndpoint, 'allowedProviders'> & {
+  channels?: Pick<NonNullable<TAgentsEndpoint['channels']>, 'enabled'>;
+};
 let mockAgentPanelContext = {
   activePanel: 'builder',
-  agentsConfig: { allowedProviders: [] as string[] },
+  agentsConfig: {
+    allowedProviders: [],
+    channels: undefined,
+  } as AgentConfigFixture,
   setActivePanel: jest.fn(),
   endpointsConfig: {},
   setCurrentAgentId: jest.fn(),
@@ -77,6 +90,7 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       createAgent: jest.fn(),
       updateAgent: jest.fn(),
+      resetToolApprovalGrants: jest.fn(),
     },
     Tools: actualModule.Tools || {
       execute_code: 'execute_code',
@@ -102,11 +116,7 @@ jest.mock('librechat-data-provider', () => {
 });
 
 jest.mock('@librechat/client', () => ({
-  Button: ({ children, onClick, ...props }: any) => (
-    <button onClick={onClick} {...props}>
-      {children}
-    </button>
-  ),
+  ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({
     get showToast() {
       return mockShowToast || jest.fn();
@@ -145,13 +155,21 @@ const mockRevealChat = jest.fn();
 
 jest.mock('~/hooks', () => ({
   useSelectAgent: () => ({ onSelect: mockSelectAgent }),
+  useGetAgentsConfig: () => ({
+    agentsConfig: { toolApproval: { agentModes: mockPersonalApprovalModesEnabled } },
+  }),
   useLocalize: () => (key: string) => key,
+  useHasAccess: ({ permissionType }: { permissionType: string }) =>
+    mockRolePermissions[permissionType] !== false,
   useAuthContext: () => ({ user: { id: 'user-123', role: mockUserRole } }),
+  useClockFormat: () => true,
 }));
 
 jest.mock('~/hooks/useResourcePermissions', () => ({
   useResourcePermissions: () => ({
-    hasPermission: jest.fn(() => mockHasPermission),
+    hasPermission: jest.fn((required: number) =>
+      mockPermissionBits == null ? mockHasPermission : (mockPermissionBits & required) === required,
+    ),
     isLoading: false,
   }),
 }));
@@ -172,6 +190,16 @@ jest.mock('~/common', () => ({
 }));
 
 // Mock child components to simplify testing
+jest.mock('./InstructionsPromptFields', () => ({
+  LoadError: ({ onRetry }: { onRetry: () => void }) => (
+    <div role="alert">
+      <button type="button" onClick={onRetry}>
+        {'Retry agent load'}
+      </button>
+    </div>
+  ),
+}));
+
 jest.mock('./AgentPanelSkeleton', () => ({
   __esModule: true,
   default: () => <div>{`Loading...`}</div>,
@@ -182,11 +210,34 @@ jest.mock('./Advanced/AdvancedPanel', () => ({
   default: () => <div>{`Advanced Panel`}</div>,
 }));
 
+jest.mock('./Automations', () => ({
+  __esModule: true,
+  default: (props: unknown) => {
+    mockAutomationsProps = props;
+    return <div data-testid="agent-automations" />;
+  },
+}));
+
+jest.mock('./Channels', () => ({
+  __esModule: true,
+  default: (props: unknown) => {
+    mockChannelsProps = props;
+    return <div data-testid="channel-controls" />;
+  },
+}));
 jest.mock('./AgentConfig', () => ({
   __esModule: true,
-  default: (props: { instructionsPromptStatus?: InstructionsPromptStatus }) => {
+  default: (props: {
+    instructionsPromptStatus?: InstructionsPromptStatus;
+    channels?: React.ReactNode;
+  }) => {
     mockAgentConfigStatus = props.instructionsPromptStatus;
-    return <div>{`Agent Config - ${props.instructionsPromptStatus ?? 'ready'}`}</div>;
+    return (
+      <div>
+        {`Agent Config - ${props.instructionsPromptStatus ?? 'ready'}`}
+        {props.channels}
+      </div>
+    );
   },
 }));
 
@@ -256,7 +307,7 @@ jest.mock('react-hook-form', () => {
 });
 
 // Import after mocks
-import { Providers, dataService } from 'librechat-data-provider';
+import { Providers, dataService, PermissionTypes, PermissionBits } from 'librechat-data-provider';
 import { useGetAgentByIdQuery, useGetExpandedAgentByIdQuery } from '~/data-provider';
 import AgentPanel from './AgentPanel';
 
@@ -280,8 +331,11 @@ const createWrapper = () => {
     },
   });
 
+  // The panel renders inside the app's router: its Events section links to Automations.
   return ({ children }: { children: React.ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </MemoryRouter>
   );
 };
 
@@ -354,11 +408,16 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
     mockAgentSelectAgentQueryData = undefined;
     mockUserRole = 'USER';
     mockHasPermission = true;
+    mockPermissionBits = undefined;
+    mockRolePermissions = {};
+    mockChannelsProps = undefined;
+    mockPersonalApprovalModesEnabled = true;
+    jest.mocked(dataService.resetToolApprovalGrants).mockResolvedValue({ reset: true });
     mockFormDefaults = {};
     mockModelsQuery = createModelsQuery({ openai: ['gpt-4'] });
     mockAgentPanelContext = {
       activePanel: 'builder',
-      agentsConfig: { allowedProviders: [] },
+      agentsConfig: { allowedProviders: [], channels: undefined },
       setActivePanel: jest.fn(),
       endpointsConfig: { openai: {} },
       setCurrentAgentId: jest.fn(),
@@ -369,6 +428,99 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
   });
 
   describe('AgentPanel', () => {
+    it.each([
+      [PermissionBits.SHARE, true, true],
+      [PermissionBits.SHARE, false, true],
+      [PermissionBits.SHARE, true, false],
+      [PermissionBits.VIEW, true, true],
+    ] as const)(
+      'keeps personal consent independent from channels and editing: bits=%s enabled=%s remote=%s',
+      async (bits, channelsEnabled, remote) => {
+        const { mockUseGetAgentByIdQuery } = setupMocks();
+        mockAgentQuery(mockUseGetAgentByIdQuery, { author: 'other-user' });
+        mockPermissionBits = bits;
+        mockRolePermissions = { [PermissionTypes.REMOTE_AGENTS]: remote };
+        mockAgentPanelContext = {
+          ...mockAgentPanelContext,
+          agentsConfig: { allowedProviders: [], channels: { enabled: channelsEnabled } },
+        };
+        const user = userEvent.setup();
+        const mounted = render(<AgentPanel />, { wrapper: createWrapper() });
+        const managesChannels = bits === PermissionBits.SHARE && channelsEnabled && remote;
+        await waitFor(() =>
+          expect(Boolean(mounted.queryByTestId('channel-controls'))).toBe(managesChannels),
+        );
+        expect(mounted.queryByTestId('save-agent-button')).not.toBeInTheDocument();
+        expect(mockAgentConfigStatus).toBeUndefined();
+        const reset = await mounted.findByRole('button', { name: 'com_ui_tool_approval_reset' });
+        expect(reset).toBeEnabled();
+        expect(Boolean(mounted.queryByText('com_agents_not_available'))).toBe(!managesChannels);
+        await user.click(reset);
+        await user.click(mounted.getByRole('menuitem', { name: 'com_ui_tool_approval_reset' }));
+        await waitFor(() =>
+          expect(dataService.resetToolApprovalGrants).toHaveBeenCalledWith({
+            agentId: 'agent-123',
+          }),
+        );
+      },
+    );
+
+    it.each([
+      ['USER', PermissionBits.EDIT | PermissionBits.SHARE, true, true, true],
+      ['USER', PermissionBits.EDIT, true, true, false],
+      ['USER', PermissionBits.SHARE, true, true, true],
+      ['ADMIN', 0, true, true, true],
+      ['ADMIN', 0, false, true, false],
+      ['USER', PermissionBits.EDIT | PermissionBits.SHARE, true, false, false],
+    ] as const)(
+      'matches channel management role/ACL visibility: %s bits=%s',
+      async (role, bits, remote, agents, visible) => {
+        const { mockUseGetAgentByIdQuery } = setupMocks();
+        mockAgentQuery(mockUseGetAgentByIdQuery, {});
+        mockUserRole = role;
+        mockPermissionBits = bits;
+        mockRolePermissions = {
+          [PermissionTypes.REMOTE_AGENTS]: remote,
+          [PermissionTypes.AGENTS]: agents,
+        };
+        mockAgentPanelContext = {
+          ...mockAgentPanelContext,
+          agentsConfig: { allowedProviders: [], channels: { enabled: true } },
+        };
+        const Wrapper = createWrapper();
+        const mounted = render(<AgentPanel />, { wrapper: Wrapper });
+        await waitFor(() =>
+          expect(Boolean(mounted.queryByTestId('channel-controls'))).toBe(visible),
+        );
+        if (visible)
+          expect(mockChannelsProps).toEqual({
+            agentId: 'agent-123',
+            userId: 'user-123',
+            tenantId: undefined,
+            isAdmin: mockUserRole === 'ADMIN',
+          });
+      },
+    );
+
+    it('places Channels inside the builder, with the other sections, for an editor', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockUserRole = 'ADMIN';
+      mockPermissionBits = 0;
+      mockRolePermissions = {
+        [PermissionTypes.REMOTE_AGENTS]: true,
+        [PermissionTypes.AGENTS]: true,
+      };
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        agentsConfig: { allowedProviders: [], channels: { enabled: true } },
+      };
+      const mounted = render(<AgentPanel />, { wrapper: createWrapper() });
+
+      const channels = await mounted.findByTestId('channel-controls');
+      expect(channels.parentElement).toHaveTextContent('Agent Config');
+    });
+
     it('restores saved defaults from the current model catalogue', async () => {
       const { mockUseGetAgentByIdQuery } = setupMocks();
       mockAgentQuery(mockUseGetAgentByIdQuery, {});
@@ -559,6 +711,30 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
 
       expect(capturedFormMethods?.getValues('provider')).toBe('anthropic');
       expect(capturedFormMethods?.getValues('model')).toBe('chosen-claude');
+    });
+
+    it('offers a retry when the basic agent request fails before hydration', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockFormDefaults = { id: '' };
+      const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const query = {
+        queryKey: ['agent', 'agent-123'],
+        queryFn: async (): Promise<Agent> => {
+          throw new Error('Agent unavailable');
+        },
+      };
+      await expect(cache.fetchQuery(query)).rejects.toThrow('Agent unavailable');
+      const result = new QueryObserver(cache, query).getCurrentResult();
+      const refetch = jest.fn().mockResolvedValue(result);
+      mockUseGetAgentByIdQuery.mockReturnValue({ ...result, refetch });
+
+      render(<AgentPanel />, { wrapper: createWrapper() });
+
+      expect(await screen.findByRole('alert')).toBeInTheDocument();
+      expect(screen.queryByText('Loading...')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry agent load' }));
+      expect(refetch).toHaveBeenCalledTimes(1);
+      cache.clear();
     });
 
     it('keeps instructions controls loading for an admin without ACL EDIT until the expanded agent arrives', async () => {
@@ -808,6 +984,34 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
           status: undefined,
         });
       });
+    });
+
+    it('holds the agent’s schedules and events in one Automations section', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      // A viewer of the agent gets the section drawn on its own, outside the editor.
+      mockAgentQuery(mockUseGetAgentByIdQuery, { author: 'other-user' });
+      mockPermissionBits = PermissionBits.VIEW;
+      mockRolePermissions = { [PermissionTypes.AGENT_EVENTS]: false };
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        startupConfig: { interface: { schedules: true } },
+      } as typeof mockAgentPanelContext;
+      render(<AgentPanel />, { wrapper: createWrapper() });
+      expect(await screen.findByTestId('agent-automations')).toBeInTheDocument();
+      expect(mockAutomationsProps).toMatchObject({
+        agentId: 'agent-123',
+        canSchedules: true,
+        canEvents: false,
+      });
+    });
+
+    it('shows no Automations section where neither schedules nor events can be used', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockRolePermissions = { [PermissionTypes.AGENT_EVENTS]: false };
+      render(<AgentPanel />, { wrapper: createWrapper() });
+      await screen.findByTestId('save-agent-button').catch(() => undefined);
+      expect(screen.queryByTestId('agent-automations')).not.toBeInTheDocument();
     });
 
     describe('agent creation', () => {
@@ -1257,9 +1461,15 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
         } as any);
         rerender(<AgentPanel />);
 
-        await waitFor(() => expect(mockAgentConfigStatus).toBe('loading'));
+        await screen.findByText('Loading...');
 
         // The form keeps agent A's link; the user edits an unrelated field and saves.
+        fireEvent.submit(container.querySelector('form')!);
+        await act(async () => {
+          mockFormSubmitHandler?.();
+        });
+        expect(mockUpdateAgent).not.toHaveBeenCalled();
+
         act(() => {
           capturedFormMethods!.setValue('id', 'agent-B', { shouldDirty: false });
           capturedFormMethods!.setValue('name', 'Renamed B', { shouldDirty: true });
@@ -1314,7 +1524,13 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
         } as any);
         rerender(<AgentPanel />);
 
-        await waitFor(() => expect(mockAgentConfigStatus).toBe('error'));
+        await screen.findByRole('alert');
+
+        fireEvent.submit(container.querySelector('form')!);
+        await act(async () => {
+          mockFormSubmitHandler?.();
+        });
+        expect(mockUpdateAgent).not.toHaveBeenCalled();
 
         act(() => {
           capturedFormMethods!.setValue('id', 'agent-B', { shouldDirty: false });
@@ -1481,7 +1697,7 @@ describe('AgentPanel - Select Agent', () => {
     mockModelsQuery = createModelsQuery({ openai: ['gpt-4'] });
     mockAgentPanelContext = {
       activePanel: 'builder',
-      agentsConfig: { allowedProviders: [] },
+      agentsConfig: { allowedProviders: [], channels: undefined },
       setActivePanel: jest.fn(),
       endpointsConfig: { openai: {} },
       setCurrentAgentId: jest.fn(),

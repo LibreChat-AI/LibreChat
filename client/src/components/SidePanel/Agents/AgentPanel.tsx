@@ -10,6 +10,8 @@ import {
   EModelEndpoint,
   LocalStorageKeys,
   PermissionBits,
+  PermissionTypes,
+  Permissions,
   removeCodeExecutionCaller,
   resolveModelCatalogKey,
   resolveStatefulCodeEnvironment,
@@ -39,19 +41,23 @@ import {
   getDefaultAgentFormValues,
 } from '~/utils';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
+import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
+import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
-import { useSelectAgent, useLocalize, useAuthContext } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
+import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
 import AgentConfig from './AgentConfig';
 import AgentSelect from './AgentSelect';
 import AgentFooter from './AgentFooter';
+import Automations from './Automations';
 import ModelPanel from './ModelPanel';
+import Channels from './Channels';
 
 /* Helpers */
 function getUpdateToastMessage(
@@ -173,6 +179,7 @@ export function composeAgentUpdatePayload(
     skill_authoring_enabled,
     skills_scope,
     memory_scope,
+    text_only,
     avatar_action: avatarActionState,
   } = data;
 
@@ -265,6 +272,7 @@ export function composeAgentUpdatePayload(
       skills_enabled,
       skill_authoring_enabled,
       skills_scope,
+      text_only,
       /** A hidden stale 'agent' scope must not survive disabling memory —
        *  runtime partitioning keys off memory_scope alone. */
       memory_scope: data.memory === true ? memory_scope : MemoryScope.user,
@@ -465,6 +473,26 @@ export const mayHavePersistedChange = (
 export default function AgentPanel() {
   const localize = useLocalize();
   const { user } = useAuthContext();
+  const canUseAgents = useHasAccess({
+    permissionType: PermissionTypes.AGENTS,
+    permission: Permissions.USE,
+  });
+  const canUseRemoteAgents = useHasAccess({
+    permissionType: PermissionTypes.REMOTE_AGENTS,
+    permission: Permissions.USE,
+  });
+  const canUseEvents = useHasAccess({
+    permissionType: PermissionTypes.AGENT_EVENTS,
+    permission: Permissions.USE,
+  });
+  const canCreateEvents = useHasAccess({
+    permissionType: PermissionTypes.AGENT_EVENTS,
+    permission: Permissions.CREATE,
+  });
+  const mayUseSchedules = useHasAccess({
+    permissionType: PermissionTypes.SCHEDULES,
+    permission: Permissions.USE,
+  });
   const { showToast } = useToastContext();
   const {
     activePanel,
@@ -531,14 +559,14 @@ export default function AgentPanel() {
    *  the editor for a linked agent even without ACL EDIT on it. */
   const hasEditorAccess = canEdit || user?.role === SystemRoles.ADMIN;
 
+  const isPersistedAgent = Boolean(current_agent_id) && !isEphemeralAgent(current_agent_id);
   const expandedAgentQuery = useGetExpandedAgentByIdQuery(current_agent_id ?? '', {
-    enabled: !isEphemeralAgent(current_agent_id) && hasEditorAccess && !permissionsLoading,
+    enabled: isPersistedAgent && hasEditorAccess && !permissionsLoading,
   });
 
   const agentQuery =
     hasEditorAccess && expandedAgentQuery.data ? expandedAgentQuery : basicAgentQuery;
 
-  const isPersistedAgent = Boolean(current_agent_id) && !isEphemeralAgent(current_agent_id);
   /** `instructionsPrompt` only ever arrives on the expanded query. A persisted,
    *  editable agent stays in a disabled loading (or error) state here until that
    *  query resolves, instead of briefly reading a linked agent as unlinked. */
@@ -675,6 +703,11 @@ export default function AgentPanel() {
     [getValues, uploadAvatarMutation],
   );
   const agent_id = useWatch({ control, name: 'id' });
+  const selectionReady = !isPersistedAgent || agent_id === current_agent_id;
+  // The builder's fields subscribe after reset installs this selection's values.
+  const basicFailed = basicAgentQuery.isError && !basicAgentQuery.data;
+  const selectionFailed = !selectionReady && (basicFailed || instructionsPromptStatus === 'error');
+  const selectionLoading = !selectionReady && !selectionFailed;
   const previousVersionRef = useRef<number | undefined>();
   const submittedDirtyRef = useRef(false);
   const submittedRef = useRef<{ payload?: AgentUpdateParams; previous?: Agent }>({});
@@ -889,6 +922,9 @@ export default function AgentPanel() {
 
   const onSubmit = useCallback(
     async (data: AgentForm) => {
+      if (!selectionReady) {
+        return;
+      }
       const tools = Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)]));
 
       /** A persisted agent whose expanded query hasn't resolved (or failed) carries no
@@ -991,6 +1027,7 @@ export default function AgentPanel() {
       instructionsPromptStatus,
       models,
       isProviderReady,
+      selectionReady,
       update,
       showToast,
       startupConfig,
@@ -1014,11 +1051,52 @@ export default function AgentPanel() {
     return hasEditorAccess;
   }, [agentQuery.data?.id, hasEditorAccess]);
 
+  const showChannels =
+    activePanel === Panel.builder &&
+    !agentQuery.isInitialLoading &&
+    Boolean(user?.id) &&
+    agentsConfig?.channels?.enabled === true &&
+    canUseAgents &&
+    canUseRemoteAgents &&
+    (!isPersistedAgent ||
+      user?.role === SystemRoles.ADMIN ||
+      (!permissionsLoading && hasPermission(PermissionBits.SHARE)));
+
+  const channelsSection =
+    showChannels && user?.id ? (
+      <Channels
+        agentId={isPersistedAgent ? current_agent_id! : undefined}
+        userId={user.id}
+        tenantId={user.tenantId}
+        isAdmin={user.role === SystemRoles.ADMIN}
+      />
+    ) : null;
+
+  /**
+   * Schedules and event subscriptions on this agent, together. Each user of the agent sets up
+   * their own, so editing it is not required. Whether the deployment runs schedules is its own
+   * switch, since the permission defaults to granted.
+   */
+  const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
+  const eventsSection =
+    activePanel === Panel.builder &&
+    !agentQuery.isInitialLoading &&
+    Boolean(user?.id) &&
+    canUseAgents &&
+    (canUseEvents || canSchedules) ? (
+      <Automations
+        agentId={isPersistedAgent ? current_agent_id! : undefined}
+        canSchedules={canSchedules}
+        canEvents={canUseEvents}
+        canCreateEvents={canCreateEvents}
+      />
+    ) : null;
+
   return (
     <FormProvider {...methods}>
       <form
         onSubmit={handleSubmit(onSubmit)}
-        className="flex flex-1 scrollbar-gutter-stable flex-col px-3 pt-2 pb-3"
+        className="flex flex-1 scrollbar-gutter-stable flex-col ps-3 pe-1 pt-2 pb-3"
         aria-label="Agent configuration form"
       >
         <div className="flex-1">
@@ -1030,7 +1108,7 @@ export default function AgentPanel() {
                 setCurrentAgentId={setCurrentAgentId}
                 selectedAgentId={agentQuery.isInitialLoading ? null : (current_agent_id ?? null)}
                 defaultStatefulCodeEnvironment={defaultStatefulCodeEnvironment}
-                instructionsPromptReady={instructionsPromptStatus === 'ready'}
+                formReady={!permissionsLoading && instructionsPromptStatus === 'ready'}
               />
             </div>
             {agent_id && (
@@ -1046,12 +1124,14 @@ export default function AgentPanel() {
                   disabled={agentQuery.isInitialLoading}
                   aria-label={localize('com_ui_create_new_agent')}
                 >
-                  <Plus className="me-1 h-4 w-4" aria-hidden="true" />
+                  <Plus className="size-theme-icon me-1" aria-hidden="true" />
                   {localize('com_ui_create_new_agent')}
                 </Button>
                 <Button
                   variant="submit"
-                  disabled={isEphemeralAgent(agent_id) || agentQuery.isInitialLoading}
+                  disabled={
+                    !selectionReady || isEphemeralAgent(agent_id) || agentQuery.isInitialLoading
+                  }
                   onClick={(e) => {
                     e.preventDefault();
                     handleSelectAgent();
@@ -1063,59 +1143,88 @@ export default function AgentPanel() {
               </div>
             )}
           </div>
-          {agentQuery.isInitialLoading && <AgentPanelSkeleton />}
+          {(agentQuery.isInitialLoading || selectionLoading) && <AgentPanelSkeleton />}
+          {selectionFailed && (
+            <LoadError
+              messageKey="com_agents_error_title"
+              onRetry={basicFailed ? () => void basicAgentQuery.refetch() : retryInstructionsPrompt}
+              retrying={basicFailed ? basicAgentQuery.isFetching : expandedAgentQuery.isFetching}
+            />
+          )}
           {!canEditAgent && !agentQuery.isInitialLoading && (
-            <div className="flex h-[30vh] w-full items-center justify-center">
+            <div
+              className={
+                showChannels
+                  ? 'flex w-full justify-center'
+                  : 'flex h-[30vh] w-full items-center justify-center'
+              }
+            >
               <div className="text-center">
-                <h2 className="text-text-primary m-2 text-xl font-semibold">
-                  {localize('com_agents_not_available')}
-                </h2>
-                <p className="text-text-secondary">{localize('com_agents_no_access')}</p>
+                {!showChannels && (
+                  <>
+                    <h2 className="text-text-primary m-2 text-xl font-semibold">
+                      {localize('com_agents_not_available')}
+                    </h2>
+                    <p className="text-text-secondary">{localize('com_agents_no_access')}</p>
+                  </>
+                )}
                 {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
               </div>
             </div>
           )}
-          {canEditAgent && !agentQuery.isInitialLoading && activePanel === Panel.model && (
-            <>
-              <ModelPanel
-                models={models}
-                providers={providers}
-                modelsError={modelsError}
-                modelsReady={modelsReady}
-                setActivePanel={setActivePanel}
+          {canEditAgent &&
+            selectionReady &&
+            !agentQuery.isInitialLoading &&
+            activePanel === Panel.model && (
+              <>
+                <ModelPanel
+                  models={models}
+                  providers={providers}
+                  modelsError={modelsError}
+                  modelsReady={modelsReady}
+                  setActivePanel={setActivePanel}
+                />
+                {providerEndpoints.map((endpoint) => {
+                  const query = modelsQuery.endpointQueries[endpoint];
+                  if (!query?.isError) {
+                    return null;
+                  }
+                  return (
+                    <Button
+                      key={endpoint}
+                      type="button"
+                      variant="outline"
+                      disabled={query.isFetching}
+                      onClick={() => {
+                        void query.refetch();
+                      }}
+                    >
+                      {localize('com_ui_retry')} ({endpoint})
+                    </Button>
+                  );
+                })}
+              </>
+            )}
+          {canEditAgent &&
+            selectionReady &&
+            !agentQuery.isInitialLoading &&
+            activePanel === Panel.builder && (
+              <AgentConfig
+                instructionsPromptStatus={instructionsPromptStatus}
+                onRetryInstructionsPrompt={retryInstructionsPrompt}
+                channels={channelsSection}
+                events={eventsSection}
               />
-              {providerEndpoints.map((endpoint) => {
-                const query = modelsQuery.endpointQueries[endpoint];
-                if (!query?.isError) {
-                  return null;
-                }
-                return (
-                  <Button
-                    key={endpoint}
-                    type="button"
-                    variant="outline"
-                    disabled={query.isFetching}
-                    onClick={() => {
-                      void query.refetch();
-                    }}
-                  >
-                    {localize('com_ui_retry')} ({endpoint})
-                  </Button>
-                );
-              })}
-            </>
-          )}
-          {canEditAgent && !agentQuery.isInitialLoading && activePanel === Panel.builder && (
-            <AgentConfig
-              instructionsPromptStatus={instructionsPromptStatus}
-              onRetryInstructionsPrompt={retryInstructionsPrompt}
-            />
-          )}
-          {canEditAgent && !agentQuery.isInitialLoading && activePanel === Panel.advanced && (
-            <AdvancedPanel />
-          )}
+            )}
+          {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
+          {!canEditAgent && channelsSection}
+          {!canEditAgent && eventsSection}
+          {canEditAgent &&
+            selectionReady &&
+            !agentQuery.isInitialLoading &&
+            activePanel === Panel.advanced && <AdvancedPanel />}
         </div>
-        {canEditAgent && !agentQuery.isInitialLoading && (
+        {canEditAgent && selectionReady && !agentQuery.isInitialLoading && (
           <AgentFooter
             createMutation={create}
             updateMutation={update}

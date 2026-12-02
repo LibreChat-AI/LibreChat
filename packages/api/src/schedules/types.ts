@@ -4,6 +4,7 @@ import type {
   AgentTriggerDeliveryStatus,
   AgentTriggerDeliveryFailure,
 } from '@librechat/data-schemas';
+import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
@@ -13,7 +14,13 @@ import type { SlotClaimResult } from './capacity';
 export interface ScheduleLimits {
   /** Feature-level switch: when false the engine claims/fires nothing. */
   enabled: boolean;
-  mcpConsent?: { enabled: boolean; maxLifetimeHours: number };
+  mcpConsent?: {
+    enabled: boolean;
+    maxLifetimeHours: number;
+    /** From then on a never-authorized schedule can no longer use MCP tools. */
+    requireAfterMs?: number;
+    declaredServers?: readonly string[];
+  };
   maxPerUser: number;
   minIntervalMinutes: number;
   autoDisableAfterFailures: number;
@@ -31,7 +38,12 @@ export interface ScheduleLimits {
    *  stores, at write time and at fire time alike — the pin is a policy about where
    *  scheduled runs land, and a stored id from before the pin must not outrank it. */
   projectId?: string;
+  /** Run history pages in Automations: runs per page by default, and the most one may hold. */
+  history?: { pageSize: number; maxPageSize: number };
 }
+
+/** Run history pages when the deployment does not set them. */
+export const DEFAULT_RUN_HISTORY_PAGE = { pageSize: 20, maxPageSize: 50 } as const;
 
 export const DEFAULT_SCHEDULE_LIMITS: ScheduleLimits = {
   enabled: true,
@@ -184,8 +196,9 @@ export interface ScheduleFileRef {
 }
 
 export interface ScheduleEngineDeps {
-  /** Retried even when Mongo has no active/unbookkept run left to enumerate. */
-  reconcileRetainedJobs?: () => Promise<void>;
+  /** Retried even when Mongo has no active/unbookkept run left to enumerate. Resolves how many
+   *  retained jobs it examined when it reports one. */
+  reconcileRetainedJobs?: () => Promise<number | void>;
   /** Host erasure fence for exact-generation receipt acknowledgements. */
   eraseSettledSchedule?: ScheduleMethods['eraseScheduleIfDrained'];
   preflightMCP: ScheduleMCPPreflight;
@@ -358,6 +371,12 @@ export type ScheduleMCPPreflight = (
     stage?: 'activation' | 'invoke' | 'resume';
     /** Trusted fire host provenance, never a body-provided permission. */
     manual?: boolean;
+    /**
+     * The grant a schedule is being created or edited with. It is not stored yet, so it is
+     * handed over: readiness then covers the MCP tools it allows, as for a stored grant, and
+     * the grant the edit replaces is not consulted.
+     */
+    grant?: Pick<ScheduledMCPEnrollment, 'consents' | 'everything' | 'tools'>;
   },
 ) => Promise<ScheduleMCPOutcome[]>;
 

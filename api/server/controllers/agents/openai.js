@@ -2,9 +2,7 @@ const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
 const { Callback, formatAgentMessages } = require('@librechat/agents');
 const {
-  createOpenAIToolCallStream: createAcceptedToolCallStream,
-} = require('@librechat/agents/openai');
-const {
+  hasSubagentCapability,
   EModelEndpoint,
   ResourceType,
   PermissionBits,
@@ -14,7 +12,10 @@ const {
 const {
   writeSSE,
   createRun,
+  createRemoteExecutionContext,
+  getRemoteRunKeyId,
   createChunk,
+  createChatCompletionToolProjection,
   applyContextToAgent,
   buildRunToolSet,
   buildInitialToolSessions,
@@ -32,6 +33,7 @@ const {
   createSafeUser,
   validateRequest,
   initializeAgent,
+  assertAgentModelAllowed,
   getBalanceConfig,
   injectSkillPrimes,
   extractManualSkills,
@@ -54,8 +56,10 @@ const {
   isContentTraversalProtected,
   isContentTraversalLimitError,
   assertModelBoundContent,
+  collectModelBoundAgentFiles,
   reportLocatorTraversalFailure,
   hasModelBoundContentProtection,
+  createApiModelCallbacks,
   isContentFilterError,
   getSafeErrorMetadata,
   getUserFacingProviderError,
@@ -74,11 +78,13 @@ const {
   waitForAgentExecutionWrites,
   resolveToolRoleGrants,
   resolveApiConversationProject,
+  projectsAccessFor,
   resolveAdmittedCodeEnvironmentDecision,
   createTerminalRunErrorObserver,
   isTemporaryTurn,
   getModelEndUsage,
   hasEntityEmbeddings,
+  createGeneratedFileQueue,
 } = require('@librechat/api');
 const {
   buildSummarizationHandlers,
@@ -114,7 +120,6 @@ const { getEndpointModelsConfig } = require('~/server/controllers/ModelControlle
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { resolveConfigServers } = require('~/server/services/MCP');
 const { getMCPManager } = require('~/config');
-const { logViolation } = require('~/cache');
 const db = require('~/models');
 
 const filterFilesByRemoteAgentAccess = (params) =>
@@ -129,7 +134,7 @@ const filterFilesByRemoteAgentAccess = (params) =>
  * @param {boolean} [runtime.definitionsOnly=true] - When true, returns only serializable
  *   tool definitions without creating full tool instances (for event-driven mode)
  */
-function createToolLoader({ req, res, signal, definitionsOnly = true }) {
+function createToolLoader({ req, res, signal, unattended, definitionsOnly = true }) {
   return async function loadTools({
     tools,
     model,
@@ -157,6 +162,7 @@ function createToolLoader({ req, res, signal, definitionsOnly = true }) {
         definitionsOnly,
         accessibleMcpServerNames,
         streamId: null, // No resumable stream for OpenAI compat
+        unattended,
       });
     } catch (error) {
       if (isFatalAgentInitializationError(error, { signal }) || isContentFilterError(error)) {
@@ -209,39 +215,6 @@ function convertMessages(messages) {
 }
 
 /**
- * Collect file-derived context exactly as it will be exposed to the model.
- * Dynamic tool context uses the same synthesis as packages/api/src/agents/run.ts.
- * @param {Array} agents
- * @returns {Array}
- */
-function collectModelBoundAgentFiles(agents) {
-  const files = [];
-  const seenFiles = new Set();
-  for (const agent of agents) {
-    for (const attachment of [
-      ...(agent?.attachments ?? []),
-      ...(agent?.requestAttachments ?? []),
-      ...(agent?.agentContextAttachments ?? []),
-    ]) {
-      if (attachment == null || seenFiles.has(attachment)) {
-        continue;
-      }
-      seenFiles.add(attachment);
-      files.push(attachment);
-    }
-
-    const dynamicToolInstructions = Object.values(agent?.dynamicToolContextMap ?? {})
-      .filter((value) => typeof value === 'string' && value !== '')
-      .join('\n')
-      .trim();
-    if (dynamicToolInstructions !== '') {
-      files.push({ content: dynamicToolInstructions });
-    }
-  }
-  return files;
-}
-
-/**
  * Send an error response in OpenAI format
  */
 function sendErrorResponse(res, statusCode, message, type = 'invalid_request_error', code = null) {
@@ -271,11 +244,11 @@ function handleExecutionError({ error, res, context, appConfig }) {
       error.body.error,
     );
   }
-  const errorMetadata = getAgentErrorMetadata(error);
+  const errorMetadata = getAgentErrorMetadata(error, protectionEnabled);
   const statusCode = errorMetadata?.status ?? 500;
   const errorType =
     statusCode >= 400 && statusCode < 500 ? 'invalid_request_error' : 'server_error';
-  const errorCode = !protectionEnabled ? (errorMetadata?.code ?? null) : null;
+  const errorCode = errorMetadata?.code ?? null;
   sendErrorResponse(res, statusCode, errorMessage, errorType, errorCode);
 }
 
@@ -291,6 +264,13 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
   const requestStartTime = envelope.receivedAt;
   const request = envelope.payload;
   const { principal } = envelope;
+  const executionContext = createRemoteExecutionContext({
+    principal,
+    agentId: request.model,
+    protocol: 'chat.completions',
+    background: false,
+    keyId: getRemoteRunKeyId(req),
+  });
   // Request-backed tool adapters still observe the validated envelope payload;
   // shared initialization receives the transport-free runtime below.
   req.body = request;
@@ -455,6 +435,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             getConvo: db.getConvo,
             getChatProject: db.getChatProject,
             getProjectFiles: db.getProjectFiles,
+            canUseProjects: projectsAccessFor(principal, db),
+            projectsConfig: req.config?.projects,
             logger,
             logPrefix: '[OpenAI API]',
           },
@@ -482,6 +464,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         );
       }
 
+      const getEndpointModels = (endpoint) => getEndpointModelsConfig(req, endpoint);
+      await assertAgentModelAllowed({ agent, getEndpointModels });
       req.turnStartedAt = envelope.receivedAt;
       const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
         await resolveAdmittedCodeEnvironmentDecision({
@@ -529,8 +513,22 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       const backgroundCompletionResultMaxChars =
         agentsEConfig?.backgroundTasks?.completionResultMaxChars;
 
+      // Under `remoteApi.integrations.mode: delegated`, a personal key's run may use only
+      // the MCP servers and tools its owner granted that key for this agent.
+      await require('~/server/services/ApiKeys/grants').prepare({
+        req,
+        res,
+        executionContext,
+        signal: execution.signal,
+      });
+
       // Create tool loader
-      const loadTools = createToolLoader({ req, res, signal: execution.signal });
+      const loadTools = createToolLoader({
+        req,
+        res,
+        signal: execution.signal,
+        unattended: executionContext.unattended,
+      });
 
       // Initialize the agent first to check for disableStreaming
       const endpointOption = {
@@ -542,6 +540,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       const dbMethods = {
         getProjectFiles: db.getProjectFiles,
         getConvoFiles: db.getConvoFiles,
+        getConvoExcludedFiles: db.getConvoExcludedFiles,
         getFiles: db.getFiles,
         filterFilesByAgentAccess: filterFilesByRemoteAgentAccess,
         getUserKey: db.getUserKey,
@@ -692,7 +691,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       let handoffAgentConfigs = new Map();
       let discoveredEdges = [];
       let discoveredMCPAuthMap;
-      const subagentsCapabilityEnabled = enabledCapabilities.has(AgentCapabilities.subagents);
+      const subagentsCapabilityEnabled = hasSubagentCapability([...enabledCapabilities]);
       const primaryHasGraphSubagents =
         subagentsCapabilityEnabled &&
         primaryConfig.subagents?.enabled === true &&
@@ -705,7 +704,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           primaryConfig,
           endpointOption,
           allowedProviders,
-          getEndpointModels: (endpoint) => getEndpointModelsConfig(req, endpoint),
+          getEndpointModels,
           loadTools,
           requestFiles: [],
           conversationId,
@@ -758,7 +757,6 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             );
             return hasPermissions(permissions, requiredPermission);
           },
-          logViolation,
           db: dbMethods,
           onAgentInitialized: (loadedAgentId, loadedAgent, config) => {
             agentToolContexts.set(
@@ -816,6 +814,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       const modelBoundAgents = [...modelBoundAgentsById.values()];
       const manualSkillPrimes = primaryConfig.manualSkillPrimes;
       const alwaysApplySkillPrimes = primaryConfig.alwaysApplySkillPrimes;
+      const modelBoundFiles = collectModelBoundAgentFiles(modelBoundAgents);
       assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
@@ -823,7 +822,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         submittedMessages: request.messages,
         agents: modelBoundAgents,
         skills: [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])],
-        files: collectModelBoundAgentFiles(modelBoundAgents),
+        files: modelBoundFiles,
       });
 
       // Determine if streaming is enabled (check both request and agent config)
@@ -861,6 +860,10 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         res,
         artifactPromises,
         streamId: null,
+        queueGeneratedFile: createGeneratedFileQueue({
+          agentToolContexts,
+          resolvePrimaryAgentId: () => primaryConfig.id,
+        }),
       });
 
       /* Stable for the turn: the primary prime list is fixed once
@@ -892,6 +895,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           const result = await loadToolsForExecution({
             req,
             res,
+            unattended: executionContext.unattended,
             agentResourceType: ResourceType.REMOTE_AGENT,
             conversationId,
             requestBody: mcpRequestBody,
@@ -1006,17 +1010,19 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         }
       };
 
-      const toolCallStream = createAcceptedToolCallStream({
+      const projection = createChatCompletionToolProjection({
+        streaming: isStreaming,
         signal: execution.signal,
-        toolCalls: isStreaming ? tracker.toolCalls : aggregator.toolCalls,
-        ...(isStreaming && {
-          emit: (delta) => writeSSE(res, createChunk(context, delta)),
-        }),
+        tracker,
+        aggregator,
+        writer: res,
+        context,
+        include: request.include,
       });
 
       // Event handlers for OpenAI-compatible streaming
       const handlers = {
-        ...toolCallStream.handlers,
+        ...projection.handlers,
         // Text content streaming
         on_message_delta: createHandler((data) => {
           const content = data?.delta?.content;
@@ -1118,6 +1124,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
 
       const run = await createRun({
+        ...projection.runOptions,
+        sdkModelHost: req?.app?.locals?.sdkModelHost,
         agents: runAgents,
         messages: formattedMessages,
         indexTokenCountMap,
@@ -1128,7 +1136,12 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         appConfig,
         signal: execution.signal,
         customHandlers: handlers,
-        modelCallbacks: [terminalRunError.modelCallback],
+        modelCallbacks: createApiModelCallbacks({
+          appConfig,
+          terminalRunError,
+          onTraversalFailure: reportLocatorTraversalFailure,
+          resolvedFiles: modelBoundFiles,
+        }),
         requestBody: mcpRequestBody,
         user: { ...createSafeUser(req.user), id: userId },
         traceContext: { endpoint: EModelEndpoint.agents },
@@ -1158,7 +1171,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         version: 'v2',
       };
 
-      await completeOpenAIToolCalls(toolCallStream, async () => {
+      await completeOpenAIToolCalls(projection, async () => {
         await run.processStream({ messages: formattedMessages }, config, {
           callbacks: {
             [Callback.TOOL_ERROR]: (graph, error, toolId) => {
@@ -1244,6 +1257,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           aggregator.toolCalls,
           usage,
           true,
+          projection.response(),
         );
         res.json(response);
         logger.debug(

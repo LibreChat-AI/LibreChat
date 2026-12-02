@@ -17,9 +17,9 @@ import {
   useUpdateConversationMutation,
 } from '~/data-provider';
 import { cn, logger, setDocumentTitle, isConversationUnseen, hasRealTitle } from '~/utils';
+import { useNavigateToConvo, useLocalize, useShiftKey, useProjectsAccess } from '~/hooks';
 import { isCodeConversation } from '~/components/Chat/PullRequest/code';
 import PullRequestRowMark from '~/components/Chat/PullRequest/RowMark';
-import { useNavigateToConvo, useLocalize, useShiftKey } from '~/hooks';
 import ConversationEndpointIcon from './ConversationEndpointIcon';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { focusableInRow, resolveRowBeside } from './focus';
@@ -74,6 +74,7 @@ function Conversation({
      serving them, so the row must not advertise one that no longer resolves. */
   const { data: startupConfig } = useGetStartupConfig();
   const sharedLinksEnabled = startupConfig?.sharedLinksEnabled === true;
+  const showIcon = startupConfig?.interface?.conversationIcons !== false;
   const isSharedBadgeVisible = conversation.isShared === true && sharedLinksEnabled;
   const projectLabelId = useId();
   const pullRequestLabelId = useId();
@@ -87,9 +88,10 @@ function Conversation({
        told apart from an ordinary chat and keeps asking, as before. */
     (conversation.codeDecisionListed !== true || isCodeConversation(conversation)) &&
     !isGenerating;
-  const projectBadgeProjectId = showProjectBadge ? conversation.chatProjectId : undefined;
+  const { canUse: canUseProjects } = useProjectsAccess();
+  const projectBadgeProjectId =
+    showProjectBadge && canUseProjects ? conversation.chatProjectId : undefined;
   const isUnseen = isConversationUnseen(conversation);
-  const isShiftHeld = useShiftKey();
   const { conversationId, title = '' } = conversation;
   const canRename =
     supportsConversationTitleOwnership(startupConfig) ||
@@ -159,6 +161,8 @@ function Conversation({
       return activeConversationId === conversationId;
     }
   }, [currentConvoId, conversationId, activeConversationId]);
+  /** Only the open conversation's row answers to shift. */
+  const isShiftHeld = useShiftKey(isActiveConvo);
 
   const handleRename = () => {
     if (!canRename) return;
@@ -304,6 +308,7 @@ function Conversation({
        archived list, and the previous page's rows stay on screen while the next loads. */
     isArchived: conversation.isArchived === true,
     retainView,
+    toggleNav,
     renameHandler: handleRename,
     canRename,
     isActiveConvo,
@@ -427,29 +432,38 @@ function Conversation({
           {/* Status sits on the avatar so the row's trailing edge stays free for its badges
               and menu. The ring is 2.125rem around the 1.25rem icon: offset by half the
               difference. Both are rem so the ring follows the icon box at any UI scale. */}
-          <span className="relative flex size-5 shrink-0 items-center justify-center">
-            <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
-            {isGenerating && (
-              <Spinner
-                size={34}
-                strokeWidth={1.9}
-                bgOpacity={0.14}
-                className="pointer-events-none absolute -inset-s-[0.4375rem] -top-[0.4375rem] size-[2.125rem]"
-              />
-            )}
-            {isUnseen && !isGenerating && (
-              /* `ConvoLink`'s aria-label carries the text equivalent of the ring and the dot. */
-              <span
-                aria-hidden="true"
-                className={cn(
-                  'bg-status-info pointer-events-none absolute -inset-e-0.5 -bottom-0.5 size-2 rounded-full ring-2',
-                  isActiveConvo || isPopoverActive
-                    ? 'ring-surface-nav-selected'
-                    : 'ring-surface-sidebar group-hover:ring-surface-nav-hover',
-                )}
-              />
-            )}
-          </span>
+          {(showIcon || isGenerating || isUnseen) && (
+            <span className="relative flex size-5 shrink-0 items-center justify-center">
+              {showIcon && (
+                <ConversationEndpointIcon
+                  conversation={conversation}
+                  size={20}
+                  context="menu-item"
+                />
+              )}
+              {isGenerating && (
+                <Spinner
+                  size={34}
+                  strokeWidth={1.9}
+                  bgOpacity={0.14}
+                  className="pointer-events-none absolute -inset-s-[0.4375rem] -top-[0.4375rem] size-[2.125rem]"
+                />
+              )}
+              {isUnseen && !isGenerating && (
+                /* `ConvoLink`'s aria-label carries the text equivalent of the ring and the dot. */
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'bg-status-info pointer-events-none absolute size-2 rounded-full ring-2',
+                    showIcon ? '-inset-e-0.5 -bottom-0.5' : 'inset-0 m-auto',
+                    isActiveConvo || isPopoverActive
+                      ? 'ring-surface-nav-selected'
+                      : 'ring-surface-sidebar group-hover:ring-surface-nav-hover',
+                  )}
+                />
+              )}
+            </span>
+          )}
         </ConvoLink>
       )}
       {isSharedBadgeVisible && (

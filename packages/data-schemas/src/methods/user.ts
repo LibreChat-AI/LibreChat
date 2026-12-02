@@ -1,6 +1,7 @@
 import mongoose, { FilterQuery } from 'mongoose';
 import { AUTH_USER_DOC_MAX_AGE_MS } from 'librechat-data-provider';
 import type {
+  ChannelStorageConfig,
   BalanceRefillMode,
   RefillIntervalUnit,
   StatefulCodeEnvironment,
@@ -16,7 +17,18 @@ import type {
 } from '~/types';
 import type { TwoFactorEnrollmentGuard, TwoFactorEnrollmentUpdate } from '~/types';
 import type { CacheStore } from '~/types';
-import { scoreSearchMatch, buildUserSearchFilter } from '~/utils/search';
+import {
+  scoreSearchMatch,
+  mergeSearchResults,
+  buildUserExactFilter,
+  buildUserSearchFilter,
+} from '~/utils/search';
+import {
+  eraseChannelPersistenceForUser,
+  resolveChannelErasureConfig,
+} from '~/methods/channelErasure';
+import { adjustAgentFavoriteCounts, favoritedAgentIds } from '~/utils/favorites';
+import { closeResponseScopes, eraseResponseRecords } from './responseScope';
 import { evictAuthUserDocsForUsers } from '~/utils/eviction';
 import { signPayload } from '~/crypto';
 import logger from '~/config/winston';
@@ -34,6 +46,7 @@ const TWO_FACTOR_ENROLLMENT_PROJECTION =
   '+totpSecret +backupCodes +pendingTotpSecret +pendingBackupCodes +twoFactorAcknowledgementNonceHash +twoFactorFinalizationNonceHash';
 
 interface UserMethodDeps {
+  getChannelStorageConfig?: () => Promise<Partial<ChannelStorageConfig>>;
   getCache?: (key: string) => CacheStore | undefined;
   /** Resolves after the given milliseconds; tests pass one that need not wait out the cache TTL. */
   delay?: (ms: number) => Promise<void>;
@@ -67,6 +80,8 @@ export function createUserMethods(
   findOwnerContactUsers: (
     ownerIds: string[],
   ) => Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>>;
+  /** Users' display names (name, else username) by id; an id that is not a user is left out. */
+  getUserNames: (ids: string[]) => Promise<Map<string, string>>;
   countUsers: (filter?: FilterQuery<IUser>) => Promise<number>;
   createUser: (
     data: CreateUserRequest,
@@ -83,6 +98,11 @@ export function createUserMethods(
     updateData: Partial<IUser>,
     expectedState?: FilterQuery<IUser>,
     options?: { preserveExpiresAt?: boolean },
+  ) => Promise<IUser | null>;
+  updateProviderUser: (
+    userId: string,
+    data: Partial<IUser>,
+    guard?: FilterQuery<IUser>,
   ) => Promise<IUser | null>;
   awaitAuthUserDocEviction: (userId: string) => Promise<void>;
   consumeBackupCode: (userId: string, codeHash: string) => Promise<boolean>;
@@ -176,18 +196,33 @@ export function createUserMethods(
   beginAgentTriggerUserDeletion: (
     userId: string,
     startedAt: Date,
+    attemptId?: string,
   ) => Promise<'acquired' | 'in_progress' | 'missing'>;
   recoverStaleAgentTriggerUserDeletion: (
     userId: string,
     recoveredAt: Date,
+    legacyAttemptId?: string,
   ) => Promise<'acquired' | 'in_progress' | 'missing'>;
-  cancelAgentTriggerUserDeletion: (userId: string, startedAt: Date) => Promise<boolean>;
+  getAgentTriggerUserDeletionAttemptId: (userId: string, startedAt: Date) => Promise<string | null>;
+  isAgentTriggerUserDeletionOwner: (
+    userId: string,
+    startedAt: Date,
+    attemptId?: string,
+  ) => Promise<boolean>;
+  cancelAgentTriggerUserDeletion: (
+    userId: string,
+    startedAt: Date,
+    attemptId?: string,
+  ) => Promise<boolean>;
   isAgentTriggerPrincipalActive: (userId: string) => Promise<boolean>;
   fenceSubagentAdmission: (userId: string, token: string, fencedUntil: Date) => Promise<void>;
   renewSubagentAdmission: (userId: string, token: string, fencedUntil: Date) => Promise<boolean>;
   releaseSubagentAdmission: (userId: string, token: string) => Promise<void>;
   isSubagentOwnerAdmissible: (userId: string) => Promise<boolean>;
-  deleteUserById: (userId: string) => Promise<UserDeleteResult>;
+  deleteUserById: (
+    userId: string,
+    fence?: { startedAt: Date; attemptId: string },
+  ) => Promise<UserDeleteResult>;
   updateUserPlugins: (
     userId: string,
     plugins: string[] | undefined,
@@ -302,6 +337,7 @@ export function createUserMethods(
       refillIntervalUnit?: RefillIntervalUnit;
       refillAmount?: number;
       refillMode?: BalanceRefillMode;
+      refillAnchor?: string | null;
       allotment: number;
       allottedAt: Date;
       lastRefill: Date;
@@ -323,6 +359,7 @@ export function createUserMethods(
       initial.refillIntervalUnit = balanceConfig.refillIntervalUnit;
       initial.refillAmount = balanceConfig.refillAmount;
       initial.refillMode = balanceConfig.refillMode ?? 'add';
+      initial.refillAnchor = balanceConfig.refillAnchor ?? null;
     }
 
     await Balance.findOneAndUpdate(
@@ -435,6 +472,9 @@ export function createUserMethods(
       $set: updateData,
       ...(options.preserveExpiresAt ? {} : { $unset: { expiresAt: '' } }),
     };
+    if (Array.isArray(updateData.favorites)) {
+      return updateFavorites(userId, updateData.favorites, updateOperation, expectedState);
+    }
     const updated = await User.findOneAndUpdate(
       { ...expectedState, _id: userId },
       updateOperation,
@@ -443,8 +483,39 @@ export function createUserMethods(
         runValidators: true,
       },
     ).lean<IUser>();
-    await invalidateAuthUserDocCache(userId);
+    if (updated) await invalidateAuthUserDocCache(userId);
     return updated;
+  }
+
+  /**
+   * Replaces a user's favourites and moves the agents' stored counts by what changed. The write
+   * hands back the document it replaced, so the change is measured against exactly what this
+   * write overwrote even when the same user writes twice at once; what the document holds
+   * afterwards is cast the way the write cast it.
+   */
+  async function updateFavorites(
+    userId: string,
+    favorites: NonNullable<IUser['favorites']>,
+    updateOperation: Record<string, unknown>,
+    expectedState: FilterQuery<IUser>,
+  ): Promise<IUser | null> {
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const after = favoritedAgentIds(User.castObject({ favorites }).favorites);
+    const before = await User.findOneAndUpdate({ ...expectedState, _id: userId }, updateOperation, {
+      new: false,
+      runValidators: true,
+      projection: { favorites: 1, tenantId: 1 },
+    }).lean<Pick<IUser, 'favorites' | 'tenantId'>>();
+    if (before == null) {
+      return null;
+    }
+    /* The write has landed, so cached copies of the user are stale whatever happens to the counts. */
+    await invalidateAuthUserDocCache(userId);
+    await adjustAgentFavoriteCounts(mongoose.models.Agent, before.tenantId, {
+      before: favoritedAgentIds(before.favorites),
+      after,
+    });
+    return User.findById(userId).lean<IUser>();
   }
 
   /**
@@ -479,29 +550,39 @@ export function createUserMethods(
     return true;
   }
 
+  /** Both branches keep the provider identity guard, including when an edit races login. */
+  async function updateProviderUser(
+    userId: string,
+    data: Partial<IUser>,
+    guard: FilterQuery<IUser> = {},
+  ) {
+    if (data.name === undefined) {
+      return updateUser(userId, data, guard);
+    }
+    if (!data.nameUserSet) {
+      const synced = await updateUser(userId, data, { ...guard, nameUserSet: { $ne: true } });
+      if (synced) return synced;
+    }
+    const fields = { ...data };
+    delete fields.name;
+    delete fields.nameUserSet;
+    return updateUser(userId, fields, { ...guard, nameUserSet: true });
+  }
+
   /** Atomically updates a SAML user only when the incoming identity can claim the document. */
   async function claimSamlIdentity(
     userId: string,
     samlId: string,
     profileData: Pick<Partial<IUser>, 'username' | 'name'>,
   ): Promise<IUser | null> {
-    const User = mongoose.models.User;
-    const updated = await User.findOneAndUpdate(
+    return updateProviderUser(
+      userId,
+      { ...profileData, samlId },
       {
-        _id: userId,
         provider: 'saml',
         $or: [{ samlId }, { samlId: { $exists: false } }, { samlId: null }, { samlId: '' }],
       },
-      {
-        $set: { ...profileData, samlId },
-        $unset: { expiresAt: '' },
-      },
-      { new: true, runValidators: true },
-    ).lean<IUser>();
-    if (updated) {
-      await invalidateAuthUserDocCache(userId);
-    }
-    return updated;
+    );
   }
 
   /**
@@ -638,19 +719,65 @@ export function createUserMethods(
   /**
    * Delete a user by their unique ID.
    */
-  async function deleteUserById(userId: string): Promise<UserDeleteResult> {
+  async function deleteUserById(
+    userId: string,
+    fence?: { startedAt: Date; attemptId: string },
+  ): Promise<UserDeleteResult> {
+    if (fence !== undefined) {
+      if (!(fence?.startedAt instanceof Date) || !Number.isFinite(fence.startedAt.getTime())) {
+        throw new TypeError('startedAt must be a valid Date');
+      }
+      validateDeletionAttemptId(fence.attemptId);
+    }
     try {
       const User = mongoose.models.User;
+      const owner = await User.findById(userId).select('tenantId').lean<Pick<IUser, 'tenantId'>>();
+      if (owner) {
+        const channelConfig = resolveChannelErasureConfig(
+          (await deps.getChannelStorageConfig?.()) ?? {},
+        );
+        await closeResponseScopes(mongoose, { userId, tenantId: owner.tenantId });
+        await eraseResponseRecords(mongoose, { userId, tenantId: owner.tenantId });
+        // Admission writes the same owner anchor in its insertion transaction.
+        // Closing it therefore precedes both this sweep and every delayed retry.
+        await eraseChannelPersistenceForUser(
+          mongoose,
+          { userId, tenantId: owner.tenantId },
+          channelConfig,
+        );
+      }
       await mongoose.models.ToolApprovalGrant?.deleteMany({ user: userId });
-      const result = await User.deleteOne({ _id: userId });
-      if (result.deletedCount === 0) {
+      /** The deleted document says which favourites each agent loses, however they changed during cleanup. */
+      const deleted = await User.findOneAndDelete(
+        {
+          _id: userId,
+          ...(fence === undefined
+            ? {}
+            : {
+                agentTriggerDeletionStartedAt: fence.startedAt,
+                agentTriggerDeletionAttemptId: fence.attemptId,
+              }),
+        },
+        { projection: { favorites: 1, tenantId: 1 } },
+      ).lean<Pick<IUser, 'favorites' | 'tenantId'>>();
+      if (deleted == null) {
         return { deletedCount: 0, message: 'No user found with that ID.' };
       }
       await invalidateAuthUserDocCache(userId);
-      return { deletedCount: result.deletedCount, message: 'User was deleted successfully.' };
+      await adjustAgentFavoriteCounts(mongoose.models.Agent, deleted.tenantId, {
+        before: favoritedAgentIds(deleted.favorites),
+        after: new Set(),
+      });
+      return { deletedCount: 1, message: 'User was deleted successfully.' };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       throw new Error('Error deleting user: ' + errorMessage);
+    }
+  }
+
+  function validateDeletionAttemptId(attemptId: string): void {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(attemptId)) {
+      throw new TypeError('Invalid user deletion attempt ID');
     }
   }
 
@@ -658,14 +785,22 @@ export function createUserMethods(
   async function beginAgentTriggerUserDeletion(
     userId: string,
     startedAt: Date,
+    attemptId?: string,
   ): Promise<'acquired' | 'in_progress' | 'missing'> {
     if (!(startedAt instanceof Date) || !Number.isFinite(startedAt.getTime())) {
       throw new TypeError('startedAt must be a valid Date');
     }
+    if (attemptId !== undefined) validateDeletionAttemptId(attemptId);
     const User = mongoose.models.User;
     const result = await User.updateOne(
       { _id: userId, agentTriggerDeletionStartedAt: { $exists: false } },
-      { $set: { agentTriggerDeletionStartedAt: startedAt } },
+      {
+        $set: {
+          agentTriggerDeletionStartedAt: startedAt,
+          ...(attemptId === undefined ? {} : { agentTriggerDeletionAttemptId: attemptId }),
+        },
+        ...(attemptId === undefined ? { $unset: { agentTriggerDeletionAttemptId: 1 } } : {}),
+      },
     );
     if (result.modifiedCount === 1) {
       await invalidateAuthUserDocCache(userId);
@@ -679,12 +814,34 @@ export function createUserMethods(
   async function recoverStaleAgentTriggerUserDeletion(
     userId: string,
     recoveredAt: Date,
+    legacyAttemptId?: string,
   ): Promise<'acquired' | 'in_progress' | 'missing'> {
     if (!(recoveredAt instanceof Date) || !Number.isFinite(recoveredAt.getTime())) {
       throw new TypeError('recoveredAt must be a valid Date');
     }
     const User = mongoose.models.User;
+    if (legacyAttemptId !== undefined) validateDeletionAttemptId(legacyAttemptId);
     const staleBefore = new Date(recoveredAt.getTime() - USER_DELETION_FENCE_STALE_MS);
+    // Two ordinary CAS updates keep DocumentDB compatibility and never overwrite a stored UUID.
+    if (legacyAttemptId !== undefined) {
+      const legacy = await User.updateOne(
+        {
+          _id: userId,
+          agentTriggerDeletionStartedAt: { $lte: staleBefore },
+          agentTriggerDeletionAttemptId: { $exists: false },
+        },
+        {
+          $set: {
+            agentTriggerDeletionStartedAt: recoveredAt,
+            agentTriggerDeletionAttemptId: legacyAttemptId,
+          },
+        },
+      );
+      if (legacy.modifiedCount === 1) {
+        await invalidateAuthUserDocCache(userId);
+        return 'acquired';
+      }
+    }
     const result = await User.updateOne(
       { _id: userId, agentTriggerDeletionStartedAt: { $lte: staleBefore } },
       { $set: { agentTriggerDeletionStartedAt: recoveredAt } },
@@ -696,12 +853,55 @@ export function createUserMethods(
     return (await User.exists({ _id: userId })) == null ? 'missing' : 'in_progress';
   }
 
+  async function getAgentTriggerUserDeletionAttemptId(
+    userId: string,
+    startedAt: Date,
+  ): Promise<string | null> {
+    const user = await mongoose.models.User.findOne({
+      _id: userId,
+      agentTriggerDeletionStartedAt: startedAt,
+    })
+      .select({ agentTriggerDeletionAttemptId: 1, _id: 0 })
+      .read('primary')
+      .lean<Pick<IUser, 'agentTriggerDeletionAttemptId'>>();
+    const attemptId = user?.agentTriggerDeletionAttemptId;
+    if (attemptId == null) return null;
+    validateDeletionAttemptId(attemptId);
+    return attemptId;
+  }
+
+  /** Reads current ownership without releasing the durable retry anchor. */
+  async function isAgentTriggerUserDeletionOwner(
+    userId: string,
+    startedAt: Date,
+    attemptId?: string,
+  ): Promise<boolean> {
+    if (attemptId !== undefined) validateDeletionAttemptId(attemptId);
+    const User = mongoose.models.User;
+    return (
+      (await User.exists({
+        _id: userId,
+        agentTriggerDeletionStartedAt: startedAt,
+        ...(attemptId === undefined ? {} : { agentTriggerDeletionAttemptId: attemptId }),
+      }).read('primary')) != null
+    );
+  }
+
   /** Releases only the account-deletion attempt that owns this exact fence. */
-  async function cancelAgentTriggerUserDeletion(userId: string, startedAt: Date): Promise<boolean> {
+  async function cancelAgentTriggerUserDeletion(
+    userId: string,
+    startedAt: Date,
+    attemptId?: string,
+  ): Promise<boolean> {
+    if (attemptId !== undefined) validateDeletionAttemptId(attemptId);
     const User = mongoose.models.User;
     const result = await User.updateOne(
-      { _id: userId, agentTriggerDeletionStartedAt: startedAt },
-      { $unset: { agentTriggerDeletionStartedAt: 1 } },
+      {
+        _id: userId,
+        agentTriggerDeletionStartedAt: startedAt,
+        ...(attemptId === undefined ? {} : { agentTriggerDeletionAttemptId: attemptId }),
+      },
+      { $unset: { agentTriggerDeletionStartedAt: 1, agentTriggerDeletionAttemptId: 1 } },
     );
     if (result.modifiedCount === 1) {
       await invalidateAuthUserDocCache(userId);
@@ -973,14 +1173,21 @@ export function createUserMethods(
       return [];
     }
     const User = mongoose.models.User;
+    const find = (query: Record<string, unknown>, size: number) => {
+      const cursor = User.find(query).limit(size);
+      if (fieldsToSelect) {
+        cursor.select(fieldsToSelect);
+      }
+      return cursor.lean<IUser[]>();
+    };
 
-    const query = User.find(filter).limit(limit * 2); // Get more results to allow for relevance sorting
-
-    if (fieldsToSelect) {
-      query.select(fieldsToSelect);
-    }
-
-    const users = await query.lean<IUser[]>();
+    /** The prefix window is fetched in index order, so exact matches are fetched beside it */
+    const exactFilter = buildUserExactFilter(trimmedPattern);
+    const [exact, matches] = await Promise.all([
+      exactFilter ? find(exactFilter, limit) : [],
+      find(filter, limit * 2),
+    ]);
+    const users = mergeSearchResults(exact, matches);
 
     const scoredUsers = users.map((user) => ({
       ...user,
@@ -1046,7 +1253,23 @@ export function createUserMethods(
       : null;
   }
 
+  async function getUserNames(ids: string[]): Promise<Map<string, string>> {
+    const valid = [...new Set(ids)].filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (valid.length === 0) return new Map();
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const users = await User.find({ _id: { $in: valid } }, { name: 1, username: 1 }).lean<
+      Array<Pick<IUser, '_id' | 'name' | 'username'>>
+    >();
+    const names = new Map<string, string>();
+    for (const user of users) {
+      const name = user.name || user.username;
+      if (name) names.set(String(user._id), name);
+    }
+    return names;
+  }
+
   return {
+    getUserNames,
     findScheduleOwner,
     findUser,
     findUsers,
@@ -1057,6 +1280,7 @@ export function createUserMethods(
     updateUser,
     awaitAuthUserDocEviction,
     consumeBackupCode,
+    updateProviderUser,
     claimSamlIdentity,
     updateTwoFactorEnrollment,
     acceptTerms,
@@ -1066,6 +1290,8 @@ export function createUserMethods(
     generateToken,
     beginAgentTriggerUserDeletion,
     recoverStaleAgentTriggerUserDeletion,
+    getAgentTriggerUserDeletionAttemptId,
+    isAgentTriggerUserDeletionOwner,
     cancelAgentTriggerUserDeletion,
     isAgentTriggerPrincipalActive,
     fenceSubagentAdmission,

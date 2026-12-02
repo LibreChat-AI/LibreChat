@@ -40,7 +40,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await mongoose.disconnect();
-  await mongoServer.stop();
+  await mongoServer?.stop();
 }, DB_SETUP_TIMEOUT_MS);
 
 beforeEach(async () => {
@@ -1176,6 +1176,8 @@ describe('agent queued turn methods', () => {
       admissionMode: 'ordinary' as const,
       generationId: 'generation-1',
       generationCreatedAt: 84,
+      userMessageId: 'admitted-user',
+      responseMessageId: 'admitted-reply',
       effectivePredecessorCreatedAt: 83,
       lineagePredecessorId: rootLineageId(),
       settledAt: START,
@@ -1197,6 +1199,8 @@ describe('agent queued turn methods', () => {
         deliveryState: 'published',
         terminalReceipt: {
           admissionId: 'admission-1',
+          userMessageId: 'admitted-user',
+          responseMessageId: 'admitted-reply',
           effectivePredecessorCreatedAt: 83,
         },
       },
@@ -1844,6 +1848,122 @@ describe('agent queued turn methods', () => {
         claimInput(successor.turn.queuedTurnId, { claimId: 'source-fenced-successor' }),
       ),
     ).resolves.toMatchObject({ outcome: 'acquired' });
+  });
+
+  it('gives up an admission never confirmed, releasing the lane to its owner', async () => {
+    const scope = { user, tenantId: 'tenant-1', conversationId: 'conversation-1' };
+    const stuck = await methods.enqueueAgentQueuedTurn(
+      enqueueInput({ conversationId: 'conversation-1', clientRequestId: 'unconfirmed-1' }),
+    );
+    const deliveryKey = 'delivery-unconfirmed-1';
+    await methods.reserveAgentQueuedTurnDelivery({
+      ...scope,
+      queuedTurnId: stuck.turn.queuedTurnId,
+      deliveryKey,
+    });
+    await methods.markQueuedTurnScheduled({
+      ...scope,
+      queuedTurnId: stuck.turn.queuedTurnId,
+      deliveryKey,
+      scheduledAt: START,
+    });
+    const claim = {
+      ...scope,
+      queuedTurnId: stuck.turn.queuedTurnId,
+      claimId: deliveryKey,
+      claimBy: 'worker-gone',
+      now: START,
+      leaseUntil: LATER,
+    };
+    await methods.claimNextAgentQueuedTurn(claim);
+    await methods.beginAgentQueuedTurnAdmission({
+      ...claim,
+      admissionId: deliveryKey,
+      startedAt: START,
+      admissionProtocolVersion: 2,
+    });
+    /* The worker that began the admission is gone: the turn is quarantined. */
+    await methods.deadLetterAgentQueuedTurn({
+      ...scope,
+      queuedTurnId: stuck.turn.queuedTurnId,
+      deliveryKey,
+      settledAt: LATER,
+      failure: { code: 'ADMISSION_INDETERMINATE', message: 'owner disappeared' },
+    });
+    await methods.enqueueAgentQueuedTurn(
+      enqueueInput({ conversationId: 'conversation-1', clientRequestId: 'unconfirmed-2' }),
+    );
+    const later = new Date(LATER.getTime() + 1);
+    const pending = () =>
+      methods.hasPendingAgentQueuedTurn({
+        userId: user.toString(),
+        tenantId: 'tenant-1',
+        conversationId: 'conversation-1',
+        now: later,
+      });
+    /* The quarantine holds the next turn back, and the owner cannot dismiss it. */
+    await expect(pending()).resolves.toBe(false);
+    await expect(
+      methods.cancelAgentQueuedTurn({
+        user,
+        tenantId: 'tenant-1',
+        queuedTurnId: stuck.turn.queuedTurnId,
+      }),
+    ).resolves.toMatchObject({ outcome: 'not_cancellable' });
+
+    await methods.claimQueuedTurnsForAdmissionReconciliation({
+      claimId: 'reconcile-1',
+      claimBy: 'reconciler-1',
+      now: later,
+      leaseUntil: new Date(later.getTime() + 60_000),
+    });
+    const expire = (
+      overrides: Partial<Parameters<typeof methods.expireAgentQueuedTurnAdmission>[0]>,
+    ) =>
+      methods.expireAgentQueuedTurnAdmission({
+        ...scope,
+        queuedTurnId: stuck.turn.queuedTurnId,
+        deliveryKey,
+        claimId: 'reconcile-1',
+        claimBy: 'reconciler-1',
+        startedBefore: START,
+        settledAt: later,
+        ...overrides,
+      });
+    /* Still inside the window, or not this reconciler's claim: nothing changes. */
+    await expect(expire({ startedBefore: new Date(START.getTime() - 1) })).resolves.toBe(false);
+    await expect(expire({ claimId: 'reconcile-other' })).resolves.toBe(false);
+    await expect(expire({})).resolves.toBe(true);
+    await expect(expire({})).resolves.toBe(false);
+
+    const stored = await Turn.findById(stuck.turn.queuedTurnId).lean();
+    expect(stored).toMatchObject({
+      status: 'dead',
+      terminalReceipt: { outcome: 'dead', failure: { code: 'ADMISSION_UNCONFIRMED' } },
+    });
+    expect(stored?.admissionStartedAt).toBeUndefined();
+    expect(stored?.reconciliationClaimId).toBeUndefined();
+    expect(stored?.activeSlot).toBeUndefined();
+
+    /* A late receipt can no longer turn it into an admitted turn. */
+    await expect(
+      methods.markAgentQueuedTurnAdmitted({
+        ...claim,
+        admissionId: deliveryKey,
+        admissionMode: 'ordinary',
+        settledAt: later,
+      }),
+    ).resolves.not.toMatchObject({ outcome: 'admitted' });
+    /* It is an ordinary dead row now: the owner dismisses it and the lane moves. */
+    await expect(pending()).resolves.toBe(false);
+    await expect(
+      methods.cancelAgentQueuedTurn({
+        user,
+        tenantId: 'tenant-1',
+        queuedTurnId: stuck.turn.queuedTurnId,
+      }),
+    ).resolves.toMatchObject({ outcome: 'cancelled' });
+    await expect(pending()).resolves.toBe(true);
   });
 
   it('leases reconciliation fairly while preserving a late exact receipt', async () => {
@@ -3452,5 +3572,153 @@ describe('queued turn precedence', () => {
     await expect(pending(LATER)).resolves.toBe(true);
     expect(find).toHaveBeenCalledTimes(2);
     expect(exists).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('turns promoted from an unapplied steer', () => {
+  const scope = () => ({ user, tenantId: 'tenant-1', conversationId: 'conversation-1' });
+  const steerSource = { steerId: 'steer-1', clientSteerId: 'local-1', generationCreatedAt: 7_000 };
+  const promotedInput = (overrides: Parameters<typeof enqueueInput>[0] = {}) =>
+    enqueueInput({
+      steerSource,
+      deliveryReservation: {
+        queuedTurnId: new mongoose.Types.ObjectId().toString(),
+        deliveryKey: `reserved-${counter}`,
+      },
+      ...overrides,
+    });
+
+  it('writes the steer source with the row and marks ownership once, while the row can still run', async () => {
+    const { turn } = await methods.enqueueAgentQueuedTurn(promotedInput());
+    expect(turn.steerSource).toEqual(steerSource);
+    const target = { ...scope(), queuedTurnId: turn.queuedTurnId };
+
+    await expect(
+      methods.confirmAgentQueuedTurnSourceHandoff({ ...target, at: START }),
+    ).resolves.toBe(true);
+    await expect(
+      methods.confirmAgentQueuedTurnSourceHandoff({ ...target, at: LATER }),
+    ).resolves.toBe(true);
+    await expect(Turn.findById(turn.queuedTurnId).lean()).resolves.toMatchObject({
+      steerSource: { ...steerSource, handoffAt: START },
+    });
+    await expect(
+      methods.confirmAgentQueuedTurnSourceHandoff({ ...target, tenantId: 'tenant-2' }),
+    ).resolves.toBe(false);
+  });
+
+  it('never marks ownership on an ordinary row or on one that already settled', async () => {
+    const ordinary = await methods.enqueueAgentQueuedTurn(enqueueInput());
+    const promoted = await methods.enqueueAgentQueuedTurn(
+      promotedInput({ clientRequestId: 'promoted' }),
+    );
+    await methods.cancelAgentQueuedTurn({
+      ...scope(),
+      queuedTurnId: promoted.turn.queuedTurnId,
+      settledAt: START,
+    });
+
+    for (const { turn } of [ordinary, promoted]) {
+      await expect(
+        methods.confirmAgentQueuedTurnSourceHandoff({
+          ...scope(),
+          queuedTurnId: turn.queuedTurnId,
+        }),
+      ).resolves.toBe(false);
+    }
+    await expect(Turn.findById(ordinary.turn.queuedTurnId).lean()).resolves.not.toHaveProperty(
+      'steerSource',
+    );
+  });
+
+  it('rejects a steer source without the generation that accepted it', async () => {
+    await expect(
+      methods.enqueueAgentQueuedTurn(
+        promotedInput({ steerSource: { steerId: 'steer-1', clientSteerId: 'local-1' } as never }),
+      ),
+    ).rejects.toThrow('steer source requires its generation');
+  });
+
+  it('refuses a promoted row that no versioned delivery was reserved for', async () => {
+    await expect(methods.enqueueAgentQueuedTurn(enqueueInput({ steerSource }))).rejects.toThrow(
+      'Promoted steers require a versioned delivery reservation',
+    );
+    await expect(Turn.countDocuments({})).resolves.toBe(0);
+  });
+
+  describe('generation lineage', () => {
+    const lineage = (generationCreatedAt: number) =>
+      methods.getAgentQueuedTurnGenerationLineage({ ...scope(), generationCreatedAt });
+
+    it('answers null for a generation no queued turn is tied to', async () => {
+      await methods.enqueueAgentQueuedTurn(enqueueInput({ expectedPredecessorCreatedAt: 1_000 }));
+
+      await expect(lineage(2_000)).resolves.toBeNull();
+    });
+
+    it('answers the lineage of turns queued directly against the generation', async () => {
+      await methods.enqueueAgentQueuedTurn(enqueueInput({ expectedPredecessorCreatedAt: 1_000 }));
+
+      await expect(lineage(1_000)).resolves.toEqual({
+        parentMessageId: 'parent-1',
+        expectedPredecessorCreatedAt: 1_000,
+      });
+      await expect(
+        methods.getAgentQueuedTurnGenerationLineage({
+          ...scope(),
+          conversationId: 'other',
+          generationCreatedAt: 1_000,
+        }),
+      ).resolves.toBeNull();
+    });
+
+    it('answers a root admission lineage, which has a parent and no epoch', async () => {
+      const ran = await methods.enqueueAgentQueuedTurn(enqueueInput());
+      await Turn.updateOne(
+        { _id: ran.turn.queuedTurnId },
+        {
+          $set: {
+            status: 'admitted',
+            terminalReceipt: {
+              outcome: 'admitted',
+              settledAt: START,
+              generationCreatedAt: 2_000,
+              rootPredecessor: true,
+            },
+          },
+          $unset: { activeSlot: 1 },
+        },
+      );
+
+      await expect(lineage(2_000)).resolves.toEqual({ parentMessageId: 'parent-1' });
+    });
+
+    it('prefers the lineage the generation was admitted from', async () => {
+      const ran = await methods.enqueueAgentQueuedTurn(
+        enqueueInput({ expectedPredecessorCreatedAt: 1_000 }),
+      );
+      await methods.enqueueAgentQueuedTurn(
+        enqueueInput({
+          clientRequestId: 'queued-against-the-run',
+          parentMessageId: 'parent-2',
+          expectedPredecessorCreatedAt: 2_000,
+        }),
+      );
+      await Turn.updateOne(
+        { _id: ran.turn.queuedTurnId },
+        {
+          $set: {
+            status: 'admitted',
+            terminalReceipt: { outcome: 'admitted', settledAt: START, generationCreatedAt: 2_000 },
+          },
+          $unset: { activeSlot: 1 },
+        },
+      );
+
+      await expect(lineage(2_000)).resolves.toEqual({
+        parentMessageId: 'parent-1',
+        expectedPredecessorCreatedAt: 1_000,
+      });
+    });
   });
 });

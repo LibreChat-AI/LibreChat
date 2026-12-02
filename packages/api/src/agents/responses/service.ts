@@ -9,6 +9,7 @@ import {
   isCodeEnvironmentMode,
   isCodeWorkspaceSelections,
 } from 'librechat-data-provider';
+import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
 import type {
   FunctionCallOutputItemParam,
@@ -20,13 +21,16 @@ import type {
   ModelContent,
   InputItem,
   Response,
+  ResponseAccounting,
   Usage,
 } from './types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { TextContentFragment } from '~/protection/types';
 import {
   writeDone,
+  buildResponse,
   emitResponseCompleted,
+  emitError,
   emitMessageItemAdded,
   emitMessageItemDone,
   emitTextContentPartAdded,
@@ -67,6 +71,30 @@ interface ModelUsageMetadata {
   cache_read_input_tokens?: number;
 }
 
+/** The SDK owns result filtering/serialization; never serialize raw tool artifacts here. */
+function completedRunStepTool(
+  data: unknown,
+): (Pick<ProcessedToolCall, 'id' | 'output'> & { args?: string }) | undefined {
+  if (data == null || typeof data !== 'object' || !('result' in data)) return undefined;
+  const result = data.result;
+  if (result == null || typeof result !== 'object' || !('tool_call' in result)) return undefined;
+  const call = result.tool_call;
+  if (
+    call == null ||
+    typeof call !== 'object' ||
+    !('id' in call) ||
+    !('output' in call) ||
+    typeof call.id !== 'string' ||
+    typeof call.output !== 'string'
+  )
+    return undefined;
+  return {
+    id: call.id,
+    output: call.output,
+    ...('args' in call && typeof call.args === 'string' ? { args: call.args } : {}),
+  };
+}
+
 function accumulateResponseUsage(
   target: ResponseUsageAccumulator,
   usage: ModelUsageMetadata,
@@ -84,7 +112,10 @@ function accumulateResponseUsage(
 /**
  * Validate a request body
  */
-export function validateResponseRequest(body: unknown): RequestValidationResult {
+export function validateResponseRequest(
+  body: unknown,
+  options: { deferStoredToolOutputs?: boolean } = {},
+): RequestValidationResult {
   if (!body || typeof body !== 'object') {
     return { valid: false, error: 'Request body is required' };
   }
@@ -124,17 +155,30 @@ export function validateResponseRequest(body: unknown): RequestValidationResult 
   if (request.stream !== undefined && typeof request.stream !== 'boolean') {
     return { valid: false, error: 'stream must be a boolean' };
   }
+  if (request.store !== undefined && typeof request.store !== 'boolean') {
+    return { valid: false, error: 'store must be a boolean' };
+  }
+  if (request.background !== undefined && typeof request.background !== 'boolean') {
+    return { valid: false, error: 'background must be a boolean' };
+  }
+  if (request.background === true && request.store === false) {
+    return { valid: false, error: 'background responses require store: true' };
+  }
 
-  if (request.temperature !== undefined) {
-    const temp = request.temperature as number;
-    if (typeof temp !== 'number' || temp < 0 || temp > 2) {
+  if (request.temperature != null) {
+    const temp = request.temperature;
+    if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
       return { valid: false, error: 'temperature must be a number between 0 and 2' };
     }
   }
 
-  if (request.max_output_tokens !== undefined) {
-    if (typeof request.max_output_tokens !== 'number' || request.max_output_tokens < 1) {
-      return { valid: false, error: 'max_output_tokens must be a positive number' };
+  if (request.max_output_tokens != null) {
+    if (
+      typeof request.max_output_tokens !== 'number' ||
+      !Number.isInteger(request.max_output_tokens) ||
+      request.max_output_tokens < 1
+    ) {
+      return { valid: false, error: 'max_output_tokens must be a positive integer or null' };
     }
   }
 
@@ -151,9 +195,17 @@ export function validateResponseRequest(body: unknown): RequestValidationResult 
   }
 
   if (Array.isArray(request.input)) {
+    if (
+      request.input.some((item) => item == null || typeof item !== 'object' || Array.isArray(item))
+    ) {
+      return { valid: false, error: 'input items must be objects' };
+    }
     const toolExchangeError = validateInputToolExchanges(
       request.input as InputItem[],
       declaredClientToolNames(request.tools),
+      options.deferStoredToolOutputs === true &&
+        typeof request.previous_response_id === 'string' &&
+        request.previous_response_id.startsWith('resp_'),
     );
     if (toolExchangeError !== undefined) {
       return { valid: false, error: toolExchangeError };
@@ -208,25 +260,24 @@ function validateFunctionCallOutput(output: unknown): string | undefined {
 /**
  * Validates the replayed tool exchanges in `input`.
  *
- * A turn is persisted as text, so `previous_response_id` does not carry a tool
- * exchange: replaying the `function_call` together with its
- * `function_call_output` is the only supported continuation. For a tool the
- * caller executes, both halves are therefore required, and an unpaired half is
- * the caller's error rather than something to hand to the provider — an
+ * The execution payload must contain both the `function_call` and its
+ * `function_call_output`. Stored continuation admission can defer orphan-output
+ * checks until the owned pending calls have been resolved; it then revalidates
+ * the normalized payload strictly. For a tool the caller executes, an unpaired
+ * half is the caller's error rather than something to hand to the provider — an
  * unanswered tool call reaches the model as a malformed conversation and comes
  * back as an opaque upstream failure.
  *
- * A call to a tool the *server* owns is not held to that rule. The server emits
- * a `function_call` for its own tools but no `function_call_output`, so the
- * usual continuation — appending the previous response's `output` to the next
- * request's `input` — carries calls the caller cannot answer and never could.
- * Those are dropped in {@link convertInputToMessages} instead of refused here.
+ * A call to a tool the server owns is not held to that rule: older responses
+ * may contain its call without a result the caller can supply. Such unmatched
+ * server calls are dropped in {@link convertInputToMessages} instead of refused.
  *
  * @returns An error message, or `undefined` when every exchange is well formed.
  */
 export function validateInputToolExchanges(
   input: InputItem[],
   clientToolNames: ReadonlySet<string> = new Set<string>(),
+  deferStoredOutputs = false,
 ): string | undefined {
   const callIds = new Set<string>();
   const clientCallIds = new Set<string>();
@@ -281,7 +332,7 @@ export function validateInputToolExchanges(
   }
 
   for (const callId of outputCallIds) {
-    if (!callIds.has(callId)) {
+    if (!callIds.has(callId) && !deferStoredOutputs) {
       return `function_call_output ${callId} has no matching function_call in input`;
     }
   }
@@ -331,11 +382,12 @@ export interface InternalToolCallPart {
  * SystemMessage and breaks the conversation for providers that accept a system
  * message only in first position.
  */
-export interface InternalMessage {
+export type InternalMessage = {
   role: 'system' | 'user' | 'assistant';
   content: string | Array<InternalContentPart | InternalToolCallPart>;
   name?: string;
-}
+  clientToolOrigin?: { responseId: string; callIds: string[] };
+};
 
 /**
  * Convert Open Responses input to internal message format.
@@ -710,7 +762,9 @@ function createToolCallChunkResolver(): ToolCallChunkResolver {
 export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   handlers: Record<string, { handle: (event: string, data: unknown) => void }>;
   state: StreamState;
-  finalizeStream: (usage?: Usage) => void;
+  finalizeStream: (usage?: Usage, accounting?: ResponseAccounting, response?: Response) => void;
+  prepareStreamResponse: (usage?: Usage, accounting?: ResponseAccounting) => Response;
+  failStream: (failure: { message: string; code: string }) => void;
   emitClientToolDeferral: (callId: string, output: string) => void;
 } {
   const state: StreamState = {
@@ -724,6 +778,21 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   };
 
   const chunkResolver = createToolCallChunkResolver();
+  const completeToolCall = (callId: string, output: string, args?: string): void => {
+    if (!state.activeToolCalls.has(callId) || state.completedToolCalls.has(callId)) return;
+    const streamed = config.tracker.accumulatedArguments.get(callId) ?? '';
+    if (args != null && args.startsWith(streamed) && args.length > streamed.length)
+      emitFunctionCallArgumentsDelta(config, callId, args.slice(streamed.length));
+    else if (args != null && args !== streamed) {
+      config.tracker.accumulatedArguments.set(callId, args);
+      const item = config.tracker.functionCalls.get(callId);
+      if (item) item.arguments = args;
+    }
+    state.completedToolCalls.add(callId);
+    emitFunctionCallArgumentsDone(config, callId);
+    emitFunctionCallItemDone(config, callId);
+    emitFunctionCallOutputItem(config, callId, output);
+  };
   let modelEndedClientCalls: Set<string> | undefined;
   let pendingClientToolDeferrals: Map<string, string> | undefined;
 
@@ -812,12 +881,8 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
    * waits for the terminating event before running the tool, as the streaming
    * lifecycle tells it to, would wait forever.
    *
-   * Deliberately limited to those calls. A server tool left open is the
-   * separate, pre-existing symptom of `on_tool_end` never reaching this module
-   * (the controller replaces the handler rather than composing with it); fixing
-   * that belongs at the wiring, not here, and closing such calls from
-   * finalization would change the event stream of every request that declares
-   * no client tool.
+   * Server-owned calls close only on SDK-reported completion. Finalization must
+   * not fabricate a result for a tool that never finished.
    *
    * Idempotent in both directions: a call already closed by `on_tool_end` is
    * skipped, and marking it closed keeps `on_tool_end` from emitting a second
@@ -966,7 +1031,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
             // Resolved before the empty-args check so an id-bearing opening chunk is recorded.
             const callId = chunkResolver.resolve(deltaData?.id ?? '', tc);
             const args = typeof tc.args === 'string' ? tc.args : '';
-            if (!args || !callId) {
+            if (!args || !callId || state.completedToolCalls.has(callId)) {
               continue;
             }
 
@@ -985,16 +1050,14 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
         const callId = toolData?.tool_call_id;
         const output = toolData?.output ?? '';
 
-        if (callId && state.activeToolCalls.has(callId) && !state.completedToolCalls.has(callId)) {
-          state.completedToolCalls.add(callId);
+        if (callId) completeToolCall(callId, output);
+      },
+    },
 
-          // Complete the function call item
-          emitFunctionCallArgumentsDone(config, callId);
-          emitFunctionCallItemDone(config, callId);
-
-          // Emit the function call output (internal tool result)
-          emitFunctionCallOutputItem(config, callId, output);
-        }
+    on_run_step_completed: {
+      handle: (_event: string, data: unknown): void => {
+        const call = completedRunStepTool(data);
+        if (call) completeToolCall(call.id, call.output, call.args);
       },
     },
 
@@ -1015,7 +1078,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
         }
 
         for (const { id, args } of completedToolCallArguments(data)) {
-          if (!state.activeToolCalls.has(id)) {
+          if (!state.activeToolCalls.has(id) || state.completedToolCalls.has(id)) {
             continue;
           }
           const streamed = config.tracker.accumulatedArguments.get(id) ?? '';
@@ -1041,7 +1104,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   /**
    * Finalize the stream - close open items and emit completed
    */
-  const finalizeStream = (usage?: Usage): void => {
+  const prepareStreamResponse = (usage?: Usage, accounting?: ResponseAccounting): Response => {
     closeOpenStreams();
     for (const [callId, output] of pendingClientToolDeferrals ?? []) {
       deliverClientToolDeferral(callId, output);
@@ -1049,11 +1112,31 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
     // A later step can announce a sibling before its arguments or deferral
     // are settled. Only terminate handoffs after the run has completed.
     closeOpenClientToolCalls();
-    emitResponseCompleted(config, usage);
+    return buildResponse(config.context, config.tracker, 'completed', usage, accounting);
+  };
+  const finalizeStream = (
+    usage?: Usage,
+    accounting?: ResponseAccounting,
+    response?: Response,
+  ): void => {
+    const prepared = response ?? prepareStreamResponse(usage, accounting);
+    emitResponseCompleted(config, usage, accounting, prepared);
     writeDone(config.res);
   };
 
-  return { handlers, state, finalizeStream, emitClientToolDeferral };
+  const failStream = (failure: { message: string; code: string }): void => {
+    emitError(config, { type: 'server_error', message: failure.message, code: failure.code });
+    writeDone(config.res);
+    config.res.end();
+  };
+  return {
+    handlers,
+    state,
+    finalizeStream,
+    prepareStreamResponse,
+    failStream,
+    emitClientToolDeferral,
+  };
 }
 
 /* =============================================================================
@@ -1122,6 +1205,7 @@ export function buildAggregatedResponse(
   context: ResponseContext,
   aggregator: ResponseAggregator,
   usageOverride?: Usage,
+  accounting?: ResponseAccounting,
 ): Response {
   const output: Response['output'] = [];
 
@@ -1149,12 +1233,12 @@ export function buildAggregatedResponse(
     });
 
     const toolOutput = aggregator.toolOutputs.get(callId);
-    if (toolOutput) {
+    if (aggregator.toolOutputs.has(callId)) {
       output.push({
         type: 'function_call_output',
         id: `fco_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 6)}`,
         call_id: callId,
-        output: toolOutput,
+        output: toolOutput ?? '',
         status: 'completed',
       });
     }
@@ -1176,6 +1260,7 @@ export function buildAggregatedResponse(
     // Required fields per Open Responses spec
     id: context.responseId,
     object: 'response',
+    ...(accounting ? { accounting } : {}),
     created_at: context.createdAt,
     completed_at: Math.floor(Date.now() / 1000),
     status: 'completed',
@@ -1207,7 +1292,7 @@ export function buildAggregatedResponse(
     },
     max_output_tokens: null,
     max_tool_calls: null,
-    store: false,
+    store: context.stored === true,
     background: false,
     service_tier: 'default',
     metadata: {},
@@ -1333,7 +1418,7 @@ export function createAggregatorEventHandlers(aggregator: ResponseAggregator): R
             // Resolved before the empty-args check so an id-bearing opening chunk is recorded.
             const callId = chunkResolver.resolve(deltaData?.id ?? '', tc);
             const args = typeof tc.args === 'string' ? tc.args : '';
-            if (!args || !callId) {
+            if (!args || !callId || aggregator.toolOutputs.has(callId)) {
               continue;
             }
 
@@ -1352,8 +1437,18 @@ export function createAggregatorEventHandlers(aggregator: ResponseAggregator): R
         const callId = toolData?.tool_call_id;
         const output = toolData?.output ?? '';
 
-        if (callId) {
+        if (callId && !aggregator.toolOutputs.has(callId)) {
           aggregator.toolOutputs.set(callId, output);
+        }
+      },
+    },
+
+    on_run_step_completed: {
+      handle: (_event: string, data: unknown): void => {
+        const call = completedRunStepTool(data);
+        if (call && aggregator.toolCalls.has(call.id) && !aggregator.toolOutputs.has(call.id)) {
+          if (call.args != null) aggregator.toolCalls.get(call.id)!.arguments = call.args;
+          aggregator.toolOutputs.set(call.id, call.output);
         }
       },
     },

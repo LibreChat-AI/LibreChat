@@ -18,6 +18,31 @@ jest.mock('@librechat/client', () => ({
   Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
     <div role={role}>{children}</div>
   ),
+  Switch: ({
+    id,
+    checked,
+    onCheckedChange,
+    'aria-label': ariaLabel,
+  }: {
+    id?: string;
+    checked: boolean;
+    onCheckedChange: (value: boolean) => void;
+    'aria-label'?: string;
+  }) => (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      onClick={() => onCheckedChange(!checked)}
+    />
+  ),
+  HoverCard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardPortal: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  CircleHelpIcon: () => null,
   Button: ({ children, onClick, type }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
     <button type={type} onClick={onClick}>
       {children}
@@ -203,6 +228,28 @@ describe('ModelPanel', () => {
     expect(queryByRole('status')).toBeNull();
   });
 
+  it('declares the agent text-only from the switch below the model', () => {
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole, getByText } = render(
+      <TestForm
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        formRef={formRef}
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+      />,
+    );
+
+    const toggle = getByRole('switch', { name: 'com_ui_agent_text_only' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(getByText('com_ui_agent_text_only_info')).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(formRef.current?.getValues('text_only')).toBe(true);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(toggle);
+    expect(formRef.current?.getValues('text_only')).toBe(false);
+  });
+
   it('keeps provider choice available while disabling models until their catalogue is ready', () => {
     const { getByTestId } = render(
       <TestForm
@@ -360,7 +407,7 @@ describe('ModelPanel', () => {
     );
 
     expect(getByRole('alert')).toHaveTextContent('com_error_models_not_loaded');
-    expect(queryByTestId('com_ui_model-placeholder')).toHaveTextContent('com_ui_select_model');
+    expect(queryByTestId('com_ui_model-placeholder')).toHaveTextContent('com_agents_select_model');
     expect(getByTestId('com_ui_provider-custom')).toBeEnabled();
   });
 
@@ -415,6 +462,36 @@ describe('ModelPanel', () => {
       expect(formRef.current?.getValues('model_parameters')).toEqual(saved);
     },
   );
+
+  it('clears the parameters and spins the reset icon one turn on every press', () => {
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole, container } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={{ temperature: 0.5 }}
+        formRef={formRef}
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+    const reset = getByRole('button', { name: /com_ui_reset_var/ });
+    const icon = () => reset.querySelector('svg');
+
+    expect(icon()).not.toHaveClass('animate-reset-spin');
+    const first = icon();
+
+    fireEvent.click(reset);
+    expect(formRef.current?.getValues('model_parameters')).toEqual({});
+    expect(icon()).toHaveClass('animate-reset-spin');
+    expect(icon()).not.toBe(first);
+
+    const afterFirst = icon();
+    fireEvent.click(reset);
+    expect(icon()).toHaveClass('animate-reset-spin');
+    expect(icon()).not.toBe(afterFirst);
+    expect(container.querySelectorAll('.animate-reset-spin')).toHaveLength(1);
+  });
 
   it('prunes a saved model_parameters value once its endpoint drops the matching param', async () => {
     mockStartupConfig.mockReturnValue({

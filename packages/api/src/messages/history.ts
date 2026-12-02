@@ -1,7 +1,11 @@
 import { Constants } from 'librechat-data-provider';
 
-/** Fields the history read selects beyond the default projection. */
-const HISTORY_SELECT = '+privateTextTokens';
+/**
+ * Fields the history read selects beyond the default projection. `trigger` is read so a model
+ * is given, on every turn, what the event that started a subscription's turn was about
+ * (`appendEvent`); nothing else of it reaches a model.
+ */
+const HISTORY_SELECT = '+privateTextTokens +trigger';
 
 /**
  * Share of a conversation's rows a branch-only read must skip to be worth issuing. The narrowed
@@ -40,6 +44,47 @@ export interface HistoryFilter {
   conversationId: string;
   user?: string | null;
   messageId?: { $in: string[] };
+}
+
+type StoredRow = {
+  messageId?: string;
+  id?: string;
+  isCreatedByUser?: boolean;
+  createdAt?: Date | string | null;
+};
+
+export interface ReusedUserMessage {
+  id: string;
+  createdAt?: Date | string;
+}
+
+/** Reuse the index needed by the history walk rather than searching the rows again. */
+export function indexHistoryRows<T extends StoredRow>(
+  rows: readonly T[],
+  reused?: ReusedUserMessage,
+): Map<string | undefined, T> {
+  const byId = new Map<string | undefined, T>();
+  for (const row of rows) {
+    const id = row.messageId ?? row.id;
+    if (!byId.has(id)) {
+      byId.set(id, row);
+    }
+  }
+  if (reused != null) {
+    restoreCreatedAt(reused, byId.get(reused.id));
+  }
+  return byId;
+}
+
+function restoreCreatedAt(reused: ReusedUserMessage, row: StoredRow | undefined): void {
+  const createdAt = row?.createdAt;
+  if (
+    row?.isCreatedByUser === true &&
+    createdAt != null &&
+    Number.isFinite(new Date(createdAt).getTime())
+  ) {
+    reused.createdAt = createdAt;
+  }
 }
 
 /**
@@ -107,24 +152,39 @@ function selectBranchIds(
  *
  * The stash is consumed here, matched or not, so a long-lived streaming request does not keep it.
  */
-export async function loadHistoryRows<T>({
+export async function loadHistoryRows<T extends StoredRow>({
   getMessages,
   user,
   conversationId,
   parentMessageId,
   request,
+  reusedUserMessage,
 }: {
   getMessages: (filter: HistoryFilter, select: string) => Promise<T[] | null | undefined>;
   user?: string | null;
   conversationId: string;
   parentMessageId?: string | null;
   request?: BranchLinksCarrier | null;
+  reusedUserMessage?: ReusedUserMessage;
 }): Promise<T[]> {
   const links = request?.branchLinks;
   if (request != null) {
     delete request.branchLinks;
   }
+  if (parentMessageId === Constants.NO_PARENT) {
+    if (reusedUserMessage != null && user) {
+      const rows = await getMessages(
+        { conversationId, user, messageId: { $in: [reusedUserMessage.id] } },
+        'messageId isCreatedByUser createdAt',
+      );
+      restoreCreatedAt(reusedUserMessage, rows?.[0]);
+    }
+    return [];
+  }
   const ids = selectBranchIds(links, user, conversationId, parentMessageId);
+  if (ids != null && reusedUserMessage != null) {
+    ids.push(reusedUserMessage.id);
+  }
   const filter: HistoryFilter =
     ids == null ? { conversationId, user } : { conversationId, user, messageId: { $in: ids } };
   return (await getMessages(filter, HISTORY_SELECT)) ?? [];

@@ -31,13 +31,17 @@ export const MAX_CHAT_PROJECT_FILES = 50;
 export const MAX_CHAT_PROJECT_DESCRIPTION_LENGTH_CEILING = 10000;
 export const MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH_CEILING = 200000;
 export const MAX_CHAT_PROJECT_FILES_CEILING = 500;
+export const MAX_CHAT_PROJECTS_PER_USER_CEILING = 10000;
 
 /** Mirrors the bounded graph-child member limit in `@librechat/agents`. */
 export const MAX_GRAPH_SUBAGENT_MEMBERS = 32;
 
 /** Characters of retained tool output one stopped turn may be tokenized for, so the
  *  context gauge can add an exact figure instead of an estimate. The schema default
- *  and the save path share it; tokenizing runs ~60 ms/MB, once per stopped turn. */
+ *  and the save path share it; tokenizing runs ~60 ms/MB, once per stopped turn. It
+ *  is spent in UTF-8 bytes, so ASCII text costs its length, and a long unbroken run
+ *  (whitespace, letters, punctuation) is charged the square of its byte length,
+ *  because that is how its tokenization cost grows. */
 export const DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS = 8 * 1024 * 1024;
 
 /** Token ceiling for the block of Ask User answers carried verbatim in an agent's

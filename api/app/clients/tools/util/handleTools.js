@@ -27,6 +27,7 @@ const {
   ASK_USER_QUESTION_TOOL_NAME,
   resolveWebSearchSSRFAgents,
   buildWebSearchDynamicContext,
+  getPromptTime,
   codeExecutionAuthHeaders,
   getCodeFileLocation,
   withRequestCodeInputs,
@@ -416,7 +417,9 @@ const loadTools = async ({
       );
       requestedTools[tool] = async () => {
         toolContextMap[tool] = buildWebSearchContext();
-        dynamicToolContextMap[tool] = buildWebSearchDynamicContext(options.req?.turnStartedAt);
+        dynamicToolContextMap[tool] = buildWebSearchDynamicContext(
+          getPromptTime(options.req?.config, options.req),
+        );
         return createSearchTool({
           ...result.authResult,
           httpAgent,
@@ -646,6 +649,7 @@ const loadTools = async ({
         oboIdentityContext,
         streamId: options.req?._resumableStreamId || null,
         jobCreatedAt: options.jobCreatedAt,
+        unattended: options.unattended,
         model: agent?.model ?? model,
         provider: agent?.provider ?? endpoint,
       },

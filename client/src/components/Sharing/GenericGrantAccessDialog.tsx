@@ -33,6 +33,7 @@ import UnifiedPeopleSearch from './PeoplePicker/UnifiedPeopleSearch';
 import PeoplePickerAdminSettings from './PeoplePickerAdminSettings';
 import PublicSharingToggle from './PublicSharingToggle';
 import { SelectedPrincipalsList } from './PeoplePicker';
+import { MenuContainerContext } from './container';
 import { permissionErrorKey } from './errors';
 import { cn } from '~/utils';
 
@@ -44,6 +45,7 @@ export default function GenericGrantAccessDialog({
   onGrantAccess,
   disabled = false,
   buttonClassName,
+  canSharePublic: sharePublic,
   children,
 }: {
   resourceDbId?: string | null;
@@ -53,6 +55,11 @@ export default function GenericGrantAccessDialog({
   onGrantAccess?: (shares: TPrincipal[], isPublic: boolean, publicRole?: AccessRoleIds) => void;
   disabled?: boolean;
   buttonClassName?: string;
+  /**
+   * Lets the caller share with everyone where no role permission says so: a resource whose
+   * sharing is held by a system capability (an event connection, by `manage:events`).
+   */
+  canSharePublic?: boolean;
   children?: React.ReactNode;
 }) {
   const localize = useLocalize();
@@ -60,9 +67,11 @@ export default function GenericGrantAccessDialog({
   const { showToast } = useToastContext();
   const [isCopying, setIsCopying] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const peopleSectionId = React.useId();
   const ownerErrorId = React.useId();
-  const canSharePublic = useCanSharePublic(resourceType);
+  const roleSharesPublic = useCanSharePublic(resourceType);
+  const canSharePublic = roleSharesPublic || sharePublic === true;
   const canEditAgentInsights =
     resourceType === ResourceType.AGENT && user?.role === SystemRoles.ADMIN;
   const { hasPeoplePickerAccess, peoplePickerTypeFilter } = usePeoplePickerPermissions();
@@ -312,10 +321,13 @@ export default function GenericGrantAccessDialog({
     </Button>
   );
 
-  return (
+  const dialog = (
     <OGDialog open={isModalOpen} onOpenChange={handleModalOpenChange} modal>
       <OGDialogTrigger asChild>{TriggerComponent}</OGDialogTrigger>
-      <OGDialogContent className="flex max-h-[90dvh] w-11/12 max-w-5xl flex-col gap-0 overflow-hidden p-0">
+      <OGDialogContent
+        ref={setMenuContainer}
+        className="flex max-h-[90dvh] w-11/12 max-w-5xl flex-col gap-0 overflow-visible p-0"
+      >
         <OGDialogHeader className="shrink-0 px-5 py-5 pe-14 text-start sm:px-6">
           <div className="flex items-start gap-3">
             <div className="border-border-light bg-surface-secondary text-text-secondary flex size-10 shrink-0 items-center justify-center rounded-xl border">
@@ -453,7 +465,10 @@ export default function GenericGrantAccessDialog({
                     className={cn('shrink-0', isCopying ? 'cursor-default' : '')}
                     aria-label={localize('com_ui_copy_url_to_clipboard')}
                   >
-                    <MorphIcon icon={isCopying ? CopyCheck : Link} className="size-4" />
+                    <MorphIcon
+                      icon={isCopying ? CopyCheck : Link}
+                      size="var(--theme-icon-size, 1rem)"
+                    />
                     {isCopying
                       ? config?.getCopyUrlMessage()
                       : localize('com_ui_copy_url_to_clipboard')}
@@ -486,5 +501,9 @@ export default function GenericGrantAccessDialog({
         </OGDialogFooter>
       </OGDialogContent>
     </OGDialog>
+  );
+
+  return (
+    <MenuContainerContext.Provider value={menuContainer}>{dialog}</MenuContainerContext.Provider>
   );
 }

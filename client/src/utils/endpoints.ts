@@ -265,6 +265,18 @@ function hasSelectableEntitySelection({
   return endpointsConfig[endpoint] != null;
 }
 
+/**
+ * Whether the switch {@link getConvoSwitchLogic} describes changes the conversation that is
+ * open, keeping its messages, instead of starting another one.
+ */
+export const switchesInPlace = ({
+  shouldSwitch,
+  isNewModular,
+  isCurrentModular,
+  isExistingConversation,
+}: Omit<InitiatedTemplateResult, 'template' | 'newEndpointType'>): boolean =>
+  isExistingConversation && isCurrentModular && isNewModular && shouldSwitch;
+
 /** Get the conditional logic for switching conversations */
 export function getConvoSwitchLogic(params: ConversationInitParams): InitiatedTemplateResult {
   const { conversation, newEndpoint, endpointsConfig, modularChat = false } = params;
@@ -689,21 +701,7 @@ export function normalizeStartupConfigModelSpecs(config: t.TStartupConfig): t.TS
   return { ...config, modelSpecs: { ...modelSpecs, list: normalized } };
 }
 
-/** Gets the default frontend-facing endpoint, dependent on iconURL definition.
- *
- * If the iconURL is defined in the endpoint config, use it, otherwise use the endpoint
- */
-export function getIconEndpoint({
-  endpointsConfig,
-  iconURL,
-  endpoint,
-}: {
-  endpointsConfig?: t.TEndpointsConfig;
-  iconURL?: string | null;
-  endpoint?: string | null;
-}) {
-  return (endpointsConfig?.[iconURL ?? ''] ? (iconURL ?? endpoint) : endpoint) ?? '';
-}
+export { getIconEndpoint } from '@librechat/chat';
 
 export const getEntity = ({
   endpoint,

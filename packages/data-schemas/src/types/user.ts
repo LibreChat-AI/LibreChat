@@ -17,6 +17,7 @@ export interface IUser extends Document {
    */
   id: string;
   name?: string;
+  nameUserSet?: boolean;
   username?: string;
   email: string;
   emailVerified: boolean;
@@ -25,6 +26,8 @@ export interface IUser extends Document {
   avatar?: string;
   provider: string;
   role?: string;
+  /** See the `roleToken` path of the user schema; not selected by default. */
+  roleToken?: string;
   googleId?: string;
   facebookId?: string;
   openidId?: string;
@@ -41,6 +44,7 @@ export interface IUser extends Document {
    * cutoff that retires the ones minted while the account still had no second factor.
    */
   twoFactorEnrolledAt?: Date | null;
+  twoFactorSetupCancelledAt?: Date | null;
   totpSecret?: string;
   backupCodes?: Array<{
     codeHash: string;
@@ -69,6 +73,8 @@ export interface IUser extends Document {
   termsAcceptedSource?: 'migration';
   /** Internal fence that prevents agent-trigger admission during account deletion. */
   agentTriggerDeletionStartedAt?: Date;
+  /** Durable identity shared by every offline recovery of this erasure attempt. */
+  agentTriggerDeletionAttemptId?: string;
   /** Expiring fences closing subagent admission while bulk deletions drain. */
   subagentAdmissionFences?: Array<{
     token: string;
@@ -103,6 +109,7 @@ export interface IUser extends Document {
  * concurrent regeneration, acknowledgement, or finalization loses the race and fails closed.
  */
 export interface TwoFactorEnrollmentGuard {
+  twoFactorSetupCancelledAt?: Date | null;
   pendingTotpSecret?: string;
   pendingBackupCodes?: NonNullable<IUser['pendingBackupCodes']>;
   twoFactorAcknowledgementNonceHash?: string;
@@ -115,6 +122,7 @@ export interface TwoFactorEnrollmentUpdate {
   backupCodes?: NonNullable<IUser['backupCodes']>;
   twoFactorEnabled?: boolean;
   twoFactorEnrolledAt?: Date;
+  twoFactorSetupCancelledAt?: Date;
   pendingTotpSecret?: string | null;
   pendingBackupCodes?: NonNullable<IUser['pendingBackupCodes']>;
   twoFactorAcknowledgementNonceHash?: string | null;
@@ -136,6 +144,7 @@ export interface BalanceConfig {
   refillIntervalUnit?: RefillIntervalUnit;
   refillAmount?: number;
   refillMode?: BalanceRefillMode;
+  refillAnchor?: string;
   reservationTtlMs?: number;
 }
 

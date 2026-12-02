@@ -144,6 +144,8 @@ export class AccessControlService {
     session?: ClientSession;
     roleId?: string | Types.ObjectId;
     expiredAt?: Date;
+    /** For a grant that can race with itself: concurrent calls then create one entry, not several. */
+    uniqueEntry?: boolean;
   }): Promise<IAclEntry | null> {
     const {
       principalType,
@@ -154,6 +156,7 @@ export class AccessControlService {
       grantedBy,
       session,
       expiredAt,
+      uniqueEntry,
     } = args;
     try {
       if (!Object.values(PrincipalType).includes(principalType)) {
@@ -207,6 +210,7 @@ export class AccessControlService {
         session,
         role._id,
         expiredAt,
+        uniqueEntry,
       );
     } catch (error) {
       logger.error(
@@ -486,6 +490,8 @@ export class AccessControlService {
     maxWriteAttempts,
     leaseTtlMs = RESOURCE_LOCK_TTL_MS,
     leaseWaitMs = RESOURCE_LOCK_WAIT_MS,
+    leasePollMs = RESOURCE_LOCK_POLL_MS,
+    leaseIndexBuildWaitMs,
     beforeWrite,
     afterWrite,
   }: {
@@ -500,6 +506,8 @@ export class AccessControlService {
     leaseTtlMs?: number;
     /** Longest wait for a contended lease, from `permissions.leaseWaitMs`. */
     leaseWaitMs?: number;
+    leasePollMs?: number;
+    leaseIndexBuildWaitMs?: number;
     /** Called with the computed changes before any ACL write; a throw leaves the ACL untouched. */
     beforeWrite?: (plan: PermissionPlan) => Promise<void>;
     /** Runs after the write while the resource lease is still held; its failure never fails the update. */
@@ -547,6 +555,7 @@ export class AccessControlService {
             .acquireResourceLock({
               ...lock,
               ttlMs: leaseTtlMs,
+              indexBuildWaitMs: leaseIndexBuildWaitMs,
               readyWaitMs: Math.max(0, deadline - Date.now()),
             })
             .catch((error) => {
@@ -559,7 +568,9 @@ export class AccessControlService {
           if (Date.now() >= deadline) {
             throw new ResourcePermissionsBusyError();
           }
-          await new Promise((resolve) => setTimeout(resolve, RESOURCE_LOCK_POLL_MS));
+          await new Promise((resolve) =>
+            setTimeout(resolve, Math.min(leasePollMs, Math.max(0, deadline - Date.now()))),
+          );
         }
       }
       if (lockHeld) {
@@ -573,7 +584,7 @@ export class AccessControlService {
       }
       if (!localSession && supportsTransactions) {
         localSession = await this._mongoose.startSession();
-        localSession.startTransaction();
+        localSession.startTransaction({ readPreference: 'primary' });
         shouldEndSession = true;
       }
       const sessionOptions = localSession ? { session: localSession } : {};
@@ -607,8 +618,9 @@ export class AccessControlService {
           /** An invalid id is reported per principal below. */
         }
       }
-      const [roles, currentEntries] = await Promise.all([
-        this._dbMethods.findRolesByResourceType(resourceType),
+      const loadRoles = () => this._dbMethods.findRolesByResourceType(resourceType, localSession);
+      /** Includes expired rows: a revoke must delete them, or renewing the share would revive them. */
+      const loadEntries = () =>
         affectedPrincipals.length > 0
           ? this._dbMethods.findEntriesByPrincipalsAndResource(
               affectedPrincipals,
@@ -616,9 +628,13 @@ export class AccessControlService {
               resourceId,
               localSession,
               true,
+              true,
             )
-          : Promise.resolve([]),
-      ]);
+          : Promise.resolve([]);
+      // A transaction cannot run parallel operations on its session.
+      const [roles, currentEntries] = localSession?.inTransaction()
+        ? ([await loadRoles(), await loadEntries()] as const)
+        : await Promise.all([loadRoles(), loadEntries()]);
       const rolesMap = new Map(roles.map((role) => [role.accessRoleId, role]));
       const results: BulkPermissionUpdateResult = {
         granted: [],

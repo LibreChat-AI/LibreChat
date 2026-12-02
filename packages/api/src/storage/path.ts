@@ -29,7 +29,9 @@ export function resolveDownloadPath(file: StoredFileRef): string {
  * name, so no file on disk carries one.
  */
 export function stripCacheBust(filepath: string): string {
-  const queryIndex = filepath.indexOf('?');
+  const queryIndex = filepath.startsWith('/images/')
+    ? filepath.search(/[?#]/)
+    : filepath.indexOf('?');
   return queryIndex === -1 ? filepath : filepath.slice(0, queryIndex);
 }
 

@@ -1,4 +1,8 @@
 import type {
+  ProductTrackingContext,
+  ProductTracker,
+  TProductTrackingPolicy,
+  ServerProductFact,
   CodeApprovalMode,
   CodeEnvironmentMode,
   CodeWorkspaceSelection,
@@ -17,6 +21,8 @@ import type { BranchLinks } from '../messages/history';
  * (have to use type alias because you can't extend indexed access types like Request['body'])
  */
 export type RequestBody = {
+  /** Server-assigned MCP tool owner; overwrite browser input at tool construction and invocation. */
+  agentId?: string;
   messageId?: string;
   fileTokenLimit?: number;
   conversationId?: string;
@@ -37,8 +43,16 @@ export type RequestBody = {
 };
 
 export type ServerRequest = Request<unknown, unknown, RequestBody> & {
+  /** Untrusted browser correlation; never use this context for authorization. */
+  productTrackingContext?: ProductTrackingContext;
+  /** Set by `createProductTrackingMiddleware`; builds the event and passes it to the host sink. */
+  productTracker?: ProductTracker<ServerProductFact>;
+  /** Deployment policy captured at server startup, independent of user config. Enabled only
+   * when the deployment enables tracking and the host supplies a sink. */
+  productTracking?: Readonly<TProductTrackingPolicy>;
   user?: IUser;
   config?: AppConfig;
+  auditFailClosed?: boolean;
   /** Server-captured generation start time used to anchor dynamic prompt variables. */
   turnStartedAt?: number;
   /** Server-captured original conversation creation timestamp. */

@@ -21,6 +21,8 @@ const {
   reportLocatorTraversalFailure,
   collectModelBoundHistoricalFileIdState,
   projectModelBoundSourceFiles,
+  scopeHistoricalReplay,
+  withoutUnsentFiles,
   isModelBoundAttachmentFile,
   isToolOwnedAttachment,
   withBalanceReservations,
@@ -34,14 +36,19 @@ const {
   needsRetentionConversation,
   getConversationWriteContext,
   savePrivateTextMessage,
+  getTurnSaveMetadata,
   stampPrivateTextMessage,
   deferPrivateTextStart,
   requirePrivateTextPersistence,
   rejectPrivateTextAdmission,
   bindPrivateTextPersistenceAbort,
   persistedReasoningOverrideFields,
+  skillMessageFields,
   isTemporaryTurn,
   loadHistoryRows,
+  indexHistoryRows,
+  selectReusedUserMessage,
+  stampMessageTrigger,
 } = require('@librechat/api');
 const {
   Constants,
@@ -63,28 +70,6 @@ const {
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { logViolation } = require('~/cache');
 const db = require('~/models');
-
-const omitUnreplayedHistoricalFiles = (messages) =>
-  messages.map(({ files: _files, attachments: _attachments, ...message }) => ({
-    ...message,
-    ...(Array.isArray(message.content)
-      ? {
-          content: message.content.map((part) => {
-            if (part == null || typeof part !== 'object') {
-              return part;
-            }
-            const {
-              file: _partFile,
-              files: _partFiles,
-              image_file: _imageFile,
-              file_id: _fileId,
-              ...rest
-            } = part;
-            return rest;
-          }),
-        }
-      : {}),
-  }));
 
 const mergeUserSubmittedPaths = (...pathLists) => [
   ...new Set(
@@ -261,7 +246,10 @@ class BaseClient {
   }
 
   getModelBoundStoredMessages(messages) {
-    return this.options.resendFiles === false ? omitUnreplayedHistoricalFiles(messages) : messages;
+    return withoutUnsentFiles(messages, {
+      resendFiles: this.options.resendFiles,
+      excluded: this.options.excludedFiles,
+    });
   }
 
   /** @param {TMessage[]} messages */
@@ -477,7 +465,15 @@ class BaseClient {
     let responseMessageId =
       opts.responseMessageId ?? opts.preallocatedResponseMessageId ?? crypto.randomUUID();
     let head = isEdited ? responseMessageId : parentMessageId;
-    this.currentMessages = (await this.loadHistory(conversationId, head)) ?? [];
+    const reusedUserMessage = selectReusedUserMessage(
+      this.options?.req?.config,
+      user,
+      userMessageId,
+      overrideUserMessageId,
+      opts,
+      this.skipSaveUserMessage,
+    );
+    this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
     this.conversationId = conversationId;
 
     if (isEdited && !isContinued) {
@@ -500,6 +496,7 @@ class BaseClient {
       head,
       saveOptions,
       userMessageId,
+      reusedUserMessage,
       requestConvoId,
       conversationId,
       parentMessageId,
@@ -507,18 +504,19 @@ class BaseClient {
     };
   }
 
-  createUserMessage({ messageId, parentMessageId, conversationId, text }) {
-    return {
+  createUserMessage({ messageId, parentMessageId, conversationId, text, createdAt }) {
+    return stampMessageTrigger(this.options?.req, {
       messageId,
       parentMessageId,
       conversationId,
       sender: 'User',
       text,
+      ...(createdAt != null && { createdAt }),
       isCreatedByUser: true,
       ...(this.options?.req?._agentEventTriggerProjection != null && {
         subagentTriggerProjection: this.options.req._agentEventTriggerProjection,
       }),
-    };
+    });
   }
 
   /**
@@ -564,7 +562,14 @@ class BaseClient {
    * already in history, or (for a compaction) the branch's leaf.
    * @returns {TMessage}
    */
-  resolveStartUserMessage({ opts, message, userMessageId, parentMessageId, conversationId }) {
+  resolveStartUserMessage({
+    opts,
+    message,
+    userMessageId,
+    parentMessageId,
+    conversationId,
+    reusedUserMessage,
+  }) {
     if (opts.isCompaction) {
       return this.getCompactionAnchor(parentMessageId);
     }
@@ -576,6 +581,7 @@ class BaseClient {
       parentMessageId,
       conversationId,
       text: message,
+      createdAt: reusedUserMessage?.createdAt,
     });
   }
 
@@ -585,6 +591,7 @@ class BaseClient {
       head,
       saveOptions,
       userMessageId,
+      reusedUserMessage,
       requestConvoId,
       conversationId,
       parentMessageId,
@@ -598,6 +605,7 @@ class BaseClient {
         opts,
         message,
         userMessageId,
+        reusedUserMessage,
         parentMessageId,
         conversationId,
       }),
@@ -620,6 +628,13 @@ class BaseClient {
 
     Object.assign(
       userMessage,
+      skillMessageFields({
+        manualSkills: this.options.req?.body?.manualSkills,
+        alwaysApplySkillPrimes: this.options.agent?.alwaysApplySkillPrimes,
+        isEdited: opts.isEdited,
+        isCompaction: opts.isCompaction,
+        skipSaveUserMessage: this.skipSaveUserMessage,
+      }),
       persistedReasoningOverrideFields({
         rawReasoningOverride: this.options.req?.body?.reasoningOverride,
         isEdited: opts.isEdited,
@@ -896,39 +911,6 @@ class BaseClient {
           userMessage.files = files;
         }
         delete userMessage.image_urls;
-      }
-      /**
-       * Persist the user's manual skill picks onto the user message so the
-       * frontend `SkillPills` component can render them in history
-       * after reload. UI-only metadata — the runtime skill resolution
-       * pipeline reads the top-level `req.body.manualSkills` separately.
-       * Filter is defense-in-depth on top of Mongoose schema validation:
-       * keeps the DB row free of empty/non-string entries even if a
-       * crafted payload slips past schema checks upstream.
-       */
-      const rawManualSkills = this.options.req?.body?.manualSkills;
-      if (Array.isArray(rawManualSkills) && rawManualSkills.length > 0) {
-        const skills = rawManualSkills.filter((s) => typeof s === 'string' && s.length > 0);
-        if (skills.length > 0) {
-          userMessage.manualSkills = skills;
-        }
-      }
-      /**
-       * Persist the names of skills auto-primed this turn via `always-apply`
-       * frontmatter so `SkillPills` can render pinned-variant badges
-       * on the user bubble that survive reload and history render. Frozen
-       * at turn time (not reconstructed from `Skill.alwaysApply` at render
-       * time) because the flag is mutable — historical turns must keep
-       * their audit trail even if an admin flips `alwaysApply` off later.
-       */
-      const alwaysApplySkillPrimes = this.options.agent?.alwaysApplySkillPrimes;
-      if (Array.isArray(alwaysApplySkillPrimes) && alwaysApplySkillPrimes.length > 0) {
-        const names = alwaysApplySkillPrimes
-          .map((p) => p?.name)
-          .filter((n) => typeof n === 'string' && n.length > 0);
-        if (names.length > 0) {
-          userMessage.alwaysAppliedSkills = names;
-        }
       }
       const startUserMessagePersistence = () => {
         this.savedMessageIds.add(userMessage.messageId);
@@ -1276,13 +1258,8 @@ class BaseClient {
     return responseMessage;
   }
 
-  async loadHistory(conversationId, parentMessageId = null) {
+  async loadHistory(conversationId, parentMessageId = null, reusedUserMessage) {
     logger.debug('[BaseClient] Loading history:', { conversationId, parentMessageId });
-
-    /** No message has the root sentinel as its id, so the chain walk from it is empty. */
-    if (parentMessageId === Constants.NO_PARENT) {
-      return [];
-    }
 
     const messages = await loadHistoryRows({
       getMessages: db.getMessages,
@@ -1290,6 +1267,7 @@ class BaseClient {
       conversationId,
       parentMessageId,
       request: this.options?.req,
+      reusedUserMessage,
     });
     /** A client that reads beyond the walk below (which stops at a checkpoint
      *  summary) receives every row of the branch here, back to its root; the rest keep nothing. */
@@ -1308,6 +1286,7 @@ class BaseClient {
       messages,
       parentMessageId,
       mapMethod,
+      reusedUserMessage,
     });
     if (this.shouldSummarize) {
       for (let i = _messages.length - 1; i >= 0; i--) {
@@ -1390,7 +1369,11 @@ class BaseClient {
         user,
         ...(hasAddedConvo && { addedConvo: true }),
       },
-      { context: 'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage' },
+      getTurnSaveMetadata(
+        req,
+        'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
+        message,
+      ),
     );
 
     /** Only a reply that is actually in the message history may light an indicator: a write
@@ -1506,6 +1489,7 @@ class BaseClient {
     mapMethod = null,
     mapCondition = null,
     summary = false,
+    reusedUserMessage,
   }) {
     if (!messages || messages.length === 0) {
       return [];
@@ -1514,13 +1498,7 @@ class BaseClient {
     const orderedMessages = [];
     let currentMessageId = parentMessageId;
     const visitedMessageIds = new Set();
-    const messagesById = new Map();
-    for (const msg of messages) {
-      const messageId = msg.messageId ?? msg.id;
-      if (!messagesById.has(messageId)) {
-        messagesById.set(messageId, msg);
-      }
-    }
+    const messagesById = indexHistoryRows(messages, reusedUserMessage);
 
     while (currentMessageId) {
       if (visitedMessageIds.has(currentMessageId)) {
@@ -1751,6 +1729,7 @@ class BaseClient {
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
         useResponsesApi: this.usesResponsesApi(),
         model: this.modelOptions?.model ?? this.model,
+        recipients: this.agentConfigs?.values(),
         onMissingFile,
       },
       getStrategyFunctions,
@@ -1769,6 +1748,7 @@ class BaseClient {
       {
         provider: this.options.agent?.provider ?? this.options.endpoint,
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
+        recipients: this.agentConfigs?.values(),
         onMissingFile,
       },
       getStrategyFunctions,
@@ -1785,6 +1765,7 @@ class BaseClient {
       {
         provider: this.options.agent?.provider ?? this.options.endpoint,
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
+        recipients: this.agentConfigs?.values(),
         onMissingFile,
       },
       getStrategyFunctions,
@@ -1988,10 +1969,16 @@ class BaseClient {
         authorizedFilesById.set(file.file_id, file);
       }
     }
-    let admittedHistoricalFileIds;
+    /** Files the conversation leaves out are not replayed, and so count toward no limit. */
+    const replay = scopeHistoricalReplay({
+      fileIds: nonSteerReplayFileIds,
+      steerFileIds: steerReplayFileIds,
+      excluded: this.options.excludedFiles,
+    });
+    let admittedHistoricalFileIds = replay.admitted;
     if (typeof this.assertHistoricalAttachmentLimits === 'function') {
       const admittedHistoricalFiles = await this.assertHistoricalAttachmentLimits(
-        [...nonSteerReplayFileIds, ...steerReplayFileIds]
+        [...replay.fileIds, ...replay.steerFileIds]
           .map((fileId) => authorizedFilesById.get(fileId))
           .filter((file) => file != null && isModelBoundAttachmentFile(file)),
       );
@@ -1999,7 +1986,7 @@ class BaseClient {
         (admittedHistoricalFiles ?? []).map((file) => file?.file_id).filter(Boolean),
       );
     }
-    this.modelBoundHistoricalSteerFiles = steerReplayFileIds
+    this.modelBoundHistoricalSteerFiles = replay.steerFileIds
       .map((fileId) => authorizedFilesById.get(fileId))
       .filter(
         (file) =>

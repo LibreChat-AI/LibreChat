@@ -29,14 +29,30 @@ test.afterAll(async () => {
   await deleteConversations(createdConversationIds);
 });
 
+/**
+ * A third of a second of silence as MPEG-1 Layer III frames. Read-aloud streams the response into
+ * a MediaSource, and bytes the decoder rejects fail the playback, which cancels the request: the
+ * audio was then cached only when the response happened to finish before the decoder gave up.
+ */
+const SILENT_MP3_FRAME = Buffer.alloc(417);
+SILENT_MP3_FRAME.set([0xff, 0xfb, 0x90, 0x00]);
+const SILENT_MP3 = Buffer.concat(Array.from({ length: 12 }, () => SILENT_MP3_FRAME));
+
 /** Stands in for a configured external TTS provider: the e2e config has none. */
 async function routeExternalSpeech(
   target: Page | BrowserContext,
+  cacheMaxEntries?: number,
 ): Promise<{ requests: () => number }> {
   let ttsRequests = 0;
   await target.route('**/api/files/speech/config/get', (route) =>
     route.fulfill({
-      json: { textToSpeech: true, engineTTS: 'external', cacheTTS: true, ttsExternal: true },
+      json: {
+        textToSpeech: true,
+        engineTTS: 'external',
+        cacheTTS: true,
+        ttsExternal: true,
+        cacheMaxEntries,
+      },
     }),
   );
   await target.route('**/api/files/speech/tts/voices', (route) =>
@@ -44,10 +60,7 @@ async function routeExternalSpeech(
   );
   await target.route('**/api/files/speech/tts/manual', (route) => {
     ttsRequests += 1;
-    return route.fulfill({
-      body: Buffer.from([0xff, 0xf3, 0x00, 0x00]),
-      contentType: 'audio/mpeg',
-    });
+    return route.fulfill({ body: SILENT_MP3, contentType: 'audio/mpeg' });
   });
   return { requests: () => ttsRequests };
 }
@@ -66,7 +79,9 @@ async function replyToReadAloud(page: Page, prefix: string) {
   await expect(page.getByText(replyText(label)).first()).toBeVisible({ timeout: 20000 });
   const conversationId = new URL(page.url()).pathname.split('/c/')[1];
   if (conversationId) createdConversationIds.push(conversationId);
-  return page.getByRole('button', { name: 'Read aloud' }).last();
+  /** By test id, not by name: the button is named "Stop" while its message is read aloud, and a
+   *  name-based locator then resolves to the user message's read-aloud button instead. */
+  return page.getByTestId('read-aloud-button');
 }
 
 const cacheStorageNames = (page: Page) => page.evaluate(() => caches.keys());
@@ -88,6 +103,20 @@ test.describe('read-aloud audio cache', () => {
     /** Give a second request time to start, if one were going to. */
     await page.waitForTimeout(1500);
     expect(speech.requests()).toBe(1);
+  });
+
+  test('a zero entry limit fetches audio again on replay @scenario:tts-zero-retention', async ({
+    page,
+  }) => {
+    await useExternalEngine(page);
+    const speech = await routeExternalSpeech(page, 0);
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+    const readAloud = await replyToReadAloud(page, 'no-retention');
+    await readAloud.click();
+    await expect.poll(() => speech.requests()).toBe(1);
+    await expect(readAloud).toHaveAccessibleName('Read aloud');
+    await readAloud.click();
+    await expect.poll(() => speech.requests()).toBe(2);
   });
 
   test('read-aloud audio is never written to Cache Storage @scenario:tts-audio-never-persisted', async ({

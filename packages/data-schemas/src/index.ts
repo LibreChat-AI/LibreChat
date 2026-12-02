@@ -10,9 +10,111 @@ export * from './common';
 export * from './crypto';
 export * from './schema';
 export * from './utils';
+export * from './roles/changes';
 export { createModels } from './models';
+export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
+export { createSlackRouteStorage } from './methods/slackRoute';
+export { createSlackDispatchStorage } from './methods/slackDispatch';
+export type { SlackDispatchStorage } from './methods/slackDispatch';
+export type { SlackRouteStorage } from './methods/slackRoute';
+export type { SlackRouteRecord } from './models/slackRoute';
+export type {
+  SlackWorkspaceStorage,
+  SlackWorkspaceMetadata,
+  SlackWorkspaceInstallResult,
+} from './methods/slackWorkspace';
+export type {
+  SlackWorkspaceRecord,
+  SlackInstallRecord,
+  SlackClaimedInstall,
+  SlackInstallGeneration,
+} from './models/slackWorkspace';
+export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
+export {
+  createSubscriptionGrantStorage,
+  createAgentKeyMCPConsentStorage,
+  createScheduleMCPConsentStorage,
+} from './methods/runGrant';
+export { createTriggerRuns } from './methods/triggerRun';
+export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
+export { createConnections } from './methods/connection';
+export type {
+  Held,
+  Added,
+  Listed,
+  Rotated,
+  Retired,
+  Renewed,
+  Lapsing,
+  Recorded,
+  SourceDraft,
+  Connections,
+  InstallState,
+  HeldCredentials,
+  ConnectionRef,
+  ConnectionBound,
+  ConnectionBinding,
+  ConnectionView,
+  TokenDraft,
+  HeldToken,
+} from './methods/connection';
+export type { StoredHook } from './models/connection';
+export { createSubscriptions } from './methods/subscription';
+export type {
+  Subscriptions,
+  SubscriptionDraft,
+  SubscriptionPatch,
+  SubscriptionWrite,
+} from './methods/subscription';
+export { createWatches } from './methods/watch';
+export type {
+  WatchClaimDraft,
+  WatchBounds,
+  WatchClaim,
+  WatchDraft,
+  WatchAdd,
+  Watches,
+} from './methods/watch';
+export { createEventLogs } from './methods/eventLog';
+export type {
+  EventLogs,
+  EventLogScope,
+  EventLogCursor,
+  EventLogEntry,
+  EventLogDraft,
+  EventLogDecision,
+  EventLogSettlement,
+} from './methods/eventLog';
+export type {
+  ResponseOwner,
+  ResponseStorage,
+  ResponseExecutionGuard,
+  ResponseCleanupIdentity,
+  ResponseReservation,
+  ResponseReservationResult,
+  ResponseMutationResult,
+  ResponseReviewCheckpoint,
+  ResponseResumeIntent,
+  ResponseResumeReservation,
+  ResponseResumeResult,
+  ResponseTerminalReceipt,
+  StoredResponseRecord,
+  StoredResponseStatus,
+} from './methods/response';
 export {
   createMethods,
+  createToolFavoriteMethods,
+  createChannelIdentityStorage,
+  createChannelFeedbackStorage,
+  ChannelFeedbackAuthorityError,
+  CHANNEL_FEEDBACK_VOTE_SLOTS_HARD_MAX,
+  CHANNEL_FEEDBACK_RECEIPT_RETENTION_MS,
+  channelFeedbackReactionIdentity,
+  isLaterChannelFeedbackEvent,
+  createChannelRunStorage,
+  createChannelSummaryStorage,
+  CHANNEL_SUMMARY_MAX_PRIOR_ROWS,
+  ChannelRunConflict,
   createSkillDeletionPersistenceAdapter,
   AGENT_OWNER_CONTACT_RESOLVED_FIELD,
   AgentSortCursorError,
@@ -20,6 +122,7 @@ export {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
   RoleConflictError,
   RoleDeletionError,
+  REFRESH_TOKEN_ROTATED,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
   DEFAULT_SESSION_EXPIRY,
   tokenValues,
@@ -56,6 +159,7 @@ export {
   createMCPAuthorizationFenceRetryStorage,
   MAX_MCP_AUTHORITY_TARGETS,
   InvalidAvailableProjectFilesCursorError,
+  ChatProjectError,
   parseAvailableProjectFilesCursor,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,
@@ -68,6 +172,7 @@ export {
 export { FAVORITE_ITEM_TYPES } from './types/favorite';
 export {
   AGENT_EVENT_ACTOR_SUMMARY_VERSION,
+  MAX_EXCLUDED_FILES,
   MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS,
   MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH,
   MAX_AGENT_EVENT_ACTOR_SKILLS,
@@ -90,6 +195,9 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';
@@ -102,6 +210,7 @@ export {
   AUDIT_ACTION_CATEGORY,
 } from './types/admin';
 export { GENESIS_HASH, PLATFORM_CHAIN_KEY } from './schema/auditLog';
+export type { AgentChannelRecord } from './models/channel';
 export { default as logger, baseLogFormat } from './config/winston';
 export { default as meiliLogger } from './config/meiliLogger';
 export { jsonTruncateFormat, redactMessage } from './config/parsers';
@@ -115,6 +224,7 @@ export {
   runAsSystem,
   scopedCacheKey,
   SYSTEM_TENANT_ID,
+  isReservedTenantId,
 } from './config/tenantContext';
 export type { TenantContext } from './config/tenantContext';
 export {
@@ -126,9 +236,49 @@ export {
   backfillMCPServerNormalizedNames,
   backfillSearchTokens,
   warnOnMissingSearchTokens,
+  backfillAgentFavoriteCounts,
+  warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
-export type { SearchTokenBackfillResult } from './migrations';
+export type { SearchTokenBackfillResult, AgentFavoriteBackfillResult } from './migrations';
 
 export { createBrowserSetupStore, createBrowserSetupBackend } from './methods/browserSetup';
 export type * from './types/browserSetup';
 export type * from './types/codeEnvironmentSetup';
+
+export * from './checkpoints/types';
+export * from './checkpoints/identity';
+export { createMongoCheckpointRepository } from './checkpoints/mongo';
+export type { MongoCheckpointRepositoryOptions } from './checkpoints/mongo';
+export {
+  createCheckpointCatalog,
+  checkpointStorageKey,
+  CHECKPOINT_STORAGE_COLLECTION,
+} from './checkpoints/catalog';
+export type { CheckpointStorageRecord } from './checkpoints/catalog';
+export { createCheckpointDeletionJournal, checkpointDeletionTarget } from './checkpoints/journal';
+export { createActorCheckpointPruning } from './checkpoints/pruning';
+export { isCheckpointDatabaseAvailable } from './checkpoints/database';
+
+export { setupCheckpointIndexes } from './checkpoints/indexes';
+export {
+  CheckpointTooLargeError,
+  CHECKPOINT_HARD_LIMIT_BYTES,
+  CHECKPOINT_WARN_BYTES,
+} from './checkpoints/limits';
+export * from './postgres/backend';
+export * from './postgres/pool';
+export * from './postgres/migrations';
+export * from './postgres/favorite';
+export * from './postgres/import';
+export * from './postgres/mongo';
+
+export { migrateMCPReservationIndex } from './migrations/mcpReservations';
+
+export { repairAuthorizationDuplicates } from './migrations/authorization';
+
+export type {
+  ConversationMetadata,
+  ConversationMetadataBoundary,
+  ConversationMetadataMethods,
+  ConversationMetadataScope,
+} from './methods/conversationMetadata';
