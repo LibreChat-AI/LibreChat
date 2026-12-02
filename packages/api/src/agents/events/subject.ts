@@ -515,7 +515,10 @@ export function createSubscriptionHost(deps: {
     };
     const target = replyTarget(body?.agentTrigger?.detail ?? body?.agentEvent?.detail);
     if (target == null) return {};
-    const asked = replies(subscription) && subscriptionShape(connection).reply === true;
+    const asked =
+      subscription.window?.scope !== 'group' &&
+      replies(subscription) &&
+      subscriptionShape(connection).reply === true;
     const awaited =
       !asked && (await deps.reply.source(connection))?.reply?.awaits?.(target) === true;
     return asked || awaited ? { reply: target } : {};

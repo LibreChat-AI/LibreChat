@@ -620,6 +620,38 @@ describe('Events', () => {
     );
   });
 
+  it('disables reply-back and saves an explicit group window only for broader grouping', async () => {
+    service.getAgentEventConnections.mockResolvedValue({
+      connections: [{ ...connection, shape: SUBSCRIPTION_SHAPES.github }],
+    });
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
+    service.createAgentEventSubscription.mockResolvedValue(subscription);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await userEvent.click(dialog.getByRole('checkbox', { name: 'com_ui_events_type_review' }));
+    await userEvent.type(dialog.getByLabelText('com_ui_events_prompt'), 'Sync.');
+    await userEvent.type(dialog.getByLabelText('com_ui_events_window'), '300');
+    expect(dialog.queryByRole('checkbox', { name: 'com_ui_events_window_group' })).toBeNull();
+    await userEvent.click(dialog.getByRole('radio', { name: 'com_ui_events_group_single' }));
+    const reply = dialog.getByRole('checkbox', { name: 'com_ui_events_reply' });
+    await userEvent.click(reply);
+    await userEvent.click(dialog.getByRole('checkbox', { name: 'com_ui_events_window_group' }));
+    expect(reply).not.toBeChecked();
+    expect(reply).toBeDisabled();
+    expect(dialog.getByText('com_ui_events_reply_group_window')).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+        expect.objectContaining({
+          group: { by: 'single' },
+          window: { ms: 300000, scope: 'group' },
+        }),
+      ),
+    );
+    expect(service.createAgentEventSubscription.mock.calls[0][0]).not.toHaveProperty('after');
+  });
+
   /** Opens the edit dialog of a subscription that stores `window`. */
   async function editing(window: Subscription['window']) {
     service.getAgentEventSubscriptions.mockResolvedValue({
