@@ -129,7 +129,7 @@ describe('HoverButtons', () => {
     );
   });
 
-  it.each([
+  it.each<Pick<Partial<TConversation>, 'endpoint' | 'endpointType'>>([
     { endpoint: 'assistants', endpointType: EModelEndpoint.openAI },
     { endpointType: 'azureAssistants' },
     {},
