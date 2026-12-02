@@ -209,6 +209,27 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
         permBits: RoleBits.OWNER,
       },
       {
+        accessRoleId: AccessRoleIds.EVENT_CONNECTION_VIEWER,
+        name: 'com_ui_role_viewer',
+        description: 'com_ui_role_viewer_desc',
+        resourceType: ResourceType.EVENT_CONNECTION,
+        permBits: RoleBits.VIEWER,
+      },
+      {
+        accessRoleId: AccessRoleIds.EVENT_CONNECTION_EDITOR,
+        name: 'com_ui_role_editor',
+        description: 'com_ui_role_editor_desc',
+        resourceType: ResourceType.EVENT_CONNECTION,
+        permBits: RoleBits.EDITOR,
+      },
+      {
+        accessRoleId: AccessRoleIds.EVENT_CONNECTION_OWNER,
+        name: 'com_ui_role_owner',
+        description: 'com_ui_role_owner_desc',
+        resourceType: ResourceType.EVENT_CONNECTION,
+        permBits: RoleBits.OWNER,
+      },
+      {
         accessRoleId: AccessRoleIds.PROMPTGROUP_VIEWER,
         name: 'com_ui_role_viewer',
         description: 'com_ui_role_viewer_desc',

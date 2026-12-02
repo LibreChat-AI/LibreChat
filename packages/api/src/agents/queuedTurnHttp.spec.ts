@@ -350,6 +350,8 @@ describe('Agent queued-turn HTTP admission receipts', () => {
         admissionId: 'client-request-1',
         generationId: 'generation-1',
         generationCreatedAt: 43,
+        userMessageId: 'admitted-user',
+        responseMessageId: 'admitted-reply',
         effectivePredecessorCreatedAt: 42,
       },
     };
@@ -390,6 +392,8 @@ describe('Agent queued-turn HTTP admission receipts', () => {
           queuedTurnId: 'queued-turn-1',
           clientRequestId: 'client-request-1',
           status: 'admitted',
+          userMessageId: 'admitted-user',
+          responseMessageId: 'admitted-reply',
           effectivePredecessorCreatedAt: 42,
         },
       },

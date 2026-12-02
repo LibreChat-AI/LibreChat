@@ -63,6 +63,7 @@ type JestReport = { testResults: { assertionResults: JestAssertion[] }[] };
 
 const SPECS = [
   'src/agents/__tests__/added.spec.ts',
+  'src/agents/__tests__/added.tools.spec.ts',
   'src/protection/adapters/chat.spec.ts',
   'src/middleware/openid.spec.ts',
 ];
@@ -124,6 +125,13 @@ test.describe('added pane model spec rules on the server', () => {
     expectPassed(`${LOADER} keeps the pane's own prompt over its spec's without enforcement`);
     expectPassed(`${LOADER} parses a pane stored without its endpoint type as its custom endpoint`);
     expectPassed(`${LOADER} parses a custom endpoint with the parameters of its provider`);
+  });
+
+  test('a pane on another spec resolves its own tools and shares explicit badges @scenario:added-pane-resolves-own-tools', () => {
+    const suite = 'an added pane on another spec';
+    expectPassed(`${suite} spec A pins a hidden server`);
+    expectPassed(`${suite} spec B pins a hidden server`);
+    expectPassed(`${suite} badge toggles still drive both panes`);
   });
 
   test('enforced model specs govern the second pane as they govern the main one @scenario:enforced-specs-govern-the-added-pane', () => {

@@ -23,6 +23,7 @@ import type {
 import type { ActiveSubagentPanel, SubagentProgress } from '../../../react/subagents/state';
 import type { ChatSurface } from '../../../react/subagents/context';
 import type { StreamHost } from '../../../react/stream/host';
+import type { ToolCallChrome } from '../../../react/host';
 import type { NestedContentRenderer } from '../../nested';
 import type { SubagentCallProps } from '../SubagentCall';
 import {
@@ -113,6 +114,8 @@ const chrome = {
     </>
   ),
 };
+/** Set by a case for a host whose chrome names no attachment renderer. */
+let currentChrome: ToolCallChrome = chrome;
 const messagesHost = createMessagesHost({ useAgentsMap: () => agents });
 
 /** Set by a case for a host that names no content renderer: the card is then given this one by the
@@ -126,7 +129,7 @@ function SubagentCall(props: SubagentCallProps) {
     () => ({
       ...outer,
       ...(mockNestedRenderer != null ? { renderContentParts: undefined } : {}),
-      useToolCallChrome: () => chrome,
+      useToolCallChrome: () => currentChrome,
       renderAgentIcon: (agent: AgentDisplay | undefined) =>
         agent?.avatar?.filepath != null ? (
           <img alt={agent.name ?? ''} src={agent.avatar.filepath} />
@@ -289,6 +292,7 @@ afterEach(() => {
   jest.useRealTimers();
   mockIndexedChildren = new Map();
   currentMessage = defaultMessage;
+  currentChrome = chrome;
   seedQueries = undefined;
   neighbours = undefined;
   claimedArtifact = null;
@@ -1213,6 +1217,32 @@ describe('SubagentCall', () => {
 
     rendered.rerender(tree(true));
     expect(screen.queryByTestId('app-views')).toBeNull();
+  });
+
+  it("draws the package's file rows when the host's chrome names no attachment renderer", () => {
+    currentChrome = { ...chrome, renderAttachments: undefined };
+    currentMessage = { messageId: 'parent', conversationId: 'parent-conversation' };
+    const file = {
+      type: 'text/csv',
+      file_id: 'report',
+      filename: 'report.csv',
+      filepath: '/files/report.csv',
+      toolCallId: 'file-call',
+    } as unknown as TAttachment;
+    render(
+      <Providers>
+        <SubagentCall
+          toolCallId="file-call"
+          initialProgress={1}
+          args={{ subagent_type: 'self', description: 'Write the report.' }}
+          output="Written."
+          attachments={[file]}
+        />
+      </Providers>,
+    );
+
+    expect(screen.getByRole('button', { name: 'report.csv' })).toBeInTheDocument();
+    expect(screen.queryByTestId('attachment-group')).toBeNull();
   });
 
   it('keeps model-authored lookalike output on the foreground adapter', () => {

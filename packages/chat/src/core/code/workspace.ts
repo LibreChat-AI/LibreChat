@@ -173,6 +173,7 @@ export interface CodeWorkspaceSubmissionInputs {
 }
 
 export interface CodeWorkspaceStatus {
+  additionalWorkspaceDecision?: { conversationId: string; from: CodeWorkspaceSelection[] };
   state: CodeWorkspaceState;
   transition?: CodeWorkspaceTransition;
   visible: boolean;
@@ -194,6 +195,7 @@ export interface CodeWorkspaceInputs extends CodeWorkspaceAgents {
 }
 
 export interface CodeWorkspaceDerivation {
+  additionalWorkspaceDecision?: CodeWorkspaceStatus['additionalWorkspaceDecision'];
   required: boolean;
   supportsEnvironmentDecisions: boolean;
   locked: boolean;
@@ -689,6 +691,9 @@ export function resolveCodeWorkspaceSelections(
         workspaceId: requested.workspaceId,
         ...(requested.checkout == null ? {} : { checkout: requested.checkout }),
         ...(requested.agentIds == null ? {} : { agentIds: requested.agentIds }),
+        ...(requested.additionalWorkspaceIds == null
+          ? {}
+          : { additionalWorkspaceIds: requested.additionalWorkspaceIds }),
       });
       continue;
     }
@@ -915,12 +920,27 @@ export function resolveCodeWorkspaceStatus({
     }
   }
   /** Keep explicit transitions visible without offering mutable picks for a sealed decision. */
+  const additionalWorkspaceDecision =
+    supportsEnvironmentMoves &&
+    locked &&
+    inferredMode === 'attached' &&
+    conversation?.conversationId &&
+    storedSelections?.length &&
+    environmentResults.some(
+      ({ environment, state, workspaces, selected }) =>
+        state === 'ready' &&
+        environment.configSchema?.workspaces?.allowAdditionalWorkspaces === true &&
+        (workspaces.length > 1 || (selected?.additionalWorkspaceIds?.length ?? 0) > 0),
+    )
+      ? { conversationId: conversation.conversationId, from: storedSelections }
+      : undefined;
   const visible =
     recoveryPending ||
+    additionalWorkspaceDecision != null ||
     transition != null ||
     (required &&
       (!locked || !canSubmit || transition != null || inferredMode === 'without_attached'));
-  return { state, transition, visible };
+  return { state, transition, visible, additionalWorkspaceDecision };
 }
 
 /**
@@ -1028,19 +1048,17 @@ export function resolveCodeWorkspace(inputs: CodeWorkspaceInputs): CodeWorkspace
     statefulCodeSessions,
   });
   return {
+    ...status,
     required,
     supportsEnvironmentDecisions,
     locked,
     mode: inferredMode,
-    state: status.state,
     canSubmit,
-    visible: status.visible,
     environments: environments.environmentResults,
     machineOptions: environments.machineOptions,
     machineOptionGroups: environments.machineOptionGroups,
     machineChoiceOwners: environments.machineChoiceOwners,
     fixedMachineIds: environments.fixedMachineIds,
-    transition: status.transition,
     selections,
     preferenceAgentIds: metadata.preferenceAgentIds,
     resolveSelections,

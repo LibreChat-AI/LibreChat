@@ -23,7 +23,6 @@ describe('syncMessages', () => {
     const deps = {
       saveMessage: jest.fn(() => new Promise((resolve) => (finishSave = resolve))),
       saveConvo: jest.fn().mockResolvedValue({}),
-      stampConvoLastResponse: jest.fn().mockResolvedValue(null),
       addThreadMetadata: jest.fn().mockResolvedValue(undefined),
     } as unknown as ThreadSyncDeps;
     const openai: ThreadSyncClient = {
@@ -52,14 +51,18 @@ describe('syncMessages', () => {
     expect(deps.saveConvo).not.toHaveBeenCalled();
   });
 
-  it('saves missing messages, tags them on the thread and stamps the recovered reply', async () => {
+  it('@scenario:recovered-reply returns the settled stamp for a recovered reply', async () => {
     const saveMessage = jest.fn(async (_ctx: unknown, message: Record<string, unknown>) => ({
       ...message,
     }));
     const deps = {
       saveMessage,
-      saveConvo: jest.fn().mockResolvedValue({ conversationId: 'convo-123' }),
-      stampConvoLastResponse: jest.fn().mockResolvedValue(null),
+      saveConvo: jest.fn(async (_ctx, conversation, options) => ({
+        ...conversation,
+        ...(options.stampReply
+          ? { lastResponseAt: new Date(123), lastResponseMessageId: options.replyMessageId }
+          : {}),
+      })),
       addThreadMetadata: jest.fn().mockResolvedValue(undefined),
     } as unknown as ThreadSyncDeps;
     const update = jest.fn().mockResolvedValue({});
@@ -91,12 +94,11 @@ describe('syncMessages', () => {
       thread_id: 'thread_1',
       metadata: { messageId: result[1].messageId },
     });
-    expect(deps.stampConvoLastResponse).toHaveBeenCalledWith(
-      'user-123',
-      'convo-123',
-      result[1].messageId,
-    );
-    expect(openai.req.resolvedConversation).toEqual({ conversationId: 'convo-123' });
+    expect(openai.req.resolvedConversation).toMatchObject({
+      conversationId: 'convo-123',
+      lastResponseAt: new Date(123),
+      lastResponseMessageId: result[1].messageId,
+    });
   });
 });
 
@@ -142,7 +144,6 @@ describe('syncMessages aggregation', () => {
     const deps = {
       saveMessage,
       saveConvo: jest.fn().mockResolvedValue(null),
-      stampConvoLastResponse: jest.fn().mockResolvedValue(null),
       addThreadMetadata: jest.fn().mockResolvedValue(undefined),
     } as unknown as ThreadSyncDeps;
     const update = jest.fn().mockResolvedValue({});
@@ -225,7 +226,6 @@ describe('syncMessages stored aggregates', () => {
     const deps = {
       saveMessage: jest.fn(),
       saveConvo: jest.fn().mockResolvedValue(null),
-      stampConvoLastResponse: jest.fn().mockResolvedValue(null),
       addThreadMetadata: jest.fn(),
     } as unknown as ThreadSyncDeps;
     const openai: ThreadSyncClient = {
@@ -268,7 +268,6 @@ describe('syncMessages partially tagged replies', () => {
     const deps = {
       saveMessage,
       saveConvo: jest.fn().mockResolvedValue(null),
-      stampConvoLastResponse: jest.fn().mockResolvedValue(null),
       addThreadMetadata: jest.fn().mockResolvedValue(undefined),
     } as unknown as ThreadSyncDeps;
     const update = jest.fn().mockResolvedValue({});
@@ -345,7 +344,6 @@ describe('syncMessages run reply', () => {
     const deps = {
       saveMessage,
       saveConvo: jest.fn().mockResolvedValue(null),
-      stampConvoLastResponse: jest.fn().mockResolvedValue(null),
       addThreadMetadata: jest.fn().mockResolvedValue(undefined),
     } as unknown as ThreadSyncDeps;
     const update = jest.fn().mockResolvedValue({});
@@ -382,7 +380,11 @@ describe('syncMessages run reply', () => {
       thread_id: 'thread_1',
       metadata: { messageId: replyId },
     });
-    expect(deps.stampConvoLastResponse).toHaveBeenCalledWith('user-123', 'convo-123', replyId);
+    expect(deps.saveConvo).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ stampReply: true, replyMessageId: replyId }),
+    );
   });
 
   it.each([
@@ -430,7 +432,9 @@ describe('syncMessages run reply', () => {
     });
 
     expect(saveMessage).toHaveBeenCalledTimes(1);
-    expect(deps.stampConvoLastResponse).not.toHaveBeenCalled();
+    expect(deps.saveConvo).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+      context: expect.any(String),
+    });
   });
 
   it('saves every provider message of the run as one reply', async () => {

@@ -15,7 +15,7 @@ const RULES: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
       "worker for the runner's CPUs",
   },
   {
-    pattern: /\bsetRuntime(Filters|MessageFilterPii|AssistantProtection)\b/,
+    pattern: /\bsetRuntime(Filters|MessageFilterPii|AssistantProtection|Events)\b/,
     reason: "rewrites the server's base config and reloads it for every user",
   },
   {
@@ -24,7 +24,7 @@ const RULES: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
   },
   {
     pattern:
-      /\/__(e2e|debug)\/|\/__(requests|reset|sample)\b|\b(getCodeExecs|getRagQueries|getCodeProvisionedUploads|getRagEmbedded|resetProvisioning)\b/,
+      /\/__(e2e|debug)\/|\/__(requests|reset|sample|hooks)\b|\b(getCodeExecs|getRagQueries|getCodeProvisionedUploads|getRagEmbedded|resetProvisioning)\b/,
     reason:
       "sets, resets or reads a fake harness server's process-wide state (label, code, RAG, " +
       'assistants, git host, Flux, MCP app): its behavior and request logs serve every worker',

@@ -181,3 +181,13 @@ describe('link', () => {
     expect(link(address)).toBe(address);
   });
 });
+
+describe("a provider's own credential shapes", () => {
+  it('are removed beside the shared ones', () => {
+    const more = [[/\bexk_[a-z0-9]{12,}/g, '[redacted]']] as const;
+    const text = `key exk_0a1b2c3d4e5f and ${TOKEN}`;
+    expect(excerpt(text, 200)).toBe('key exk_0a1b2c3d4e5f and [redacted]');
+    expect(excerpt(text, 200, more)).toBe('key [redacted] and [redacted]');
+    expect(line(`title\nexk_0a1b2c3d4e5f`, 200, more)).toBe('title [redacted]');
+  });
+});

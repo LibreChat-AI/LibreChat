@@ -188,6 +188,7 @@ export type TFile = {
   /** Insert-time proof, trusted only after the deployment rollout cutoff. */
   embeddingOwnersTrackedAt?: string | Date;
   filename: string;
+  originalName?: string;
   filepath: string;
   object: 'file';
   type: string;
@@ -359,6 +360,19 @@ export type TFilesUsageResponse = {
   held: number;
 };
 
+export type FileCatalogView = 'all' | 'images' | 'documents';
+export type FileCatalogFilter = { search: string; view: FileCatalogView };
+export type FilePageOptions = { limit?: number; before?: { time: number; id: string } };
+export type FilePage<T> = { files: T[]; nextCursor: string | null };
+
+export type TrashedFile = Pick<
+  TFile,
+  'file_id' | 'filename' | 'originalName' | 'bytes' | 'type' | 'context'
+> & {
+  trashedAt: string;
+  purgeAfter: string;
+};
+
 export type DeleteFilesResponse = {
   message: string;
   result?: Record<string, unknown>;
@@ -391,3 +405,5 @@ export type DeleteMutationOptions = {
    * and a storage failure that keeps failing would otherwise announce itself on every retry. */
   silent?: boolean;
 };
+
+export type FileTrashResult = { changed: string[]; failed: string[] };

@@ -89,6 +89,15 @@ test.describe('interface.theme from a config override', () => {
     });
   });
 
+  test('an admin override serves the normalized theme name @scenario:stored-layers-serve-normalized-explicit-values', async ({
+    request,
+  }) => {
+    const theme = { version: 1, name: ' e2e-project ', modes: {} };
+    await withThemeOverride(request, theme, async (token) => {
+      expect(await servedOverrideTheme(request, token)).toEqual({ ...theme, name: 'e2e-project' });
+    });
+  });
+
   test('an invalid override theme leaves the user with the base theme @scenario:override-theme-invalid-keeps-base', async ({
     request,
   }) => {

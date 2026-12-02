@@ -33,8 +33,8 @@ import {
   isValidTimezone,
 } from './cadence';
 import { PreflightError, preflightCode } from '~/agents/authority/preflight';
+import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
 import { RunGrantError } from '~/agents/authority/service';
-import { resolveScheduleProjectId } from './types';
 
 export interface SchedulesHandlersDeps {
   preflightMCP: ScheduleMCPPreflight;
@@ -380,6 +380,23 @@ export interface SchedulesHandlers {
   updateSchedule: ScheduleHandler;
   deleteSchedule: ScheduleHandler;
   runScheduleNow: ScheduleHandler;
+  listRunHistory: ScheduleHandler;
+}
+
+/** A history page's cursor: the last row's fire time and id, opaque to the client. */
+export function encodeRunCursor(run: { firedAt?: Date | null; _id?: unknown }): string | undefined {
+  if (run.firedAt == null || run._id == null) return undefined;
+  return Buffer.from(`${new Date(run.firedAt).toISOString()}|${String(run._id)}`).toString(
+    'base64url',
+  );
+}
+
+/** The cursor back as a fire time and id, or null for anything this server did not issue. */
+export function decodeRunCursor(cursor: string): { firedAt: Date; id: string } | null {
+  const [at, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
+  const firedAt = new Date(at ?? '');
+  if (Number.isNaN(firedAt.getTime()) || !/^[a-f0-9]{24}$/.test(id ?? '')) return null;
+  return { firedAt, id };
 }
 
 export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesHandlers {
@@ -647,6 +664,8 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         minIntervalMinutes: limits.minIntervalMinutes,
         requireProject: limits.requireProject,
         ...(limits.projectId != null && { projectId: limits.projectId }),
+        // This server fills a prompt's placeholders when it runs, so the dialog may offer them.
+        placeholders: true,
       },
     });
   }
@@ -1374,6 +1393,54 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     res.json({ scheduleId: schedule.id, conversationId: result.conversationId, status: 'started' });
   }
 
+  /**
+   * One page of the caller's runs across all their schedules, newest first, for the
+   * Automations activity list. Owner-scoped like the list; the tenant comes from the
+   * request's scope. A cursor this server did not issue is refused, never ignored.
+   */
+  async function listRunHistory(req: ServerRequest, res: Response): Promise<void> {
+    const user = requestUser(req);
+    const { before, limit } = req.query as { before?: unknown; limit?: unknown };
+    const cursor =
+      typeof before === 'string' && before !== '' ? decodeRunCursor(before) : undefined;
+    if (cursor === null) {
+      res.status(400).json({ code: 'invalid_cursor' });
+      return;
+    }
+    const asked = Number(limit);
+    try {
+      // The page sizes are the deployment's for this caller, as every other schedule limit is.
+      const page = (await deps.getLimits(user)).history ?? DEFAULT_RUN_HISTORY_PAGE;
+      const size =
+        Number.isInteger(asked) && asked > 0 ? Math.min(asked, page.maxPageSize) : page.pageSize;
+      const rows = await deps.methods.listScheduleRunHistory(user.id, {
+        ...(cursor != null && { before: cursor }),
+        limit: size,
+      });
+      const last = rows.length === size ? rows[rows.length - 1] : undefined;
+      const next = last != null ? encodeRunCursor(last) : undefined;
+      res.json({
+        runs: rows.map((run) => ({
+          id: String(run._id),
+          scheduleId: run.scheduleId,
+          scheduledFor: new Date(run.scheduledFor).toISOString(),
+          ...(run.firedAt != null && { firedAt: new Date(run.firedAt).toISOString() }),
+          // A run's stored `error` can hold exception text from a failed enqueue or preflight,
+          // so it is never sent: the status is the code the list shows.
+          status: run.status,
+          ...(run.conversationId != null && { conversationId: run.conversationId }),
+          ...(run.durationMs != null && { durationMs: run.durationMs }),
+        })),
+        ...(next != null && { next }),
+      });
+    } catch (error) {
+      logger.error('[schedules] run history read failed', {
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      res.status(500).json({ code: 'schedule_runs_unavailable' });
+    }
+  }
+
   return {
     listSchedules,
     getSchedule,
@@ -1381,6 +1448,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     updateSchedule,
     deleteSchedule,
     runScheduleNow,
+    listRunHistory,
   };
 }
 

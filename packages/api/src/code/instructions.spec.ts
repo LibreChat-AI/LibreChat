@@ -37,6 +37,37 @@ const response = () =>
   );
 
 describe('repository instruction loading', () => {
+  it('discloses the scope of each authorized workspace’s instructions', async () => {
+    const workspace = context.codeWorkspace!;
+    const assertContent = jest.fn();
+    const fetchImpl = jest.fn(async (_url, init) => {
+      const { workspaceId } = JSON.parse(init.body) as { workspaceId: string };
+      const result = await response().json();
+      return new Response(JSON.stringify({ ...result, workspaceId }));
+    });
+    const result = await createRepositoryInstructionLoader()({
+      enabled: true,
+      context: {
+        ...context,
+        additionalCodeWorkspaces: [
+          { ...workspace, workspaceId: 'secondary' },
+          { ...workspace, workspaceId: 'blocked', operations: ['list_files'] },
+        ],
+      },
+      principalId: 'alice',
+      authHeaders: async () => ({}),
+      assertContent,
+      fetchImpl,
+    });
+
+    expect(result).toContain('"workspace":"primary"');
+    expect(result).toContain('"workspace":"secondary"');
+    expect(result).toContain('only when working in the named workspace');
+    expect(result).not.toContain('"workspace":"blocked"');
+    expect(assertContent).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it('does not retry a typed 429 when the configured Code API wait budget is zero', async () => {
     const fetchImpl = jest
       .fn()

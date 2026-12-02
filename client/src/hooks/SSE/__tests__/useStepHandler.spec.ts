@@ -21,6 +21,8 @@ import {
   subagentProgressKey,
 } from '@librechat/chat/react';
 import type {
+  AskUserQuestionContentPart,
+  StoredContentPart,
   TMessageContentParts,
   SummaryContentPart,
   EventSubmission,
@@ -41,7 +43,7 @@ import { IsolatedAtomStore } from 'test/harness';
  *  `string` so the member is usable where a `string` field is expected. */
 const USE_PRELIM_RESPONSE_MESSAGE_ID: string = Constants.USE_PRELIM_RESPONSE_MESSAGE_ID;
 
-const getToolCallName = (part?: TMessageContentParts): string | undefined => {
+const getToolCallName = (part?: StoredContentPart): string | undefined => {
   if (part?.type !== ContentTypes.TOOL_CALL) {
     return undefined;
   }
@@ -2993,10 +2995,10 @@ describe('useStepHandler', () => {
 
       /** The pause-scoped card is appended at the END of the content — exactly
        *  the ABSOLUTE index the resumed run's first new part arrives at. */
-      const askPart = {
+      const askPart: AskUserQuestionContentPart = {
         type: 'ask_user_question',
         ask_user_question: { actionId: 'a1', question: { question: 'Which?' } },
-      } as unknown as TMessageContentParts;
+      };
       const responseMessage = createResponseMessage({
         content: [{ type: ContentTypes.TEXT, text: 'Pre-pause text' }, askPart],
       });
@@ -3045,10 +3047,10 @@ describe('useStepHandler', () => {
        * stripped from the store; writing it back reopened the popover over an
        * answered question with its options locked.
        */
-      const askPart = {
+      const askPart: AskUserQuestionContentPart = {
         type: 'ask_user_question',
         ask_user_question: { actionId: 'a2', question: { question: 'Which env?' } },
-      } as unknown as TMessageContentParts;
+      };
       const askToolCall = {
         type: ContentTypes.TOOL_CALL,
         tool_call: {
@@ -3107,10 +3109,10 @@ describe('useStepHandler', () => {
     });
 
     it('does not compact absolute content indices when dropping an answered ask card', () => {
-      const askPart = {
+      const askPart: AskUserQuestionContentPart = {
         type: 'ask_user_question',
         ask_user_question: { actionId: 'a-sparse', question: { question: 'Which env?' } },
-      } as unknown as TMessageContentParts;
+      };
       const askToolCall = {
         type: ContentTypes.TOOL_CALL,
         tool_call: {
@@ -3120,7 +3122,7 @@ describe('useStepHandler', () => {
           type: ToolCallTypes.TOOL_CALL,
         },
       } as unknown as TMessageContentParts;
-      const sparseContent = [{ type: ContentTypes.TEXT, text: 'Before' }] as TMessageContentParts[];
+      const sparseContent: StoredContentPart[] = [{ type: ContentTypes.TEXT, text: 'Before' }];
       sparseContent[2] = askToolCall;
       sparseContent[3] = askPart;
       const paused = createResponseMessage({ content: sparseContent });
@@ -3167,10 +3169,10 @@ describe('useStepHandler', () => {
     it('keeps a still-live ask card when an event streams around its slot', () => {
       /** Only ANSWERED cards are droppable — a late event racing a live pause
        *  must not take the question away before the user can respond. */
-      const askPart = {
+      const askPart: AskUserQuestionContentPart = {
         type: 'ask_user_question',
         ask_user_question: { actionId: 'a3', question: { question: 'Live?' } },
-      } as unknown as TMessageContentParts;
+      };
       const responseMessage = createResponseMessage({
         content: [{ type: ContentTypes.TEXT, text: 'Pre-pause' }, askPart],
       });
@@ -3643,7 +3645,7 @@ describe('useStepHandler', () => {
       expect(mockSetMessages).toHaveBeenCalledTimes(1);
       const updatedMessages = mockSetMessages.mock.calls[0][0] as TMessage[];
       const summaryPart = updatedMessages[0]?.content?.find(
-        (p: TMessageContentParts) => p?.type === ContentTypes.SUMMARY,
+        (p) => p?.type === ContentTypes.SUMMARY,
       ) as SummaryContentPart | undefined;
       expect(summaryPart?.summarizing).toBe(false);
     });

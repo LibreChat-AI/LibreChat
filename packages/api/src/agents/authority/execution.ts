@@ -13,6 +13,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ParsedServerConfig, RequestScopedMCPConnectionStore } from '~/mcp/types';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
+import type { ExecutionPrincipal } from './principal';
 import type { RunGrantAuthority } from './contract';
 import {
   isRunGrantToolItem,
@@ -26,6 +27,7 @@ import { findMCPRequestContext } from '~/mcp/request';
 import { isOwnedAbortError } from '~/utils/errors';
 import { waitUntilDeadline } from '~/mcp/utils';
 import { RunGrantError } from './service';
+import { owns } from './principal';
 
 export interface RunGrantInvocation<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
   readonly identity: Identity;
@@ -33,7 +35,8 @@ export interface RunGrantInvocation<Identity extends RunGrantIdentity = Schedule
   readonly enrolled?: boolean;
   readonly agentId?: string;
   readonly authorize: (input: {
-    user?: { id: string; tenantId?: string };
+    /** Whom the call is for. Compared by id with the run's principal, which holds the tenant. */
+    user?: { id: string };
     serverName: string;
     serverConfig: ParsedServerConfig;
     toolName: string;
@@ -246,6 +249,12 @@ export interface RunGrantExecutionDeps<Identity extends RunGrantIdentity = Sched
 }
 
 export interface RunGrantExecutionOptions {
+  /**
+   * The user the run acts for, as the host that places the run holds it: the user the request
+   * authenticated, or the owner a readiness check loaded. Each tool call is held to it. A run
+   * placed without one may call no tool under the grant.
+   */
+  principal?: ExecutionPrincipal;
   manual?: boolean;
   legacy?: boolean;
   /** Tool calls the owner approved in the request that resumed this run. */
@@ -290,6 +299,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     const enrolled = snapshot.enrollment != null;
     if (enrolled && options.legacy === true) throw new RunGrantPolicyError('binding_mismatch', '');
     const capturedIdentity = Object.freeze({ ...identity });
+    const principal = options.principal && Object.freeze({ ...options.principal });
     const manual = options.manual === true;
     const resources = new Map(
       (snapshot.enrollment?.consents ?? []).map(({ resource }) => [
@@ -487,11 +497,9 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
             const deny = (reason: ConstructorParameters<typeof RunGrantPolicyError>[0]): never => {
               throw new RunGrantPolicyError(reason, serverName, agentId);
             };
-            if (
-              !agentId ||
-              user?.id !== capturedIdentity.ownerId ||
-              (user.tenantId ?? null) !== capturedIdentity.tenantId
-            )
+            // The tenant is the principal's. The user a call names travels in the run's config
+            // with no tenant, and says only whom the call is for.
+            if (!agentId || !owns(principal, capturedIdentity) || user?.id !== principal.userId)
               deny('binding_mismatch');
             if (!enrolled) {
               try {

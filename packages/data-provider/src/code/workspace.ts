@@ -151,10 +151,15 @@ export function isCodeWorkspaceEnvironment(
   );
 }
 
+/** Keep a conversation's tool catalog and worker-status validation bounded. */
+export const MAX_ADDITIONAL_CODE_WORKSPACES = 8;
+
 /** Conversation-owned selection, bound to the environment that advertised it. */
 export interface CodeWorkspaceSelection {
   environmentId: string;
   workspaceId: string;
+  /** Other roots on this environment. workspaceId remains the default. */
+  additionalWorkspaceIds?: string[];
   /** Omitted preserves the worker's legacy automatic isolation policy. */
   checkout?: (typeof CODE_WORKSPACE_CHECKOUT_MODES)[number];
   /** Explicit graph-agent ownership of a chat machine choice; absent on legacy selections. */
@@ -193,12 +198,26 @@ export function isCodeWorkspaceSelection(value: unknown): value is CodeWorkspace
   const selection = value as Record<string, unknown>;
   return (
     Object.keys(selection).every((key) =>
-      ['environmentId', 'workspaceId', 'agentIds', 'checkout'].includes(key),
+      ['environmentId', 'workspaceId', 'agentIds', 'checkout', 'additionalWorkspaceIds'].includes(
+        key,
+      ),
     ) &&
     typeof selection.environmentId === 'string' &&
     CODE_WORKSPACE_ID_PATTERN.test(selection.environmentId) &&
     typeof selection.workspaceId === 'string' &&
     CODE_WORKSPACE_ID_PATTERN.test(selection.workspaceId) &&
+    (selection.additionalWorkspaceIds === undefined ||
+      (Array.isArray(selection.additionalWorkspaceIds) &&
+        selection.additionalWorkspaceIds.length > 0 &&
+        selection.additionalWorkspaceIds.length <= MAX_ADDITIONAL_CODE_WORKSPACES &&
+        selection.additionalWorkspaceIds.every(
+          (id) =>
+            typeof id === 'string' &&
+            id !== selection.workspaceId &&
+            CODE_WORKSPACE_ID_PATTERN.test(id),
+        ) &&
+        new Set(selection.additionalWorkspaceIds).size ===
+          selection.additionalWorkspaceIds.length)) &&
     (selection.checkout === undefined ||
       selection.checkout === 'source' ||
       selection.checkout === 'isolated') &&
@@ -213,7 +232,7 @@ export function isCodeWorkspaceSelection(value: unknown): value is CodeWorkspace
   );
 }
 
-/** One exact workspace per attached environment used by a conversation. */
+/** One primary selection per attached environment used by a conversation. */
 export function isCodeWorkspaceSelections(value: unknown): value is CodeWorkspaceSelection[] {
   if (!Array.isArray(value)) return false;
   const environmentIds = new Set<string>();
@@ -237,11 +256,14 @@ export function canonicalizeCodeWorkspaceSelections(
   selections: CodeWorkspaceSelection[],
 ): CodeWorkspaceSelection[] {
   return selections
-    .map(({ environmentId, workspaceId, agentIds, checkout }) => ({
+    .map(({ environmentId, workspaceId, agentIds, checkout, additionalWorkspaceIds }) => ({
       environmentId,
       workspaceId,
       ...(checkout == null ? {} : { checkout }),
       ...(agentIds == null ? {} : { agentIds: [...agentIds].sort() }),
+      ...(additionalWorkspaceIds == null
+        ? {}
+        : { additionalWorkspaceIds: [...additionalWorkspaceIds].sort() }),
     }))
     .sort((left, right) => left.environmentId.localeCompare(right.environmentId));
 }

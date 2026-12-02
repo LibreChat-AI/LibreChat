@@ -142,13 +142,12 @@ test.describe('persisted context usage', () => {
       await expect(popover.getByTestId('token-usage-all-branches')).toHaveCount(0);
       await expect(popover.getByTestId('token-usage-last-turn')).toHaveCount(0);
       await page.keyboard.press('Escape');
-      const turnButton = page.getByTestId('message-usage-button').last();
-      const copyButton = page.getByTestId('copy-response-button').last();
-      const turnBounds = await turnButton.boundingBox();
-      const copyBounds = await copyButton.boundingBox();
-      expect(turnBounds?.width).toBe(copyBounds?.width);
-      expect(turnBounds?.height).toBe(copyBounds?.height);
-      await turnButton.click();
+      const menus = page
+        .locator('.message-render')
+        .filter({ has: page.getByTestId('copy-response-button') })
+        .getByRole('button', { name: 'More options' });
+      await menus.last().click();
+      await page.getByTestId('message-usage-button').click();
       const lastTurn = page.getByTestId('message-turn-usage');
       await expect(lastTurn.getByRole('heading', { name: 'Turn usage' })).toBeVisible();
       await expect(lastTurn.getByText('Cache read').locator('../..')).toContainText('400');
@@ -160,12 +159,16 @@ test.describe('persisted context usage', () => {
       });
       await page.keyboard.press('Escape');
       await expect(lastTurn).toBeHidden();
-      await page.getByTestId('message-usage-button').first().click();
+      await page.keyboard.press('Escape');
+      await expect(menus.last()).toBeFocused();
+      await menus.first().click();
+      await page.getByTestId('message-usage-button').click();
       await expect(
         page.getByTestId('message-turn-usage').getByText('Cache read').locator('../..'),
       ).toContainText('100');
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('message-turn-usage')).toBeHidden();
+      await page.keyboard.press('Escape');
       await page.locator('#export-menu-button:visible, #header-menu-button:visible').click();
       await page.getByTestId('conversation-info-menu-item').click();
       const info = page.getByRole('dialog', { name: 'Conversation info' });

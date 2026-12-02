@@ -52,7 +52,7 @@ export default function List({ onCreate, headingId }: ListProps) {
           </p>
         </div>
         <Button size="sm" className="mt-1 gap-1.5" onClick={onCreate}>
-          <Plus className="h-4 w-4" aria-hidden="true" />
+          <Plus className="size-theme-icon" aria-hidden="true" />
           {localize('com_ui_create_api_key')}
         </Button>
       </div>

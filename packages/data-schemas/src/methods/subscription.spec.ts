@@ -10,9 +10,11 @@ import type { Subscription } from 'librechat-data-provider';
 import type { FilterQuery, Model } from 'mongoose';
 import type { SubscriptionDraft, SubscriptionPatch, Subscriptions } from './subscription';
 import type { SubscriptionRecord } from '~/models/subscription';
+import type { WatchRecord } from '~/models/watch';
 import { _resetStrictCache } from '~/models/plugins/tenantIsolation';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createSubscriptions } from './subscription';
+import { createWatches } from './watch';
 
 jest.mock('~/config/winston', () => ({
   error: jest.fn(),
@@ -108,6 +110,7 @@ describe('create', () => {
       actors: 'write',
       bots: false,
       enabled: true,
+      watch: false,
       revision: 0,
     });
     const rows = await stored();
@@ -171,8 +174,14 @@ describe('create', () => {
       { events: Array.from({ length: SUBSCRIPTION_EVENTS_MAX + 1 }, (_, index) => `e.${index}`) },
       /events/,
     ],
-    ['a filter dimension there is not', { filters: { teams: ['core'] } }, /filters/],
+    ['a filter dimension there is not', { filters: { owners: ['core'] } }, /filters/],
     ['an empty filter dimension', { filters: { labels: [] } }, /filters/],
+    [
+      'a condition on a field there is not',
+      { when: { match: 'all', rules: [{ field: 'payload.x', op: 'is', value: 'y' }] } },
+      /when/,
+    ],
+    ['conditions with no rule', { when: { match: 'all', rules: [] } }, /when/],
     ['a run cap below one', { cap: { perHour: 0 } }, /cap/],
     ['a run cap above the bound', { cap: { perHour: SUBSCRIPTION_CAP_MAX + 1 } }, /cap/],
     ['a negative window', { window: { ms: -1 } }, /window/],
@@ -215,6 +224,91 @@ describe('create', () => {
   });
 });
 
+describe('conditions', () => {
+  const when = {
+    match: 'any' as const,
+    rules: [
+      { field: 'labels' as const, op: 'contains' as const, value: 'needs-agent' },
+      { field: 'number' as const, op: 'gt' as const, value: 10 },
+    ],
+  };
+
+  it('stores them, returns them, and leaves a subscription without any as it was', async () => {
+    const created = await subscriptions.create(owner, draft({ when }));
+    expect(created.when).toEqual(when);
+    expect(await subscriptions.get(created.id)).toMatchObject({ when });
+    const plain = await subscriptions.create(owner, draft());
+    expect(plain).not.toHaveProperty('when');
+    expect((await stored()).find((row) => row.id === plain.id)).not.toHaveProperty('when');
+  });
+
+  it('replaces them on an edit, and clears them with null, moving the revision', async () => {
+    const created = await subscriptions.create(owner, draft({ when }));
+    const narrower = { match: 'all' as const, rules: [when.rules[0]] };
+    const replaced = await subscriptions.update(created.id, owner, { when: narrower });
+    expect(replaced.ok && replaced.value.when).toEqual(narrower);
+    const cleared = await subscriptions.update(created.id, owner, { when: null });
+    expect(cleared.ok && cleared.value).not.toHaveProperty('when');
+    expect(cleared.ok && cleared.value.revision).toBe(2);
+  });
+});
+
+describe('watch', () => {
+  it('stores whether the agent may follow pull requests, reading a row without it as no', async () => {
+    const allowed = await made(owner, { watch: true });
+    expect(allowed.watch).toBe(true);
+    const plain = await made();
+    await runAsSystem(async () => Rows.updateOne({ id: plain.id }, { $unset: { watch: 1 } }));
+    expect((await read(plain.id))?.watch).toBe(false);
+  });
+
+  it('lets the owner turn it on without moving the grant behind the revision', async () => {
+    const subscription = await made();
+    await runAsSystem(async () =>
+      Rows.updateOne(
+        { id: subscription.id },
+        { $set: { grant: { scheduleRevision: subscription.revision } } },
+      ),
+    );
+    const result = await edit(subscription.id, { watch: true });
+    if (!result.ok) throw new Error('expected the edit to apply');
+    expect(result.value.watch).toBe(true);
+    const [row] = await stored();
+    expect(row.revision).toBe(1);
+    expect((row.grant as { scheduleRevision?: number } | undefined)?.scheduleRevision).toBe(1);
+  });
+});
+
+describe('group', () => {
+  it('stores how runs are grouped, and none for a subscription that does not say', async () => {
+    const grouped = await made(owner, { group: { by: 'item', only: true } });
+    expect(grouped.group).toEqual({ by: 'item', only: true });
+    expect((await read(grouped.id))?.group).toEqual({ by: 'item', only: true });
+    const plain = await made();
+    expect(plain.group).toBeUndefined();
+    expect('group' in ((await stored()).find((row) => row.id === plain.id) ?? {})).toBe(false);
+  });
+
+  it('lets the owner change the grouping, and clear it so each event has its own', async () => {
+    const subscription = await made(owner, { group: { by: 'item' } });
+    const moved = await edit(subscription.id, { group: { by: 'repository' } });
+    if (!moved.ok) throw new Error('expected the edit to apply');
+    expect(moved.value.group).toEqual({ by: 'repository' });
+    const cleared = await edit(subscription.id, { group: null });
+    if (!cleared.ok) throw new Error('expected the edit to apply');
+    expect(cleared.value.group).toBeUndefined();
+    expect(cleared.value.revision).toBe(2);
+  });
+
+  it('refuses a grouping by a key it does not know, written around the request schemas', async () => {
+    const row = { id: 'sub_1', user: owner, ...draft(), revision: 0 };
+    await expect(new Rows({ ...row, group: { by: 'item' } }).validate()).resolves.toBeUndefined();
+    await expect(new Rows({ ...row, group: { by: 'branch' } }).validate()).rejects.toThrow(
+      /\bgroup\b/,
+    );
+  });
+});
+
 describe('the collection', () => {
   const row = {
     id: 'sub_1',
@@ -232,6 +326,47 @@ describe('the collection', () => {
     await expect(new Rows({ ...row, [field]: undefined }).validate()).rejects.toThrow(
       new RegExp(`\\b${field}\\b`),
     );
+  });
+
+  // The server writes these from its own counts; a write around the store is held to the same.
+  const at = new Date('2026-11-25T12:00:00.000Z');
+
+  it.each<[string, Record<string, unknown>, RegExp]>([
+    ['no reason', { at, failures: 3 }, /suspended\.reason/],
+    ['a reason there is not', { reason: 'crash', at, failures: 3 }, /suspended\.reason/],
+    ['no time', { reason: 'failures', failures: 3 }, /suspended\.at/],
+    ['no failure count', { reason: 'failures', at }, /suspended\.failures/],
+  ])('refuses a suspension with %s', async (_name, suspended, path) => {
+    await expect(new Rows({ ...row, suspended }).validate()).rejects.toThrow(path);
+  });
+
+  it.each<[string, Record<string, unknown>, RegExp]>([
+    ['no hour', { runs: 1 }, /usage\.hour/],
+    ['no run count', { hour: at }, /usage\.runs/],
+  ])("refuses an hour's usage with %s", async (_name, usage, path) => {
+    await expect(new Rows({ ...row, usage }).validate()).rejects.toThrow(path);
+  });
+
+  it('refuses a negative failure streak', async () => {
+    await expect(new Rows({ ...row, failures: -1 }).validate()).rejects.toThrow(/\bfailures\b/);
+  });
+
+  it("keeps a suspension and an hour's usage as exactly the fields they hold", async () => {
+    const doc = new Rows({
+      ...row,
+      suspended: { reason: 'failures', at, failures: 3 },
+      usage: { hour: at, runs: 2 },
+    });
+    await expect(doc.validate()).resolves.toBeUndefined();
+    const { suspended, usage } = doc.toObject();
+    expect(suspended).toStrictEqual({ reason: 'failures', at, failures: 3 });
+    expect(usage).toStrictEqual({ hour: at, runs: 2 });
+  });
+
+  it('keeps event types and counted run keys as text', async () => {
+    const doc = new Rows({ ...row, events: [7], counted: [8] });
+    await expect(doc.validate()).resolves.toBeUndefined();
+    expect(doc.toObject()).toMatchObject({ events: ['7'], counted: ['8'] });
   });
 });
 
@@ -492,7 +627,12 @@ describe('update', () => {
 
   it.each<[string, Record<string, unknown>, RegExp]>([
     ['no events', { events: [] }, /events/],
-    ['a filter dimension there is not', { filters: { teams: ['core'] } }, /filters/],
+    ['a filter dimension there is not', { filters: { owners: ['core'] } }, /filters/],
+    [
+      'a condition whose op does not suit its field',
+      { when: { match: 'all', rules: [{ field: 'bot', op: 'contains', value: 'x' }] } },
+      /when/,
+    ],
     ['a run cap below one', { cap: { perHour: 0 } }, /cap/],
     ['a negative window', { window: { ms: -1 } }, /window/],
     [
@@ -536,6 +676,29 @@ describe('remove', () => {
     expect(await as(TENANT_A, async () => subscriptions.remove('sub_none', owner))).toBe(false);
     expect(await stored()).toHaveLength(1);
   });
+
+  it('deletes no watch when the owner had no such subscription', async () => {
+    const watches = createWatches(mongoose);
+    const Watched = mongoose.models.AgentEventWatch as Model<WatchRecord>;
+    await runAsSystem(async () => Watched.deleteMany({}));
+    await as(TENANT_A, async () =>
+      watches.add(
+        owner,
+        {
+          conversationId: 'convo_1',
+          agentId: 'agent_1',
+          subscription: 'sub_none',
+          connection: 'conn_1',
+          item: 'github:pr:101#7',
+          label: 'acme/widgets#7',
+        },
+        { max: 5, ttlMs: 60_000 },
+      ),
+    );
+
+    expect(await as(TENANT_A, async () => subscriptions.remove('sub_none', owner))).toBe(false);
+    expect(await runAsSystem(async () => Watched.countDocuments({}))).toBe(1);
+  });
 });
 
 describe('purge', () => {
@@ -561,6 +724,32 @@ describe('purge', () => {
 
     expect(await as(TENANT_B, async () => subscriptions.purge(owner))).toBe(0);
     expect(await stored()).toHaveLength(1);
+  });
+});
+
+describe('count', () => {
+  it("counts every owner's subscriptions on the connection, on or off", async () => {
+    await made();
+    await made(other);
+    await made(owner, { enabled: false });
+    await made(owner, { connection: 'conn_2' });
+
+    expect(await subscriptions.count({ id: 'conn_1', tenantId: TENANT_A })).toBe(3);
+    expect(await subscriptions.count({ id: 'conn_2', tenantId: TENANT_A })).toBe(1);
+    expect(await subscriptions.count({ id: 'conn_3', tenantId: TENANT_A })).toBe(0);
+  });
+
+  it("reads the connection's tenant, whatever scope the caller is in", async () => {
+    await made();
+    // Another tenant's subscription that names this connection's id.
+    await made(other, {}, TENANT_B);
+    const counted = () => subscriptions.count({ id: 'conn_1', tenantId: TENANT_A });
+
+    expect(await counted()).toBe(1);
+    expect(await as(TENANT_B, counted)).toBe(1);
+    expect(await runAsSystem(counted)).toBe(1);
+    // A connection with no tenant counts rows with none, not every tenant's.
+    expect(await subscriptions.count({ id: 'conn_1' })).toBe(0);
   });
 });
 

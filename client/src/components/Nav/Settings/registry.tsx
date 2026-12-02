@@ -66,6 +66,7 @@ import CodeEnvironments from './CodeEnvironments';
 import About from '../SettingsTabs/About/About';
 import ApiKeys from '../SettingsTabs/ApiKeys';
 import MemoryToggle from './MemoryToggle';
+import DisplayName from './DisplayName';
 import store from '~/store';
 
 const { GENERAL, CHAT, SPEECH, DATA, ACCOUNT, ABOUT } = SettingsTabValues;
@@ -797,6 +798,14 @@ export const registry: SettingEntry[] = [
     section: 'profile',
     labelKey: 'com_ui_settings_label_avatar',
     Component: Avatar,
+  },
+  {
+    id: 'displayName',
+    tab: ACCOUNT,
+    section: 'profile',
+    labelKey: 'com_ui_display_name',
+    show: (ctx) => ctx.allowNameChange,
+    Component: DisplayName,
   },
   {
     id: 'changeEmail',

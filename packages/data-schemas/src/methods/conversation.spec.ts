@@ -22,6 +22,7 @@ import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatProjectMethods } from './chatProject';
 import { MAX_EXCLUDED_FILES } from '~/types/convo';
 import { createResponseStorage } from './response';
+import { createMessageMethods } from './message';
 import { waitForPause } from './test-helpers';
 import { createModels } from '../models';
 
@@ -1894,6 +1895,18 @@ describe('Conversation Operations', () => {
       const lane = { branch: 'feat/old', head: 'a'.repeat(40), repo: 'o/old' };
       const stored = (conversationId: string) =>
         methods.getConvoCodeEnvironmentDecision('user123', conversationId);
+
+      it('keeps the primary lane when attaching and detaching a secondary root', async () => {
+        const conversationId = await seedDecision({
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          laneGit: lane,
+        });
+        await moveFromStored(conversationId, [{ ...mac, additionalWorkspaceIds: ['secondary'] }]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+        await moveFromStored(conversationId, [mac]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+      });
 
       it('is cleared when the chat moves to another workspace', async () => {
         const conversationId = await seedDecision({
@@ -6970,7 +6983,7 @@ describe('Conversation Operations', () => {
       );
     });
 
-    it.each(['owned', 'legacy'])(
+    it.each(['owned', 'legacy', 'delete-first', 'publish-first'])(
       'serializes %s suspension ownership through claim, re-pause, and resumed commit',
       async (storage) => {
         const conversationId = uuidv4();
@@ -7049,6 +7062,46 @@ describe('Conversation Operations', () => {
           }),
         ).resolves.toBe(true);
         const first = suspension('first', 0);
+        if (storage === 'delete-first' || storage === 'publish-first') {
+          const messageId = uuidv4();
+          await mongoose.models.Message.create({ ...owner, messageId, text: 'event context' });
+          const remove = () =>
+            createMessageMethods(mongoose).deleteMessage({
+              user: owner.user,
+              conversationId,
+              messageId,
+            });
+          const publish = () =>
+            methods.storeAgentEventActorSuspension({
+              ...owner,
+              expectedEpoch: 0,
+              suspension: first,
+              actionId: 'action-first',
+              jobCreatedAt: 123,
+            });
+          if (storage === 'publish-first') {
+            await expect(publish()).resolves.toEqual({ status: 'stored' });
+            const visible = await methods.getConvoForDisplay(owner.user, conversationId);
+            expect(visible).toMatchObject({ messageDeletionLocked: true });
+            expect(visible).not.toHaveProperty('agentEventActorSuspension');
+            await expect(remove()).resolves.toBe('agent_history_locked');
+            expect(await mongoose.models.Message.exists({ messageId })).toBeTruthy();
+          } else {
+            await remove();
+            expect(await mongoose.models.Message.exists({ messageId })).toBeNull();
+            await expect(publish()).resolves.toEqual({ status: 'stale' });
+            const result = await methods.commitAgentEventActorState({
+              ...owner,
+              invocationId: 'event-pause',
+              expectedEpoch: 0,
+              action: { toolName: 'submit_move' },
+              checkpoint: checkpoint('fork'),
+            });
+            expect(result.status).toBe('stale');
+          }
+          return;
+        }
+
         await expect(
           methods.storeAgentEventActorSuspension({
             ...owner,
@@ -10078,6 +10131,17 @@ describe('Conversation Operations', () => {
       expect(result.conversations.map((c) => c.conversationId)).toEqual([match.conversationId]);
     });
 
+    it('restarts title pagination when the cursor contains a non-string title', async () => {
+      await makeConvo({ title: 'First', files: ['file'] });
+      await makeConvo({ title: 'Second', files: ['file'] });
+      const options = { hasFiles: true, sortBy: 'title' as const, limit: 1 };
+      const first = await getConvosByCursor(user, options);
+      const cursor = Buffer.from(
+        JSON.stringify({ primary: { unexpected: 'title' }, secondary: new Date().toISOString() }),
+      ).toString('base64');
+      expect(await getConvosByCursor(user, { ...options, cursor })).toEqual(first);
+    });
+
     it('carries the facets across a paged cursor', async () => {
       const wanted = [] as string[];
       for (let index = 0; index < 3; index++) {
@@ -10141,6 +10205,57 @@ describe('Conversation Operations', () => {
       expect(result.conversations[0].isShared).toBe(true);
 
       await SharedLink.deleteMany({ user });
+    });
+
+    it('pages the intersection of live shares and attachments in the same tenant', async () => {
+      const rows = await Promise.all(['a', 'b', 'c', 'd'].map((title) => makeConvo({ title })));
+      // The second match lies beyond one candidate batch.
+      await Conversation.insertMany(
+        Array.from({ length: 102 }, (_, index) => ({
+          conversationId: uuidv4(),
+          user,
+          title: `c-${index}`,
+          endpoint: EModelEndpoint.openAI,
+        })),
+      );
+      const shares = mongoose.models.SharedLink.collection;
+      const messages = mongoose.models.Message.collection;
+      const docs = rows.map(({ conversationId }) => ({ conversationId, user }));
+      try {
+        await shares.insertMany(
+          docs.map((doc, index) => ({
+            ...doc,
+            shareId: uuidv4(),
+            ...(index === 1 && { tenantId: 'another-tenant' }),
+          })),
+        );
+        await messages.insertMany(
+          docs.map((doc, index) => ({
+            ...doc,
+            messageId: uuidv4(),
+            files: ['file'],
+            ...(index === 2 && { tenantId: 'another-tenant' }),
+          })),
+        );
+        const options = {
+          sharedOnly: true,
+          hasFiles: true,
+          limit: 1,
+          sortBy: 'title',
+          sortDirection: 'asc',
+        } as const;
+        const first = await getConvosByCursor(user, options);
+        expect(first.conversations.map((row) => row.title)).toEqual(['a']);
+        expect(first.nextCursor).toEqual(expect.any(String));
+        const second = await getConvosByCursor(user, {
+          ...options,
+          cursor: first.nextCursor ?? undefined,
+        });
+        expect(second.conversations.map((row) => row.title)).toEqual(['d']);
+        expect(second.nextCursor).toBeNull();
+      } finally {
+        await Promise.all([shares.deleteMany({ user }), messages.deleteMany({ user })]);
+      }
     });
 
     it('returns nothing when the user shares nothing', async () => {
@@ -10997,6 +11112,76 @@ describe('stampForcedRetention', () => {
     expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
   });
 
+  it('aligns edited and untouched siblings across later saves and resumes @scenario:fixed-deadline', async () => {
+    const siblingId = uuidv4();
+    await MessageModel().create({
+      user: userId,
+      conversationId,
+      messageId: siblingId,
+      text: 'untouched',
+      isCreatedByUser: true,
+    });
+    const ctx = { userId, interfaceConfig: ephemeral };
+    const first = await methods.stampForcedRetention(ctx, {
+      conversationId,
+      messageIds: [messageId],
+    });
+    expect(first).toBeInstanceOf(Date);
+    const later = new Date(Date.now() + 10 * 3600000);
+    await saveConvo({ ...ctx, expiredAt: later }, { conversationId, title: 'later' });
+    const resumed = await methods.stampForcedRetention(ctx, {
+      conversationId,
+      messageIds: [siblingId, messageId],
+    });
+    expect(resumed).toEqual(first);
+    expect((await Conversation.findOne({ conversationId }).lean())?.expiredAt).toEqual(first);
+    expect(
+      await MessageModel().countDocuments({
+        user: userId,
+        conversationId,
+        isTemporary: true,
+        expiredAt: first,
+      }),
+    ).toBe(2);
+  });
+
+  it('retries child alignment before enabling parent TTL @scenario:retry-conversion', async () => {
+    const scope = { userId, interfaceConfig: ephemeral };
+    const failure = jest
+      .spyOn(MessageModel(), 'updateMany')
+      .mockRejectedValueOnce(new Error('storage unavailable'));
+    try {
+      await expect(methods.stampForcedRetention(scope, { conversationId })).rejects.toThrow(
+        'storage unavailable',
+      );
+    } finally {
+      failure.mockRestore();
+    }
+    expect((await Conversation.findOne({ conversationId }).lean())?.expiredAt ?? null).toBeNull();
+    const deadline = await methods.stampForcedRetention(scope, { conversationId });
+    expect((await MessageModel().findOne({ messageId }).lean())?.expiredAt).toEqual(deadline);
+  });
+
+  it('retries a failed bookmark debit exactly once', async () => {
+    const scope = { userId, interfaceConfig: ephemeral };
+    await ConversationTag.updateOne({ user: userId, tag: 'work' }, { count: 2 });
+    const failure = jest
+      .spyOn(ConversationTag, 'updateOne')
+      .mockRejectedValueOnce(new Error('tag unavailable'));
+    try {
+      await expect(methods.stampForcedRetention(scope, { conversationId })).rejects.toThrow(
+        'tag unavailable',
+      );
+    } finally {
+      failure.mockRestore();
+    }
+    await Promise.all([
+      methods.stampForcedRetention(scope, { conversationId }),
+      methods.stampForcedRetention(scope, { conversationId }),
+    ]);
+    expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(1);
+  });
+
   it('keeps the stored deadline instead of opening a new window', async () => {
     const deadline = new Date(Date.now() + 5 * 60 * 1000);
     await Conversation.updateOne({ conversationId }, { isTemporary: true, expiredAt: deadline });
@@ -11020,42 +11205,44 @@ describe('stampForcedRetention', () => {
     expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
   });
 
-  it('gives a stamped message the deadline a concurrent stamp stored first', async () => {
-    const winningDeadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    const originalFindOneAndUpdate = Conversation.findOneAndUpdate.bind(Conversation);
-    const findOneAndUpdate = jest.spyOn(Conversation, 'findOneAndUpdate').mockImplementationOnce(((
-      filter,
-      update,
-      options,
-    ) => {
-      const query = originalFindOneAndUpdate(filter, update, options);
-      const exec = query.exec.bind(query);
-      /** The concurrent stamp converts the chat between this stamp's read and its write. */
-      query.exec = (async () => {
-        await Conversation.updateOne(
-          { conversationId },
-          { $set: { isTemporary: true, expiredAt: winningDeadline, tags: [] } },
-          { timestamps: false },
+  it.each([true, false])(
+    'returns the winning deadline when stamping a message: %s',
+    async (stampMessage) => {
+      const winningDeadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      const originalFindOneAndUpdate = Conversation.findOneAndUpdate.bind(Conversation);
+      const findOneAndUpdate = jest
+        .spyOn(Conversation, 'findOneAndUpdate')
+        .mockImplementationOnce(((filter, update, options) => {
+          const query = originalFindOneAndUpdate(filter, update, options);
+          const exec = query.exec.bind(query);
+          /** The concurrent stamp converts the chat between this stamp's read and its write. */
+          query.exec = (async () => {
+            await Conversation.updateOne(
+              { conversationId },
+              { $set: { isTemporary: true, expiredAt: winningDeadline, tags: [] } },
+              { timestamps: false },
+            );
+            return exec();
+          }) as typeof query.exec;
+          return query;
+        }) as typeof Conversation.findOneAndUpdate);
+
+      try {
+        const deadline = await methods.stampForcedRetention(
+          { userId, interfaceConfig: ephemeral },
+          { conversationId, messageIds: stampMessage ? [messageId] : [] },
         );
-        return exec();
-      }) as typeof query.exec;
-      return query;
-    }) as typeof Conversation.findOneAndUpdate);
+        expect(deadline).toEqual(winningDeadline);
+      } finally {
+        findOneAndUpdate.mockRestore();
+      }
 
-    try {
-      await methods.stampForcedRetention(
-        { userId, interfaceConfig: ephemeral },
-        { conversationId, messageIds: [messageId] },
-      );
-    } finally {
-      findOneAndUpdate.mockRestore();
-    }
-
-    const convo = await Conversation.findOne({ conversationId }).lean();
-    const message = await MessageModel().findOne({ messageId }).lean();
-    expect(convo?.expiredAt).toEqual(winningDeadline);
-    expect(message?.expiredAt).toEqual(winningDeadline);
-  });
+      const convo = await Conversation.findOne({ conversationId }).lean();
+      const message = await MessageModel().findOne({ messageId }).lean();
+      expect(convo?.expiredAt).toEqual(winningDeadline);
+      expect(message?.expiredAt ?? null).toEqual(winningDeadline);
+    },
+  );
 
   it('does not release the bookmark count again when the converted chat is deleted', async () => {
     await Conversation.create({
