@@ -45,6 +45,8 @@ jest.mock('~/server/services/Agents/triggers', () => ({
 
 jest.mock('~/server/middleware', () => {
   const middleware = {
+    checkBan: (req, res, next) =>
+      req.user.id === 'user-1' && req.get('x-test-ban') ? res.sendStatus(403) : next(),
     agentEventUserLimiter: (_req, _res, next) => next(),
     configMiddleware: (_req, _res, next) => next(),
     requireTermsAcceptance: (_req, _res, next) => next(),
@@ -83,6 +85,11 @@ describe('Remote Agents event routes', () => {
     mockGetEvent.mockClear();
     mockRegisterBinding.mockClear();
     mockResolveBinding.mockClear();
+  });
+
+  it('blocks banned principals before event admission', async () => {
+    await request(app).post('/api/agents/v1/events').set('x-test-ban', '1').send({}).expect(403);
+    expect(mockEnqueueEvent).not.toHaveBeenCalled();
   });
 
   it('registers a source-bound child actor thread', async () => {
