@@ -68,7 +68,9 @@ export function createDiscordCommandWorker(deps: {
     cursor = next.applicationId;
     return deps.scoped(next.tenantId, async () => {
       const job = await deps.effects.claim(next.applicationId);
-      if (!job) return false;
+      // A due row may be behind a leased lane head. Continue to the next app
+      // immediately, then idle after one sweep if every candidate was blocked.
+      if (!job) return (await deps.effects.discover(next.applicationId)) !== null;
       const discard = async () => {
         if (await deps.effects.discard(job)) deps.dropped();
       };
@@ -88,20 +90,24 @@ export function createDiscordCommandWorker(deps: {
       }
       try {
         if (prepared || event.command === 'confirm') {
+          const timeout = await deps.timeoutMs();
+          const remaining = job.leaseUntil.getTime() - now();
+          if (remaining < 1) return true;
           const outcome = await deps.webhook({
             applicationId: job.applicationId,
             token: event.token,
             expiresAt: job.expiresAt,
             attempts: job.attempts,
-            timeoutMs: await deps.timeoutMs(),
+            timeoutMs: Math.min(timeout, remaining),
             reply: prepared,
+            ackDeadline: job.ackDeadline,
           });
           if (outcome.state === 'discard') {
             await discard();
             return true;
           }
           if (outcome.state === 'retry') {
-            await deps.effects.defer(job, outcome.at);
+            await deps.effects.defer(job, outcome.at, outcome.consumedAckRetry);
             return true;
           }
           if (prepared) {
@@ -110,7 +116,12 @@ export function createDiscordCommandWorker(deps: {
           }
         }
         const value = await deps.execute(event, job);
-        await deps.effects.prepare(job, await deps.encrypt(JSON.stringify(reply.parse(value))));
+        const checked = reply.safeParse(value);
+        if (!checked.success) {
+          await discard();
+          return true;
+        }
+        await deps.effects.prepare(job, await deps.encrypt(JSON.stringify(checked.data)));
       } catch {
         const at = now() + Math.min(30000, 1000 * 2 ** Math.min(job.attempts, 5));
         if (at >= job.expiresAt.getTime() - 1000) await discard();

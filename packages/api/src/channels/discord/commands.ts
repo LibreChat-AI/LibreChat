@@ -20,6 +20,11 @@ export interface DiscordConsentAuthority {
   agentId: string;
 }
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+export function discordConsentKey(secret: string): Buffer {
+  return createHmac('sha256', Buffer.from(secret, 'hex'))
+    .update('librechat-discord-consent-v1')
+    .digest();
+}
 export function discordConsentReference(
   key: Buffer,
   kind: 'browser' | 'button',
@@ -33,6 +38,7 @@ export function discordAccountLabel(name: string | null | undefined, ticketHash:
   if (
     clean &&
     !/[\p{Cc}\p{Cf}]/u.test(clean) &&
+    !clean.includes('://') &&
     !/[^\s@]+@[^\s@]+\.[^\s@]+|\d{15,}|\b[a-f\d]{24}\b/i.test(clean)
   ) {
     return Array.from(clean).slice(0, 60).join('');
@@ -45,6 +51,18 @@ export function discordConsentLabel(label: string): string {
     .replace(/@/g, '@\u200b')
     .replace(/</g, '\\<');
 }
+function consentOrigin(base: string): URL | null {
+  try {
+    const url = new URL(base);
+    if (url.username || url.password || url.search || url.hash) return null;
+    if (url.protocol === 'https:') return url;
+    return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+      ? url
+      : null;
+  } catch {
+    return null;
+  }
+}
 export function createDiscordCommandService(deps: {
   consent: ReturnType<typeof createDiscordConsentStorage>;
   current: (event: AdmittedInteraction) => Promise<DiscordConsentAuthority | null>;
@@ -55,18 +73,6 @@ export function createDiscordCommandService(deps: {
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
-  const url = new URL(deps.webBase);
-  if (
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    !(
-      url.protocol === 'https:' ||
-      (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
-    )
-  )
-    throw new Error('Invalid Discord consent origin');
   return async (
     event: AdmittedInteraction,
     fence: DiscordEffectClaim,
@@ -117,6 +123,8 @@ export function createDiscordCommandService(deps: {
         ],
       };
     }
+    const url = consentOrigin(deps.webBase);
+    if (!url) return { content: copy.unconfigured };
     const token = discordConsentReference(
       deps.key,
       'browser',
