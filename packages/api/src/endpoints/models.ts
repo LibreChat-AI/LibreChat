@@ -351,11 +351,15 @@ export async function fetchModels({
       }
     }
 
-    if (!baseURLIsUserProvided && process.env.OPENAI_ORGANIZATION && baseURL?.includes('openai')) {
+    const url = new URL(`${(baseURL ?? '').replace(/\/+$/, '')}${azure ? '' : '/models'}`);
+    if (
+      !baseURLIsUserProvided &&
+      process.env.OPENAI_ORGANIZATION &&
+      url.hostname.toLowerCase().includes('openai')
+    ) {
       options.headers['OpenAI-Organization'] = process.env.OPENAI_ORGANIZATION;
     }
 
-    const url = new URL(`${(baseURL ?? '').replace(/\/+$/, '')}${azure ? '' : '/models'}`);
     if (user && userIdQuery) {
       url.searchParams.append('user', user);
     }

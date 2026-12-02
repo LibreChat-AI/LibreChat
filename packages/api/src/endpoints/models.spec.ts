@@ -1458,6 +1458,7 @@ describe('getGoogleModels', () => {
   });
 
   it('appends discovered versioned Gemini chat models to the defaults', async () => {
+    process.env.OPENAI_ORGANIZATION = 'org-openai-only';
     mockedAxios.get.mockResolvedValueOnce(
       listing(
         'gemini-2.5-flash',
@@ -1487,6 +1488,7 @@ describe('getGoogleModels', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer test-google-key' }),
       }),
     );
+    expect(mockedAxios.get.mock.calls[0]?.[1]?.headers).not.toHaveProperty('OpenAI-Organization');
   });
 
   it('falls back to default models when discovery fails', async () => {
