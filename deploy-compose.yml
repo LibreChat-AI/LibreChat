@@ -120,6 +120,7 @@ services:
     restart: always
     volumes:
       - ./data-node:/data/db
+      - ./mongo-dumps:/backups
     command: mongod --noauth
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ping:1}).ok"]
