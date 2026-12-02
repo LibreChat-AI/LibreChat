@@ -181,7 +181,11 @@ export const github: GitHub = {
       ? { key: `github:repo:${occurrence.repo.id}`, label: occurrence.repo.name }
       : null,
   replyDestination: ({ item, thread }) => {
-    if (parseItemKey(item) == null || (thread != null && !isId(Number(thread)))) return;
+    const target = parseItemKey(item);
+    if (target == null || (thread != null && !isId(Number(thread)))) return;
+    if (target.kind === 'issue') {
+      return thread == null ? 'a comment on the GitHub issue that triggered this run' : undefined;
+    }
     return thread == null
       ? 'a comment on the GitHub pull request that triggered this run'
       : 'a reply in the GitHub pull request review thread that triggered this run';
