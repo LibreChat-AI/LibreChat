@@ -3,10 +3,9 @@ import { useStore, useSetAtom } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, dataService, isAssistantsEndpoint } from 'librechat-data-provider';
+import { QueryKeys, dataService, isRetiredEndpoint } from 'librechat-data-provider';
 import { sideChatAtom, sideChatBesideAtom, sideChatRequestAtom } from '@librechat/chat/react';
 import type { MouseEvent, MutableRefObject } from 'react';
-import type { TMessage } from 'librechat-data-provider';
 import {
   useDeleteConversationMutation,
   useArchiveConvoMutation,
@@ -106,12 +105,9 @@ function ConvoMenuController({
       if (!convoId) {
         return;
       }
-      const messages = queryClient.getQueryData<TMessage[]>([QueryKeys.messages, convoId]);
-      const thread_id = messages?.[messages.length - 1]?.thread_id;
-      const endpoint = messages?.[messages.length - 1]?.endpoint;
-      deleteMutation.mutate({ conversationId: convoId, thread_id, endpoint, source: 'button' });
+      deleteMutation.mutate({ conversationId: convoId, source: 'button' });
     },
-    [conversationId, deleteMutation, queryClient],
+    [conversationId, deleteMutation],
   );
 
   const archive = useCallback(
@@ -258,8 +254,11 @@ function ConvoMenuController({
             settle();
             return;
           }
-          /** Assistants conversations run over their own routes, which a side chat does not drive. */
-          if (conversation == null || isAssistantsEndpoint(conversation.endpoint)) {
+          if (
+            conversation == null ||
+            isRetiredEndpoint(conversation.endpoint) ||
+            isRetiredEndpoint(conversation.endpointType)
+          ) {
             settle();
             refuse(localize('com_ui_side_chat_unsupported'));
             return;

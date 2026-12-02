@@ -138,7 +138,7 @@ import {
 import { createShareMethods, type ShareMethods } from './share';
 /* Tier 1 — Simple CRUD */
 import { createActionMethods, type ActionMethods } from './action';
-import { createAssistantMethods, type AssistantMethods } from './assistant';
+import { createLegacyMethods, type LegacyMethods } from './legacy';
 import { createBannerMethods, type BannerMethods } from './banner';
 import { createToolCallMethods, type ToolCallMethods } from './toolCall';
 import { createCategoriesMethods, type CategoriesMethods } from './categories';
@@ -358,7 +358,7 @@ export type AllMethods = {
   AccessRoleMethods &
   PluginAuthMethods &
   ActionMethods &
-  AssistantMethods &
+  LegacyMethods &
   BannerMethods &
   ToolCallMethods &
   CategoriesMethods &
@@ -624,7 +624,7 @@ export function createMethods(
     ...createPluginAuthMethods(mongoose),
     /* Tier 1 */
     ...actionMethods,
-    ...createAssistantMethods(mongoose),
+    ...createLegacyMethods(mongoose),
     ...createBannerMethods(mongoose),
     ...createToolCallMethods(mongoose),
     ...createCategoriesMethods(mongoose),
@@ -703,7 +703,7 @@ export type {
   AccessRoleMethods,
   PluginAuthMethods,
   ActionMethods,
-  AssistantMethods,
+  LegacyMethods,
   BannerMethods,
   ToolCallMethods,
   CategoriesMethods,

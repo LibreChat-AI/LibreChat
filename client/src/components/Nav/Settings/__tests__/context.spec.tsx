@@ -144,3 +144,13 @@ describe('useSettingsContext session rail auto-open', () => {
     },
   );
 });
+
+it('offers Provider API keys when only the archive credential slot is configured', () => {
+  mockStartup = { archiveFileKeys: [{ name: 'assistants', userProvideURL: false }] };
+  try {
+    const { result } = renderHook(() => useSettingsContext(), { wrapper });
+    expect(result.current.hasUserProvidedEndpoints).toBe(true);
+  } finally {
+    mockStartup = undefined;
+  }
+});

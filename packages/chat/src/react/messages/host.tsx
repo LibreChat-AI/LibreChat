@@ -4,7 +4,6 @@ import type {
   AgentDisplay,
   TFile,
   TMessage,
-  Assistant,
   TAttachment,
   TConversation,
   SearchResultData,
@@ -168,7 +167,6 @@ export type MessageIconData = { endpoint?: string | null; isCreatedByUser?: bool
 /** The props the app's message icon renders from. */
 export type MessageIconProps = {
   iconData?: MessageIconData;
-  assistant?: Assistant;
   agent?: AgentDisplay;
 };
 
@@ -259,11 +257,6 @@ export interface MessagesHost {
     isStreaming: boolean,
   ) => TMessage[] | undefined;
 
-  /** The assistant a reply on an assistants endpoint came from, by endpoint and assistant id. */
-  useAssistant: (
-    endpoint: string | null | undefined,
-    model: string | null | undefined,
-  ) => Assistant | undefined;
   /**
    * Reads the second pane's conversation at call time, without subscribing to it, so a row does
    * not re-render when that conversation changes. `null` where there is no second pane.
@@ -370,7 +363,6 @@ const fallbackHost: MessagesHost = {
   useSeenSource: () => inertSeenSource,
   useIsCompactionCovered: () => false,
   useConversationMessages: () => undefined,
-  useAssistant: () => undefined,
   useGetAddedConvo: () => noAddedConvo,
   useStreamedAttachments: () => undefined,
   useMessageFeedback: () => noFeedback,

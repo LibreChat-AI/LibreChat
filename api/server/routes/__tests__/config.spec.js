@@ -1067,6 +1067,29 @@ describe('GET /api/config', () => {
       expect(response.body.langfusePromptManageAccess).toBe(false);
     });
 
+    it('advertises only user-provided archive key slots to signed-in users', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        ASSISTANTS_API_KEY: 'user_provided',
+        ASSISTANTS_BASE_URL: 'user_provided',
+        AZURE_ASSISTANTS_API_KEY: 'fixture-private-key',
+        AZURE_ASSISTANTS_BASE_URL: 'https://private-archive.example.test/openai',
+      });
+      mockGetAppConfig.mockResolvedValue(baseAppConfig);
+
+      const [guest, owner] = await Promise.all([
+        request(createApp(null)).get('/api/config'),
+        request(createApp(mockUser)).get('/api/config'),
+      ]).finally(() => env.restore());
+
+      expect(guest.status).toBe(200);
+      expect(guest.body).not.toHaveProperty('archiveFileKeys');
+      expect(owner.status).toBe(200);
+      expect(owner.body.archiveFileKeys).toEqual([{ name: 'assistants', userProvideURL: true }]);
+      expect(owner.text).not.toContain('fixture-private-key');
+      expect(owner.text).not.toContain('private-archive.example.test');
+    });
+
     it('should include post-login informational fields', async () => {
       process.env.ANALYTICS_GTM_ID = 'GTM-XYZ';
       process.env.CUSTOM_FOOTER = 'authenticated footer text';

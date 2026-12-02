@@ -115,8 +115,6 @@ function getExplicitEndpointAggregateLimit(
   const standardEndpoints = new Set(
     [
       EModelEndpoint.agents,
-      EModelEndpoint.assistants,
-      EModelEndpoint.azureAssistants,
       EModelEndpoint.openAI,
       EModelEndpoint.azureOpenAI,
       EModelEndpoint.anthropic,
@@ -159,8 +157,6 @@ function getExplicitEndpointFileLimit(
   const standardEndpoints = new Set(
     [
       EModelEndpoint.agents,
-      EModelEndpoint.assistants,
-      EModelEndpoint.azureAssistants,
       EModelEndpoint.openAI,
       EModelEndpoint.azureOpenAI,
       EModelEndpoint.anthropic,

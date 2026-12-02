@@ -997,7 +997,6 @@ export type PasteAsFileContext = {
   /** The user's `pasteLongTextAsFile` preference. */
   enabled: boolean;
   uploadsDisabled: boolean;
-  isAssistants: boolean;
   /** Names already attached to the composer, used to keep successive pastes distinct. */
   attachedFilenames: Set<string>;
   /** The file config the destination check reads has not arrived yet. */
@@ -1022,7 +1021,6 @@ export const nextPastedTextFilename = (taken: Set<string>): string => {
 
 export type PastedTextAttachment = {
   file: File;
-  /** Context for non-assistant attachments; assistants resolve their destination on upload. */
   toolResource?: EToolResources;
 };
 
@@ -1042,11 +1040,7 @@ export const resolvePastedTextFile = (
 
   const name = nextPastedTextFilename(ctx.attachedFilenames);
   const file = new File([text], name, { type: 'text/plain' });
-  if (ctx.isAssistants) {
-    return { file };
-  }
-
-  /** `context` is the only automatic non-assistant destination because retrieval-based routes
+  /** `context` is the only automatic destination because retrieval-based routes
    * can change what the model sees. Pasting text must never pop a destination picker.
    *
    * That check reads MIME lists that arrive with the file config, so declining while the config

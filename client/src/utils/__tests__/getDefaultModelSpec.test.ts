@@ -429,28 +429,6 @@ describe('getDefaultModelSpec', () => {
       expect(result).toBeUndefined();
     });
 
-    it('yields to a stored assistant when assistants is the only added endpoint', () => {
-      localStorage.setItem(
-        `${LocalStorageKeys.LAST_CONVO_SETUP}_0`,
-        JSON.stringify({
-          endpoint: EModelEndpoint.assistants,
-          assistant_id: 'asst_abc',
-          model: null,
-          spec: null,
-        }),
-      );
-
-      const result = getDefaultModelSpec(
-        createStartupConfig([otherSpec, softSpec], {
-          prioritize: false,
-          addedEndpoints: [EModelEndpoint.assistants],
-        }),
-        { [EModelEndpoint.assistants]: { order: 0 } } as TEndpointsConfig,
-      );
-
-      expect(result).toBeUndefined();
-    });
-
     it('applies the soft default over a stored ephemeral agent id in an agents-only allow-list', () => {
       persistAgentSelection(Constants.EPHEMERAL_AGENT_ID);
 

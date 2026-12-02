@@ -37,8 +37,6 @@ jest.mock('~/server/services/Config', () => ({
 jest.mock('~/server/services/Endpoints/agents', () => ({
   buildOptions: jest.fn((_req, endpoint, options) => ({ ...options, endpoint })),
 }));
-jest.mock('~/server/services/Endpoints/assistants', () => ({ buildOptions: jest.fn() }));
-jest.mock('~/server/services/Endpoints/azureAssistants', () => ({ buildOptions: jest.fn() }));
 
 let mockIdCounter = 0;
 jest.mock('uuid', () => {

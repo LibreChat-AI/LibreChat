@@ -8,7 +8,6 @@ describe('filterMentionEndpoints', () => {
     const result = filterMentionEndpoints({
       endpoints,
       includedEndpoints: new Set([EModelEndpoint.agents]),
-      includeAssistants: true,
       hasAgentAccess: true,
     });
 
@@ -19,7 +18,6 @@ describe('filterMentionEndpoints', () => {
     const result = filterMentionEndpoints({
       endpoints,
       includedEndpoints: new Set(),
-      includeAssistants: true,
       hasAgentAccess: true,
     });
 
@@ -30,21 +28,9 @@ describe('filterMentionEndpoints', () => {
     const result = filterMentionEndpoints({
       endpoints,
       includedEndpoints: new Set([EModelEndpoint.agents]),
-      includeAssistants: true,
       hasAgentAccess: false,
     });
 
     expect(result).toEqual([]);
-  });
-
-  it('excludes assistants when they are not included for the mention menu', () => {
-    const result = filterMentionEndpoints({
-      endpoints: [EModelEndpoint.assistants, EModelEndpoint.azureAssistants, EModelEndpoint.openAI],
-      includedEndpoints: new Set(),
-      includeAssistants: false,
-      hasAgentAccess: true,
-    });
-
-    expect(result).toEqual([EModelEndpoint.openAI]);
   });
 });

@@ -24,7 +24,6 @@ export * from './codeEnvironment';
 export * from './role';
 export * from './query';
 export * from './action';
-export * from './assistant';
 export * from './file';
 export * from './share';
 export * from './pluginAuth';

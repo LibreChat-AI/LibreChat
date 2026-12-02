@@ -353,26 +353,6 @@ describe('buildTurn', () => {
     });
     expect(response.content?.[0]).toHaveProperty('streamedIndex', 0);
   });
-
-  it('seeds an Assistants response with a text part and leaves submitting to the stream', () => {
-    const turn = buildTurn(
-      input({
-        conversation: conversation({
-          endpoint: EModelEndpoint.assistants,
-          assistant_id: 'asst-1',
-          agent_id: undefined,
-        }),
-        userKey: 'never',
-      }),
-    );
-
-    expect(turn.initialResponse.model).toBe('asst-1');
-    expect(turn.initialResponse.content).toEqual([
-      { type: ContentTypes.TEXT, [ContentTypes.TEXT]: { value: '' } },
-    ]);
-    expect(turn.submission.endpointOption.key).toBe('never');
-    expect(turn.startsSubmitting).toBe(false);
-  });
 });
 
 describe('createRegenerate', () => {

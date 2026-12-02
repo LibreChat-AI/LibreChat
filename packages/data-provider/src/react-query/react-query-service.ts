@@ -101,50 +101,13 @@ export const useUpdateMessageContentMutation = (
   );
 };
 
-/** Details from the previous credential cannot authorize a selected assistant while keys refresh. */
 async function invalidateUserKey(queryClient: QueryClient, name?: string): Promise<void> {
   const keyScope = name == null ? [QueryKeys.name] : [QueryKeys.name, name];
-  const assistantScope = name == null || s.isAssistantsEndpoint(name);
-  const detailKey = name == null ? [QueryKeys.assistant] : [QueryKeys.assistant, name];
-  const listKey = name == null ? [QueryKeys.assistants] : [QueryKeys.assistants, name];
-  if (assistantScope) {
-    void queryClient.cancelQueries(detailKey);
-    void queryClient.cancelQueries(listKey);
-    void queryClient.invalidateQueries(detailKey, { refetchType: 'none' });
-    void queryClient.invalidateQueries(listKey, { refetchType: 'none' });
-  }
   void queryClient.cancelQueries(keyScope);
   const keys = queryClient.invalidateQueries(keyScope);
   void queryClient.invalidateQueries([QueryKeys.models]);
   void queryClient.invalidateQueries([QueryKeys.tokenConfig]);
   await keys;
-  if (assistantScope) {
-    const endpoints = queryClient.getQueryData<t.TEndpointsConfig>([QueryKeys.endpoints]);
-    const credentialsReady = (endpoint: unknown): boolean => {
-      if (typeof endpoint !== 'string' || !endpoints?.[endpoint]) return false;
-      const config = endpoints[endpoint];
-      if (!config?.userProvide && !config?.userProvideURL) return true;
-      const key = queryClient.getQueryState<t.TCheckUserKeyResponse>([QueryKeys.name, endpoint]);
-      const expiry = key?.data?.expiresAt;
-      return (
-        key?.status === 'success' &&
-        !key.isInvalidated &&
-        !!expiry &&
-        (expiry === 'never' || new Date(expiry).getTime() > Date.now())
-      );
-    };
-    await queryClient.refetchQueries(
-      {
-        type: 'active',
-        predicate: (query) =>
-          (query.queryKey[0] === QueryKeys.assistant ||
-            query.queryKey[0] === QueryKeys.assistants) &&
-          (name == null || query.queryKey[1] === name) &&
-          credentialsReady(query.queryKey[1]),
-      },
-      { cancelRefetch: false },
-    );
-  }
 }
 
 export const useUpdateUserKeysMutation = (): UseMutationResult<
@@ -193,16 +156,7 @@ export const useRevokeUserKeyMutation = (name: string): UseMutationResult<unknow
   const mutation = useMutation<unknown, unknown, KeyRevocation>(
     (variables) => dataService.revokeUserKey(variables.name),
     {
-      onSuccess: (_data, variables) => {
-        const invalidated = invalidateUserKey(queryClient, variables.name);
-        if (s.isAssistantsEndpoint(variables.name)) {
-          queryClient.invalidateQueries([QueryKeys.assistantDocs]);
-          queryClient.invalidateQueries([QueryKeys.mcpTools]);
-          queryClient.invalidateQueries([QueryKeys.actions]);
-          queryClient.invalidateQueries([QueryKeys.tools]);
-        }
-        return invalidated;
-      },
+      onSuccess: (_data, variables) => invalidateUserKey(queryClient, variables.name),
     },
   );
   const { mutate: revoke, mutateAsync: revokeAsync } = mutation;
@@ -224,7 +178,6 @@ export const useRevokeAllUserKeysMutation = (): UseMutationResult<unknown> => {
   return useMutation(() => dataService.revokeAllUserKeys(), {
     onSuccess: () => {
       const invalidated = invalidateUserKey(queryClient);
-      queryClient.invalidateQueries([QueryKeys.assistantDocs]);
       queryClient.invalidateQueries([QueryKeys.mcpTools]);
       queryClient.invalidateQueries([QueryKeys.actions]);
       queryClient.invalidateQueries([QueryKeys.tools]);

@@ -10,7 +10,7 @@ export type ContentPart<T extends ContentTypes = ContentTypes> = Extract<
 type ToolCallPart = ContentPart<ContentTypes.TOOL_CALL>;
 type ToolCallValue = ToolCallPart[ContentTypes.TOOL_CALL];
 
-/** A tool call an agent made, as opposed to the Assistants code, retrieval and function shapes. */
+/** A tool call an agent made, as opposed to historical code, retrieval and function shapes. */
 export type AgentToolCall = Extract<ToolCallValue, { args?: unknown }>;
 
 /** What a part renderer receives. */
@@ -50,7 +50,7 @@ export type ToolRenderer = (props: ToolRenderProps) => ReactNode;
 export type PartRenderers = {
   /** Claims a part before it is routed by type, or returns `undefined` to let it through. */
   claim?: PartRenderer;
-  /** Parts by content type. A tool call reaches its entry only in the Assistants shapes. */
+  /** Parts by content type. A tool call reaches its entry only in historical tool shapes. */
   parts: { [T in ContentTypes]?: PartRenderer<ContentPart<T>> };
   /** Agent tool calls by tool name. */
   tools: Record<string, ToolRenderer>;

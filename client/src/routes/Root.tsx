@@ -12,17 +12,8 @@ import {
   useSearchEnabled,
   useCatalogWarmup,
   useMessagesRetention,
-  useAssistantsMap,
   useUnseenConversations,
 } from '~/hooks';
-import {
-  PromptGroupsProvider,
-  AssistantsMapContext,
-  AgentsMapContext,
-  SetConvoProvider,
-  FileMapContext,
-  MCPAppsPolicyProvider,
-} from '~/Providers';
 import {
   UnifiedSidebar,
   MOBILE_DRAWER_WIDTH_VAR,
@@ -33,6 +24,13 @@ import {
   CodeHighlightThrottleContext,
   normalizeCodeHighlightThrottleMs,
 } from '~/components/Chat/Messages/Content/Parts/useLazyHighlight';
+import {
+  PromptGroupsProvider,
+  AgentsMapContext,
+  SetConvoProvider,
+  FileMapContext,
+  MCPAppsPolicyProvider,
+} from '~/Providers';
 import { ComposerHostProvider, appComposerHost } from '~/Providers/ComposerHostContext';
 import { StreamHostProvider, appStreamHost } from '~/Providers/StreamHostContext';
 import KeyboardShortcutsDialog from '~/components/Nav/KeyboardShortcutsDialog';
@@ -139,7 +137,6 @@ function RootLayout() {
 
   useHealthCheck(isAuthenticated);
 
-  const assistantsMap = useAssistantsMap({ isAuthenticated });
   const agentsMap = useAgentsMap({ isAuthenticated });
   const fileMap = useFileMap({ isAuthenticated });
 
@@ -184,89 +181,84 @@ function RootLayout() {
     <CodeHighlightThrottleContext.Provider value={highlightThrottleMs}>
       <SetConvoProvider>
         <FileMapContext.Provider value={fileMap}>
-          <AssistantsMapContext.Provider value={assistantsMap}>
-            <AgentsMapContext.Provider value={agentsMap}>
-              <PromptGroupsProvider>
-                <Banner onHeightChange={setBannerHeight} />
-                <div className="flex" style={{ height: `calc(100dvh - ${bannerHeight}px)` }}>
+          <AgentsMapContext.Provider value={agentsMap}>
+            <PromptGroupsProvider>
+              <Banner onHeightChange={setBannerHeight} />
+              <div className="flex" style={{ height: `calc(100dvh - ${bannerHeight}px)` }}>
+                <div
+                  className="relative z-0 flex h-full w-full overflow-hidden"
+                  /** Drawer width also defines the uncovered dismiss strip. */
+                  style={
+                    {
+                      [MOBILE_DRAWER_WIDTH_VAR]: drawerStrip
+                        ? MOBILE_DRAWER_STRIP_WIDTH
+                        : MOBILE_DRAWER_FULL_WIDTH,
+                    } as React.CSSProperties
+                  }
+                >
+                  {/* The drawer stops being painted once it is closed and
+                      settled, so it needs the same travel window the scrim and
+                      the pane's `inert` read. */}
+                  <UnifiedSidebar isSliding={isSliding} switchToHistory={newChatSwitchToHistory} />
                   <div
-                    className="relative z-0 flex h-full w-full overflow-hidden"
-                    /** Drawer width also defines the uncovered dismiss strip. */
-                    style={
-                      {
-                        [MOBILE_DRAWER_WIDTH_VAR]: drawerStrip
-                          ? MOBILE_DRAWER_STRIP_WIDTH
-                          : MOBILE_DRAWER_FULL_WIDTH,
-                      } as React.CSSProperties
-                    }
+                    ref={paneRef}
+                    data-testid="app-pane"
+                    /** Focus target of last resort when the drawer closes on a
+                     *  route that renders no opener. Not in the tab order. */
+                    tabIndex={-1}
+                    className="relative isolate flex h-full max-w-full flex-1 flex-col overflow-hidden focus:outline-hidden"
+                    /** Keep the live conversation out of the drawer's compositor animation. */
+                    /** Recoil's flip is deferred past the opening frames and
+                     *  the closing transition outlives it at the other end, so
+                     *  `isSliding` covers the travel `sidebarExpanded` brackets
+                     *  too late and drops too early. */
+                    inert={isSmallScreen && (sidebarExpanded || isSliding) ? '' : undefined}
                   >
-                    {/* The drawer stops being painted once it is closed and
-                        settled, so it needs the same travel window the scrim and
-                        the pane's `inert` read. */}
-                    <UnifiedSidebar
-                      isSliding={isSliding}
-                      switchToHistory={newChatSwitchToHistory}
-                    />
-                    <div
-                      ref={paneRef}
-                      data-testid="app-pane"
-                      /** Focus target of last resort when the drawer closes on a
-                       *  route that renders no opener. Not in the tab order. */
-                      tabIndex={-1}
-                      className="relative isolate flex h-full max-w-full flex-1 flex-col overflow-hidden focus:outline-hidden"
-                      /** Keep the live conversation out of the drawer's compositor animation. */
-                      /** Recoil's flip is deferred past the opening frames and
-                       *  the closing transition outlives it at the other end, so
-                       *  `isSliding` covers the travel `sidebarExpanded` brackets
-                       *  too late and drops too early. */
-                      inert={isSmallScreen && (sidebarExpanded || isSliding) ? '' : undefined}
+                    <MCPAppsPolicyProvider
+                      startupConfig={config}
+                      ready={isConfigReady && configError == null}
+                      userId={user?.id}
                     >
-                      <MCPAppsPolicyProvider
-                        startupConfig={config}
-                        ready={isConfigReady && configError == null}
-                        userId={user?.id}
-                      >
-                        <Outlet />
-                      </MCPAppsPolicyProvider>
-                    </div>
-                    {/* Without the strip the scrim exists only for the travel:
-                      through a close that began while the strip was still on
-                      (disabling it unmounts the scrim at once, but the drawer
-                      needs the whole transition to widen), and through an open
-                      the deferred flip has not committed yet. Once expanded
-                      lands, a full-width drawer covers it, so keeping it
-                      mounted would only expose a duplicate dismiss control. */}
-                    {isSmallScreen && (drawerStrip || (isSliding && !sidebarExpanded)) && (
-                      <MobileDrawerScrim
-                        expanded={sidebarExpanded}
-                        isSliding={isSliding}
-                        prefersReducedMotion={prefersReducedMotion}
-                        onClick={onScrimClick}
-                      />
-                    )}
+                      <Outlet />
+                    </MCPAppsPolicyProvider>
                   </div>
+                  {/* Without the strip the scrim exists only for the travel:
+                    through a close that began while the strip was still on
+                    (disabling it unmounts the scrim at once, but the drawer
+                    needs the whole transition to widen), and through an open
+                    the deferred flip has not committed yet. Once expanded
+                    lands, a full-width drawer covers it, so keeping it
+                    mounted would only expose a duplicate dismiss control. */}
+                  {isSmallScreen && (drawerStrip || (isSliding && !sidebarExpanded)) && (
+                    <MobileDrawerScrim
+                      expanded={sidebarExpanded}
+                      isSliding={isSliding}
+                      prefersReducedMotion={prefersReducedMotion}
+                      onClick={onScrimClick}
+                    />
+                  )}
                 </div>
-              </PromptGroupsProvider>
-              <Settings />
-              <KeyboardShortcutsProvider />
-              <ReplyNotifications />
-              <MessagesRetention />
-              <AnalyticsConsent
-                gtmId={config?.analyticsGtmId}
-                consentRequired={config?.interface?.analyticsConsent !== false}
-              />
-            </AgentsMapContext.Provider>
-            {config?.interface?.termsOfService?.modalAcceptance === true && (
-              <TermsAndConditionsModal
-                open={showTerms}
-                onOpenChange={setShowTerms}
-                onAccept={handleAcceptTerms}
-                onDecline={handleDeclineTerms}
-                title={config.interface.termsOfService.modalTitle}
-                modalContent={config.interface.termsOfService.modalContent}
-              />
-            )}
-          </AssistantsMapContext.Provider>
+              </div>
+            </PromptGroupsProvider>
+            <Settings />
+            <KeyboardShortcutsProvider />
+            <ReplyNotifications />
+            <MessagesRetention />
+            <AnalyticsConsent
+              gtmId={config?.analyticsGtmId}
+              consentRequired={config?.interface?.analyticsConsent !== false}
+            />
+          </AgentsMapContext.Provider>
+          {config?.interface?.termsOfService?.modalAcceptance === true && (
+            <TermsAndConditionsModal
+              open={showTerms}
+              onOpenChange={setShowTerms}
+              onAccept={handleAcceptTerms}
+              onDecline={handleDeclineTerms}
+              title={config.interface.termsOfService.modalTitle}
+              modalContent={config.interface.termsOfService.modalContent}
+            />
+          )}
         </FileMapContext.Provider>
       </SetConvoProvider>
     </CodeHighlightThrottleContext.Provider>

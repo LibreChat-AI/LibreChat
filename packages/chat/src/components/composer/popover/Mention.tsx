@@ -17,17 +17,15 @@ export interface MentionPopoverProps {
   isLoading: boolean;
   /** Options listed after picking the Agents endpoint. */
   agentsList?: CommandOption[] | null;
-  /** Options listed after picking an Assistants endpoint, by endpoint. */
-  assistantListMap: Partial<Record<string, CommandOption[] | undefined>>;
   /** Model names by endpoint, listed after picking any other endpoint. */
   modelsConfig?: Record<string, string[]> | null;
-  /** A final pick: a model, preset, spec, agent or assistant. */
+  /** A final pick: a model, preset, spec or agent. */
   onSelectMention: (option: CommandOption) => void;
   /** Hides the popover. */
   onClose: () => void;
 }
 
-/** The `@` (and `+`) popover: endpoints drill into their agents, assistants or models, and any
+/** The `@` (and `+`) popover: endpoints drill into their agents or models, and any
  *  other pick switches the conversation through `onSelectMention`. */
 export default function MentionPopover({
   textAreaRef,
@@ -36,7 +34,6 @@ export default function MentionPopover({
   options,
   isLoading,
   agentsList,
-  assistantListMap,
   modelsConfig,
   onSelectMention,
   onClose,
@@ -78,12 +75,6 @@ export default function MentionPopover({
     }
     if (mention.value === EModelEndpoint.agents) {
       return agentsList ?? [];
-    }
-    if (
-      mention.value === EModelEndpoint.assistants ||
-      mention.value === EModelEndpoint.azureAssistants
-    ) {
-      return assistantListMap[mention.value] ?? [];
     }
     return (modelsConfig?.[mention.value] ?? []).map((model) => ({
       value: mention.value,

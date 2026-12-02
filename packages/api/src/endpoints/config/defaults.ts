@@ -91,8 +91,6 @@ export async function loadDefaultEndpointModels(
       }),
     [EModelEndpoint.azureOpenAI]: () =>
       loaders.getOpenAIModels({ user: req.user?.id, azure: true, ...strict }),
-    [EModelEndpoint.assistants]: () => loaders.getOpenAIModels({ assistants: true, ...strict }),
-    [EModelEndpoint.azureAssistants]: () => loaders.getOpenAIModels({ azure: true, ...strict }),
     [EModelEndpoint.google]: () => loaders.getGoogleModels(),
     [EModelEndpoint.bedrock]: () => loaders.getBedrockModels(),
   };

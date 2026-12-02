@@ -121,14 +121,6 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
       modelsConfig[EModelEndpoint.azureOpenAI] = modelNames;
     }
 
-    if (
-      azureConfig?.assistants &&
-      azureConfig.assistantModels &&
-      (requestedEndpoint == null || requestedEndpoint === EModelEndpoint.azureAssistants)
-    ) {
-      modelsConfig[EModelEndpoint.azureAssistants] = azureConfig.assistantModels;
-    }
-
     for (const endpoint of CONFIGURED_MODEL_LIST_ENDPOINTS) {
       if (requestedEndpoint != null && requestedEndpoint !== endpoint) {
         continue;

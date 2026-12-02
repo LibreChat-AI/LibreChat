@@ -730,7 +730,7 @@ describe('useSteering', () => {
       expect(
         setup({
           conversation: {
-            endpoint: EModelEndpoint.assistants,
+            endpoint: 'assistants',
           } as TConversation,
         }).result.current.duringRunActive,
       ).toBe(false);

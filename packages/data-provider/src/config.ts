@@ -24,6 +24,16 @@ import {
   MAX_PII_PATTERN_LENGTH,
 } from './filters';
 import {
+  EModelEndpoint,
+  eModelEndpointSchema,
+  isRetiredEndpoint,
+  omitRetiredEndpointKeys,
+  isAgentsEndpoint,
+  eReasoningEffortSchema,
+  eReasoningParameterFormatSchema,
+  eReasoningResponseKeySchema,
+} from './schemas';
+import {
   REFILL_INTERVAL_UNITS,
   BALANCE_DISPLAY_MODES,
   BALANCE_REFILL_MODES,
@@ -31,14 +41,6 @@ import {
   DEFAULT_BALANCE_RESERVATION_TTL_MS,
   parseRefillAnchor,
 } from './balance';
-import {
-  EModelEndpoint,
-  eModelEndpointSchema,
-  isAgentsEndpoint,
-  eReasoningEffortSchema,
-  eReasoningParameterFormatSchema,
-  eReasoningResponseKeySchema,
-} from './schemas';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
@@ -225,29 +227,6 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'mcpSettings.catalogRecovery.authorizationFenceRetryBatchSize': 'startup',
   cache: 'unused',
 };
-
-export const defaultRetrievalModels = [
-  'gpt-4o',
-  'o1-preview-2024-09-12',
-  'o1-preview',
-  'o1-mini-2024-09-12',
-  'o1-mini',
-  'o3-mini',
-  'chatgpt-4o-latest',
-  'gpt-4o-2024-05-13',
-  'gpt-4o-2024-08-06',
-  'gpt-4o-mini',
-  'gpt-4o-mini-2024-07-18',
-  'gpt-4-turbo-preview',
-  'gpt-3.5-turbo-0125',
-  'gpt-4-0125-preview',
-  'gpt-4-1106-preview',
-  'gpt-3.5-turbo-1106',
-  'gpt-3.5-turbo-0125',
-  'gpt-4-turbo',
-  'gpt-4-0125',
-  'gpt-4-1106',
-];
 
 export const excludedKeys = new Set([
   'conversationId',
@@ -812,7 +791,6 @@ export const modelConfigSchema = z
   .object({
     deploymentName: z.string().optional(),
     version: z.string().optional(),
-    assistants: z.boolean().optional(),
     /**
      * The `reasoning_effort` values this deployment accepts. A deployment name does not identify
      * its model, so the composer offers an effort control only for a deployment declaring these.
@@ -855,7 +833,6 @@ export const azureBaseSchema = z.object({
   serverless: z.boolean().optional(),
   instanceName: z.string().optional(),
   deploymentName: z.string().optional(),
-  assistants: z.boolean().optional(),
   addParams: addParamsSchema.optional(),
   dropParams: z.array(z.string()).optional(),
   version: z.string().optional(),
@@ -898,8 +875,6 @@ export type TAzureGroupMap = Record<
 export type TValidatedAzureConfig = {
   modelNames: string[];
   groupMap: TAzureGroupMap;
-  assistantModels?: string[];
-  assistantGroups?: string[];
   modelGroupMap: TAzureModelGroupMap;
 };
 
@@ -907,14 +882,6 @@ export type TAzureConfigValidationResult = TValidatedAzureConfig & {
   isValid: boolean;
   errors: (ZodError | string)[];
 };
-
-export enum Capabilities {
-  code_interpreter = 'code_interpreter',
-  image_vision = 'image_vision',
-  retrieval = 'retrieval',
-  actions = 'actions',
-  tools = 'tools',
-}
 
 export enum AgentCapabilities {
   hide_sequential_outputs = 'hide_sequential_outputs',
@@ -941,17 +908,12 @@ export enum AgentCapabilities {
   tool_intents = 'tool_intents',
 }
 
-export const defaultAssistantsVersion = {
-  [EModelEndpoint.assistants]: 2,
-  [EModelEndpoint.azureAssistants]: 1,
-};
-
 export const baseEndpointSchema = z.object({
   /**
    * Milliseconds between visible streamed chunks. Agents SDK-backed
    * providers (openAI, custom, anthropic, google, bedrock, agents) smooth
    * adaptively at 25ms by default; set to override the cadence, 0 to
-   * disable smoothing. Legacy Assistants and Ollama paths instead sleep
+   * disable smoothing. The Ollama path instead sleeps
    * this long per provider chunk (default 1ms), with no adaptive smoothing.
    */
   streamRate: z.number().min(0).optional(),
@@ -1058,47 +1020,6 @@ export const bedrockEndpointSchema = baseEndpointSchema.merge(
     inferenceProfiles: z.record(z.string(), z.string()).optional(),
   }),
 );
-
-export const assistantEndpointSchema = baseEndpointSchema.merge(
-  z.object({
-    /* assistants specific */
-    disableBuilder: z.boolean().optional(),
-    pollIntervalMs: z.number().optional(),
-    timeoutMs: z.number().optional(),
-    version: z.union([z.string(), z.number()]).default(2),
-    supportedIds: z.array(z.string()).min(1).optional(),
-    excludedIds: z.array(z.string()).min(1).optional(),
-    privateAssistants: z.boolean().optional(),
-    retrievalModels: z.array(z.string()).min(1).optional().default(defaultRetrievalModels),
-    capabilities: z
-      .array(z.nativeEnum(Capabilities))
-      .optional()
-      .default([
-        Capabilities.code_interpreter,
-        Capabilities.image_vision,
-        Capabilities.retrieval,
-        Capabilities.actions,
-        Capabilities.tools,
-      ]),
-    /* general */
-    apiKey: z.string().optional(),
-    /** Masked preview of the API key, stored at write time so admin
-     * reads can show which key is configured without returning the secret.
-     * Shared by both `endpoints.assistants` and `endpoints.azureAssistants`,
-     * which both use this schema. */
-    apiKeyPreview: z.string().optional(),
-    models: z
-      .object({
-        default: z.array(modelItemSchema).min(1),
-        fetch: z.boolean().optional(),
-        userIdQuery: z.boolean().optional(),
-      })
-      .optional(),
-    headers: z.record(z.string(), z.string()).optional(),
-  }),
-);
-
-export type TAssistantEndpoint = z.infer<typeof assistantEndpointSchema>;
 
 export const defaultAgentCapabilities = [
   // Commented as requires latest Code Interpreter API
@@ -2976,11 +2897,14 @@ export const paramDefinitionSchema = z.object({
 
 export const endpointSchema = baseEndpointSchema.merge(
   z.object({
-    name: z.string().refine((value) => !eModelEndpointSchema.safeParse(value).success, {
-      message: `Value cannot be one of the default endpoint (EModelEndpoint) values: ${Object.values(
-        EModelEndpoint,
-      ).join(', ')}`,
-    }),
+    name: z
+      .string()
+      .refine((value) => !eModelEndpointSchema.safeParse(value).success, {
+        message: `Value cannot be one of the default endpoint (EModelEndpoint) values: ${Object.values(
+          EModelEndpoint,
+        ).join(', ')}`,
+      })
+      .refine((value) => !isRetiredEndpoint(value), 'Reserved retired endpoint name'),
     /** Limit this YAML custom endpoint to one tenant. Omit for deployment-wide endpoints. */
     tenantId: tenantIdSchema.optional(),
     apiKey: z.string(),
@@ -3065,7 +2989,6 @@ export type TEndpoint = z.infer<typeof endpointSchema>;
 export const azureEndpointSchema = z
   .object({
     groups: azureGroupConfigsSchema,
-    assistants: z.boolean().optional(),
   })
   .and(
     /**
@@ -3845,7 +3768,7 @@ export const interfaceSchema = z
       .optional(),
     termsOfService: termsOfServiceSchema.optional(),
     customWelcome: z.string().optional(),
-    /** What heads the welcome screen when an agent, assistant or branded spec is
+    /** What heads the welcome screen when an agent or branded spec is
      *  selected: its name (`entity`), or the time-of-day greeting with the user's
      *  name (`greeting`) for deployments whose header selector already names it.
      *  Greeting mode also drops the agent or endpoint icon beside the heading. */
@@ -3858,7 +3781,7 @@ export const interfaceSchema = z
      *  than the agent, model spec or model the header's model selector already shows
      *  (`whenDifferent`), which drops the avatar and name row from that author's responses. */
     messageAuthor: z.enum(['always', 'whenDifferent']).optional(),
-    /** Shows the endpoint, agent or assistant icon on each row of the sidebar chat history. Set to
+    /** Shows the endpoint or agent icon on each row of the sidebar chat history. Set to
      *  false for a deployment where every chat uses the same one and the icon only adds noise. A
      *  running or unread status still shows on the row. */
     conversationIcons: z.boolean().optional(),
@@ -4170,7 +4093,7 @@ export const interfaceSchema = z
      *  released at the next conversation switch. */
     historyCacheRecent: z.number().int().min(0).max(20).default(DEFAULT_HISTORY_CACHE_RECENT),
     /** Aggregate estimated payload budget for histories kept during the grace period.
-     *  Oversized histories reload on return; observed, running and Assistants histories stay.
+     *  Oversized histories reload on return; observed and running histories stay.
      *  Zero disables the inactive-history grace. This is not a browser heap limit. */
     historyCacheMaxBytes: z
       .number()
@@ -4512,7 +4435,14 @@ export function supportsConversationTitleOwnership(config?: {
   );
 }
 
+/** A credential slot used only by the archived Files adapter, never by generation. */
+export type ArchiveFileKey = {
+  name: 'assistants' | 'azureAssistants';
+  userProvideURL: boolean;
+};
+
 export type TStartupConfig = {
+  archiveFileKeys?: ArchiveFileKey[];
   conversationTitleOwnershipVersion?: typeof CONVERSATION_TITLE_OWNERSHIP_VERSION;
   appTitle: string;
   socialLogins?: string[];
@@ -5423,6 +5353,38 @@ export const displayNameSchema = z
   .max(80)
   .regex(/^[\p{L}\p{M}\p{N}\p{Zs}.'’ʼ-]+$/u);
 
+const endpointsSchema = z
+  .object({
+    allowedAddresses: allowedAddressesSchema,
+    /**
+     * Milliseconds the admin config catalog (`GET /api/admin/config/catalog`) reuses a scope's
+     * model lists while its endpoint config is unchanged, up to one hour; `0` resolves them on
+     * every read, where a fetched list may still come from the two-minute model-list cache.
+     * Only librechat.yaml sets it. Omission keeps `DEFAULT_CATALOG_MODELS_TTL_MS` (two minutes).
+     */
+    catalogModelsTtlMs: z.number().int().min(0).max(3_600_000).optional(),
+    /**
+     * Defaults applied to every endpoint. Omit-based, so options added to
+     * `baseEndpointSchema` are inherited here automatically — no list to
+     * maintain (contrast `azureEndpointSchema`, which enumerates via
+     * `.pick()`). Resolution order at read sites is `all` > the named
+     * endpoint > a custom endpoint's own config.
+     */
+    all: baseEndpointSchema.omit({ baseURL: true }).optional(),
+    [EModelEndpoint.openAI]: modelListEndpointSchema.optional(),
+    [EModelEndpoint.google]: googleEndpointSchema.optional(),
+    [EModelEndpoint.anthropic]: anthropicEndpointSchema.optional(),
+    [EModelEndpoint.azureOpenAI]: azureEndpointSchema.optional(),
+    [EModelEndpoint.agents]: agentsEndpointSchema.unwrap().optional(),
+    [EModelEndpoint.custom]: customEndpointsSchema.optional(),
+    [EModelEndpoint.bedrock]: bedrockEndpointSchema.optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one `endpoints` field must be provided.',
+  })
+  .optional();
+
 export const configSchema = z.object({
   persistence: persistenceConfigSchema,
   version: z.string(),
@@ -5736,39 +5698,13 @@ export const configSchema = z.object({
   filters: filtersConfigSchema.optional(),
   outputProtection: outputProtectionSchema.optional(),
   messageFilter: messageFilterSchema.optional(),
-  endpoints: z
-    .object({
-      allowedAddresses: allowedAddressesSchema,
-      /**
-       * Milliseconds the admin config catalog (`GET /api/admin/config/catalog`) reuses a scope's
-       * model lists while its endpoint config is unchanged, up to one hour; `0` resolves them on
-       * every read, where a fetched list may still come from the two-minute model-list cache.
-       * Only librechat.yaml sets it. Omission keeps `DEFAULT_CATALOG_MODELS_TTL_MS` (two minutes).
-       */
-      catalogModelsTtlMs: z.number().int().min(0).max(3_600_000).optional(),
-      /**
-       * Defaults applied to every endpoint. Omit-based, so options added to
-       * `baseEndpointSchema` are inherited here automatically — no list to
-       * maintain (contrast `azureEndpointSchema`, which enumerates via
-       * `.pick()`). Resolution order at read sites is `all` > the named
-       * endpoint > a custom endpoint's own config.
-       */
-      all: baseEndpointSchema.omit({ baseURL: true }).optional(),
-      [EModelEndpoint.openAI]: modelListEndpointSchema.optional(),
-      [EModelEndpoint.google]: googleEndpointSchema.optional(),
-      [EModelEndpoint.anthropic]: anthropicEndpointSchema.optional(),
-      [EModelEndpoint.azureOpenAI]: azureEndpointSchema.optional(),
-      [EModelEndpoint.azureAssistants]: assistantEndpointSchema.optional(),
-      [EModelEndpoint.assistants]: assistantEndpointSchema.optional(),
-      [EModelEndpoint.agents]: agentsEndpointSchema.unwrap().optional(),
-      [EModelEndpoint.custom]: customEndpointsSchema.optional(),
-      [EModelEndpoint.bedrock]: bedrockEndpointSchema.optional(),
-    })
-    .strict()
-    .refine((data) => Object.keys(data).length > 0, {
-      message: 'At least one `endpoints` field must be provided.',
-    })
-    .optional(),
+  endpoints: z.preprocess((input) => {
+    const endpoints = omitRetiredEndpointKeys(input);
+    /** Unlike an explicitly empty object, a retired-only section is ignored. */
+    return endpoints !== input && Object.keys(endpoints as object).length === 0
+      ? undefined
+      : endpoints;
+  }, endpointsSchema),
   /** Serve the OpenAPI spec and docs for the public Agents API. Off by default. */
   openapi: z
     .object({
@@ -5848,8 +5784,6 @@ export enum FetchTokenConfig {
 
 export const defaultEndpoints: EModelEndpoint[] = [
   EModelEndpoint.openAI,
-  EModelEndpoint.assistants,
-  EModelEndpoint.azureAssistants,
   EModelEndpoint.azureOpenAI,
   EModelEndpoint.agents,
   EModelEndpoint.google,
@@ -5860,9 +5794,7 @@ export const defaultEndpoints: EModelEndpoint[] = [
 
 export const alternateName = {
   [EModelEndpoint.openAI]: 'OpenAI',
-  [EModelEndpoint.assistants]: 'Assistants',
   [EModelEndpoint.agents]: 'My Agents',
-  [EModelEndpoint.azureAssistants]: 'Azure Assistants',
   [EModelEndpoint.azureOpenAI]: 'Azure OpenAI',
   [EModelEndpoint.google]: 'Google',
   [EModelEndpoint.anthropic]: 'Anthropic',
@@ -5877,16 +5809,8 @@ export const alternateName = {
   [KnownEndpoints.helicone]: 'Helicone',
 };
 
-/**
- * Models the Assistants endpoints cannot run. GPT-6 Astra serves tool calls only
- * from the Responses API, and the Assistants surface does not route through
- * `getOpenAILLMConfig`, so listing it there would offer a configuration the
- * provider rejects. Kept out of `sharedOpenAIModels`, which both Assistants
- * catalogs consume.
- */
 const responsesOnlyOpenAIModels = ['gpt-6-astra'];
-/** Tool calls with Sol/Luna/Terra require Responses. Do not offer
- * these on Assistants, which cannot use the native request-routing path. */
+/** Tool calls with Sol, Luna and Terra require the Responses API. */
 const responsesReasoningOpenAIModels = [
   'gpt-6.2-sol',
   'gpt-6.1-sol',
@@ -6009,8 +5933,6 @@ export const bedrockModels = [
 ];
 
 export const defaultModels = {
-  [EModelEndpoint.azureAssistants]: sharedOpenAIModels,
-  [EModelEndpoint.assistants]: [...sharedOpenAIModels, 'chatgpt-4o-latest'],
   // TODO: Add agent models (agentsModels)
   [EModelEndpoint.agents]: [
     ...responsesOnlyOpenAIModels,
@@ -6056,10 +5978,6 @@ export const defaultModels = {
   [EModelEndpoint.bedrock]: bedrockModels,
 };
 
-const fitlerAssistantModels = (str: string) => {
-  return /gpt-4|gpt-3\\.5/i.test(str) && !/vision|instruct/i.test(str);
-};
-
 const openAIModels = defaultModels[EModelEndpoint.openAI];
 
 /**
@@ -6075,7 +5993,6 @@ const nonResponsesOnlyOpenAIModels = openAIModels.filter(
 export const initialModelsConfig: TModelsConfig = {
   initial: [],
   [EModelEndpoint.openAI]: openAIModels,
-  [EModelEndpoint.assistants]: openAIModels.filter(fitlerAssistantModels),
   [EModelEndpoint.agents]: openAIModels, // TODO: Add agent models (agentsModels)
   [EModelEndpoint.azureOpenAI]: nonResponsesOnlyOpenAIModels,
   [EModelEndpoint.google]: defaultModels[EModelEndpoint.google],
@@ -6084,8 +6001,6 @@ export const initialModelsConfig: TModelsConfig = {
 };
 
 export const EndpointURLs = {
-  [EModelEndpoint.assistants]: `${apiBaseUrl()}/api/assistants/v2/chat`,
-  [EModelEndpoint.azureAssistants]: `${apiBaseUrl()}/api/assistants/v1/chat`,
   [EModelEndpoint.agents]: `${apiBaseUrl()}/api/${EModelEndpoint.agents}/chat`,
 } as const;
 
@@ -6103,9 +6018,7 @@ export const supportsBalanceCheck = {
   [EModelEndpoint.custom]: true,
   [EModelEndpoint.openAI]: true,
   [EModelEndpoint.anthropic]: true,
-  [EModelEndpoint.assistants]: true,
   [EModelEndpoint.agents]: true,
-  [EModelEndpoint.azureAssistants]: true,
   [EModelEndpoint.azureOpenAI]: true,
   [EModelEndpoint.bedrock]: true,
   [EModelEndpoint.google]: true,
@@ -6243,10 +6156,7 @@ export enum CacheKeys {
    * Key for the bans cache.
    */
   BANS = 'BANS',
-  /**
-   * Key for the encoded domains cache.
-   * Used by Azure OpenAI Assistants.
-   */
+  /** Encoded domains for Agent Actions. */
   ENCODED_DOMAINS = 'ENCODED_DOMAINS',
   /**
    * Key for the cached audio run Ids.
@@ -6688,7 +6598,7 @@ export enum Constants {
   PENDING_CONVO = 'PENDING',
   /** Standard value for the conversationId used for search queries */
   SEARCH = 'search',
-  /** Fixed, encoded domain length for Azure OpenAI Assistants Function name parsing. */
+  /** Fixed length for encoded action domains. */
   ENCODED_DOMAIN_LENGTH = 10,
   /** Identifier for using current_model in multi-model requests. */
   CURRENT_MODEL = 'current_model',
@@ -6704,7 +6614,7 @@ export enum Constants {
   DEFAULT_STREAM_RATE = 1,
   /** Saved Tag */
   SAVED_TAG = 'Saved',
-  /** Max number of Conversation starters for Agents/Assistants */
+  /** Maximum number of Agent conversation starters. */
   MAX_CONVO_STARTERS = 4,
   /** Delimiter for MCP tools */
   mcp_delimiter = '_mcp_',
@@ -7060,8 +6970,6 @@ export enum LocalStorageKeys {
   LAST_SPEC = 'lastSelectedSpec',
   /** Key for temporary files to delete */
   FILES_TO_DELETE = 'filesToDelete',
-  /** Prefix key for the last selected assistant ID by index */
-  ASST_ID_PREFIX = 'assistant_id__',
   /** Prefix key for the last selected agent ID by index */
   AGENT_ID_PREFIX = 'agent_id__',
   /** Key for the last selected fork setting */

@@ -446,8 +446,8 @@ const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps):
   );
 };
 
-/** The Assistants tool call shapes: code interpreter, retrieval, and function calls. */
-const renderAssistantsToolCall: PartRenderers['parts'][ContentTypes.TOOL_CALL] = ({
+/** Historical tool call shapes: code interpreter, retrieval, and function calls. */
+const renderHistoricalToolCall: PartRenderers['parts'][ContentTypes.TOOL_CALL] = ({
   part,
   attachments,
   isSubmitting,
@@ -673,7 +673,7 @@ const build = (): PartRenderers => ({
         </div>
       );
     },
-    [ContentTypes.TOOL_CALL]: renderAssistantsToolCall,
+    [ContentTypes.TOOL_CALL]: renderHistoricalToolCall,
     [ContentTypes.IMAGE_FILE]: ({ part, isCreatedByUser }) => {
       const imageFile = part[ContentTypes.IMAGE_FILE];
       const cached = imageFile.file_id ? getCachedPreview(imageFile.file_id) : undefined;

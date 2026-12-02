@@ -247,24 +247,6 @@ describe('parseCompactConvo', () => {
       expect(result?.model).toBe('gemini-pro');
     });
 
-    test('should strip iconURL from assistants endpoint conversation input', () => {
-      const maliciousIconURL = 'https://evil.com/track.png';
-      const conversation: Partial<TConversation> = {
-        assistant_id: 'asst_123',
-        iconURL: maliciousIconURL,
-        endpoint: EModelEndpoint.assistants,
-      };
-
-      const result = parseCompactConvo({
-        endpoint: EModelEndpoint.assistants,
-        conversation,
-      });
-
-      expect(result).not.toBeNull();
-      expect(result?.['iconURL']).toBeUndefined();
-      expect(result?.assistant_id).toBe('asst_123');
-    });
-
     test('should preserve other conversation properties while stripping iconURL', () => {
       const conversation: Partial<TConversation> = {
         model: 'gpt-4',
@@ -947,13 +929,9 @@ describe('isConfiguredSender', () => {
     ).toBe(true);
   });
 
-  /* An agent or assistant is named by its author and `getResponseSender` has no branch
-     for it, so the header shows that name whether or not the response stored a sender. */
-  test('is true for an agent or assistant, stored sender or not', () => {
+  test('uses the authored name for an Agent or a retired conversation', () => {
     expect(isConfiguredSender({ sender: 'My Agent', endpoint: EModelEndpoint.agents })).toBe(true);
-    expect(
-      isConfiguredSender({ sender: 'My Assistant', endpoint: EModelEndpoint.assistants }),
-    ).toBe(true);
+    expect(isConfiguredSender({ sender: 'My Assistant', endpoint: 'assistants' })).toBe(true);
     expect(isConfiguredSender({ endpoint: EModelEndpoint.agents, model: 'gpt-4o' })).toBe(true);
   });
 

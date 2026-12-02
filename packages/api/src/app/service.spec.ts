@@ -2751,7 +2751,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
 
     const AZURE = 'endpoints.azureOpenAI';
     const GROUPS = `${AZURE}.groups`;
-    const ASSISTANTS = `${AZURE}.assistants`;
     const ANTHROPIC = 'endpoints.anthropic';
     const VERTEX = `${ANTHROPIC}.vertex`;
     const MODELS = `${ANTHROPIC}.models`;
@@ -2763,7 +2762,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
       instanceName: 'east',
       version: '2024-10-21',
       deploymentName: 'gpt-4o',
-      assistants: true,
       models: { 'gpt-4o': true },
     };
     const west = {
@@ -2804,7 +2802,7 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
     };
     const YAML: Yaml = {
       endpoints: {
-        azureOpenAI: { assistants: true, groups: [east] },
+        azureOpenAI: { groups: [east] },
         anthropic: { models: ['claude-direct'], vertex: yamlVertex },
         custom: [gateway],
       },
@@ -2826,7 +2824,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
     const azure: Probe = ({ endpoints }) => {
       const served = endpoints?.azureOpenAI;
       return {
-        azureAssistants: endpoints?.azureAssistants != null,
         azure: served && {
           groups:
             served.groupMap &&
@@ -2838,21 +2835,14 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             ),
           modelGroupMap: served.modelGroupMap,
           models: served.modelNames,
-          assistantModels: served.assistantModels,
-          assistantGroups: served.assistantGroups,
-          assistants: Boolean(served.assistants),
         },
       };
     };
     const NO_GROUP = {
-      azureAssistants: false,
       azure: {
         groups: {},
         modelGroupMap: {},
         models: [],
-        assistantModels: [],
-        assistantGroups: [],
-        assistants: false,
       },
     };
     const anthropic: Probe = ({ endpoints }) => {
@@ -2926,7 +2916,7 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
 
     const matrix: Array<[string, Probe, Cell[]]> = [
       [
-        'Azure groups and assistants (the groupMap, model lists and the Azure Assistants endpoint)',
+        'Azure groups and model lists',
         azure,
         [
           {
@@ -2990,11 +2980,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             expected: NO_GROUP,
           },
           {
-            change: 'recreated with assistants on after a tombstone of the endpoint',
-            layers: [base({}, [AZURE]), role(write(ASSISTANTS, true))],
-            expected: NO_GROUP,
-          },
-          {
             change: 'recreated with groups after a tombstone of the endpoint',
             layers: [base({}, [AZURE]), role(write(GROUPS, [west]))],
             as: at(YAML, AZURE, { groups: [west] }),
@@ -3010,26 +2995,6 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             as: at(YAML, AZURE, { groups: [west] }),
           },
           {
-            change: 'assistants turned off',
-            layers: [role(write(ASSISTANTS, false))],
-            as: at(YAML, ASSISTANTS, false),
-          },
-          {
-            change: 'assistants tombstoned',
-            layers: [role({}, [ASSISTANTS])],
-            as: at(YAML, ASSISTANTS),
-          },
-          {
-            change: 'assistants Base turns off, tombstoned by a profile',
-            layers: [base(write(ASSISTANTS, false)), role({}, [ASSISTANTS])],
-            as: at(YAML, ASSISTANTS),
-          },
-          {
-            change: 'assistants Base tombstones, turned on by a profile',
-            layers: [base({}, [ASSISTANTS]), role(write(ASSISTANTS, true))],
-            as: YAML,
-          },
-          {
             change: 'switch off: a profile sets groups (inert)',
             layers: [role(write(GROUPS, [west]))],
             rederiveEndpoints: false,
@@ -3042,16 +3007,16 @@ describe('what getAppConfig derives again for the parts profiles write', () => {
             as: YAML,
           },
           {
-            change: 'switch off: tombstone of the endpoint (Azure Assistants not derived)',
+            change: 'switch off: tombstone of the endpoint',
             layers: [role({}, [AZURE])],
             rederiveEndpoints: false,
-            expected: { azure: undefined, azureAssistants: true },
+            expected: { azure: undefined },
           },
           {
             change: 'switch off: recreated by a profile after Base tombstones the endpoint',
             layers: [base({}, [AZURE]), role(write(`${AZURE}.titleModel`, 'gpt-4o'))],
             rederiveEndpoints: false,
-            expected: { ...NO_GROUP, azureAssistants: true },
+            expected: NO_GROUP,
           },
         ],
       ],

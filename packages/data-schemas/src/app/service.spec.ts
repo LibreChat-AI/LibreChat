@@ -1,7 +1,6 @@
 import {
   EModelEndpoint,
   AgentCapabilities,
-  defaultAssistantsVersion,
   setPiiRegexProgramSizer,
 } from 'librechat-data-provider';
 import type { DeepPartial, TCustomConfig } from 'librechat-data-provider';
@@ -231,7 +230,7 @@ describe('loadFiltersConfig', () => {
   });
 });
 
-describe('AppService assistants config', () => {
+describe('AppService skill deletion config', () => {
   it('exposes default Skill deletion worker settings when the block is omitted', async () => {
     const result = await AppService({ config: {} });
     expect(result.skillDeletion).toEqual({
@@ -255,71 +254,6 @@ describe('AppService assistants config', () => {
       batchSize: 100,
       recheckIntervalMs: 3_600_000,
     });
-  });
-
-  it('preserves configured Assistants API versions', async () => {
-    const config = {
-      endpoints: {
-        [EModelEndpoint.assistants]: {
-          version: 'v3',
-        },
-        [EModelEndpoint.azureOpenAI]: {
-          assistants: true,
-          groups: [
-            {
-              group: 'azure-assistants-test',
-              apiKey: 'test-key',
-              instanceName: 'azure-assistants-test',
-              assistants: true,
-              version: '2024-02-15-preview',
-              models: {
-                'gpt-4': {
-                  deploymentName: 'gpt-4',
-                },
-              },
-            },
-          ],
-        },
-        [EModelEndpoint.azureAssistants]: {
-          version: 4,
-        },
-      },
-    } as DeepPartial<TCustomConfig>;
-
-    const result = await AppService({ config });
-
-    expect(result.endpoints?.[EModelEndpoint.assistants]?.version).toBe('v3');
-    expect(result.endpoints?.[EModelEndpoint.azureAssistants]?.version).toBe(4);
-  });
-
-  it('keeps Azure Assistants default version when only Azure OpenAI enables assistants', async () => {
-    const config = {
-      endpoints: {
-        [EModelEndpoint.azureOpenAI]: {
-          assistants: true,
-          groups: [
-            {
-              group: 'azure-assistants-test',
-              apiKey: 'test-key',
-              instanceName: 'azure-assistants-test',
-              assistants: true,
-              version: '2024-02-15-preview',
-              models: {
-                'gpt-4': {
-                  deploymentName: 'gpt-4',
-                },
-              },
-            },
-          ],
-        },
-      },
-    } as DeepPartial<TCustomConfig>;
-
-    const result = await AppService({ config });
-
-    expect(result.endpoints?.[EModelEndpoint.azureAssistants]?.version).toBe(
-      defaultAssistantsVersion.azureAssistants,
-    );
   });
 });
 

@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { Constants, EModelEndpoint, tModelSpecSchema } from 'librechat-data-provider';
+import {
+  Constants,
+  EModelEndpoint,
+  tModelSpecSchema,
+  isRetiredEndpoint,
+} from 'librechat-data-provider';
 import type {
   Agent,
   GraphEdge,
@@ -43,8 +48,7 @@ export function getHandoffModelSpec(
     !model ||
     agent_id ||
     endpoint === EModelEndpoint.agents ||
-    endpoint === EModelEndpoint.assistants ||
-    endpoint === EModelEndpoint.azureAssistants
+    isRetiredEndpoint(endpoint)
   )
     return undefined;
   return spec;
