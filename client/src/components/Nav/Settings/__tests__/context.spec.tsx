@@ -19,6 +19,10 @@ let mockStartup: Partial<TStartupConfig> | undefined;
 let mockConnection: TPullRequestConnection | undefined;
 let mockEventSetup: { data?: EventSetupAccess; isError?: boolean } = {};
 
+jest.mock('~/components/Channels/discord/queries', () => ({
+  useDiscordApplications: (enabled: boolean) => ({ available: enabled }),
+}));
+
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: mockUser }),
   useHasAccess: () => false,

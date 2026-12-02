@@ -370,6 +370,31 @@ describe('createEndpointsConfigService', () => {
       expect(await getConfig({ stableContext: false })).not.toHaveProperty('stableContext');
     });
 
+    it('projects only the enabled Discord switch for Settings', async () => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest
+          .fn()
+          .mockResolvedValue({ [EModelEndpoint.agents]: { userProvide: false } }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                channels: {
+                  enabled: true,
+                  discord: { enabled: true, personalLookupConcurrency: 8 },
+                },
+              },
+            },
+          }),
+        ),
+      });
+      const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+      expect(result?.[EModelEndpoint.agents]).toMatchObject({
+        channels: { enabled: true, discord: { enabled: true } },
+      });
+      expect(JSON.stringify(result)).not.toContain('personalLookupConcurrency');
+    });
+
     it.each([true, false])(
       'exposes file sharing policy to the agent builder when enabled=%s',
       async (enabled) => {
