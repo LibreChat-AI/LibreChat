@@ -5678,6 +5678,13 @@ export const configSchema = z.object({
     .object({
       allowedDomains: z.array(z.string()).optional(),
       allowedAddresses: allowedAddressesSchema,
+      /** Decoded response bytes accepted from an Action. Defaults to 8 MiB. */
+      maxResponseBytes: z
+        .number()
+        .int()
+        .positive()
+        .max(64 * 1024 * 1024)
+        .optional(),
     })
     .optional(),
   registration: z

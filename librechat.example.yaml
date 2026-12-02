@@ -728,6 +728,8 @@ registration:
 # public destination not also listed.
 # Supports wildcards: '*.example.com' and protocol/port restrictions: 'https://api.example.com:8443'
 actions:
+  # Decoded response bytes accepted from an Action (defaults to 8 MiB, maximum 64 MiB).
+  # maxResponseBytes: 8388608
   allowedDomains:
     - 'swapi.dev'
     - 'librechat.ai'
