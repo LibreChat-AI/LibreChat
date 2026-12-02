@@ -47,6 +47,7 @@ type MessageTriggerFields = {
 export type MessageTriggerDetail = MessageTriggerFields & {
   repo?: string;
   number?: number;
+  kind?: 'issue';
   item?: string;
   more?: Array<MessageTriggerEvent & MessageTriggerFields>;
 };
