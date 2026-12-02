@@ -125,23 +125,50 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
         .read('primary')
         .lean();
       const page = rows.slice(0, limit);
-      const results = await Promise.all(
+      const parents = new Map<string, ReturnType<typeof installation>>();
+      const owners = new Map<string, Promise<boolean>>();
+      const visible = await Promise.all(
         page.map(async (row) => {
-          if (!row.current || row.current.agentId !== agentId) return null;
-          const guild = await liveInstallation(row, row.current);
-          if (!guild) return null;
+          const grant = row.current;
+          if (!grant) return null;
+          const key = row.installationId + ':' + grant.installationRevision;
+          const parent = parents.get(key) ?? installation(row, grant.installationRevision);
+          parents.set(key, parent);
+          const author =
+            owners.get(grant.createdBy) ?? active(db, grant.createdBy, partition ?? undefined);
+          owners.set(grant.createdBy, author);
+          const [guild, owner] = await Promise.all([parent, author]);
+          if (!guild || !owner) return null;
           return {
             applicationId: row.applicationId,
             guildId: row.guildId,
             installationId: row.installationId,
             externalChannelId: row.externalChannelId,
             serverName: guild.name || row.guildId,
-            revision: row.current.token,
+            revision: grant.token,
           };
         }),
       );
+      const candidates = visible.filter((row) => row !== null);
+      const live = candidates.length
+        ? await bindings
+            .find({
+              tenantId: partition,
+              'current.agentId': agentId,
+              revision: { $in: candidates.map((row) => row.revision) },
+              $expr: { $eq: ['$revision', '$current.token'] },
+            })
+            .select('installationId externalChannelId revision')
+            .read('primary')
+            .lean()
+        : [];
+      const revisions = new Map(
+        live.map((row) => [row.installationId + ':' + row.externalChannelId, row.revision]),
+      );
       return {
-        bindings: results.filter((row) => row !== null),
+        bindings: candidates.filter(
+          (row) => revisions.get(row.installationId + ':' + row.externalChannelId) === row.revision,
+        ),
         ...(rows.length > limit && { next: String(page[page.length - 1]._id) }),
       };
     },
