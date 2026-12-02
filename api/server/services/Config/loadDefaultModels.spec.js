@@ -16,6 +16,7 @@ jest.mock('@librechat/data-schemas', () => ({
 const { logger } = require('@librechat/data-schemas');
 const { EModelEndpoint, Providers } = require('librechat-data-provider');
 const {
+  fetchModels,
   getAnthropicModels,
   getBedrockModels,
   getGoogleModels,
@@ -49,13 +50,38 @@ describe('loadDefaultModels', () => {
     expect(getGoogleModels).toHaveBeenCalledTimes(1);
   });
 
-  it('forwards the configured Google list and discovery opt-in', async () => {
-    const config = {
-      endpoints: { [EModelEndpoint.google]: { models: ['configured'], fetch: true } },
+  it('forwards the configured Google list, discovery opt-in, env, and fetch client', async () => {
+    const previousEnv = {
+      GOOGLE_KEY: process.env.GOOGLE_KEY,
+      GOOGLE_REVERSE_PROXY: process.env.GOOGLE_REVERSE_PROXY,
+      GOOGLE_MODELS: process.env.GOOGLE_MODELS,
     };
-    await loadDefaultModels({ ...request, config });
+    process.env.GOOGLE_KEY = 'server-google-key';
+    process.env.GOOGLE_REVERSE_PROXY = 'https://proxy.example.test';
+    process.env.GOOGLE_MODELS = 'env-gemini';
+    try {
+      const config = {
+        endpoints: { [EModelEndpoint.google]: { models: ['configured'], fetch: true } },
+      };
+      await loadDefaultModels({ ...request, config });
 
-    expect(getGoogleModels).toHaveBeenCalledWith({ configuredModels: ['configured'], fetch: true });
+      expect(getGoogleModels).toHaveBeenCalledWith({
+        configuredModels: ['configured'],
+        fetch: true,
+        apiKey: 'server-google-key',
+        reverseProxyUrl: 'https://proxy.example.test',
+        envModels: 'env-gemini',
+        fetchModels,
+      });
+    } finally {
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
   });
 
   it('keeps the configured Google catalog empty when its model source fails', async () => {

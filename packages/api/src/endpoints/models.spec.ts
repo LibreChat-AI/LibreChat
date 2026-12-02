@@ -1527,6 +1527,44 @@ describe('getGoogleModels', () => {
     ]);
   });
 
+  it('uses caller-supplied discovery config and fetch client without reading process.env', async () => {
+    process.env.GOOGLE_MODELS = 'env-should-not-win';
+    process.env.GOOGLE_KEY = 'env-key';
+    process.env.GOOGLE_REVERSE_PROXY = 'https://env-proxy.example.com';
+    const customFetch = jest.fn().mockResolvedValue(['models/gemini-4-xenon']);
+
+    await expect(
+      getGoogleModels({
+        fetch: true,
+        apiKey: 'injected-key',
+        reverseProxyUrl: undefined,
+        envModels: undefined,
+        fetchModels: customFetch,
+      }),
+    ).resolves.toEqual([...defaults, 'gemini-4-xenon']);
+
+    expect(customFetch).toHaveBeenCalledWith({
+      apiKey: 'injected-key',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      name: EModelEndpoint.google,
+      createTokenConfig: false,
+    });
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+
+    // Explicit undefined apiKey suppresses discovery even when process.env.GOOGLE_KEY is set.
+    customFetch.mockClear();
+    await expect(
+      getGoogleModels({
+        fetch: true,
+        apiKey: undefined,
+        reverseProxyUrl: undefined,
+        envModels: undefined,
+        fetchModels: customFetch,
+      }),
+    ).resolves.toEqual(defaults);
+    expect(customFetch).not.toHaveBeenCalled();
+  });
+
   it('propagates discovery outages under strictDiscovery and preserves saved Google models', async () => {
     const config: AppConfig = {
       config: {},

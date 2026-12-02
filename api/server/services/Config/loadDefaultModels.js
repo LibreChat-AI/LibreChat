@@ -1,6 +1,7 @@
 const { logger } = require('@librechat/data-schemas');
 const { EModelEndpoint } = require('librechat-data-provider');
 const {
+  fetchModels,
   mergeHeaders,
   getAnthropicModels,
   getBedrockModels,
@@ -70,6 +71,10 @@ async function loadDefaultModels(req) {
         getGoogleModels({
           configuredModels: configuredModelList(appConfig, EModelEndpoint.google),
           fetch: appConfig?.endpoints?.[EModelEndpoint.google]?.fetch,
+          apiKey: process.env.GOOGLE_KEY,
+          reverseProxyUrl: process.env.GOOGLE_REVERSE_PROXY,
+          envModels: process.env.GOOGLE_MODELS,
+          fetchModels,
         }).catch((error) => {
           logger.error('Error getting Google models:', error);
           return [];

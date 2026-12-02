@@ -661,39 +661,52 @@ const GOOGLE_CHAT_MODEL = /^gemini-\d/;
 const GOOGLE_NON_CHAT_MODEL =
   /-(?:embedding|tts|image|live|audio|transcribe|translate|computer-use)(?:-|$)/i;
 
+export interface GetGoogleModelsOptions extends CatalogDiscoveryOptions {
+  /** A model list configured for the endpoint; when set, it is returned without discovery. */
+  configuredModels?: string[];
+  /** Discover models from the Gemini API when a server `GOOGLE_KEY` is set. */
+  fetch?: boolean;
+  /** Server Google API key (defaults to `process.env.GOOGLE_KEY` when omitted). */
+  apiKey?: string;
+  /** Reverse proxy URL that disables direct Gemini discovery (defaults to `process.env.GOOGLE_REVERSE_PROXY` when omitted). */
+  reverseProxyUrl?: string;
+  /** Comma-separated Google model list override (defaults to `process.env.GOOGLE_MODELS` when omitted). */
+  envModels?: string;
+  /** Provider model-fetching client (defaults to `fetchModels` when omitted). */
+  fetchModels?: (params: FetchModelsParams) => Promise<string[]>;
+}
+
 /**
  * Gets Google models from config, environment, or defaults. With `fetch`, Gemini API models the
  * defaults lack are appended; defaults are never removed, since Vertex validates against them too.
  * @param opts - Options for getting models
  * @returns Promise resolving to array of model IDs
  */
-export async function getGoogleModels(
-  opts: {
-    /** A model list configured for the endpoint; when set, it is returned without discovery. */
-    configuredModels?: string[];
-    /** Discover models from the Gemini API when a server `GOOGLE_KEY` is set. */
-    fetch?: boolean;
-  } & CatalogDiscoveryOptions = {},
-): Promise<string[]> {
+export async function getGoogleModels(opts: GetGoogleModelsOptions = {}): Promise<string[]> {
   if (opts.configuredModels) {
     return opts.configuredModels;
   }
   const models = defaultModels[EModelEndpoint.google];
-  if (process.env.GOOGLE_MODELS) {
-    return splitAndTrim(process.env.GOOGLE_MODELS);
+  const envModels = Object.prototype.hasOwnProperty.call(opts, 'envModels')
+    ? opts.envModels
+    : process.env.GOOGLE_MODELS;
+  if (envModels) {
+    return splitAndTrim(envModels);
   }
 
-  const apiKey = process.env.GOOGLE_KEY?.trim();
-  if (
-    !opts.fetch ||
-    !apiKey ||
-    isUserProvided(apiKey) ||
-    process.env.GOOGLE_REVERSE_PROXY?.trim()
-  ) {
+  const rawApiKey = Object.prototype.hasOwnProperty.call(opts, 'apiKey')
+    ? opts.apiKey
+    : process.env.GOOGLE_KEY;
+  const apiKey = rawApiKey?.trim();
+  const rawReverseProxy = Object.prototype.hasOwnProperty.call(opts, 'reverseProxyUrl')
+    ? opts.reverseProxyUrl
+    : process.env.GOOGLE_REVERSE_PROXY;
+  if (!opts.fetch || !apiKey || isUserProvided(apiKey) || rawReverseProxy?.trim()) {
     return models;
   }
 
-  const listed = await fetchModels({
+  const listModels = opts.fetchModels ?? fetchModels;
+  const listed = await listModels({
     apiKey,
     baseURL: GOOGLE_OPENAI_BASE_URL,
     name: EModelEndpoint.google,

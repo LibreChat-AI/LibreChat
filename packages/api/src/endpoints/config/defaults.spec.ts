@@ -76,31 +76,59 @@ describe('scoped default model discovery', () => {
     );
   });
 
-  it('forwards the configured Google list and discovery opt-in', async () => {
-    const deps = loaders();
+  it('forwards the configured Google list, discovery opt-in, env, and fetch client', async () => {
+    const customFetch = jest.fn();
+    const deps = { ...loaders(), fetchModels: customFetch };
     const configured = Object.assign({}, config, {
       endpoints: { google: { models: ['configured'], fetch: true } },
     });
-    await loadDefaultEndpointModels(req, configured, 'google', undefined, deps);
+    await loadDefaultEndpointModels(
+      req,
+      configured,
+      'google',
+      {
+        env: {
+          GOOGLE_KEY: 'server-key',
+          GOOGLE_REVERSE_PROXY: 'https://proxy.example.test',
+          GOOGLE_MODELS: 'env-gemini',
+        },
+      },
+      deps,
+    );
     expect(deps.getGoogleModels).toHaveBeenCalledWith({
       configuredModels: ['configured'],
       fetch: true,
+      apiKey: 'server-key',
+      reverseProxyUrl: 'https://proxy.example.test',
+      envModels: 'env-gemini',
+      fetchModels: customFetch,
     });
   });
 
   it('forwards strictDiscovery to Google model discovery and propagates failures', async () => {
-    const deps = loaders();
+    const customFetch = jest.fn();
+    const deps = { ...loaders(), fetchModels: customFetch };
     const failure = new Error('gemini unavailable');
     deps.getGoogleModels.mockRejectedValue(failure);
     const configured = Object.assign({}, config, {
       endpoints: { google: { fetch: true } },
     });
     await expect(
-      loadDefaultEndpointModels(req, configured, 'google', { strictDiscovery: true }, deps),
+      loadDefaultEndpointModels(
+        req,
+        configured,
+        'google',
+        { strictDiscovery: true, env: { GOOGLE_KEY: 'server-key' } },
+        deps,
+      ),
     ).rejects.toBe(failure);
     expect(deps.getGoogleModels).toHaveBeenCalledWith({
       configuredModels: undefined,
       fetch: true,
+      apiKey: 'server-key',
+      reverseProxyUrl: undefined,
+      envModels: undefined,
+      fetchModels: customFetch,
       strictDiscovery: true,
     });
   });
