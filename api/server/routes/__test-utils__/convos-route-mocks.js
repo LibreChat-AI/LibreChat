@@ -275,8 +275,7 @@ module.exports = {
       jest.requireActual('librechat-data-provider').conversationListConfigSchema,
     CacheKeys: { GEN_TITLE: 'GEN_TITLE' },
     EModelEndpoint: {
-      azureAssistants: 'azureAssistants',
-      assistants: 'assistants',
+      agents: 'agents',
     },
     ...overrides,
   }),
@@ -351,8 +350,6 @@ module.exports = {
         next();
       }),
     })),
-
-  assistantEndpoint: () => ({ initializeClient: jest.fn() }),
 
   subagentThreadStore: () => ({
     subscribeActivity: jest.fn(),

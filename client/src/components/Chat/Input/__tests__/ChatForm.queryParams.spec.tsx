@@ -236,6 +236,7 @@ function mountComposer(
     failure,
     speechSettingsInitialized = false,
     liveRun = false,
+    modularChat,
   }: {
     pathname?: string;
     query?: string;
@@ -244,6 +245,7 @@ function mountComposer(
     failure?: 'failed' | 'denied' | 'missing';
     speechSettingsInitialized?: boolean;
     liveRun?: boolean;
+    modularChat?: boolean;
   } = {},
 ) {
   const queryClient = new QueryClient({
@@ -260,14 +262,9 @@ function mountComposer(
   queryClient.setQueryData([QueryKeys.customConfigSpeech], {});
   queryClient.setQueryData([QueryKeys.name, EModelEndpoint.openAI], { expiresAt: '' });
   queryClient.setQueryData([QueryKeys.name, EModelEndpoint.agents], { expiresAt: '' });
-  queryClient.setQueryData([QueryKeys.name, EModelEndpoint.assistants], { expiresAt: '' });
   queryClient.setQueryData([QueryKeys.messages, conversation.conversationId], []);
   queryClient.setQueryData([QueryKeys.messages, 'other-chat'], []);
   queryClient.setQueryData([QueryKeys.messages, 'chat-b'], []);
-  queryClient.setQueryData([QueryKeys.assistant, EModelEndpoint.assistants, 'asst_test'], {
-    id: 'asst_test',
-    model: 'gpt-4o',
-  });
   queryClient.setQueryData([QueryKeys.toolAuth, 'web_search'], { authenticated: false });
   queryClient.setQueryData([QueryKeys.toolFavorites], []);
   queryClient.setQueryData([QueryKeys.skillStates], {});
@@ -300,6 +297,9 @@ function mountComposer(
       <JotaiProvider store={jotaiStore}>
         <RecoilRoot
           initializeState={({ set }) => {
+            if (modularChat != null) {
+              set(store.modularChat, modularChat);
+            }
             if (liveRun) {
               jotaiStore.set(isSubmittingFamily(0), true);
             }
@@ -878,16 +878,16 @@ describe('ChatForm URL submission', () => {
     expect(screen.queryByText(/Chat settings could not be applied/)).not.toBeInTheDocument();
   });
 
+  // With modular chat off, switching from a direct provider to an agent starts a new chat.
+  const separateChats = { modularChat: false };
+  const sourceConversation = { ...initialConversation, conversationId: 'existing-chat' };
+  const projectConversation = { ...sourceConversation, chatProjectId: 'project-one' };
+
   it.each(['', 'unrelated saved message'])(
     'preserves the URL prompt when the new conversation restores draft %p',
     async (savedText) => {
       setDraft({ id: getNewConversationDraftId(), value: savedText });
-      const view = mountComposer({
-        ...initialConversation,
-        conversationId: 'existing-assistants-chat',
-        endpoint: EModelEndpoint.assistants,
-        assistant_id: 'asst_test',
-      });
+      const view = mountComposer(sourceConversation, separateChats);
       await act(async () => jest.advanceTimersByTime(100));
       expect(screen.getByTestId('text-input')).toHaveValue('hi');
       view.rerender(
@@ -939,14 +939,8 @@ describe('ChatForm URL submission', () => {
   it.each(['', 'original unsent draft'])(
     'preserves the departing chat draft %p when a URL prompt starts another chat',
     async (sourceDraft) => {
-      const sourceConversation = {
-        ...initialConversation,
-        conversationId: 'existing-chat',
-        endpoint: EModelEndpoint.assistants,
-        assistant_id: 'asst_test',
-      };
       setDraft({ id: sourceConversation.conversationId, value: sourceDraft });
-      const view = mountComposer(sourceConversation);
+      const view = mountComposer(sourceConversation, separateChats);
       expect(screen.getByTestId('text-input')).toHaveValue(sourceDraft);
       await act(async () => jest.advanceTimersByTime(100));
       expect(screen.getByTestId('text-input')).toHaveValue('hi');
@@ -974,15 +968,9 @@ describe('ChatForm URL submission', () => {
   );
 
   it('preserves the source draft if the URL request is cancelled before its switch completes', async () => {
-    const sourceConversation = {
-      ...initialConversation,
-      conversationId: 'existing-chat',
-      endpoint: EModelEndpoint.assistants,
-      assistant_id: 'asst_test',
-    };
     setDraft({ id: sourceConversation.conversationId, value: 'original unsent draft' });
     setDraft({ id: 'other-chat', value: 'destination draft' });
-    const view = mountComposer(sourceConversation);
+    const view = mountComposer(sourceConversation, separateChats);
     await act(async () => jest.advanceTimersByTime(100));
     await act(async () => {
       view.navigate('/c/other-chat');
@@ -1093,12 +1081,7 @@ describe('ChatForm URL submission', () => {
   });
 
   it('allows its own URL-preserving switch from an existing chat to a new one', async () => {
-    const view = mountComposer({
-      ...initialConversation,
-      conversationId: 'existing-chat',
-      endpoint: EModelEndpoint.assistants,
-      assistant_id: 'asst_test',
-    });
+    const view = mountComposer(sourceConversation, separateChats);
     await act(async () => jest.advanceTimersByTime(100));
     await act(async () => {
       view.navigate('/c/new?agent_id=agent_test&q=hi&submit=true');
@@ -1121,13 +1104,7 @@ describe('ChatForm URL submission', () => {
     'submits across the inherited project rewrite with destination draft %p',
     async (savedText) => {
       setDraft({ id: getNewConversationDraftId(), value: savedText });
-      const view = mountComposer({
-        ...initialConversation,
-        conversationId: 'existing-chat',
-        chatProjectId: 'project-one',
-        endpoint: EModelEndpoint.assistants,
-        assistant_id: 'asst_test',
-      });
+      const view = mountComposer(projectConversation, separateChats);
       await act(async () => jest.advanceTimersByTime(100));
       expect(newConversation).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1158,13 +1135,7 @@ describe('ChatForm URL submission', () => {
   );
 
   it('preserves the inherited project during setup-timeout URL cleanup', async () => {
-    const view = mountComposer({
-      ...initialConversation,
-      conversationId: 'existing-chat',
-      chatProjectId: 'project-one',
-      endpoint: EModelEndpoint.assistants,
-      assistant_id: 'asst_test',
-    });
+    const view = mountComposer(projectConversation, separateChats);
     await act(async () => jest.advanceTimersByTime(100));
     await act(async () => {
       view.navigate('/c/new?agent_id=agent_test&q=hi&submit=true&projectId=project-one');
@@ -1181,13 +1152,7 @@ describe('ChatForm URL submission', () => {
   });
 
   it('rejects an unrelated project rewrite even when it retains the submission query', async () => {
-    const view = mountComposer({
-      ...initialConversation,
-      conversationId: 'existing-chat',
-      chatProjectId: 'project-one',
-      endpoint: EModelEndpoint.assistants,
-      assistant_id: 'asst_test',
-    });
+    const view = mountComposer(projectConversation, separateChats);
     await act(async () => jest.advanceTimersByTime(100));
     setDraft({ id: getNewConversationDraftId(), value: 'destination draft' });
     await act(async () => {

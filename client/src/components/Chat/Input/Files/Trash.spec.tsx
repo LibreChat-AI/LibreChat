@@ -51,7 +51,7 @@ it('restores from Trash without adding the file to the current composer', async 
       </Provider>,
     );
     await userEvent.click(
-      await screen.findByRole('button', { name: 'com_assistants_actions: ' + file.filename }),
+      await screen.findByRole('button', { name: 'com_files_actions: ' + file.filename }),
     );
     await userEvent.click(await screen.findByRole('menuitem', { name: 'com_files_restore' }));
     await waitFor(() => expect(restore).toHaveBeenCalledWith([file.file_id]));

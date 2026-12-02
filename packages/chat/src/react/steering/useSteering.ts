@@ -3,7 +3,7 @@ import { useAtomValue } from 'jotai';
 import {
   Constants,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   DEFAULT_QUEUED_SEND_LOCK_TIMEOUT_MS,
 } from 'librechat-data-provider';
 import type { TMessage, TConversation, CodeEnvironmentMode } from 'librechat-data-provider';
@@ -184,7 +184,7 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
     codeEnvironmentMode,
   }).selected;
   const endpoint = conversation?.endpointType ?? conversation?.endpoint;
-  const steerable = !isAssistantsEndpoint(endpoint);
+  const steerable = !isRetiredEndpoint(endpoint);
   const hasRealConvoId =
     conversationId != null && conversationId !== '' && conversationId !== Constants.NEW_CONVO;
   const serverQueueEnabled = isAgentsEndpoint(endpoint) && hasRealConvoId;

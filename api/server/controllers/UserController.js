@@ -415,9 +415,7 @@ const deleteUserController = async (req, res) => {
         openCheckpointDeletion,
         deleteSharedLinks: (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true }),
         deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
-        /** The DELETE carries no body without 2FA, and account erasure targets no assistant. */
-        deleteStoredFiles: (files) =>
-          processDeleteRequest({ req: Object.assign(Object.create(req), { body: {} }), files }),
+        deleteStoredFiles: (files) => processDeleteRequest({ req, files }),
         ...createMCPServerCleanup(user.id),
         onSessionsDeleted: () => clearSessionHintCookie(res),
       },

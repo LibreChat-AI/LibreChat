@@ -19,9 +19,7 @@ function StartersField({
   const localize = useLocalize();
   const hasReachedMax = value.length >= Constants.MAX_CONVO_STARTERS;
   const canAdd = !hasReachedMax && draft.trim() !== '';
-  const addLabel = hasReachedMax
-    ? localize('com_assistants_max_starters_reached')
-    : localize('com_ui_add');
+  const addLabel = hasReachedMax ? localize('com_ui_max_starters_reached') : localize('com_ui_add');
 
   const addStarter = () => {
     if (!canAdd) {
@@ -42,8 +40,8 @@ function StartersField({
           type="text"
           placeholder={
             hasReachedMax
-              ? localize('com_assistants_max_starters_reached')
-              : localize('com_assistants_conversation_starters_placeholder')
+              ? localize('com_ui_max_starters_reached')
+              : localize('com_ui_conversation_starters_placeholder')
           }
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -84,7 +82,7 @@ function StartersField({
               value={starter}
               className="h-9 flex-1"
               type="text"
-              aria-label={`${localize('com_assistants_conversation_starters')} ${index + 1}`}
+              aria-label={`${localize('com_ui_conversation_starters')} ${index + 1}`}
               onChange={(e) => {
                 const next = [...value];
                 next[index] = e.target.value;
@@ -122,7 +120,7 @@ export default function Starters() {
   return (
     <div className="mb-3 flex flex-col">
       <Label variant="section" className="mb-1 block" htmlFor="conversation-starters">
-        {localize('com_assistants_conversation_starters')}
+        {localize('com_ui_conversation_starters')}
       </Label>
       <Controller
         name="conversation_starter_draft"

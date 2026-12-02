@@ -288,7 +288,7 @@ function claimsActivity(part: StoredContentPart | undefined): boolean {
 
 /**
  * A call a live row cannot stand for: a handoff, whose card names the
- * destination agent and can never join a group, or a legacy Assistants variant
+ * destination agent and can never join a group, or a historical tool call
  * (no top-level `args`), which the live header has no line for. Questions
  * and subagents also retain their own cards: optimistic answers, child
  * progress and detached-thread navigation are not carried by the outer part.
@@ -418,7 +418,7 @@ function buildLivePhaseLabel(run: FoldRun): SynthesizedPhaseHeader | undefined {
       continue;
     }
     /** Only an agents-shaped call can be named by the live header; the legacy
-     *  Assistants variants carry no top-level `args` and keep their own cards. */
+     *  Historical tool variants carry no top-level `args` and keep their own cards. */
     const toolCall = part?.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : null;
     if (toolCall != null && 'args' in toolCall && claimsActivity(part)) {
       activities += 1;

@@ -431,7 +431,6 @@ describe('workspace decision at stream acknowledgement', () => {
           result.current.syncHandler(
             {
               sync: true,
-              thread_id: 'thread',
               conversationId: 'saved-chat',
               requestMessage: submission.userMessage,
               responseMessage: submission.initialResponse,
@@ -507,7 +506,6 @@ describe('workspace decision at stream acknowledgement', () => {
           result.current.syncHandler(
             {
               sync: true,
-              thread_id: 'thread',
               conversationId: 'saved-chat',
               requestMessage: submission.userMessage,
               responseMessage: submission.initialResponse,

@@ -59,7 +59,6 @@ describe('FileRow host behavior', () => {
         files={new Map([[file.file_id, file]])}
         setFiles={setFiles}
         agent_id="agent-1"
-        assistant_id="asst-1"
         tool_resource={EToolResources.file_search}
         index={2}
       />,
@@ -67,7 +66,6 @@ describe('FileRow host behavior', () => {
 
     expect(useDeleteFile).toHaveBeenCalledWith({
       agent_id: 'agent-1',
-      assistant_id: 'asst-1',
       tool_resource: EToolResources.file_search,
       index: 2,
     });

@@ -35,22 +35,22 @@ describe('expired file sweep helpers', () => {
     delete process.env.FILE_RETENTION_SWEEP_MAX_ATTEMPTS;
   });
 
-  it('loads endpoint config and deletes expired OpenAI storage files', async () => {
+  it('loads ordinary Azure config for an expired provider file', async () => {
     const getExpiredFiles = jest.fn().mockResolvedValue([
       {
-        file_id: 'expired-openai-file',
-        source: FileSources.openai,
+        file_id: 'expired-provider-file',
+        source: FileSources.azure,
         user: { toString: () => 'user-123' },
         tenantId: 'tenant-a',
       },
     ]);
     const processDeleteRequest = jest.fn().mockResolvedValue({
-      deletedFileIds: ['expired-openai-file'],
+      deletedFileIds: ['expired-provider-file'],
       failedFileIds: [],
     });
     const loadAppConfig = jest.fn().mockResolvedValue({
       endpoints: {
-        [EModelEndpoint.assistants]: { version: 'v3' },
+        [EModelEndpoint.azureOpenAI]: { modelNames: ['deployment'] },
       },
     } as AppConfig);
 
@@ -70,12 +70,12 @@ describe('expired file sweep helpers', () => {
     expect(loadAppConfig).toHaveBeenCalledTimes(1);
     expect(processDeleteRequest).toHaveBeenCalledWith({
       req: expect.objectContaining({
-        baseUrl: '/api/assistants/v3',
-        originalUrl: '/api/assistants/v3/files',
-        body: { endpoint: EModelEndpoint.assistants, version: '3' },
+        baseUrl: '/api/files',
+        originalUrl: '/api/files',
+        config: await loadAppConfig.mock.results[0]?.value,
         user: { id: 'user-123', tenantId: 'tenant-a' },
       }),
-      files: [expect.objectContaining({ file_id: 'expired-openai-file' })],
+      files: [expect.objectContaining({ file_id: 'expired-provider-file' })],
     });
     expect(result).toEqual({ scanned: 1, deleted: 1, failed: 0 });
   });

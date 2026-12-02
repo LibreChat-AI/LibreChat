@@ -133,22 +133,4 @@ test.describe('approved tool error text', () => {
     expect(result.status, result.output).toBe(0);
     expect(result.output).toMatch(/(?<!\d)16 passed/);
   });
-
-  test('an Assistants required action whose tool throws submits approved text @scenario:assistant-tool-error-approved-text', () => {
-    test.setTimeout(300_000);
-    const result = run(
-      'npx',
-      [
-        'jest',
-        'server/services/__tests__/ToolService.spec.js',
-        '-t',
-        'approved tool error text|tool input error the tool wrote',
-        '--maxWorkers=1',
-      ],
-      { cwd: apiRoot },
-    );
-    expect(result.status, result.output).toBe(0);
-    /** Jest may color the summary, so match the count alone. */
-    expect(result.output).toMatch(/(?<!\d)2 passed/);
-  });
 });

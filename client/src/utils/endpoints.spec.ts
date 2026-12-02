@@ -180,12 +180,6 @@ describe('switchesInPlace', () => {
     expect(decide(open(EModelEndpoint.openAI), EModelEndpoint.google, false)).toBe(false);
   });
 
-  it('starts another conversation for an assistant, unless it is the same assistants endpoint', () => {
-    expect(decide(open(EModelEndpoint.openAI), EModelEndpoint.assistants)).toBe(false);
-    expect(decide(open(EModelEndpoint.assistants), EModelEndpoint.openAI)).toBe(false);
-    expect(decide(open(EModelEndpoint.assistants), EModelEndpoint.assistants)).toBe(true);
-  });
-
   it('has nothing to change before a conversation is saved', () => {
     expect(decide(null, EModelEndpoint.openAI)).toBe(false);
     expect(decide(open(EModelEndpoint.openAI, 'new'), EModelEndpoint.openAI)).toBe(false);

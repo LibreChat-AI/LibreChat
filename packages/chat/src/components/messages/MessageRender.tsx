@@ -92,7 +92,6 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
     edit,
     index,
     agent,
-    assistant,
     enterEdit,
     conversation,
     messageLabel,
@@ -188,7 +187,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       icon={
         authored != null
           ? authored.icon
-          : (host.renderMessageIcon ?? renderMessageIcon)({ iconData, assistant, agent })
+          : (host.renderMessageIcon ?? renderMessageIcon)({ iconData, agent })
       }
       label={authored != null ? authored.label : (messageLabel ?? '')}
       showAuthor={authored != null}
@@ -196,13 +195,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
         /** The model is the conversation's agent's, not this author's, so it is not shown. */
         authored != null
           ? undefined
-          : getHeaderHoverLabel(
-              hasConfiguredSender,
-              agent?.model,
-              assistant?.model,
-              msg.model,
-              conversation?.model,
-            )
+          : getHeaderHoverLabel(hasConfiguredSender, agent?.model, msg.model, conversation?.model)
       }
       timestamp={msg.createdAt ?? msg.clientTimestamp}
       ariaLabel={getMessageAriaLabel(msg, localize)}

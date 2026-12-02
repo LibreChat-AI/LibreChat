@@ -35,7 +35,7 @@ describe('model selector utilities', () => {
       return key;
     }) as ReturnType<typeof useLocalize>;
 
-    const results = filterItems([agentsEndpoint], 'tienda', undefined, undefined, localize);
+    const results = filterItems([agentsEndpoint], 'tienda', undefined, localize);
     expect(results).toEqual([agentsEndpoint]);
   });
 

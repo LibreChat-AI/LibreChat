@@ -4,6 +4,7 @@ const { logger, SystemCapabilities } = require('@librechat/data-schemas');
 const {
   logAxiosError,
   getSafeErrorMetadata,
+  ArchivedFileUnavailableError,
   getApprovalTtlMs,
   createTrashHandlers,
   getDeletionCandidates,
@@ -19,6 +20,7 @@ const {
   startUploadSseStream,
   sendUploadPolicyError,
   resolveUploadErrorMessage,
+  rejectRetiredUpload,
   verifyAgentUploadPermission,
   createCodeExecutionRouteKey,
   getCodeExecutionBaseUrl,
@@ -26,7 +28,6 @@ const {
   hasActiveFilePolicy,
   sanitizeFilename,
   checkToolResourceUploadPermission,
-  resolveAssistantToolPermissions,
   resolveDownloadPath,
   pipeToResponse,
 } = require('@librechat/api');
@@ -38,13 +39,11 @@ const {
   EToolResources,
   PermissionBits,
   checkOpenAIStorage,
-  isAssistantsEndpoint,
   hasActivePiiPatterns,
   mergeFileConfig,
 } = require('librechat-data-provider');
 const {
   filterFile,
-  processFileUpload,
   processDeleteRequest,
   processAgentFileUpload,
 } = require('~/server/services/Files/process');
@@ -54,13 +53,12 @@ const {
   resolveUploadAgent,
 } = require('~/server/services/Files/routing');
 const { fileAccess } = require('~/server/middleware/accessResources/fileAccess');
+const { getOpenAIFileStream } = require('~/server/services/Files/OpenAI');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-const { getOpenAIClient } = require('~/server/controllers/assistants/helpers');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getRoleByName } = require('~/models');
 const { checkPermission } = require('~/server/services/PermissionService');
 const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
-const { Readable } = require('stream');
 const { getLogStores } = require('~/cache');
 const db = require('~/models');
 
@@ -333,27 +331,6 @@ router.delete('/', async (req, res) => {
       });
     }
 
-    /* Handle assistant unlinking even if no valid files to delete */
-    if (req.body.assistant_id && req.body.tool_resource && dbFiles.length === 0) {
-      const assistant = await db.getAssistant({
-        assistantId: req.body.assistant_id,
-      });
-
-      const toolResourceFiles = assistant?.tool_resources?.[req.body.tool_resource]?.file_ids ?? [];
-      const assistantFiles = files.filter((f) => toolResourceFiles.includes(f.file_id));
-
-      const result = await processDeleteRequest({ req, files: assistantFiles });
-      sendDeleteResult(result, 'File associations removed successfully from assistant');
-      return;
-    } else if (
-      req.body.assistant_id &&
-      req.body.files?.[0]?.filepath === EModelEndpoint.azureAssistants
-    ) {
-      const result = await processDeleteRequest({ req, files: req.body.files });
-      sendDeleteResult(result, 'File associations removed successfully from Azure Assistant');
-      return;
-    }
-
     const result = await processDeleteRequest({ req, files: authorizedFiles });
 
     logger.debug(
@@ -622,13 +599,6 @@ router.get('/download-url/:userId/:file_id', fileAccess, async (req, res) => {
     logger.debug(`File download URL requested by user ${userId}: ${file_id}`);
 
     const file = req.fileAccess.file;
-    if (checkOpenAIStorage(file.source) && !file.model) {
-      logger.warn(
-        `File download URL requested by user ${userId} has no associated model: ${file_id}`,
-      );
-      return res.status(400).send('The model used when creating this file is not available');
-    }
-
     const filename = cleanFileName(file.filename);
     const downloadURL = checkOpenAIStorage(file.source)
       ? null
@@ -682,13 +652,9 @@ router.get('/download/:userId/:file_id', fileAccess, async (req, res) => {
       return res.send(textFile.text);
     }
 
-    if (checkOpenAIStorage(file.source) && !file.model) {
-      logger.warn(`File download requested by user ${userId} has no associated model: ${file_id}`);
-      return res.status(400).send('The model used when creating this file is not available');
-    }
-
-    const { getDownloadStream, getDownloadURL } = getStrategyFunctions(file.source);
-    if (!getDownloadStream && !getDownloadURL) {
+    const archive = checkOpenAIStorage(file.source);
+    const { getDownloadStream, getDownloadURL } = archive ? {} : getStrategyFunctions(file.source);
+    if (!archive && !getDownloadStream && !getDownloadURL) {
       logger.warn(
         `File download requested by user ${userId} has no download method implemented: ${file.source}`,
       );
@@ -704,29 +670,13 @@ router.get('/download/:userId/:file_id', fileAccess, async (req, res) => {
       );
     };
 
-    if (checkOpenAIStorage(file.source)) {
-      req.body = { model: file.model };
-      const endpointMap = {
-        [FileSources.openai]: EModelEndpoint.assistants,
-        [FileSources.azure]: EModelEndpoint.azureAssistants,
-      };
-      const { openai } = await getOpenAIClient({
-        req,
-        res,
-        overrideEndpoint: endpointMap[file.source],
-      });
-      logger.debug(`Downloading file ${file_id} from OpenAI`);
-      const passThrough = await getDownloadStream(file_id, openai);
+    if (archive) {
+      const stream = await getOpenAIFileStream(req, file);
+      if (!stream) return res.status(502).send('File storage returned no content');
       setHeaders();
-      logger.debug(`File ${file_id} downloaded from OpenAI`);
-
-      // Handle both Node.js and Web streams
-      const stream =
-        passThrough.body && typeof passThrough.body.getReader === 'function'
-          ? Readable.fromWeb(passThrough.body)
-          : passThrough.body;
-
-      stream.pipe(res);
+      pipeToResponse(stream, res, (error) =>
+        logger.error('[DOWNLOAD ROUTE] Archive stream failed:', getSafeErrorMetadata(error)),
+      );
     } else {
       if (getDownloadURL && req.query.direct === 'true') {
         try {
@@ -770,47 +720,13 @@ router.get('/download/:userId/:file_id', fileAccess, async (req, res) => {
       fileStream.pipe(res);
     }
   } catch (error) {
-    logger.error('[DOWNLOAD ROUTE] Error downloading file:', error);
+    if (error instanceof ArchivedFileUnavailableError) {
+      return res.status(503).send('Archived file storage is unavailable');
+    }
+    logger.error('[DOWNLOAD ROUTE] Error downloading file:', getSafeErrorMetadata(error));
     res.status(500).send('Error downloading file');
   }
 });
-
-/**
- * A v1 Knowledge upload posts `assistant_id` with no `tool_resource`, so the
- * resource map has nothing to authorize against. What the file will feed is the
- * assistant's own native tools, so read those and require their grants.
- *
- * Runs here rather than at attach time so a denied role never gets its bytes
- * into provider storage — an authorization failure after the remote upload
- * leaves an untracked file behind and reports 500 for what is a 403.
- *
- * @returns {Promise<{ ok: boolean, openai?: OpenAI }>} `ok: false` once a
- * response has been sent. The client it had to build is returned so processing
- * reuses it rather than re-reading the user's key.
- */
-const assertLegacyAssistantUploadAllowed = async (req, res, metadata) => {
-  const isLegacyAssistantAttach =
-    isAssistantsEndpoint(metadata.endpoint) &&
-    metadata.assistant_id != null &&
-    !metadata.message_file &&
-    !metadata.tool_resource;
-  if (!isLegacyAssistantAttach) {
-    return { ok: true };
-  }
-
-  const { openai } = await getOpenAIClient({ req });
-  const assistant = await openai.beta.assistants.retrieve(metadata.assistant_id);
-  const isNativeToolPermitted = await resolveAssistantToolPermissions({
-    req,
-    tools: assistant?.tools,
-    getRoleByName,
-  });
-  if ((assistant?.tools ?? []).some((tool) => !isNativeToolPermitted(tool))) {
-    res.status(403).json({ message: 'Forbidden: Insufficient permissions' });
-    return { ok: false };
-  }
-  return { ok: true, openai };
-};
 
 const handleFileUpload = async (req, res) => {
   const metadata = req.body;
@@ -826,24 +742,24 @@ const handleFileUpload = async (req, res) => {
   };
 
   try {
+    if (rejectRetiredUpload(res, metadata)) {
+      return;
+    }
     req.file.originalname = sanitizeFilename(req.file.originalname);
-    const isAssistants = isAssistantsEndpoint(metadata.endpoint);
 
     /* Authorization runs before anything reads the target agent. Validating against a
      * record the caller cannot access answers with that agent's provider limits and
      * content policy, so the rejection itself reports its configuration. */
-    if (!isAssistants) {
-      const denied = await verifyAgentUploadPermission({
-        req,
-        res,
-        metadata,
-        getAgent: ({ id }) => resolveUploadAgent(req, id),
-        checkPermission,
-        hasUploadBypass: () => hasCapability(req.user, SystemCapabilities.MANAGE_AGENTS),
-      });
-      if (denied) {
-        return;
-      }
+    const denied = await verifyAgentUploadPermission({
+      req,
+      res,
+      metadata,
+      getAgent: ({ id }) => resolveUploadAgent(req, id),
+      checkPermission,
+      hasUploadBypass: () => hasCapability(req.user, SystemCapabilities.MANAGE_AGENTS),
+    });
+    if (denied) {
+      return;
     }
 
     /* Same configuration for validation and routing: an agent upload arrives as
@@ -881,11 +797,6 @@ const handleFileUpload = async (req, res) => {
       return res.status(403).json({ message: 'Forbidden: Insufficient permissions' });
     }
 
-    const legacyAssistantUpload = await assertLegacyAssistantUploadAllowed(req, res, metadata);
-    if (!legacyAssistantUpload.ok) {
-      return;
-    }
-
     await assertUploadContentAllowed({
       filters: req.config?.filters,
       file: req.file,
@@ -899,17 +810,6 @@ const handleFileUpload = async (req, res) => {
 
     metadata.temp_file_id = metadata.file_id;
     metadata.file_id = req.file_id;
-
-    if (isAssistants) {
-      openSseStreamIfRequested();
-      return await processFileUpload({
-        req,
-        res,
-        metadata,
-        sseStream,
-        openai: legacyAssistantUpload.openai,
-      });
-    }
 
     openSseStreamIfRequested();
     return await processAgentFileUpload({ req, res, metadata, sseStream });

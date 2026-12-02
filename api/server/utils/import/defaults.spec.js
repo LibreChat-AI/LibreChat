@@ -157,8 +157,8 @@ describe('resolveImportDefaultEndpoint', () => {
 
   it('skips stateful assistant endpoints and selects a stateless one', async () => {
     mockGetModelsConfig.mockResolvedValueOnce({
-      [EModelEndpoint.assistants]: ['gpt-4o'],
-      [EModelEndpoint.azureAssistants]: ['gpt-4o'],
+      assistants: ['gpt-4o'],
+      azureAssistants: ['gpt-4o'],
       'my-custom': ['custom-model-1'],
     });
 
@@ -169,8 +169,8 @@ describe('resolveImportDefaultEndpoint', () => {
 
   it('falls back to OpenAI defaults when only assistant endpoints expose models', async () => {
     mockGetModelsConfig.mockResolvedValueOnce({
-      [EModelEndpoint.assistants]: ['gpt-4o'],
-      [EModelEndpoint.azureAssistants]: ['gpt-4o'],
+      assistants: ['gpt-4o'],
+      azureAssistants: ['gpt-4o'],
     });
 
     const result = await resolveImportDefaultEndpoint({ requestUserId: 'user-1' });

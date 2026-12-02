@@ -418,7 +418,7 @@ function QueueRow({
   const fileCount = message.files?.length ?? 0;
   const quoteCount = message.quotes?.length ?? 0;
   /** Any submission-owned non-steerable state (approval pause, answer mode,
-   *  Assistants still generating): `sendQueuedNow` has no immediate route and
+   *  while waiting for a run to settle): `sendQueuedNow` has no immediate route and
    *  would no-op. Prefer the flag the hook already exposes over re-deriving it. */
   /* A recovered item is consumed atomically only when it starts a normal
      generation. Escalating it would leave or duplicate the parked source. */

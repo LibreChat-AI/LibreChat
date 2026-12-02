@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useState, useMemo, useEffect } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useLocation } from 'react-router-dom';
-import { EModelEndpoint } from 'librechat-data-provider';
 import type { MCP, Action, TPlugin } from 'librechat-data-provider';
 import type { AgentPanelContextType, MCPServerInfo } from '~/common';
 import {
@@ -69,11 +68,11 @@ export function AgentPanelProvider({
     connectionViews,
   } = useMCPServerManager({ observeToolAuthorization: observeVisibleToolAuthorization });
   const { data: startupConfig } = useGetStartupConfig();
-  const { data: actions } = useGetActionsQuery(EModelEndpoint.agents, {
+  const { data: actions } = useGetActionsQuery({
     enabled: observeToolAuthorization,
   });
 
-  const { data: regularTools } = useAvailableToolsQuery(EModelEndpoint.agents);
+  const { data: regularTools } = useAvailableToolsQuery();
 
   /** The tools query keeps its own warmup gate: the servers list resolving
    * alone must not pull the heavier tools request ahead of its stagger. */

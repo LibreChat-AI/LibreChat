@@ -42,7 +42,6 @@ export * from './roles';
 export * from './types';
 export * from './types/agents';
 export * from './types/responseAccounting';
-export * from './types/assistants';
 export * from './types/content';
 export * from './types/tools';
 export * from './types/files';

@@ -8,7 +8,7 @@ const { config } = require('./EndpointService');
  * @returns {Promise<Object.<string, EndpointWithOrder>>} An object whose keys are endpoint names and values are objects that contain the endpoint configuration and an order.
  */
 async function loadDefaultEndpointsConfig(appConfig) {
-  const { assistants, azureAssistants, azureOpenAI } = config;
+  const { azureOpenAI } = config;
 
   const enabledEndpoints = getEnabledEndpoints();
   const { google } = enabledEndpoints.includes(EModelEndpoint.google)
@@ -18,8 +18,6 @@ async function loadDefaultEndpointsConfig(appConfig) {
   const endpointConfig = {
     [EModelEndpoint.openAI]: config[EModelEndpoint.openAI],
     [EModelEndpoint.agents]: config[EModelEndpoint.agents],
-    [EModelEndpoint.assistants]: assistants,
-    [EModelEndpoint.azureAssistants]: azureAssistants,
     [EModelEndpoint.azureOpenAI]: azureOpenAI,
     [EModelEndpoint.google]: google,
     [EModelEndpoint.anthropic]: config[EModelEndpoint.anthropic],

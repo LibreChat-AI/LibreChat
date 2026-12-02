@@ -3702,13 +3702,15 @@ describe('agent recursion limits', () => {
 });
 
 describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
-  type Node = { _def: { typeName?: string; innerType?: Node; schema?: Node }; shape?: unknown };
+  type Node = { _def: { innerType?: Node; schema?: Node; out?: Node }; shape?: unknown };
 
-  /** The object schema beneath optional, default and refinement wrappers. */
+  /** The output object beneath optional, default and preprocessing wrappers. */
   function unwrap(node: Node): Node {
     let current = node;
-    while (current._def.innerType ?? current._def.schema) {
-      current = (current._def.innerType ?? current._def.schema) as Node;
+    let inner = current._def.innerType ?? current._def.schema ?? current._def.out;
+    while (inner) {
+      current = inner;
+      inner = current._def.innerType ?? current._def.schema ?? current._def.out;
     }
     return current;
   }

@@ -18,7 +18,7 @@ export type MessagesRetentionOptions = {
    *  or one whose job is still running. Read at release time, so it sees live state. */
   isPinned: (conversationId: string) => boolean;
   /** Conversations whose history is never released, for a reason that does not lapse on its
-   *  own (such as an Assistants thread id that deletion reads from the cache). Unlike pins,
+   *  own. Unlike pins,
    *  these are not polled. */
   isExempt?: (conversationId: string) => boolean;
   /** How many of the most recently left conversations keep their history for `ttlMs`. */

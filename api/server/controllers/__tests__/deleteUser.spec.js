@@ -124,7 +124,7 @@ jest.mock('~/models', () => ({
   deleteTransactions: jest.fn(),
   deleteBalancesForUser: jest.fn(),
   deleteAllAgentApiKeys: jest.fn(),
-  deleteAssistants: jest.fn(),
+  deleteLegacyAssistants: jest.fn(),
   deleteConversationTags: jest.fn(),
   deleteAllUserMemories: jest.fn(),
   deleteActions: jest.fn(),
@@ -283,7 +283,7 @@ describe('deleteUserController - 2FA enforcement', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     const [{ req: fileRequest, files: deleted }] = mockProcessDeleteRequest.mock.calls[0];
     expect(deleted).toBe(files);
-    expect(fileRequest.body).toEqual({});
+    expect(fileRequest.body).toBeUndefined();
     expect(fileRequest.user).toBe(req.user);
   });
 

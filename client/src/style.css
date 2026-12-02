@@ -214,8 +214,7 @@ html[data-input-modality='keyboard'].high-contrast
   outline: 3px solid rgb(var(--focus-control)) !important;
   outline-offset: 2px !important;
 }
-/* `.btn-neutral` (the Builder's Knowledge, Code Files and Assistant selectors
- * and the delete trigger) predates the token layer and hard-codes its edge,
+/* `.btn-neutral` predates the token layer and hard-codes its edge,
  * label and hover fill. On white, `rgba(0, 0, 0, 0.1)` and #ececf1 sit at 1.1:1
  * and 1.05:1; on black, #424242 sits at 2.09:1 for both the edge and the hover
  * fill. All four are under the 3:1 non-text floor, which leaves the control

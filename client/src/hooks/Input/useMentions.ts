@@ -7,10 +7,8 @@ import {
   PermissionTypes,
   isAgentsEndpoint,
   getConfigDefaults,
-  isAssistantsEndpoint,
   resolveModelSpecEndpoint,
 } from 'librechat-data-provider';
-import type { TAssistantsMap, TEndpointsConfig } from 'librechat-data-provider';
 import type { MentionOption } from '~/common';
 import {
   useModelCatalog,
@@ -19,7 +17,6 @@ import {
   useListAgentsQuery,
   useGetStartupConfig,
 } from '~/data-provider';
-import useAssistantListMap from '~/hooks/Assistants/useAssistantListMap';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import { mapEndpoints, getPresetTitle } from '~/utils';
 import { EndpointIcon } from '~/components/Endpoints';
@@ -29,38 +26,7 @@ import useModelSpecs from '~/hooks/Agents/specs';
 
 const defaultInterface = getConfigDefaults().interface;
 
-const assistantMapFn =
-  ({
-    endpoint,
-    assistantMap,
-    endpointsConfig,
-  }: {
-    endpoint: EModelEndpoint | string;
-    assistantMap: TAssistantsMap;
-    endpointsConfig: TEndpointsConfig;
-  }) =>
-  ({ id, name, description }) => ({
-    type: endpoint,
-    label: name ?? '',
-    value: id,
-    description: description ?? '',
-    icon: EndpointIcon({
-      conversation: { assistant_id: id, endpoint },
-      containerClassName: 'avatar-stroke overflow-hidden rounded-full',
-      endpointsConfig: endpointsConfig,
-      context: 'menu-item',
-      assistantMap,
-      size: 20,
-    }),
-  });
-
-export default function useMentions({
-  assistantMap,
-  includeAssistants,
-}: {
-  assistantMap: TAssistantsMap;
-  includeAssistants: boolean;
-}) {
+export default function useMentions() {
   const agentsReady = useCatalogReady('agents');
   const hasAgentAccess = useHasAccess({
     permissionType: PermissionTypes.AGENTS,
@@ -74,10 +40,6 @@ export default function useMentions({
   const { data: endpoints = [] } = useGetEndpointsQuery({
     select: mapEndpoints,
   });
-  const listMap = useAssistantListMap(
-    (res) => res.data.map(({ id, name, description }) => ({ id, name, description })),
-    { enabled: includeAssistants },
-  );
   const interfaceConfig = useMemo(
     () => startupConfig?.interface ?? defaultInterface,
     [startupConfig?.interface],
@@ -91,10 +53,9 @@ export default function useMentions({
       filterMentionEndpoints({
         endpoints,
         includedEndpoints,
-        includeAssistants,
         hasAgentAccess,
       }),
-    [endpoints, includedEndpoints, includeAssistants, hasAgentAccess],
+    [endpoints, includedEndpoints, hasAgentAccess],
   );
   const validEndpointSet = useMemo(() => new Set(validEndpoints), [validEndpoints]);
   const agentQueryEnabled =
@@ -127,35 +88,11 @@ export default function useMentions({
     },
   );
   const agentsList = agentsQuery.data ?? null;
-  const assistantListMap = useMemo(
-    () => ({
-      [EModelEndpoint.assistants]: listMap[EModelEndpoint.assistants]
-        ?.map(
-          assistantMapFn({
-            endpoint: EModelEndpoint.assistants,
-            assistantMap,
-            endpointsConfig,
-          }),
-        )
-        .filter(Boolean),
-      [EModelEndpoint.azureAssistants]: listMap[EModelEndpoint.azureAssistants]
-        ?.map(
-          assistantMapFn({
-            endpoint: EModelEndpoint.azureAssistants,
-            assistantMap,
-            endpointsConfig,
-          }),
-        )
-        .filter(Boolean),
-    }),
-    [listMap, assistantMap, endpointsConfig],
-  );
-
   const modelSpecs = useModelSpecs(startupConfig);
 
   const options: MentionOption[] = useMemo(() => {
     const modelOptions = validEndpoints.flatMap((endpoint) => {
-      if (isAssistantsEndpoint(endpoint) || isAgentsEndpoint(endpoint)) {
+      if (isAgentsEndpoint(endpoint)) {
         return [];
       }
 
@@ -208,18 +145,6 @@ export default function useMentions({
       ...(interfaceConfig.modelSelect === true && validEndpointSet.has(EModelEndpoint.agents)
         ? (agentsList ?? [])
         : []),
-      ...(endpointsConfig?.[EModelEndpoint.assistants] &&
-      includeAssistants &&
-      validEndpointSet.has(EModelEndpoint.assistants) &&
-      interfaceConfig.modelSelect === true
-        ? assistantListMap[EModelEndpoint.assistants] || []
-        : []),
-      ...(endpointsConfig?.[EModelEndpoint.azureAssistants] &&
-      includeAssistants &&
-      validEndpointSet.has(EModelEndpoint.azureAssistants) &&
-      interfaceConfig.modelSelect === true
-        ? assistantListMap[EModelEndpoint.azureAssistants] || []
-        : []),
       ...((interfaceConfig.modelSelect === true && interfaceConfig.presets === true
         ? presets
         : []
@@ -232,7 +157,6 @@ export default function useMentions({
           containerClassName: 'avatar-stroke overflow-hidden rounded-full',
           endpointsConfig: endpointsConfig,
           context: 'menu-item',
-          assistantMap,
           size: 20,
         }),
         type: 'preset' as const,
@@ -245,13 +169,10 @@ export default function useMentions({
     presets,
     modelSpecs,
     agentsList,
-    assistantMap,
     modelsConfig,
     validEndpoints,
     validEndpointSet,
     endpointsConfig,
-    assistantListMap,
-    includeAssistants,
     interfaceConfig.presets,
     interfaceConfig.modelSelect,
   ]);
@@ -273,6 +194,5 @@ export default function useMentions({
     agentsQuery,
     modelsConfig,
     endpointsConfig,
-    assistantListMap,
   };
 }

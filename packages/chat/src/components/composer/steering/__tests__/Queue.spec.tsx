@@ -290,7 +290,7 @@ describe('Queue', () => {
     expect(mockSendQueuedNow).not.toHaveBeenCalled();
   });
 
-  /* Answer mode (and Assistants still generating) leave duringRunActive false
+  /* Answer mode can leave duringRunActive false
      while isSubmitting is true; sendQueuedNow would no-op, so the control must
      not look actionable. */
   it('disables send now when no immediate send route exists', () => {

@@ -12,7 +12,7 @@ jest.mock('@librechat/api', () => ({
   applyForcedRetention: jest.fn().mockResolvedValue(undefined),
   createContentFilter: jest.fn(() => (_req, _res, next) => next()),
   createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
-  isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+  createConversationWriteGuard: () => jest.fn().mockResolvedValue(false),
   GenerationJobManager: { getJob: jest.fn().mockResolvedValue(null) },
 }));
 

@@ -21,7 +21,6 @@ function activateSelectorCatalogs(open: boolean) {
   if (!open) return;
   activateCatalog('models');
   activateCatalog('agents');
-  activateCatalog('assistants');
 }
 
 function ModelSelectorContent() {

@@ -1,5 +1,5 @@
 import { useMemo, useCallback } from 'react';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { EModelEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
 import { useUserKeyQuery, useUpdateUserKeysMutation } from 'librechat-data-provider/react-query';
 import { useGetEndpointsQuery } from '~/data-provider';
 
@@ -10,17 +10,15 @@ const useUserKey = (endpoint: string) => {
   const { azure } = config ?? {};
   let keyName = endpoint;
 
-  if (azure) {
+  if (azure && !isRetiredEndpoint(endpoint)) {
     keyName = EModelEndpoint.azureOpenAI;
   }
 
-  const updateKey = useUpdateUserKeysMutation();
+  const { mutateAsync, isLoading: isSaving } = useUpdateUserKeysMutation();
   const checkUserKey = useUserKeyQuery(keyName);
 
   const getExpiry = useCallback(() => {
-    if (checkUserKey.data) {
-      return checkUserKey.data.expiresAt || 'never';
-    }
+    return checkUserKey.data?.expiresAt || undefined;
   }, [checkUserKey.data]);
 
   const checkExpiry = useCallback(() => {
@@ -39,18 +37,18 @@ const useUserKey = (endpoint: string) => {
   const saveUserKey = useCallback(
     (userKey: string, expiresAt: number | null) => {
       const dateStr = expiresAt ? new Date(expiresAt).toISOString() : '';
-      updateKey.mutate({
+      return mutateAsync({
         name: keyName,
         value: userKey,
         expiresAt: dateStr,
       });
     },
-    [updateKey, keyName],
+    [mutateAsync, keyName],
   );
 
   return useMemo(
-    () => ({ getExpiry, checkExpiry, saveUserKey }),
-    [getExpiry, checkExpiry, saveUserKey],
+    () => ({ getExpiry, checkExpiry, saveUserKey, isSaving }),
+    [getExpiry, checkExpiry, saveUserKey, isSaving],
   );
 };
 

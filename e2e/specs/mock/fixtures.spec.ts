@@ -111,7 +111,6 @@ const port = (name: string, fallback: string) => process.env[name] || fallback;
 const HARNESS_SERVERS = [
   CONFIG_PATH,
   `http://127.0.0.1:${port('E2E_LABEL_PORT', '8889')}/`,
-  `http://127.0.0.1:${port('E2E_ASSISTANTS_PORT', '8890')}/`,
   `http://127.0.0.1:${port('E2E_FLUX_PORT', '8794')}/`,
   `http://127.0.0.1:${port('E2E_CODE_API_PORT', '8790')}/health`,
   `http://127.0.0.1:${port('E2E_RAG_API_PORT', '8791')}/health`,

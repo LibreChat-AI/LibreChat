@@ -137,7 +137,6 @@ export default function ColumnHeader({
             model={author.model}
             isCreatedByUser={false}
             iconURL={author.agent?.avatar?.filepath ?? ''}
-            assistantName=""
             agentName={author.agent?.name ?? ''}
             size={28.8}
           />

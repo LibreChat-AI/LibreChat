@@ -1,6 +1,6 @@
 import { Feather } from 'lucide-react';
 import { EModelEndpoint, alternateName } from 'librechat-data-provider';
-import { pxToRem, Sparkles, ProviderIcon, getProviderIconDef } from '@librechat/client';
+import { pxToRem, ProviderIcon, getProviderIconDef } from '@librechat/client';
 import type { IconProps } from '~/common';
 import { useProviderIcon } from '~/hooks/Endpoint';
 import { cn } from '~/utils';
@@ -50,10 +50,6 @@ const MinimalIcon: React.FC<IconProps> = (props) => {
       <Feather className="icon-sm" aria-hidden="true" />,
       modelLabel ?? alternateName[EModelEndpoint.agents],
     );
-  }
-
-  if (endpoint === EModelEndpoint.assistants || endpoint === EModelEndpoint.azureAssistants) {
-    return renderWrapper(<Sparkles className="icon-sm" />, 'Assistant');
   }
 
   const def = getProviderIconDef(provider, model);

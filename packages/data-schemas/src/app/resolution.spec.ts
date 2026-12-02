@@ -1777,9 +1777,24 @@ describe('getConfigOverrideIssues', () => {
     expect(getConfigOverrideIssues({ cloudfront: { requireSignedAccess: true } }, base)).toEqual(
       [],
     );
-    expect(getConfigOverrideIssues({ endpoints: { azureOpenAI: { assistants: true } } })).toEqual(
-      [],
-    );
+  });
+
+  it('rejects retired endpoint override settings without rejecting active siblings', () => {
+    const overrides = {
+      endpoints: {
+        assistants: { apiKey: 'legacy-key' },
+        azureOpenAI: { assistants: true },
+        openAI: { titleConvo: false },
+      },
+    };
+    expect(paths(getConfigOverrideIssues(overrides))).toEqual([
+      'endpoints.assistants',
+      'endpoints.azureOpenAI.assistants',
+    ]);
+    const result = mergeConfigOverrides(baseConfig, [fakeConfig(overrides, 10)]);
+    expect(result.endpoints).not.toHaveProperty('assistants');
+    expect(result.endpoints?.azureOpenAI).toBeUndefined();
+    expect(result.endpoints?.openAI).toMatchObject({ titleConvo: false });
   });
 
   it('reports a key another union option defines when the accepted option drops it', () => {
@@ -2704,8 +2719,6 @@ describe('mergeConfigOverrides: Azure groups an override writes', () => {
         groupMap: { east: { ...yamlGroup } },
         modelGroupMap: { 'gpt-4o': { group: 'east' } },
         modelNames: ['gpt-4o'],
-        assistantModels: [],
-        assistantGroups: [],
       },
     },
   } as unknown as AppConfig;
@@ -2715,7 +2728,6 @@ describe('mergeConfigOverrides: Azure groups an override writes', () => {
     instanceName: 'west',
     version: '2024-10-21',
     deploymentName: 'gpt-5',
-    assistants: true,
     models: { 'gpt-5': true, 'o3-mini': { deploymentName: 'o3' } },
   };
 
@@ -2736,8 +2748,6 @@ describe('mergeConfigOverrides: Azure groups an override writes', () => {
       'o3-mini': { group: 'west' },
     });
     expect(azure?.modelNames).toEqual(['gpt-4o', 'gpt-5', 'o3-mini']);
-    expect(azure?.assistantModels).toEqual(['gpt-5', 'o3-mini']);
-    expect(azure?.assistantGroups).toEqual(['west']);
     expect(azure?.titleModel).toBe('gpt-4o');
     expect(base.endpoints?.azureOpenAI?.modelNames).toEqual(['gpt-4o']);
   });
@@ -2808,8 +2818,6 @@ describe('mergeConfigOverrides: Azure groups an override writes', () => {
         groupMap: {},
         modelGroupMap: {},
         modelNames: [],
-        assistantModels: [],
-        assistantGroups: [],
       });
       expect(base.endpoints?.azureOpenAI?.groupMap).toHaveProperty('east');
     });
@@ -2868,143 +2876,6 @@ describe('mergeConfigOverrides: Azure groups an override writes', () => {
     expect(merged.endpoints?.azureOpenAI?.modelNames).toEqual(['gpt-4o']);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('endpoints.azureOpenAI.groups'));
     warn.mockRestore();
-  });
-
-  describe('with Azure assistants on', () => {
-    /** As AppService resolves librechat.yaml's `assistants: true` over a group that serves them. */
-    const assistantsBase = {
-      ...base,
-      config: { endpoints: { azureOpenAI: { groups: [{ ...yamlGroup, assistants: true }] } } },
-      endpoints: {
-        azureOpenAI: {
-          ...base.endpoints?.azureOpenAI,
-          groupMap: { east: { ...yamlGroup, assistants: true } },
-          assistants: true,
-          assistantModels: ['gpt-4o'],
-          assistantGroups: ['east'],
-        },
-      },
-    } as unknown as AppConfig;
-    const plain = {
-      group: 'plain',
-      apiKey: 'v3:stored-plain-key',
-      instanceName: 'plain',
-      version: '2024-10-21',
-      deploymentName: 'gpt-5-mini',
-      models: { 'gpt-5-mini': true },
-    };
-
-    it('turns them off for groups none of whose models supports them, with a warning', () => {
-      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-      const merged = mergeWithGroups(assistantsBase, [
-        fakeConfig({ endpoints: { azureOpenAI: { groups: [plain] } } }, 10, [
-          'endpoints.azureOpenAI.groups',
-        ]),
-      ]);
-
-      const azure = merged.endpoints?.azureOpenAI;
-      expect(azure?.modelNames).toEqual(['gpt-5-mini']);
-      expect(azure?.assistantModels).toEqual([]);
-      expect(azure?.assistants).toBe(false);
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('Turning off endpoints.azureOpenAI.assistants for role/'),
-      );
-      expect(assistantsBase.endpoints?.azureOpenAI?.assistants).toBe(true);
-      warn.mockRestore();
-    });
-
-    it("keeps them on when the groups serve them, or a later layer's groups serve them again", () => {
-      const own = mergeWithGroups(assistantsBase, [
-        fakeConfig({ endpoints: { azureOpenAI: { groups: [west] } } }, 10),
-      ]);
-      const later = mergeWithGroups(assistantsBase, [
-        fakeConfig({ endpoints: { azureOpenAI: { groups: [plain] } } }, 10, [
-          'endpoints.azureOpenAI.groups',
-        ]),
-        fakeConfig({ endpoints: { azureOpenAI: { groups: [west] } } }, 20),
-      ]);
-
-      expect(own.endpoints?.azureOpenAI?.assistants).toBe(true);
-      expect(own.endpoints?.azureOpenAI?.assistantModels).toEqual(['gpt-4o', 'gpt-5', 'o3-mini']);
-      expect(later.endpoints?.azureOpenAI?.assistants).toBe(true);
-      expect(later.endpoints?.azureOpenAI?.assistantModels).toEqual(['gpt-5', 'o3-mini']);
-    });
-
-    it('keeps them on for a group whose model entry, not the group, supports them', () => {
-      const modelLevel = {
-        ...plain,
-        models: { 'gpt-5-mini': { deploymentName: 'gpt-5-mini', assistants: true } },
-      };
-      const merged = mergeWithGroups(assistantsBase, [
-        fakeConfig({ endpoints: { azureOpenAI: { groups: [modelLevel] } } }, 10, [
-          'endpoints.azureOpenAI.groups',
-        ]),
-      ]);
-
-      const azure = merged.endpoints?.azureOpenAI;
-      expect(azure?.assistants).toBe(true);
-      expect(azure?.assistantModels).toEqual(['gpt-5-mini']);
-      expect(azure?.assistantGroups).toEqual(['plain']);
-    });
-
-    it('turns off a layer that turns them on over models none of which supports them', () => {
-      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-      const merged = mergeWithGroups(base, [
-        fakeConfig({ endpoints: { azureOpenAI: { assistants: true } } }, 10),
-      ]);
-
-      expect(merged.endpoints?.azureOpenAI?.assistants).toBe(false);
-      expect(merged.endpoints?.azureOpenAI?.modelNames).toEqual(['gpt-4o']);
-      warn.mockRestore();
-    });
-
-    it('turns them off when the groups are tombstoned', () => {
-      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-      const merged = mergeWithGroups(assistantsBase, [
-        fakeConfig({}, 10, ['endpoints.azureOpenAI.groups']),
-      ]);
-
-      expect(merged.endpoints?.azureOpenAI?.assistants).toBe(false);
-      expect(merged.endpoints?.azureOpenAI?.assistantModels).toEqual([]);
-      warn.mockRestore();
-    });
-
-    it('keeps only the assistant models an override names that a merged group serves them with', () => {
-      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-      const missing = mergeWithGroups(assistantsBase, [
-        fakeConfig({ endpoints: { azureOpenAI: { assistantModels: ['missing'] } } }, 10),
-      ]);
-      const mixed = mergeWithGroups(assistantsBase, [
-        fakeConfig(
-          {
-            endpoints: {
-              azureOpenAI: {
-                assistantModels: ['missing', 'gpt-4o'],
-                assistantGroups: ['nowhere', 'east'],
-              },
-            },
-          },
-          10,
-        ),
-      ]);
-
-      expect(missing.endpoints?.azureOpenAI).toMatchObject({
-        assistants: false,
-        assistantModels: [],
-        assistantGroups: [],
-      });
-      expect(mixed.endpoints?.azureOpenAI).toMatchObject({
-        assistants: true,
-        assistantModels: ['gpt-4o'],
-        assistantGroups: ['east'],
-      });
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'Leaving out of endpoints.azureOpenAI.assistantModels, endpoints.azureOpenAI.assistantGroups for role/',
-        ),
-      );
-      warn.mockRestore();
-    });
   });
 
   it('lists only the models a merged group serves, whatever an override writes to the lists', () => {
@@ -4047,55 +3918,6 @@ describe('Vertex AI derived from overrides (rederiveEndpoints)', () => {
   });
 });
 
-describe('Azure Assistants derived from overrides (rederiveEndpoints)', () => {
-  const east = {
-    group: 'east',
-    apiKey: 'east-key',
-    instanceName: 'east',
-    version: '2024-10-21',
-    deploymentName: 'gpt-4o',
-    assistants: true,
-    models: { 'gpt-4o': true },
-  };
-  const yaml = { endpoints: { azureOpenAI: { groups: [east] } } };
-
-  it('derives the Azure Assistants endpoint a layer turns on, and drops it when turned off', async () => {
-    const base = await loadBase(yaml);
-    const on = (rederiveEndpoints: boolean) =>
-      mergeConfigOverrides(
-        base,
-        [fakeConfig({ endpoints: { azureOpenAI: { assistants: true } } }, 10)],
-        {
-          rederiveEndpoints,
-        },
-      );
-
-    expect(base.endpoints?.azureAssistants).toBeUndefined();
-    expect(on(false).endpoints?.azureAssistants).toBeUndefined();
-    expect(on(true).endpoints?.azureAssistants).toMatchObject({
-      capabilities: expect.arrayContaining(['tools', 'actions', 'code_interpreter']),
-    });
-
-    const assistantsBase = await loadBase({
-      endpoints: { azureOpenAI: { ...yaml.endpoints.azureOpenAI, assistants: true } },
-    });
-    const off = mergeConfigOverrides(
-      assistantsBase,
-      [fakeConfig({ endpoints: { azureOpenAI: { assistants: false } } }, 10)],
-      { rederiveEndpoints: true },
-    );
-    const tombstoned = mergeConfigOverrides(
-      assistantsBase,
-      [fakeConfig({}, 10, ['endpoints.azureOpenAI'])],
-      { rederiveEndpoints: true },
-    );
-    expect(assistantsBase.endpoints?.azureAssistants).toBeDefined();
-    expect(off.endpoints?.azureAssistants).toBeUndefined();
-    expect(tombstoned.endpoints?.azureOpenAI).toBeUndefined();
-    expect(tombstoned.endpoints?.azureAssistants).toBeUndefined();
-  });
-});
-
 describe('custom endpoint parameters expanded for overrides', () => {
   /** Records which defaults each definition was completed from; refuses a key named `invalid`. */
   const expand = (endpoint: TEndpoint): TEndpoint => {
@@ -4267,7 +4089,6 @@ describe('derived parts follow what the layers leave, set then tombstoned or the
     instanceName: 'east',
     version: '2024-10-21',
     deploymentName: 'gpt-4o',
-    assistants: true,
     models: { 'gpt-4o': true },
   };
   const groups = (...items: Record<string, unknown>[]) => ({
@@ -4289,19 +4110,6 @@ describe('derived parts follow what the layers leave, set then tombstoned or the
     expect(
       offers(onBase, [low({ memory: { disabled: true } }), high({}, ['memory.disabled'])]),
     ).toBe(true);
-  });
-
-  it('the Azure Assistants endpoint', async () => {
-    const base = await loadBase({ endpoints: { azureOpenAI: { groups: [east] } } });
-    const assistants = { endpoints: { azureOpenAI: { assistants: true } } };
-    const ASSISTANTS = 'endpoints.azureOpenAI.assistants';
-
-    expect(
-      mergeWithGroups(base, [low(assistants), high({}, [ASSISTANTS])]).endpoints?.azureAssistants,
-    ).toBeUndefined();
-    expect(
-      mergeWithGroups(base, [low({}, [ASSISTANTS]), high(assistants)]).endpoints?.azureAssistants,
-    ).toBeDefined();
   });
 
   it('Azure groups', async () => {
@@ -4335,8 +4143,6 @@ describe('derived parts follow what the layers leave, set then tombstoned or the
       groupMap: {},
       modelGroupMap: {},
       modelNames: [],
-      assistantModels: [],
-      assistantGroups: [],
     };
 
     it.each(['endpoints.azureOpenAI', 'endpoints'])(

@@ -37,7 +37,6 @@ const TTL = 20_000;
 
 const history = (conversationId: string): TMessage[] => [
   {
-    ...(conversationId === 'assistant' && { thread_id: 'thread_abc' }),
     messageId: `${conversationId}-1`,
     conversationId,
     parentMessageId: '00000000-0000-0000-0000-000000000000',
@@ -124,12 +123,11 @@ describe('useMessagesRetention', () => {
     jest.clearAllMocks();
   });
 
-  it('releases a left conversation after the configured grace, keeps running and Assistants ones, and refetches on return', async () => {
+  it('releases a left conversation after the configured grace, keeps running ones, and refetches on return', async () => {
     expect(await screen.findByText('transcript of idle')).toBeInTheDocument();
     await waitFor(() => expect(getStartupConfig).toHaveBeenCalled());
     await open('running');
     queryClient.setQueryData([QueryKeys.activeJobs], { activeJobIds: ['running'] });
-    await open('assistant');
     await open('current');
 
     elapse(RELEASE_SETTLE_MS);
@@ -138,7 +136,6 @@ describe('useMessagesRetention', () => {
     elapse(TTL * 2);
     expect(isCached(queryClient, 'idle')).toBe(false);
     expect(isCached(queryClient, 'running')).toBe(true);
-    expect(isCached(queryClient, 'assistant')).toBe(true);
     expect(isCached(queryClient, 'current')).toBe(true);
 
     queryClient.setQueryData([QueryKeys.activeJobs], { activeJobIds: [] });

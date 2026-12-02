@@ -98,17 +98,6 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
   next();
 };
 
-export const rejectLegacyAssistantOutput: RequestHandler = (req, res, next) => {
-  if (!requiresAssistantProtection((req as typeof req & { config?: AssistantConfig }).config)) {
-    return next();
-  }
-  res.status(400).json({
-    code: ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
-    error: 'content_filter_block',
-    message: 'Assistant reply protection is not supported on this endpoint.',
-  });
-};
-
 export function isAssistantProtectionError(error: unknown): boolean {
   return error instanceof ProviderTextProtectionError;
 }

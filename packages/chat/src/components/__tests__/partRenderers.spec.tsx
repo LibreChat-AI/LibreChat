@@ -119,7 +119,7 @@ const agentCall = (name: string, args = '{}') =>
     [ContentTypes.TOOL_CALL]: { id: 'call_1', name, args, output: 'done', progress: 1 },
   });
 
-const assistantsCall = (toolCall: Record<string, unknown>) =>
+const historicalCall = (toolCall: Record<string, unknown>) =>
   asPart({ type: ContentTypes.TOOL_CALL, [ContentTypes.TOOL_CALL]: { progress: 1, ...toolCall } });
 
 const INHERITED = ['constructor', '__proto__', 'toString', 'hasOwnProperty'];
@@ -164,17 +164,17 @@ const PART_TYPES: [string, TMessageContentParts, string | null][] = [
   ],
   [
     'code interpreter call',
-    assistantsCall({
+    historicalCall({
       type: ToolCallTypes.CODE_INTERPRETER,
       [ToolCallTypes.CODE_INTERPRETER]: { input: '', outputs: [] },
     }),
     'code-analyze',
   ],
-  ['retrieval call', assistantsCall({ type: ToolCallTypes.RETRIEVAL }), 'retrieval-call'],
-  ['file search call', assistantsCall({ type: ToolCallTypes.FILE_SEARCH }), 'retrieval-call'],
+  ['retrieval call', historicalCall({ type: ToolCallTypes.RETRIEVAL }), 'retrieval-call'],
+  ['file search call', historicalCall({ type: ToolCallTypes.FILE_SEARCH }), 'retrieval-call'],
   [
     'image function call',
-    assistantsCall({
+    historicalCall({
       type: ToolCallTypes.FUNCTION,
       function: { name: 'dalle', arguments: '{}', output: 'ok' },
     }),
@@ -182,7 +182,7 @@ const PART_TYPES: [string, TMessageContentParts, string | null][] = [
   ],
   [
     'function call',
-    assistantsCall({
+    historicalCall({
       type: ToolCallTypes.FUNCTION,
       function: { name: 'lookup', arguments: '{}', output: 'ok' },
     }),

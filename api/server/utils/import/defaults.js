@@ -1,5 +1,10 @@
 const { logger, getTenantId } = require('@librechat/data-schemas');
-const { EModelEndpoint, openAISettings, anthropicSettings } = require('librechat-data-provider');
+const {
+  EModelEndpoint,
+  isRetiredEndpoint,
+  openAISettings,
+  anthropicSettings,
+} = require('librechat-data-provider');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 
 /**
@@ -74,24 +79,11 @@ const DEFAULT_ENDPOINT_PREFERENCE = [
 ];
 
 /**
- * Endpoints excluded as fork targets because they are stateful: each
- * conversation needs an assistant_id and thread_id that a cloned conversation
- * never creates, so the assistants chat controller rejects the first follow-up
- * ("Missing thread_id for existing conversation"). A fork must land on a
- * stateless chat endpoint. These can still surface in the runtime models config
- * (e.g. a deployment exposing only assistant models), so filter them out.
- */
-const EXCLUDED_FORK_ENDPOINTS = new Set([
-  EModelEndpoint.assistants,
-  EModelEndpoint.azureAssistants,
-]);
-
-/**
  * Resolves an endpoint and model the requesting user can actually use, for
  * conversations cloned without a known source endpoint (shared forks, whose
  * original endpoint is stripped from the sanitized payload). Picks the first
  * preferred endpoint exposing models, then any other configured endpoint
- * (excluding stateful assistant endpoints, which a fork cannot resume), so a
+ * (excluding retired providers), so a
  * deployment that doesn't expose OpenAI doesn't produce a conversation whose
  * first message is rejected by model validation. Falls back to OpenAI defaults
  * only when the runtime models config is empty or unavailable.
@@ -114,7 +106,7 @@ async function resolveImportDefaultEndpoint({ requestUserId, userRole }) {
         ),
       ];
       for (const endpoint of orderedEndpoints) {
-        if (EXCLUDED_FORK_ENDPOINTS.has(endpoint)) {
+        if (isRetiredEndpoint(endpoint)) {
           continue;
         }
         const model = pickFirstConfiguredModel(endpoint, modelsConfig);

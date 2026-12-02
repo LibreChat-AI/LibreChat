@@ -123,7 +123,6 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
       run.editPrefixCleared = true;
     }
     host.messages.set(placement.messages);
-    host.events.resetContentHandler();
     host.events.syncStepMessage(response);
     host.logger.log('ResumableSSE', 'SYNC complete, handlers synced');
   }
@@ -224,15 +223,6 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
     host.logger.log('ResumableSSE', `Replaying ${pendingEvents.length} pending events`);
     for (const pendingEvent of pendingEvents) {
       if (!('event' in pendingEvent)) {
-        if ('type' in pendingEvent) {
-          /** Gap output streamed past the resume snapshot must reach the
-           *  live estimate too, not just the message UI */
-          host.usage.tapContent(
-            'text' in pendingEvent ? pendingEvent.text : undefined,
-            resumeSubmission,
-          );
-          host.events.contentHandler({ data: pendingEvent, submission: resumeSubmission });
-        }
         continue;
       }
       if (pendingEvent.event === 'title') {

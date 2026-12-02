@@ -1153,8 +1153,6 @@ describe('Chat invariants', () => {
 
   it.each([
     ['a stream answer', { success: true }],
-    ['an Assistants answer', { final: true, conversation: {}, runMessages: [] }],
-    ['an Assistants answer finding no run', null],
     ['a gone answer', Object.assign(new Error('Not Found'), { response: { status: 404 } })],
   ])(
     '(1) a stop answered with %s after its reattachment moved to another generation leaves that one running',
@@ -2365,20 +2363,6 @@ describe('Chat identity every frame carries', () => {
       { response: true, conversation: true },
     ],
     [
-      'content',
-      {
-        type: 'content',
-        data: {
-          index: 0,
-          type: 'text',
-          text: 'x',
-          messageId: 'response-9',
-          conversationId: createdUnder,
-        },
-      } as unknown as ChatEvent,
-      { response: true, conversation: true },
-    ],
-    [
       'text',
       { type: 'text', data: { text: 'x', messageId: 'response-9' } } as unknown as ChatEvent,
       { response: true },
@@ -2603,17 +2587,6 @@ describe('Chat stops while a lost start is owed', () => {
 
     await expect(h.chat.stop()).resolves.toEqual({ status: 'unaddressable' });
   });
-
-  it('(2) an Assistants stop answer without a conversation still resolves the stop', async () => {
-    const h = createHarness();
-    await states.attached(h);
-    h.transport.abort.mockResolvedValueOnce({
-      final: true,
-      runMessages: [],
-    } as unknown as ChatAbortResult);
-
-    await expect(h.chat.stop()).resolves.toEqual({ status: 'stopped' });
-  });
 });
 
 describe('Chat reattachments that fail over HTTP', () => {
@@ -2782,12 +2755,7 @@ describe('Chat disposed while a confirmed stop ends its request', () => {
       h.transport.abort.mockImplementation(
         () =>
           new Promise((resolve) => {
-            answerStop = () =>
-              resolve({
-                final: true,
-                conversation: {},
-                runMessages: [userMessage],
-              } as unknown as ChatAbortResult);
+            answerStop = () => resolve({ success: true, settled: true });
           }),
       );
       h.chat.stop().then(
@@ -2812,50 +2780,11 @@ describe('Chat disposed while a confirmed stop ends its request', () => {
     },
   );
 
-  it.each([0, 1, 2, 3, 4, 6, 8, 12])(
-    '(3) a chat disposed %i microtasks into the Assistants answer to a stop of a dropped generation writes no state',
-    async (ticks) => {
-      const h = createHarness();
-      await states.detached(h);
-      expect(h.chat.status).toBe('error');
-      let answerStop: (() => void) | undefined;
-      h.transport.abort.mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            answerStop = () =>
-              resolve({
-                final: true,
-                conversation: {},
-                runMessages: [userMessage],
-              } as unknown as ChatAbortResult);
-          }),
-      );
-      h.chat.stop().then(
-        () => undefined,
-        () => undefined,
-      );
-      await flush();
-
-      answerStop?.();
-      for (let i = 0; i < ticks; i++) {
-        await Promise.resolve();
-      }
-      const { status, error, messages } = h.chat;
-      h.chat.dispose();
-      await flush();
-
-      expect(h.chat.status).toBe(status);
-      expect(h.chat.error).toBe(error);
-      expect(h.chat.messages).toBe(messages);
-    },
-  );
-
   /**
-   * The reconnect opens a newer generation up to four microtasks after the answer, while the merge
-   * of its run messages waits its turn; later than that, the stop has already ended the request.
+   * The reconnect opens a newer generation up to two microtasks after the answer, while the stop waits its turn; later than that, the stop has already ended the request.
    */
-  it.each([0, 1, 2, 3, 4])(
-    '(1) a stop answer with run messages leaves a generation its reattachment opened %i microtasks later running',
+  it.each([0, 1, 2])(
+    '(1) a settled stop answer leaves a generation its reattachment opened %i microtasks later running',
     async (ticks) => {
       const h = createHarness();
       await states.detached(h);
@@ -2863,12 +2792,7 @@ describe('Chat disposed while a confirmed stop ends its request', () => {
       h.transport.abort.mockImplementation(
         () =>
           new Promise((resolve) => {
-            answerStop = () =>
-              resolve({
-                final: true,
-                conversation: {},
-                runMessages: [userMessage],
-              } as unknown as ChatAbortResult);
+            answerStop = () => resolve({ success: true, settled: true });
           }),
       );
       const other = createStream({ streamId: 'convo-1', generationCreatedAt: 300 });
@@ -3847,20 +3771,6 @@ describe('Chat identity every frame carries on a live turn', () => {
       { response: true, conversation: true },
     ],
     [
-      'content',
-      {
-        type: 'content',
-        data: {
-          index: 0,
-          type: 'text',
-          text: 'x',
-          messageId: 'response-9',
-          conversationId: createdUnder,
-        },
-      } as unknown as ChatEvent,
-      { response: true, conversation: true },
-    ],
-    [
       'text',
       { type: 'text', data: { text: 'x', messageId: 'response-9' } } as unknown as ChatEvent,
       { response: true },
@@ -3913,51 +3823,6 @@ describe('Chat identity every frame carries on a live turn', () => {
           expect.objectContaining({ chatId: createdUnder }),
         );
       }
-    },
-  );
-});
-
-describe('Chat disposed while a confirmed stop of a live turn ends its request', () => {
-  it.each([0, 1, 2, 3, 4, 6, 8, 12])(
-    '(3) a chat disposed %i microtasks into the Assistants answer to a stop of a live turn writes no state',
-    async (ticks) => {
-      const h = createHarness();
-      await states.attached(h);
-      let answerStop: (() => void) | undefined;
-      h.transport.abort.mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            answerStop = () =>
-              resolve({
-                final: true,
-                conversation: {},
-                runMessages: [userMessage],
-              } as unknown as ChatAbortResult);
-          }),
-      );
-      let stopped = false;
-      h.chat.stop().then(
-        () => {
-          stopped = true;
-        },
-        () => {
-          stopped = true;
-        },
-      );
-      await flush();
-
-      answerStop?.();
-      for (let i = 0; i < ticks; i++) {
-        await Promise.resolve();
-      }
-      const { status, error, messages } = h.chat;
-      h.chat.dispose();
-      await flush();
-
-      expect(stopped).toBe(true);
-      expect(h.chat.status).toBe(status);
-      expect(h.chat.error).toBe(error);
-      expect(h.chat.messages).toBe(messages);
     },
   );
 });
@@ -4029,7 +3894,7 @@ describe('Chat reattachment endpoints', () => {
     let endpoint = 'agents';
     const h = createHarness({ resumeSelection: () => ({ endpoint }) });
     await states.detached(h);
-    endpoint = 'assistants';
+    endpoint = 'openAI';
     h.transport.reconnectToStream.mockImplementationOnce(() => new Promise(() => undefined));
     h.chat.resumeStream({ streamId: 'convo-1', generationCreatedAt: 100 }).then(
       () => undefined,
@@ -4045,7 +3910,7 @@ describe('Chat reattachment endpoints', () => {
   });
 
   it('a reattachment to a generation this chat did not start uses the host selection', async () => {
-    const h = createHarness({ resumeSelection: () => ({ endpoint: 'assistants' }) });
+    const h = createHarness({ resumeSelection: () => ({ endpoint: 'openAI' }) });
     h.transport.reconnectToStream.mockImplementationOnce(() => new Promise(() => undefined));
     h.chat.resumeStream({ streamId: 'convo-1', generationCreatedAt: 100 }).then(
       () => undefined,
@@ -4056,7 +3921,7 @@ describe('Chat reattachment endpoints', () => {
     await h.chat.stop();
 
     expect(h.transport.abort).toHaveBeenLastCalledWith(
-      expect.objectContaining({ endpoint: 'assistants' }),
+      expect.objectContaining({ endpoint: 'openAI' }),
     );
   });
 });
@@ -4339,10 +4204,7 @@ describe('Chat reconnects that settle a dropped generation or a lost start', () 
     const unsubscribe = h.chat.subscribe(() => {
       torn ||= h.chat.status === 'error' && h.chat.error === undefined;
     });
-    h.transport.abort.mockResolvedValueOnce({
-      final: true,
-      conversation: {},
-    } as unknown as ChatAbortResult);
+    h.transport.abort.mockResolvedValueOnce({ success: true, settled: true });
     await h.chat.stop();
     await flush();
     unsubscribe();

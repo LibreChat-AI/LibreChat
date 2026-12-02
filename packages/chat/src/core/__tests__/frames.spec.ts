@@ -71,11 +71,11 @@ describe('normalizeFrame', () => {
     expect(normalizeFrame(unknown)).toEqual({ type: 'step', data: unknown });
   });
 
-  it('tags legacy content-part and cumulative-text frames', () => {
+  it('ignores retired content-part frames and still tags cumulative-text frames', () => {
     const content = frame({ type: ContentTypes.TEXT, text: 'Hi', index: 0, messageId: 'r-1' });
     const text = frame({ message: true, text: 'Hi there', messageId: 'r-1' });
 
-    expect(normalizeFrame(content)).toEqual({ type: 'content', data: content });
+    expect(normalizeFrame(content)).toBeUndefined();
     expect(normalizeFrame(text)).toEqual({ type: 'text', data: text });
   });
 

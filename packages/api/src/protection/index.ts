@@ -18,7 +18,6 @@ export {
   requiresAssistantProtection,
   allowsAssistantSideEffects,
   runAssistantSideEffect,
-  rejectLegacyAssistantOutput,
   admitAssistantRequest,
   isInteractiveAssistantRequest,
 } from './assistant';

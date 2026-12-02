@@ -148,7 +148,7 @@ export default function Trash() {
                   <MenuButton
                     render={<Button variant="row-action" size="icon-xs" />}
                     aria-label={localize('com_files_action_for', {
-                      action: localize('com_assistants_actions'),
+                      action: localize('com_files_actions'),
                       name: file.filename,
                     })}
                   >

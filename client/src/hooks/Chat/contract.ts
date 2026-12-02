@@ -7,7 +7,7 @@ import type {
   ChatTransport,
   ChatTransportRequest,
 } from 'librechat-data-provider';
-import type { AbortRunRequest, NewConversationParams } from '@librechat/chat/react';
+import type { NewConversationParams } from '@librechat/chat/react';
 import type { SetStateAction, Dispatch } from 'react';
 import type { PendingSteer } from '@librechat/chat';
 import type {
@@ -142,10 +142,7 @@ export type PaneConversation = {
  * AI SDK: `ChatTransport`, widened by the control requests a resumable, steerable run needs.
  */
 export interface Transport {
-  /**
-   * The stream side for one bearer token: `send` streams a turn that carries its own response
-   * (Assistants), `reconnectToStream` attaches to a generation running on the server.
-   */
+  /** Connects to a running generation for this bearer token. */
   stream: (auth: { token?: string }) => ChatTransport;
   /**
    * POSTs a turn to a resumable generation route. Resolves to the start response, which names
@@ -154,8 +151,6 @@ export interface Transport {
   start: (request: ChatTransportRequest, options?: { signal?: AbortSignal }) => Promise<unknown>;
   /** Stops a resumable generation; the stream then reports the abort. AI SDK: `stop`. */
   abort: (params: AbortStreamParams) => Promise<AbortStreamResponse>;
-  /** Stops an Assistants run, which has no resumable generation to address. */
-  abortRun: (request: AbortRunRequest, auth: { token?: string }) => Promise<Response>;
   /** Queues a message for injection into the running generation. */
   steer: (params: SteerMessageParams) => Promise<SteerMessageResponse>;
   /** Withdraws a steer that has not been injected yet. */
