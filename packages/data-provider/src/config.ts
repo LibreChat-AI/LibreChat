@@ -1184,8 +1184,8 @@ const remoteApiAuthSchema = z.object({
 
 /**
  * Which of the key owner's MCP servers a run started with an API key may use.
- * `owner`, the default: every server the owner can use. `delegated`: only the servers and
- * tools the owner approved for that key and that agent; anything else is refused.
+ * `owner`: every server the owner can use. `delegated`: only the servers and tools the owner
+ * approved for that key and agent. Declaring resources selects delegated mode unless overridden.
  */
 const remoteApiIntegrationsSchema = z.object({
   mode: z.enum(['owner', 'delegated']).optional(),
