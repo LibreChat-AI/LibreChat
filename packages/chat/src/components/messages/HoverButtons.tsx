@@ -392,6 +392,8 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
     </Options>
   );
   const speechText = getSpeechText(message);
+  const playground = Boolean(renderPlaygroundGap);
+  const revealOnHover = !isLast && !playground;
 
   return (
     <div className="group visible flex justify-center gap-0.5 self-end focus-within:outline-hidden lg:justify-start">
@@ -425,7 +427,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           icon={isCopied ? icons.copied : icons.copy}
           isLast={isLast}
           disabled={!canCopy}
-          reveal={!isLast || (isSubmitting && isCreatedByUser)}
+          reveal={playground ? false : !isLast || (isSubmitting && isCreatedByUser)}
           dataTestId={!isCreatedByUser ? 'copy-response-button' : undefined}
         />
       )}
@@ -442,6 +444,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           icon={icons.edit}
           isActive={isEditing}
           isLast={isLast}
+          reveal={revealOnHover}
         />
       )}
 
@@ -453,6 +456,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           title={localize('com_ui_delete_message')}
           icon={icons.delete}
           isLast={isLast}
+          reveal={false}
         />
       )}
 

@@ -50,6 +50,7 @@ function renderButtons(
   message = answer,
   displayed: typeof conversation & { messageDeletionLocked?: boolean } = conversation,
   wrapper?: React.ComponentType<PropsWithChildren>,
+  isLast = true,
 ) {
   const chat = { index: 0, isSubmitting, readOnly } as ChatContract;
   return render(
@@ -57,7 +58,7 @@ function renderButtons(
       <MessagesHostProvider host={createMessagesHost(overrides)}>
         <HoverButtons
           index={0}
-          isLast={true}
+          isLast={isLast}
           isEditing={false}
           message={message}
           conversation={displayed}
@@ -152,6 +153,38 @@ describe('HoverButtons', () => {
       Editing,
     );
     expect(screen.queryByRole('button', { name: 'Delete message' })).toBeNull();
+  });
+
+  it('keeps row actions visible on earlier turns in playground, while normal chat keeps hover reveal', () => {
+    function Playground({ children }: PropsWithChildren) {
+      return <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>;
+    }
+    const { unmount } = renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      question,
+      conversation,
+      Playground,
+      false,
+    );
+    for (const name of ['Copy to clipboard', 'Edit', 'Delete message']) {
+      expect(screen.getByRole('button', { name })).not.toHaveClass('no-touch:opacity-0');
+    }
+    unmount();
+
+    renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      question,
+      conversation,
+      undefined,
+      false,
+    );
+    for (const name of ['Copy to clipboard', 'Edit', 'More options']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('no-touch:opacity-0');
+    }
   });
 
   it('disables a summarized ancestor but allows a later turn on the path', () => {

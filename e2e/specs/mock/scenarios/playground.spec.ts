@@ -317,14 +317,37 @@ async function deleteFromRow(page: Page, turn: number) {
 test('playground lists Edit, Copy and Delete in the hover row and no overflow menu @scenario:playground-ui-remove', async ({
   page,
 }) => {
-  await open(page);
-  await enterPlayground(page);
-  const row = messagesView(page).locator('.message-render').first();
-  await row.hover();
-  await expect(row.getByRole('button', { name: 'Delete message' })).toBeVisible();
-  await expect(row.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
-  await expect(row.getByRole('button', { name: 'More options' })).toHaveCount(0);
+  await twoTurns(page);
+  await page.mouse.move(2, 2);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const rows = messagesView(page).locator('.message-render');
+  const count = await rows.count();
+  expect(count).toBe(4);
+  for (let i = 0; i < count; i++) {
+    const row = rows.nth(i);
+    for (const name of ['Copy to clipboard', 'Edit', 'Delete message']) {
+      const button = row.getByRole('button', { name, exact: true });
+      await expect(button).toBeVisible();
+      await expect(button).toHaveCSS('opacity', '1');
+    }
+    await expect(row.getByRole('button', { name: 'More options' })).toHaveCount(0);
+  }
   await expect(messagesView(page).getByRole('button', { name: 'Remove message' })).toHaveCount(0);
+
+  // Normal chat keeps hover reveal on non-last turns on hover-capable viewports.
+  if (await page.evaluate(() => matchMedia('(hover: hover)').matches)) {
+    const firstBody = rows.first().getByTestId('message-body');
+    const topInPlayground = await firstBody.evaluate((el) => el.getBoundingClientRect().top);
+    await page.getByRole('button', { name: 'Exit playground' }).click();
+    await page.mouse.move(2, 2);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const topInChat = await firstBody.evaluate((el) => el.getBoundingClientRect().top);
+    expect(Math.abs(topInChat - topInPlayground)).toBeLessThanOrEqual(1);
+    await expect(rows.first().getByRole('button', { name: 'Edit', exact: true })).toHaveCSS(
+      'opacity',
+      '0',
+    );
+  }
 });
 
 test('deleting an original turn from the hover row confirms, keeps later replies and reconnects the thread @scenario:playground-ui-remove', async ({
@@ -481,6 +504,15 @@ test.describe('on a phone', () => {
   }) => {
     await open(page);
     await enterPlayground(page);
+    const rows = messagesView(page).locator('.message-render');
+    for (let i = 0; i < (await rows.count()); i++) {
+      for (const name of ['Copy to clipboard', 'Edit', 'Delete message']) {
+        await expect(rows.nth(i).getByRole('button', { name, exact: true })).toHaveCSS(
+          'opacity',
+          '1',
+        );
+      }
+    }
     const insert = messagesView(page).locator('[id^="playground-add-"]').first();
     await expect(insert).toBeVisible();
     await expect(insert.locator('xpath=..')).not.toHaveCSS('opacity', '0');
