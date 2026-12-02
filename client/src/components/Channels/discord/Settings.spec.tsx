@@ -22,7 +22,16 @@ jest.mock('librechat-data-provider', () => {
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { id: 'manager', tenantId: 'tenant' } }),
 }));
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+const copiedTexts: string[] = [];
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  useCopyToClipboard:
+    ({ text }: { text?: string }) =>
+    (setCopied: (copied: boolean) => void) => {
+      copiedTexts.push(text ?? '');
+      setCopied(true);
+    },
+}));
 const app = {
   applicationId: '123',
   name: 'Support',
@@ -45,6 +54,7 @@ function page() {
   return client;
 }
 beforeEach(() => {
+  copiedTexts.length = 0;
   jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
     applications: [app],
     setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
@@ -149,4 +159,20 @@ it('refreshes the application revision before retrying registration', async () =
   );
   await user.click(screen.getByRole('button', { name: 'com_ui_discord_register' }));
   expect(write).toHaveBeenLastCalledWith(app.applicationId, 'current');
+});
+
+it('displays and copies the OAuth redirect URL with setup instructions before installation', async () => {
+  jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
+    applications: [],
+    setup: { oauthCallbackUrl: 'https://chat.test/api/channels/discord/oauth/callback' },
+  });
+  page();
+  const field = await screen.findByLabelText('com_ui_discord_oauth_callback');
+  expect(field).toHaveValue('https://chat.test/api/channels/discord/oauth/callback');
+  expect(field).toHaveAttribute('readonly');
+  expect(field).toHaveAccessibleDescription('com_ui_discord_oauth_callback_help');
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'com_ui_discord_copy_callback' }));
+  expect(copiedTexts).toEqual(['https://chat.test/api/channels/discord/oauth/callback']);
 });

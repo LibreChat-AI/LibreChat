@@ -34,6 +34,17 @@ import type {
   SetSlackWorkspaceRoute,
 } from './types/channels';
 import type {
+  DiscordApplicationsPage,
+  ConfigureDiscordApplication,
+  DiscordApplicationSummary,
+  DiscordRegistrationStatus,
+  DiscordGuildsPage,
+  DiscordBindingTarget,
+  DiscordBindingChange,
+  DiscordBindingStatus,
+  DiscordGuildSummary,
+} from './types/discord';
+import type {
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
   SubscriptionsResponse,
@@ -47,17 +58,6 @@ import type {
   EventActivityPage,
   Subscription,
 } from './types/subscriptions';
-import type {
-  DiscordApplicationsPage,
-  ConfigureDiscordApplication,
-  DiscordApplicationSummary,
-  DiscordRegistrationStatus,
-  DiscordGuildsPage,
-  DiscordBindingTarget,
-  DiscordBindingChange,
-  DiscordBindingStatus,
-  DiscordGuildSummary,
-} from './types/discord';
 import type {
   ChannelIdentityClient,
   ChannelIdentityResult,
