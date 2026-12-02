@@ -19,6 +19,7 @@ import {
 } from '@librechat/data-schemas';
 import { createDiscordCommandService } from './commands';
 import { encryptCredential } from '~/crypto/credentials';
+import { createDiscordProviderFactory } from './runtime';
 import { createDiscordPersonalLinks } from './personal';
 import { createDiscordBrowserConsent } from './browser';
 import { createDiscordIngressRuntime } from './ingress';
@@ -344,8 +345,10 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         applications,
         canUse: async () => true,
         readSettings: async () => discordChannelConfigSchema.parse({ enabled: true }),
-        fetch: async (url) =>
-          Response.json(payloads[new URL(url).pathname.replace('/api/v10', '')] ?? {}),
+        provider: createDiscordProviderFactory({
+          fetch: async (url) =>
+            Response.json(payloads[new URL(url).pathname.replace('/api/v10', '')] ?? {}),
+        }),
       });
       const visible = (await personal.list(userId)).find(
         (x) => x.linkId === 'discord.' + issued.linkId,
@@ -356,6 +359,31 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       });
       if (!visible) throw new Error('missing personal row');
       expect(await personal.list(String(new mongoose.Types.ObjectId()))).toEqual([]);
+      const outage = jest.spyOn(bindings, 'read').mockRejectedValue(new Error('storage offline'));
+      try {
+        await expect(personal.list(userId)).rejects.toThrow('storage offline');
+      } finally {
+        outage.mockRestore();
+      }
+      const loadRows = consent.personal.bind(consent);
+      const reread = jest
+        .spyOn(consent, 'personal')
+        .mockImplementationOnce(loadRows)
+        .mockImplementationOnce(async (id) =>
+          (await loadRows(id)).map((row) =>
+            row.linkId === issued.linkId ? { ...row, state: 'revoked' } : row,
+          ),
+        );
+      try {
+        expect((await personal.list(userId)).find((row) => row.linkId === visible.linkId)).toEqual({
+          provider: 'discord',
+          linkId: visible.linkId,
+          revision: visible.revision,
+          state: 'revoked',
+        });
+      } finally {
+        reread.mockRestore();
+      }
       const credentials = await applications.credentials(applicationId);
       if (!credentials) throw new Error('test application unavailable');
       const broken = jest

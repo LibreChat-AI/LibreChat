@@ -3,6 +3,7 @@ const {
   createDiscordIngressRuntime,
   createDiscordBrowserConsent,
   createDiscordPersonalLinks,
+  createDiscordProviderFactory,
   createDiscordAgentAccess,
   createDiscordExecutionRuntime,
   createProxyAwareFetch,
@@ -43,8 +44,10 @@ module.exports = {
     consent,
     readSettings,
     canUse: access,
-    publicBaseUrl: process.env.DOMAIN_SERVER,
-    fetch: createProxyAwareFetch(),
+    provider: createDiscordProviderFactory({
+      publicBaseUrl: process.env.DOMAIN_SERVER,
+      fetch: createProxyAwareFetch(),
+    }),
   }),
   browser: createDiscordBrowserConsent({
     ...common,
