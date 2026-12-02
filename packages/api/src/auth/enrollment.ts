@@ -54,7 +54,14 @@ type CancelRequest = TwoFactorEnrollmentRequest & {
 /** Read the cutoff for the conditional cancel write and the metadata used to clear cookies. */
 const CANCEL_ENROLLMENT_PROJECTION = '+twoFactorSetupCancelledAt _id tenantId orgId storageRegion';
 
-export function clearEnrollmentNonces<T extends TwoFactorEnrollmentUpdate>(update: T) {
+type ClearedEnrollmentNonces = {
+  twoFactorAcknowledgementNonceHash: null;
+  twoFactorFinalizationNonceHash: null;
+};
+
+export function clearEnrollmentNonces<T extends TwoFactorEnrollmentUpdate>(
+  update: T,
+): Omit<T, keyof ClearedEnrollmentNonces> & ClearedEnrollmentNonces {
   return {
     ...update,
     twoFactorAcknowledgementNonceHash: null,
@@ -65,9 +72,7 @@ export function clearEnrollmentNonces<T extends TwoFactorEnrollmentUpdate>(updat
 type SetupWrite = {
   pendingTotpSecret: string;
   pendingBackupCodes: NonNullable<TwoFactorEnrollmentUpdate['pendingBackupCodes']>;
-  twoFactorAcknowledgementNonceHash: null;
-  twoFactorFinalizationNonceHash: null;
-};
+} & ClearedEnrollmentNonces;
 
 /** Writes setup state only if the required setup token survived the cancellation fence. */
 export function createFinishTwoFactorSetup(deps: {
