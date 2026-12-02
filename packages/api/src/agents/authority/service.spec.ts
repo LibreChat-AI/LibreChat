@@ -797,8 +797,11 @@ describe('a grant of the whole agent', () => {
       );
     const refused = (reason: string) => ({ state: 'denied', failure: { reason } });
     expect(await standing()).toEqual({ state: 'authorized' });
+    s.useServers('warehouse', 'notes');
+    expect((await s.service.view(identity)).state).toBe('active');
     s.declaredServers.push('notes');
     expect(await standing()).toMatchObject(refused('binding_mismatch'));
+    expect((await s.service.view(identity)).state).toBe('changed');
     s.declaredServers.pop();
     // Another grant than the one the run started under, or the schedule as it was.
     expect(await standing({ revision: 'earlier' })).toMatchObject(refused('binding_mismatch'));
