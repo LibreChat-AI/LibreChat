@@ -1,5 +1,5 @@
 import type { SubjectAdapter } from './subject';
-import { createRunSettler } from './settle';
+import { createRunSettler, settleStoppedTurn } from './settle';
 
 type Adapter = Pick<SubjectAdapter, 'claims' | 'settle'>;
 
@@ -81,5 +81,34 @@ describe('createRunSettler', () => {
       createRunSettler([silent, mine])(subscription, { status: 'success' }),
     ).resolves.toBe(true);
     expect(mine.settle).toHaveBeenCalled();
+  });
+});
+
+describe('settleStoppedTurn', () => {
+  it('settles a stopped generation as stopped, for the generation it was', async () => {
+    const settle = jest.fn(async () => true);
+    const turn = { aborted: true, conversationId: 'convo-1', jobCreatedAt: 1000 };
+    await expect(settleStoppedTurn(settle, subscription, turn)).resolves.toBe(true);
+    expect(settle).toHaveBeenCalledWith(subscription, {
+      status: 'interrupted',
+      error: 'Scheduled run was stopped',
+      conversationId: 'convo-1',
+      jobCreatedAt: 1000,
+    });
+  });
+
+  it('leaves a replaced generation to the one that replaced it', async () => {
+    const settle = jest.fn(async () => true);
+    await expect(settleStoppedTurn(settle, subscription, { aborted: false })).resolves.toBe(true);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("records a stopped subscription run through the subject's own settle", async () => {
+    const mine = adapter('subscription');
+    const settle = createRunSettler([mine]);
+    await settleStoppedTurn(settle, subscription, { aborted: true, jobCreatedAt: 1000 });
+    expect(mine.settle).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'interrupted', error: 'Scheduled run was stopped' }),
+    );
   });
 });

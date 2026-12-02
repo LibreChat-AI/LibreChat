@@ -80,7 +80,7 @@ const {
   describeCreatedTurn,
 
   admitTurnTitle,
-  getSafeErrorMetadata,
+  settleStoppedTurn,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -3012,20 +3012,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
               reconciliationError,
             );
           }
-          /** Stop settles a schedule's run itself, but an event subscription's run
-           * is settled only by the request that runs it: a Stop that won ends it
-           * here, or it waits for the stale-run sweep and its item for an answer. */
-          if (!scheduleId && job.abortController.signal.aborted) {
-            await settleScheduledRun({
-              status: 'interrupted',
-              error: 'Scheduled run was stopped',
-            }).catch((settleError) =>
-              logger.error(
-                '[ResumableAgentController] Failed to settle a stopped run',
-                getSafeErrorMetadata(settleError),
-              ),
-            );
-          }
+          await settleStoppedTurn(settleTriggeredRun, req, {
+            aborted: job.abortController.signal.aborted,
+            conversationId,
+            jobCreatedAt,
+          });
           /** This controller lost terminal persistence ownership, so it cannot
            * prove the winning Stop/replacement has written the unfinished
            * response yet. Keep the conversation fence closed; a HITL resume
