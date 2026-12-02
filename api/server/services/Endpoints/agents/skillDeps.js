@@ -249,8 +249,10 @@ function buildAgentToolContext({ agent, config }) {
      *  pure subagents pruned from `agentConfigs` — so usage can be priced with
      *  the producing agent's config in multi-endpoint graphs. */
     endpointTokenConfig: config.endpointTokenConfig,
-    toolRegistry: config.toolRegistry,
-    /** Read at execution: the turn context's tool plan sets it after initialization. */
+    /** Read at execution: the turn context's tool plan replaces both after initialization. */
+    get toolRegistry() {
+      return config.toolRegistry;
+    },
     toolDispatch: () => getToolDispatch(config),
     backgroundToolNames: config.backgroundToolNames,
     intentToolNames: config.intentToolNames,

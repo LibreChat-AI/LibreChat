@@ -95,7 +95,21 @@ const mockDb = {
 
 jest.mock('~/models', () => mockDb);
 
-const { getSkillToolDeps, getSkillManagementFileSaver } = require('./skillDeps');
+const {
+  getSkillToolDeps,
+  getSkillManagementFileSaver,
+  buildAgentToolContext,
+} = require('./skillDeps');
+
+describe('buildAgentToolContext', () => {
+  it('gives tool_search the registry of the tool plan applied after initialization', () => {
+    const config = { toolRegistry: new Map([['lookup', { name: 'lookup' }]]) };
+    const context = buildAgentToolContext({ agent: config, config });
+    const planned = new Map([['lookup', { name: 'lookup', defer_loading: true }]]);
+    config.toolRegistry = planned;
+    expect(context.toolRegistry).toBe(planned);
+  });
+});
 
 describe('skillDeps saveSkillFileContent', () => {
   beforeEach(() => {
