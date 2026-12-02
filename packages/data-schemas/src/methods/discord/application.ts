@@ -1,5 +1,5 @@
 import { channelSnowflakeSchema } from 'librechat-data-provider';
-import type { DiscordRegistration } from 'librechat-data-provider';
+import type { DiscordRegistration, DiscordCommandName } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
 import { createApplicationModel } from '~/models/discord/application';
@@ -160,7 +160,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       applicationId: string;
       expectedToken?: string;
       value: DiscordRegistration;
-      intent?: { name: 'link' | 'status'; oldId: string };
+      intent?: { name: DiscordCommandName; oldId: string };
     }): Promise<boolean> {
       const { applicationId, expectedToken, value, intent } = input;
       const partition = {

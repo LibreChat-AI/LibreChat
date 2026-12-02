@@ -4,12 +4,13 @@ import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { DiscordCommandOwnership, DiscordRegistration } from 'librechat-data-provider';
 
 export const manifest = {
+  ask: 'Ask the connected LibreChat agent a question',
   link: 'Connect your LibreChat account to this channel',
   status: 'Check your connection to this channel',
 } as const;
 export type CommandName = keyof typeof manifest;
-export const manifestVersion = 1;
-export const commandNames: readonly CommandName[] = ['link', 'status'];
+export const manifestVersion = 2;
+export const commandNames: readonly CommandName[] = ['link', 'status', 'ask'];
 
 interface Definition {
   name: string;
@@ -76,6 +77,13 @@ export function desired(name: CommandName): Definition {
   return definition.parse({
     name,
     description: manifest[name],
+    options:
+      name === 'ask'
+        ? [
+            { type: 3, name: 'prompt', description: 'What would you like to ask?', required: true },
+            { type: 5, name: 'public', description: 'Show the answer in this channel' },
+          ]
+        : [],
     type: 1,
     contexts: [0],
     integration_types: [0],
