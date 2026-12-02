@@ -226,6 +226,14 @@ async function storeAttribution(
   );
 }
 
+export function isUnmigratedInsightsChat(conversationId: string, user: string): boolean {
+  for (const key of getTurn().legacy) {
+    const [, chat, owner] = JSON.parse(key) as [string | null, string, string];
+    if (chat === conversationId && owner === user) return true;
+  }
+  return false;
+}
+
 export function needsInsightsRepair(chat: InsightsRecordIdentity): boolean {
   return getTurn().repair.has(insightsIdentityKey(chat));
 }

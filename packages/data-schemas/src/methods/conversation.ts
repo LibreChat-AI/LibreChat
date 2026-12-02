@@ -51,15 +51,16 @@ import {
   createResponseConversationReplacement,
 } from './responseScope';
 import {
+  needsInsightsRepair,
+  rememberInsightsRoot,
+  isUnmigratedInsightsChat,
+  syncInsightsAttribution,
+} from './insightsAttribution';
+import {
   activeExpirationFilter,
   buildRetentionVisibilityFilter,
   createFallbackRetentionDate,
 } from '~/utils/retention';
-import {
-  needsInsightsRepair,
-  rememberInsightsRoot,
-  syncInsightsAttribution,
-} from './insightsAttribution';
 import {
   refreshChatProjectStatsForUser,
   updateChatProjectLastConversationForUser,
@@ -2536,6 +2537,8 @@ export function createConversationMethods(
       delete update.lastResponseAt;
       delete update.lastResponseMessageId;
       delete update.initial_agent_id;
+      delete update.insightsRepair;
+      if (isUnmigratedInsightsChat(conversationId, userId)) update.insightsRepair = true;
       delete update.titleSetByUser;
       delete update.titleRevision;
       if (metadata?.titleSource === 'manual') {

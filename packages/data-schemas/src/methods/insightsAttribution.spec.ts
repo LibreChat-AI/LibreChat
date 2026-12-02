@@ -321,6 +321,54 @@ describe('within a turn', () => {
     expect(await storedHints('Message')).toEqual(['agent-a']);
   });
 
+  it('marks an unmigrated chat for repair and fills in what the migration missed on its next turn', async () => {
+    const { Conversation, Message } = mongoose.models;
+    await Conversation.collection.updateOne(
+      { conversationId },
+      { $unset: { initial_agent_id: 1 }, $set: { agent_id: 'agent-a' } },
+    );
+    const repairMark = async () =>
+      (
+        await Conversation.findOne({ conversationId })
+          .select('+insightsRepair')
+          .lean<{ insightsRepair?: boolean }>()
+      )?.insightsRepair;
+    await runTurn(async () => {
+      await conversations.getConvo(userId, conversationId);
+      await reply('during');
+      await conversations.saveConvo({ userId }, { conversationId, endpoint: 'agents' });
+    });
+    expect(
+      (await Message.collection.findOne({ messageId: 'during' }))?.insightsAgentId,
+    ).toBeUndefined();
+    expect(await repairMark()).toBe(true);
+    await Conversation.collection.updateOne(
+      { conversationId },
+      { $set: { initial_agent_id: 'agent-a' } },
+    );
+    await runTurn(async () => {
+      await conversations.getConvo(userId, conversationId);
+      await conversations.saveConvo({ userId }, { conversationId, endpoint: 'agents' });
+    });
+    expect(await storedHints('Message')).toEqual(['agent-a']);
+    expect(await repairMark()).toBeUndefined();
+  });
+
+  it.each([
+    ['a migrated chat', {}],
+    ['a repair mark sent by the client', { insightsRepair: true }],
+  ])('adds no repair mark for %s', async (_case, sent) => {
+    await runTurn(async () => {
+      await conversations.getConvo(userId, conversationId);
+      await reply('reply');
+      await conversations.saveConvo({ userId }, { conversationId, endpoint: 'agents', ...sent });
+    });
+    const stored = await mongoose.models.Conversation.findOne({ conversationId })
+      .select('+insightsRepair')
+      .lean<{ insightsRepair?: boolean }>();
+    expect(stored?.insightsRepair).toBeUndefined();
+  });
+
   it('keeps saving, billing and the stored agent when the conversation cannot be read', async () => {
     await runTurn(async () => {
       await reply('known');
