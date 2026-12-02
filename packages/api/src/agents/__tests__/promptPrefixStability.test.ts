@@ -23,7 +23,8 @@
  * stable part as `conversation_instructions` instead, a system block right
  * after the instructions that never moves, so the history comparison is
  * strict. The SDK drops that block's own breakpoint once a moved part adds one
- * after it, so system prompts are compared without cache markers too.
+ * after it, and on Bedrock once the history takes a second cache point (the
+ * request keeps four), so system prompts are compared without cache markers too.
  * Per-turn parts (memory and RAG context, contributed as `turn` parts) stay in
  * `additional_instructions` and is moved on purpose; merging it would change
  * the system prompt every turn and uncache the whole history.
@@ -427,7 +428,7 @@ describe('prompt prefix stability', () => {
       it('keeps tools and system identical across the turns of a conversation', () => {
         for (const turn of turns.slice(1)) {
           expect(JSON.stringify(turn.tools)).toBe(JSON.stringify(turns[0].tools));
-          expect(JSON.stringify(turn.system)).toBe(JSON.stringify(turns[0].system));
+          expect(serialize(turn.system)).toBe(serialize(turns[0].system));
         }
         expect(JSON.stringify(turns[0].tools)).toContain('lookup_order');
         for (const turn of turns) {
