@@ -80,17 +80,23 @@ export function linearSetup(
       }
       const redeemed = await asked(() => app.redeem(code));
       if (!redeemed.ok) {
-        const { retryAfterMs } = redeemed.error;
+        const { code: reason, retryAfterMs } = redeemed.error;
+        logger.warn('[linearSetup] Linear refused the authorization code exchange', {
+          code: reason,
+        });
         return {
           ok: false,
           error: {
-            code: refusal(redeemed.error.code),
+            code: refusal(reason),
             ...(retryAfterMs != null && { retryAfterMs }),
           },
         };
       }
       const tokens = redeemed.value;
       if (!LINEAR_EVENT_SCOPES.every((scope) => tokens.scopes.includes(scope))) {
+        logger.warn('[linearSetup] Linear granted incomplete event scopes', {
+          code: 'missing_scopes',
+        });
         return { ok: false, error: { code: 'code' } };
       }
       /**
