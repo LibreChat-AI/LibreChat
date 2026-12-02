@@ -123,6 +123,19 @@ describe('connection sharing', () => {
     expect(h.deps.claim).toHaveBeenCalledWith(RESOURCE);
   });
 
+  it('reads activity permissions without reusing an earlier execution allowance', async () => {
+    const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
+    const connection = { resourceId: RESOURCE, createdBy: OWNER };
+    await h.sharing.adopt(connection);
+    expect(await h.sharing.usable(connection, user(OTHER))).toBe(true);
+    expect(await h.sharing.visible([RESOURCE], user(OTHER))).toEqual(new Set([RESOURCE]));
+    h.revokePublic();
+
+    expect(await h.sharing.visible([RESOURCE], user(OTHER))).toEqual(new Set());
+    expect(await h.sharing.usable(connection, user(OTHER))).toBe(true);
+    expect(h.deps.permissionsMap).toHaveBeenCalledTimes(2);
+  });
+
   it('lets only the replica that claims a connection write its grants', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
     // Two replicas read it as unadopted, then both try.

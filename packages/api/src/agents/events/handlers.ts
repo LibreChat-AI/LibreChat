@@ -120,6 +120,8 @@ export interface SubscriptionHandlersDeps {
    * not given away. Absent, every connection of the tenant is usable, as before sharing.
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
+  /** Fresh view permission for activity. The execution allowance may still be cached. */
+  visible?: (resourceIds: string[], user: IUser) => Promise<ReadonlySet<string>>;
   /**
    * Connections that are someone's own token, whose webhooks the deployment makes for their
    * subscriptions. Absent, a subscription on one is saved with no check and no webhook is made
@@ -446,6 +448,23 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       }
     };
 
+  const visibleConnections = async (
+    connections: readonly Connection[],
+    user: IUser,
+  ): Promise<string[]> => {
+    if (!deps.visible) {
+      const allowed = await Promise.all(connections.map((found) => usable(found, user)));
+      return connections.filter((_, index) => allowed[index]).map(({ id }) => id);
+    }
+    const visible = await deps.visible(
+      connections.flatMap(({ resourceId }) => (resourceId ? [resourceId] : [])),
+      user,
+    );
+    return connections
+      .filter(({ resourceId }) => resourceId && visible.has(resourceId))
+      .map(({ id }) => id);
+  };
+
   /**
    * A page of log entries across subscriptions, each with the run it started. A run is kept
    * under its subscription and owner, so runs are read once per pair on the page, in parallel.
@@ -456,9 +475,19 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     scope: { owner: string } | { tenant: true },
   ): Promise<void> => {
     const before = startOf((req.query as { before?: unknown }).before);
-    const size = (await deps.bounds?.())?.activity ?? RUN_DEFAULTS.activity;
+    const [bounds, connections] = await Promise.all([
+      deps.bounds?.(),
+      'owner' in scope && deps.log
+        ? deps.connections.list().then((listed) => visibleConnections(listed, req.user))
+        : undefined,
+    ]);
+    const size = bounds?.activity ?? RUN_DEFAULTS.activity;
     const entries =
-      (await deps.log?.list(scope, { ...(before != null && { before }), limit: size + 1 })) ?? [];
+      (await deps.log?.list(scope, {
+        ...(before != null && { before }),
+        ...(connections != null && { connections }),
+        limit: size + 1,
+      })) ?? [];
     const page = entries.slice(0, size);
     const pairs = new Map<string, { subscription: string; owner: string; keys: string[] }>();
     for (const entry of page) {
@@ -626,13 +655,16 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
 
     activity: handler(async (req, res) => {
       const before = startOf((req.query as { before?: unknown }).before);
-      const size = (await deps.bounds?.())?.activity ?? RUN_DEFAULTS.activity;
-      const current = await mine(req);
+      const [bounds, current] = await Promise.all([deps.bounds?.(), mine(req)]);
       if (!current) throw new Refusal('subscription_not_found');
+      const found = await deps.connections.get(current.connection);
+      if (!found || (await visibleConnections([found], req.user)).length === 0)
+        throw new Refusal('connection_not_found');
+      const size = bounds?.activity ?? RUN_DEFAULTS.activity;
       const entries =
         (await deps.log?.list(
           { subscription: current.id, owner: req.user.id },
-          { ...(before != null && { before }), limit: size + 1 },
+          { ...(before != null && { before }), connections: [found.id], limit: size + 1 },
         )) ?? [];
       const page = entries.slice(0, size);
       const keys = page.flatMap((entry) => (entry.delivery != null ? [entry.delivery] : []));
