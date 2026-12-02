@@ -132,12 +132,12 @@ test.describe('automations', () => {
     await page.keyboard.press('Escape');
     await expect(edit).toBeHidden();
 
-    /** New automation offers each trigger the caller can use; Schedule opens its dialog. */
+    /** New automation offers each trigger the caller can use; Schedule opens its page. */
     await page.getByTestId('automations-new').click();
     await page.getByRole('menuitem', { name: 'Schedule' }).click();
-    const create = page.getByRole('dialog');
+    const create = page.getByRole('form', { name: 'New schedule' });
     await expect(create).toBeVisible();
-    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Back to automations' }).click();
     await expect(create).toBeHidden();
 
     /** Activity lists every scheduled run among the events, each naming its agent. */
