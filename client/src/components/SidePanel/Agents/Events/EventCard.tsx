@@ -249,7 +249,8 @@ export default function EventCard({
       {dialog === 'grant' && (
         <EventGrant
           canConfirm={canWrite}
-          id={subscription.id}
+          subscription={subscription}
+          workspaces={connection?.shape?.codeWorkspaces === true}
           name={name}
           onOpenChange={(open) => !open && setDialog(null)}
           triggerRef={fromChip ? chipRef : grantRef}
