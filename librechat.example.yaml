@@ -1030,8 +1030,10 @@ endpoints:
   #     # Avatars signed and saved at the same time. The saves share the database connection
   #     # pool, so lower it if refreshes crowd out the rest of the app (1-1000).
   #     batchSize: 20
-  #     # Milliseconds an agent counts as refreshed for one user before its avatar is signed
-  #     # again. Shorter keeps URLs fresher at the price of more S3 requests (at most 7 days).
+  #     # Milliseconds an agent counts as refreshed for one user before it is checked again (at
+  #     # most 7 days). A URL that would expire within twice this window is signed again when
+  #     # checked, so keep S3_URL_EXPIRY_SECONDS longer than the window. S3_REFRESH_EXPIRY_MS, if
+  #     # set, decides by URL age instead: keep it plus this window below S3_URL_EXPIRY_SECONDS.
   #     coverageTtlMs: 1800000
   #     # Agents whose refresh is remembered per user across pages; the oldest are dropped past
   #     # it. Keep it at or above maxAgents so one response does not outgrow it (1-1000000).

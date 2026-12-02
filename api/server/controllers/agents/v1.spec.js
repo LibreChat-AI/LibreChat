@@ -4828,7 +4828,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
               avatarRefresh: {
                 maxAgents: 2,
                 batchSize: 1,
-                coverageTtlMs: 120_000,
+                coverageTtlMs: 2 * 60 * 60 * 1000,
                 coverageLimit: 2,
               },
             },
@@ -4837,11 +4837,13 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         expect(res.json).toHaveBeenCalled();
         expect(refreshS3Url).toHaveBeenCalledTimes(2);
+        /* A two hour window signs again any URL that expires within four. */
+        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 4 * 60 * 60);
         expect(signings.peak).toBe(1);
         const [, entry, ttl] = mockCache.set.mock.calls[0];
         expect(Object.keys(entry.coveredIds)).toHaveLength(2);
-        expect(ttl).toBeGreaterThan(110_000);
-        expect(ttl).toBeLessThanOrEqual(120_000);
+        expect(ttl).toBeGreaterThan(2 * 60 * 60 * 1000 - 10_000);
+        expect(ttl).toBeLessThanOrEqual(2 * 60 * 60 * 1000);
       });
 
       test('keeps the limits the refresh ran under when none are configured', async () => {
@@ -4851,6 +4853,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         await listAgents({ endpoints: { agents: {} } });
 
         expect(refreshS3Url).toHaveBeenCalledTimes(25);
+        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600);
         expect(signings.peak).toBe(20);
         const [, entry, ttl] = mockCache.set.mock.calls[0];
         expect(Object.keys(entry.coveredIds)).toHaveLength(25);

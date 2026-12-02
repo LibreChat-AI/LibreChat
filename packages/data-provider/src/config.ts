@@ -2229,9 +2229,10 @@ export const agentsEndpointSchema = baseEndpointSchema
             .max(1_000)
             .optional()
             .default(DEFAULT_AVATAR_REFRESH_BATCH_SIZE),
-          /** How long an agent counts as refreshed for one user before its avatar is signed
-           *  again. Shorter keeps URLs fresher at the price of more S3 requests. At most
-           *  seven days, the longest an S3 signed URL can last. */
+          /** How long an agent counts as refreshed for one user before it is checked again.
+           *  A URL that would expire within twice this window is signed again when it is
+           *  checked, so keep `S3_URL_EXPIRY_SECONDS` longer than the window. At most seven
+           *  days, the longest an S3 signed URL can last. */
           coverageTtlMs: z
             .number()
             .int()

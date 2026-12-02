@@ -199,7 +199,7 @@ describe('refreshListAvatars', () => {
 
     expect(stats.updated).toBe(1);
     expect(stats.urlCache).toEqual({ agent1: { filepath: 'old-path.jpg', url: 'new-path.jpg' } });
-    expect(mockRefreshS3Url).toHaveBeenCalledWith(agent.avatar);
+    expect(mockRefreshS3Url).toHaveBeenCalledWith(agent.avatar, 3600);
     expect(mockUpdateAgent).toHaveBeenCalledWith({
       id: 'agent1',
       avatar: { filepath: 'new-path.jpg', source: FileSources.s3 },
@@ -367,6 +367,37 @@ describe('refreshListAvatars', () => {
 
       expect(stats.updated).toBe(DEFAULT_AVATAR_REFRESH_BATCH_SIZE + 5);
       expect(concurrency.peak).toBe(DEFAULT_AVATAR_REFRESH_BATCH_SIZE);
+    },
+  );
+
+  it('widens the buffer a URL is signed again within as the coverage window grows', async () => {
+    mockRefreshS3Url.mockImplementation(async (avatar) => avatar.filepath);
+
+    await refreshListAvatars({
+      agents: createS3Agents(1),
+      userId,
+      refreshS3Url: mockRefreshS3Url,
+      updateAgent: mockUpdateAgent,
+      coverageTtl: 2 * 60 * 60 * 1000,
+    });
+
+    expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), 4 * 60 * 60);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])(
+    'falls back to the default buffer for a coverage window of %p',
+    async (coverageTtl) => {
+      mockRefreshS3Url.mockImplementation(async (avatar) => avatar.filepath);
+
+      await refreshListAvatars({
+        agents: createS3Agents(1),
+        userId,
+        refreshS3Url: mockRefreshS3Url,
+        updateAgent: mockUpdateAgent,
+        coverageTtl,
+      });
+
+      expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600);
     },
   );
 
@@ -870,10 +901,90 @@ describe('refreshListAvatars', () => {
     });
 
     expect(mockRefreshS3Url).toHaveBeenCalledTimes(agents.length);
+    expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600);
     expect(concurrency.peak).toBe(DEFAULT_AVATAR_REFRESH_BATCH_SIZE);
     expect(Object.keys(entry?.coveredIds ?? {})).toHaveLength(agents.length);
     expect(entry?.coveredIds.agent0).toBe(30 * 60 * 1000);
     now.mockRestore();
+  });
+
+  it.each([
+    ['no window is configured', undefined, 3600],
+    ['the window is under the default', 60_000, 3600],
+    ['the window is the default', 30 * 60 * 1000, 3600],
+    ['the window is two hours', 2 * 60 * 60 * 1000, 4 * 60 * 60],
+    ['the window is a day', 24 * 60 * 60 * 1000, 2 * 24 * 60 * 60],
+  ])('signs a URL again within the right buffer when %s', async (_name, cacheTtl, expected) => {
+    const { cache } = createRefreshCache();
+    mockRefreshS3Url.mockImplementation(async (avatar) => avatar.filepath);
+
+    await resolveAvatarRefresh({
+      agents: [createAgent()],
+      userId,
+      cachedRefreshEntry: null,
+      cache,
+      refreshKey: 'avatars:user123',
+      cacheTtl,
+      refreshS3Url: mockRefreshS3Url,
+      updateAgent: mockUpdateAgent,
+    });
+
+    expect(mockRefreshS3Url).toHaveBeenCalledWith(expect.anything(), expected);
+  });
+
+  describe('a URL that expires before a long window ends', () => {
+    const hour = 60 * 60 * 1000;
+
+    /** Stands in for `refreshS3Url`: a URL that expires within the buffer is signed again.
+     *  The stored one expires two hours from now. */
+    const signAgainWithinBuffer = () =>
+      mockRefreshS3Url.mockImplementation(async (avatar, bufferSeconds) =>
+        2 * hour <= bufferSeconds * 1000 ? 'signed-again.jpg' : avatar.filepath,
+      );
+
+    it('is signed again when it is checked instead of being left covered past its expiry', async () => {
+      const { cache } = createRefreshCache();
+      const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+      signAgainWithinBuffer();
+      mockUpdateAgent.mockResolvedValue(true);
+
+      const entry = await resolveAvatarRefresh({
+        agents: [createAgent()],
+        userId,
+        cachedRefreshEntry: null,
+        cache,
+        refreshKey: 'avatars:user123',
+        cacheTtl: 24 * hour,
+        refreshS3Url: mockRefreshS3Url,
+        updateAgent: mockUpdateAgent,
+      });
+
+      expect(mockUpdateAgent).toHaveBeenCalledTimes(1);
+      expect(entry?.urlCache.agent1).toEqual({ filepath: 'old-path.jpg', url: 'signed-again.jpg' });
+      expect(entry?.coveredIds.agent1).toBe(24 * hour);
+      now.mockRestore();
+    });
+
+    it('is left alone under the default window, which an hour of slack has always covered', async () => {
+      const { cache } = createRefreshCache();
+      const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+      signAgainWithinBuffer();
+
+      const entry = await resolveAvatarRefresh({
+        agents: [createAgent()],
+        userId,
+        cachedRefreshEntry: null,
+        cache,
+        refreshKey: 'avatars:user123',
+        refreshS3Url: mockRefreshS3Url,
+        updateAgent: mockUpdateAgent,
+      });
+
+      expect(mockUpdateAgent).not.toHaveBeenCalled();
+      expect(entry?.urlCache).toEqual({});
+      expect(entry?.coveredIds.agent1).toBe(30 * 60 * 1000);
+      now.mockRestore();
+    });
   });
 
   it('keeps the coverage a concurrent page wrote while this one was refreshing', async () => {

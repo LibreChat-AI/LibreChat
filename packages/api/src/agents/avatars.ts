@@ -143,7 +143,20 @@ const getAvatarRefreshCacheTtl = (
   return Math.max(1, furthestExpiry - now || fallbackTtl);
 };
 
-export type RefreshS3UrlFn = (avatar: AgentAvatar) => Promise<string | undefined>;
+/** `bufferSeconds` is how far ahead of its expiry a URL is signed again. */
+export type RefreshS3UrlFn = (
+  avatar: AgentAvatar,
+  bufferSeconds: number,
+) => Promise<string | undefined>;
+
+/**
+ * Seconds ahead of its expiry within which a checked URL is signed again. A URL that passes
+ * a check is left alone for the coverage window, so it has to outlast the window with a window
+ * to spare. For the default thirty minutes that is the hour `refreshS3Url` has always used; a
+ * longer window widens it in step, so a URL is never left covered past its expiry.
+ */
+const getRefreshBufferSeconds = (coverageTtl: number): number =>
+  Math.ceil((2 * Math.max(coverageTtl, DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS)) / 1000);
 
 export type UpdateAgentFn = (params: {
   id: string;
@@ -232,6 +245,8 @@ export type RefreshListAvatarsParams = {
   updateAgent: UpdateAgentFn;
   /** Avatars signed and saved at once; defaults to the schema's `batchSize`. */
   batchSize?: number;
+  /** The coverage window these agents are about to be left alone for, in milliseconds. */
+  coverageTtl?: number;
 };
 
 export type RefreshStats = {
@@ -317,6 +332,7 @@ export const resolveAvatarRefresh = async ({
       refreshS3Url,
       updateAgent,
       batchSize,
+      coverageTtl,
     });
     const refreshEntry = await serializeAvatarRefreshMerge(refreshKey, async () => {
       const latestEntry = await readLatestRefreshEntry(cache, refreshKey, cachedRefreshEntry);
@@ -409,7 +425,8 @@ export const mergeAvatarRefreshCacheEntry = (
  * the avatar URLs have a short-lived TTL. Per-user cache coverage suppresses repeat
  * refreshes for agents already attempted within the coverage window (`coverageTtlMs`,
  * thirty minutes unless configured) while allowing a later page to refresh rows not yet
- * covered.
+ * covered. A URL that would not outlast that window with a window to spare is signed again
+ * when it is checked, so no URL is left covered past its expiry.
  *
  * Any user with VIEW access to an agent can refresh its avatar URL. This ensures
  * avatars remain accessible even when the owner hasn't logged in recently.
@@ -420,6 +437,7 @@ export const refreshListAvatars = async ({
   refreshS3Url,
   updateAgent,
   batchSize,
+  coverageTtl,
 }: RefreshListAvatarsParams): Promise<RefreshStats> => {
   const stats: RefreshStats = {
     updated: 0,
@@ -440,6 +458,9 @@ export const refreshListAvatars = async ({
   logger.debug('[refreshListAvatars] Refreshing S3 avatars for agents: %d', agents.length);
 
   const size = positiveInteger(batchSize, DEFAULT_AVATAR_REFRESH_BATCH_SIZE);
+  const bufferSeconds = getRefreshBufferSeconds(
+    positiveInteger(coverageTtl, DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS),
+  );
   for (let i = 0; i < agents.length; i += size) {
     const batch = agents.slice(i, i + size);
 
@@ -463,7 +484,7 @@ export const refreshListAvatars = async ({
 
         try {
           logger.debug('[refreshListAvatars] Refreshing S3 avatar for agent: %s', agent._id);
-          const newPath = await refreshS3Url(agent.avatar);
+          const newPath = await refreshS3Url(agent.avatar, bufferSeconds);
 
           if (!newPath || newPath === agent.avatar.filepath) {
             stats.no_change++;
