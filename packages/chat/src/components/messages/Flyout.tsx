@@ -20,6 +20,14 @@ type FlyoutProps = {
   className?: string;
 };
 
+/** The surface of a menu panel, drawn like the parent menu's: its theme surface, border and radius. */
+const PANEL = [
+  'pointer-events-auto flex max-h-[min(24rem,var(--popover-available-height,24rem))] max-w-[calc(100vw-1rem)] flex-col overflow-auto overscroll-contain',
+  'rounded-theme-popover border border-border-menu bg-surface-popover p-2 text-text-primary shadow-lg outline-hidden',
+  'origin-top scale-95 opacity-0 transition duration-theme-normal ease-out motion-reduce:transition-none',
+  'data-[enter]:scale-100 data-[enter]:opacity-100',
+].join(' ');
+
 /**
  * A menu row that opens its content in a panel beside the menu. The row is a `MenuItem` and a
  * `MenuButton` in one element, so it stays in the parent's arrow-key order: ArrowRight opens the
@@ -56,7 +64,7 @@ export default function Flyout({
         gutter={(narrow ? 4 : 11) * scale}
         aria-label={label}
         style={{ zIndex }}
-        className={cn('popover-ui pointer-events-auto', className)}
+        className={cn(PANEL, className)}
       >
         {children}
       </Ariakit.Menu>
