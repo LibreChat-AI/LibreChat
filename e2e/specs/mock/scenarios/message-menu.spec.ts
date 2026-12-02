@@ -165,6 +165,14 @@ test.describe('message menu side panels', () => {
     expect(feedbackMetrics.radius).toBe(mainMetrics.radius);
     expect(feedbackMetrics.padding).toBe(mainMetrics.padding);
     expect(feedbackMetrics.itemRadius).toBe(mainMetrics.itemRadius);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const reduced = await feedback.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { transitionDuration: style.transitionDuration, scale: style.scale };
+    });
+    expect(reduced.transitionDuration).toBe('0s');
+    expect(['1', 'none']).toContain(reduced.scale);
   });
 
   test('a rating chosen in its panel is saved and the rated row takes focus @scenario:message-menu-rating', async ({

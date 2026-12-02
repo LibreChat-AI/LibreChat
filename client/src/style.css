@@ -859,6 +859,13 @@ html[data-input-modality='keyboard']
   scale: 1;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .popover-ui {
+    transition: none;
+    scale: 1;
+  }
+}
+
 .popover-ui.popover-from-left {
   transform-origin: left;
   translate: -0.5rem 0;
