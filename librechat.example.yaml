@@ -1024,8 +1024,9 @@ endpoints:
   #   # (optional) How agent avatars stored on S3 are re-signed when agents are listed. Every key
   #   # is optional; the values shown are the defaults.
   #   avatarRefresh:
-  #     # Most avatars one list response signs and saves. A page never lists more than 1000
-  #     # agents, so only a lower value changes anything.
+  #     # Most avatars one list response signs and saves. Raised when coverageLimit could not
+  #     # remember the rest of the page, so every avatar is still reached. A page never lists
+  #     # more than 1000 agents, so only a lower value changes anything.
   #     maxAgents: 1000
   #     # Avatars signed and saved at the same time. The saves share the database connection
   #     # pool, so lower it if refreshes crowd out the rest of the app (1-1000).
@@ -1036,7 +1037,7 @@ endpoints:
   #     # set, decides by URL age instead: keep it plus this window below S3_URL_EXPIRY_SECONDS.
   #     coverageTtlMs: 1800000
   #     # Agents whose refresh is remembered per user across pages; the oldest are dropped past
-  #     # it. Keep it at or above maxAgents so one response does not outgrow it (1-1000000).
+  #     # it, and a dropped agent is signed again when a later page shows it (1-1000000).
   #     coverageLimit: 1000
   #   # (optional) Cap the number of active accessible skills shown in the model-visible catalog.
   #   # Useful for large organizations where many department-specific skills may be available.

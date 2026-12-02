@@ -2211,8 +2211,9 @@ export const agentsEndpointSchema = baseEndpointSchema
       avatarRefresh: z
         .object({
           /** Most S3-backed avatars one list response signs and saves; the rest keep their
-           *  stored URL until a later response reaches them. A page never lists more than
-           *  1000 agents, so only a lower value changes anything. */
+           *  stored URL until a later response reaches them. Raised when `coverageLimit`
+           *  could not remember the rest of the page, so every avatar is still reached. A
+           *  page never lists more than 1000 agents, so only a lower value changes anything. */
           maxAgents: z
             .number()
             .int()

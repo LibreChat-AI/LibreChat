@@ -55,6 +55,16 @@ describe('selectAvatarRefreshAgents', () => {
 
     expect(selected.map(({ id }) => id)).toEqual(['agent0', 'agent2', 'agent3']);
   });
+
+  it('raises the cap by the rows coverage could not remember, so the last ones are reached', () => {
+    const agents = Array.from({ length: 5 }, (_, i) => agent(`agent${i}`));
+    const ids = (limit: number) =>
+      selectAvatarRefreshAgents(agents, ['agent0'], 1, limit).map(({ id }) => id);
+
+    expect(ids(1)).toEqual(['agent1', 'agent2', 'agent3', 'agent4']);
+    expect(ids(4)).toEqual(['agent1']);
+    expect(ids(10)).toEqual(['agent1']);
+  });
 });
 
 describe('refreshListAvatars', () => {
@@ -786,6 +796,64 @@ describe('refreshListAvatars', () => {
     expect(mockRefreshS3Url).toHaveBeenCalledTimes(5);
     expect(Object.keys(third?.coveredIds ?? {})).toHaveLength(5);
     now.mockRestore();
+  });
+
+  describe('a page coverage cannot hold at the configured cap', () => {
+    /** Lists the same page response after response, as a reader paging back and forth does,
+     *  and returns the avatars that were signed at least once. */
+    const listRepeatedly = async (rows: number, coverageLimit: number, maxAgents: number) => {
+      const { cache } = createRefreshCache();
+      const agents = createS3Agents(rows);
+      mockRefreshS3Url.mockClear();
+      let entry: AvatarRefreshCacheEntry | null = null;
+      for (let response = 0; response < 3 * rows; response++) {
+        entry = await resolveAvatarRefresh({
+          agents,
+          userId,
+          cachedRefreshEntry: entry,
+          cache,
+          refreshKey: 'avatars:user123',
+          cacheTtl: 30 * 60 * 1000,
+          coverageLimit,
+          maxAgents,
+          refreshS3Url: mockRefreshS3Url,
+          updateAgent: mockUpdateAgent,
+        });
+      }
+      return new Set(mockRefreshS3Url.mock.calls.map(([avatar]) => avatar.filepath));
+    };
+
+    it('reaches the last agent instead of alternating between the first two', async () => {
+      /* One agent of coverage and a cap of one on a page of three evicted each agent the
+         response before it was signed again, so the third was never reached. */
+      const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+      mockRefreshS3Url.mockImplementation(async (avatar) => avatar.filepath);
+
+      expect(await listRepeatedly(3, 1, 1)).toEqual(
+        new Set(['path0.jpg', 'path1.jpg', 'path2.jpg']),
+      );
+      now.mockRestore();
+    });
+
+    it('reaches every agent whatever the page size, coverage limit and cap', async () => {
+      const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+      mockRefreshS3Url.mockImplementation(async (avatar) => avatar.filepath);
+
+      for (let rows = 1; rows <= 5; rows++) {
+        for (let coverageLimit = 1; coverageLimit <= 5; coverageLimit++) {
+          for (let maxAgents = 1; maxAgents <= 5; maxAgents++) {
+            const signed = await listRepeatedly(rows, coverageLimit, maxAgents);
+            expect({ rows, coverageLimit, maxAgents, signed: signed.size }).toEqual({
+              rows,
+              coverageLimit,
+              maxAgents,
+              signed: rows,
+            });
+          }
+        }
+      }
+      now.mockRestore();
+    });
   });
 
   it('signs at most 1000 avatars per response when no cap is configured', async () => {

@@ -20,22 +20,29 @@ const positiveInteger = (value: number | undefined, fallback: number): number =>
  * Selects the agents whose S3 avatar URLs should be refreshed for one list response.
  * The caller supplies the already-paginated page, so refresh work follows the requested
  * ordering while retaining an upper bound (`maxAgents`) on the signing done per response.
+ *
+ * The bound yields when `coverageLimit` could not remember the rest of the page. Coverage
+ * drops the oldest agents past its limit, so signing fewer rows per response than the page
+ * has beyond that limit signs the same early rows again and again and never reaches the
+ * last ones. Raising the bound by the rows coverage cannot hold keeps the two together at
+ * least the size of the page, which is what lets every row be reached.
  */
 export const selectAvatarRefreshAgents = (
   agents: Agent[] | null | undefined,
   coveredIds: Iterable<string> = [],
   maxAgents: number = DEFAULT_AVATAR_REFRESH_MAX_AGENTS,
+  coverageLimit: number = DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
 ): Agent[] => {
   const covered = new Set(coveredIds);
-  return (agents ?? [])
-    .filter(
-      (agent) =>
-        agent?.avatar?.source === FileSources.s3 &&
-        Boolean(agent?.avatar?.filepath) &&
-        Boolean(agent?.id) &&
-        !covered.has(agent.id),
-    )
-    .slice(0, maxAgents);
+  const rows = (agents ?? []).filter(
+    (agent) =>
+      agent?.avatar?.source === FileSources.s3 &&
+      Boolean(agent?.avatar?.filepath) &&
+      Boolean(agent?.id),
+  );
+  return rows
+    .filter((agent) => !covered.has(agent.id))
+    .slice(0, Math.max(maxAgents, rows.length - coverageLimit));
 };
 
 export type AvatarRefreshUrl = {
@@ -230,7 +237,7 @@ export type ResolveAvatarRefreshParams = {
   cacheTtl?: number;
   /** Agents whose coverage is remembered per user (`coverageLimit`). */
   coverageLimit?: number;
-  /** Most avatars signed for one response (`maxAgents`). */
+  /** Most avatars signed for one response (`maxAgents`), raised when coverage cannot hold the page. */
   maxAgents?: number;
   /** Avatars signed and saved at once (`batchSize`). */
   batchSize?: number;
@@ -305,7 +312,12 @@ export const resolveAvatarRefresh = async ({
       coverage[id] = deadline;
     }
   }
-  const refreshAgents = selectAvatarRefreshAgents(agents, Object.keys(coverage), refreshCap);
+  const refreshAgents = selectAvatarRefreshAgents(
+    agents,
+    Object.keys(coverage),
+    refreshCap,
+    coverageCap,
+  );
   if (!refreshAgents.length && isValidCachedRefresh) {
     logger.debug(
       '[resolveAvatarRefresh] S3 avatar refresh already checked for this page, skipping',
