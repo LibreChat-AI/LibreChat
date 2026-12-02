@@ -24,7 +24,11 @@ import {
 } from '../events.helpers';
 import { getAccessToken, sendMessageAndWaitForCompletion } from '../helpers';
 
-/** Every delivery queued for the subscription has fired and its turn was admitted; the turn itself may still be running. */
+/**
+ * Every delivery queued for the subscription has fired and its turn was admitted; the turn itself
+ * may still be running, and the conversation it starts is stored only as it runs, so a spec that
+ * counts conversations waits for `settled` first.
+ */
 async function drained(subscriptionId: string) {
   await expect
     .poll(() => pendingDeliveries(subscriptionId), {
@@ -176,12 +180,12 @@ test.describe('agent events that start runs', () => {
       expect(answer.body).toMatchObject({ code: 'routed', enqueued: 1 });
     }
     await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
 
     /** One conversation, one run on record, one turn that names all three. */
     const after = await conversationIds(staged.userId);
     expect(after).toHaveLength(conversations.length + 1);
     const started = after.filter((id) => !conversations.includes(id))[0];
-    await settled(request, token, subscription.id, ['success']);
     await page.goto(`/c/${encodeURIComponent(started)}`);
     await expect(page.getByText(`3 events on ${REPO}#50`, { exact: true })).toBeAttached();
     await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(1);
@@ -235,12 +239,12 @@ test.describe('agent events that start runs', () => {
       expect(answer.body).toMatchObject({ code: 'routed', enqueued: 1 });
     }
     await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
 
     /** One conversation, one run, and its one turn names all three events. */
     const after = await conversationIds(staged.userId);
     expect(after).toHaveLength(conversations.length + 1);
     const started = after.filter((id) => !conversations.includes(id))[0];
-    await settled(request, token, subscription.id, ['success']);
     await page.goto(`/c/${encodeURIComponent(started)}`);
     await expect(page.getByText(`3 events on ${REPO}#52`, { exact: true })).toBeAttached();
     await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(1);

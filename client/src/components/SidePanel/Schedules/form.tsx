@@ -37,7 +37,7 @@ import {
   scheduleAuthorizationRejected,
 } from './errors';
 import { FREQUENCY_LABELS, PREVIEW_RUN_COUNT, getDefaultValues, buildCadence } from './values';
-import { useLocalize, useClockFormat, useWeekStart } from '~/hooks';
+import { useLocalize, useClockFormat, useWeekStart, useProjectsAccess } from '~/hooks';
 import { useChatProjectPicker } from './useScheduleProjects';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
 import { rotateWeekFrom } from '~/utils/clock';
@@ -124,6 +124,10 @@ export default function useScheduleForm({
   const pinnedProjectId = schedulesData?.limits.projectId;
   const minIntervalMinutes = schedulesData?.limits.minIntervalMinutes;
   const requireProject = schedulesData?.limits.requireProject === true;
+  const { canUse: canUseProjects } = useProjectsAccess();
+  /** A role without Chat Projects gets no project choice; a pinned or required project is the
+   *  operator's, so it still shows and the server still enforces it. */
+  const showProjectField = canUseProjects || pinnedProjectId != null || requireProject;
   /**
    * Where consent is on, a schedule is authorized in the same step that creates it, and
    * again in the same step that edits it: an edit ends the grant it had.
@@ -496,6 +500,7 @@ export default function useScheduleForm({
       items: projectItems,
       pinnedId: pinnedProjectId,
       required: requireProject,
+      visible: showProjectField,
       displayName: projectDisplayName,
       onOpenChange: setProjectPickerOpen,
       /** A page failed, the first or a later one: the picker stops draining, so it needs a

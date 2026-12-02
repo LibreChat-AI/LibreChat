@@ -1,12 +1,13 @@
 import { useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { MCPIcon, OpenAIMinimalIcon } from '@librechat/client';
 import {
   Bot,
   Brain,
   Bookmark,
+  Workflow,
   NotebookPen,
   ScrollText,
-  CalendarClock,
   ArrowRightToLine,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ import {
 } from '~/hooks';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import PromptsPanel from '~/components/SidePanel/Prompts/Panel';
+import { useGetStartupConfig } from '~/data-provider';
 import { SkillsAccordion } from '~/components/Skills';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 
@@ -42,9 +44,6 @@ const BookmarkPanel = lazyWithRecovery(
   () => import('~/components/SidePanel/Bookmarks/BookmarkPanel'),
 );
 const PanelSwitch = lazyWithRecovery(() => import('~/components/SidePanel/Builder/PanelSwitch'));
-const SchedulePanel = lazyWithRecovery(
-  () => import('~/components/SidePanel/Schedules/SchedulePanel'),
-);
 const Parameters = lazyWithRecovery(() => import('~/components/SidePanel/Parameters/Panel'));
 const MemoryPanel = lazyWithRecovery(() => import('~/components/SidePanel/Memories/MemoryPanel'));
 
@@ -107,6 +106,13 @@ export default function useSideNavLinks({
     permissionType: PermissionTypes.SCHEDULES,
     permission: Permissions.USE,
   });
+  const hasAccessToEvents = useHasAccess({
+    permissionType: PermissionTypes.AGENT_EVENTS,
+    permission: Permissions.USE,
+  });
+  const navigate = useNavigate();
+  const { data: startupConfig } = useGetStartupConfig();
+  const eventsEnabled = startupConfig?.agentEventsEnabled === true;
   const { availableMCPServers } = useMCPServerManager();
 
   const { agentsConfig } = useGetAgentsConfig({ endpointsConfig });
@@ -159,18 +165,19 @@ export default function useSideNavLinks({
       });
     }
 
-    // Scheduled chats are EXPERIMENTAL and default-OFF: the server enables them only
-    // when an admin opts in explicitly, so ABSENT config means disabled here too.
-    // Mirrors getLimits exactly — absent/null/`false` are all off, `true` is on, and the
-    // object form is on unless it sets `use: false`. Any mismatch would show an entry
-    // whose create/run operations the backend rejects.
-    if (hasAccessToSchedules && schedulesEnabled(interfaceConfig.schedules)) {
+    // Schedules and event subscriptions are managed together on the Automations page. Scheduled
+    // chats are default-OFF: `schedulesEnabled` mirrors the server's getLimits, so the entry never
+    // offers what the backend rejects. Events count only where the deployment turned them on.
+    if (
+      (hasAccessToSchedules && schedulesEnabled(interfaceConfig.schedules)) ||
+      (hasAccessToEvents && eventsEnabled)
+    ) {
       links.push({
-        title: 'com_ui_schedules',
+        title: 'com_ui_automations',
         label: '',
-        icon: CalendarClock,
-        id: 'schedules',
-        Component: SchedulePanel,
+        icon: Workflow,
+        id: 'automations',
+        onClick: () => navigate('/automations'),
       });
     }
 
@@ -256,6 +263,9 @@ export default function useSideNavLinks({
     hasAccessToMemories,
     hasAccessToReadMemories,
     hasAccessToSchedules,
+    hasAccessToEvents,
+    eventsEnabled,
+    navigate,
     interfaceConfig.schedules,
     interfaceConfig.parameters,
     endpointType,

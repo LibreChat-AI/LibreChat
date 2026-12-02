@@ -25,9 +25,25 @@ type Call = { method: string; path: string; body?: Record<string, unknown> };
 
 /**
  * GitHub's REST API for one account's token, as far as webhooks go: repository and organization
- * hooks held in memory, answered the way GitHub answers them.
+ * hooks held in memory, answered the way GitHub answers them. The token is fine-grained by
+ * default: it holds Webhooks (read and write, unless `webhooks` says otherwise) and not
+ * Administration, so a repository reads `permissions.admin: false` while its webhooks are
+ * managed. `forbidden` targets refuse their webhooks with 403; `hidden` ones with 404, as GitHub
+ * answers where the token may not see them; `absent` repositories do not exist. A refusal of
+ * webhooks carries the headers GitHub sends with one: `X-Accepted-GitHub-Permissions` for a
+ * fine-grained token, `X-OAuth-Scopes` and `X-Accepted-OAuth-Scopes` for a `classic` one.
  */
-function fakeGitHub(options: { admin?: boolean; forbidden?: string[]; down?: boolean } = {}) {
+function fakeGitHub(
+  options: {
+    admin?: boolean;
+    webhooks?: 'write' | 'read' | 'none';
+    forbidden?: string[];
+    hidden?: string[];
+    absent?: string[];
+    classic?: boolean;
+    down?: boolean;
+  } = {},
+) {
   const hooks = new Map<
     string,
     Array<{ id: number; config: { url: string }; events: string[]; active: boolean }>
@@ -38,6 +54,26 @@ function fakeGitHub(options: { admin?: boolean; forbidden?: string[]; down?: boo
     new Response(JSON.stringify(body), {
       status,
       headers: { 'content-type': 'application/json' },
+    });
+  /** A refusal of a target's webhooks, with the headers GitHub names what was missing in. */
+  const refuse = (status: number, organization: boolean, write: boolean) =>
+    new Response(JSON.stringify({ message: status === 404 ? 'Not Found' : 'Forbidden' }), {
+      status,
+      headers: {
+        'content-type': 'application/json',
+        ...(options.classic
+          ? {
+              'x-oauth-scopes': 'repo, read:org',
+              'x-accepted-oauth-scopes': organization
+                ? 'admin:org_hook'
+                : 'admin:repo_hook, read:repo_hook, repo, write:repo_hook',
+            }
+          : {
+              'x-accepted-github-permissions': `${
+                organization ? 'organization_hooks' : 'repository_hooks'
+              }=${write ? 'write' : 'read'}`,
+            }),
+      },
     });
   const fetch = async (input: string, init?: RequestInit): Promise<Response> => {
     const url = new URL(input);
@@ -53,11 +89,14 @@ function fakeGitHub(options: { admin?: boolean; forbidden?: string[]; down?: boo
     if (url.pathname === '/user') return json(200, { id: 42, login: 'octocat' });
     const repo = /^\/repos\/([^/]+)\/([^/]+)$/.exec(url.pathname);
     if (repo) {
+      if (options.absent?.includes(`${repo[1]}/${repo[2]}`.toLowerCase())) {
+        return json(404, { message: 'Not Found' });
+      }
       return json(200, {
         id: 7,
         full_name: `${repo[1]}/${repo[2]}`,
         html_url: `https://github.com/${repo[1]}/${repo[2]}`,
-        permissions: { admin: options.admin !== false, push: true, pull: true },
+        permissions: { admin: options.admin === true, push: true, pull: true },
       });
     }
     const match = /^\/(?:repos\/([^/]+\/[^/]+)|orgs\/([^/]+))\/hooks(?:\/(\d+))?$/.exec(
@@ -65,8 +104,14 @@ function fakeGitHub(options: { admin?: boolean; forbidden?: string[]; down?: boo
     );
     if (match == null) return json(404, { message: 'Not Found' });
     const target = (match[1] ?? match[2]).toLowerCase();
-    if (options.forbidden?.includes(target))
-      return json(403, { message: 'Must have admin rights' });
+    const organization = match[2] != null;
+    const write = method !== 'GET';
+    if (options.absent?.includes(target)) return json(404, { message: 'Not Found' });
+    if (options.hidden?.includes(target)) return refuse(404, organization, write);
+    if (options.forbidden?.includes(target) || options.webhooks === 'none') {
+      return refuse(403, organization, write);
+    }
+    if (options.webhooks === 'read' && write) return refuse(403, organization, write);
     const held = hooks.get(target) ?? [];
     hooks.set(target, held);
     const id = match[3] == null ? null : Number(match[3]);
@@ -583,6 +628,7 @@ describe('reconciling a token connection webhooks', () => {
       events: ['check_suite'],
       status: 'failed',
       error: 'forbidden',
+      need: 'repository_hooks',
     });
     // A refusal is recorded and applied: nothing is retried until the subscriptions change.
     await expect(tokens.pending(10)).resolves.toEqual([]);
@@ -604,21 +650,70 @@ describe('reconciling a token connection webhooks', () => {
 
   it('checks the token may manage the webhooks a subscription would need', async () => {
     const { tokens } = store([]);
-    await expect(open(fakeGitHub(), tokens).check(ID, ['octo/widgets', 'acme'])).resolves.toBe(
-      'ok',
-    );
+    // A fine-grained token with Webhooks and without Administration: the repository reads
+    // `admin: false`, and its webhooks are still the token's to manage.
+    const scoped = fakeGitHub();
+    await expect(open(scoped, tokens).check(ID, ['octo/widgets', 'acme'])).resolves.toBe('ok');
+    expect(scoped.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      'GET /repos/octo/widgets/hooks',
+      'GET /orgs/acme/hooks',
+    ]);
+    // Without the Webhooks permission, refused whatever else the token holds, naming it.
     await expect(
-      open(fakeGitHub({ admin: false }), tokens).check(ID, ['octo/widgets']),
-    ).resolves.toBe('forbidden');
+      open(fakeGitHub({ webhooks: 'none', admin: true }), tokens).check(ID, ['octo/widgets']),
+    ).resolves.toEqual({ code: 'forbidden', target: 'octo/widgets', need: 'repository_hooks' });
+    // As GitHub answered the live test: webhooks a fine-grained token may not see are a 404,
+    // as a missing repository is, with `X-Accepted-GitHub-Permissions: repository_hooks=read`.
+    // Told apart by the repository itself.
+    await expect(
+      open(fakeGitHub({ hidden: ['octo/widgets'] }), tokens).check(ID, ['octo/widgets']),
+    ).resolves.toEqual({ code: 'forbidden', target: 'octo/widgets', need: 'repository_hooks' });
+    await expect(
+      open(fakeGitHub({ absent: ['octo/gone'] }), tokens).check(ID, ['octo/gone']),
+    ).resolves.toEqual({ code: 'missing', target: 'octo/gone' });
     await expect(
       open(fakeGitHub({ forbidden: ['acme'] }), tokens).check(ID, ['acme']),
-    ).resolves.toBe('forbidden');
+    ).resolves.toEqual({ code: 'forbidden', target: 'acme', need: 'organization_hooks' });
     await expect(open(fakeGitHub({ down: true }), tokens).check(ID, ['acme'])).resolves.toBe(
       'unavailable',
     );
-    await expect(open(fakeGitHub(), tokens).check('conn_unknown', ['acme'])).resolves.toBe(
-      'missing',
-    );
+    // A connection whose token is not held is gone, not refused.
+    await expect(open(fakeGitHub(), tokens).check('conn_unknown', ['acme'])).resolves.toBe('gone');
+  });
+
+  it("names a classic token's missing scope from GitHub's accepted scopes", async () => {
+    const { tokens } = store([]);
+    await expect(
+      open(fakeGitHub({ classic: true, hidden: ['octo/widgets'] }), tokens).check(ID, [
+        'octo/widgets',
+      ]),
+    ).resolves.toEqual({ code: 'forbidden', target: 'octo/widgets', need: 'admin:repo_hook' });
+    await expect(
+      open(fakeGitHub({ classic: true, forbidden: ['acme'] }), tokens).check(ID, ['acme']),
+    ).resolves.toEqual({ code: 'forbidden', target: 'acme', need: 'admin:org_hook' });
+  });
+
+  it('records a webhook a read-only token may not make as forbidden, applied, without asking again', async () => {
+    const github = fakeGitHub({ webhooks: 'read' });
+    const { tokens, saved } = store([
+      { events: ['github.check_suite.completed'], repositories: ['octo/widgets'] },
+    ]);
+    saved.desired = 1;
+    // Reading webhooks is enough to save the subscription; making one is not.
+    await expect(open(github, tokens).check(ID, ['octo/widgets'])).resolves.toBe('ok');
+    await expect(open(github, tokens).reconcile(ID)).resolves.toBe(false);
+    expect(saved.hooks).toEqual([
+      expect.objectContaining({
+        target: 'octo/widgets',
+        status: 'failed',
+        error: 'forbidden',
+        need: 'repository_hooks',
+      }),
+    ]);
+    // The refusal is what the connection's row shows, and it is not retried until something
+    // changes: no pass keeps failing on it.
+    expect(saved.applied).toBe(1);
+    await expect(tokens.pending(10)).resolves.toEqual([]);
   });
 
   it('names the account a token belongs to, and refuses one GitHub does not accept', async () => {

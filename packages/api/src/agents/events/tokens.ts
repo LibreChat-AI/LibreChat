@@ -216,7 +216,9 @@ export function createTokenUpkeep(deps: TokenUpkeepDeps): TokenUpkeep {
       if (targets.length === 0) return 'repositories';
       const answer = await found.check(connection.id, targets);
       if (answer === 'ok' || answer === 'unavailable') return answer;
-      return answer === 'limited' ? 'unavailable' : 'forbidden';
+      if (answer === 'gone') return 'connection';
+      const { target, need } = answer;
+      return { code: 'forbidden', detail: { target, ...(need != null && { need }) } };
     },
     async changed(connection) {
       // A failure reaches the request: the revision is what the job works from.

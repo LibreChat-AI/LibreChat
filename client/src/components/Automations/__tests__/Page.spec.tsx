@@ -49,6 +49,7 @@ let mockCanChange = true;
 let mockSchedulesOn = true;
 let mockConnectionsFail = false;
 let mockSchedulesFail = false;
+let mockSchedulesLoading = false;
 let mockRecorded = true;
 let mockScheduleUse = true;
 let mockMaxPerUser: number | undefined;
@@ -101,7 +102,7 @@ jest.mock('~/data-provider', () => ({
             limits: { mcpConsent: false, maxPerUser: mockMaxPerUser },
           },
     dataUpdatedAt: 1,
-    isLoading: false,
+    isLoading: mockSchedulesLoading,
     isError: mockSchedulesFail,
     isFetching: false,
     refetch: mockRefetchSchedules,
@@ -242,6 +243,7 @@ beforeEach(() => {
   mockSchedulesOn = true;
   mockConnectionsFail = false;
   mockSchedulesFail = false;
+  mockSchedulesLoading = false;
   mockRefetchSchedules.mockClear();
   mockRecorded = true;
   mockScheduleUse = true;
@@ -274,6 +276,61 @@ describe('Automations', () => {
     );
     expect(screen.getAllByTestId('schedule-row')).toHaveLength(2);
     expect(screen.queryByTestId('subscription-row')).not.toBeInTheDocument();
+  });
+
+  it('opens on the trigger the address names, as the old Schedules links do', () => {
+    renderPage('/automations?trigger=schedule');
+    expect(screen.getAllByTestId('schedule-row')).toHaveLength(2);
+    expect(screen.queryByTestId('subscription-row')).not.toBeInTheDocument();
+  });
+
+  it('lists everything when the address names a trigger none of the automations has', () => {
+    renderPage('/automations?trigger=linear');
+    expect(screen.getAllByTestId('schedule-row')).toHaveLength(2);
+    expect(screen.getByTestId('subscription-row')).toBeInTheDocument();
+  });
+
+  it('narrows the list by name and announces how many match', async () => {
+    renderPage();
+    const filter = screen.getByRole('textbox', { name: 'com_ui_automations_filter_name' });
+    await userEvent.type(filter, 'morning');
+    expect(screen.getAllByTestId('schedule-row')).toHaveLength(1);
+    expect(screen.getByTestId('schedule-row')).toHaveTextContent('Morning digest');
+    expect(screen.queryByTestId('subscription-row')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_search_result_count:1')).toBeInTheDocument();
+
+    await userEvent.clear(filter);
+    await userEvent.type(filter, 'type_review');
+    expect(screen.queryByTestId('schedule-row')).not.toBeInTheDocument();
+    expect(screen.getByTestId('subscription-row')).toHaveTextContent('sub_1');
+
+    await userEvent.clear(filter);
+    await userEvent.type(filter, 'nothing like it');
+    expect(screen.getByText('com_ui_automations_none_match')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_search_results_count:0')).toBeInTheDocument();
+  });
+
+  it('keeps New automation and the filters on screen while the list loads', () => {
+    mockSchedulesLoading = true;
+    renderPage();
+    expect(screen.getByTestId('automations-new')).toBeInTheDocument();
+    expect(
+      screen.getByRole('textbox', { name: 'com_ui_automations_filter_name' }),
+    ).toBeInTheDocument();
+    const list = screen.getByRole('tabpanel', { name: 'com_ui_automations' });
+    expect(within(list).getByRole('status')).toHaveTextContent('com_ui_loading');
+    expect(screen.queryByTestId('schedule-row')).not.toBeInTheDocument();
+  });
+
+  it("says how many of the owner's schedules are used", () => {
+    mockMaxPerUser = 5;
+    renderPage();
+    expect(screen.getByText('com_ui_schedules_used:2,5')).toBeInTheDocument();
+  });
+
+  it('says nothing about schedule use where the deployment sets no limit', () => {
+    renderPage();
+    expect(screen.queryByText(/com_ui_schedules_used/)).not.toBeInTheDocument();
   });
 
   it('lists a schedule run among the events, the latest first, each naming its agent', async () => {

@@ -96,7 +96,7 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
               )}
             />
           </div>
-          <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex min-w-0 flex-col gap-1" hidden={!projects.visible}>
             <FieldLabel
               htmlFor="schedule-project"
               label={localize('com_ui_project')}

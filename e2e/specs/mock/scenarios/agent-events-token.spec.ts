@@ -10,6 +10,7 @@ import {
   INGRESS,
   subscribe,
   latestRuns,
+  SUBSCRIPTIONS,
   undoAfterEach,
   setRuntimeEvents,
   restoreRuntimeEvents,
@@ -20,6 +21,8 @@ import { withMongo } from '../db';
 const GIT_HOST = `localhost:${process.env.E2E_GIT_HOST_PORT || '8793'}`;
 /** The account's own token the fake accepts (`fake-github-app.js`). */
 const ACCOUNT_TOKEN = 'ghp_e2eEventsAccountToken';
+/** The same account's token without the Webhooks permission (`fake-github-app.js`). */
+const TOKEN_WITHOUT_WEBHOOKS = 'ghp_e2eEventsTokenWithoutWebhooks';
 const TOKENS = '/api/agents/events/setup/tokens';
 
 /**
@@ -115,7 +118,48 @@ test.describe('agent events over a token connection', () => {
     );
     expect((await leftovers()).entries).toBeGreaterThan(0);
 
-    /** Subscribing on the repository makes its webhook, aimed at the connection's own address. */
+    /**
+     * A token without the Webhooks permission connects, since GitHub knows its account, but a
+     * subscription it could make no webhook for is refused before anything is saved.
+     */
+    const unhooked = await request.post(TOKENS, {
+      headers,
+      data: { token: TOKEN_WITHOUT_WEBHOOKS, name: 'Widgets without webhooks' },
+    });
+    expect(unhooked.status(), await unhooked.text()).toBe(201);
+    const without = ((await unhooked.json()) as { id: string }).id;
+    undo.push(() =>
+      withMongo(async (db) => {
+        const row = await db
+          .collection<{ _id: ObjectId }>('agenteventconnections')
+          .findOne({ id: without });
+        if (row != null) await db.collection('aclentries').deleteMany({ resourceId: row._id });
+        await db.collection('agenteventconnections').deleteOne({ id: without });
+      }),
+    );
+    const blocked = await request.post(SUBSCRIPTIONS, {
+      headers,
+      data: {
+        connection: without,
+        agentId: staged.agent.id,
+        events: ['github.pull_request_review.submitted'],
+        prompt: 'E2E_REPLY:event-turn Say what changed on this pull request.',
+        filters: { repositories: [REPO] },
+      },
+      failOnStatusCode: false,
+    });
+    expect(blocked.status()).toBe(403);
+    // Where, and what the token lacks there, as names the client words: never GitHub's text.
+    expect(await blocked.json()).toEqual({
+      code: 'subscription_hooks',
+      detail: { target: REPO, need: 'repository_hooks' },
+    });
+    expect(await hooks(request)).toEqual([]);
+
+    /**
+     * Subscribing on the repository with the token scoped to webhooks makes its webhook, aimed at
+     * the connection's own address, though the repository reads `admin: false` for it.
+     */
     const subscription = await subscribe(request, token, {
       connection,
       agentId: staged.agent.id,

@@ -8,6 +8,7 @@ import {
   Spinner,
   TabsList,
   Dropdown,
+  FilterInput,
   TabsContent,
   TabsTrigger,
 } from '@librechat/client';
@@ -28,6 +29,7 @@ import { useChatProjectNames } from '~/components/SidePanel/Schedules/useSchedul
 import { ActivityFeed, ActivityList } from '~/components/SidePanel/Agents/Events/Activity';
 import { useClockFormat, useHasAccess, useLocalize, useAuthContext } from '~/hooks';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
+import { eventLabels } from '~/components/SidePanel/Agents/Events/labels';
 import ScheduleCard from '~/components/SidePanel/Schedules/ScheduleCard';
 import EventCard from '~/components/SidePanel/Agents/Events/EventCard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
@@ -94,10 +96,11 @@ export function scheduleActivity(
 
 /**
  * Every automation the caller owns, both kinds together: schedules and event subscriptions,
- * each drawn as its pipeline, grouped by agent and narrowed by agent, trigger and state.
+ * each drawn as its pipeline, grouped by agent and narrowed by agent, trigger, state and name.
  */
 function Automations({
   focus,
+  trigger: asked,
   nameOf,
   pickable,
   canSchedules,
@@ -105,6 +108,8 @@ function Automations({
   canChangeEvents,
 }: {
   focus?: string;
+  /** The trigger the list opens on, from the address, such as `schedule`. */
+  trigger?: string;
   nameOf: (agentId: string) => string | undefined;
   /** Every agent the caller can reach, for a new automation: not only those with one already. */
   pickable: { id: string; name: string }[];
@@ -119,8 +124,9 @@ function Automations({
   const connections = useEventConnections(canEvents);
   const projectNames = useChatProjectNames(canSchedules);
   const [agent, setAgent] = useState('all');
-  const [trigger, setTrigger] = useState('all');
+  const [chosen, setTrigger] = useState(asked ?? 'all');
   const [state, setState] = useState<State>('all');
+  const [search, setSearch] = useState('');
   const subscriptions = useMemo(() => listed.data?.subscriptions ?? [], [listed.data]);
   const scheduled = useMemo(() => schedules.data?.schedules ?? [], [schedules.data]);
   const choices: ConnectionChoice[] = useMemo(() => connections.data ?? [], [connections.data]);
@@ -137,8 +143,6 @@ function Automations({
     row?.focus();
   }, [loading, focus, subscriptions.length]);
 
-  if (loading) return <Loading />;
-
   const providerOf = (subscription: Subscription) =>
     choices.find((choice) => choice.id === subscription.connection)?.provider;
   const agents = [
@@ -153,16 +157,32 @@ function Automations({
       subscriptions.some((subscription) => providerOf(subscription) === provider),
     ),
   ];
-  const keep = (agentId: string, kind: string | undefined, enabled: boolean) =>
+  // A trigger from the address that none of the caller's automations has lists them all.
+  const trigger = chosen === 'all' || kinds.includes(chosen) ? chosen : 'all';
+  const query = search.trim().toLowerCase();
+  /** A subscription is named by its events, as its card is. */
+  const titleOf = (subscription: Subscription) =>
+    subscription.events
+      .map((type) => (type in eventLabels ? localize(eventLabels[type]) : type))
+      .join(', ');
+  const keep = (agentId: string, kind: string | undefined, enabled: boolean, title: string) =>
     (agent === 'all' || agentId === agent) &&
     (trigger === 'all' || kind === trigger) &&
-    (state === 'all' || enabled === (state === 'on'));
+    (state === 'all' || enabled === (state === 'on')) &&
+    (query === '' || title.toLowerCase().includes(query));
   const shownSchedules = scheduled.filter((schedule) =>
-    keep(schedule.agent_id, 'schedule', schedule.enabled),
+    keep(schedule.agent_id, 'schedule', schedule.enabled, schedule.name),
   );
   const shownSubscriptions = subscriptions.filter((subscription) =>
-    keep(subscription.agentId, providerOf(subscription), subscription.enabled),
+    keep(
+      subscription.agentId,
+      providerOf(subscription),
+      subscription.enabled,
+      titleOf(subscription),
+    ),
   );
+  const shown = shownSchedules.length + shownSubscriptions.length;
+  const maxPerUser = schedules.data?.limits.maxPerUser;
   const shownAgents = agents.filter(
     (id) =>
       shownSchedules.some((schedule) => schedule.agent_id === id) ||
@@ -212,70 +232,106 @@ function Automations({
             { value: 'off', label: localize('com_ui_automations_state_off') },
           ]}
         />
+        <div className="min-w-48 flex-1">
+          <FilterInput
+            inputId="automations-filter"
+            surface="presentation"
+            label={localize('com_ui_automations_filter_name')}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
       </div>
-      {canEvents && listed.data?.recorded === false && (
-        <Alert variant="warning">{localize('com_ui_events_not_recorded')}</Alert>
+      {/* The toolbar stays while the list loads: a control mounted only once it has loaded
+          would read the schedules again on mounting, and a failed read would loop back to
+          loading instead of saying it failed. */}
+      {loading ? (
+        <Loading />
+      ) : (
+        <>
+          {/* Focus stays in the field while the list changes, so the match count is announced. */}
+          <div aria-live="polite" aria-atomic="true" className="sr-only">
+            {query === ''
+              ? ''
+              : localize(
+                  shown === 1 ? 'com_ui_search_result_count' : 'com_ui_search_results_count',
+                  {
+                    count: shown,
+                  },
+                )}
+          </div>
+          {canEvents && listed.data?.recorded === false && (
+            <Alert variant="warning">{localize('com_ui_events_not_recorded')}</Alert>
+          )}
+          {failed && (
+            <Failed
+              busy={schedules.isFetching || listed.isFetching || connections.isFetching}
+              onRetry={() => {
+                if (canSchedules) void schedules.refetch();
+                if (canEvents) {
+                  void listed.refetch();
+                  void connections.refetch();
+                }
+              }}
+            />
+          )}
+          {!failed && agents.length === 0 && (
+            <p className="text-text-secondary text-sm">{localize('com_ui_automations_empty')}</p>
+          )}
+          {!failed && agents.length > 0 && shownAgents.length === 0 && (
+            <p className="text-text-secondary text-sm">
+              {localize('com_ui_automations_none_match')}
+            </p>
+          )}
+          {shownAgents.length > 0 &&
+            shownAgents.map((agentId) => (
+              <section key={agentId} aria-labelledby={`automations-agent-${agentId}`}>
+                <h2
+                  id={`automations-agent-${agentId}`}
+                  className="text-text-primary mb-1 text-sm font-semibold"
+                >
+                  {nameOf(agentId) ?? agentId}
+                </h2>
+                <ul data-testid="automations-list" className="flex flex-col gap-1">
+                  {shownSchedules
+                    .filter((schedule) => schedule.agent_id === agentId)
+                    .map((schedule) => (
+                      <li key={schedule.id} data-schedule={schedule.id}>
+                        <ScheduleCard
+                          schedule={schedule}
+                          pipeline={true}
+                          consentEnabled={schedules.data?.limits.mcpConsent === true}
+                          projectName={
+                            schedule.chatProjectId
+                              ? (projectNames.get(schedule.chatProjectId) ?? schedule.chatProjectId)
+                              : null
+                          }
+                        />
+                      </li>
+                    ))}
+                  {shownSubscriptions
+                    .filter((subscription) => subscription.agentId === agentId)
+                    .map((subscription) => (
+                      <EventCard
+                        key={subscription.id}
+                        agentId={agentId}
+                        subscription={subscription}
+                        connections={choices}
+                        canWrite={canChangeEvents}
+                        decided={listed.data?.actors}
+                        placeholders={listed.data?.placeholders === true}
+                      />
+                    ))}
+                </ul>
+              </section>
+            ))}
+          {canSchedules && !schedules.isError && maxPerUser !== undefined && (
+            <p className="text-text-secondary text-xs">
+              {localize('com_ui_schedules_used', { used: scheduled.length, max: maxPerUser })}
+            </p>
+          )}
+        </>
       )}
-      {failed && (
-        <Failed
-          busy={schedules.isFetching || listed.isFetching || connections.isFetching}
-          onRetry={() => {
-            if (canSchedules) void schedules.refetch();
-            if (canEvents) {
-              void listed.refetch();
-              void connections.refetch();
-            }
-          }}
-        />
-      )}
-      {!failed && agents.length === 0 && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_automations_empty')}</p>
-      )}
-      {!failed && agents.length > 0 && shownAgents.length === 0 && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_automations_none_match')}</p>
-      )}
-      {shownAgents.length > 0 &&
-        shownAgents.map((agentId) => (
-          <section key={agentId} aria-labelledby={`automations-agent-${agentId}`}>
-            <h2
-              id={`automations-agent-${agentId}`}
-              className="text-text-primary mb-1 text-sm font-semibold"
-            >
-              {nameOf(agentId) ?? agentId}
-            </h2>
-            <ul data-testid="automations-list" className="flex flex-col gap-1">
-              {shownSchedules
-                .filter((schedule) => schedule.agent_id === agentId)
-                .map((schedule) => (
-                  <li key={schedule.id} data-schedule={schedule.id}>
-                    <ScheduleCard
-                      schedule={schedule}
-                      pipeline={true}
-                      consentEnabled={schedules.data?.limits.mcpConsent === true}
-                      projectName={
-                        schedule.chatProjectId
-                          ? (projectNames.get(schedule.chatProjectId) ?? schedule.chatProjectId)
-                          : null
-                      }
-                    />
-                  </li>
-                ))}
-              {shownSubscriptions
-                .filter((subscription) => subscription.agentId === agentId)
-                .map((subscription) => (
-                  <EventCard
-                    key={subscription.id}
-                    agentId={agentId}
-                    subscription={subscription}
-                    connections={choices}
-                    canWrite={canChangeEvents}
-                    decided={listed.data?.actors}
-                    placeholders={listed.data?.placeholders === true}
-                  />
-                ))}
-            </ul>
-          </section>
-        ))}
     </div>
   );
 }
@@ -381,7 +437,7 @@ export default function AutomationsBody() {
   });
   const access = useEventSetupAccess(isAuthenticated);
   const schedules = useSchedulesQuery({ enabled: canSchedules });
-  // A run that fires while this page is open has its chat put in the sidebar, as the panel does.
+  // A run that fires while this page is open has its chat put in the sidebar.
   useRunSync(schedules.data?.schedules, schedules.dataUpdatedAt);
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
   const nameOf = (agentId: string) => agents?.[agentId]?.name ?? undefined;
@@ -417,6 +473,7 @@ export default function AutomationsBody() {
       <TabsContent value="automations">
         <Automations
           focus={focus}
+          trigger={params.get('trigger') ?? undefined}
           nameOf={nameOf}
           pickable={pickable}
           canSchedules={canSchedules}

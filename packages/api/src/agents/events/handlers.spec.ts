@@ -934,17 +934,24 @@ describe('a subscription on a GitHub token connection', () => {
   it('refuses one naming no repository, one the token may not hook, and when GitHub is down', async () => {
     const connection = await token();
     const before = await stored();
-    for (const [answer, status, code] of [
-      ['repositories', 400, 'subscription_repositories'],
-      ['forbidden', 403, 'subscription_hooks'],
-      ['unavailable', 503, 'connection_unavailable'],
+    const forbidden = {
+      code: 'forbidden' as const,
+      detail: { target: 'octo/widgets', need: 'repository_hooks' as const },
+    };
+    for (const [answer, status, sent] of [
+      ['repositories', 400, { code: 'subscription_repositories' }],
+      // Where and what the token lacks go with the code, as names the client words itself.
+      [forbidden, 403, { code: 'subscription_hooks', detail: forbidden.detail }],
+      ['unavailable', 503, { code: 'connection_unavailable' }],
+      // The token connection is no longer held: not a refusal of the token.
+      ['connection', 404, { code: 'connection_not_found' }],
     ] as const) {
       const refused = upkeep(answer);
       const res = await request(build(undefined, refused))
         .post('/subscriptions')
         .send(body(connection));
       expect(res.status).toBe(status);
-      expect(res.body).toEqual({ code });
+      expect(res.body).toEqual(sent);
       expect(refused.changed).not.toHaveBeenCalled();
     }
     expect(await stored()).toBe(before);
@@ -963,7 +970,7 @@ describe('a subscription on a GitHub token connection', () => {
 
   it('asks nothing of an install of the app', async () => {
     const connection = await bind();
-    const never = upkeep('forbidden');
+    const never = upkeep('unavailable');
     const res = await request(build(undefined, never))
       .post('/subscriptions')
       .send(body(connection));

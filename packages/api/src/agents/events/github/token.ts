@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
+import type { ConnectionHookNeed } from 'librechat-data-provider';
 import type { PullRequestFetch } from '~/pulls/shared';
-import type { Reply } from '../provider';
+import type { Reply, Refusal } from '../provider';
 import { gitHubApiBase, gitHubRateLimit } from '~/pulls/github';
 import { isPathSegment, isRecord } from '~/pulls/shared';
 import { GitHubError } from './app';
@@ -18,6 +19,40 @@ const PAGE = 100;
  */
 export const DEFAULT_HOOK_PAGES = 10;
 
+/**
+ * A refusal about webhooks, with what the token lacks where GitHub said: the same as `Reply`
+ * otherwise.
+ */
+export type HookReply<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: { code: Refusal; retryAfterMs?: number; need?: ConnectionHookNeed } };
+
+/**
+ * What a token lacks to manage a target's webhooks, from the headers GitHub sends with a 403 or
+ * 404: `X-Accepted-GitHub-Permissions` for a fine-grained token (`repository_hooks=read`), and
+ * `X-Accepted-OAuth-Scopes` (with the token's own `X-OAuth-Scopes`) for a classic one. Only
+ * these known names are kept: nothing else of GitHub's answer goes on.
+ */
+export function hookNeed(
+  headers: Pick<Headers, 'get'>,
+  organization: boolean,
+): ConnectionHookNeed | undefined {
+  const permissions = headers.get('x-accepted-github-permissions');
+  if (permissions != null) {
+    const names = permissions.split(/[;,]/).map((entry) => entry.split('=')[0].trim());
+    if (names.includes('organization_hooks')) return 'organization_hooks';
+    if (names.includes('repository_hooks')) return 'repository_hooks';
+    return undefined;
+  }
+  const accepted = headers.get('x-accepted-oauth-scopes');
+  if (accepted == null && headers.get('x-oauth-scopes') == null) return undefined;
+  const scopes = (accepted ?? '').split(',').map((scope) => scope.trim());
+  if (scopes.includes('admin:org_hook')) return 'admin:org_hook';
+  if (scopes.includes('admin:repo_hook')) return 'admin:repo_hook';
+  // A classic token's answer that names no hook scope: the one its target needs.
+  return organization ? 'admin:org_hook' : 'admin:repo_hook';
+}
+
 /** The account a token belongs to, as GitHub names it. */
 export interface TokenAccount {
   id: string;
@@ -29,8 +64,6 @@ export interface TokenRepository {
   id: number;
   name: string;
   url?: string;
-  /** Whether the token's account administers it, so it may manage its webhooks. */
-  admin: boolean;
 }
 
 /** One webhook GitHub holds on a repository or an organization. */
@@ -81,10 +114,10 @@ export function createTokenClient(
   account: (token: string) => Promise<Reply<TokenAccount>>;
   repository: (token: string, repo: string) => Promise<Reply<TokenRepository>>;
   writes: (token: string, repo: string, login: string) => Promise<Reply<boolean>>;
-  hooks: (token: string, target: string) => Promise<Reply<ListedHook[]>>;
-  create: (token: string, target: string, spec: HookSpec) => Promise<Reply<number>>;
-  update: (token: string, target: string, id: number, spec: HookSpec) => Promise<Reply<true>>;
-  remove: (token: string, target: string, id: number) => Promise<Reply<true>>;
+  hooks: (token: string, target: string) => Promise<HookReply<ListedHook[]>>;
+  create: (token: string, target: string, spec: HookSpec) => Promise<HookReply<number>>;
+  update: (token: string, target: string, id: number, spec: HookSpec) => Promise<HookReply<true>>;
+  remove: (token: string, target: string, id: number) => Promise<HookReply<true>>;
 } {
   const api = gitHubApiBase(config.host);
   const pages = config.pages ?? DEFAULT_HOOK_PAGES;
@@ -132,6 +165,16 @@ export function createTokenClient(
     if (response.status === 403) return { ok: false, error: { code: 'forbidden' } };
     if (response.status === 404) return { ok: false, error: { code: 'missing' } };
     throw new GitHubError('upstream', response.status);
+  }
+
+  /** A refusal about a target's webhooks, with what the token lacks there where GitHub said. */
+  async function hookRefused<T>(response: Response, target: string): Promise<HookReply<T>> {
+    const answer = await refused<T>(response);
+    if (answer.ok || (answer.error.code !== 'forbidden' && answer.error.code !== 'missing')) {
+      return answer;
+    }
+    const need = hookNeed(response.headers, readTarget(target)?.name == null);
+    return need == null ? answer : { ok: false, error: { ...answer.error, need } };
   }
 
   async function json(response: Response): Promise<unknown> {
@@ -183,14 +226,12 @@ export function createTokenClient(
       if (!isRecord(found) || !isId(found.id) || typeof found.full_name !== 'string') {
         throw new GitHubError('upstream', response.status);
       }
-      const permissions = isRecord(found.permissions) ? found.permissions : {};
       return {
         ok: true,
         value: {
           id: found.id,
           name: found.full_name,
           ...(typeof found.html_url === 'string' && { url: found.html_url }),
-          admin: permissions.admin === true,
         },
       };
     },
@@ -214,7 +255,7 @@ export function createTokenClient(
       const list: unknown[] = [];
       for (let page = 1; ; page++) {
         const response = await request(token, `${path}?per_page=${PAGE}&page=${page}`);
-        if (!response.ok) return refused(response);
+        if (!response.ok) return hookRefused(response, target);
         const found = await json(response);
         if (!Array.isArray(found)) throw new GitHubError('upstream', response.status);
         list.push(...found);
@@ -248,7 +289,7 @@ export function createTokenClient(
       const path = base(target);
       if (path == null) return missing;
       const response = await request(token, path, 'POST', { name: 'web', ...body(spec) });
-      if (!response.ok) return refused(response);
+      if (!response.ok) return hookRefused(response, target);
       const made = await json(response);
       if (!isRecord(made) || !isId(made.id)) throw new GitHubError('upstream', response.status);
       return { ok: true, value: made.id };
@@ -258,7 +299,7 @@ export function createTokenClient(
       const path = base(target);
       if (path == null || !isId(id)) return missing;
       const response = await request(token, `${path}/${id}`, 'PATCH', body(spec));
-      if (!response.ok) return refused(response);
+      if (!response.ok) return hookRefused(response, target);
       await response.body?.cancel().catch(() => undefined);
       return { ok: true, value: true };
     },
@@ -272,7 +313,7 @@ export function createTokenClient(
         await response.body?.cancel().catch(() => undefined);
         return { ok: true, value: true };
       }
-      return refused(response);
+      return hookRefused(response, target);
     },
   };
 }
