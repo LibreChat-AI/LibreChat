@@ -1624,6 +1624,31 @@ const blockStorage = (): (() => void) => {
   };
 };
 
+/** Makes every `localStorage` write throw while reads still work, as Safari's private mode and a
+ * full quota do. */
+const refuseStorageWrites = (): (() => void) => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  const storage = window.localStorage;
+  const readOnly: Storage = {
+    get length() {
+      return storage.length;
+    },
+    key: (index) => storage.key(index),
+    getItem: (key) => storage.getItem(key),
+    removeItem: (key) => storage.removeItem(key),
+    clear: () => storage.clear(),
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+  };
+  Object.defineProperty(window, 'localStorage', { configurable: true, get: () => readOnly });
+  return () => {
+    if (descriptor) {
+      Object.defineProperty(window, 'localStorage', descriptor);
+    }
+  };
+};
+
 /** Sets the readable session hint cookie the server writes beside the session cookies. */
 const setSessionHint = (hint: string | undefined) => {
   document.cookie =
@@ -2232,6 +2257,35 @@ describe('AuthContextProvider — sign in again from Retry', () => {
 
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
     expect(isLogoutPending()).toBe(true);
+  });
+
+  it('keeps silent refresh stopped where storage refuses writes, until a login completes', () => {
+    jest.useFakeTimers();
+    const restore = refuseStorageWrites();
+    try {
+      showRetry();
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+      act(() => capturedAuthContext?.setError('rerun'));
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+
+      expect(isLogoutPending()).toBe(false);
+      expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        mockCapturedLoginOptions.onSuccess({ token: 'new-token', user: { id: 'user-2' } });
+      });
+      act(() => capturedAuthContext?.setError('rerun after login'));
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+
+      expect(mockRefreshMutate.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      restore();
+      jest.useRealTimers();
+    }
   });
 
   it('sends a login only after the logout has answered', async () => {

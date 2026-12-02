@@ -144,6 +144,9 @@ const AuthContextProvider = ({
   const isExternalRedirectRef = useRef(false);
   const logoutRetriedRef = useRef(false);
   const prerenderRefreshDeferredRef = useRef(false);
+  /** Set by "Sign in again". It keeps silent refresh stopped where the logout mark cannot be
+   * stored (blocked storage); a completed login clears it with the mark. */
+  const signInRequiredRef = useRef(false);
   const [user, setUser] = useRecoilState(store.user);
   const logoutRedirectRef = useRef<string | undefined>(undefined);
   const [token, setToken] = useState<string | undefined>(undefined);
@@ -244,6 +247,7 @@ const AuthContextProvider = ({
       }
       /** Only now has the server issued new session cookies; a challenge or a failure did not. */
       clearLogoutPending();
+      signInRequiredRef.current = false;
       setError(undefined);
       setAuthSessionUnavailable(false);
       const redirect =
@@ -321,6 +325,7 @@ const AuthContextProvider = ({
       /** The enrollment credential has done its job; do not leave it live in the tab. */
       clearTwoFactorSetupToken();
       clearLogoutPending();
+      signInRequiredRef.current = false;
       setUser(authenticatedUser);
       setToken(authenticatedToken);
       setTokenHeader(authenticatedToken);
@@ -355,9 +360,11 @@ const AuthContextProvider = ({
 
   /** Ends the session in the browser and opens login without waiting for the session service.
    * The refresh cookie can still be valid, so the browser stays signed out until the logout
-   * answers: a response clears the cookies, and a request that gets no response keeps the mark,
-   * so a reload does not sign the previous account back in. A sign-in waits for the logout. */
+   * answers: a response clears the session cookies in the browser, and a request that gets no
+   * response keeps the mark, so a reload does not sign the previous account back in. A sign-in
+   * waits for the logout. */
   const signInAgain = useCallback(() => {
+    signInRequiredRef.current = true;
     markLogoutPending();
     logoutRetriedRef.current = true;
     retryPendingLogout();
@@ -385,7 +392,7 @@ const AuthContextProvider = ({
     if (authConfig?.test === true) {
       return;
     }
-    if (isExternalRedirectRef.current) {
+    if (isExternalRedirectRef.current || signInRequiredRef.current) {
       return;
     }
     /** A prerendered page can be discarded without ever being shown. Refreshing from it rotates
