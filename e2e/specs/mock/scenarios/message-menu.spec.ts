@@ -27,6 +27,8 @@ test.describe('message menu side panels', () => {
   test('keyboard opens each panel with ArrowRight, ArrowLeft returns to its row and Escape closes the menu @scenario:message-menu-keyboard-panels', async ({
     page,
   }) => {
+    /** A narrow window opens each panel under its row, where Ariakit answers ArrowDown, not ArrowRight. */
+    test.skip((page.viewportSize()?.width ?? 0) < 768, 'panels open below their row');
     const { more } = await openMenu(page, uniqueLabel('menu-keyboard'));
     await more.focus();
     await more.press('Enter');
@@ -109,6 +111,36 @@ test.describe('message menu side panels', () => {
     const rated = page.getByRole('menuitemcheckbox', { name: 'Love this' });
     await expect(rated).toHaveAttribute('aria-checked', 'true');
     await expect(rated).toBeFocused();
+  });
+
+  test('the "other" reason keeps its comment dialog open and saves the comment @scenario:message-menu-other-reason', async ({
+    page,
+  }) => {
+    const { more } = await openMenu(page, uniqueLabel('menu-other'));
+    await more.click();
+    await page.getByRole('menuitem', { name: 'Needs improvement' }).click();
+    await page
+      .getByRole('menu', { name: 'Needs improvement', exact: true })
+      .getByRole('menuitem', { name: 'Other issue' })
+      .click();
+    const dialog = page.getByRole('dialog', { name: 'Provide additional feedback' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('textbox').fill('Too long');
+    await page.waitForTimeout(500);
+    await expect(dialog).toBeVisible();
+    const [request] = await Promise.all([
+      page.waitForRequest(
+        (req) =>
+          req.method() === 'PUT' &&
+          req.url().includes('/feedback') &&
+          req.postData()?.includes('Too long') === true,
+        { timeout: 30000 },
+      ),
+      dialog.getByRole('button', { name: 'Save' }).click(),
+    ]);
+    expect(request.postDataJSON()).toMatchObject({ feedback: { rating: 'thumbsDown' } });
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('menuitemcheckbox', { name: 'Needs improvement' })).toBeFocused();
   });
 
   test.describe('touch', () => {
