@@ -2314,8 +2314,9 @@ html {
   padding-bottom: 0.25rem;
   padding-left: 0.5rem;
   padding-right: 0.5rem;
-  font-size: 1rem;
-  line-height: 1.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 400;
   color: rgb(var(--text-primary));
   box-shadow: 0 2px 4px 0 rgb(0 0 0 / 0.25);
 }
