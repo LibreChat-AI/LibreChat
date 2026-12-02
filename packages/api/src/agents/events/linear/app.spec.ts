@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { stripVTControlCharacters } from 'node:util';
 import type { AppConfig, Reply } from './app';
 import { linearCallback, linearSetup } from './setup';
 import { createLinearApp, LinearError } from './app';
@@ -286,37 +287,65 @@ describe('claiming a workspace', () => {
     const { app } = client(host);
     const callback = linearCallback({ code: 'fixture-authorization-code' });
     if (callback == null) throw new Error('Invalid fixture callback');
-    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-    return { result: linearSetup(app, CONFIG.redirect!).claim(callback), warn, host };
+    const transport = logger.transports.find((one) => one.constructor.name === 'Console');
+    const format = transport?.format;
+    if (transport == null || format == null) throw new Error('Missing console formatter');
+    const lines: string[] = [];
+    const transform = format.transform.bind(format);
+    jest.replaceProperty(transport, 'silent', false);
+    jest.spyOn(format, 'transform').mockImplementation((info, options) => {
+      const output = transform(info, options);
+      if (output && typeof output === 'object') {
+        lines.push(stripVTControlCharacters(String(output[Symbol.for('message')])));
+      }
+      return false;
+    });
+    return { result: linearSetup(app, CONFIG.redirect!).claim(callback), lines, host };
   }
 
-  it('logs only the classified refusal when Linear rejects the code', async () => {
-    const { result, warn } = claim({
-      status: 400,
-      body: { error: 'invalid_grant', error_description: SECRET },
-    });
-    expect(await result).toEqual({ ok: false, error: { code: 'code' } });
-    expect(warn.mock.calls).toEqual([
-      ['[linearSetup] Linear refused the authorization code exchange', { code: 'code' }],
-    ]);
-  });
+  it.each([
+    [
+      { status: 400, body: { error: 'invalid_grant', error_description: SECRET } },
+      { code: 'code' },
+    ],
+    [
+      { status: 401, body: { error: 'invalid_client', error_description: SECRET } },
+      { code: 'credential' },
+    ],
+    [
+      { status: 429, headers: { 'retry-after': '30' } },
+      { code: 'limited', retryAfterMs: 30_000 },
+    ],
+  ])(
+    'logs a classified exchange refusal without printing provider details',
+    async (answer, error) => {
+      const { result, lines } = claim(answer);
+      expect(await result).toEqual({ ok: false, error });
+      expect(lines).toEqual([
+        expect.stringContaining(`Linear refused the authorization code exchange (${error.code})`),
+      ]);
+      expect(lines[0]).not.toContain(SECRET);
+      expect(lines[0]).not.toContain('fixture-authorization-code');
+    },
+  );
 
   it('logs missing scopes without logging any part of the grant or looking up the workspace', async () => {
-    const { result, warn, host } = claim(tokens({ scope: `read write app:assignable ${SECRET}` }));
+    const { result, lines, host } = claim(tokens({ scope: `read write app:assignable ${SECRET}` }));
     expect(await result).toEqual({ ok: false, error: { code: 'code' } });
-    expect(warn.mock.calls).toEqual([
-      ['[linearSetup] Linear granted incomplete event scopes', { code: 'missing_scopes' }],
-    ]);
+    expect(lines).toEqual([expect.stringContaining('incomplete event scopes (missing_scopes)')]);
+    expect(lines[0]).not.toContain(SECRET);
+    expect(lines[0]).not.toContain(ACCESS);
+    expect(lines[0]).not.toContain(REFRESH);
     expect(host.calls).toHaveLength(1);
   });
 
   it('accepts every required scope in any order without a warning', async () => {
-    const { result, warn } = claim(
+    const { result, lines } = claim(
       tokens({ scope: 'app:mentionable,read,app:assignable,write' }),
       data({ viewer: { id: APP_USER, app: true, organization: { id: WORKSPACE, name: 'Team' } } }),
     );
     expect(await result).toMatchObject({ ok: true, value: { installation: WORKSPACE } });
-    expect(warn).not.toHaveBeenCalled();
+    expect(lines).toHaveLength(0);
   });
 });
 
