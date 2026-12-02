@@ -12,10 +12,10 @@ import {
   useIsMessagesViewReadOnly,
   useOptionalMessagesConversation,
 } from '~/Providers/MessagesViewContext';
+import { formatUIAction, OVERSIZED_UI_ACTION, UI_ACTION_LIMIT } from './actions';
 import { importWithRecovery, lazyWithRecovery } from '~/lib/assets/lazy';
 import { useMCPAppsPolicy } from '~/Providers/MCPAppsPolicyContext';
 import { MCPAppLoading } from './MCPAppFrame';
-import { formatUIAction } from './actions';
 import { useLocalize } from '~/hooks';
 
 /** The SDK behind this renderer is large, and only a deployment that serves legacy HTML needs it. */
@@ -68,7 +68,7 @@ export default function UIResourceRenderer(props: UIResourceRendererProps) {
 
 function LegacyView({ resource, htmlProps, onSubmit, ...props }: UIResourceRendererProps) {
   const localize = useLocalize();
-  const [pending, setPending] = useState<string>();
+  const [pending, setPending] = useState<ReturnType<typeof formatUIAction>>();
 
   const safeResource = { ...resource };
   const safeHtmlProps = { ...htmlProps };
@@ -94,13 +94,21 @@ function LegacyView({ resource, htmlProps, onSubmit, ...props }: UIResourceRende
             onSubmit
               ? async (result) => {
                   const text = formatUIAction(result);
-                  if (text) setPending((current) => current ?? text);
+                  if (text) setPending((current) => (typeof current === 'string' ? current : text));
                 }
               : undefined
           }
         />
       </Suspense>
-      {pending && onSubmit && (
+      {pending === OVERSIZED_UI_ACTION && (
+        <span
+          role="status"
+          className="border-border-medium bg-surface-primary block rounded-md border p-3"
+        >
+          {localize('com_ui_mcp_message_too_large', { 0: UI_ACTION_LIMIT })}
+        </span>
+      )}
+      {typeof pending === 'string' && onSubmit && (
         <span className="border-border-medium bg-surface-primary block rounded-md border p-3">
           <span className="block font-medium">{localize('com_ui_review_mcp_message')}</span>
           <span className="my-2 block max-h-48 overflow-auto break-words whitespace-pre-wrap">
@@ -113,8 +121,7 @@ function LegacyView({ resource, htmlProps, onSubmit, ...props }: UIResourceRende
             <Button
               type="button"
               onClick={() => {
-                setPending(undefined);
-                onSubmit({ text: pending });
+                if (onSubmit({ text: pending }) !== false) setPending(undefined);
               }}
             >
               {localize('com_ui_send_as_new')}

@@ -399,6 +399,7 @@
   "com_ui_code_approval_accept_edits_description": "Edits files, asks before commands",
   "com_ui_code_approval_full_access": "Full access",
   "com_ui_code_approval_full_access_description": "Edits and runs commands; sandbox limits apply",
+  "com_ui_mcp_message_too_large": "The embedded app requested a message longer than {{0}} characters. Ask the app for a shorter message.",
   "com_ui_review_mcp_message": "Review the message requested by this embedded app",
   "com_ui_review_action": "Review 1 action",
   "com_ui_review_actions": "Review {{0}} actions",

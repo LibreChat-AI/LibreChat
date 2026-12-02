@@ -235,6 +235,32 @@ describe('legacy action confirmation', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('retains the reviewed message until the chat accepts submission', async () => {
+    const submit = jest.fn().mockReturnValueOnce(false);
+    renderEnabled(<UIResourceRenderer resource={resource} onSubmit={submit} />);
+    fireEvent.click(await screen.findByTestId('legacy-ui-resource'));
+    const send = screen.getByRole('button', { name: 'Send as new message' });
+    fireEvent.click(send);
+    expect(screen.getByText('First request')).toBeInTheDocument();
+    fireEvent.click(send);
+    expect(submit).toHaveBeenNthCalledWith(2, { text: 'First request' });
+    expect(screen.queryByText('First request')).not.toBeInTheDocument();
+  });
+
+  it('reports oversized messages and still accepts a subsequent shorter request', async () => {
+    const submit = jest.fn();
+    renderEnabled(<UIResourceRenderer resource={resource} onSubmit={submit} />);
+    const frame = await screen.findByTestId('legacy-ui-resource');
+    mockPrompt = 'x'.repeat(8193);
+    fireEvent.click(frame);
+    expect(screen.getByRole('status')).toHaveTextContent('longer than 8192 characters');
+    expect(submit).not.toHaveBeenCalled();
+    mockPrompt = 'Shorter request';
+    fireEvent.click(frame);
+    expect(screen.getByText('Shorter request')).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
   it('does not offer confirmation in a read-only view', async () => {
     mockReadOnly = true;
     const submit = jest.fn();
