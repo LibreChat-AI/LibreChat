@@ -120,7 +120,7 @@ describe.each(['standalone', 'replica set'])(
       request.mockResolvedValueOnce(Response.json({ id: '91' }));
       await work();
       expect(
-        request.mock.calls.map(([url, init]) => [url.split('/').at(-3), init?.method]),
+        request.mock.calls.map(([url, init]) => [url.split('/').slice(-3)[0], init?.method]),
       ).toEqual([
         ['private-1', 'GET'],
         ['private-1', 'PATCH'],
