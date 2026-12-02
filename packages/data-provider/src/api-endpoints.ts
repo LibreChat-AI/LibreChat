@@ -33,6 +33,8 @@ export const discordCommands = (applicationId: string): string =>
 export const discordGuilds = (installationId?: string): string =>
   `${apiBaseUrl()}/api/channels/discord/guilds${installationId ? '/' + encodeURIComponent(installationId) : ''}`;
 
+export const discordAgentBindings = (agentId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/bindings`;
 export const discordBinding = (agentId: string): string =>
   `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/binding`;
 
