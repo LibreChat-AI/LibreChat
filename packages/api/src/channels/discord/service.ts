@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import { channelSnowflakeSchema, configureDiscordApplicationSchema } from 'librechat-data-provider';
 import type {
+  DiscordAgentBindingsPage,
   DiscordRegistrationStatus,
   DiscordApplicationsPage,
   DiscordGuildsPage,
@@ -170,6 +171,18 @@ export function createDiscordManagementService(deps: {
             return actor && policy.enabled && current?.revision === revision;
           },
         });
+      });
+    },
+    agentBindings(
+      principal: DiscordManagementPrincipal,
+      agentId: string,
+      cursor?: string,
+    ): Promise<DiscordManagementResult<DiscordAgentBindingsPage>> {
+      return protect(async () => {
+        if (!(await allowed(principal, agentId))) return failure('forbidden');
+        const page = await deps.bindings.list(agentId, deps.pageSize, cursor);
+        if (!(await allowed(principal, agentId))) return failure('forbidden');
+        return { ok: true, value: page };
       });
     },
     binding(
