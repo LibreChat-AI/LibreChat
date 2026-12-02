@@ -1912,6 +1912,58 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(agentInDb.code_workspace_id).toBe('project-a');
     });
 
+    test('validates and persists additional defaults on the selected attached machine', async () => {
+      await Agent.updateOne(
+        { id: existingAgentId },
+        { code_environment_id: 'attached-vm', code_workspace_id: 'project-a' },
+      );
+      mockReq.user.id = existingAgentAuthorId.toString();
+      mockReq.params.id = existingAgentId;
+      const workspaces = { allowAdditionalWorkspaces: true };
+      mockReq.config = {
+        endpoints: {
+          agents: {
+            statefulCodeSessions: {
+              environments: [
+                {
+                  id: 'attached-vm',
+                  name: 'Attached VM',
+                  type: 'attached',
+                  baseURL: 'https://bridge.example.com/v1',
+                  configSchema: { workspaces },
+                },
+              ],
+            },
+          },
+        },
+      };
+
+      mockReq.body = { code_additional_workspace_ids: ['project-b'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).not.toHaveBeenCalledWith(400);
+      expect((await Agent.findOne({ id: existingAgentId })).code_additional_workspace_ids).toEqual([
+        'project-b',
+      ]);
+
+      mockReq.body = { code_additional_workspace_ids: ['project-a'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenLastCalledWith(400);
+
+      workspaces.allowAdditionalWorkspaces = false;
+      mockReq.body = { code_additional_workspace_ids: ['project-c'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenLastCalledWith(400);
+      expect((await Agent.findOne({ id: existingAgentId })).code_additional_workspace_ids).toEqual([
+        'project-b',
+      ]);
+
+      mockReq.body = { code_additional_workspace_ids: [] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect((await Agent.findOne({ id: existingAgentId })).code_additional_workspace_ids).toEqual(
+        [],
+      );
+    });
+
     test('rejects a workspace-only update without an attached environment', async () => {
       mockReq.user.id = existingAgentAuthorId.toString();
       mockReq.params.id = existingAgentId;

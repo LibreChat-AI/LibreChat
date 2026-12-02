@@ -48,6 +48,7 @@ const {
   resolveAgentWorkspaceRestoreConfiguration,
   shouldValidateAgentWorkspaceDefaultBinding,
   validateStatefulCodeEnvironment,
+  validateAgentAdditionalWorkspaceDefaults,
   validateAgentCodeEnvironmentAllowlist,
   marketplaceMineFilter,
   resolveMarketplaceListQuery,
@@ -797,6 +798,9 @@ const createAgentHandler = async (req, res) => {
       return;
     }
 
+    if (!validateAgentAdditionalWorkspaceDefaults(req, res, agentData)) {
+      return;
+    }
     applyAgentInferenceInput(agentData, undefined, req.config);
     const { id: userId, role: userRole } = req.user;
     agentData.id = `agent_${nanoid()}`;
@@ -1139,7 +1143,9 @@ const updateAgentHandler = async (req, res) => {
       updateData.stateful_code_sessions !== undefined ||
       updateData.stateful_code_environment !== undefined ||
       updateData.code_environment_id !== undefined;
-    const includesWorkspaceConfiguration = updateData.code_workspace_id !== undefined;
+    const includesWorkspaceConfiguration =
+      updateData.code_workspace_id !== undefined ||
+      updateData.code_additional_workspace_ids !== undefined;
     const includesToolsConfiguration = Array.isArray(updateData.tools);
     const includesToolOptionsConfiguration = updateData.tool_options !== undefined;
     if (
@@ -1160,6 +1166,7 @@ const updateAgentHandler = async (req, res) => {
         update: updateData,
         request: validatedData,
         currentEnvironmentId: existingAgent.code_environment_id,
+        currentAdditionalWorkspaceIds: existingAgent.code_additional_workspace_ids,
       });
       const statefulConfigurationChanged =
         (updateData.stateful_code_sessions !== undefined &&
@@ -1210,6 +1217,13 @@ const updateAgentHandler = async (req, res) => {
         ) {
           return;
         }
+      }
+
+      if (
+        (includesWorkspaceConfiguration || codeEnvironmentSelectionChanged) &&
+        !validateAgentAdditionalWorkspaceDefaults(req, res, updateData, existingAgent)
+      ) {
+        return;
       }
 
       if (includesToolsConfiguration || includesToolOptionsConfiguration) {
@@ -1556,6 +1570,9 @@ const duplicateAgentHandler = async (req, res) => {
         newAgentData.code_workspace_id,
       )
     ) {
+      return;
+    }
+    if (!validateAgentAdditionalWorkspaceDefaults(req, res, newAgentData)) {
       return;
     }
     newAgentData.edges = replaceEdgeSourceId(newAgentData.edges, id, newAgentId);
@@ -2145,6 +2162,9 @@ const revertAgentVersionHandler = async (req, res) => {
         restoredWorkspaceConfiguration.code_workspace_id,
       )
     ) {
+      return;
+    }
+    if (!validateAgentAdditionalWorkspaceDefaults(req, res, restoredWorkspaceConfiguration)) {
       return;
     }
     const storedRevertEdges = Array.isArray(revertVersion.edges) ? revertVersion.edges : [];

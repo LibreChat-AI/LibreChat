@@ -494,6 +494,7 @@ export function resolveCodeWorkspaceRequirement({
 export function resolveCodeWorkspaceEnvironments({
   conversation,
   metadata,
+  primaryAgent,
   statuses,
   attachedEnvironmentIds,
   undecided,
@@ -506,6 +507,7 @@ export function resolveCodeWorkspaceEnvironments({
 }: {
   conversation: TConversation | null;
   metadata: CodeWorkspaceMetadata;
+  primaryAgent?: Agent;
   statuses: ReadonlyArray<CodeEnvironmentStatusSnapshot | undefined>;
   attachedEnvironmentIds: ReadonlySet<string>;
   undecided: boolean;
@@ -576,7 +578,20 @@ export function resolveCodeWorkspaceEnvironments({
             .find((workspaceId) => workspaces.some(({ id }) => id === workspaceId));
         }
         if (preferred && (defaults.size > 0 || workspaces.some(({ id }) => id === preferred))) {
-          stored = { environmentId: environment.id, workspaceId: preferred };
+          const additional =
+            (conversation?.conversationId == null || conversation.conversationId === 'new') &&
+            primaryAgent?.code_environment_id === environment.id &&
+            primaryAgent.code_workspace_id === preferred &&
+            environment.configSchema?.workspaces?.allowAdditionalWorkspaces === true
+              ? primaryAgent.code_additional_workspace_ids?.filter((id) =>
+                  workspaces.some((workspace) => workspace.id === id && id !== preferred),
+                )
+              : undefined;
+          stored = {
+            environmentId: environment.id,
+            workspaceId: preferred,
+            ...(additional?.length ? { additionalWorkspaceIds: additional } : {}),
+          };
         }
         conflictingDefaults = defaults.size > 1;
       }
@@ -986,6 +1001,7 @@ export function resolveCodeWorkspace(inputs: CodeWorkspaceInputs): CodeWorkspace
   const environments = resolveCodeWorkspaceEnvironments({
     ...inputs,
     metadata,
+    primaryAgent,
     statuses: metadata.environments.map(({ id }) => inputs.statuses[id]),
     attachedEnvironmentIds,
     undecided,

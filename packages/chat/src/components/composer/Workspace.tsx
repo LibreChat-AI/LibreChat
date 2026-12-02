@@ -649,11 +649,22 @@ export default function CodeWorkspaceMenu({
   const environmentIds = new Set(workspace.environments.map(({ environment }) => environment.id));
   const selectWorkspace = (selection: CodeWorkspaceSelection, inheritCheckout = true) => {
     if (disabled || workspace.locked) return;
-    const previous = workspace.environments.find(
+    const target = workspace.environments.find(
       ({ environment }) => environment.id === selection.environmentId,
-    )?.selected;
+    );
+    const previous = target?.selected;
     if (inheritCheckout && selection.checkout == null && previous?.checkout != null) {
       selection = { ...selection, checkout: previous.checkout };
+    }
+    if (target && previous?.workspaceId === selection.workspaceId) {
+      const additional = previous.additionalWorkspaceIds?.filter((id) =>
+        isCodeWorkspaceCheckoutAvailable(
+          selection,
+          target.workspaces.find((workspace) => workspace.id === id),
+          target.environment.configSchema?.workspaces?.allowCheckoutSelection === true,
+        ),
+      );
+      if (additional?.length) selection = { ...selection, additionalWorkspaceIds: additional };
     }
     workspace.rememberSelection(selection);
     const replacedIds = new Set(
@@ -840,7 +851,19 @@ export default function CodeWorkspaceMenu({
   ) {
     requirements.unshift(localize('com_ui_code_workspace_graph_requirement'));
   }
-  const details = [...requirements, ...checkoutSummaries];
+  const draftAttachments =
+    workspace.locked || workspace.mode !== 'attached'
+      ? []
+      : workspace.environments.flatMap(({ selected, workspaces }) => {
+          if (!selected?.additionalWorkspaceIds?.length) return [];
+          const names = sessionNames(workspaces);
+          return [
+            localize('com_ui_code_workspace_draft_attachments', {
+              0: selected.additionalWorkspaceIds.map((id) => names.get(id) ?? id).join(', '),
+            }),
+          ];
+        });
+  const details = [...requirements, ...checkoutSummaries, ...draftAttachments];
   const description = details.join(' ');
 
   const decision = workspace.additionalWorkspaceDecision;
