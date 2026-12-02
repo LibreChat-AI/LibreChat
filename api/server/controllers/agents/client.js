@@ -59,6 +59,8 @@ const {
   getRunDiscoveredTools,
   captureAuthoredSkills,
   restoreAuthoredSkills,
+  primeResumeSkills,
+  primedSkillNames,
   captureResumeModelParameters,
   pickResumeContext,
   getApprovalTtlMs,
@@ -84,7 +86,8 @@ const {
   collectAllowAlwaysAliases,
   agentRunUsesCheckpointer,
   canAgentGraphPause,
-  resolveScheduledPause,
+  resolveRunPause,
+  waitsUnattended,
   getPluginHookSource,
   captureAgentCheckpointGeneration,
   isContentFilterError,
@@ -142,6 +145,7 @@ const {
   getRequestMemories,
   getMemoryAgentId,
   createMemoryProcessor,
+  selectMemoryWindow,
   agentHasInlineMemoryTools,
   loadAgent: loadAgentFn,
   createMultiAgentMapper,
@@ -149,6 +153,7 @@ const {
   countFormattedMessageTokens,
   prependFileContext,
   prependQuotes,
+  appendEvent,
   applyAttachmentOnlyText,
   hydrateMissingIndexTokenCounts,
   injectSkillPrimes,
@@ -223,6 +228,7 @@ const {
   createTerminalRunErrorObserver,
   isAgentRunCancellation,
   markCompactionOutcome,
+  createQueuedCompactionControl,
   resolvePersistableCodeEnvironmentDecision,
   getChatProjectContextKey,
   isTemporaryTurn,
@@ -2592,6 +2598,8 @@ class AgentClient extends BaseClient {
     const tokenCountMap = {};
     const memoryPayload = [];
     let hasFileContext = false;
+    /** Some row's model copy holds text the memory agent must not read (`appendEvent`). */
+    let needsMemoryCopy = false;
     let promptTokenTotal = 0;
     const encoding = this.getEncoding();
     /**
@@ -2657,6 +2665,9 @@ class AgentClient extends BaseClient {
         prependQuotes(formattedMessage, message.quotes);
       }
 
+      const added = appendEvent(formattedMessage, message.trigger);
+      needsMemoryCopy ||= added.memoryCopy;
+
       /**
        * An attachment-only turn whose files reach the model out-of-band (file
        * search, code environment) leaves nothing in the content itself, and
@@ -2692,7 +2703,8 @@ class AgentClient extends BaseClient {
       const needsCanonicalTokenCount =
         !hasDbTokenCount ||
         (this.isVisionModel && (message.image_urls || message.files)) ||
-        (Array.isArray(message.quotes) && message.quotes.length > 0);
+        (Array.isArray(message.quotes) && message.quotes.length > 0) ||
+        added.recount;
 
       let canonicalTokenCount = hasDbTokenCount ? dbTokenCount : 0;
       if (needsCanonicalTokenCount) {
@@ -2872,7 +2884,7 @@ class AgentClient extends BaseClient {
     }
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
-    if (hasFileContext) {
+    if (hasFileContext || needsMemoryCopy) {
       for (let i = 0; i < orderedMessages.length; i++) {
         memoryPayload.push(
           memoryFormattedMessages[i] ?? buildMemoryFormattedMessage(orderedMessages[i]),
@@ -2898,7 +2910,7 @@ class AgentClient extends BaseClient {
         });
       }
     }
-    this.memoryPayload = hasFileContext ? memoryPayload : null;
+    this.memoryPayload = hasFileContext || needsMemoryCopy ? memoryPayload : null;
     messages = orderedMessages;
     promptTokens = promptTokenTotal;
 
@@ -3586,22 +3598,7 @@ class AgentClient extends BaseClient {
        * user never typed.
        */
       const chatMessages = messages.filter((m) => !isSkillPrimeMessage(m));
-
-      let messagesToProcess = [...chatMessages];
-      if (chatMessages.length > messageWindowSize) {
-        for (let i = chatMessages.length - messageWindowSize; i >= 0; i--) {
-          const potentialWindow = chatMessages.slice(i, i + messageWindowSize);
-          if (potentialWindow[0]?.role === 'user') {
-            messagesToProcess = [...potentialWindow];
-            break;
-          }
-        }
-
-        if (messagesToProcess.length === chatMessages.length) {
-          messagesToProcess = [...chatMessages.slice(-messageWindowSize)];
-        }
-      }
-
+      const messagesToProcess = selectMemoryWindow(chatMessages, messageWindowSize);
       const filteredMessages = messagesToProcess.map((msg) => this.filterImageUrls(msg));
       const bufferString = getBufferString(filteredMessages);
       const configuredMaxInputTokens = Number.isFinite(memoryConfig?.maxInputTokens)
@@ -4201,6 +4198,7 @@ class AgentClient extends BaseClient {
       expectedCreatedAt: this.jobCreatedAt,
       ...(staged.discoveredTools.length > 0 ? { discoveredTools: staged.discoveredTools } : {}),
       authoredSkills: staged.authoredSkills,
+      invokedSkills: staged.invokedSkills,
       ...(staged.activityPhaseSnapshot == null
         ? {}
         : { activityPhaseSnapshot: staged.activityPhaseSnapshot }),
@@ -4324,7 +4322,7 @@ class AgentClient extends BaseClient {
 
     const appConfig = this.options.req?.config;
     const checkpointerCfg = appConfig?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
-    if (this.options.req?._isScheduledFire === true) {
+    if (waitsUnattended(this.options.req)) {
       if (!GenerationJobManager.isRedis) {
         const error = new Error(
           'The agent paused, but its shared action state is unavailable. Please retry the run.',
@@ -4505,6 +4503,7 @@ class AgentClient extends BaseClient {
       authoredSkills: captureAuthoredSkills(
         this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       ),
+      invokedSkills: this.invokedSkillNames,
       activityPhaseSnapshot: this.activityPhaseWiring?.snapshot?.(),
       compactionSemanticIndex: createCompactionSemanticIndexProjection(
         this.compactionSemanticIndexSnapshot,
@@ -4553,7 +4552,7 @@ class AgentClient extends BaseClient {
        * LangGraph continuation must also use a durable shared checkpointer. Redis
        * provides the first half, while handleRunInterrupt verifies the exact durable
        * checkpoint before exposing the pause. On a topology that cannot hold a pause the
-       * run starts without the wiring (`resolveScheduledPause`), so it never reaches one. */
+       * run starts without the wiring (`resolveRunPause`), so it never reaches one. */
       /** @type {AppConfig['endpoints']['agents']} */
       const agentsEConfig = appConfig.endpoints?.[EModelEndpoint.agents];
       const topLevelAgents = [this.options.agent, ...(this.agentConfigs?.values() ?? [])];
@@ -4610,8 +4609,8 @@ class AgentClient extends BaseClient {
         agents: topLevelAgents,
         askUserQuestionAdminDisabled,
       });
-      const pause = await resolveScheduledPause({
-        scheduled: this.options.req?._isScheduledFire === true,
+      const pause = await resolveRunPause({
+        req: this.options.req,
         canPause: runCanPause,
         sharedStore: GenerationJobManager.isRedis,
         getCheckpointer: () => getAgentCheckpointer(agentsEConfig?.checkpointer),
@@ -4709,6 +4708,8 @@ class AgentClient extends BaseClient {
           : undefined;
       }
       this.eventActorSkillPrimeResult = skillPrimeResult;
+      /** Stored with a HITL pause so the resume primes the same skills without a read. */
+      this.invokedSkillNames = primedSkillNames(skillPrimeResult);
 
       /** Seed each reachable agent's trusted code-session partition. */
       const initialSessions = buildInitialToolSessions({
@@ -5052,6 +5053,12 @@ class AgentClient extends BaseClient {
           // boundary and inject them into graph state. The offset wrapper
           // shifts SDK content indices past any spliced steer parts.
           steering: this.buildSteerWiring(streamId),
+          queuedCompaction: createQueuedCompactionControl({
+            streamId,
+            createdAt: this.jobCreatedAt,
+            providerExecutionId: this.providerExecutionId,
+            store: GenerationJobManager.getJobStore(),
+          }),
           activityLabel,
           activityPhase,
           eventActorCheckpointing: this.eventActorInvocationId != null,
@@ -5100,6 +5107,7 @@ class AgentClient extends BaseClient {
           ),
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
+          watch: this.options.watch,
         }).then((createdRun) => {
           if (!createdRun) {
             throw new Error('Failed to create run');
@@ -5401,6 +5409,7 @@ class AgentClient extends BaseClient {
    * @param {Agents.ToolApprovalDecisionMap | { answer: string }} params.resumeValue
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
+   * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
    * @param {import('@librechat/data-schemas').ICompactionSemanticIndexProjection} [params.compactionSemanticIndex]
    * @param {Array} [params.storedMessages] - persisted user messages restored for the resume
@@ -5418,6 +5427,7 @@ class AgentClient extends BaseClient {
     userMCPAuthMap,
     discoveredToolNames,
     authoredSkills,
+    invokedSkills,
     activityPhaseSnapshot,
     compactionSemanticIndex,
   }) {
@@ -5425,6 +5435,8 @@ class AgentClient extends BaseClient {
       this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       authoredSkills,
     );
+    /** Carried into a re-pause, so a later resume still primes the branch's earlier skills. */
+    this.invokedSkillNames = invokedSkills;
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
     await this.publishRunContextMeta?.();
@@ -5780,30 +5792,24 @@ class AgentClient extends BaseClient {
       const modelBoundCallback = AgentClient.prototype.createModelBoundChatModelCallback.call(this);
       const attachmentMemoryCallback = createAgentMemoryCallback(this.attachmentMemoryContext);
 
-      // Re-prime skill files invoked in the pre-pause segment (mirrors the normal path's
-      // `primeInvokedSkills(payload)`), so an approved code/file-backed tool keeps the
-      // injected skill-file session refs instead of running without them. The pre-pause
-      // content carries the `skill` tool_calls, so it stands in for the message payload.
+      // Re-prime the skill files the run had before the pause, so a code/file-backed tool keeps
+      // the injected skill-file session refs: skills invoked in the paused turn (seedContent),
+      // and those its branch had invoked before it, stored on the job at the pause.
       let skillSessions;
-      if (
-        typeof this.options.primeInvokedSkills === 'function' &&
-        Array.isArray(seedContent) &&
-        seedContent.length > 0
-      ) {
-        try {
-          const primed = await this.options.primeInvokedSkills([
-            { role: 'assistant', content: seedContent },
-          ]);
-          skillSessions = primed?.initialSessions;
-        } catch (err) {
-          if (isContentFilterError(err)) {
-            throw err;
-          }
-          logger.warn(
-            '[api/server/controllers/agents/client.js #resumeCompletion] Failed to re-prime skill sessions',
-            getSafeErrorMetadata(err),
-          );
+      try {
+        skillSessions = await primeResumeSkills({
+          seedContent,
+          skillNames: invokedSkills,
+          prime: this.options.primeInvokedSkills,
+        });
+      } catch (err) {
+        if (isContentFilterError(err)) {
+          throw err;
         }
+        logger.warn(
+          '[api/server/controllers/agents/client.js #resumeCompletion] Failed to re-prime skill sessions',
+          getSafeErrorMetadata(err),
+        );
       }
 
       // Seed code-env / skill tool sessions so an approved code/file/skill-backed tool
@@ -5873,6 +5879,12 @@ class AgentClient extends BaseClient {
         // Steering stays live across a pause/resume cycle: steers queued while
         // the resumed segment runs drain at its tool-batch boundaries.
         steering: this.buildSteerWiring(streamId),
+        queuedCompaction: createQueuedCompactionControl({
+          streamId,
+          createdAt: this.jobCreatedAt,
+          providerExecutionId: this.providerExecutionId,
+          store: GenerationJobManager.getJobStore(),
+        }),
         // Activity labels likewise survive pause/resume: post-resume tool
         // batches keep claiming slots and generating group headers.
         activityLabel,
@@ -5910,6 +5922,7 @@ class AgentClient extends BaseClient {
         ),
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
+        watch: this.options.watch,
       });
 
       if (!run) {

@@ -27,6 +27,7 @@ import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createRunGrantService } from '~/agents/authority/service';
 import { initializeWithAuthority } from '~/agents/authority/host';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
+import { actingPrincipal } from '~/agents/authority/principal';
 import { scheduleSubject, scheduleExecution } from './subject';
 import { resolveScheduleMCPCompletion } from './continuation';
 import { retainScheduleMCPCompletion } from './continuation';
@@ -117,7 +118,10 @@ async function setup(legacy = false, detaches = true) {
     detaches,
     coversTools: true,
   });
-  const execution = (await factory.resolve(identity, 'invoke'))!;
+  // Placed for the owner the request authenticated, as the run host places it.
+  const execution = (await factory.resolve(identity, 'invoke', {
+    principal: actingPrincipal({ id: identity.ownerId, tenantId: 'tenant' }),
+  }))!;
   const scheduledFor = new Date('2026-10-02T12:00:00Z');
   await methods.insertScheduleRun({
     scheduleId: schedule.id,
@@ -1008,7 +1012,7 @@ it('gives a resumed completion turn nothing to act with once the schedule was au
   expect(attached!.grantsTool('child', 'web_search')).toBe(false);
   await expect(
     bindRunGrantInvocation(context, 'child', 'query')!.authorize({
-      user: { id: identity.ownerId, tenantId: 'tenant' } as never,
+      user: { id: identity.ownerId },
       serverName: 'warehouse',
       serverConfig: { type: 'streamable-http', url: 'https://warehouse.example/mcp' } as never,
       toolName: 'query',
@@ -1138,7 +1142,7 @@ it.each(['snapshot', 'consent', 'admission', 'catalog'] as const)(
       func: async () => {
         try {
           await f.execution.bind('child', 'query').authorize({
-            user: { id: f.scope.userId, tenantId: 'tenant' },
+            user: { id: f.scope.userId },
             serverName: 'warehouse',
             serverConfig: f.fixture.config,
             toolName: 'query',

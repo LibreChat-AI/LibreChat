@@ -1,5 +1,5 @@
-import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
+import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
 import {
   Tools,
   resolveSubagents,
@@ -26,6 +26,7 @@ import type {
   StatefulCodeEnvironment,
   TurnDeliveryRouting,
   ImageDetail,
+  TModelSpec,
   TFile,
   Agent,
   TUser,
@@ -82,6 +83,18 @@ import {
   MAX_PRIMED_SKILLS_PER_TURN,
 } from './skills';
 import {
+  isCodeFileToolName,
+  registerCodeExecutionTools,
+  registerFileAuthoringTools,
+  isFileAuthoringToolDefinition,
+  workspaceFileOperation,
+} from './tools';
+import {
+  resolveAttachedWorkspaceCommandTimeoutMax,
+  resolveAttachedWorkspaceCommandTimeoutDefault,
+  workspaceTargetParameter,
+} from '~/code/command';
+import {
   resolveChatProjectFiles,
   resolveChatProjectPolicyFiles,
   toCanonicalProjectResource,
@@ -100,21 +113,11 @@ import {
   getThreadData,
 } from '~/utils';
 import {
-  isCodeFileToolName,
-  registerCodeExecutionTools,
-  registerFileAuthoringTools,
-  isFileAuthoringToolDefinition,
-} from './tools';
-import {
   normalizeServerName,
   requiresEphemeralUserConnection,
   splitMCPToolKey,
   normalizeAgentToolKeys,
 } from '~/mcp/utils';
-import {
-  resolveAttachedWorkspaceCommandTimeoutMax,
-  resolveAttachedWorkspaceCommandTimeoutDefault,
-} from '~/code/command';
 import {
   resolveAgentInferenceParameters,
   restoreAgentInferenceInput,
@@ -155,6 +158,7 @@ import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
 import { applyTurnDelivery } from './files/delivery';
 import { generateArtifactsPrompt } from '~/prompts';
+import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
 import { getProviderConfig } from '~/endpoints';
 import { primeResources } from './resources';
@@ -816,6 +820,9 @@ export type InitializedAgent = Agent & {
   /** Detail level LibreChat encodes image content blocks with, from the agent's
    * model parameters. Absent when the agent does not configure one. */
   imageDetail?: ImageDetail;
+  /** Whether the agent's model reads images, as the agent, its spec or librechat.yaml declares
+   *  it; `false` gives it a text note in place of each image. Absent when nothing is declared. */
+  vision?: boolean;
   /** How this agent receives its attachments this turn, settled once every routing input is final. */
   deliveryRouting: TurnDeliveryRouting;
   tool_resources?: AgentToolResources;
@@ -1040,6 +1047,9 @@ export interface InitializeAgentParams {
   } | null>;
   /** Endpoint option (contains model_parameters and endpoint info) */
   endpointOption?: Partial<TEndpointOption>;
+  /** The model spec this agent runs under: the conversation's for the primary agent, the added
+   *  pane's for its agent, a handoff target's own. Its `vision` outranks the endpoint config. */
+  modelSpec?: TModelSpec | null;
   /** Set of allowed providers */
   allowedProviders: Set<string>;
   /** Whether this is the initial agent */
@@ -1617,6 +1627,14 @@ export async function initializeAgent(
   if (overrideProvider !== agent.provider) {
     agent.provider = overrideProvider;
   }
+  const vision = resolveVision({
+    appConfig,
+    endpoint: provider,
+    model: agent.model,
+    customEndpointConfig,
+    modelSpec: params.modelSpec,
+    textOnly: agent.text_only,
+  });
 
   const inference = resolveAgentInferenceParameters({
     parameters: {
@@ -2388,9 +2406,24 @@ export async function initializeAgent(
     repositoryInstructionSource: undefined,
   };
   const trustedCodeExecutionContext = loadedCodeExecutionContext ?? codeExecutionContext;
+  const primaryWorkspace = trustedCodeExecutionContext.codeWorkspace;
+  const additionalWorkspaces = trustedCodeExecutionContext.additionalCodeWorkspaces ?? [];
+  const workspaces = primaryWorkspace ? [primaryWorkspace, ...additionalWorkspaces] : [];
+  const requiresEditPreview = hasActiveFileFieldPolicy(appConfig?.filters, [
+    'content',
+    'extracted_text',
+  ]);
+  const allowsEdit = ({ operations }: (typeof workspaces)[number]) =>
+    !requiresEditPreview || operations.includes('preview_edit');
   const attachedWorkspaceOperations =
     trustedCodeExecutionContext.environmentType === 'attached'
-      ? new Set(trustedCodeExecutionContext.codeWorkspace?.operations ?? [])
+      ? new Set(
+          workspaces.flatMap((workspace) =>
+            allowsEdit(workspace)
+              ? workspace.operations
+              : workspace.operations.filter((operation) => operation !== 'edit_file'),
+          ),
+        )
       : undefined;
   const attachedWorkspaceCommandTimeoutMaxMs =
     trustedCodeExecutionContext.environmentType === 'attached'
@@ -2412,14 +2445,6 @@ export async function initializeAgent(
           trustedCodeExecutionContext.codeEnvironmentConfigSchema,
         )
       : undefined;
-  if (
-    attachedWorkspaceOperations &&
-    !attachedWorkspaceOperations.has('preview_edit') &&
-    hasActiveFileFieldPolicy(appConfig?.filters, ['content', 'extracted_text'])
-  ) {
-    attachedWorkspaceOperations.delete('edit_file');
-  }
-
   let toolDefinitions = loadedToolDefinitions;
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
@@ -2499,7 +2524,9 @@ export async function initializeAgent(
       workspaceCommandTimeoutMaxMs: attachedWorkspaceCommandTimeoutMaxMs,
       workspaceCommandTimeoutDefaultMs: attachedWorkspaceCommandTimeoutDefaultMs,
       workspaceReadFileDefaultLines: attachedWorkspaceReadFileDefaultLines,
-      workspaceEnvironment: trustedCodeExecutionContext.codeWorkspace?.environment,
+      workspaceEnvironment: primaryWorkspace?.operations.includes('execute_command')
+        ? primaryWorkspace.environment
+        : undefined,
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
@@ -2784,7 +2811,9 @@ export async function initializeAgent(
       workspaceCommandTimeoutMaxMs: attachedWorkspaceCommandTimeoutMaxMs,
       workspaceCommandTimeoutDefaultMs: attachedWorkspaceCommandTimeoutDefaultMs,
       workspaceReadFileDefaultLines: attachedWorkspaceReadFileDefaultLines,
-      workspaceEnvironment: trustedCodeExecutionContext.codeWorkspace?.environment,
+      workspaceEnvironment: primaryWorkspace?.operations.includes('execute_command')
+        ? primaryWorkspace.environment
+        : undefined,
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
@@ -2837,6 +2866,38 @@ export async function initializeAgent(
   }
   if (intentSanitized.semanticIntentBlockedToolNames.length > 0) {
     semanticIntentBlockedToolNames = intentSanitized.semanticIntentBlockedToolNames;
+  }
+
+  if (primaryWorkspace && additionalWorkspaces.length && toolDefinitions) {
+    toolDefinitions = toolDefinitions.map((definition) => {
+      const operation =
+        definition.name === BashExecutionToolDefinition.name
+          ? 'execute_command'
+          : workspaceFileOperation(definition.name);
+      if (!operation || !definition.parameters) {
+        return definition;
+      }
+      const targets = workspaces.filter(
+        (workspace) =>
+          workspace.operations.includes(operation) &&
+          (operation !== 'edit_file' || allowsEdit(workspace)),
+      );
+      if (!targets.some(({ workspaceId }) => workspaceId !== primaryWorkspace.workspaceId)) {
+        return definition;
+      }
+      const updated = {
+        ...definition,
+        parameters: {
+          ...definition.parameters,
+          properties: {
+            ...definition.parameters.properties,
+            workspace: workspaceTargetParameter(targets.map(({ workspaceId }) => workspaceId)),
+          },
+        },
+      };
+      toolRegistry?.set(updated.name, updated);
+      return updated;
+    });
   }
 
   /**
@@ -2989,6 +3050,7 @@ export async function initializeAgent(
     resendFiles,
     ...(excludedFileIds.length > 0 ? { excludedFiles: excludedFileIds } : {}),
     imageDetail,
+    ...(vision != null ? { vision } : {}),
     deliveryRouting,
     toolRegistry,
     mcpAvailableTools,

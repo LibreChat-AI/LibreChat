@@ -20,7 +20,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const {
   findUser,
-  updateUser,
+  updateProviderUser: updateUser,
   findBalanceByUser,
   claimSamlIdentity,
   createUserIfAbsent,

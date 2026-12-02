@@ -28,7 +28,7 @@ const mockRegistryInstance = {
   ensureConfigServers: jest.fn().mockResolvedValue({}),
   addServer: jest.fn(),
   inspectServerUpdate: jest.fn(),
-  commitServerUpdate: jest.fn(),
+  commitDBServerUpdate: jest.fn(),
   updateServer: jest.fn(),
   removeServer: jest.fn(),
   getAllowedDomains: jest.fn().mockReturnValue(null),
@@ -344,7 +344,7 @@ describe('MCP Routes', () => {
     mockRegistryInstance.getServerConfig.mockReset().mockResolvedValue(undefined);
     mockRegistryInstance.addServer.mockReset();
     mockRegistryInstance.inspectServerUpdate.mockReset();
-    mockRegistryInstance.commitServerUpdate.mockReset();
+    mockRegistryInstance.commitDBServerUpdate.mockReset();
     mockRegistryInstance.updateServer.mockReset();
     mockRegistryInstance.removeServer.mockReset();
     const cacheService = require('~/server/services/Config');
@@ -3170,6 +3170,7 @@ describe('MCP Routes', () => {
     it('should return 404 when server is not found in configuration', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockResolvedValue(null);
@@ -3188,6 +3189,7 @@ describe('MCP Routes', () => {
     it('should handle OAuth requirement during reinitialize', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         mcpConfigs: {},
         getUserConnection: jest.fn().mockImplementation(async ({ oauthStart }) => {
           if (oauthStart) {
@@ -3230,6 +3232,7 @@ describe('MCP Routes', () => {
       const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockResolvedValue({ customUserVars: {} });
@@ -3253,6 +3256,7 @@ describe('MCP Routes', () => {
     it('should return structured reinitialization failure details', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockResolvedValue({});
@@ -3284,6 +3288,7 @@ describe('MCP Routes', () => {
     it('should return 500 when reinitialize fails with non-OAuth error', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         mcpConfigs: {},
         getUserConnection: jest.fn().mockRejectedValue(new Error('Connection failed')),
       };
@@ -3312,6 +3317,7 @@ describe('MCP Routes', () => {
     it('forwards an upstream-token closure (not req) into reinitMCPServer for OBO session access', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
       mockRegistryInstance.getServerConfig.mockResolvedValue({});
       require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
@@ -3337,6 +3343,7 @@ describe('MCP Routes', () => {
     it('should return 500 when unexpected error occurs', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockImplementation(() => {
@@ -3378,6 +3385,7 @@ describe('MCP Routes', () => {
 
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         getUserConnection: jest.fn().mockResolvedValue(mockUserConnection),
       };
 
@@ -3432,6 +3440,7 @@ describe('MCP Routes', () => {
 
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         getUserConnection: jest.fn().mockResolvedValue(mockUserConnection),
       };
 
@@ -4653,6 +4662,23 @@ describe('MCP Routes', () => {
       expect(JSON.stringify(input)).not.toContain('super-secret-token');
     });
 
+    it('returns a safe message when the fail-closed audit store rejects a creation', async () => {
+      const { recordAuditEntry } = require('~/models');
+      const config = { type: 'sse', url: 'https://mcp-server.example.com/sse' };
+      mockRegistryInstance.addServer.mockResolvedValue({ serverName: 'audited-server', config });
+      recordAuditEntry.mockRejectedValueOnce(new Error('audit store private diagnostics'));
+      const deployment = express();
+      deployment.use((req, _res, next) => {
+        req.auditFailClosed = true;
+        next();
+      });
+      deployment.use(app);
+
+      const response = await request(deployment).post('/api/mcp/servers').send({ config });
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({ message: 'Failed to record audit entry' });
+    });
+
     it('audits a create that committed before the cache refresh failed, then returns 500', async () => {
       const { MCPCommittedWriteError } = require('@librechat/api');
       const { recordAuditEntry } = require('~/models');
@@ -4998,7 +5024,10 @@ describe('MCP Routes', () => {
           ...oboConfig,
           title: 'Renamed OBO Server',
         });
-        mockRegistryInstance.commitServerUpdate.mockResolvedValue(undefined);
+        mockRegistryInstance.commitDBServerUpdate.mockImplementation(async (_, next) => ({
+          previous: {},
+          next,
+        }));
 
         const response = await request(app)
           .patch('/api/mcp/servers/obo-server')
@@ -5011,7 +5040,7 @@ describe('MCP Routes', () => {
           });
 
         expect(response.status).toBe(200);
-        expect(mockRegistryInstance.commitServerUpdate).toHaveBeenCalled();
+        expect(mockRegistryInstance.commitDBServerUpdate).toHaveBeenCalled();
       });
 
       it('rejects PATCH that removes OBO from an existing OBO server without CONFIGURE_OBO', async () => {
@@ -5184,7 +5213,10 @@ describe('MCP Routes', () => {
         ...updatedConfig,
         source: 'user',
       });
-      mockRegistryInstance.commitServerUpdate.mockResolvedValue(undefined);
+      mockRegistryInstance.commitDBServerUpdate.mockImplementation(async (_, next) => ({
+        previous: {},
+        next,
+      }));
 
       const response = await request(app)
         .patch('/api/mcp/servers/test-server')
@@ -5221,7 +5253,10 @@ describe('MCP Routes', () => {
       };
       mockRegistryInstance.getServerConfig.mockResolvedValueOnce(existing);
       mockRegistryInstance.inspectServerUpdate.mockResolvedValue({ ...updated, source: 'user' });
-      mockRegistryInstance.commitServerUpdate.mockResolvedValue({ ...updated, source: 'user' });
+      mockRegistryInstance.commitDBServerUpdate.mockResolvedValue({
+        previous: existing,
+        next: { ...updated, source: 'user' },
+      });
 
       const response = await request(app)
         .patch('/api/mcp/servers/test-server')
@@ -5240,7 +5275,7 @@ describe('MCP Routes', () => {
       expect(JSON.stringify(input)).not.toContain('secret');
     });
 
-    it('audits the config this write persisted, not a later overlapping write', async () => {
+    it('@scenario:audit-fields records changes between the two snapshots of this write', async () => {
       const { recordAuditEntry } = require('~/models');
       recordAuditEntry.mockClear();
       const existing = { type: 'sse', url: 'https://old.example.com/sse', title: 'Same Title' };
@@ -5252,7 +5287,10 @@ describe('MCP Routes', () => {
       });
       mockRegistryInstance.getServerConfig.mockResolvedValueOnce(existing);
       mockRegistryInstance.inspectServerUpdate.mockResolvedValue({ ...submitted, source: 'user' });
-      mockRegistryInstance.commitServerUpdate.mockResolvedValue({ ...submitted, source: 'user' });
+      mockRegistryInstance.commitDBServerUpdate.mockResolvedValue({
+        previous: { ...existing, title: 'Intervening Title' },
+        next: { ...submitted, source: 'user' },
+      });
 
       const response = await request(app)
         .patch('/api/mcp/servers/test-server')
@@ -5262,7 +5300,7 @@ describe('MCP Routes', () => {
       expect(recordAuditEntry).toHaveBeenCalledWith(
         expect.objectContaining({
           target: { type: 'mcp_server', id: 'test-server', name: 'Same Title' },
-          metadata: { source: 'DB', fields: 'url' },
+          metadata: { source: 'DB', fields: 'title,url' },
         }),
       );
     });
@@ -5275,8 +5313,11 @@ describe('MCP Routes', () => {
       const submitted = { ...existing, url: 'https://new.example.com/sse' };
       mockRegistryInstance.getServerConfig.mockResolvedValueOnce(existing);
       mockRegistryInstance.inspectServerUpdate.mockResolvedValue({ ...submitted, source: 'user' });
-      mockRegistryInstance.commitServerUpdate.mockRejectedValueOnce(
-        new MCPCommittedWriteError({ ...submitted, source: 'user' }, new Error('redis down')),
+      mockRegistryInstance.commitDBServerUpdate.mockRejectedValueOnce(
+        new MCPCommittedWriteError(
+          { previous: existing, next: { ...submitted, source: 'user' } },
+          new Error('redis down'),
+        ),
       );
 
       const response = await request(app)
@@ -5306,7 +5347,10 @@ describe('MCP Routes', () => {
         headers: { Authorization: 'Bearer internal-token' },
         env: { DATABASE_URL: 'postgres://admin:pass@localhost/db' },
       });
-      mockRegistryInstance.commitServerUpdate.mockResolvedValue(undefined);
+      mockRegistryInstance.commitDBServerUpdate.mockImplementation(async (_, next) => ({
+        previous: {},
+        next,
+      }));
 
       const response = await request(app)
         .patch('/api/mcp/servers/test-server')

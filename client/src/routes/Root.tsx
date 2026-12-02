@@ -38,6 +38,7 @@ import { StreamHostProvider, appStreamHost } from '~/Providers/StreamHostContext
 import KeyboardShortcutsDialog from '~/components/Nav/KeyboardShortcutsDialog';
 import { SteerHostProvider, appSteerHost } from '~/Providers/SteerHostContext';
 import { ChatHostProvider, appChatHost } from '~/Providers/ChatHostContext';
+import useDraftUndo, { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
 import KeyboardDeleteDialog from '~/components/Nav/KeyboardDeleteDialog';
 import { useUserTermsQuery, useGetStartupConfig } from '~/data-provider';
 import { MobileDrawerScrim } from '~/components/UnifiedSidebar/mobile';
@@ -273,6 +274,7 @@ function RootLayout() {
 }
 
 export default function Root() {
+  const capture = useDraftUndo();
   return (
     <>
       <ChatRecord />
@@ -281,7 +283,9 @@ export default function Root() {
           <ChatHostProvider host={appChatHost}>
             <StreamHostProvider host={appStreamHost}>
               <ComposerHostProvider host={appComposerHost}>
-                <RootLayout />
+                <DraftUndoContext.Provider value={capture}>
+                  <RootLayout />
+                </DraftUndoContext.Provider>
               </ComposerHostProvider>
             </StreamHostProvider>
           </ChatHostProvider>

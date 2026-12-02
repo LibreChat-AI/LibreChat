@@ -57,16 +57,36 @@ export const useNestedPopoverStyle = (): React.CSSProperties | undefined => {
   return depth > 0 ? { zIndex, pointerEvents: 'auto' } : undefined;
 };
 
+/** Radix dialog and popover content, which answer Escape through their own layers. Ariakit
+ *  popovers carry `data-open` instead of `data-state`. */
+const radixLayers = '[role="dialog"][data-state], [role="alertdialog"][data-state]';
+
 /**
  * Whether Escape belongs to something inside the dialog rather than the dialog
- * itself: a trigger whose popover is open, focus inside a menu/listbox/combobox,
- * or a tooltip. WCAG 2.1.1 wants those dismissable on their own, so the first
- * Escape closes them and the dialog stays put.
+ * itself: a trigger whose popover is open, focus inside the popup an open trigger
+ * controls or inside a menu/listbox/combobox, or a tooltip. WCAG 2.1.1 wants those
+ * dismissable on their own, so the first Escape closes them and the dialog stays put.
  */
 const escapeBelongsToPopup = (ownerDocument: Document): boolean => {
   const activeElement = ownerDocument.activeElement;
   if (activeElement?.getAttribute('aria-expanded') === 'true') {
     return true;
+  }
+  /** A popup with a plain field in it, such as a multi-select's filter, is neither a listbox
+   *  nor a combobox; its open trigger names it. Only a trigger that declares a popup counts: an
+   *  expanded disclosure (a collapsible section) is part of the dialog. A Radix trigger names its
+   *  dialog the same way, and that layer closes on Escape itself. */
+  const triggers = ownerDocument.querySelectorAll(
+    '[aria-expanded="true"][aria-haspopup]:not([aria-haspopup="false"])[aria-controls]',
+  );
+  for (const trigger of triggers) {
+    const ids = trigger.getAttribute('aria-controls')?.split(/\s+/) ?? [];
+    for (const id of ids) {
+      const popup = ownerDocument.getElementById(id);
+      if (popup?.contains(activeElement) && !popup.matches(radixLayers)) {
+        return true;
+      }
+    }
   }
   const popovers = ownerDocument.querySelectorAll(
     '[role="menu"], [role="listbox"], [role="combobox"][aria-expanded="true"]',
@@ -84,6 +104,16 @@ const escapeBelongsToPopup = (ownerDocument: Document): boolean => {
   }
   return false;
 };
+
+/** Escapes a dialog marked handled only so that it stays open for the popup that owns focus. */
+const heldEscapes = new WeakSet<Event>();
+
+/**
+ * Whether a dialog marked this Escape handled on behalf of a popup inside it. Ariakit ignores an
+ * Escape that is already handled, so its popovers check here to close on it anyway
+ * (`useHeldEscape`).
+ */
+export const isHeldEscape = (event: Event): boolean => heldEscapes.has(event);
 
 const dialogEscapeHandlers = new WeakMap<HTMLElement, (event: KeyboardEvent) => void>();
 
@@ -377,6 +407,7 @@ const DialogContent: React.ForwardRefExoticComponent<
         const ownerDocument = content?.ownerDocument ?? document;
         if (escapeBelongsToPopup(ownerDocument)) {
           event.preventDefault();
+          heldEscapes.add(event);
           return;
         }
 

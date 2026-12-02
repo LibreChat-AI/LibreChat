@@ -35,6 +35,7 @@ export interface SharedFileSnapshot {
 }
 
 export interface ISharedLink {
+  __v?: number;
   _id?: Types.ObjectId;
   conversationId: string;
   title?: string;
@@ -43,6 +44,7 @@ export interface ISharedLink {
   messages?: Types.ObjectId[];
   shareId?: string;
   targetMessageId?: string;
+  fixedMessageSet?: boolean;
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -57,6 +59,8 @@ export interface ISharedLink {
   snapshotFiles?: boolean;
   /** Per-share file snapshot referenced by the share-scoped file routes. */
   fileSnapshots?: SharedFileSnapshot[];
+  /** The key the link was created for, cleared once it no longer holds it; never selected. */
+  claim?: string;
 }
 
 export interface ShareServiceError extends Error {

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { atom, useAtom } from 'jotai';
-import { useChatActions } from '@librechat/chat/react';
-import { Constants, isCompactedLeaf } from 'librechat-data-provider';
+import { atom, useAtom, useAtomValue } from 'jotai';
+import { useMutation } from '@tanstack/react-query';
+import { useLocalize, useToastContext } from '@librechat/client';
+import { activeGenerationCreatedAtByConvoId, useChatActions } from '@librechat/chat/react';
+import { Constants, isCompactedLeaf, MutationKeys, dataService } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import { useLatestMessageSelect } from '~/hooks/Messages/useLatestMessage';
 import { useChatContext } from '~/Providers/ChatContext';
@@ -28,7 +30,9 @@ export { supportsCompaction } from '@librechat/chat';
  * a response placeholder under the leaf, exactly like the automatic detour's,
  * and is persisted as the boundary every later turn starts from.
  */
-export default function useCompactConversation() {
+export default function useCompactConversation(queueEnabled = false) {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
   const { index, conversation } = useChatContext();
   const { sendMessage, status } = useChatActions();
   const isSubmitting = status === 'submitted' || status === 'streaming';
@@ -41,7 +45,24 @@ export default function useCompactConversation() {
     conversationId !== Constants.NEW_CONVO &&
     conversationId !== Constants.PENDING_CONVO;
   const isCompacting = isSubmitting && compactingConversation === conversationId;
-  const canCompact = hasConversation && !isSubmitting && leaf != null && leaf.compactable;
+  const generationCreatedAt = useAtomValue(
+    activeGenerationCreatedAtByConvoId(conversationId ?? ''),
+  );
+  const { mutate, variables, isLoading, isSuccess } = useMutation({
+    mutationKey: [MutationKeys.queueLiveCompaction],
+    mutationFn: dataService.queueLiveCompaction,
+    onError: () => showToast({ message: localize('com_ui_context_compaction_queue_failed') }),
+  });
+  const isCurrentQueue =
+    isSubmitting &&
+    variables?.conversationId === conversationId &&
+    variables?.generationCreatedAt === generationCreatedAt;
+  const isQueued = isCurrentQueue && (isLoading || isSuccess);
+  const canCompact =
+    hasConversation &&
+    (isSubmitting
+      ? queueEnabled && generationCreatedAt != null && !isCompacting && !isQueued
+      : leaf?.compactable === true);
 
   /** The marker lives from the submission until the turn it started settles:
    *  cleared on the submitting → idle edge, or on a mount that finds the
@@ -60,9 +81,12 @@ export default function useCompactConversation() {
   }, [isSubmitting, compactingConversation, setCompactingConversation]);
 
   const compact = useCallback(() => {
-    if (!canCompact || leaf == null || conversationId == null) {
+    if (!canCompact || conversationId == null) return;
+    if (isSubmitting && generationCreatedAt != null) {
+      mutate({ conversationId, generationCreatedAt });
       return;
     }
+    if (leaf == null) return;
     setCompactingConversation(conversationId);
     /** The leaf is both the placeholder's parent and the server-side anchor
      *  (`parentMessageId` is what the controller compacts up to). */
@@ -78,7 +102,16 @@ export default function useCompactConversation() {
     if (accepted === false) {
       setCompactingConversation(null);
     }
-  }, [sendMessage, canCompact, conversationId, leaf, setCompactingConversation]);
+  }, [
+    canCompact,
+    conversationId,
+    isSubmitting,
+    generationCreatedAt,
+    mutate,
+    leaf,
+    sendMessage,
+    setCompactingConversation,
+  ]);
 
-  return { compact, canCompact, isCompacting };
+  return { compact, canCompact, isCompacting, isQueued };
 }

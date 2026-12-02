@@ -199,7 +199,7 @@ test.describe('the shared type checker', () => {
         expect(workflow.on[event].paths, `${file}: ${event}`).toContain('.bun-version');
       }
     }
-    expect(setupCount).toBe(3);
+    expect(setupCount).toBe(4);
     const listed = staticChecks(['.bun-version', '--list', '--full']);
     expect(listed.output).toMatch(/TypeScript \(typecheck\)\s+would run/);
   });

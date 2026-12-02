@@ -1,16 +1,39 @@
 import jwt from 'jsonwebtoken';
 import { createHash, randomBytes } from 'node:crypto';
 import { DEFAULT_REFRESH_TOKEN_EXPIRY, logger } from '@librechat/data-schemas';
-import { SESSION_HINT_COOKIE, isTwoFactorPolicyProvider } from 'librechat-data-provider';
-import type { TwoFactorEnrollmentGuard, TwoFactorEnrollmentUpdate } from '@librechat/data-schemas';
+import {
+  defaultTwoFactorLifetimes,
+  SESSION_HINT_COOKIE,
+  isTwoFactorPolicyProvider,
+} from 'librechat-data-provider';
+import type {
+  AuthMethod,
+  TwoFactorEnrollmentGuard,
+  TwoFactorEnrollmentUpdate,
+} from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { UserDocumentId } from '~/auth/verification';
 import { isEnabled, math } from '~/utils';
 
-const TWO_FACTOR_SETUP_TOKEN_EXPIRY_SECONDS = 10 * 60;
-const TWO_FACTOR_SETUP_ACKNOWLEDGEMENT_TOKEN_EXPIRY = '5m';
-const TWO_FACTOR_SETUP_FINALIZATION_TOKEN_EXPIRY = '5m';
-const TWO_FACTOR_LOGIN_CHALLENGE_TOKEN_EXPIRY = '5m';
+type Lifetimes = AppConfig['twoFactor'];
+
+export type TwoFactorConfigReader = (options: {
+  baseOnly: true;
+}) => Promise<Pick<AppConfig, 'twoFactor'>>;
+
+/** Only the deployment configuration can set authentication credential lifetimes. */
+export async function readTwoFactorConfig(read?: TwoFactorConfigReader): Promise<Lifetimes> {
+  return read ? (await read({ baseOnly: true })).twoFactor : undefined;
+}
+
+function tokenLifetime(
+  purpose: keyof typeof defaultTwoFactorLifetimes,
+  config?: Lifetimes,
+): number {
+  return config?.[purpose] ?? defaultTwoFactorLifetimes[purpose];
+}
+
 const TWO_FACTOR_SETUP_UNAVAILABLE = '2FA setup is not available for this user';
 const TWO_FACTOR_SETUP_NOT_INITIATED = '2FA setup not initiated';
 const TWO_FACTOR_SETUP_STALE = 'This two-factor setup step expired. Confirm your code again.';
@@ -24,6 +47,15 @@ export const TWO_FACTOR_TOKEN_PURPOSE = {
   REQUIRED_ACKNOWLEDGEMENT: 'required_2fa_acknowledgement',
   REQUIRED_FINALIZATION: 'required_2fa_finalization',
 } as const;
+
+/** Every method a Session doc's `authMethod` may carry; a claim outside this set is read back as absent. */
+const AUTH_METHODS = new Set<AuthMethod>(['local', 'ldap', 'saml', 'openid', 'social', 'passkey']);
+
+function readAuthMethodClaim(value: unknown): AuthMethod | undefined {
+  return typeof value === 'string' && AUTH_METHODS.has(value as AuthMethod)
+    ? (value as AuthMethod)
+    : undefined;
+}
 
 /** The expiry options a setup token's verification may relax; nothing else about it is negotiable. */
 type SetupTokenVerifyOptions = Pick<jwt.VerifyOptions, 'ignoreExpiration' | 'maxAge'>;
@@ -84,6 +116,8 @@ export const TOKEN_RETIREMENT_FIELDS = 'twoFactorEnrolledAt credentialsChangedAt
 export interface TwoFactorEnrollmentCredential {
   userId: string;
   nonce: string;
+  /** The login method the setup token that started this chain carried, if any; see {@link TwoFactorTokenCredential.authMethod}. */
+  authMethod?: AuthMethod;
 }
 
 /**
@@ -101,12 +135,20 @@ export interface TokenIssuance {
 /** Identity plus the mint time that lets a later account event retire the credential. */
 export interface TwoFactorTokenCredential extends TokenIssuance {
   userId: string;
+  /** The method `createLoginController` recorded for the login this credential continues, so the
+   *  session it eventually mints can record the same method instead of defaulting to `'local'`.
+   *  Absent on a credential minted outside a login (for example, enrollment forced onto an already
+   *  authenticated session) or on one minted before this claim existed. */
+  authMethod?: AuthMethod;
 }
 
 /** An Express request that a required-enrollment credential has been validated for. */
 export type TwoFactorEnrollmentRequest = Request & {
   user?: { id: string };
   twoFactorEnrollmentNonce?: string;
+  /** The login method carried by the setup, acknowledgement, or finalization token this request
+   *  presented; read by the next step of the chain so it reaches the session the chain ends in. */
+  twoFactorEnrollmentAuthMethod?: AuthMethod;
   twoFactorSetupIssuedAt?: number;
   twoFactorSetupIssuedAtMs?: number;
   /** Set when the setup token was honored past its own expiry, which only a sign-out may do. */
@@ -418,25 +460,42 @@ function generateDatedTwoFactorToken(
   jwtSecret: string,
   purpose: string,
   expiresIn: jwt.SignOptions['expiresIn'],
+  authMethod?: AuthMethod,
 ): string {
-  return jwt.sign({ userId, purpose, issuedAtMs: Date.now() }, jwtSecret, { expiresIn });
+  return jwt.sign(
+    { userId, purpose, issuedAtMs: Date.now(), ...(authMethod ? { authMethod } : {}) },
+    jwtSecret,
+    { expiresIn },
+  );
 }
 
-export function generateTwoFactorSetupToken(userId: string, jwtSecret: string): string {
+export function generateTwoFactorSetupToken(
+  userId: string,
+  jwtSecret: string,
+  config?: Lifetimes,
+  authMethod?: AuthMethod,
+): string {
   return generateDatedTwoFactorToken(
     userId,
     jwtSecret,
     TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_SETUP,
-    TWO_FACTOR_SETUP_TOKEN_EXPIRY_SECONDS,
+    tokenLifetime('setupTtlSeconds', config),
+    authMethod,
   );
 }
 
-export function generateTwoFactorLoginChallengeToken(userId: string, jwtSecret: string): string {
+export function generateTwoFactorLoginChallengeToken(
+  userId: string,
+  jwtSecret: string,
+  config?: Lifetimes,
+  authMethod?: AuthMethod,
+): string {
   return generateDatedTwoFactorToken(
     userId,
     jwtSecret,
     TWO_FACTOR_TOKEN_PURPOSE.LOGIN_CHALLENGE,
-    TWO_FACTOR_LOGIN_CHALLENGE_TOKEN_EXPIRY,
+    tokenLifetime('loginChallengeTtlSeconds', config),
+    authMethod,
   );
 }
 
@@ -464,6 +523,7 @@ function verifyDatedTwoFactorToken(
       userId: payload.userId,
       issuedAt: payload.iat,
       issuedAtMs: typeof payload.issuedAtMs === 'number' ? payload.issuedAtMs : undefined,
+      authMethod: readAuthMethodClaim(payload.authMethod),
     };
   } catch {
     return undefined;
@@ -481,11 +541,18 @@ export function generateTwoFactorSetupFinalizationToken(
   userId: string,
   nonce: string,
   jwtSecret: string,
+  config?: Lifetimes,
+  authMethod?: AuthMethod,
 ): string {
   return jwt.sign(
-    { userId, nonce, purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_FINALIZATION },
+    {
+      userId,
+      nonce,
+      purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_FINALIZATION,
+      ...(authMethod ? { authMethod } : {}),
+    },
     jwtSecret,
-    { expiresIn: TWO_FACTOR_SETUP_FINALIZATION_TOKEN_EXPIRY },
+    { expiresIn: tokenLifetime('finalizationTtlSeconds', config) },
   );
 }
 
@@ -493,11 +560,18 @@ export function generateTwoFactorSetupAcknowledgementToken(
   userId: string,
   nonce: string,
   jwtSecret: string,
+  config?: Lifetimes,
+  authMethod?: AuthMethod,
 ): string {
   return jwt.sign(
-    { userId, nonce, purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_ACKNOWLEDGEMENT },
+    {
+      userId,
+      nonce,
+      purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_ACKNOWLEDGEMENT,
+      ...(authMethod ? { authMethod } : {}),
+    },
     jwtSecret,
-    { expiresIn: TWO_FACTOR_SETUP_ACKNOWLEDGEMENT_TOKEN_EXPIRY },
+    { expiresIn: tokenLifetime('acknowledgementTtlSeconds', config) },
   );
 }
 
@@ -522,7 +596,11 @@ function verifyEnrollmentCredential(
     ) {
       return undefined;
     }
-    return { userId: payload.userId, nonce: payload.nonce };
+    return {
+      userId: payload.userId,
+      nonce: payload.nonce,
+      authMethod: readAuthMethodClaim(payload.authMethod),
+    };
   } catch {
     return undefined;
   }
@@ -617,9 +695,7 @@ export function createBlockRetiredSetupToken(deps: BlockRetiredSetupTokenDepende
 
 type SetupTokenMiddleware = (req: Request, res: Response, next: NextFunction) => Response | void;
 
-function createRequireTwoFactorSetupToken(
-  getVerifyOptions?: () => SetupTokenVerifyOptions,
-): SetupTokenMiddleware {
+function createRequireTwoFactorSetupToken(allowExpiredForSignOut = false): SetupTokenMiddleware {
   return (req, res, next) => {
     if (!isEnabled(process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION)) {
       return res.status(403).json({ message: 'Two-factor authentication setup is not required' });
@@ -629,20 +705,35 @@ function createRequireTwoFactorSetupToken(
     const credential = verifyTwoFactorSetupToken(
       tempToken,
       process.env.JWT_SECRET,
-      getVerifyOptions?.(),
+      allowExpiredForSignOut ? { ignoreExpiration: true } : undefined,
     );
     if (!credential) {
       return res.status(401).json({ message: 'Invalid or expired two-factor setup token' });
+    }
+
+    /** Use the signed expiry so reloading deployment policy cannot change a live token. */
+    const expiresAt = (jwt.decode(tempToken as string) as jwt.JwtPayload | null)?.exp;
+    const now = Math.floor(Date.now() / 1000);
+    const expired = typeof expiresAt === 'number' && expiresAt <= now;
+    if (allowExpiredForSignOut) {
+      const refreshSeconds = Math.floor(
+        math(process.env.REFRESH_TOKEN_EXPIRY, DEFAULT_REFRESH_TOKEN_EXPIRY) / 1000,
+      );
+      if (
+        typeof expiresAt !== 'number' ||
+        typeof credential.issuedAt !== 'number' ||
+        (expired && now >= credential.issuedAt + refreshSeconds)
+      ) {
+        return res.status(401).json({ message: 'Invalid or expired two-factor setup token' });
+      }
     }
 
     const setupRequest = req as TwoFactorEnrollmentRequest;
     setupRequest.user = { id: credential.userId };
     setupRequest.twoFactorSetupIssuedAt = credential.issuedAt;
     setupRequest.twoFactorSetupIssuedAtMs = credential.issuedAtMs;
-    /** The signature was just verified, so the claim is read back rather than trusted blind. */
-    const expiresAt = (jwt.decode(tempToken as string) as jwt.JwtPayload | null)?.exp;
-    setupRequest.twoFactorSetupExpired =
-      typeof expiresAt === 'number' && expiresAt * 1000 <= Date.now();
+    setupRequest.twoFactorSetupExpired = expired;
+    setupRequest.twoFactorEnrollmentAuthMethod = credential.authMethod;
     next();
   };
 }
@@ -660,13 +751,7 @@ export const requireTwoFactorSetupToken: SetupTokenMiddleware = createRequireTwo
  * itself presents: it never reaches into the account's staged enrollment.
  */
 export const requireTwoFactorSetupSignOutToken: SetupTokenMiddleware =
-  createRequireTwoFactorSetupToken(() => ({
-    ignoreExpiration: true,
-    maxAge: Math.max(
-      Math.floor(math(process.env.REFRESH_TOKEN_EXPIRY, DEFAULT_REFRESH_TOKEN_EXPIRY) / 1000),
-      TWO_FACTOR_SETUP_TOKEN_EXPIRY_SECONDS,
-    ),
-  }));
+  createRequireTwoFactorSetupToken(true);
 
 export function requireTwoFactorSetupFinalizationToken(
   req: Request,
@@ -689,6 +774,7 @@ export function requireTwoFactorSetupFinalizationToken(
   const setupRequest = req as TwoFactorEnrollmentRequest;
   setupRequest.user = { id: credential.userId };
   setupRequest.twoFactorEnrollmentNonce = credential.nonce;
+  setupRequest.twoFactorEnrollmentAuthMethod = credential.authMethod;
   next();
 }
 
@@ -713,6 +799,7 @@ export function requireTwoFactorSetupAcknowledgementToken(
   const setupRequest = req as TwoFactorEnrollmentRequest;
   setupRequest.user = { id: credential.userId };
   setupRequest.twoFactorEnrollmentNonce = credential.nonce;
+  setupRequest.twoFactorEnrollmentAuthMethod = credential.authMethod;
   next();
 }
 

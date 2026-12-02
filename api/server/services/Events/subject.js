@@ -1,12 +1,17 @@
 const mongoose = require('mongoose');
 const {
+  createTriggerRuns,
   createConnections,
   createSubscriptions,
   createSubscriptionGrantStorage,
 } = require('@librechat/data-schemas');
 const {
+  createProviders,
+  createReplySources,
+  createAnswerReader,
   getAgentCheckpointer,
   GenerationJobManager,
+  createProxyAwareFetch,
   createSubscriptionHost,
   createScheduledPauseCheck,
 } = require('@librechat/api');
@@ -29,6 +34,11 @@ module.exports = createSubscriptionHost({
   findUser: (id) => methods.findUser({ _id: id }),
   getRoleByName: methods.getRoleByName,
   access: resolveAgentFireAccess,
+  usable: (connection, user) => require('./sharing').usable(connection, user),
+  runs: createTriggerRuns(mongoose),
+  usage: subscriptions,
+  jobs: GenerationJobManager,
+  // What a schedule's run needs to wait for its owner: a subscription's run waits the same way.
   canPauseRuns: createScheduledPauseCheck({
     isSharedStore: () => GenerationJobManager.isRedis,
     getCheckpointer: getAgentCheckpointer,
@@ -49,4 +59,13 @@ module.exports = createSubscriptionHost({
       getMCPServersRegistry().getAllServerConfigs(user.id, config, user.role),
   },
   readiness: readinessDeps,
+  // Posting a run's answer back where its event came from, in the install's name.
+  reply: {
+    answer: createAnswerReader(methods.getRunAnswer),
+    source: createReplySources({
+      getAppConfig,
+      env: process.env,
+      providers: createProviders({ fetch: createProxyAwareFetch(), credentials: connections }),
+    }),
+  },
 });

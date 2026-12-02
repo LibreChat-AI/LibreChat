@@ -4,6 +4,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { EToolResources, FileContext, FileSources } from 'librechat-data-provider';
 import type { CodeEnvRef } from 'librechat-data-provider';
 import type { IChatProject, IMongoFile } from '~/types';
+import { detachPurgedMessageFile, hideTrashedMessageFiles } from './messageFiles';
 import { _resetStrictCache } from '~/models/plugins/tenantIsolation';
 import { createFileMethods, FileStorageConflictError } from './file';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
@@ -46,6 +47,275 @@ describe('File Methods', () => {
 
   beforeEach(async () => {
     await File.deleteMany({});
+  });
+
+  it('pages matching catalog files across equal timestamps within the owner and tenant (@scenario:catalog)', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const updatedAt = new Date();
+    const records = [
+      { file_id: 'a', type: 'text/plain' },
+      { file_id: 'b', type: 'application/pdf' },
+      { file_id: 'legacy', updatedAt: null },
+      { file_id: 'image', type: 'image/png' },
+      { file_id: 'audio', type: 'audio/wav' },
+      { file_id: 'video', type: 'video/mp4' },
+      { file_id: 'trash', trashedAt: updatedAt },
+      { file_id: 'tenant', tenantId: 'elsewhere' },
+      { file_id: 'other', user: new mongoose.Types.ObjectId() },
+      { file_id: 'unrelated', filename: 'reportXpdf' },
+    ];
+    await File.collection.insertMany(
+      records.map((record) => ({
+        user,
+        updatedAt,
+        filename: 'Report.pdf',
+        text: 'private content',
+        ...record,
+      })),
+    );
+    const scope = { userId: user.toString(), limit: 1, view: 'documents' as const, search: 't.p' };
+    const first = await fileMethods.listCatalogFiles(scope);
+    expect(first.files.map((file) => file.file_id)).toEqual(['b']);
+    expect(first.files[0]).not.toHaveProperty('text');
+    const [time, id] = first.nextCursor!.split('.');
+    const last = await fileMethods.listCatalogFiles({
+      ...scope,
+      before: { time: Number(time), id },
+    });
+    expect(last.files.map((file) => file.file_id)).toEqual(['a']);
+    const [legacyTime, legacyId] = last.nextCursor!.split('.');
+    const legacy = await fileMethods.listCatalogFiles({
+      ...scope,
+      before: { time: Number(legacyTime), id: legacyId },
+    });
+    expect(legacy.files.map((file) => file.file_id)).toEqual(['legacy']);
+    expect(legacy.nextCursor).toBeNull();
+    const images = await fileMethods.listCatalogFiles({ ...scope, view: 'images' });
+    expect(images.files.map((file) => file.file_id)).toEqual(['image']);
+  });
+
+  it('continues through equal deletion timestamps even when the cursor file is restored', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const scope = { userId: user.toString(), limit: 2 };
+    const now = new Date();
+    for (const file_id of ['a', 'b', 'c']) {
+      await File.create({
+        user,
+        file_id,
+        filename: file_id,
+        filepath: '/' + file_id,
+        type: 'text/plain',
+        bytes: 1,
+        trashedAt: now,
+        purgeAfter: new Date(now.getTime() + 60000),
+      });
+    }
+    const first = await fileMethods.listTrashedFiles(scope, now);
+    expect(first.files.map((file) => file.file_id)).toEqual(['c', 'b']);
+    const [time, id] = first.nextCursor!.split('.');
+    await fileMethods.restoreFile({ ...scope, fileId: 'b' }, now);
+    const second = await fileMethods.listTrashedFiles(
+      { ...scope, before: { time: Number(time), id } },
+      now,
+    );
+    expect(second.files.map((file) => file.file_id)).toEqual(['a']);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('suspends owner and agent reads while preserving stored references for restoration', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const target = { fileId: 'report', userId: user.toString() };
+    const now = new Date();
+    const purgeAfter = new Date(now.getTime() + 86_400_000);
+    await File.create({
+      file_id: target.fileId,
+      user,
+      context: FileContext.image_generation,
+      originalName: 'report.txt',
+      filename: 'report.txt',
+      filepath: '/report.txt',
+      bytes: 10,
+      type: 'text/plain',
+      embedded: true,
+    });
+    const foreign = { ...target, userId: new mongoose.Types.ObjectId().toString() };
+    await expect(fileMethods.trashFile(foreign, now, purgeAfter)).resolves.toBe(false);
+    await expect(fileMethods.trashFile(target, now, purgeAfter)).resolves.toBe(true);
+    await expect(fileMethods.getFiles({ user })).resolves.toEqual([]);
+    await expect(fileMethods.getRunFileCandidates([target.fileId])).resolves.toEqual([]);
+    await expect(fileMethods.listTrashedFiles(foreign)).resolves.toEqual({
+      files: [],
+      nextCursor: null,
+    });
+    const {
+      files: [trashed],
+    } = await fileMethods.listTrashedFiles(target);
+    expect(trashed).toMatchObject({
+      context: FileContext.image_generation,
+      originalName: 'report.txt',
+      file_id: target.fileId,
+      trashedAt: now.toISOString(),
+      purgeAfter: purgeAfter.toISOString(),
+    });
+    expect(trashed).not.toHaveProperty('filepath');
+    await expect(fileMethods.restoreFile(foreign, now)).resolves.toBe(false);
+    await expect(fileMethods.restoreFile(target, purgeAfter)).resolves.toBe(false);
+    await expect(fileMethods.restoreFile(target, now)).resolves.toBe(true);
+    await expect(fileMethods.getRunFileCandidates([target.fileId])).resolves.toMatchObject([
+      { file_id: target.fileId },
+    ]);
+  });
+
+  it.each([FileSources.document_parser, FileSources.vectordb])(
+    'isolates message snapshots throughout trash, restore and purge with shared path %s',
+    async (filepath) => {
+      const user = new mongoose.Types.ObjectId();
+      const other = new mongoose.Types.ObjectId();
+      const target = { fileId: 'snapshot', userId: user.toString() };
+      const now = new Date();
+      const later = new Date(now.getTime() + 10000);
+      const file = {
+        user,
+        file_id: target.fileId,
+        filepath,
+        filename: 'a.txt',
+        type: 'text/plain',
+        bytes: 2,
+      };
+      await File.create([
+        file,
+        { ...file, file_id: 'keep' },
+        { ...file, user: other, file_id: 'other' },
+      ]);
+      const Message = mongoose.models.Message;
+      const ownId = uuidv4();
+      const otherId = uuidv4();
+      const keep = { file_id: 'keep', filepath };
+      const unaffected = [keep, { filepath }];
+      const refs = [{ file_id: target.fileId, filepath }, ...unaffected];
+      const foreign = [
+        { file_id: 'other', filepath },
+        { file_id: target.fileId, filepath },
+      ];
+      await Message.collection.insertMany([
+        {
+          messageId: ownId,
+          user: target.userId,
+          files: refs,
+          attachments: refs,
+          content: [
+            { type: 'tool_call', files: refs },
+            { type: 'text', text: 'keep' },
+          ],
+        },
+        { messageId: otherId, user: other.toString(), files: foreign },
+      ]);
+      const read = async (id: string) => {
+        const rows = await Message.find({ messageId: id }).lean<import('~/types').IMessage[]>();
+        return (await hideTrashedMessageFiles(mongoose, rows))[0];
+      };
+      await fileMethods.trashFile(target, now, later);
+      expect(await fileMethods.updateFilesUsage([{ file_id: target.fileId }])).toEqual([]);
+      expect(
+        await fileMethods.updateFileUsage({ file_id: target.fileId, user: target.userId }),
+      ).toBeNull();
+      expect((await read(ownId)).files).toEqual(unaffected);
+      expect((await read(otherId)).files).toEqual(foreign);
+      await fileMethods.restoreFile(target, now);
+      expect(
+        await fileMethods.updateFileUsage({ file_id: target.fileId, user: target.userId }),
+      ).toMatchObject({ file_id: target.fileId });
+      expect((await read(ownId)).attachments).toEqual(refs);
+      expect((await read(otherId)).files).toEqual(foreign);
+      await fileMethods.trashFile(target, now, later);
+      await expect(fileMethods.claimTrashedFile(now, target)).resolves.toMatchObject({
+        file_id: target.fileId,
+      });
+      await expect(fileMethods.restoreFile(target, now)).resolves.toBe(false);
+      await detachPurgedMessageFile(mongoose, file);
+      const saved = await Message.collection.findOne({ messageId: ownId });
+      expect(saved).toMatchObject({
+        files: unaffected,
+        attachments: unaffected,
+        content: [
+          { type: 'tool_call', files: unaffected },
+          { type: 'text', text: 'keep' },
+        ],
+      });
+      expect((await read(otherId)).files).toEqual(foreign);
+    },
+  );
+
+  it('retries failed purges on the next sweep and honors the lease of an active claim', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const target = { fileId: 'retry', userId: user.toString() };
+    const now = new Date();
+    const hour = 3_600_000;
+    await File.create({
+      user,
+      file_id: target.fileId,
+      filename: 'note',
+      filepath: '/note',
+      type: 'text/plain',
+      bytes: 1,
+    });
+    await fileMethods.trashFile(target, now, new Date(now.getTime() + 10 * hour));
+    const first = await fileMethods.claimTrashedFile(now, target, 2);
+    expect(first).toBeTruthy();
+    await fileMethods.retryTrashedFile(first!);
+    expect(await fileMethods.claimTrashedFile(now, undefined, 2)).toBeNull();
+    const next = new Date(now.getTime() + hour);
+    expect(await fileMethods.claimTrashedFile(next, undefined, 2)).toMatchObject({
+      file_id: target.fileId,
+    });
+    expect(
+      await fileMethods.claimTrashedFile(new Date(next.getTime() + hour), undefined, 2),
+    ).toBeNull();
+    expect(
+      await fileMethods.claimTrashedFile(new Date(next.getTime() + 2 * hour), undefined, 2),
+    ).toMatchObject({ file_id: target.fileId });
+  });
+
+  it('keeps the original staging deadline across trash and restore', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 5000);
+    const target = { userId: user.toString(), fileId: 'staged' };
+    const retention = new Date(now.getTime() + 30 * 86400000);
+    await File.create({
+      user,
+      file_id: target.fileId,
+      filename: 'note.txt',
+      filepath: '/note.txt',
+      type: 'text/plain',
+      bytes: 1,
+      expiresAt,
+    });
+    await fileMethods.trashFile(target, now, retention);
+    expect((await fileMethods.listTrashedFiles(target)).files).toMatchObject([
+      { purgeAfter: expiresAt.toISOString() },
+    ]);
+    await expect(
+      fileMethods.claimTrashedFile(new Date(expiresAt.getTime() - 1)),
+    ).resolves.toBeNull();
+    await expect(fileMethods.restoreFile(target, new Date(now.getTime() + 1000))).resolves.toBe(
+      true,
+    );
+    expect(await File.findOne({ user, file_id: target.fileId }).lean()).toMatchObject({
+      expiresAt,
+    });
+    await fileMethods.trashFile(target, now, retention);
+    await expect(fileMethods.listTrashedFiles(target, expiresAt)).resolves.toEqual({
+      files: [],
+      nextCursor: null,
+    });
+    await expect(fileMethods.restoreFile(target, expiresAt)).resolves.toBe(false);
+    const claims = await Promise.all([
+      fileMethods.claimTrashedFile(expiresAt),
+      fileMethods.claimTrashedFile(expiresAt),
+    ]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(claims.find(Boolean)).toMatchObject({ file_id: target.fileId });
   });
 
   describe('clearFileCodeEnvRefs', () => {
@@ -2126,6 +2396,35 @@ describe('File Methods', () => {
       const files = await fileMethods.getExpiredFiles(100, { now });
 
       expect(files.map((file) => file.file_id)).toEqual([expiredFileId]);
+    });
+
+    it('skips a file that is still marked with a retention hold', async () => {
+      const userId = new mongoose.Types.ObjectId();
+      const now = new Date('2030-01-01T00:00:00.000Z');
+      const held = uuidv4();
+      const released = uuidv4();
+      for (const file_id of [held, released]) {
+        await fileMethods.createFile(
+          {
+            file_id,
+            user: userId,
+            filename: `${file_id}.txt`,
+            filepath: `/uploads/${file_id}.txt`,
+            type: 'text/plain',
+            bytes: 100,
+            expiredAt: new Date('2029-12-31T00:00:00.000Z'),
+          },
+          true,
+        );
+      }
+      await mongoose.models.File.updateOne(
+        { file_id: held },
+        { $set: { retentionHold: new Date('2029-12-31T00:00:00.000Z') } },
+      );
+
+      const files = await fileMethods.getExpiredFiles(100, { now });
+
+      expect(files.map((file) => file.file_id)).toEqual([released]);
     });
 
     /** Seeds a sweep-eligible file, then drives its retry state through the

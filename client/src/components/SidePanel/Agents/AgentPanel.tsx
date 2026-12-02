@@ -42,6 +42,7 @@ import {
 } from '~/utils';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
+import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
@@ -54,8 +55,8 @@ import { Panel, isEphemeralAgent } from '~/common';
 import AgentConfig from './AgentConfig';
 import AgentSelect from './AgentSelect';
 import AgentFooter from './AgentFooter';
+import Automations from './Automations';
 import ModelPanel from './ModelPanel';
-import Events from './Events/Events';
 import Channels from './Channels';
 
 /* Helpers */
@@ -178,6 +179,7 @@ export function composeAgentUpdatePayload(
     skill_authoring_enabled,
     skills_scope,
     memory_scope,
+    text_only,
     avatar_action: avatarActionState,
   } = data;
 
@@ -270,6 +272,7 @@ export function composeAgentUpdatePayload(
       skills_enabled,
       skill_authoring_enabled,
       skills_scope,
+      text_only,
       /** A hidden stale 'agent' scope must not survive disabling memory —
        *  runtime partitioning keys off memory_scope alone. */
       memory_scope: data.memory === true ? memory_scope : MemoryScope.user,
@@ -485,6 +488,10 @@ export default function AgentPanel() {
   const canCreateEvents = useHasAccess({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.CREATE,
+  });
+  const mayUseSchedules = useHasAccess({
+    permissionType: PermissionTypes.SCHEDULES,
+    permission: Permissions.USE,
   });
   const { showToast } = useToastContext();
   const {
@@ -1065,16 +1072,23 @@ export default function AgentPanel() {
       />
     ) : null;
 
-  /** Each user of the agent subscribes it for themselves, so editing it is not required. */
+  /**
+   * Schedules and event subscriptions on this agent, together. Each user of the agent sets up
+   * their own, so editing it is not required. Whether the deployment runs schedules is its own
+   * switch, since the permission defaults to granted.
+   */
+  const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
   const eventsSection =
     activePanel === Panel.builder &&
     !agentQuery.isInitialLoading &&
     Boolean(user?.id) &&
     canUseAgents &&
-    canUseEvents ? (
-      <Events
+    (canUseEvents || canSchedules) ? (
+      <Automations
         agentId={isPersistedAgent ? current_agent_id! : undefined}
-        canCreate={canCreateEvents}
+        canSchedules={canSchedules}
+        canEvents={canUseEvents}
+        canCreateEvents={canCreateEvents}
       />
     ) : null;
 
@@ -1110,7 +1124,7 @@ export default function AgentPanel() {
                   disabled={agentQuery.isInitialLoading}
                   aria-label={localize('com_ui_create_new_agent')}
                 >
-                  <Plus className="me-1 h-4 w-4" aria-hidden="true" />
+                  <Plus className="size-theme-icon me-1" aria-hidden="true" />
                   {localize('com_ui_create_new_agent')}
                 </Button>
                 <Button

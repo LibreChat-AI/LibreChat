@@ -16,6 +16,8 @@ import type { TranslationKeys } from '@librechat/client';
 import type { NamedExoticComponent } from 'react';
 import { useMessagesHost } from '../../react/messages/host';
 
+import ActionButton from './ActionButton';
+
 interface CompactCheckboxProps {
   id: string;
   checked: boolean;
@@ -167,7 +169,7 @@ function Fork({
           <TooltipAnchor
             description={localize('com_ui_fork_open_menu')}
             render={
-              <Button
+              <ActionButton
                 variant={isLast ? 'message-hover' : 'message-hover-reveal'}
                 data-hover-active={isActive || undefined}
                 onClick={(e) => {
@@ -188,7 +190,7 @@ function Fork({
                 aria-label={localize('com_ui_fork_open_menu')}
               >
                 <GitFork className="size-[1.1875rem]" aria-hidden="true" />
-              </Button>
+              </ActionButton>
             }
           />
         }

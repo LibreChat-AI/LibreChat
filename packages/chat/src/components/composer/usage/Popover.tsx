@@ -3,6 +3,7 @@ import { cn } from '@librechat/client';
 import * as Ariakit from '@ariakit/react';
 import { Button } from '@librechat/client';
 import type { ReactNode } from 'react';
+import ActionButton from '../../messages/ActionButton';
 
 /** Hover pacing: a brief intent delay so sweeping past the gauge doesn't pop
  *  the card open, and a grace period for the pointer to travel into it. */
@@ -120,6 +121,7 @@ export default function UsagePopover({
    *  the popover for a conversation the user has navigated away from. */
   useEffect(() => cancelTimers, [cancelTimers, resetKey]);
 
+  const Trigger = triggerVariant ? ActionButton : Button;
   return (
     <>
       {/* Hover shows the card; the disclosure keeps click / Enter / Space
@@ -131,7 +133,8 @@ export default function UsagePopover({
         store={popover}
         type="button"
         render={
-          <Button
+          <Trigger
+            aria-label={label}
             variant={triggerVariant ?? 'ghost'}
             size={triggerVariant == null ? 'icon-theme' : 'default'}
             shape={triggerVariant == null ? 'round' : undefined}

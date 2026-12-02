@@ -1,5 +1,5 @@
 import { Constants, StepTypes, StepEvents } from 'librechat-data-provider';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { TMessage, StoredContentPart } from 'librechat-data-provider';
 import type { StepEvent, StepEffect, StepContext, StreamState } from './stream/state';
 import {
   getEditPrefix,
@@ -92,7 +92,7 @@ export function reduceStep(state: StreamState, event: StepEvent, ctx: StepContex
 
       /** An edit's `initialContent` IS the starting content; a resume starts from what exists. */
       const existingContent = responseMessage?.content ?? [];
-      const mergedContent: TMessageContentParts[] =
+      const mergedContent: StoredContentPart[] =
         initialContent.length > 0 ? initialContent : existingContent;
 
       response = {

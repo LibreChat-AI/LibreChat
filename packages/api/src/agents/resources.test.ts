@@ -472,7 +472,7 @@ describe('primeResources', () => {
         agentId: 'agent_shared',
       });
       expect(result.tool_resources?.[EToolResources.image_edit]).toEqual({
-        file_ids: ['accessible-image', 'inaccessible-image'],
+        file_ids: ['accessible-image'],
         files: [accessibleImage],
       });
     });
@@ -1396,6 +1396,7 @@ describe('primeResources', () => {
         [EToolResources.context]: {
           file_ids: ['ocr-file-1'],
         },
+        [EToolResources.file_search]: { file_ids: ['unverified'] },
       };
 
       const result = await primeResources({
@@ -1405,6 +1406,7 @@ describe('primeResources', () => {
         requestFileSet,
         attachments,
         tool_resources,
+        enabledToolResources: new Set([EToolResources.file_search]),
       });
 
       expect(logger.error).toHaveBeenCalledWith('Error priming resources', error);
@@ -3178,6 +3180,29 @@ describe('primeResources', () => {
       expect(result.provisionState?.codeEnvFiles).toEqual([]);
     });
 
+    it('suspends missing tool files for the turn while preserving the agent configuration', async () => {
+      mockGetFiles.mockResolvedValue([]);
+      const tool_resources = {
+        [EToolResources.execute_code]: { file_ids: ['trashed'] },
+        [EToolResources.file_search]: { file_ids: ['trashed'] },
+      };
+      const result = await primeResources({
+        req: mockReq,
+        appConfig: mockAppConfig,
+        getFiles: mockGetFiles,
+        filterFiles: mockFilterFiles,
+        tool_resources,
+        attachments: undefined,
+        requestFileSet,
+        agentId: 'agent1',
+        enabledToolResources: new Set([EToolResources.execute_code, EToolResources.file_search]),
+      });
+      for (const key of [EToolResources.execute_code, EToolResources.file_search] as const) {
+        expect(result.tool_resources?.[key]?.file_ids).toEqual([]);
+        expect(tool_resources[key].file_ids).toEqual(['trashed']);
+      }
+    });
+
     it('removes a screened-out file id from the runtime tool resources', async () => {
       /* The tool primers read these ids directly and re-check only access, so a record
        * the screen rejected still reaches the Code API unless its id goes with it. */
@@ -3464,6 +3489,41 @@ describe('primeResources', () => {
       expect(result.provisionState?.vectorDBFiles.map((f) => f.file_id)).toContain('deferred-file');
       /* The point of the separation: it must not become an attachment again. */
       expect(result.attachments?.map((f) => f?.file_id) ?? []).not.toContain('deferred-file');
+    });
+
+    it('queues an image a tool generated on an earlier turn for the code environment', async () => {
+      /* A generated image never passes through the destination chooser, so its record names
+       * no destination at all. Read as a legacy upload that declined the sandbox, it was never
+       * queued, and a later code call ran without it. */
+      process.env.CODEAPI_AUTH_PROVIDER = 'librechat-jwt';
+      const generated = makeCodeFile({
+        file_id: 'generated-image',
+        filename: 'generated-image-image_gen_oai_img_abc.png',
+        type: 'image/png',
+        context: FileContext.image_generation,
+        llmDeliveryPath: undefined,
+        metadata: undefined,
+      });
+
+      const result = await primeResources({
+        req: mockReq,
+        appConfig: mockAppConfig,
+        getFiles: mockGetFiles,
+        filterFiles: mockFilterFiles,
+        tool_resources: {},
+        attachments: Promise.resolve([]),
+        requestFileSet,
+        agentId: 'agent1',
+        enabledToolResources: new Set([EToolResources.execute_code, EToolResources.file_search]),
+        provisionCandidates: [generated],
+      });
+
+      expect(result.provisionState?.codeEnvFiles.map((f) => f.file_id)).toEqual([
+        'generated-image',
+      ]);
+      /* An image is no search input, so the vector store is not asked to read it. */
+      expect(result.provisionState?.vectorDBFiles).toEqual([]);
+      expect(result.attachments?.map((f) => f?.file_id) ?? []).not.toContain('generated-image');
     });
 
     it('does not double-queue a candidate that is already an attachment', async () => {

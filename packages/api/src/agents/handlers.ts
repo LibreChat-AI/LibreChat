@@ -102,6 +102,7 @@ import {
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
   HOST_FILE_AUTHORING_ARTIFACT_KEY,
+  workspaceFileOperation,
   LIST_WORKSPACE_FILES_TOOL_NAME,
   SEARCH_WORKSPACE_TOOL_NAME,
   isCodeFileToolName,
@@ -341,6 +342,9 @@ export interface ToolExecuteOptions {
   /** Run steps whose call resolved to the attached-workspace `bash_tool`
    *  instance; the step-completed handler consumes them to stamp `executor`. */
   attachedCommandStepIds?: Set<string>;
+  /** The skill each `skill` call of the run loaded, by tool call id with its run step; the
+   *  step-completed handlers read them to stamp `skillId`, which names the skill that ran. */
+  skillCalls?: Map<string, { stepId?: string; skillId: string }>;
   /** Durable internal-completion adapter, present only for an Event Actor invocation. */
   eventActorDetachedAction?: EventActorDetachedActionLifecycle;
   /** Called once per batch before tool execution to lazily provision files to tool
@@ -5421,15 +5425,17 @@ async function handleSkillToolCall(
     }
   }
 
+  const skillId = skill._id.toString();
   options.onSkillResolved?.(
     {
-      id: skill._id.toString(),
+      id: skillId,
       name: skill.name,
       version: skill.version,
       contentDigest: createSkillContentDigest(skill.body),
     },
     { agentId },
   );
+  options.skillCalls?.set(tc.id, { stepId: tc.stepId, skillId });
 
   return {
     toolCallId: tc.id,
@@ -7407,6 +7413,33 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (filtered != null) {
                       return filtered;
                     }
+                    let fileConfigurable = mergedConfigurable;
+                    const args = tc.args as { workspace?: unknown; path?: unknown };
+                    if (args?.workspace !== undefined && workspaceFileOperation(tc.name)) {
+                      const scope = getCodeExecutionContext(mergedConfigurable);
+                      const workspace =
+                        scope?.codeWorkspace?.workspaceId === args.workspace
+                          ? scope?.codeWorkspace
+                          : scope?.additionalCodeWorkspaces?.find(
+                              ({ workspaceId }) => workspaceId === args.workspace,
+                            );
+                      const hostPath =
+                        tc.name === SEARCH_WORKSPACE_TOOL_NAME ||
+                        tc.name === LIST_WORKSPACE_FILES_TOOL_NAME ||
+                        (typeof args.path === 'string' && args.path.startsWith('workspace/'));
+                      if (!workspace || !hostPath) {
+                        return errorResult(
+                          tc,
+                          'Choose an attached workspace and use a workspace/ path.',
+                        );
+                      }
+                      if (workspace !== scope?.codeWorkspace) {
+                        fileConfigurable = {
+                          ...mergedConfigurable,
+                          codeExecutionContext: { ...scope, codeWorkspace: workspace },
+                        };
+                      }
+                    }
                     let handlerResult: ToolExecuteResult;
                     try {
                       handlerResult = await observeToolExecution(
@@ -7425,7 +7458,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === Constants.READ_FILE) {
                             return handleReadFileCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               () => {
@@ -7436,7 +7469,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === SEARCH_WORKSPACE_TOOL_NAME) {
                             return handleWorkspaceSearchCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               runSignal,
@@ -7444,7 +7477,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === LIST_WORKSPACE_FILES_TOOL_NAME) {
                             return handleWorkspaceListCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               runSignal,
@@ -7452,7 +7485,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === CREATE_FILE_TOOL_NAME && isFileAuthoringCall) {
                             return handleCreateFileCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               sourceConfigurable,
@@ -7462,7 +7495,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === EDIT_FILE_TOOL_NAME && isFileAuthoringCall) {
                             return handleEditFileCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               sandboxContext,

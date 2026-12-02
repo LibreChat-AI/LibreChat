@@ -77,11 +77,13 @@ const {
   waitForAgentExecutionWrites,
   resolveToolRoleGrants,
   resolveApiConversationProject,
+  projectsAccessFor,
   resolveAdmittedCodeEnvironmentDecision,
   createTerminalRunErrorObserver,
   isTemporaryTurn,
   getModelEndUsage,
   hasEntityEmbeddings,
+  createGeneratedFileQueue,
 } = require('@librechat/api');
 const {
   buildSummarizationHandlers,
@@ -465,6 +467,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             getConvo: db.getConvo,
             getChatProject: db.getChatProject,
             getProjectFiles: db.getProjectFiles,
+            canUseProjects: projectsAccessFor(principal, db),
+            projectsConfig: req.config?.projects,
             logger,
             logPrefix: '[OpenAI API]',
           },
@@ -888,6 +892,10 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         res,
         artifactPromises,
         streamId: null,
+        queueGeneratedFile: createGeneratedFileQueue({
+          agentToolContexts,
+          resolvePrimaryAgentId: () => primaryConfig.id,
+        }),
       });
 
       /* Stable for the turn: the primary prime list is fixed once

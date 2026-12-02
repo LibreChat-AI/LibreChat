@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef } from 'react';
-import { useAtomValue } from 'jotai';
 import { Square, X } from 'lucide-react';
-import { getToolDisplayLabel } from '@librechat/chat';
+import { useAtomValue, useSetAtom } from 'jotai';
+import { getToolDisplayLabel, isDocumentId } from '@librechat/chat';
 import { Button, IconButton, TooltipAnchor, useFocusTrap } from '@librechat/client';
 import {
   resolveChildAgent,
@@ -11,13 +11,16 @@ import {
   useOpenSubagentPanel,
   readableSubagentTitle,
   durableSubagentSelection,
+  resolvePendingSubagentAgentId,
 } from '@librechat/chat/react';
 import type { BackgroundTasksView } from '../BackgroundTasks/useTasks';
 import type { TaskRow } from '../BackgroundTasks/rows';
 import type { SessionFilesView } from './useFiles';
 import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { visitTaskTarget } from '../BackgroundTasks/jump';
+import { useForegroundIdentity } from './foreground';
 import Section from '../BackgroundTasks/Section';
+import { sessionWorkspaceSlot } from './state';
 import { SESSION_RAIL_ID } from './state';
 import { useLocalize } from '~/hooks';
 import SessionRow from './Row';
@@ -25,6 +28,47 @@ import { cn } from '~/utils';
 import Files from './Files';
 
 const isActive = (row: TaskRow) => row.status === 'running' || row.status === 'stopping';
+
+type RowProps = React.ComponentProps<typeof SessionRow>;
+
+function SubagentRow({
+  row,
+  parentAgentId,
+  ...props
+}: Omit<RowProps, 'agent' | 'title' | 'source'> & { parentAgentId?: string | null }) {
+  const localize = useLocalize();
+  const agentsMap = useAgentsMapContext();
+  const live = useForegroundIdentity(row);
+  const type = live?.subagentType ?? row.subagentType;
+  const kind = live?.subagentKind ?? row.subagentKind;
+  const ownAgentId =
+    live?.agentId ??
+    row.agentId ??
+    (row.foreground != null && row.status === 'running' && kind == null
+      ? resolvePendingSubagentAgentId(type, agentsMap)
+      : undefined);
+  const agent = resolveChildAgent(
+    ownAgentId,
+    type,
+    parentAgentId == null ? undefined : agentsMap?.[parentAgentId],
+    agentsMap,
+    kind,
+  );
+  const alias =
+    row.foreground != null && kind == null && type != null && isDocumentId(type)
+      ? undefined
+      : readableSubagentType(type, ownAgentId, kind);
+  const source = agent?.name || alias || localize('com_ui_background_tasks_subagent');
+  return (
+    <SessionRow
+      {...props}
+      row={row}
+      title={readableSubagentTitle(row.name, ownAgentId, kind) ?? source}
+      source={source}
+      agent={agent}
+    />
+  );
+}
 
 /**
  * What a conversation has going on beside its messages, grouped by kind: the subagents it
@@ -55,15 +99,47 @@ export default function SessionRail({
   const setRoot = useCallback((element: HTMLElement | null) => {
     rootRef.current = element;
   }, []);
+  const setWorkspaceSlot = useSetAtom(sessionWorkspaceSlot);
+  const workspaceSlot = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element != null) {
+        setWorkspaceSlot({ id: conversationId, element, sheet });
+        return;
+      }
+      setWorkspaceSlot((current) => (current?.id === conversationId ? null : current));
+    },
+    [conversationId, setWorkspaceSlot, sheet],
+  );
   const closeRef = useRef<HTMLButtonElement>(null);
-  const agentsMap = useAgentsMapContext();
   const parent = useParentSubagents();
   const openSubagentPanel = useOpenSubagentPanel();
-  const selectedThreadId = useAtomValue(activeSubagentPanel)?.durable?.threadId;
+  const selection = useAtomValue(activeSubagentPanel);
+  const selectedThreadId = selection?.durable?.threadId;
   const { rows, canStop, stop, isStopping } = view;
   const subagents = rows.filter((row) => row.kind === 'subagent');
   const tools = rows.filter((row) => row.kind === 'tool');
-  const running = rows.filter(isActive);
+  const selectedForeground = subagents.filter(
+    (row) =>
+      row.foreground != null &&
+      selection?.host === 'conversation' &&
+      selection.durable == null &&
+      selection.parentConversationId === conversationId &&
+      selection.parentMessageId === row.messageId &&
+      selection.toolCallId === row.toolCallId &&
+      (selection.sessionPart?.stepId == null ||
+        selection.sessionPart.stepId === row.foreground.stepId),
+  );
+  const selectedForegroundRow =
+    selectedForeground.find((row) =>
+      selection?.sessionPart == null
+        ? row.foreground?.position === selection?.partIndex
+        : row.foreground?.partIndex === selection.partIndex,
+    ) ??
+    (selection?.sessionPart?.stepId != null && selectedForeground.length === 1
+      ? selectedForeground[0]
+      : undefined);
+  // Foreground calls are controlled by the parent turn's Stop button.
+  const running = rows.filter((row) => row.foreground == null && isActive(row));
   const anyStoppable = running.some(canStop);
   const partiallyStoppable = running.some((row) => row.status === 'running' && !canStop(row));
   let stopAllLabel = localize('com_ui_background_tasks_stop_all');
@@ -88,6 +164,24 @@ export default function SessionRail({
     (row: TaskRow): boolean => {
       if (row.kind === 'tool') {
         return visitTaskTarget(row, sheet ? () => onClose(false) : undefined);
+      }
+      if (row.foreground != null) {
+        if (openSubagentPanel == null || row.messageId == null || row.toolCallId == null) {
+          return false;
+        }
+        if (sheet) onClose(false);
+        openSubagentPanel({
+          host: 'conversation',
+          parentConversationId: conversationId,
+          parentMessageId: row.messageId,
+          toolCallId: row.toolCallId,
+          partIndex: row.foreground.partIndex,
+          sessionPart: { stepId: row.foreground.stepId },
+          subagentType: row.subagentType ?? '',
+          initialProgress: 0,
+          isSubmitting: false,
+        });
+        return true;
       }
       if (
         openSubagentPanel == null ||
@@ -134,34 +228,6 @@ export default function SessionRail({
           { 0: String(failed) },
         )}
       </span>
-    );
-  };
-
-  const subagentRow = (row: TaskRow) => {
-    const agent = resolveChildAgent(
-      row.agentId,
-      row.subagentType,
-      agentId == null ? undefined : agentsMap?.[agentId],
-      agentsMap,
-      row.subagentKind,
-    );
-    const source =
-      agent?.name ||
-      readableSubagentType(row.subagentType, row.agentId, row.subagentKind) ||
-      localize('com_ui_background_tasks_subagent');
-    return (
-      <SessionRow
-        key={row.id}
-        row={row}
-        title={readableSubagentTitle(row.name, row.agentId, row.subagentKind) ?? source}
-        source={source}
-        agent={agent}
-        selected={row.threadId != null && row.threadId === selectedThreadId}
-        canStop={canStop(row)}
-        isStopping={isStopping}
-        onStop={stopRow}
-        onOpen={openRow}
-      />
     );
   };
 
@@ -259,6 +325,7 @@ export default function SessionRail({
             {localize('com_ui_background_tasks_stop_failed')}
           </p>
         )}
+        <div ref={workspaceSlot} className="peer empty:hidden" />
         {subagents.length > 0 && (
           <Section
             dense
@@ -266,7 +333,21 @@ export default function SessionRail({
             count={subagents.length}
             action={summary(subagents)}
           >
-            {subagents.map(subagentRow)}
+            {subagents.map((row) => (
+              <SubagentRow
+                key={row.id}
+                row={row}
+                parentAgentId={agentId}
+                selected={
+                  (row.threadId != null && row.threadId === selectedThreadId) ||
+                  row === selectedForegroundRow
+                }
+                canStop={canStop(row)}
+                isStopping={isStopping}
+                onStop={stopRow}
+                onOpen={openRow}
+              />
+            ))}
           </Section>
         )}
         {tools.length > 0 && (
@@ -281,7 +362,7 @@ export default function SessionRail({
         )}
         <Files view={files} />
         {rows.length === 0 && files.rows.length === 0 && !view.loadFailed && !view.incomplete && (
-          <p className="text-text-secondary px-2 pt-1 text-sm">
+          <p className="text-text-secondary px-2 pt-1 text-sm peer-not-empty:hidden">
             {localize('com_ui_session_empty')}
           </p>
         )}

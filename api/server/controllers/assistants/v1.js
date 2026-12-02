@@ -449,6 +449,8 @@ const uploadAssistantAvatar = async (req, res) => {
         leaseOptions: {
           ttlMs: req.config.config?.permissions?.leaseTtlMs,
           waitMs: req.config.config?.permissions?.leaseWaitMs,
+          pollMs: req.config.config?.permissions?.leasePollMs,
+          indexBuildWaitMs: req.config.config?.permissions?.leaseIndexBuildWaitMs,
         },
       },
       {

@@ -8413,6 +8413,54 @@ describe('AgentClient - titleConvo', () => {
       expect(client.memoryPayload).toBeNull();
     });
 
+    it("gives the model a subscription's event after its prompt, recounted, and keeps it from memory", async () => {
+      const { countFormattedMessageTokens } = require('@librechat/api');
+      countFormattedMessageTokens.mockImplementation(({ content }) => {
+        const text = Array.isArray(content)
+          ? content.map((part) => part.text ?? part[ContentTypes.TEXT] ?? '').join('\n')
+          : String(content ?? '');
+        return text.includes('Event data (JSON)') ? 90 : 11;
+      });
+      const trigger = {
+        event: { type: 'github.issue_comment.created', occurredAt: '2025-11-24T16:00:00.000Z' },
+        subject: { kind: 'subscription', id: 'sub_1' },
+        detail: { repo: 'acme/widgets', number: 17, actor: 'octocat', text: 'OUTSIDE-TEXT' },
+      };
+
+      const result = await client.buildMessages(
+        [
+          {
+            messageId: 'msg-1',
+            parentMessageId: null,
+            sender: 'User',
+            text: 'Answer the comment.',
+            isCreatedByUser: true,
+            tokenCount: 5,
+            trigger,
+          },
+          {
+            messageId: 'msg-2',
+            parentMessageId: 'msg-1',
+            sender: 'Assistant',
+            text: 'Done.',
+            isCreatedByUser: false,
+            tokenCount: 3,
+          },
+        ],
+        'msg-2',
+        {},
+      );
+
+      const prompt = String(result.prompt[0].content);
+      expect(
+        prompt.startsWith('Answer the comment.\n\nThis turn was started by an event GitHub'),
+      ).toBe(true);
+      expect(prompt).toContain('"text": "OUTSIDE-TEXT"');
+      expect(result.tokenCountMap['msg-1']).toBe(90);
+      expect(JSON.stringify(client.memoryPayload)).not.toContain('OUTSIDE-TEXT');
+      expect(client.memoryPayload[0].content).toBe('Answer the comment.');
+    });
+
     it('does not duplicate a file that is both request context and scoped context', async () => {
       const sharedFile = makeTextFile('shared-file', 'shared.txt', 'Shared duplicate context');
 
@@ -9026,6 +9074,90 @@ describe('AgentClient - titleConvo', () => {
       expect(processedMessage.content).toContain('Response 3');
       expect(processedMessage.content).not.toContain('Message 1');
       expect(processedMessage.content).not.toContain('Response 1');
+    });
+
+    it('should keep user turns in the window when the history contains tool calls', async () => {
+      const {
+        AIMessage,
+        ToolMessage,
+        HumanMessage,
+      } = require('@librechat/agents/langchain/messages');
+      const toolCall = (id) =>
+        new AIMessage({ content: '', tool_calls: [{ id, name: 'get_query_status', args: {} }] });
+      const messages = [
+        new HumanMessage('Remember that I work on org 499'),
+        toolCall('1'),
+        new ToolMessage({ content: 'QUEUED', tool_call_id: '1' }),
+        toolCall('2'),
+        new ToolMessage({ content: 'FINISHED', tool_call_id: '2' }),
+        new AIMessage('Noted.'),
+      ];
+
+      // Window size is set to 3 in mockReq
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage], inspectionMessages] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: Remember that I work on org 499');
+      expect(processedMessage.content).toContain('AI: Noted.');
+      expect(processedMessage.content).not.toContain('get_query_status');
+      expect(processedMessage.content).not.toContain('Tool:');
+      expect(inspectionMessages).toHaveLength(2);
+    });
+
+    it('should hand the memory agent the newest turn after a formatted tool turn', async () => {
+      const { formatAgentMessages } = jest.requireActual('@librechat/agents');
+      const toolCall = (id, name, output) => ({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id, name, args: '{}', output },
+      });
+      const { messages } = formatAgentMessages([
+        { role: 'user', content: 'How many rows for Canada?' },
+        {
+          role: 'assistant',
+          content: [
+            toolCall('1', 'submit_query', '{"query_id":"q1"}'),
+            toolCall('2', 'get_query_results', '[[95820092]]'),
+            { type: ContentTypes.TEXT, text: 'Canada has 95,820,092 rows.' },
+          ],
+        },
+        { role: 'user', content: 'Remember that I work on org 499' },
+      ]);
+
+      // Window size is set to 3 in mockReq; the tool exchange must not use any of it
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage], inspectionMessages] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: How many rows for Canada?');
+      expect(processedMessage.content).toContain('AI: Canada has 95,820,092 rows.');
+      expect(processedMessage.content).toContain('Human: Remember that I work on org 499');
+      expect(processedMessage.content).not.toContain('submit_query');
+      expect(processedMessage.content).not.toContain('Tool:');
+      expect(inspectionMessages).toHaveLength(3);
+    });
+
+    it('should not let skill primes take a place in the memory window', async () => {
+      const { AIMessage, HumanMessage } = require('@librechat/agents/langchain/messages');
+      const messages = [
+        new HumanMessage('Message 1'),
+        new AIMessage('Response 1'),
+        new HumanMessage('Message 2'),
+        new HumanMessage({
+          content: 'SKILL-BODY-INSTRUCTIONS',
+          additional_kwargs: { source: 'skill' },
+        }),
+      ];
+
+      // Window size is set to 3 in mockReq
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage]] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: Message 1');
+      expect(processedMessage.content).toContain('AI: Response 1');
+      expect(processedMessage.content).toContain('Human: Message 2');
+      expect(processedMessage.content).not.toContain('SKILL-BODY-INSTRUCTIONS');
     });
 
     it('should cap memory input tokens and preserve recent content', async () => {

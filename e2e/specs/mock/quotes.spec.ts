@@ -162,30 +162,24 @@ async function doubleClickWord(page: Page, needle: string) {
 }
 
 /**
- * Wait for the reply to stop re-rendering before selecting text inside it.
+ * Wait for the turn to settle before selecting text inside its reply.
  *
  * Distinct from the settle window `QuoteButton` applies to a *selection*: this
- * is the reply itself still streaming. A markdown re-render swaps out the text
- * node the selection points at, which collapses it — so a double-click landing
- * mid-stream loses its selection before the popup can be clicked, and every
- * `toPass` retry loses the same race rather than recovering from it.
+ * is the reply itself still streaming. It streams as per-word `<span>`s, and the
+ * commit that ends the turn re-renders its blocks unwrapped, replacing every text
+ * node a range could point at. A selection made just before that commit collapses
+ * with them and hides the popup for good, so the attempt that straddles it is
+ * lost: the press waits out `POPUP_PRESS_TIMEOUT` for a popup that never comes
+ * back, and only a retry can add the quote.
  *
- * `sendMessage` resolves on the stream *response*, not on the final render, so
- * the wait has to be explicit.
+ * `sendMessage` resolves on the stream *response*, and the reply's words being
+ * visible (or its text holding still, which it does before the commit) says
+ * nothing about that commit. The stop control leaving does: it goes in the same one.
  */
-async function waitForReplyToSettle(page: Page, needle: string) {
-  const readReply = () =>
-    page.evaluate((text) => {
-      const renders = Array.from(document.querySelectorAll('.message-render'));
-      const host = [...renders].reverse().find((el) => (el.textContent ?? '').includes(text));
-      return host?.textContent ?? '';
-    }, needle);
-
-  await expect(async () => {
-    const before = await readReply();
-    await page.waitForTimeout(250);
-    expect(await readReply()).toBe(before);
-  }).toPass({ timeout: 20000 });
+async function waitForReplyToSettle(page: Page) {
+  await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden({
+    timeout: 20000,
+  });
 }
 
 /**
@@ -291,6 +285,13 @@ function scrollSelectionTo(page: Page, needle: string, fraction: number) {
 }
 
 const addToChat = (page: Page) => page.getByTestId('add-to-chat-button');
+/**
+ * Bound for pressing the popup inside a `toPass` retry. A press has no timeout of its own, so
+ * when the selection clears between the visibility check and the press (the commit that settles
+ * the reply does it, see `waitForReplyToSettle`), the press waits for a popup that is gone and
+ * spends the whole retry budget in one attempt. Failing it lets the next attempt select again.
+ */
+const POPUP_PRESS_TIMEOUT = 3000;
 const pendingChips = (page: Page) => page.getByTestId('composer-chip-quote');
 const messageQuotes = (page: Page) => messagesView(page).getByTestId('message-quotes');
 
@@ -322,6 +323,7 @@ async function seedParagraphReply(page: Page) {
   const response = await sendMessage(page, PARAGRAPHS_PROMPT);
   expect(response.ok()).toBeTruthy();
   await expect(messagesView(page).getByText(CLOSING_PARAGRAPH)).toBeVisible({ timeout: 20000 });
+  await waitForReplyToSettle(page);
 }
 
 /** The mock model echoes this when a blockquote containing the token reached the prompt. */
@@ -329,17 +331,19 @@ const QUOTE_ASSERTION_PASSED = 'E2E quote assertion passed: reply';
 
 /**
  * Select `needle` inside a message and add it as a quote, asserting the pending
- * chip count reaches `expectedCount`. Retried as a unit: a pending selection is
- * dismissed on any scroll/layout shift (e.g. auto-scroll after a new message),
+ * chip count reaches `expectedCount`. The turn settles first, so the select never
+ * straddles the commit that replaces the reply's text nodes. Retried as a unit
+ * after that: a pending selection is still dismissed on a scroll or layout shift,
  * which is correct UX but races with a scripted select+click — `toPass` re-runs
  * the select+click until the chip commits. Dedup keeps re-runs idempotent.
  */
 async function addQuote(page: Page, needle: string, expectedCount: number) {
+  await waitForReplyToSettle(page);
   await expect(async () => {
     await selectMessageText(page, needle);
     const button = addToChat(page);
     await expect(button).toBeVisible({ timeout: 3000 });
-    await button.click();
+    await button.click({ timeout: POPUP_PRESS_TIMEOUT });
     await expect(pendingChips(page)).toHaveCount(expectedCount);
   }).toPass({ timeout: 30000 });
 }
@@ -389,7 +393,7 @@ test.describe('quote references', () => {
     const response = await sendMessage(page, 'seed for dblclick');
     expect(response.ok()).toBeTruthy();
     await expect(mockReply(page)).toBeVisible({ timeout: 20000 });
-    await waitForReplyToSettle(page, MOCK_REPLY_TEXT);
+    await waitForReplyToSettle(page);
 
     // A real double-click selects the word under the cursor. Chromium commits
     // that selection on `dblclick`, AFTER `mouseup` fires, so only a `dblclick`
@@ -400,7 +404,7 @@ test.describe('quote references', () => {
       await doubleClickWord(page, MOCK_REPLY_TEXT);
       const button = addToChat(page);
       await expect(button).toBeVisible({ timeout: 3000 });
-      await button.click();
+      await button.click({ timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -424,7 +428,7 @@ test.describe('quote references', () => {
       await tripleClickText(page, CLOSING_PARAGRAPH);
       const button = addToChat(page);
       await expect(button).toBeVisible({ timeout: 3000 });
-      await button.click();
+      await button.click({ timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -465,8 +469,6 @@ test.describe('quote references', () => {
     // A short viewport guarantees the reply overflows and can actually scroll.
     await page.setViewportSize({ width: 900, height: 500 });
     await seedParagraphReply(page);
-    await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden();
-    await waitForReplyToSettle(page, CLOSING_PARAGRAPH);
 
     let beforeY = 0;
     await expect(async () => {
@@ -747,12 +749,13 @@ test.describe('quote references on touch devices', () => {
     const seeded = await sendMessage(page, 'seed for touch quote');
     expect(seeded.ok()).toBeTruthy();
     await expect(mockReply(page)).toBeVisible({ timeout: 20000 });
+    await waitForReplyToSettle(page);
 
     await expect(async () => {
       await touchSelect(page, MOCK_REPLY_TEXT);
       const button = addToChat(page);
       await expect(button).toBeVisible({ timeout: 5000 });
-      await button.tap();
+      await button.tap({ timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -885,8 +888,6 @@ test.describe('quote references on touch devices', () => {
   }) => {
     test.setTimeout(120000);
     await seedParagraphReply(page);
-    await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden();
-    await waitForReplyToSettle(page, CLOSING_PARAGRAPH);
 
     // A mouse-less selection is only published once it has been quiet for the
     // settle interval, and nothing is tracked until then — so a scroll inside

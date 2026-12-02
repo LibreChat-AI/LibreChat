@@ -101,12 +101,14 @@ const {
   waitForAgentExecutionWrites,
   resolveToolRoleGrants,
   resolveApiConversationProject,
+  projectsAccessFor,
   resolveAdmittedCodeEnvironmentDecision,
   createTerminalRunErrorObserver,
   announceReply,
   isTemporaryTurn,
   getModelEndUsage,
   hasEntityEmbeddings,
+  createGeneratedFileQueue,
 } = require('@librechat/api');
 const {
   createResponsesToolEndCallback,
@@ -540,6 +542,8 @@ const executeResponse = async (envelope, { req, res }) => {
             getConvo: db.getConvo,
             getChatProject: db.getChatProject,
             getProjectFiles: db.getProjectFiles,
+            canUseProjects: projectsAccessFor(principal, db),
+            projectsConfig: req.config?.projects,
             logger,
             logPrefix: '[Responses API]',
           },
@@ -1122,6 +1126,10 @@ const executeResponse = async (envelope, { req, res }) => {
           res,
           tracker,
           artifactPromises,
+          queueGeneratedFile: createGeneratedFileQueue({
+            agentToolContexts,
+            resolvePrimaryAgentId: () => primaryConfig.id,
+          }),
         });
 
         // Create tool execute options for event-driven tool execution
@@ -1364,6 +1372,10 @@ const executeResponse = async (envelope, { req, res }) => {
           res,
           artifactPromises,
           ...responseRuntime.toolContext(execution),
+          queueGeneratedFile: createGeneratedFileQueue({
+            agentToolContexts,
+            resolvePrimaryAgentId: () => primaryConfig.id,
+          }),
         });
 
         const toolExecuteOptions = {

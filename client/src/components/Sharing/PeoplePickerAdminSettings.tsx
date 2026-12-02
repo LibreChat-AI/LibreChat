@@ -32,7 +32,7 @@ const PeoplePickerAdminSettings = () => {
       className="font-medium"
       aria-label={localize('com_ui_admin_settings')}
     >
-      <ShieldEllipsis className="size-4" aria-hidden="true" />
+      <ShieldEllipsis className="size-theme-icon" aria-hidden="true" />
       {localize('com_ui_admin_settings')}
     </Button>
   );

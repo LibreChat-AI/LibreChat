@@ -12,7 +12,9 @@ import { useWidenedRow } from '../../react/messages/useProgressiveRowMount';
 import { useMessagesHost } from '../../react/messages/host';
 import MessageTimestamp from './MessageTimestamp';
 import { getMessageRowWidthClass } from './width';
+import { NAV_CLEARANCE } from '../parts/rows';
 import HeaderLabel from './HeaderLabel';
+import MessageFiles from './Files';
 
 type MessageRowProps = {
   id?: string;
@@ -203,9 +205,9 @@ export default function MessageRow({
           {hasFiles && message != null && (
             <div
               data-testid="message-attachments"
-              className="flex max-w-full flex-col items-end gap-3 pb-2"
+              className={cn('flex max-w-full flex-col items-end gap-3 pb-2', NAV_CLEARANCE.pad)}
             >
-              {renderFiles(message)}
+              {renderFiles ? renderFiles(message) : <MessageFiles files={message.files} />}
             </div>
           )}
           {hasBody && (
@@ -226,7 +228,7 @@ export default function MessageRow({
               {children}
             </div>
           )}
-          <div className={cn('w-full', isUserSide && 'flex justify-end')}>
+          <div className={cn('w-full', isUserSide && ['flex justify-end', NAV_CLEARANCE.pad])}>
             <RowReachProvider reach={reach}>{footer}</RowReachProvider>
           </div>
         </div>

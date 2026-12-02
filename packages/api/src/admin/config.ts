@@ -178,6 +178,7 @@ import {
 import { getConfigPartition, getActivePartition, runInPartition } from './partition';
 import { buildAdminConfigMeta, getCatalogModelsTtlMs } from './meta';
 import { createAdminAuditEmitter, configTarget } from './audit';
+import { trackLangfuseTransition } from '~/langfuse/tracking';
 import { DEFAULT_OVERRIDE_CACHE_TTL } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mergeOverrideLayers } from '~/app/overrides';
@@ -887,6 +888,8 @@ interface ConfigLifecycleOptions extends ConfigWriteOptions {
 }
 
 export interface AdminConfigDeps {
+  /** Whether prompt sync is available when a Base change is tracked. Defaults to false. */
+  isLangfusePromptSyncAvailable?: () => boolean;
   listAllConfigs: (filter?: { isActive?: boolean }, session?: NoSession) => Promise<ConfigRecord[]>;
   findConfigByPrincipal: (
     principalType: PrincipalType,
@@ -979,6 +982,11 @@ export interface AdminConfigDeps {
    * a failure, so the route can answer for it.
    */
   reloadConfigCaches?: (tenantId?: string) => Promise<ConfigReloadReport>;
+  /**
+   * Applies the reloaded librechat.yaml's `interface` permissions to the base roles, by the rule
+   * startup applies them (`createInterfacePermissionSync`). Runs after a reload whose file loaded.
+   */
+  syncInterfacePermissions?: () => Promise<void>;
   /** Optional audit emission for override mutations; fail-open unless `auditFailClosed`. */
   recordAuditEntry?: RecordAuditEntry;
   /** When true, a failed audit write surfaces as a 5xx after the mutation has
@@ -1379,12 +1387,14 @@ function unstorableKeyResponse(res: Response, operation: string): Response {
 }
 
 /**
- * The answer to a reload that did not load librechat.yaml on this instance or did not reach
- * every instance, or `null` when it did. A refused file is reported first, since retrying cannot
- * fix it; its issues carry locations and zod codes only.
+ * The answer to a reload that did not load librechat.yaml on this instance, did not apply its
+ * `interface` permissions (`synced`) or did not reach every instance, or `null` when it did. A
+ * refused file is reported first, since retrying cannot fix it; its issues carry locations and
+ * zod codes only.
  */
 function getReloadFailure(
   report: ConfigReloadReport,
+  synced: boolean,
 ): { status: number; body: AdminConfigReloadErrorResponse } | null {
   const loadFailure = report.loaded?.ok === false ? report.loaded.error : undefined;
   if (loadFailure?.code === 'CONFIG_INVALID') {
@@ -1397,7 +1407,7 @@ function getReloadFailure(
       },
     };
   }
-  if (!report.cleared || loadFailure) {
+  if (!report.cleared || loadFailure || !synced) {
     return {
       status: 500,
       body: { error: 'Failed to reload config', code: 'CONFIG_RELOAD_FAILED' },
@@ -2620,11 +2630,13 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     getAppConfig,
     invalidateConfigCaches,
     reloadConfigCaches,
+    syncInterfacePermissions,
     recordAuditEntry,
     auditFailClosed,
     overrideCacheTtlMs = DEFAULT_OVERRIDE_CACHE_TTL,
     overrideEnvAllowlist,
     rederiveEndpoints = false,
+    isLangfusePromptSyncAvailable = () => false,
   } = deps;
 
   const envAllowlist = parseEnvAllowlist(overrideEnvAllowlist);
@@ -4904,6 +4916,10 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
         return configNotFoundResponse(res);
       }
 
+      /** Recorded before the audit, which can fail closed after the delete has committed. */
+      if (isBaseConfigPrincipal({ principalType, principalId })) {
+        trackLangfuseTransition(req, config, null, isLangfusePromptSyncAvailable());
+      }
       await invalidateCaches(user.tenantId, 'config delete');
       await emitAudit(req, {
         action: 'config.deleted',
@@ -4993,6 +5009,23 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     }
   }
 
+  /** Applies the reloaded `interface` permissions; false when that failed, which is logged. */
+  async function syncPermissions(): Promise<boolean> {
+    if (!syncInterfacePermissions) {
+      return true;
+    }
+    try {
+      await syncInterfacePermissions();
+      return true;
+    } catch (error) {
+      logger.error(
+        '[adminConfig] reloadConfig could not apply interface permissions:',
+        getSafeErrorMetadata(error),
+      );
+      return false;
+    }
+  }
+
   /**
    * POST /reload — Reload librechat.yaml on every instance without a config write.
    *
@@ -5008,6 +5041,15 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
    * wait. Only an admin without a tenant with broad `manage:configs` may reload: the file, the
    * MCP servers it defines and the caches dropped belong to every tenant, and a tenant admin
    * cannot edit the file.
+   *
+   * Once the file loaded here, its `interface` permissions are applied to the base roles by the
+   * rule startup applies them, so a reload lands an edit the way a restart does: a permission
+   * type the file sets explicitly is written, and every other stored value, such as one an admin
+   * changed through the roles routes, is kept. Removing a field from the file therefore leaves
+   * the role as it is, as a restart would. Each flag is written by its own path, so an admin's
+   * concurrent edit to another flag is kept. The roles live in the database, so this instance
+   * applies them for every instance; a failed write answers 500 `CONFIG_RELOAD_FAILED` and a retry
+   * applies them again.
    */
   async function reloadConfig(req: ServerRequest, res: Response): Promise<Response> {
     try {
@@ -5034,7 +5076,8 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
       }
 
       const report = await reloadConfigCaches();
-      const failure = getReloadFailure(report);
+      const synced = report.loaded?.ok === false || (await syncPermissions());
+      const failure = getReloadFailure(report, synced);
       if (failure) {
         await emitAudit(req, {
           action: 'config.reloaded',
@@ -5129,6 +5172,15 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
       await invalidateCaches(user.tenantId, 'toggle');
       /** A retry that finds the requested state already set changed nothing and is not recorded. */
       if (changed) {
+        /** Recorded before the audit, which can fail closed after the toggle has committed. */
+        if (isBaseConfigPrincipal({ principalType, principalId })) {
+          trackLangfuseTransition(
+            req,
+            { ...config, isActive: !isActive },
+            config,
+            isLangfusePromptSyncAvailable(),
+          );
+        }
         await emitAudit(req, {
           action: 'config.toggled',
           severity: 'warning',

@@ -158,6 +158,35 @@ describe('persistForcedTemporaryMetadata', () => {
     },
   );
 
+  it('persists the converted parent deadline for the current and later resumes @scenario:resume-deadline', async () => {
+    const deadline = new Date('2030-01-01T00:00:00.000Z');
+    const metadata = { isTemporary: true };
+    const store = { updateMetadata: jest.fn() };
+    await persistForcedTemporaryMetadata(
+      { config: { interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } } },
+      { streamId: 'chat', createdAt: 1000, deadline, metadata },
+      store,
+    );
+    const expected = { isTemporary: true, retentionExpiresAt: deadline.toISOString() };
+    expect(store.updateMetadata).toHaveBeenCalledWith('chat', expected, 1000);
+    expect(metadata).toEqual(expected);
+  });
+
+  it('reuses the parent deadline when a paused job carries a different deadline', async () => {
+    const metadata = { isTemporary: true, retentionExpiresAt: '2030-01-01T00:00:00.000Z' };
+    const store = { updateMetadata: jest.fn() };
+    await persistForcedTemporaryMetadata(
+      { config: { interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } } },
+      { streamId: 'chat', createdAt: 1000, deadline: new Date('2031-01-01'), metadata },
+      store,
+    );
+    expect(store.updateMetadata).toHaveBeenCalledWith(
+      'chat',
+      { isTemporary: true, retentionExpiresAt: '2031-01-01T00:00:00.000Z' },
+      1000,
+    );
+  });
+
   it('fences the persisted temporary flag to the generation being resumed', async () => {
     const store = { updateMetadata: jest.fn() };
     await persistForcedTemporaryMetadata(

@@ -20,6 +20,7 @@ const {
   issueCsp,
   apiNotFound,
   createMetrics,
+  createProductTrackingMiddleware,
   applyCspNonce,
   createCspPolicy,
   shellCacheHeaders,
@@ -33,6 +34,7 @@ const {
   GenerationJobManager,
   QUERY_DEVTOOLS_HEADER,
   createStreamServices,
+  createCompactionRetirement,
   agentStartupIngressMiddleware,
   agentStartupTelemetryMiddleware,
   initializeFileStorage,
@@ -84,6 +86,7 @@ const { connectDb, indexSync } = require('~/db');
 const {
   updateAccessPermissions,
   sweepOrphanedPreviews,
+  markRoleMigration,
   getPartitionRole,
   getRoleByName,
   seedDatabase,
@@ -113,6 +116,10 @@ const {
   stopChannelCleanup,
 } = require('./services/Channels');
 const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
+const subscriptionRuns = require('./services/Events/reconcile');
+const redeliveries = require('./services/Events/redeliver');
+const renewals = require('./services/Events/renew');
+const tokenHooks = require('./services/Events/tokens').reconciler;
 const { initializeScheduleEngine, recordExpiredScheduleApproval } = require('./services/Schedules');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { startExpiredFileSweep } = require('./services/Files/process');
@@ -120,9 +127,15 @@ const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const initializeMCPs = require('./services/initializeMCPs');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
+const { configureTitleStream } = require('./services/Endpoints/agents/titles');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
-const { getAppConfig, rederiveEndpoints, loadCustomConfig } = require('./services/Config');
+const {
+  attachAuditPolicy,
+  getAppConfig,
+  rederiveEndpoints,
+  loadCustomConfig,
+} = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
@@ -170,6 +183,7 @@ const configureGenerationStreams = () => {
   const streamServices = createStreamServices();
   GenerationJobManager.configure({
     ...streamServices,
+    retireCompaction: createCompactionRetirement(agentEventMethods),
     cleanupOnComplete: !isEnabled(process.env.STREAM_KEEP_COMPLETED_JOBS),
   });
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
@@ -260,6 +274,11 @@ const startServer = async () => {
   }
 
   await runAsSystem(seedDatabase);
+  /* Agent event connections made before they were shared credentials get their owner and
+   * stay usable by their whole tenant. Awaited, so no delivery is refused for an unowned one. */
+  await require('./services/Events/sharing')
+    .migrate()
+    .catch((err) => logger.error('[events] connection owners could not be set', err));
   /* Recover stuck `status: 'pending'` records from a crash mid-render.
    * `runAsSystem` is required — `File` is tenant-isolated and strict
    * mode rejects unscoped queries. Lazy sweep in the preview endpoint
@@ -299,6 +318,7 @@ const startServer = async () => {
   app.locals.sdkFileHost = createSdkFileHost(appConfig?.endpoints?.agents?.sdkHostFiles);
   app.locals.sdkModelHost = createSdkModelHost(appConfig?.endpoints?.agents?.sdkHostModels);
   await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
+  configureTitleStream();
   registerBackgroundTaskShutdown({
     interruptGraceMs: appConfig?.endpoints?.agents?.backgroundTasks?.shutdownInterruptGraceMs,
   });
@@ -342,6 +362,7 @@ const startServer = async () => {
       appConfig,
       getRoleByName,
       updateAccessPermissions,
+      markRoleMigration,
       recordAuditEntry,
       getPartitionRole,
     });
@@ -426,10 +447,13 @@ const startServer = async () => {
   );
 
   /* Middleware */
+  app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
   app.use(requestContextMiddleware);
   app.use('/api/agents/chat', agentStartupIngressMiddleware);
   app.use(metricsMiddleware);
   app.use(noIndex);
+  /** Signed provider deliveries: before every body parser, since the signature covers the raw body. */
+  app.use('/api/agents/events/in', routes.ingress);
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
   app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));
   app.use(handleJsonParseError);
@@ -492,6 +516,7 @@ const startServer = async () => {
    * The reverse proxy / auth gateway sets `X-Tenant-Id` header for multi-tenant deployments. */
   app.use('/oauth', preAuthTenantMiddleware, routes.oauth);
   /* API Endpoints */
+  app.use('/api', attachAuditPolicy);
   app.use('/api/auth', preAuthTenantMiddleware, routes.auth);
   app.use('/api/insights', routes.insights);
   app.use('/api/admin', routes.adminAuth);
@@ -622,9 +647,19 @@ const startServer = async () => {
           appConfig?.endpoints?.agents?.backgroundTasks?.completionReceiptBatching,
         deadLetterRetentionDays: appConfig?.endpoints?.agents?.eventDriven?.deadLetterRetentionDays,
         idlePolling: appConfig?.endpoints?.agents?.eventDriven?.idlePolling,
+        queuedTurnUnconfirmedAfterMinutes:
+          appConfig?.endpoints?.agents?.eventDriven?.queuedTurnUnconfirmedAfterMinutes,
         idleCeilingMs,
       });
       const scheduleEngineArmed = (await initializeScheduleEngine({ idleCeilingMs })) != null;
+      subscriptionRuns.initialize();
+      registerShutdownTask('subscription runs', subscriptionRuns.stop, { priority: 100 });
+      redeliveries.initialize();
+      registerShutdownTask('event redeliveries', redeliveries.stop, { priority: 100 });
+      renewals.initialize();
+      registerShutdownTask('event token renewals', renewals.stop, { priority: 100 });
+      tokenHooks.initialize();
+      registerShutdownTask('event token connection webhooks', tokenHooks.stop, { priority: 100 });
       await initializeChannelFeedback();
       registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
       registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });

@@ -6,6 +6,7 @@ import { EModelEndpoint, ErrorTypes, ViolationTypes } from 'librechat-data-provi
 import type { Agent, TEndpointsConfig, TMessage } from 'librechat-data-provider';
 import type { MessagePartsHost, SetKeyDialogProps } from '../../../react/host';
 import type { ErrorEnvironment } from '../../../core/errors';
+import { getStreamStartFailureText } from '../../../core/resumable/errors';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import ErrorMessage, { ERROR_CONNECTION_TEXT } from '../ErrorMessage';
 import { MessagePartsHostProvider } from '../../../react/host';
@@ -163,6 +164,75 @@ describe('an error with the host members', () => {
 });
 
 describe('error text', () => {
+  it('says a chat start refused for its agent is an access problem, not a provider failure', () => {
+    /* The body the agents chat route answers a refused agent with, as a failed start keeps it. */
+    const refusal = getStreamStartFailureText({
+      error: 'Forbidden',
+      message: 'Insufficient permissions to access this agent',
+      type: ErrorTypes.AGENT_ACCESS,
+    });
+    draw(
+      <ErrorText text={refusal} message={{ endpoint: EModelEndpoint.agents, model: 'agent_1' }} />,
+    );
+
+    expect(screen.getByText('You do not have access to this agent.')).toBeInTheDocument();
+    expect(screen.queryByText(/model provider could not complete/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Forbidden')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      'refused by the chat route',
+      /* The body the agents chat route answers a deleted agent with, as a failed start keeps it. */
+      getStreamStartFailureText({
+        error: 'Not Found',
+        message: 'agent not found',
+        type: ErrorTypes.AGENT_NOT_FOUND,
+      }),
+    ],
+    [
+      'failed once its run started',
+      /* An agent manager skips the route's check, so the run's own start names the code. */
+      text({ status: 404, code: ErrorTypes.AGENT_NOT_FOUND, error: 'Agent not found' }),
+    ],
+  ])('says a turn sent to a deleted agent, %s, is about the agent', (_case, failure) => {
+    draw(
+      <ErrorText text={failure} message={{ endpoint: EModelEndpoint.agents, model: 'agent_1' }} />,
+    );
+
+    expect(screen.getByText('This agent is no longer available.')).toBeInTheDocument();
+    expect(screen.queryByText(/model provider could not complete/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/not found/i)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      'at its start',
+      /* What the chat route stores for a start the subscription's host refused. */
+      text({
+        status: 403,
+        code: ErrorTypes.SUBSCRIPTION_RUN_REFUSED,
+        error: 'subscription_run_refused: binding_mismatch',
+      }),
+    ],
+    [
+      'when its owner answered an approval',
+      /* What the resume route publishes for a resume the subscription's host refused. */
+      text({ type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED }),
+    ],
+  ])('says in words that a subscription run was refused %s', (_case, failure) => {
+    draw(
+      <ErrorText text={failure} message={{ endpoint: EModelEndpoint.agents, model: 'agent_1' }} />,
+    );
+
+    expect(screen.getByText(/^This run was not carried out\./)).toBeInTheDocument();
+    expect(screen.getByText(/Events section/)).toBeInTheDocument();
+    // Never a code: not the run record's, not the route's, and no MCP status to sign in for.
+    expect(screen.queryByText(/subscription_run_refused|binding_mismatch|mcp_/)).toBeNull();
+    expect(screen.queryByText(/model provider could not complete/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/did not report a reason/)).not.toBeInTheDocument();
+  });
+
   it('treats a payload typed with an inherited name as unexplained, not as a card', () => {
     draw(<ErrorText text={text({ type: 'constructor' })} />);
 

@@ -33,6 +33,7 @@ import type { BalanceUpdateFields } from '../types/balance';
 import type { GetAppConfigOptions } from '../app/service';
 import {
   resolveScheduleProjectId,
+  DEFAULT_RUN_HISTORY_PAGE,
   DEFAULT_SCHEDULE_LIMITS,
   SCHEDULE_FILE_HOLD,
   hasResumeHandoffInFlight,
@@ -57,6 +58,7 @@ import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
 import { startScheduleErasureSweep } from './erasure';
 import { getBalanceConfig } from '../app/config';
+import { isTopologySafeToArm } from './topology';
 import { waitUntilDeadline } from '~/mcp/utils';
 import { startScheduleEngine } from './engine';
 import { withCapacitySlot } from './capacity';
@@ -81,24 +83,6 @@ const QUIESCE_SETTLE_ERRORS: Partial<Record<ScheduleRunOutcomeStatus, string>> =
 
 /** Short schedule-document fence spanning capacity admission -> approval CAS. */
 const SCHEDULE_RESUME_LEASE_MS = 60_000;
-
-/**
- * Whether this process may arm the scheduler at all.
- *
- * v1 is single-process by design, but the standard entrypoint runs
- * `initializeScheduleEngine` in EVERY replica and nothing stops an operator from scaling
- * it. That is only safe when replicas can see each other's generations: a shared stream
- * store (Redis) gives every replica the same job view, so reconciliation and
- * deletion-time aborts reach the run's real owner. With the process-local store a peer
- * sees the globally visible `started` row but no job, and after the orphan cutoff it
- * marks a still-running generation interrupted and frees its capacity slot.
- *
- * A single replica with the in-memory store is perfectly safe, but a process cannot
- * observe its own replica count, so that case needs an explicit operator assertion.
- */
-function isTopologySafeToArm(): boolean {
-  return GenerationJobManager.isRedis || isEnabled(process.env.SCHEDULES_SINGLE_PROCESS);
-}
 
 /** Whether a persisted job still carries a given scheduled occurrence's identity. */
 function jobMatchesIdentity(
@@ -582,8 +566,18 @@ export function createScheduleLimitsResolver(
         config.mcpPreflightTimeoutMs ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightTimeoutMs,
       requireProject: config.requireProject === true || projectId != null,
       ...(projectId != null && { projectId }),
+      history: runHistoryPage(config.history),
     };
   };
+}
+
+/** The history page sizes a deployment set, with the default never above the maximum. */
+export function runHistoryPage(
+  configured: { pageSize?: number; maxPageSize?: number } | undefined,
+): { pageSize: number; maxPageSize: number } {
+  const maxPageSize = configured?.maxPageSize ?? DEFAULT_RUN_HISTORY_PAGE.maxPageSize;
+  const pageSize = Math.min(configured?.pageSize ?? DEFAULT_RUN_HISTORY_PAGE.pageSize, maxPageSize);
+  return { pageSize, maxPageSize };
 }
 
 export function createSchedulesService(

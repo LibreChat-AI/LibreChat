@@ -32,6 +32,8 @@ function errorCopy(): Record<string, string> {
   copyKeys ??= {
     [ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED]: 'com_error_assistant_output_unsupported',
     [ErrorTypes.ASSISTANT_OUTPUT_WITHHELD]: 'com_error_assistant_output_withheld',
+    [ErrorTypes.AGENT_ACCESS]: 'com_error_agent_access',
+    [ErrorTypes.AGENT_NOT_FOUND]: 'com_error_agent_not_found',
     [ErrorTypes.MODERATION]: 'com_error_moderation',
     [ErrorTypes.INVALID_ACTION]: 'com_error_invalid_action_error',
     [ErrorTypes.MODELS_NOT_LOADED]: 'com_error_models_not_loaded',
@@ -41,10 +43,13 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED]:
       'com_error_stateful_code_environment_not_allowed',
     [ErrorTypes.STREAM_EXPIRED]: 'com_error_stream_expired',
+    [ErrorTypes.SUBSCRIPTION_RUN_REFUSED]: 'com_error_subscription_run_refused',
     [ErrorTypes.MODEL_STREAM_CLOSED]: 'com_error_model_stream_closed',
     [ErrorTypes.MODEL_STREAM_STALLED]: 'com_error_model_stream_stalled',
     [ErrorTypes.COMPACTION_FAILED]: 'com_error_compaction_failed',
     [ErrorTypes.OUTPUT_BUDGET_EXHAUSTED]: 'com_error_output_budget_exhausted',
+    [ErrorTypes.MODEL_TOOL_CALL_FAILED]: 'com_error_model_tool_call_failed',
+    [ErrorTypes.MODEL_NO_ANSWER]: 'com_error_model_no_answer',
     [ErrorTypes.AUTH_FAILED]: 'com_error_auth_failed',
     [ErrorTypes.AUTH_RATE_LIMITED]: 'com_error_auth_rate_limited',
     [ErrorTypes.AUTH_BANNED]: 'com_error_auth_banned',
