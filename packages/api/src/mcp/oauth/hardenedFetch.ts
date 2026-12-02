@@ -12,14 +12,6 @@ type FetchInitWithDispatcher = RequestInit & {
 const MAX_OAUTH_DISPATCHERS = 64;
 const oauthDispatchers = new Map<string, Agent>();
 
-function shouldBypassSSRFDispatcher(url: string | URL, allowedDomains?: string[] | null): boolean {
-  if (!Array.isArray(allowedDomains) || allowedDomains.length === 0) {
-    return false;
-  }
-
-  return isOAuthUrlAllowed(url.toString(), allowedDomains, null);
-}
-
 function getDispatcherCacheKey(port: string, allowedAddresses?: string[] | null): string {
   const normalizedAddresses = Array.isArray(allowedAddresses)
     ? [...new Set(allowedAddresses)].sort().join('\n')
@@ -42,15 +34,14 @@ function getOAuthDispatcher(
   url: string | URL,
   allowedDomains?: string[] | null,
   allowedAddresses?: string[] | null,
-): Agent | undefined {
-  if (shouldBypassSSRFDispatcher(url, allowedDomains)) {
-    return undefined;
-  }
-
+): Agent {
   const parsedUrl = url instanceof URL ? url : new URL(url);
   const port = getOAuthUrlPort(parsedUrl);
+  const domainsRestricted = Array.isArray(allowedDomains) && allowedDomains.length > 0;
   const effectiveAddresses =
-    Array.isArray(allowedDomains) && allowedDomains.length > 0 ? null : allowedAddresses;
+    !domainsRestricted || isOAuthUrlAllowed(url.toString(), allowedDomains)
+      ? allowedAddresses
+      : null;
   const literalHost = parsedUrl.hostname.replace(/^\[|\]$/g, '');
   if (isIP(literalHost) && isSSRFTarget(literalHost, effectiveAddresses, port)) {
     throw new Error('OAuth endpoint targets a blocked address');
@@ -83,10 +74,7 @@ export function createHardenedOAuthFetch({
 } = {}): FetchLike {
   return async (url: string | URL, init?: RequestInit): Promise<Response> => {
     const dispatcher = getOAuthDispatcher(url, allowedDomains, allowedAddresses);
-    const fetchInit: FetchInitWithDispatcher =
-      dispatcher != null
-        ? { ...init, dispatcher, redirect: 'error' }
-        : { ...init, redirect: 'error' };
+    const fetchInit: FetchInitWithDispatcher = { ...init, dispatcher, redirect: 'error' };
     return fetch(url, fetchInit);
   };
 }
