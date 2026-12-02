@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { clearTwoFactorSetupToken, readTwoFactorSetupToken } from 'librechat-data-provider';
+import { isLogoutPending, markLogoutPending } from '~/utils/logout';
 import { usePasskeySignIn } from '../usePasskey';
 
 type Deferred = {
@@ -160,6 +161,14 @@ describe('usePasskeySignIn', () => {
         replace: true,
       });
       expect(readTwoFactorSetupToken()).toBeFalsy();
+    });
+
+    it('clears a pending logout once the passkey is accepted', async () => {
+      markLogoutPending();
+
+      await signInWith({ twoFAPending: true, tempToken: 'challenge-token' });
+
+      expect(isLogoutPending()).toBe(false);
     });
   });
 });

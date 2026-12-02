@@ -4,8 +4,8 @@ import { useOutletContext, useSearchParams, useLocation } from 'react-router-dom
 import { Button, OGDialog, OGDialogTemplate, OpenIDIcon, useToastContext } from '@librechat/client';
 import type { TLoginLayoutContext } from '~/common';
 import type { TranslationKeys } from '~/hooks';
+import { getLoginError, clearLogoutPending, persistRedirectToSession } from '~/utils';
 import MarkdownLite from '~/components/Chat/Messages/Content/MarkdownLite';
-import { getLoginError, persistRedirectToSession } from '~/utils';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import SocialButton from '~/components/Auth/SocialButton';
 import { hasPublishedPolicies } from '~/utils/policies';
@@ -87,6 +87,7 @@ function Login() {
   useEffect(() => {
     if (shouldAutoRedirect && !requiresConsent) {
       console.log('Auto-redirecting to OpenID provider...');
+      clearLogoutPending();
       window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
     }
   }, [shouldAutoRedirect, requiresConsent, startupConfig]);
@@ -128,6 +129,7 @@ function Login() {
               </Button>
               <Button
                 onClick={() => {
+                  clearLogoutPending();
                   window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
                 }}
               >

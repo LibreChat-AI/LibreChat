@@ -14,6 +14,7 @@ import { useRecoilState, useSetRecoilState } from 'recoil';
 import {
   apiBaseUrl,
   ErrorTypes,
+  dataService,
   SystemRoles,
   setTokenHeader,
   isSystemRoleName,
@@ -27,6 +28,9 @@ import type { ReactNode } from 'react';
 import {
   clearTTSCache,
   isSafeRedirect,
+  isLogoutPending,
+  markLogoutPending,
+  clearLogoutPending,
   setTTSCacheOwner,
   getPostLoginRedirect,
   clearPostLoginRedirect,
@@ -75,6 +79,15 @@ const endSessionClientState = (): void => {
   clearTitleGenerationState();
   void clearTTSCache();
 };
+/** The logout route clears the session cookies before it authenticates the request, so a 401
+ * from the retry, which carries no bearer after a reload, still ended the browser session. */
+const retryPendingLogout = (): void => {
+  dataService.logout().then(clearLogoutPending, (error?: { response?: { status?: number } }) => {
+    if (error?.response?.status === 401) {
+      clearLogoutPending();
+    }
+  });
+};
 /** `document.prerendering` is not yet part of TypeScript's DOM types. */
 const isPrerendering = (): boolean =>
   (document as Document & { prerendering?: boolean }).prerendering === true;
@@ -121,6 +134,7 @@ const AuthContextProvider = ({
   children: ReactNode;
 }) => {
   const isExternalRedirectRef = useRef(false);
+  const logoutRetriedRef = useRef(false);
   const prerenderRefreshDeferredRef = useRef(false);
   const [user, setUser] = useRecoilState(store.user);
   const logoutRedirectRef = useRef<string | undefined>(undefined);
@@ -195,6 +209,7 @@ const AuthContextProvider = ({
   const { mutate: loginMutate } = useLoginUserMutation({
     onSuccess: (data: t.TLoginResponse) => {
       const { user, token, twoFAPending, twoFASetupRequired, tempToken } = data;
+      clearLogoutPending();
       /**
        * A sign-in supersedes whatever enrollment the tab was holding. An abandoned setup token
        * outlives the screen that staged it, so leaving it here would let the next visitor to the
@@ -237,6 +252,7 @@ const AuthContextProvider = ({
   });
   const { mutate: logoutMutate } = useLogoutUserMutation({
     onSuccess: (data) => {
+      clearLogoutPending();
       if (data.redirect) {
         /** data.redirect is the IdP's end_session_endpoint URL: an absolute URL generated
          * server-side from trusted IdP metadata (not user input), so isSafeRedirect is bypassed.
@@ -257,6 +273,8 @@ const AuthContextProvider = ({
       });
     },
     onError: (error) => {
+      /** The refresh cookie may have survived; keep this browser signed out until it is gone. */
+      markLogoutPending();
       endSessionClientState();
       doSetError((error as Error).message);
       setUserContext({
@@ -287,6 +305,7 @@ const AuthContextProvider = ({
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
       /** The enrollment credential has done its job; do not leave it live in the tab. */
       clearTwoFactorSetupToken();
+      clearLogoutPending();
       setUser(authenticatedUser);
       setToken(authenticatedToken);
       setTokenHeader(authenticatedToken);
@@ -320,6 +339,7 @@ const AuthContextProvider = ({
 
   const login = useCallback(
     (data: t.TLoginUser) => {
+      clearLogoutPending();
       loginMutate(data);
     },
     [loginMutate],
@@ -338,6 +358,23 @@ const AuthContextProvider = ({
       if (!prerenderRefreshDeferredRef.current) {
         prerenderRefreshDeferredRef.current = true;
         document.addEventListener('prerenderingchange', () => silentRefresh(), { once: true });
+      }
+      return;
+    }
+    /** A failed logout may have left the refresh cookie behind: refreshing would sign the account
+     * back in, so the browser stays signed out and the logout is retried once per load. */
+    if (isLogoutPending()) {
+      if (!logoutRetriedRef.current) {
+        logoutRetriedRef.current = true;
+        retryPendingLogout();
+      }
+      endSessionClientState();
+      setIsAuthReady(true);
+      if (isRequiredTwoFactorSetupRoute()) {
+        return;
+      }
+      if (authConfig?.optional !== true) {
+        navigate(buildLoginRedirectUrl());
       }
       return;
     }

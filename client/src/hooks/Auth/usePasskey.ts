@@ -26,6 +26,7 @@ import {
 } from '~/utils/redirect';
 import { useRegisterPasskeyMutation } from '~/data-provider';
 import { importWithRecovery } from '~/lib/assets/lazy';
+import { clearLogoutPending } from '~/utils/logout';
 import useLocalize from '~/hooks/useLocalize';
 
 async function loadWebAuthn() {
@@ -129,6 +130,7 @@ export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
     async (credential: TPasskeyAuthenticationResponse, sessionId: string) => {
       const result = await dataService.verifyPasskeyLogin({ credential, sessionId });
       clearTwoFactorSetupToken();
+      clearLogoutPending();
       if (result.twoFASetupRequired === true && result.tempToken != null) {
         const redirectTo = new URLSearchParams(window.location.search).get(REDIRECT_PARAM);
         if (redirectTo) {

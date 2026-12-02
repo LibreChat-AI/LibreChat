@@ -21,7 +21,10 @@ import type { TRole, TUser } from 'librechat-data-provider';
 import type { TAuthConfig } from '~/common';
 import {
   SESSION_KEY,
+  isLogoutPending,
   getCachedTTSAudio,
+  markLogoutPending,
+  clearLogoutPending,
   setCachedTTSAudio,
   retainFileDeletion,
   getTTSCacheGeneration,
@@ -107,6 +110,9 @@ jest.mock('~/data-provider', () => ({
 }));
 
 const authConfig: TAuthConfig = { loginRedirect: '/login', test: true };
+
+/** A failed logout persists a mark that would keep every later provider signed out. */
+afterEach(clearLogoutPending);
 
 function TestConsumer() {
   const ctx = useAuthContext();
@@ -1577,5 +1583,108 @@ describe('AuthContextProvider: role request priority', () => {
     });
     expect(dataService.getRole).toHaveBeenCalledTimes(3);
     expect(queryClient.getQueryData([QueryKeys.roles, 'USER'])).toEqual(roleData('USER'));
+  });
+});
+
+describe('AuthContextProvider: logout that did not reach the server', () => {
+  let logoutRequest: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    localStorage.clear();
+    capturedAuthContext = undefined;
+    window.history.replaceState({}, '', '/c/some-chat');
+    logoutRequest = jest.spyOn(dataService, 'logout').mockReturnValue(new Promise(() => {}));
+  });
+
+  afterEach(() => {
+    logoutRequest.mockRestore();
+    localStorage.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('marks the logout pending when the logout request fails', () => {
+    renderProvider();
+
+    act(() => mockCapturedLogoutOptions.onError(new Error('network')));
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('stays signed out without a silent refresh and retries the logout once', () => {
+    markLogoutPending();
+    const { getByTestId } = renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(getByTestId('consumer')).toHaveAttribute('data-auth-ready', 'true');
+    expect(getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    expect(mockNavigate).toHaveBeenCalledWith(expect.stringMatching(/^\/login/));
+
+    /** A change to the provider's state runs the session check again; the retry does not. */
+    act(() => capturedAuthContext?.setError('com_auth_error_login'));
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['succeeds', () => Promise.resolve({ message: 'Logout successful' })],
+    [
+      'is answered 401 after the cookies are cleared',
+      () => Promise.reject({ response: { status: 401 } }),
+    ],
+  ])('clears the mark when the retried logout %s', async (_label, answer) => {
+    logoutRequest.mockImplementation(answer);
+    markLogoutPending();
+
+    renderProviderLive();
+
+    await waitFor(() => expect(isLogoutPending()).toBe(false));
+  });
+
+  it('keeps the mark when the retried logout cannot reach the server', async () => {
+    logoutRequest.mockRejectedValue(new Error('Network Error'));
+    markLogoutPending();
+
+    renderProviderLive();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('clears the mark when a password login starts', () => {
+    markLogoutPending();
+    renderProvider();
+
+    act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+
+    expect(isLogoutPending()).toBe(false);
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the mark when a login succeeds', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess({ token: 'token', user: { id: 'user-1' } });
+    });
+
+    expect(isLogoutPending()).toBe(false);
+  });
+
+  it('clears the mark when a two-factor sign-in completes', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('token', { id: 'user-1' } as TUser);
+    });
+
+    expect(isLogoutPending()).toBe(false);
   });
 });
