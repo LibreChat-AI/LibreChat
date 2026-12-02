@@ -960,7 +960,7 @@ endpoints:
   #   # (optional) Keep the prompt prefix stable across turns for provider prompt caching:
   #   # prompt time is anchored to the conversation start, and a later date is announced
   #   # at the start of the first user message sent on it. Defaults to false.
-  #   # With Anthropic extended thinking it also replays signed thinking blocks; a reverse
+  #   # With Claude extended thinking (Anthropic, Bedrock) it also replays signed thinking; a reverse
   #   # proxy in front of the Anthropic API must forward the `anthropic-beta` header.
   #   promptCache:
   #     stableContext: false

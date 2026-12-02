@@ -5205,13 +5205,18 @@ describe('signed reasoning capture', () => {
     (runConfig.graphConfig as { agents: Array<Record<string, unknown>> }).agents[0];
 
   it.each([
-    ['the Anthropic API', {}],
-    ['a proxy of the Anthropic API', { clientOptions: { baseURL: 'https://proxy.test' } }],
-  ])('asks the SDK to capture it for %s with stableContext', async (_name, client) => {
+    ['the Anthropic API', 'anthropic', {}],
+    [
+      'a proxy of the Anthropic API',
+      'anthropic',
+      { clientOptions: { baseURL: 'https://proxy.test' } },
+    ],
+    ['Claude on Bedrock', 'bedrock', { model: 'us.anthropic.claude-test-v1:0' }],
+  ])('asks the SDK to capture it for %s with stableContext', async (_name, provider, client) => {
     const runConfig = await callAndCaptureRunConfig({
       overrides: {
-        provider: 'anthropic',
-        endpoint: 'anthropic',
+        provider,
+        endpoint: provider,
         model_parameters: { model: 'model-1', ...client },
       },
       appConfig: stable,
@@ -5222,7 +5227,7 @@ describe('signed reasoning capture', () => {
   it.each([
     ['the lever is off', 'anthropic', undefined, {}],
     ['the provider does not sign reasoning', 'openAI', stable, {}],
-    ['the provider is Bedrock', 'bedrock', stable, {}],
+    ['the Bedrock model does not sign reasoning', 'bedrock', stable, {}],
     ['Anthropic runs on Vertex AI', 'anthropic', stable, { createClient: () => ({}) }],
   ])('does not when %s', async (_name, provider, appConfig, client) => {
     const runConfig = await callAndCaptureRunConfig({

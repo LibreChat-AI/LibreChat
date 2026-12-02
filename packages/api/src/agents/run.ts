@@ -3041,8 +3041,8 @@ export async function createRun({
         }) || undefined,
       /** Signed reasoning is captured only for stored conversations, never for isolated subagents. */
       ...(!isSubagent &&
-        replaysSignedReasoning(appConfig, provider) &&
-        callsAnthropicMessagesApi(llmConfig) && {
+        replaysSignedReasoning(appConfig, provider, selfModel) &&
+        (provider !== Providers.ANTHROPIC || callsAnthropicMessagesApi(llmConfig)) && {
           providerReasoningReplay: true,
         }),
       name: agent.name ?? undefined,

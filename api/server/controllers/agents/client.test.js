@@ -3200,7 +3200,7 @@ describe('AgentClient - startup telemetry', () => {
       return mockFormatAgentMessages.mock.calls[0][4];
     };
 
-    it('names the serving model for Anthropic only with stableContext', async () => {
+    it('names the serving model for Anthropic and Bedrock only with stableContext', async () => {
       expect(
         await formatWith({
           stableContext: true,
@@ -3212,7 +3212,16 @@ describe('AgentClient - startup telemetry', () => {
         await formatWith({
           stableContext: true,
           provider: 'bedrock',
-          model_parameters: { modelName: 'bedrock-model' },
+          model_parameters: { modelName: 'us.anthropic.claude-test-v1:0' },
+        }),
+      ).toMatchObject({
+        replayProviderReasoning: { provider: 'bedrock', model: 'us.anthropic.claude-test-v1:0' },
+      });
+      expect(
+        await formatWith({
+          stableContext: true,
+          provider: 'openAI',
+          model_parameters: { model: 'gpt-test' },
         }),
       ).not.toHaveProperty('replayProviderReasoning');
     });

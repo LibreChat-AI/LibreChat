@@ -4795,8 +4795,8 @@ class AgentClient extends BaseClient {
       }
       const hasMessageFormatOptions =
         needsReasoningContentFormat || freshSkillPrimeNames.size > 0 || useLegacyContent;
-      /** With `stableContext`, signed Anthropic reasoning of earlier turns goes back as it was
-       *  sent, to the model that signed it only. */
+      /** With `stableContext`, signed Anthropic / Bedrock reasoning of earlier turns goes back as
+       *  it was sent, to the model that signed it only. */
       const reasoningReplayTarget = getReasoningReplayTarget(
         this.options.req?.config,
         this.options.agent,

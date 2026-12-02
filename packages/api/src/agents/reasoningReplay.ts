@@ -2,15 +2,19 @@ import type { PromptCacheConfig } from './promptCache';
 import { isStableContextEnabled } from './promptCache';
 
 /**
- * Whether Anthropic signed reasoning is stored and replayed (needs `stableContext`). Bedrock is
- * left out: without the turn context segments (#17146) a stale block after a prompt change would
- * cost a rejected request on every later turn.
+ * Whether the signed reasoning of Claude, on Anthropic or Bedrock, is stored and replayed (needs
+ * `stableContext`); other Bedrock models do not sign theirs. A block whose prefix changed is
+ * dropped by the provider (`drop_block`) or, when Bedrock rejects it, by the SDK's one retry
+ * without the restored blocks.
  */
 export function replaysSignedReasoning(
   config: PromptCacheConfig | null | undefined,
   provider?: string | null,
+  model?: string | null,
 ): boolean {
-  return provider === 'anthropic' && isStableContextEnabled(config);
+  const signs =
+    provider === 'anthropic' || (provider === 'bedrock' && model?.includes('claude') === true);
+  return signs && isStableContextEnabled(config);
 }
 
 /**
@@ -36,9 +40,6 @@ export function getReasoningReplayTarget(
     model_parameters?: { model?: unknown; modelName?: unknown } | null;
   },
 ): { provider: string; model: string } | undefined {
-  if (!replaysSignedReasoning(config, agent.provider)) {
-    return undefined;
-  }
   const candidates = [
     agent.model_parameters?.model,
     agent.model_parameters?.modelName,
@@ -47,5 +48,10 @@ export function getReasoningReplayTarget(
   const model = candidates.find(
     (value): value is string => typeof value === 'string' && value !== '',
   );
-  return model == null || agent.provider == null ? undefined : { provider: agent.provider, model };
+  if (model == null || agent.provider == null) {
+    return undefined;
+  }
+  return replaysSignedReasoning(config, agent.provider, model)
+    ? { provider: agent.provider, model }
+    : undefined;
 }
