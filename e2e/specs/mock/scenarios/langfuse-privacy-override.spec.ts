@@ -111,14 +111,22 @@ test.describe('Langfuse privacy config override', () => {
           data: { overrides: { langfuse: { privacy } } },
         });
         expect(put.status()).toBe(200);
-        expect(await put.json()).toEqual({ message: 'No actionable override sections provided' });
+        expect(await put.json()).toMatchObject({
+          message: 'No actionable override sections provided',
+          applied: [],
+          skipped: [{ path: 'langfuse', reason: 'dedicated_section' }],
+        });
 
         const patch = await request.patch(`${configPath(target.userId)}/fields`, {
           headers: admin.headers,
           data: { entries: [{ fieldPath: 'langfuse.privacy.mode', value: privacy.mode }] },
         });
         expect(patch.status()).toBe(200);
-        expect(await patch.json()).toEqual({ message: 'No actionable field entries provided' });
+        expect(await patch.json()).toMatchObject({
+          message: 'No actionable field entries provided',
+          applied: [],
+          skipped: [{ path: 'langfuse.privacy.mode', reason: 'dedicated_section' }],
+        });
       }
 
       expect(await storedOverrides(request, admin, target.userId)).toBeNull();
