@@ -76,7 +76,7 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   readonly checkEnrollment: (deadline?: number) => Promise<void>;
   /**
    * Whether this run has no grant and may use none of its tools until it gets one. Asked at the
-   * first tool call, so a run that calls nothing pays nothing, and kept for the run. Always
+   * tool call so an exemption cannot outlive the operator policy. Always
    * false where a grant limits MCP tools only: there the MCP call asks for itself.
    */
   readonly needsGrant: (deadline?: number) => Promise<boolean>;
@@ -410,13 +410,12 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       return [...(others.get(agentId) ?? [])].some((key) => key.endsWith(suffix));
     };
     let fenced = false;
-    /** Asked at the first MCP call, so a run that uses none pays nothing. Kept for the run. */
+    /** Share concurrent policy reads without caching an exemption for later calls. */
     let required: Promise<boolean> | undefined;
     const requiresGrant = (): Promise<boolean> => {
-      required ??= (deps.requiresGrant?.(capturedIdentity) ?? Promise.resolve(false)).catch(
-        (error: unknown) => {
+      required ??= (deps.requiresGrant?.(capturedIdentity) ?? Promise.resolve(false)).finally(
+        () => {
           required = undefined;
-          throw error;
         },
       );
       return required;
@@ -508,8 +507,11 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
               deny('binding_mismatch');
             if (!enrolled) {
               try {
-                await checkEnrollment();
-                if (await requiresGrant()) deny('consent_missing');
+                const deadline = settleBy();
+                await checkEnrollment(deadline);
+                const policy = await waitUntilDeadline(requiresGrant(), deadline);
+                if (!policy.settled) return deny('dependency_unavailable');
+                if (policy.value) deny('consent_missing');
               } catch (error) {
                 signal?.throwIfAborted();
                 deny(
