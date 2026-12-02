@@ -57,8 +57,8 @@ import { useAgentCapabilities, useGetAgentsConfig, useHasAccess, useLocalize } f
 import FileGrid, { FILE_VIEWS } from '~/components/Chat/Input/Composer/Files';
 import { CatalogContent } from '~/components/Chat/Input/Composer/Catalog';
 import { NotificationSeverity, type LocalizeFunction } from '~/common';
-import { ScrollSentinel } from '~/components/ui';
 import { getResponseErrorCode } from '~/utils/errors';
+import { ScrollSentinel } from '~/components/ui';
 type ProjectResourcesProps = {
   project: { _id: string; fileCount?: number };
 };
