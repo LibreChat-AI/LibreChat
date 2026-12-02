@@ -2749,7 +2749,17 @@ export async function initializeAgent(
     });
     if (hasTemporalSpecialVars(agent.instructions)) {
       agent.instructions = undefined;
-      if (isStableContextEnabled(runtime.appConfig)) {
+      if (isStableContextEnabled(appConfig)) {
+        if (
+          hasActivePiiFields(appConfig?.filters?.agentInstructions?.pii, [
+            'additional_instructions',
+          ])
+        ) {
+          assertModelBoundContent({
+            filters: appConfig?.filters,
+            agents: [{ additional_instructions: resolvedInstructions }],
+          });
+        }
         temporalInstructions = resolvedInstructions;
       } else {
         appendAdditionalInstructions(agent, resolvedInstructions);

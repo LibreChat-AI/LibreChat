@@ -36,7 +36,7 @@ const {
   needsRetentionConversation,
   getConversationWriteContext,
   savePrivateTextMessage,
-  getTurnUserMessageCreatedAt,
+  getTurnSaveMetadata,
   stampPrivateTextMessage,
   deferPrivateTextStart,
   requirePrivateTextPersistence,
@@ -471,11 +471,9 @@ class BaseClient {
       userMessageId,
       overrideUserMessageId,
       opts,
+      this.skipSaveUserMessage,
     );
-    this.currentMessages =
-      (await (reusedUserMessage == null
-        ? this.loadHistory(conversationId, head)
-        : this.loadHistory(conversationId, head, reusedUserMessage))) ?? [];
+    this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
     this.conversationId = conversationId;
 
     if (isEdited && !isContinued) {
@@ -1360,8 +1358,6 @@ class BaseClient {
       req.resolvedConversation = await db.getConvo(req.user.id, message.conversationId);
     }
     const reqCtx = getConversationWriteContext(req);
-    const createdAtOnInsert =
-      message.isCreatedByUser === true ? getTurnUserMessageCreatedAt(req) : undefined;
     const savedMessage = await savePrivateTextMessage(
       db.saveMessage,
       req,
@@ -1373,10 +1369,11 @@ class BaseClient {
         user,
         ...(hasAddedConvo && { addedConvo: true }),
       },
-      {
-        context: 'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
-        ...(createdAtOnInsert && { createdAtOnInsert }),
-      },
+      getTurnSaveMetadata(
+        req,
+        'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
+        message,
+      ),
     );
 
     /** Only a reply that is actually in the message history may light an indicator: a write

@@ -208,6 +208,7 @@ const {
   getDynamicToolContexts,
   getSafeErrorMetadata,
   createInitializedAgentContextFingerprint,
+  getTemporalAgentInstructions,
   createSkillContentDigest,
   normalizeAgentEventActorDiscoveredTools,
   createCompactionSemanticIndexProjection,
@@ -714,6 +715,7 @@ class AgentClient extends BaseClient {
         model: agent.model ?? agent.model_parameters?.model,
         instructions: agent.instructions,
         additional_instructions: agent.additional_instructions,
+        conversationInstructions: getTemporalAgentInstructions(agent.dynamicToolContextMap),
         model_parameters: JSON.parse(JSON.stringify(agent.model_parameters ?? {})),
         toolDefinitions: JSON.parse(JSON.stringify(agent.toolDefinitions ?? [])),
         toolRegistryDefinitions: JSON.parse(

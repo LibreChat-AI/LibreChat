@@ -302,6 +302,41 @@ describe('BaseClient', () => {
   describe('regeneration prompt timestamps', () => {
     const storedAt = new Date('2026-03-09T20:00:00.000Z');
 
+    it.each(['0', '1'])(
+      'only reads a root user timestamp when the override reuses a row (index %s)',
+      async (index) => {
+        const conversationId = 'timestamp-root';
+        const messageId = 'preallocated-question';
+        getMessages
+          .mockClear()
+          .mockResolvedValue([
+            { messageId, conversationId, isCreatedByUser: true, createdAt: storedAt },
+          ]);
+        const client = initializeFakeClient(
+          apiKey,
+          {
+            ...options,
+            req: {
+              body: { overrideUserMessageId: `${messageId}${Constants.COMMON_DIVIDER}${index}` },
+              config: { endpoints: { agents: { promptMessageTimestamps: true } } },
+            },
+          },
+          [],
+        );
+        client.loadHistory = BaseClientClass.prototype.loadHistory;
+        const { userMessage } = await client.handleStartMethods('Question', {
+          user: 'timestamp-owner',
+          conversationId,
+          parentMessageId: Constants.NO_PARENT,
+          preallocatedUserMessageId: messageId,
+        });
+
+        expect(getMessages).toHaveBeenCalledTimes(index === '0' ? 0 : 1);
+        expect(userMessage.createdAt).toBe(index === '0' ? undefined : storedAt);
+        getMessages.mockResolvedValue([]);
+      },
+    );
+
     it.each([Constants.NO_PARENT, 'previous-answer'])(
       'keeps the creation time of the reused user row with parent %s',
       async (parentMessageId) => {
@@ -1940,6 +1975,7 @@ describe('BaseClient', () => {
       expect(TestClient.loadHistory).toHaveBeenCalledWith(
         opts.conversationId,
         opts.parentMessageId,
+        undefined,
       );
     });
 

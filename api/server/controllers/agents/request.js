@@ -67,7 +67,7 @@ const {
   getFailedTurnTraceFields,
   resolveFailedTurnContent,
   savePrivateTextMessage,
-  getTurnUserMessageCreatedAt,
+  getTurnSaveMetadata,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
   stampPreliminaryPrivateTextMessage,
@@ -528,7 +528,7 @@ async function saveErrorTurn(
           error: false,
           unfinished: false,
         },
-        { context, createdAtOnInsert: getTurnUserMessageCreatedAt(req) },
+        getTurnSaveMetadata(req, context),
       );
       if (!savedUserMessage) {
         throw new Error('Failed user message could not be persisted');
@@ -2465,6 +2465,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           userMCPAuthMap: result.userMCPAuthMap,
           responseMessageId: editedResponseMessageId,
           preallocatedUserMessageId,
+          recoveredSteerId,
           preallocatedResponseMessageId,
           progressOptions: {
             res: {
@@ -2831,11 +2832,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
                       interfaceConfig: req?.config?.interfaceConfig,
                     },
                     userMessage,
-                    {
-                      createdAtOnInsert: getTurnUserMessageCreatedAt(req),
-                      context:
-                        'api/server/controllers/agents/request.js - user message before HITL pause',
-                    },
+                    getTurnSaveMetadata(
+                      req,
+                      'api/server/controllers/agents/request.js - user message before HITL pause',
+                    ),
                   );
                   if (!savedUserMessage) {
                     throw new Error('User message could not be persisted before HITL pause');
@@ -3069,10 +3069,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             req,
             reqCtx,
             userMessage,
-            {
-              createdAtOnInsert: getTurnUserMessageCreatedAt(req),
-              context: 'api/server/controllers/agents/request.js - resumable user message',
-            },
+            getTurnSaveMetadata(
+              req,
+              'api/server/controllers/agents/request.js - resumable user message',
+            ),
           );
           if (!savedUserMessage) {
             throw new Error('User message could not be persisted before terminal publication');

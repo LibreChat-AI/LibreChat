@@ -20,6 +20,7 @@ import {
 } from '~/protection/files';
 import { ContentTraversalLimitError } from '~/protection/adapters/nested';
 import { createEdgeCollector, resolveReachableGraph } from '../edges';
+import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { collectReachableAgents } from '../traversal';
 
@@ -102,10 +103,15 @@ export interface ResumeContentInspection {
 export function getDynamicToolContexts(agents: readonly DynamicToolContextAgent[]): string[] {
   const contexts: string[] = [];
   for (const agent of agents) {
-    const context = Object.values(agent.dynamicToolContextMap ?? {})
-      .filter((value): value is string => typeof value === 'string' && value !== '')
-      .join('\n')
-      .trim();
+    const map = agent.dynamicToolContextMap;
+    if (map == null) continue;
+    const parts: string[] = [];
+    for (const key of Object.keys(map)) {
+      if (key === AGENT_TEMPORAL_INSTRUCTIONS_KEY) continue;
+      const value = map[key];
+      if (typeof value === 'string' && value !== '') parts.push(value);
+    }
+    const context = parts.join('\n').trim();
     if (context) {
       contexts.push(context);
     }

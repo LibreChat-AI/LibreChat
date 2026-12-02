@@ -158,6 +158,7 @@ import { selectCodeFiles } from '~/files/code/priming';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
+import { ContentFilterError } from '~/middleware/contentFilter';
 import { configureFileConfigRegexEngine } from '../../files/regexEngine';
 
 const realUtils = jest.requireActual<typeof import('~/utils')>('~/utils');
@@ -2322,6 +2323,42 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     expect(result.dynamicToolContextMap).toEqual({
       agent_temporal_instructions: 'Today is 2026-08-25 (Tuesday).',
     });
+  });
+
+  it('checks resolved temporal instructions against the agent instruction policy', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.instructions = 'Today is {{current_date}}.';
+    Object.assign(req, {
+      conversationCreatedAt: '2026-08-25T10:00:00.000Z',
+      body: { timezone: 'UTC' },
+      config: {
+        endpoints: { agents: { promptCache: { stableContext: true } } },
+        filters: {
+          agentInstructions: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [{ id: 'test-date', label: 'Blocked date', regex: '2026-08-25' }],
+              fields: ['additional_instructions'],
+            },
+          },
+        },
+      },
+    });
+
+    await expect(
+      initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        db,
+      ),
+    ).rejects.toThrow(ContentFilterError);
   });
 
   it('resolves a handoff preset template in the turn timezone and keeps it in the dynamic tail', async () => {

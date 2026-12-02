@@ -1,8 +1,7 @@
-import { Tools } from 'librechat-data-provider';
+import { Tools, isUsableSummaryPart } from 'librechat-data-provider';
 import type { ReusedUserMessage } from '~/messages/history';
 import type { PromptCacheConfig } from './promptCache';
 import { getPromptTime, isStableContextEnabled } from './promptCache';
-import { isUsableSummaryPart } from './compaction';
 
 type Instant = string | number | Date;
 
@@ -61,6 +60,13 @@ export function findSummaryBoundaryIndex(messages: readonly ContextUpdateMessage
 
 /** `dynamicToolContextMap` key of agent instructions resolved from temporal special variables. */
 export const AGENT_TEMPORAL_INSTRUCTIONS_KEY = 'agent_temporal_instructions';
+
+export function getTemporalAgentInstructions(
+  map: Readonly<Record<string, unknown>> | undefined,
+): string | undefined {
+  const text = map?.[AGENT_TEMPORAL_INSTRUCTIONS_KEY];
+  return typeof text === 'string' && text !== '' ? text : undefined;
+}
 
 /**
  * `dynamicToolContextMap` entries that resolve against the conversation start
@@ -129,13 +135,21 @@ export function selectReusedUserMessage(
   user: string | null,
   id: string,
   overrideUserId: string | undefined,
-  opts: { isEdited?: boolean; isCompaction?: boolean; overrideParentMessageId?: string | null },
+  opts: {
+    isEdited?: boolean;
+    isCompaction?: boolean;
+    overrideParentMessageId?: string | null;
+    recoveredSteerId?: string;
+  },
+  skipSaveUserMessage?: boolean,
 ): ReusedUserMessage | undefined {
   if (
     !user ||
     opts.isEdited ||
     opts.isCompaction ||
-    (id !== overrideUserId && id !== opts.overrideParentMessageId) ||
+    (id !== opts.overrideParentMessageId &&
+      id !== opts.recoveredSteerId &&
+      !(skipSaveUserMessage && id === overrideUserId)) ||
     !(isStableContextEnabled(config) || isPromptMessageTimestampsEnabled(config))
   ) {
     return undefined;
@@ -143,18 +157,18 @@ export function selectReusedUserMessage(
   return { id };
 }
 
+type TurnTimestampRequest = {
+  turnStartedAt?: number;
+  config?: PromptCacheConfig & PromptTimestampConfig;
+};
+
 /**
  * Insert-time `createdAt` for this turn's user message: the turn start that
  * dated it in the prompt, so later turns render the same note. Only with
  * `promptCache.stableContext` or `promptMessageTimestamps`, the two features
  * that read it back.
  */
-export function getTurnUserMessageCreatedAt(
-  req:
-    | { turnStartedAt?: number; config?: PromptCacheConfig & PromptTimestampConfig }
-    | null
-    | undefined,
-): Date | undefined {
+function getTurnUserMessageCreatedAt(req?: TurnTimestampRequest | null): Date | undefined {
   const turnStartedAt = req?.turnStartedAt;
   if (
     turnStartedAt == null ||
@@ -164,6 +178,19 @@ export function getTurnUserMessageCreatedAt(
     return undefined;
   }
   return new Date(turnStartedAt);
+}
+
+/** Omit `message` only at a known user-message write site. */
+export function getTurnSaveMetadata(
+  req: TurnTimestampRequest | null | undefined,
+  context: string,
+  message?: { isCreatedByUser?: boolean },
+): { context: string; createdAtOnInsert?: Date } {
+  const createdAtOnInsert =
+    message == null || message.isCreatedByUser === true
+      ? getTurnUserMessageCreatedAt(req)
+      : undefined;
+  return createdAtOnInsert == null ? { context } : { context, createdAtOnInsert };
 }
 
 /** Epoch milliseconds of a stored or request time, or `undefined` when it is missing or invalid. */
