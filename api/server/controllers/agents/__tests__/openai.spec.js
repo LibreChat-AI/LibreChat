@@ -180,6 +180,8 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  collectModelBoundAgentFiles: (...args) =>
+    jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
   createChatCompletionToolProjection: (...args) =>
     jest.requireActual('@librechat/api').createChatCompletionToolProjection(...args),
@@ -1576,6 +1578,7 @@ describe('OpenAIChatCompletionController', () => {
         toolRegistry: {},
         edges: [],
         dynamicToolContextMap: {
+          agent_temporal_instructions: 'Instruction text with a file-policy-only match',
           execute_code: '  safe context',
           ignored_empty: '',
           file_search: 'sk-dynamic-file-context  ',
