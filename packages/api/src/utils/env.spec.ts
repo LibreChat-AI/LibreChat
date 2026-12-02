@@ -399,7 +399,7 @@ describe('resolveHeaders', () => {
     });
   });
 
-  it('should prioritize custom user variables over user fields', () => {
+  it('uses authenticated user fields even when custom variables claim the same name', () => {
     const user = createTestUser({
       id: 'user-123',
       email: 'user-email@example.com',
@@ -415,7 +415,16 @@ describe('resolveHeaders', () => {
     const result = resolveHeaders({ headers, user, customUserVars });
 
     expect(result).toEqual({
-      'Test-Email': 'custom-email@example.com',
+      'Test-Email': 'user-email@example.com',
+    });
+  });
+
+  it('does not fall back to a custom identity when the authenticated field is unavailable', () => {
+    const headers = { 'X-User': '{{LIBRECHAT_USER_ID}}' };
+    const customUserVars = { LIBRECHAT_USER_ID: 'someone-else' };
+    expect(resolveHeaders({ headers, customUserVars })).toEqual(headers);
+    expect(resolveHeaders({ headers, customUserVars, stripUnresolved: true })).toEqual({
+      'X-User': '',
     });
   });
 
