@@ -851,8 +851,12 @@ describe('a grant of the whole agent', () => {
         {},
       );
     const refused = (reason: string) => ({ state: 'denied', failure: { reason } });
+    s.useServers('notes');
+    expect((await s.service.view(identity)).state).toBe('active');
     s.declaredServers.push('notes');
+    s.offerTools({ agentId: 'root', tools: ['web_search'] });
     expect(await standing('root', ['lookup_mcp_notes'])).toMatchObject(refused('binding_mismatch'));
+    expect((await s.service.view(identity)).state).toBe('changed');
     s.declaredServers.pop();
     // Any of the keys the tool could be listed under.
     expect(await standing('root', ['lookup_mcp_Notes', 'lookup_mcp_notes'])).toEqual({

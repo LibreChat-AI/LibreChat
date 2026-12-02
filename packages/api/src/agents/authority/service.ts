@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Constants, grantLifetime, runGrantTargetSchema } from 'librechat-data-provider';
+import {
+  Constants,
+  grantLifetime,
+  runGrantTargetSchema,
+  splitMCPToolKey,
+  buildServerNameAliases,
+} from 'librechat-data-provider';
 import type {
   RunGrantConsent,
   RunGrantIdentity,
@@ -577,6 +583,27 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         ? keepsResources(canonicalTargets(servers, { empty: true }), granted, used)
         : coversGrant(targets, granted);
       if (state === 'active' && !covered) state = 'changed';
+      if (state === 'active' && limits.declaredServers?.length) {
+        const bound = new Set(granted.map(({ resource }) => resource.serverName));
+        const missing = new Set(
+          limits.declaredServers.filter((name) => used.includes(name) && !bound.has(name)),
+        );
+        if (missing.size) {
+          const aliases = buildServerNameAliases(used);
+          const names = [...new Set([...used, ...aliases.keys()])];
+          if (
+            whole ||
+            allowedOther.some((key) => {
+              const [, name] = splitMCPToolKey(key, names);
+              return (
+                name != null &&
+                missing.has(used.includes(name) ? name : (aliases.get(name) ?? name))
+              );
+            })
+          )
+            state = 'changed';
+        }
+      }
     } else if (!enrollment) state = 'unsupported';
     options.signal?.throwIfAborted();
     const result: RunGrantView = {
