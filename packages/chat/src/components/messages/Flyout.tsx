@@ -11,7 +11,7 @@ import {
 } from '@librechat/client';
 import type { ReactNode, Ref } from 'react';
 
-type FlyoutProps = {
+export type FlyoutProps = {
   label: string;
   icon: ReactNode;
   children: ReactNode;
@@ -19,6 +19,7 @@ type FlyoutProps = {
   triggerRef?: Ref<HTMLButtonElement>;
   /** Extra classes for the side panel, which takes its width from its content. */
   className?: string;
+  testId?: string;
 };
 
 /**
@@ -32,6 +33,7 @@ export default function Flyout({
   children,
   className,
   triggerRef,
+  testId,
 }: FlyoutProps): React.JSX.Element {
   /** Ariakit takes the gutter in pixels while the parent menu's padding is in rem. */
   const scale = useRemScale();
@@ -43,6 +45,7 @@ export default function Flyout({
   return (
     <Ariakit.MenuProvider store={store}>
       <Ariakit.MenuItem
+        data-testid={testId}
         className={cn(
           'text-text-primary focus:bg-surface-hover h-auto w-full justify-between text-start',
           dropdownItemSpacing,

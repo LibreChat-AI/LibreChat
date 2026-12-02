@@ -50,6 +50,17 @@ test.describe('message menu side panels', () => {
       await expect(item).toBeFocused();
     }
 
+    await page.keyboard.press('ArrowDown');
+    const usageItem = page.getByRole('menuitem', { name: 'Turn usage', exact: true });
+    await expect(usageItem).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    const usagePanel = page.getByRole('menu', { name: 'Turn usage', exact: true });
+    await expect(usagePanel).toBeVisible();
+    await expect(usagePanel.getByTestId('message-turn-usage')).toBeVisible();
+    await page.keyboard.press('ArrowLeft');
+    await expect(usagePanel).toBeHidden();
+    await expect(usageItem).toBeFocused();
+
     await fork.focus();
     await page.keyboard.press('ArrowRight');
     const panel = page.getByRole('menu', { name: 'Fork', exact: true });
@@ -166,8 +177,19 @@ test.describe('message menu side panels', () => {
     expect(feedbackMetrics.padding).toBe(mainMetrics.padding);
     expect(feedbackMetrics.itemRadius).toBe(mainMetrics.itemRadius);
 
+    await page.getByRole('menuitem', { name: 'Turn usage', exact: true }).click();
+    const usagePanel = page.getByRole('menu', { name: 'Turn usage', exact: true });
+    await expect(usagePanel).toBeVisible();
+    await expect(usagePanel.getByTestId('message-turn-usage')).toBeVisible();
+    const usageMetrics = await measure(usagePanel);
+    expect(usageMetrics.radius).toBe(mainMetrics.radius);
+    expect(usageMetrics.padding).toBe(mainMetrics.padding);
+    expect(usageMetrics.scrollHeight).toBeLessThanOrEqual(usageMetrics.clientHeight);
+    const [mainBox, usageBox] = [await main.boundingBox(), await usagePanel.boundingBox()];
+    expect(usageBox!.x).toBeGreaterThanOrEqual(mainBox!.x + mainBox!.width);
+
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    const reduced = await feedback.evaluate((el) => {
+    const reduced = await usagePanel.evaluate((el) => {
       const style = getComputedStyle(el);
       return { transitionDuration: style.transitionDuration, scale: style.scale };
     });
@@ -235,6 +257,18 @@ test.describe('message menu side panels', () => {
       page,
     }) => {
       const { more } = await openMenu(page, uniqueLabel('menu-touch'));
+      await more.tap();
+      const usageRow = page.getByRole('menuitem', { name: 'Turn usage', exact: true });
+      await usageRow.tap();
+      const usagePanel = page.getByRole('menu', { name: 'Turn usage', exact: true });
+      await expect(usagePanel).toBeInViewport({ ratio: 1 });
+      await expect(usagePanel.getByTestId('message-turn-usage')).toBeVisible();
+      const [rowBox, usagePanelBox] = [
+        await usageRow.boundingBox(),
+        await usagePanel.boundingBox(),
+      ];
+      expect(usagePanelBox!.y).toBeGreaterThanOrEqual(rowBox!.y);
+      await page.keyboard.press('Escape');
       await more.tap();
       await page.getByRole('menuitem', { name: 'Fork', exact: true }).tap();
       const panel = page.getByRole('menu', { name: 'Fork', exact: true });

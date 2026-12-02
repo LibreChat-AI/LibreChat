@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { RecoilRoot } from 'recoil';
+import * as Ariakit from '@ariakit/react';
 import userEvent from '@testing-library/user-event';
 import { interfaceSchema } from 'librechat-data-provider';
 import { clearIndex, upsertEntries } from '@librechat/chat';
@@ -226,5 +227,52 @@ describe('Message turn usage', () => {
   it('mounts no control for a user message', () => {
     renderTurn({ message: { ...message, isCreatedByUser: true } });
     expect(screen.queryByTestId('message-usage-button')).not.toBeInTheDocument();
+  });
+
+  it('opens as a Flyout side panel inside a menu and handles keyboard navigation', async () => {
+    const user = userEvent.setup();
+    render(
+      <Ariakit.MenuProvider defaultOpen>
+        <Ariakit.MenuButton aria-label="More options" />
+        <Ariakit.Menu aria-label="More options">
+          <Turn message={message} isLast />
+        </Ariakit.Menu>
+      </Ariakit.MenuProvider>,
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
+              <Provider store={createStore()}>{children}</Provider>
+            </RecoilRoot>
+          </QueryClientProvider>
+        ),
+      },
+    );
+
+    const item = screen.getByRole('menuitem', { name: 'Turn usage' });
+    expect(item).toHaveAttribute('data-testid', 'message-usage-button');
+    jest.spyOn(item, 'offsetHeight', 'get').mockReturnValue(32);
+
+    act(() => {
+      item.focus();
+    });
+    await user.keyboard('{ArrowRight}');
+    const panel = await screen.findByRole('menu', { name: 'Turn usage' });
+    const card = within(panel).getByTestId('message-turn-usage');
+    for (const value of ['120', '35', '400', '20']) {
+      expect(within(card).getByText(value)).toBeVisible();
+    }
+    expect(within(card).getByTestId('usage-cost')).toHaveTextContent('$0.02');
+
+    await user.keyboard('{ArrowLeft}');
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Turn usage' })).toBeNull());
+    await waitFor(() => expect(item).toHaveFocus());
+
+    await user.keyboard('{ArrowRight}');
+    expect(await screen.findByRole('menu', { name: 'Turn usage' })).toBeVisible();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Turn usage' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'More options' })).toBeNull());
   });
 });
