@@ -904,7 +904,10 @@ export function createSubscriptionHost(deps: {
           ...(ref != null &&
             !source.resumed &&
             subscription.codeWorkspaces != null && {
-              codeWorkspaces: subscription.codeWorkspaces,
+              workspaceDefaults: {
+                revision: subscription.revision,
+                selections: subscription.codeWorkspaces,
+              },
             }),
           // A turn that reports earlier work is addressed to the agent that began it.
           ...(source.origin && { completion: true }),

@@ -272,7 +272,8 @@ export interface RunGrantExecutionOptions {
   completion?: boolean;
   /** Trusted model instructions supplied by the subject for this turn. */
   instructions?: string;
-  codeWorkspaces?: CodeWorkspaceSelection[];
+  /** The subscription revision that authorized these initial workspace choices. */
+  workspaceDefaults?: { revision: number; selections: CodeWorkspaceSelection[] };
   /**
    * What this delivery runs without. Read by `attach` alone, which keeps it for the request
    * whether or not the subject holds a grant.
@@ -308,6 +309,10 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     const snapshot = await deps.storage.readRunGrant(identity);
     if (snapshot?.compatible === false) throw new RunGrantPolicyError('binding_mismatch', '');
     if (!snapshot) return;
+    const workspaces = options.workspaceDefaults;
+    if (workspaces != null && workspaces.revision !== snapshot.configRevision) {
+      throw new RunGrantPolicyError('binding_mismatch', '');
+    }
     const enrolled = snapshot.enrollment != null;
     if (enrolled && options.legacy === true) throw new RunGrantPolicyError('binding_mismatch', '');
     const capturedIdentity = Object.freeze({ ...identity });
@@ -479,11 +484,11 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       coversTools: deps.coversTools === true,
       ...(deps.wording && { wording: deps.wording }),
       ...(options.instructions != null && { instructions: options.instructions }),
-      ...(options.codeWorkspaces != null &&
+      ...(workspaces != null &&
         now() < liveUntil &&
         (whole ||
           snapshot.enrollment?.tools?.some(({ tools }) => tools.includes(Tools.execute_code))) && {
-          codeWorkspaces: options.codeWorkspaces,
+          codeWorkspaces: workspaces.selections,
         }),
       mayAsk: asking.size > 0 || askingAny.size > 0,
       asksAbout: (agentId: string, toolKey: string) =>

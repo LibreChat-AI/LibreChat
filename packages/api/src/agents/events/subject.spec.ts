@@ -672,6 +672,24 @@ describe('a subscription with a grant', () => {
     ).toEqual({ mode: 'attached', codeWorkspaces });
   });
 
+  it('refuses a stale workspace choice when the grant belongs to a newer subscription revision', async () => {
+    const stale = await subscriptions.create(OWNER, {
+      ...draft,
+      connection: connectionId,
+      codeWorkspaces: [{ environmentId: 'byom', workspaceId: 'old' }],
+    });
+    const updated = await subscriptions.update(stale.id, OWNER, {
+      codeWorkspaces: [{ environmentId: 'byom', workspaceId: 'new' }],
+    });
+    if (!updated.ok) throw new Error('Expected the workspace edit to succeed');
+    await grant(updated.value, { everything: true });
+    host = build({ getSubscription: async () => stale });
+
+    const input = inputFor(delivery(stale.id));
+    expect(await outcome(input)).toBe('binding_mismatch');
+    expect(grantExecution(input.context)).toBeUndefined();
+  });
+
   it('loads everything under a grant of the whole agent', async () => {
     const subscription = await made();
     await grant(subscription, { everything: true });
