@@ -3226,6 +3226,16 @@ describe('AgentClient - startup telemetry', () => {
       ).not.toHaveProperty('replayProviderReasoning');
     });
 
+    it('does not replay for Anthropic on Vertex AI, where the run records nothing', async () => {
+      expect(
+        await formatWith({
+          stableContext: true,
+          provider: 'anthropic',
+          model_parameters: { model: 'claude-test', createClient: () => ({}) },
+        }),
+      ).not.toHaveProperty('replayProviderReasoning');
+    });
+
     it('formats the history as upstream without stableContext', async () => {
       const options = await formatWith({
         stableContext: false,

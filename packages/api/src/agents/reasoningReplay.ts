@@ -1,3 +1,4 @@
+import { Providers } from '@librechat/agents';
 import type { PromptCacheConfig } from './promptCache';
 import { isStableContextEnabled } from './promptCache';
 
@@ -13,7 +14,8 @@ export function replaysSignedReasoning(
   model?: string | null,
 ): boolean {
   const signs =
-    provider === 'anthropic' || (provider === 'bedrock' && model?.includes('claude') === true);
+    provider === Providers.ANTHROPIC ||
+    (provider === Providers.BEDROCK && model?.includes('claude') === true);
   return signs && isStableContextEnabled(config);
 }
 
@@ -29,29 +31,29 @@ export function callsAnthropicMessagesApi(llmConfig: object | null | undefined):
 
 /**
  * Identity of the model a history is restored for, as `formatAgentMessages` compares it with the
- * model that signed each stored reasoning block. Undefined when the agent's reasoning is not
- * replayed. `modelName` is the alias some client options use for `model`.
+ * model that signed each stored reasoning block. Undefined when the agent's reasoning is neither
+ * stored nor replayed: `createRun` records it only when this is defined, so both use one gate.
+ * `modelName` is the alias some client options use for `model`; `model_parameters` is the
+ * agent's resolved `llmConfig` (a Vertex AI client sets `createClient` there).
  */
 export function getReasoningReplayTarget(
   config: PromptCacheConfig | null | undefined,
   agent: {
     provider?: string | null;
     model?: string | null;
-    model_parameters?: { model?: unknown; modelName?: unknown } | null;
+    model_parameters?: object | null;
   },
 ): { provider: string; model: string } | undefined {
-  const candidates = [
-    agent.model_parameters?.model,
-    agent.model_parameters?.modelName,
-    agent.model,
-  ];
+  const params = agent.model_parameters as { model?: unknown; modelName?: unknown } | null;
+  const candidates = [params?.model, params?.modelName, agent.model];
   const model = candidates.find(
     (value): value is string => typeof value === 'string' && value !== '',
   );
   if (model == null || agent.provider == null) {
     return undefined;
   }
-  return replaysSignedReasoning(config, agent.provider, model)
-    ? { provider: agent.provider, model }
-    : undefined;
+  const replays =
+    replaysSignedReasoning(config, agent.provider, model) &&
+    (agent.provider !== Providers.ANTHROPIC || callsAnthropicMessagesApi(agent.model_parameters));
+  return replays ? { provider: agent.provider, model } : undefined;
 }

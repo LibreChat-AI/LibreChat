@@ -164,7 +164,7 @@ import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
 import { getAgentCheckpointer } from '~/agents/checkpointer';
-import { callsAnthropicMessagesApi, replaysSignedReasoning } from './reasoningReplay';
+import { getReasoningReplayTarget } from './reasoningReplay';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createStepBudgetHook } from '~/agents/stepBudget';
@@ -3041,8 +3041,7 @@ export async function createRun({
         }) || undefined,
       /** Signed reasoning is captured only for stored conversations, never for isolated subagents. */
       ...(!isSubagent &&
-        replaysSignedReasoning(appConfig, provider, selfModel) &&
-        (provider !== Providers.ANTHROPIC || callsAnthropicMessagesApi(llmConfig)) && {
+        getReasoningReplayTarget(appConfig, agent) != null && {
           providerReasoningReplay: true,
         }),
       name: agent.name ?? undefined,

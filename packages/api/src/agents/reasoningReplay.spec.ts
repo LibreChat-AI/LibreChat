@@ -57,6 +57,15 @@ describe('signed reasoning replay', () => {
     expect(getReasoningReplayTarget(ON, { provider: 'anthropic' })).toBeUndefined();
   });
 
+  it('names no target for Anthropic on Vertex AI, like the capture gate in createRun', () => {
+    expect(
+      getReasoningReplayTarget(ON, {
+        provider: 'anthropic',
+        model_parameters: { model: 'claude-test', createClient: () => ({}) },
+      }),
+    ).toBeUndefined();
+  });
+
   it('counts any client of the Anthropic Messages API, also behind a proxy, but not Vertex AI', () => {
     expect(callsAnthropicMessagesApi({ model: 'claude-test', clientOptions: {} })).toBe(true);
     expect(callsAnthropicMessagesApi(undefined)).toBe(true);
