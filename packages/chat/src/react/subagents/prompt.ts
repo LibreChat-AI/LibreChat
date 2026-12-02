@@ -34,6 +34,8 @@ function promptOf(parsed: Record<string, unknown>): string | undefined {
 export type SubagentArgs = {
   /** The arguments are a whole JSON object: the parent has finished writing the call. */
   complete: boolean;
+  /** The call requested a durable background task. */
+  runInBackground?: true;
   /** The brief, as far as it has streamed. */
   prompt?: string;
   /** The requested type, once its value has closed; never a half-written alias. */
@@ -109,6 +111,7 @@ function whole(parsed: Record<string, unknown>): SubagentArgs {
   const prompt = promptOf(parsed);
   return {
     complete: true,
+    ...(parsed.run_in_background === true ? { runInBackground: true } : {}),
     ...(prompt == null ? {} : { prompt }),
     ...(typeof type === 'string' && type !== '' ? { subagentType: type } : {}),
   };

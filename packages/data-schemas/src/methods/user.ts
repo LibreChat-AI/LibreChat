@@ -27,6 +27,7 @@ import {
   eraseChannelPersistenceForUser,
   resolveChannelErasureConfig,
 } from '~/methods/channelErasure';
+import { adjustAgentFavoriteCounts, favoritedAgentIds } from '~/utils/favorites';
 import { closeResponseScopes, eraseResponseRecords } from './responseScope';
 import { evictAuthUserDocsForUsers } from '~/utils/eviction';
 import { signPayload } from '~/crypto';
@@ -79,6 +80,8 @@ export function createUserMethods(
   findOwnerContactUsers: (
     ownerIds: string[],
   ) => Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>>;
+  /** Users' display names (name, else username) by id; an id that is not a user is left out. */
+  getUserNames: (ids: string[]) => Promise<Map<string, string>>;
   countUsers: (filter?: FilterQuery<IUser>) => Promise<number>;
   createUser: (
     data: CreateUserRequest,
@@ -95,6 +98,11 @@ export function createUserMethods(
     updateData: Partial<IUser>,
     expectedState?: FilterQuery<IUser>,
     options?: { preserveExpiresAt?: boolean },
+  ) => Promise<IUser | null>;
+  updateProviderUser: (
+    userId: string,
+    data: Partial<IUser>,
+    guard?: FilterQuery<IUser>,
   ) => Promise<IUser | null>;
   awaitAuthUserDocEviction: (userId: string) => Promise<void>;
   consumeBackupCode: (userId: string, codeHash: string) => Promise<boolean>;
@@ -464,6 +472,9 @@ export function createUserMethods(
       $set: updateData,
       ...(options.preserveExpiresAt ? {} : { $unset: { expiresAt: '' } }),
     };
+    if (Array.isArray(updateData.favorites)) {
+      return updateFavorites(userId, updateData.favorites, updateOperation, expectedState);
+    }
     const updated = await User.findOneAndUpdate(
       { ...expectedState, _id: userId },
       updateOperation,
@@ -472,8 +483,39 @@ export function createUserMethods(
         runValidators: true,
       },
     ).lean<IUser>();
-    await invalidateAuthUserDocCache(userId);
+    if (updated) await invalidateAuthUserDocCache(userId);
     return updated;
+  }
+
+  /**
+   * Replaces a user's favourites and moves the agents' stored counts by what changed. The write
+   * hands back the document it replaced, so the change is measured against exactly what this
+   * write overwrote even when the same user writes twice at once; what the document holds
+   * afterwards is cast the way the write cast it.
+   */
+  async function updateFavorites(
+    userId: string,
+    favorites: NonNullable<IUser['favorites']>,
+    updateOperation: Record<string, unknown>,
+    expectedState: FilterQuery<IUser>,
+  ): Promise<IUser | null> {
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const after = favoritedAgentIds(User.castObject({ favorites }).favorites);
+    const before = await User.findOneAndUpdate({ ...expectedState, _id: userId }, updateOperation, {
+      new: false,
+      runValidators: true,
+      projection: { favorites: 1, tenantId: 1 },
+    }).lean<Pick<IUser, 'favorites' | 'tenantId'>>();
+    if (before == null) {
+      return null;
+    }
+    /* The write has landed, so cached copies of the user are stale whatever happens to the counts. */
+    await invalidateAuthUserDocCache(userId);
+    await adjustAgentFavoriteCounts(mongoose.models.Agent, before.tenantId, {
+      before: favoritedAgentIds(before.favorites),
+      after,
+    });
+    return User.findById(userId).lean<IUser>();
   }
 
   /**
@@ -508,29 +550,39 @@ export function createUserMethods(
     return true;
   }
 
+  /** Both branches keep the provider identity guard, including when an edit races login. */
+  async function updateProviderUser(
+    userId: string,
+    data: Partial<IUser>,
+    guard: FilterQuery<IUser> = {},
+  ) {
+    if (data.name === undefined) {
+      return updateUser(userId, data, guard);
+    }
+    if (!data.nameUserSet) {
+      const synced = await updateUser(userId, data, { ...guard, nameUserSet: { $ne: true } });
+      if (synced) return synced;
+    }
+    const fields = { ...data };
+    delete fields.name;
+    delete fields.nameUserSet;
+    return updateUser(userId, fields, { ...guard, nameUserSet: true });
+  }
+
   /** Atomically updates a SAML user only when the incoming identity can claim the document. */
   async function claimSamlIdentity(
     userId: string,
     samlId: string,
     profileData: Pick<Partial<IUser>, 'username' | 'name'>,
   ): Promise<IUser | null> {
-    const User = mongoose.models.User;
-    const updated = await User.findOneAndUpdate(
+    return updateProviderUser(
+      userId,
+      { ...profileData, samlId },
       {
-        _id: userId,
         provider: 'saml',
         $or: [{ samlId }, { samlId: { $exists: false } }, { samlId: null }, { samlId: '' }],
       },
-      {
-        $set: { ...profileData, samlId },
-        $unset: { expiresAt: '' },
-      },
-      { new: true, runValidators: true },
-    ).lean<IUser>();
-    if (updated) {
-      await invalidateAuthUserDocCache(userId);
-    }
-    return updated;
+    );
   }
 
   /**
@@ -695,20 +747,28 @@ export function createUserMethods(
         );
       }
       await mongoose.models.ToolApprovalGrant?.deleteMany({ user: userId });
-      const result = await User.deleteOne({
-        _id: userId,
-        ...(fence === undefined
-          ? {}
-          : {
-              agentTriggerDeletionStartedAt: fence.startedAt,
-              agentTriggerDeletionAttemptId: fence.attemptId,
-            }),
-      });
-      if (result.deletedCount === 0) {
+      /** The deleted document says which favourites each agent loses, however they changed during cleanup. */
+      const deleted = await User.findOneAndDelete(
+        {
+          _id: userId,
+          ...(fence === undefined
+            ? {}
+            : {
+                agentTriggerDeletionStartedAt: fence.startedAt,
+                agentTriggerDeletionAttemptId: fence.attemptId,
+              }),
+        },
+        { projection: { favorites: 1, tenantId: 1 } },
+      ).lean<Pick<IUser, 'favorites' | 'tenantId'>>();
+      if (deleted == null) {
         return { deletedCount: 0, message: 'No user found with that ID.' };
       }
       await invalidateAuthUserDocCache(userId);
-      return { deletedCount: result.deletedCount, message: 'User was deleted successfully.' };
+      await adjustAgentFavoriteCounts(mongoose.models.Agent, deleted.tenantId, {
+        before: favoritedAgentIds(deleted.favorites),
+        after: new Set(),
+      });
+      return { deletedCount: 1, message: 'User was deleted successfully.' };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       throw new Error('Error deleting user: ' + errorMessage);
@@ -1193,7 +1253,23 @@ export function createUserMethods(
       : null;
   }
 
+  async function getUserNames(ids: string[]): Promise<Map<string, string>> {
+    const valid = [...new Set(ids)].filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (valid.length === 0) return new Map();
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const users = await User.find({ _id: { $in: valid } }, { name: 1, username: 1 }).lean<
+      Array<Pick<IUser, '_id' | 'name' | 'username'>>
+    >();
+    const names = new Map<string, string>();
+    for (const user of users) {
+      const name = user.name || user.username;
+      if (name) names.set(String(user._id), name);
+    }
+    return names;
+  }
+
   return {
+    getUserNames,
     findScheduleOwner,
     findUser,
     findUsers,
@@ -1204,6 +1280,7 @@ export function createUserMethods(
     updateUser,
     awaitAuthUserDocEviction,
     consumeBackupCode,
+    updateProviderUser,
     claimSamlIdentity,
     updateTwoFactorEnrollment,
     acceptTerms,

@@ -94,6 +94,7 @@ export interface PaletteSourcesInput {
   setFilesLoading: Dispatch<SetStateAction<boolean>>;
   /** Catalog rows, including the fields only the show-all dialog reads. */
   entries: readonly PaletteEntryView[];
+  retrySkills?: () => void;
 }
 
 /** Data and dialogs the palette cannot load itself. */
@@ -109,6 +110,8 @@ export interface PaletteSources {
   fileInputRef: Ref<HTMLInputElement>;
   onFileChange(event: ChangeEvent<HTMLInputElement>): void;
   recentFiles: readonly TFile[];
+  filesLoading?: boolean;
+  retryFiles?: () => void;
   attachFile(file: TFile): void;
   /** The sections whose full list the host shows in a "Show all" dialog, drawn through
    *  `overlays`. A section outside it has no dialog to hand over to, so the palette lists it whole

@@ -3,7 +3,7 @@ import copy from 'copy-to-clipboard';
 import { useRecoilValue } from 'recoil';
 import { parseWakeupMessage } from '@librechat/chat';
 import { ContentTypes, SearchResultData } from 'librechat-data-provider';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { TMessage, StoredContentPart } from 'librechat-data-provider';
 import type { MarkdownVariant, RichTextMode } from '~/utils/richtext';
 import {
   SPAN_REGEX,
@@ -44,7 +44,7 @@ type ClipboardSource = Partial<Pick<TMessage, 'text' | 'content'>> & {
   richText?: RichTextMode;
 };
 
-function getPartText(part: TMessageContentParts): string {
+function getPartText(part: StoredContentPart): string {
   if (part?.type !== ContentTypes.TEXT) {
     return '';
   }

@@ -262,6 +262,27 @@ describe('contentToText', () => {
     expect(output.endsWith('After.')).toBe(true);
   });
 
+  it.each(['<!-- comment', '<![CDATA[text', '<?layout setting'])(
+    'returns no text when an opaque XML section is not closed (%s)',
+    (fragment) => {
+      expect(text(paragraph('Before') + fragment + grid(['a', 'b']))).toBe('');
+    },
+  );
+
+  it('keeps quoted delimiters and opaque sections from changing table structure', () => {
+    const first = '<text:p><![CDATA[<table:table> &amp;]]></text:p>';
+    const second = '<?layout <table:table-row>?>' + paragraph('second');
+    const body = table(row(cell(first, 'office:string-value="a > b"'), cell(second)));
+
+    expect(text(body)).toBe('<table:table> &amp;,second');
+  });
+
+  it('ignores a closing body marker in a comment and keeps the following table', () => {
+    const body = paragraph('Before') + '<!-- </office:body> -->' + grid(['a', 'b']);
+
+    expect(text(body)).toBe('Before\n\na,b');
+  });
+
   it('reads tables, rows and cells that are never closed', () => {
     const body =
       paragraph('a') +

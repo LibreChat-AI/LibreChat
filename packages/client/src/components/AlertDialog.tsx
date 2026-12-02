@@ -74,7 +74,7 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
         className={cn(
           /** The dialog surface is otherwise borderless: in high contrast it sits on
            *  a canvas of its own colour, so it needs a drawn edge. */
-          'bg-surface-dialog animate-in fade-in-90 slide-in-from-bottom-10 high-contrast:border high-contrast:border-solid high-contrast:border-border-medium sm:zoom-in-90 sm:slide-in-from-bottom-0 fixed z-50 grid w-full max-w-lg scale-100 gap-4 p-6 opacity-100 sm:rounded-lg md:w-full',
+          'bg-surface-dialog animate-in fade-in-90 slide-in-from-bottom-10 high-contrast:border high-contrast:border-solid high-contrast:border-border-medium sm:zoom-in-90 sm:slide-in-from-bottom-0 fixed z-50 grid w-full max-w-lg scale-100 gap-4 rounded-t-2xl p-6 opacity-100 max-sm:pb-[calc(--spacing(6)+env(safe-area-inset-bottom,0px))] sm:rounded-lg md:w-full',
           className,
         )}
         style={{ ...style, zIndex }}

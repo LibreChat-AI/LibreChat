@@ -309,6 +309,36 @@ export function buildAttachedWorkspaceBashSchema(
   };
 }
 
+export function workspaceTargetParameter(ids: string[]): {
+  type: 'string';
+  enum: string[];
+  description: string;
+} {
+  return {
+    type: 'string' as const,
+    enum: ids,
+    description:
+      'Attached workspace ID for this call. Omit to use the default workspace. Paths and cwd are relative to the selected workspace.',
+  };
+}
+
+export function resolveBashWorkspaceCapabilities(context: CodeExecutionContext): {
+  available: boolean;
+  defaultCanExecute: boolean;
+} {
+  const defaultCanExecute =
+    context.environmentType !== 'attached' ||
+    context.codeWorkspace?.operations.includes('execute_command') === true;
+  return {
+    defaultCanExecute,
+    available:
+      defaultCanExecute ||
+      context.additionalCodeWorkspaces?.some(({ operations }) =>
+        operations.includes('execute_command'),
+      ) === true,
+  };
+}
+
 /**
  * This definition is shared with agent metadata. LangChain's JSON Schema
  * dereferencer annotates schemas during validation, so each tool receives an
@@ -482,6 +512,8 @@ export function createAttachedWorkspaceBashTool({
   nativeSandbox = false,
   detachedCommands = false,
   onLaneGit,
+  defaultCanExecute = true,
+  additionalWorkspaces = [],
   fetchImpl,
 }: {
   baseUrl: string;
@@ -490,6 +522,8 @@ export function createAttachedWorkspaceBashTool({
   /** Receives the lane's branch and head when a finished command reports them, with the command's
    *  output. It is not awaited and must not throw: a failure here never changes the result. */
   onLaneGit?: (laneGit: WorkspaceLaneGit, output: string) => void;
+  additionalWorkspaces?: readonly NonNullable<CodeExecutionContext['codeWorkspace']>[];
+  defaultCanExecute?: boolean;
   workspaceInstanceId?: string;
   /** The worker runs each `.worktrees/<name>` in its own lane; a matching `cwd` is routed there. */
   linkedWorktrees?: boolean;
@@ -527,17 +561,29 @@ export function createAttachedWorkspaceBashTool({
   const schema = structuredClone(
     buildAttachedWorkspaceBashSchema(
       effectiveMaxTimeoutMs,
-      environment,
+      defaultCanExecute ? environment : undefined,
       linkedWorktrees,
       effectiveDefaultTimeoutMs,
     ),
   );
-  const actions = environment?.actions ?? [];
+  const targets = additionalWorkspaces.filter((workspace) =>
+    workspace.operations.includes('execute_command'),
+  );
+  if (targets.length) {
+    Object.assign(schema.properties ?? {}, {
+      workspace: workspaceTargetParameter([
+        ...(defaultCanExecute ? [workspaceId] : []),
+        ...targets.map((target) => target.workspaceId),
+      ]),
+    });
+  }
+  const actions = defaultCanExecute ? (environment?.actions ?? []) : [];
   const bashTool = tool(
     async (
       rawInput: {
         command?: string;
         environmentAction?: string;
+        workspace?: string;
         args?: string[];
         cwd?: string;
         timeoutMs?: number;
@@ -545,7 +591,24 @@ export function createAttachedWorkspaceBashTool({
       },
       config,
     ): Promise<[string, Record<string, never>]> => {
+      const target =
+        rawInput.workspace == null || rawInput.workspace === workspaceId
+          ? undefined
+          : targets.find((workspace) => workspace.workspaceId === rawInput.workspace);
+      if (rawInput.workspace != null && rawInput.workspace !== workspaceId && !target) {
+        throw new Error('The requested workspace is no longer attached or cannot run commands.');
+      }
+      if (!target && !defaultCanExecute) {
+        throw new Error('Choose an attached workspace that can run commands.');
+      }
       const action = rawInput.environmentAction;
+      if (target && action !== undefined) {
+        throw new Error('Environment actions require the default workspace.');
+      }
+      const targetId = target?.workspaceId ?? workspaceId;
+      const instance = target ? target.workspaceInstanceId : workspaceInstanceId;
+      const lanes = target ? target.linkedWorktrees === true : linkedWorktrees;
+      const detached = target ? target.detachedCommands === true : detachedCommands;
       if (action !== undefined) {
         if (
           !environment ||
@@ -575,7 +638,7 @@ export function createAttachedWorkspaceBashTool({
       const signal = config?.signal;
       const trace = {
         runId: config?.metadata?.run_id,
-        workspaceId,
+        workspaceId: targetId,
         signalPresent: signal != null,
       };
       const onAbort = (): void => {
@@ -588,12 +651,12 @@ export function createAttachedWorkspaceBashTool({
           baseURL: baseUrl,
           /** Passed as a supplier: a queued call outlives its minted token. */
           authHeaders,
-          linkedWorktrees,
+          linkedWorktrees: lanes,
           request: {
             protocolVersion: 1,
             operation: 'execute_command',
-            workspaceId,
-            ...(workspaceInstanceId ? { workspaceInstanceId } : {}),
+            workspaceId: targetId,
+            ...(instance ? { workspaceInstanceId: instance } : {}),
             command,
             ...(action && environment
               ? { environmentAction: { name: action, fingerprint: environment.fingerprint } }
@@ -601,9 +664,7 @@ export function createAttachedWorkspaceBashTool({
             ...(rawInput.cwd ? { cwd: rawInput.cwd } : {}),
             timeoutMs,
             maxOutputBytes: DEFAULT_OUTPUT_BYTES,
-            ...(detachedCommands === true && background && action === undefined
-              ? { detached: true }
-              : {}),
+            ...(detached && background && action === undefined ? { detached: true } : {}),
           },
           ...(admission?.durableRequests === true && rawInput.timeoutMs == null
             ? {
@@ -629,7 +690,7 @@ export function createAttachedWorkspaceBashTool({
           throw new Error('Attached workspace returned an unexpected command result.');
         }
         logger.debug('[BYOMCommand] transport completed', trace);
-        if (result.laneGit != null) {
+        if (target == null && result.laneGit != null) {
           onLaneGit?.(result.laneGit, `${result.stdout}\n${result.stderr}`);
         }
         let content = formatCommandResult(
@@ -641,7 +702,7 @@ export function createAttachedWorkspaceBashTool({
         if (action === undefined && /^\s*cd(?:\s|$)/.test(rawInput.command!)) {
           content +=
             '\n[directory hint: For future commands scoped to a workspace subdirectory, pass cwd instead of a leading cd.' +
-            (linkedWorktrees
+            (lanes
               ? ' A cd inside the script does not select a linked-worktree lane, so this call ran checkout-wide.'
               : '') +
             ' Keep cd for scripts that depend on shell state or need root access. This command was not rewritten; do not rerun it just to change cwd.]';

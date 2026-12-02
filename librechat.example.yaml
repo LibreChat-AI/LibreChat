@@ -25,10 +25,19 @@ cache: true
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;
 # omitting them preserves the corresponding environment settings.
+# Product event tracking uses YAML only and is off when omitted.
 # stackTraceLimit (1 to 1000) sets how many frames each error stack records; unset keeps
 # Node's default of 10, or --stack-trace-limit from NODE_OPTIONS.
 # telemetry:
 #   stackTraceLimit: 50
+#   productTracking:
+#     enabled: false # Requires a host-provided sink; without one, startup logs a warning. Off when omitted.
+#                    # Apply with a server restart and browser refresh.
+#     maxPendingDeliveries: 1000 # Unsettled server deliveries before new facts are dropped.
+#     session:
+#       shareAcrossTabs: true # Same browser profile, signed-in user, and tenant.
+#       idleTimeoutMs: 1800000 # 30 minutes without user activity.
+#       activityIntervalMs: 60000 # Timestamp checkpoints; no clicks or text are collected.
 #   rum:
 #     enabled: true
 #     sessionReplay:
@@ -47,12 +56,24 @@ cache: true
 # Chat Projects: the ceilings a single project may reach. Every field is optional and
 # defaults to the value shown, which is the behavior when the block is absent.
 projects:
-  # Reference files that may be attached to one project (maximum 500).
+  # Reference files that may be attached to one project (maximum 500). 0 turns project files off.
   maxFiles: 50
   # Characters of project instructions stored and sent as guidance (maximum 200000).
+  # 0 turns project instructions off: none can be saved, and stored ones never reach the model.
   maxInstructionsLength: 16000
   # Characters of the project description shown in the workspace and sidebar (maximum 10000).
+  # 0 turns project descriptions off.
   maxDescriptionLength: 1000
+  # Most projects one user may own (maximum 10000). Unset, there is no cap.
+  # maxProjectsPerUser: 20
+  # Project reference files, on top of fileConfig (which every upload already passes).
+  # files:
+  #   enabled: true            # false (or maxFiles: 0) turns project files off
+  #   fileSizeLimit: 10        # MB per file
+  #   totalSizeLimit: 50       # MB per project
+  #   supportedMimeTypes:      # regex patterns, as in fileConfig
+  #     - "^application/pdf$"
+  #     - "^text/.*$"
 
 # Tool-call previews: a long conversation's tool outputs, arguments and subagent transcripts
 # can run to megabytes, though their cards render collapsed. The web client asks for bounded
@@ -324,6 +345,13 @@ interface:
     create: true
     share: false
     public: false
+  # Chat Projects for the USER and ADMIN roles (other roles are set in the Admin Panel).
+  # `false` (or `use: false`) hides projects and refuses /api/projects; chats already filed
+  # under a project then run without its instructions and files. `create: false` keeps
+  # existing projects but refuses new ones. Default: use and create on.
+  projects:
+    use: true
+    create: true
   bookmarks: true
   multiConvo: true
   # Allow the artifacts pane to be moved into its own browser window
@@ -437,6 +465,15 @@ interface:
   #   - 'artifacts'
   #   - 'execute_code'
   #   - 'mcp'
+  # Agent events: who may subscribe an agent to events from a connected app, such as a
+  # review on a GitHub pull request. Off for every role by default. `use` lets a user see
+  # and delete their subscriptions, withdraw tool access and stop a conversation's watches;
+  # `create` lets them add and edit subscriptions and allow tools. The feature itself is
+  # turned on under endpoints.agents.events.
+  # Setup: see the Event Subscriptions page in the LibreChat documentation.
+  # agentEvents:
+  #   use: true
+  #   create: true
   # Remote Agents configuration
   # Controls user permissions for remote agents with external API support
   # remoteAgents:
@@ -451,6 +488,7 @@ interface:
   #   create: false
   #   share: true
   #   public: true # Allows users to toggle "share with everyone" for their links. Whether anonymous access is permitted is controlled by ALLOW_SHARED_LINKS_PUBLIC.
+  #   qrCode: false # Controls QR-code rendering and actions for conversation share links (default: true)
   #   snapshotFiles: true # Snapshot files referenced by a shared chat so viewers can preview/download them via the link. Enabled by default; the SHARED_LINKS_SNAPSHOT_FILES env var overrides this.
   # mcpServers:
   #   # Poll only while MCP controls are visible, in milliseconds (0 disables polling).
@@ -502,12 +540,25 @@ interface:
 #    language: "auto"    # "auto" or an ISO 639-1 language code (e.g. en)
 #    size: "normal"      # Options: "normal", "compact", "flexible", or "invisible"
 
+# Users can edit their display name in Account settings by default, with any login provider.
+# Set enabled to false to disable editing. Saved names survive later logins and disabling
+# editing. Other names continue syncing from their identity provider.
+# nameChange:
+#   enabled: false
+
 # Example Registration Object Structure (optional)
 # Changing the registered email address from Settings > Account.
 # Omitted, these fall back to ALLOW_EMAIL_CHANGE and a 15-minute link.
 # emailChange:
 #   enabled: true
 #   tokenTTLSeconds: 900
+
+# Two-factor credential lifetimes in seconds (positive integers).
+# twoFactor:
+#   setupTtlSeconds: 600
+#   acknowledgementTtlSeconds: 300
+#   finalizationTtlSeconds: 300
+#   loginChallengeTtlSeconds: 300
 
 # Passkey (WebAuthn) enrollment limits.
 # Omitted, perUserMax falls back to MAX_PASSKEYS_PER_USER, then 20.
@@ -565,6 +616,7 @@ registration:
 # connect-time guard only covers direct, non-proxied connections.
 # speech:
 #   tts:
+#     cacheMaxEntries: 50 # recordings retained per browser tab; 0 disables retention (32 MiB ceiling)
 #     maxInputChars: 20000 # longest text one request may synthesize (each 1,000 chars is a provider call)
 #     openai:
 #       url: ''
@@ -608,6 +660,7 @@ registration:
 #   ocrMs: 300000 # each OCR provider call
 #   actionsMs: 300000 # each action (OpenAPI tool) HTTP call
 #   moderationMs: 10000 # the OpenAI moderation check before a chat turn
+#   titleMs: 180000 # generating an Agent conversation title, which runs on its own after the reply
 #   imageFetchMs: 30000 # reading a stored image, by URL or from blob storage, to encode it for a provider
 #   fileFetchMs: 300000 # reading a stored document, audio or video file to encode it for a provider
 #   toolsMs: 60000 # each call a built-in tool makes to its API (weather, Wolfram, web search)
@@ -641,7 +694,8 @@ registration:
 #   # Minimum 3, so enable -> verify -> confirm can complete within one window.
 #   twoFactorManagement:
 #     requestsPerFiveMinutes: 7
-#   # Authenticated agent-event admission has its own API-key-principal bucket.
+#   # Authenticated agent-event admission has its own API-key-principal bucket. It does not
+#   # apply to the signed webhook of endpoints.agents.events, whose signature is its only gate.
 #   agentEvents:
 #     userMax: 40
 #     userWindowInMinutes: 1
@@ -1028,6 +1082,11 @@ endpoints:
   #         owner: deployment
   #         # Optionally expose only these bounded preferences to environment owners.
   #         configSchema:
+  #           workspaces:
+  #             # Allow explicit secondary workspaces on the same worker in a saved chat.
+  #             # Requires the environment decision protocol and conversation moves above.
+  #             # Update all API replicas before enabling. Omit to keep one root per worker.
+  #             allowAdditionalWorkspaces: true
   #           limits:
   #             # Maximum Bash execution budget the model may request per call.
   #             # Omit to preserve the historical 30-second limit. Hard cap: 300000.
@@ -1104,6 +1163,74 @@ endpoints:
   #     completionReceiptBatching: true
   #     # Allow owners to cooperatively cancel ordinary background tools, including BYOM Bash.
   #     ordinaryToolCancellation: false
+  #   # (optional) Agent events: signed deliveries from a GitHub App start agent runs, and an
+  #   # agent can follow a pull request from its conversation. Off unless `enabled` is true, and
+  #   # read from this file only. Setup: see the Event Subscriptions page in the LibreChat documentation.
+  #   # Turn it on only once every replica runs a version that knows event subscriptions. Users
+  #   # also need the interface.agentEvents permission above.
+  #   events:
+  #     enabled: true # default false
+  #     # The GitHub App registered for this deployment: one app, one webhook secret, one webhook
+  #     # URL (<DOMAIN_SERVER>/api/agents/events/in/github). Read access to pull requests, issues,
+  #     # checks and metadata receives events; a subscription that replies where the event came
+  #     # from also needs write access to issues and pull requests. Every credential is an environment
+  #     # variable reference like ${NAME}, never the value; anything else fails validation.
+  #     github:
+  #       appId: "${GITHUB_EVENTS_APP_ID}" # the app's ID or its client ID
+  #       # The PEM from the app's settings page, with its line breaks kept or written as \n.
+  #       privateKey: "${GITHUB_EVENTS_PRIVATE_KEY}"
+  #       webhookSecret: "${GITHUB_EVENTS_WEBHOOK_SECRET}"
+  #       # The app's OAuth client. Needed only to bind an installation to a tenant through the
+  #       # admin API; deliveries are verified and routed without it.
+  #       clientId: "${GITHUB_EVENTS_CLIENT_ID}"
+  #       clientSecret: "${GITHUB_EVENTS_CLIENT_SECRET}"
+  #       # GitHub Enterprise Server host or a *.ghe.com tenant; github.com when omitted.
+  #       # host: "github.example.com"
+  #       # Longest one request to GitHub may take, in seconds (1 to 60). Default 10.
+  #       # requestTimeoutSeconds: 10
+  #       # Seconds GitHub's answer on whether an account may write to a repository is reused
+  #       # (0 to 3600; 0 asks for every event). A collaborator removed meanwhile can still start
+  #       # runs until it lapses. Default 300.
+  #       # accessTtlSeconds: 300
+  #     # Largest webhook body accepted, in bytes (65536 to 26214400); a longer one is refused
+  #     # with 413. Default 1048576 (1 MiB).
+  #     # maxBodyBytes: 1048576
+  #     # Bounds on what one delivery becomes.
+  #     # limits:
+  #     #   excerpt: 2000 # characters of a review's or comment's text kept (16 to 65536)
+  #     #   fanout: 10    # most pull requests one finished check suite becomes events for (1 to 100)
+  #     # How a subscription's runs are bounded and kept.
+  #     # runs:
+  #     #   perHour: 20      # runs per clock hour when the owner set no cap (1 to 1000)
+  #     #   maxPerHour: 100  # the most any subscription may start; an owner's higher cap is held to it
+  #     #   failures: 5      # failed runs in a row before the subscription is turned off; 0 never (0 to 100)
+  #     #   staleMinutes: 30 # a run active this long with no live generation ends as interrupted (5 to 1440)
+  #     #   listed: 20       # most runs one request for a subscription's history may ask for (1 to 100)
+  #     # Conditions a subscription may set on the events it acts on.
+  #     # conditions:
+  #     #   maxRules: 20 # the most conditions one subscription may hold (1 to 50)
+  #     # How agents may follow a pull request from a conversation (the watch and unwatch tools).
+  #     # watch:
+  #     #   maxPerConversation: 5 # pull requests one conversation may follow at once (1 to 50)
+  #     #   ttlDays: 14           # days a watch lasts before it ends on its own (1 to 90)
+  #     # Gathers events about one pull request into a single turn. The window opens with the
+  #     # first event and is not extended; a turn answers at most eight events. Set a window only
+  #     # once every replica runs a version that knows it.
+  #     # window:
+  #     #   defaultMs: 0  # used when the owner set none; 0 starts a turn for every event (0 to 3600000)
+  #     #   maxMs: 300000 # the longest any subscription may use; 0 turns gathering off (0 to 3600000)
+  #     # Asks GitHub to send again the deliveries the webhook failed to take; GitHub never
+  #     # retries one on its own. Runs on one replica at a time, and only with Redis-backed
+  #     # streams or SCHEDULES_SINGLE_PROCESS=true.
+  #     # redeliver:
+  #     #   enabled: true       # on unless set to false
+  #     #   intervalMinutes: 15 # minutes between passes (5 to 1440)
+  #     #   lookbackHours: 72   # how old an event may be and still be asked for again (1 to 168)
+  #     #   maxPerPass: 100     # most deliveries asked for again in one pass (1 to 1000)
+  #     #   maxAttempts: 3      # most times one event is asked for again (1 to 10)
+  #     # Seconds a subscription's check that an MCP server is ready is reused (0 to 3600; 0
+  #     # checks on every delivery). Default 300.
+  #     # readyTtlSeconds: 300
   #   # (optional) Show a conversation's pull request in the chat header and the sidebar. It is on
   #   # as soon as the server has a GitHub token and a repository scope, with no switch needed:
   #   # the token is `token` below, else the first of GITHUB_PULL_REQUEST_TOKEN, GITHUB_TOKEN and
@@ -1618,6 +1745,23 @@ endpoints:
 #     turns: 2 # Keep the newest complete user/assistant turns outside the summary
 #     tokens: 2000 # Also preserve up to this many recent tokens
 
+# My Files trash retention, in days (default: 30, range: 1-3650).
+# An earlier staging or file retention deadline takes precedence. At the deadline
+# the file disappears from Trash and can no longer be restored. The daily sweep
+# removes provider objects up to 24 hours later and retries failed removals.
+# While a file is in Trash, LibreChat blocks access through its own routes and tools.
+# Previously issued provider URLs keep their provider-defined lifetime. External
+# vector stores retain their existing membership and may still return file content.
+# fileTrashRetentionDays: 30
+# Purge every 1 to 24 whole hours (default 24). Takes effect at startup.
+# fileTrashPurgeIntervalHours: 24
+# Recovery of abandoned purge claims (1 to 24 whole hours). Provider failures retry on the next sweep.
+# fileTrashPurgeLeaseHours: 24
+# Maximum concurrent database writes per trash or restore request (1-1000).
+# fileTrashWriteConcurrency: 4
+# Maximum files per trash or restore request (1-1000).
+# fileTrashBatchSize: 100
+
 # fileConfig:
 #   skills:
 #     # Bound parallel storage deletes after a failed archive import (default: 8).
@@ -1688,7 +1832,7 @@ endpoints:
 #   # Keenable (search provider; keyless by default, a key only lifts rate limits)
 #   keenableApiKey: '${KEENABLE_API_KEY}'
 #   # Content scrapers
-#   firecrawlApiKey: '${FIRECRAWL_API_KEY}'
+#   firecrawlApiKey: '${FIRECRAWL_API_KEY}'  # Required by Firecrawl's hosted API; leave it unset for a self-hosted firecrawlApiUrl without authentication
 #   firecrawlApiUrl: '${FIRECRAWL_API_URL}'
 #   # Outbound search and scrape requests are validated at connect time against
 #   # their resolved IP and blocked from reaching private, loopback, link-local,
@@ -1948,10 +2092,16 @@ endpoints:
 #         label: Anthropic API key
 #         regex: "sk-ant-[A-Za-z0-9_-]{20,}"
 
+# audit:
+#   failClosed: true # Override AUDIT_LOG_FAIL_CLOSED for audited routes. Omit to preserve route defaults.
+
 # ACL writes retry only conflicts on an individual document.
 # permissions:
 #   maxWriteAttempts: 3 # Integer 1-100, including the first attempt.
+#   roleRenameLeaseTtlMs: 60000 # Role rename reservation lifetime between renewals, in milliseconds (1000-600000).
 #   leaseTtlMs: 30000 # Integer 1000-600000. Sharing updates on deployments without transactions hold a per-resource lease this long between renewals.
+#   leasePollMs: 50 # Delay between attempts to acquire a contended lease (1-60000 ms).
+#   leaseIndexBuildWaitMs: 2000 # Lock index readiness deadline (1-60000 ms), bounded by the remaining acquisition time.
 #   leaseWaitMs: 3000 # Integer 0-60000. How long an update waits for a contended lease before answering 409.
 
 # Provider presets can be offered as handoff targets in the agent builder:

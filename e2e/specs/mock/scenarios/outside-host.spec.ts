@@ -76,15 +76,6 @@ const restyles = (difference: Difference, properties: string[]): boolean =>
 /** What the package cannot draw today. Delete an entry when the change it names lands. */
 const GAPS: Gap[] = [
   {
-    id: 'message-icon',
-    why: "The author line's icon is the messages host slot `renderMessageIcon`, which draws nothing by default. Closed by a default icon from the endpoint and model.",
-    matches: (difference) =>
-      difference.row === 1 &&
-      difference.part === 'header' &&
-      difference.key === 'icon' &&
-      difference.kind === 'missing',
-  },
-  {
     id: 'run-code',
     why: 'A code block runs code only through the parts host slot `renderCodeBlock`. LibreChat supplies the run button and its output; without it the block copies and downloads. A capability of the host, listed so the check notices if the default changes.',
     matches: elements('prose', {
@@ -98,15 +89,9 @@ const GAPS: Gap[] = [
     }),
   },
   {
-    id: 'parallel-column-header',
-    why: "Agents that ran side by side get a column header (the agent's name and a branch button) only from the `renderColumnHeader` slot. Closed by a default header in the package.",
-    matches: elements('parallel', {
-      missing: [
-        'span:agent_lane_one',
-        'span:agent_lane_two',
-        'button:Create branch from this response',
-      ],
-    }),
+    id: 'column-branch',
+    why: "The header of a column where agents ran side by side offers a branch from that agent's reply only through the `useColumnBranch` slot, which LibreChat backs with its server. A page with no server has no branch to offer, so its header has the agent's icon, name and time and no button. A capability of the host, listed so the check notices if the default changes.",
+    matches: elements('parallel', { missing: ['button:Create branch from this response'] }),
   },
   {
     id: 'subagent-panel',
@@ -122,6 +107,17 @@ const GAPS: Gap[] = [
           ? before === '1' && after === '0.8'
           : before === 'rgb(33, 33, 33)' && after === 'rgb(0, 0, 0)',
       ),
+  },
+  {
+    id: 'wakeup-panel',
+    why: 'A subagent\'s wake-up card offers "View activity" only inside a `ChatSurfaceProvider`, which opens the activity panel the subagents host loads. A page with no server has neither, so its card shows the report without the button. A capability of the host, listed so the check notices if the default changes.',
+    matches: (difference) =>
+      difference.fixture === 'wakeup' &&
+      difference.opened &&
+      difference.row === 4 &&
+      difference.part === 'body' &&
+      difference.kind === 'missing' &&
+      difference.key === 'button:View activity',
   },
 ];
 

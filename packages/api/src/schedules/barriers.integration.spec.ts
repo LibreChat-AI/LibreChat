@@ -45,6 +45,7 @@ import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createRunGrantService } from '~/agents/authority/service';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCP_APPS_CAPABILITY_PROFILE } from '~/mcp/capabilities';
+import { actingPrincipal } from '~/agents/authority/principal';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -1048,6 +1049,8 @@ it.each(['root', 'child'])(
           resourceUrl: server.url,
         }),
       );
+      // Both are placed for the schedule's authenticated owner, as the run host places them.
+      const principal = actingPrincipal({ id: f.identity.ownerId, tenantId: f.identity.tenantId });
       attachScheduledMCPBearer(
         context,
         f.identity,
@@ -1056,6 +1059,9 @@ it.each(['root', 'child'])(
           resolveEnrollment,
           resolveBearer: bearer,
         }),
+        'invoke',
+        undefined,
+        { principal },
       );
       await createRunGrantExecution({
         storage: f.storage,
@@ -1069,7 +1075,7 @@ it.each(['root', 'child'])(
             },
           },
         }),
-      }).attach(context, f.identity, 'invoke', true);
+      }).attach(context, f.identity, 'invoke', true, { principal });
       server.issuedTokens.add('policy-only');
       server.tokenIssueTimes.set('policy-only', Date.now());
       const persist = f.service.engineDeps.methods.recordMCPToolAuthFailure;
@@ -2144,7 +2150,11 @@ describe.each(['authority', 'provider'] as const)('%s observation', (source) => 
           }),
           'invoke',
           undefined,
-          { onFailure: record },
+          {
+            onFailure: record,
+            // Placed for the schedule's authenticated owner, as preparing its request does.
+            principal: actingPrincipal({ id: f.identity.ownerId, tenantId: f.identity.tenantId }),
+          },
         );
         server.issuedTokens.add('observed-only');
         server.tokenIssueTimes.set('observed-only', Date.now());

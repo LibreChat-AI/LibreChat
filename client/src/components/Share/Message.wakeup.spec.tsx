@@ -11,6 +11,8 @@ import { ShareContext } from '~/Providers/ShareContext';
 import '~/Providers/MessagesHostContext';
 import MessagesView from './MessagesView';
 import '~/Providers/MessagePartsHostContext';
+/** The wake-up card draws its result with the parts host's markdown, which these register. */
+import '~/components/Chat/Messages/Content/Parts/renderers';
 import '~/Providers/MessagesHostContext';
 
 jest.mock('librechat-data-provider', () => {
@@ -122,14 +124,12 @@ it.each([false, true])(
     expect(screen.getByRole('img', { hidden: true })).toHaveAttribute('src', '/historical.png');
     expect(screen.getByTestId('message-body')).toHaveClass('border', 'border-border-medium');
     expect(screen.queryByText(text)).not.toBeInTheDocument();
-    const toggle = screen.getByRole('button', { name: 'com_ui_wakeup_subagent_completed' });
+    const toggle = screen.getByRole('button', { name: 'Task completed' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('Shared durable result.')).toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'com_ui_wakeup_view_activity' }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View activity' })).not.toBeInTheDocument();
     expect(dataService.getAIEndpoints).not.toHaveBeenCalled();
     expect(queryClient.isFetching()).toBe(0);
   },
@@ -140,8 +140,7 @@ it.each(['error', 'cancelled'])('renders a public subagent %s outcome', (status)
   expect(screen.getByRole('heading', { name: 'reviewer' })).toBeInTheDocument();
   expect(
     screen.getByRole('button', {
-      name:
-        status === 'error' ? 'com_ui_wakeup_subagent_errored' : 'com_ui_wakeup_subagent_cancelled',
+      name: status === 'error' ? 'Task failed' : 'Task cancelled',
     }),
   ).toBeInTheDocument();
 });
@@ -161,7 +160,7 @@ it('renders background-tool wake-ups as system task cards', () => {
   renderShared(text);
   expect(screen.getByRole('heading', { name: 'com_ui_system_event' })).toBeInTheDocument();
   expect(screen.queryByText(text)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wakeup_task_finished' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Background task finished' }));
   expect(screen.getByText('Tool result.')).toBeInTheDocument();
 });
 

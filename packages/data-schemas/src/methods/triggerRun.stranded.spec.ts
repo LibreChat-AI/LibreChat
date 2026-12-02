@@ -30,12 +30,6 @@ beforeAll(async () => {
   createModels(mongoose);
   ScheduleRun = mongoose.models.ScheduleRun as Model<IScheduleRunDocument>;
   await ScheduleRun.init();
-  // As the release that drops the two legacy indexes leaves the collection, so a
-  // subscription's rows can be written.
-  for (const name of ['scheduleId_1_scheduledFor_1', 'scheduleId_1']) {
-    const names = new Set((await ScheduleRun.collection.indexes()).map((index) => index.name));
-    if (names.has(name)) await ScheduleRun.collection.dropIndex(name);
-  }
 }, DB_SETUP_TIMEOUT_MS);
 
 afterAll(async () => {

@@ -3,7 +3,12 @@ import { useSetAtom } from 'jotai';
 import { ChevronRight, Users } from 'lucide-react';
 import { ContentTypes } from 'librechat-data-provider';
 import { Button, Shimmer, cn } from '@librechat/client';
-import type { PartMetadata, TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type {
+  StoredContentPart,
+  PartMetadata,
+  TAttachment,
+  TMessageContentParts,
+} from 'librechat-data-provider';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import type { SubagentContentPreview } from '../../react/subagents/state';
 import type { ToolCallChrome } from '../../react/host';
@@ -35,6 +40,7 @@ import { useMessageContext } from '../../react/message';
 import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
 import { NestedContentContext } from '../nested';
+import { AttachmentGroup } from './Attachment';
 import { FOLD_GLYPH_CLASS } from './rows';
 import PendingFace from './PendingFace';
 
@@ -395,6 +401,7 @@ export default function SubagentCall({
 
   useEffect(() => {
     setSelectedSubagent((current) =>
+      current?.sessionPart == null &&
       current?.host === panelSelection.host &&
       current.shareId === panelSelection.shareId &&
       current.parentConversationId === parentConversationId &&
@@ -543,9 +550,14 @@ export default function SubagentCall({
         ) : null}
       </div>
 
-      {!hideAttachments && attachments != null && attachments.length > 0
-        ? renderAttachments(attachments)
-        : null}
+      {!hideAttachments &&
+        attachments != null &&
+        attachments.length > 0 &&
+        (renderAttachments ? (
+          renderAttachments(attachments)
+        ) : (
+          <AttachmentGroup attachments={attachments} />
+        ))}
     </>
   );
 }
@@ -620,7 +632,7 @@ function DetachedPreview({ threadId, taskId }: { threadId: string; taskId: strin
   );
 }
 
-type PreviewRow = { part: TMessageContentParts; index: number };
+type PreviewRow = { part: StoredContentPart; index: number };
 
 /**
  * A child's row at the pace the card redraws it. Short text passes straight through, so the
@@ -670,7 +682,7 @@ function SubagentPreview({
   part,
   messageId,
 }: {
-  part: TMessageContentParts;
+  part: StoredContentPart;
   messageId: string;
 }): ReactNode {
   const host = useMessagePartsHost();

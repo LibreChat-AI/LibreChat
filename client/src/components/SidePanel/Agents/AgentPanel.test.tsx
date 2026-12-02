@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryObserver, QueryClientProvider } from '@tanstack/react-query';
@@ -51,6 +52,7 @@ let mockHasPermission = true;
 let mockPermissionBits: number | undefined;
 let mockRolePermissions: Record<string, boolean> = {};
 let mockChannelsProps: unknown;
+let mockAutomationsProps: unknown;
 let mockPersonalApprovalModesEnabled = true;
 type AgentConfigFixture = Pick<TAgentsEndpoint, 'allowedProviders'> & {
   channels?: Pick<NonNullable<TAgentsEndpoint['channels']>, 'enabled'>;
@@ -160,6 +162,7 @@ jest.mock('~/hooks', () => ({
   useHasAccess: ({ permissionType }: { permissionType: string }) =>
     mockRolePermissions[permissionType] !== false,
   useAuthContext: () => ({ user: { id: 'user-123', role: mockUserRole } }),
+  useClockFormat: () => true,
 }));
 
 jest.mock('~/hooks/useResourcePermissions', () => ({
@@ -205,6 +208,14 @@ jest.mock('./AgentPanelSkeleton', () => ({
 jest.mock('./Advanced/AdvancedPanel', () => ({
   __esModule: true,
   default: () => <div>{`Advanced Panel`}</div>,
+}));
+
+jest.mock('./Automations', () => ({
+  __esModule: true,
+  default: (props: unknown) => {
+    mockAutomationsProps = props;
+    return <div data-testid="agent-automations" />;
+  },
 }));
 
 jest.mock('./Channels', () => ({
@@ -320,8 +331,11 @@ const createWrapper = () => {
     },
   });
 
+  // The panel renders inside the app's router: its Events section links to Automations.
   return ({ children }: { children: React.ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </MemoryRouter>
   );
 };
 
@@ -970,6 +984,34 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
           status: undefined,
         });
       });
+    });
+
+    it('holds the agent’s schedules and events in one Automations section', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      // A viewer of the agent gets the section drawn on its own, outside the editor.
+      mockAgentQuery(mockUseGetAgentByIdQuery, { author: 'other-user' });
+      mockPermissionBits = PermissionBits.VIEW;
+      mockRolePermissions = { [PermissionTypes.AGENT_EVENTS]: false };
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        startupConfig: { interface: { schedules: true } },
+      } as typeof mockAgentPanelContext;
+      render(<AgentPanel />, { wrapper: createWrapper() });
+      expect(await screen.findByTestId('agent-automations')).toBeInTheDocument();
+      expect(mockAutomationsProps).toMatchObject({
+        agentId: 'agent-123',
+        canSchedules: true,
+        canEvents: false,
+      });
+    });
+
+    it('shows no Automations section where neither schedules nor events can be used', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockRolePermissions = { [PermissionTypes.AGENT_EVENTS]: false };
+      render(<AgentPanel />, { wrapper: createWrapper() });
+      await screen.findByTestId('save-agent-button').catch(() => undefined);
+      expect(screen.queryByTestId('agent-automations')).not.toBeInTheDocument();
     });
 
     describe('agent creation', () => {

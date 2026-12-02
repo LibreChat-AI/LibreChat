@@ -46,6 +46,30 @@ describe('DropdownPopup', () => {
     unmount();
     document.body.style.pointerEvents = '';
   });
+  it('exposes section labels as group names and leaves them out of the menu item order', async () => {
+    const pick = jest.fn();
+    const user = userEvent.setup();
+    render(
+      <DropdownPopup
+        menuId="grouped"
+        isOpen={true}
+        setIsOpen={jest.fn()}
+        trigger={<Ariakit.MenuButton>Filters</Ariakit.MenuButton>}
+        items={[
+          { label: 'Stored in', groupItems: [{ label: 'LibreChat server', onClick: pick }] },
+          { label: 'Unavailable', groupItems: [{ label: 'Hidden', show: false }] },
+          { label: 'Used for', groupItems: [{ label: 'Attachment' }] },
+        ]}
+      />,
+    );
+    expect(await screen.findByRole('group', { name: 'Stored in' })).toBeVisible();
+    expect(screen.queryByRole('group', { name: 'Unavailable' })).toBeNull();
+    expect(screen.getByRole('group', { name: 'Used for' })).toBeVisible();
+    expect(screen.queryByRole('menuitem', { name: 'Stored in' })).toBeNull();
+    await click(user, screen.getByRole('menuitem', { name: 'LibreChat server' }));
+    expect(pick).toHaveBeenCalledTimes(1);
+  });
+
   describe('submenu', () => {
     /** Keyboard, not pointer: jsdom has no layout, so Ariakit's hover tracking between a trigger
      *  and its submenu is meaningless here, while Enter takes the same click path as a pointer pick. */
