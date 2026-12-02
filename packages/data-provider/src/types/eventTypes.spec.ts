@@ -17,6 +17,7 @@ describe('agent event types', () => {
       'github.pull_request.closed',
       'github.issues.opened',
       'github.issues.reopened',
+      'github.issues.commented',
       'webhook.received',
       'linear.issue.create',
       'linear.issue.update',

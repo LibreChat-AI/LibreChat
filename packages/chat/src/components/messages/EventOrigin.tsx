@@ -22,6 +22,7 @@ const LABELS: Readonly<Record<string, string>> = {
   'github.pull_request.closed': 'com_ui_events_origin_closed',
   'github.issues.opened': 'com_ui_events_origin_issue_opened',
   'github.issues.reopened': 'com_ui_events_origin_issue_reopened',
+  'github.issues.commented': 'com_ui_events_origin_comment',
 };
 
 type EventMessage = Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'> &

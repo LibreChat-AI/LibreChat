@@ -1283,7 +1283,10 @@ describe('createBlockRetiredSetupToken', () => {
   it('reads only the fields the cutoff needs', async () => {
     await run({ user: { id: 'user-1' }, twoFactorSetupIssuedAt: resetSecond });
 
-    expect(getUserById).toHaveBeenCalledWith('user-1', 'twoFactorEnrolledAt credentialsChangedAt');
+    expect(getUserById).toHaveBeenCalledWith(
+      'user-1',
+      'twoFactorEnrolledAt credentialsChangedAt +twoFactorSetupCancelledAt',
+    );
   });
 
   it('refuses when the named account no longer exists', async () => {

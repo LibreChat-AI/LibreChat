@@ -1600,7 +1600,7 @@ describe('a schedule its owner never authorized', () => {
     expect(String(failure)).not.toContain('PRIVATE');
   });
 
-  it('asks once per run, and not at all for a run that calls no MCP tool', async () => {
+  it('rechecks each call across the cutoff and leaves unused runs alone', async () => {
     const f = await unauthorized();
     f.setDeadline(1001);
     const context = createMCPRequestContext();
@@ -1618,11 +1618,9 @@ describe('a schedule its owner never authorized', () => {
         toolName: 'query',
         loadTools: async () => ({ tools: [readTool], complete: true }),
       });
-    await use();
-    const reads = f.findUser.mock.calls.length;
-    expect(reads).toBeGreaterThan(0);
-    await use();
-    expect(f.findUser).toHaveBeenCalledTimes(reads);
+    await expect(use()).resolves.toBeUndefined();
+    jest.mocked(Date.now).mockReturnValue(1001);
+    await expect(use()).rejects.toMatchObject(missing);
   });
 
   it('does not treat a failed lookup as permission, and looks again on the next call', async () => {

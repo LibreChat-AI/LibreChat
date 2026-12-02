@@ -164,6 +164,7 @@ export const EVENT_FIELDS: Readonly<Record<AgentEventType, readonly EventField[]
   // An issue is opened or reopened: its author's own words are its body.
   'github.issues.opened': [...GITHUB, BODY, ASSOCIATION],
   'github.issues.reopened': [...GITHUB, BODY, ASSOCIATION],
+  'github.issues.commented': [...GITHUB, BODY, ASSOCIATION],
   // A sender's own name for its event is chosen by whoever holds the source's secret, which is
   // the trust a webhook source rests on. Its body is whatever it posted.
   [WEBHOOK_EVENT_TYPE]: [
