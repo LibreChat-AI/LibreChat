@@ -2292,7 +2292,9 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     showRetry();
     fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
 
-    act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+    act(() => {
+      void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+    });
     await settle();
     expect(mockLoginMutate).not.toHaveBeenCalled();
 
