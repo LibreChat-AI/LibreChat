@@ -6,6 +6,7 @@ import type { createChannelIdentityService, ChannelLinkPrincipal } from './ident
 import type { ChannelServiceGuard } from './types';
 
 export interface ChannelIdentityHttpDependencies {
+  personal?: ReturnType<typeof import('./discord/personal').createDiscordPersonalLinks>;
   discord?: ReturnType<typeof import('./discord/browser').createDiscordBrowserConsent>;
   identity: ReturnType<typeof createChannelIdentityService>;
   guard: ChannelServiceGuard;
@@ -146,10 +147,27 @@ export function createChannelIdentityHandlers(
       res.json(await deps.identity.accept(principal, parsed.data.ticket, parsed.data.revision));
     }),
     list: browser(async (_req, res, principal) => {
-      res.json(await deps.identity.list(principal));
+      const [slack, discord] = await Promise.all([
+        deps.identity.list(principal),
+        deps.personal?.list(principal.userId),
+      ]);
+      res.json([...slack, ...(discord ?? [])]);
     }),
     revoke: browser(async (req, res, principal) => {
       const parsed = revisionBody.safeParse(req.body);
+      if (
+        typeof req.params.linkId === 'string' &&
+        req.params.linkId.startsWith('discord.') &&
+        parsed.success
+      ) {
+        const result = await deps.personal?.revoke(
+          principal.userId,
+          req.params.linkId,
+          parsed.data.revision,
+        );
+        res.json(result ?? { ok: false, error: { code: 'changed' } });
+        return;
+      }
       const linkId = revision.safeParse(req.params.linkId);
       if (!parsed.success || !linkId.success) {
         res.status(400).json({ ok: false, error: { code: 'changed' } });

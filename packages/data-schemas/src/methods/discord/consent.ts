@@ -32,6 +32,19 @@ export interface DiscordConsentDestination {
   bindingRevision: string;
   registrationGeneration: string;
 }
+type PersonalConsent = Pick<
+  ConsentRecord,
+  | 'linkId'
+  | 'revision'
+  | 'state'
+  | 'expiresAt'
+  | 'applicationId'
+  | 'guildId'
+  | 'installationId'
+  | 'channelId'
+  | 'actorId'
+  | 'bindingRevision'
+>;
 interface Worker {
   eventId: string;
   leaseUntil: Date;
@@ -375,6 +388,15 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         readServerTime(db),
       ]);
       return confirmed && confirmed.expiresAt > finalNow ? confirmed : null;
+    },
+    async personal(userId: string): Promise<PersonalConsent[]> {
+      return model
+        .find({ ...scope(), userId, state: { $in: ['accepted', 'active', 'revoked'] } })
+        .select(
+          'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision -_id',
+        )
+        .read('primary')
+        .lean();
     },
     async revoke(userId: string, linkId: string, revision: string): Promise<boolean> {
       const result = await model.updateOne(
