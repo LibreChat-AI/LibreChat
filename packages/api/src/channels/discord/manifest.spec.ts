@@ -152,3 +152,32 @@ it('adds ask to the prior manifest and keeps both owned command IDs', () => {
     { name: 'public', type: 5 },
   ]);
 });
+
+it('matches provider option order and explicit default flags without adopting modified options', () => {
+  const desiredAsk = desired('ask');
+  const ask = {
+    ...desiredAsk,
+    application_id: '123',
+    id: '102',
+    options: [
+      { description: 'What would you like to ask?', name: 'prompt', required: true, type: 3 },
+      {
+        autocomplete: false,
+        required: false,
+        type: 5,
+        name: 'public',
+        description: 'Show the answer in this channel',
+      },
+    ],
+  };
+  expect(planCommand('ask', '123', [ask], initial, 10)).toMatchObject({ action: 'adopt' });
+  expect(
+    planCommand(
+      'ask',
+      '123',
+      [{ ...ask, options: [{ ...ask.options[0], choices: [] }] }],
+      initial,
+      10,
+    ),
+  ).toEqual({ action: 'conflict' });
+});

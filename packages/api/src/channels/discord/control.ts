@@ -4,7 +4,9 @@ import { verify, createHash, createPublicKey } from 'node:crypto';
 import type { DiscordApplicationAuthority } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
+import type { DiscordAskInput } from './ask';
 import { acceptsChannelServiceToken } from '../service';
+import { parseDiscordAskOptions } from './ask';
 
 type DiscordIngressPolicy = DiscordChannelConfig['ingress'];
 export interface DiscordInteraction {
@@ -14,11 +16,19 @@ export interface DiscordInteraction {
   channelId: string;
   actorId: string;
   token: string;
-  command: 'link' | 'status' | 'confirm';
+  command: 'link' | 'status' | 'confirm' | 'ask';
+  ask?: DiscordAskInput;
+  attachmentLimit?: number;
   reference?: string;
   commandId?: string;
 }
-export type DiscordAdmission = 'accepted' | 'duplicate' | 'capacity' | 'conflict' | 'unavailable';
+export type DiscordAdmission =
+  | 'accepted'
+  | 'duplicate'
+  | 'capacity'
+  | 'conflict'
+  | 'unavailable'
+  | { state: 'accepted' | 'duplicate'; publicReply: true };
 
 const signed = z.object({
   application_id: channelSnowflakeSchema,
@@ -26,6 +36,7 @@ const signed = z.object({
 });
 const interaction = signed.extend({
   id: channelSnowflakeSchema,
+  attachment_size_limit: z.number().int().nonnegative().optional(),
   guild_id: channelSnowflakeSchema,
   channel_id: channelSnowflakeSchema,
   token: z.string().min(1).max(2048),
@@ -33,7 +44,17 @@ const interaction = signed.extend({
   data: z.object({
     id: channelSnowflakeSchema.optional(),
     type: z.number().optional(),
-    name: z.enum(['link', 'status']).optional(),
+    name: z.enum(['link', 'status', 'ask']).optional(),
+    options: z
+      .array(
+        z.object({
+          name: z.string(),
+          type: z.number().int(),
+          value: z.union([z.string(), z.boolean()]),
+        }),
+      )
+      .max(2)
+      .optional(),
     component_type: z.number().optional(),
     custom_id: z.string().max(100).optional(),
   }),
@@ -193,6 +214,8 @@ export function createDiscordControl(deps: {
           res.sendStatus(400);
           return;
         }
+        const ask = command === 'ask' ? parseDiscordAskOptions(value.data.options ?? []) : null;
+        if (command === 'ask' && !ask) return void res.sendStatus(400);
         const result = await deps.submit(
           {
             applicationId: appId.data,
@@ -202,19 +225,21 @@ export function createDiscordControl(deps: {
             actorId: value.member.user.id,
             token: value.token,
             command,
+            ...(ask ? { ask, attachmentLimit: value.attachment_size_limit } : {}),
             ...(value.type === 2 ? { commandId: value.data.id } : {}),
             ...(command === 'confirm' ? { reference: value.data.custom_id } : {}),
           },
           security,
           createHash('sha256').update(raw).digest('hex'),
         );
-        if (result !== 'accepted' && result !== 'duplicate') {
+        const state = typeof result === 'object' ? result.state : result;
+        if (state !== 'accepted' && state !== 'duplicate') {
           const statuses = { capacity: 429, conflict: 409, unavailable: 503 } as const;
-          res.sendStatus(statuses[result]);
+          res.sendStatus(statuses[state]);
           return;
         }
-        if (result === 'accepted') res.set('X-Discord-Admission', value.id);
-        res.json({ type: 5, data: { flags: 64 } });
+        if (state === 'accepted') res.set('X-Discord-Admission', value.id);
+        res.json({ type: 5, data: { flags: typeof result === 'object' && ask?.public ? 0 : 64 } });
       } catch {
         res.sendStatus(503);
       }
