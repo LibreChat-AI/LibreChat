@@ -53,6 +53,7 @@ function build(rules?: number, tokens?: TokenUpkeep): express.Express {
     grants: () => ({ view }) as unknown as RunGrantService<SubscriptionIdentity>,
     ...(rules != null && { bounds: async () => ({ listed: 20, rules }) }),
     usable,
+    visible: async (ids) => new Set(ids),
     ...(tokens && { tokens }),
   });
   const server = express();
