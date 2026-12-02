@@ -837,4 +837,10 @@ export const getAllEffectivePermissions = (resourceType: ResourceType) =>
 export const graphToken = (scopes: string) =>
   `${BASE_URL}/api/auth/graph-token?scopes=${encodeURIComponent(scopes)}`;
 
+export const adminUsageSummary = (params?: {
+  startDate?: string;
+  endDate?: string;
+  limit?: number;
+  offset?: number;
+}) => `${BASE_URL}/api/admin/usage${buildQuery(params ?? {})}`;
 export const resetToolApprovalGrants = (): string => `${BASE_URL}/api/agents/tools/approvals/reset`;

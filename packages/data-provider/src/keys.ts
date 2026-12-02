@@ -103,6 +103,8 @@ export enum QueryKeys {
   mcpServer = 'mcpServer',
   /* Active Jobs */
   activeJobs = 'activeJobs',
+  /* Admin — usage/cost reporting */
+  adminUsageSummary = 'adminUsageSummary',
   /** A running chat's sidebar row, for chats no loaded conversation list holds. */
   runningConversation = 'runningConversation',
   /* Agent API Keys */
