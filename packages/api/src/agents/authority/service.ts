@@ -22,6 +22,8 @@ export interface RunGrantLimits {
   maxLifetimeHours: number;
   /** From then on a schedule with no grant can no longer use MCP tools. */
   requireAfterMs?: number;
+  /** A call governed by an operator declaration must use a resource-bound grant. */
+  declaredServers?: readonly string[];
 }
 
 /**
@@ -922,6 +924,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       if (options.signal?.aborted) return { state: 'cancelled' };
       if (!limits.enabled) return denial('provider_missing');
       if (!allowed || !mcp) return denial('rbac_denied');
+      if (limits.declaredServers?.includes(request.serverName)) return denial('binding_mismatch');
       const enrollment = snapshot?.enrollment;
       if (!enrollment || snapshot!.compatible === false) return denial('consent_missing');
       const lifetime = grantLifetime(enrollment);

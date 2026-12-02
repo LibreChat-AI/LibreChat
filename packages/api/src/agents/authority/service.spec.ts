@@ -82,11 +82,12 @@ function setup() {
     ),
     ...jestPins(pinStorage(() => snapshot.enrollment)),
   };
+  const declaredServers: string[] = [];
   const service = createRunGrantService({
     storage,
     canUse: async () => allowed,
     canPause: async () => pausable,
-    getLimits: async () => ({ enabled: true, maxLifetimeHours: 24 }),
+    getLimits: async () => ({ enabled: true, maxLifetimeHours: 24, declaredServers }),
     resolveEnrollment: async () => targets,
     resolveTools: async () => others,
     resolveServers: async () => used ?? targets.map((item) => item.resource.serverName),
@@ -109,6 +110,7 @@ function setup() {
   };
   return {
     service,
+    declaredServers,
     storage,
     snapshot,
     enroll,
@@ -786,6 +788,7 @@ describe('a grant of the whole agent', () => {
       s.service.authority.standing(
         {
           identity,
+          serverName: 'notes',
           revision: s.snapshot.enrollment!.revision,
           stage: 'invoke' as const,
           ...over,
@@ -794,6 +797,9 @@ describe('a grant of the whole agent', () => {
       );
     const refused = (reason: string) => ({ state: 'denied', failure: { reason } });
     expect(await standing()).toEqual({ state: 'authorized' });
+    s.declaredServers.push('notes');
+    expect(await standing()).toMatchObject(refused('binding_mismatch'));
+    s.declaredServers.pop();
     // Another grant than the one the run started under, or the schedule as it was.
     expect(await standing({ revision: 'earlier' })).toMatchObject(refused('binding_mismatch'));
     s.snapshot.configRevision = 1;
@@ -814,7 +820,12 @@ describe('a grant of the whole agent', () => {
     await listed.enroll();
     expect(
       await listed.service.authority.standing(
-        { identity, revision: listed.snapshot.enrollment!.revision, stage: 'invoke' },
+        {
+          identity,
+          serverName: 'notes',
+          revision: listed.snapshot.enrollment!.revision,
+          stage: 'invoke',
+        },
         {},
       ),
     ).toMatchObject(refused('tool_policy_denied'));
@@ -831,6 +842,7 @@ describe('a grant of the whole agent', () => {
       s.service.authority.standing(
         {
           identity,
+          serverName: 'notes',
           revision: s.snapshot.enrollment!.revision,
           stage: 'invoke' as const,
           listed: { agentId, keys },
@@ -839,6 +851,9 @@ describe('a grant of the whole agent', () => {
         {},
       );
     const refused = (reason: string) => ({ state: 'denied', failure: { reason } });
+    s.declaredServers.push('notes');
+    expect(await standing('root', ['lookup_mcp_notes'])).toMatchObject(refused('binding_mismatch'));
+    s.declaredServers.pop();
     // Any of the keys the tool could be listed under.
     expect(await standing('root', ['lookup_mcp_Notes', 'lookup_mcp_notes'])).toEqual({
       state: 'authorized',
@@ -877,7 +892,12 @@ describe('a grant of the whole agent', () => {
     });
     const standing = () =>
       service.authority.standing(
-        { identity, revision: s.snapshot.enrollment!.revision, stage: 'invoke' },
+        {
+          identity,
+          serverName: 'notes',
+          revision: s.snapshot.enrollment!.revision,
+          stage: 'invoke',
+        },
         {},
       );
     expect(await standing()).toEqual({ state: 'authorized' });
