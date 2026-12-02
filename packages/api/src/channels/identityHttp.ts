@@ -45,7 +45,12 @@ export function createChannelIdentityHandlers(
 ): ChannelIdentityHandlers {
   const browser =
     (
-      handler: (req: Request, res: Response, principal: ChannelLinkPrincipal) => Promise<void>,
+      handler: (
+        req: Request,
+        res: Response,
+        principal: ChannelLinkPrincipal,
+        name: string,
+      ) => Promise<void>,
     ): RequestHandler =>
     async (req, res) => {
       res.set('Cache-Control', 'no-store');
@@ -74,7 +79,7 @@ export function createChannelIdentityHandlers(
         [...name].every((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127);
       const accountLabel = safeName ? name.slice(0, 200) : 'Linked account';
       try {
-        await handler(req, res, { userId: user.id, tenantId, accountLabel });
+        await handler(req, res, { userId: user.id, tenantId, accountLabel }, name);
       } catch {
         res.status(503).json({ ok: false, error: { code: 'unavailable' } });
       }
@@ -107,14 +112,13 @@ export function createChannelIdentityHandlers(
       });
     });
   return {
-    preview: browser(async (req, res, principal) => {
+    preview: browser(async (req, res, principal, name) => {
       const parsed = previewBody.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, error: { code: 'invalid_ticket' } });
         return;
       }
       if (parsed.data.ticket.startsWith('discord.')) {
-        const name = z.object({ name: z.string().nullish() }).parse(req.user).name;
         const result = await deps.discord?.(
           { userId: principal.userId, name },
           parsed.data.ticket.slice(8),
@@ -124,14 +128,13 @@ export function createChannelIdentityHandlers(
       }
       res.json(await deps.identity.preview(principal, parsed.data.ticket));
     }),
-    accept: browser(async (req, res, principal) => {
+    accept: browser(async (req, res, principal, name) => {
       const parsed = acceptBody.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, error: { code: 'invalid_ticket' } });
         return;
       }
       if (parsed.data.ticket.startsWith('discord.')) {
-        const name = z.object({ name: z.string().nullish() }).parse(req.user).name;
         const result = await deps.discord?.(
           { userId: principal.userId, name },
           parsed.data.ticket.slice(8),
