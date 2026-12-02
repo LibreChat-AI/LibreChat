@@ -651,8 +651,8 @@ export const login = (payload: t.TLoginUser): Promise<t.TLoginResponse> => {
   return request.post(endpoints.login(), payload);
 };
 
-export const logout = (): Promise<m.TLogoutResponse> => {
-  return request.post(endpoints.logout());
+export const logout = (options?: { signal?: AbortSignal }): Promise<m.TLogoutResponse> => {
+  return request.post(endpoints.logout(), undefined, options);
 };
 
 export const register = (payload: t.TRegisterUser) => {

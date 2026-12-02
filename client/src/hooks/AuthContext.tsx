@@ -31,7 +31,7 @@ import {
   isLogoutPending,
   markLogoutPending,
   clearLogoutPending,
-  trackLogoutRetry,
+  retryLogout,
   waitForLogoutRetry,
   setTTSCacheOwner,
   getPostLoginRedirect,
@@ -81,17 +81,7 @@ const endSessionClientState = (): void => {
   clearTitleGenerationState();
   void clearTTSCache();
 };
-/** The logout route clears the session cookies before it authenticates the request, so a 401
- * from the retry, which carries no bearer after a reload, still ended the browser session. */
-const retryPendingLogout = (): void => {
-  trackLogoutRetry(
-    dataService.logout().then(clearLogoutPending, (error?: { response?: { status?: number } }) => {
-      if (error?.response?.status === 401) {
-        clearLogoutPending();
-      }
-    }),
-  );
-};
+const retryPendingLogout = (): void => retryLogout((signal) => dataService.logout({ signal }));
 /** `document.prerendering` is not yet part of TypeScript's DOM types. */
 const isPrerendering = (): boolean =>
   (document as Document & { prerendering?: boolean }).prerendering === true;

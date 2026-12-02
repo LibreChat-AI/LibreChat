@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { clearTwoFactorSetupToken, readTwoFactorSetupToken } from 'librechat-data-provider';
 import {
   isLogoutPending,
-  trackLogoutRetry,
+  retryLogout,
   markLogoutPending,
   clearLogoutPending,
 } from '~/utils/logout';
@@ -187,10 +187,11 @@ describe('usePasskeySignIn', () => {
 
     it('verifies the passkey only after the logout retry in flight has answered', async () => {
       let answer: () => void = () => undefined;
-      trackLogoutRetry(
-        new Promise<void>((resolve) => {
-          answer = resolve;
-        }),
+      retryLogout(
+        () =>
+          new Promise<void>((resolve) => {
+            answer = resolve;
+          }),
       );
       mockStartAuthentication.mockImplementation(({ useBrowserAutofill }) =>
         useBrowserAutofill ? deferred().promise : Promise.resolve({ id: 'credential' }),

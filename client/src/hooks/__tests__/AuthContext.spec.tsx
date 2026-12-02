@@ -1587,6 +1587,30 @@ describe('AuthContextProvider: role request priority', () => {
   });
 });
 
+/** Makes every `localStorage` access throw, as a browser that blocks site data does. */
+const blockStorage = (): (() => void) => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    get: () => {
+      throw new Error('SecurityError');
+    },
+  });
+  return () => {
+    if (descriptor) {
+      Object.defineProperty(window, 'localStorage', descriptor);
+    }
+  };
+};
+
+/** Sets the readable session hint cookie the server writes beside the session cookies. */
+const setSessionHint = (hint: string | undefined) => {
+  document.cookie =
+    hint === undefined
+      ? 'session_hint=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+      : `session_hint=${encodeURIComponent(hint)}; path=/`;
+};
+
 describe('AuthContextProvider: logout that did not reach the server', () => {
   let logoutRequest: jest.SpyInstance;
   /** Answers the logout request in flight, so no retry outlives its test. */
@@ -1610,6 +1634,7 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     await act(async () => {
       answerLogout();
     });
+    setSessionHint(undefined);
     logoutRequest.mockRestore();
     localStorage.clear();
     window.history.replaceState({}, '', '/');
@@ -1653,6 +1678,68 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     renderProviderLive();
 
     await waitFor(() => expect(isLogoutPending()).toBe(false));
+  });
+
+  it('drops the mark and refreshes without a retry when a later sign-in set a new hint', () => {
+    setSessionHint('1900000000000~:user-1');
+    markLogoutPending();
+    setSessionHint('1900000000001~:user-2');
+
+    renderProviderLive();
+
+    expect(logoutRequest).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(false);
+  });
+
+  it('retries the logout while the browser holds the same hint', () => {
+    setSessionHint('1900000000000~:user-1');
+    markLogoutPending();
+
+    renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the mark when a 401 leaves the hint in place, as a server without the clear does', async () => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockRejectedValue({ response: { status: 401 } });
+    markLogoutPending();
+
+    renderProviderLive();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('clears the mark when the 401 response cleared the hint', async () => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockImplementation(() => {
+      setSessionHint(undefined);
+      return Promise.reject({ response: { status: 401 } });
+    });
+    markLogoutPending();
+
+    renderProviderLive();
+
+    await waitFor(() => expect(isLogoutPending()).toBe(false));
+  });
+
+  it('refreshes as before when storage is blocked', () => {
+    markLogoutPending();
+    const restore = blockStorage();
+    try {
+      renderProviderLive();
+
+      expect(logoutRequest).not.toHaveBeenCalled();
+      expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
   });
 
   it('keeps the mark when the retried logout cannot reach the server', async () => {
@@ -1738,6 +1825,36 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('aborts the logout retry when the login stops waiting, so a late answer changes nothing', async () => {
+    let signal: AbortSignal | undefined;
+    let answer: () => void = () => undefined;
+    logoutRequest.mockImplementation(
+      (options?: { signal?: AbortSignal }) =>
+        new Promise((resolve) => {
+          signal = options?.signal;
+          answer = () => resolve({ message: 'Logout successful' });
+        }),
+    );
+    markLogoutPending();
+    renderProviderLive();
+    jest.useFakeTimers();
+    try {
+      act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+      await act(async () => {
+        jest.advanceTimersByTime(LOGOUT_RETRY_WAIT_MS);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(signal?.aborted).toBe(true);
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      answer();
+    });
+    expect(isLogoutPending()).toBe(true);
   });
 
   it('clears the mark when a login succeeds', () => {
