@@ -166,11 +166,12 @@ export function decodeFileCursor<S extends CursorSortField>(
 
 export function buildCursorPredicate(
   cursor: DecodedFileCursor,
-  options: { nullableField?: boolean } = {},
+  options: { nullableField?: boolean; field?: string } = {},
 ): Record<string, unknown> {
   const oid = new Types.ObjectId(cursor.id);
-  const { sortBy: field, sortOrder, value } = cursor;
-  const nullable = options.nullableField ?? field !== 'trashedAt';
+  const { sortOrder, value } = cursor;
+  const field = options.field ?? cursor.sortBy;
+  const nullable = options.nullableField ?? cursor.sortBy !== 'trashedAt';
 
   if (sortOrder === 'desc') {
     if (value === null) {

@@ -391,6 +391,8 @@ export type TrashListQueryParams = {
   limit?: number;
   search?: string;
   sortOrder?: FileListSortOrder;
+  /** Opts into opaque base64url cursor emission on GET /api/files/trash. */
+  paged?: boolean;
 };
 export type TrashPage = FilePage<TrashedFile> & {
   total?: number;

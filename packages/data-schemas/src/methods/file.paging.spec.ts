@@ -406,7 +406,7 @@ function registerTopologySuite(mode: 'standalone' | 'replica-set') {
         sortOrder: 'asc',
       });
       expect(searchPage1.total).toBe(2);
-      expect(searchPage1.files.map((f) => f.file_id)).toEqual(['id-2']);
+      expect(searchPage1.files.map((f) => f.file_id)).toEqual(['id-1']);
 
       const searchPage2 = await fileMethods.listFilesPage({
         userId: user.toString(),
@@ -416,7 +416,7 @@ function registerTopologySuite(mode: 'standalone' | 'replica-set') {
         sortBy: 'filename',
         sortOrder: 'asc',
       });
-      expect(searchPage2.files.map((f) => f.file_id)).toEqual(['id-1']);
+      expect(searchPage2.files.map((f) => f.file_id)).toEqual(['id-2']);
       expect(searchPage2.nextCursor).toBeNull();
 
       // Reusing filename cursor with bytes sort must fail loudly
@@ -573,8 +573,13 @@ function registerTopologySuite(mode: 'standalone' | 'replica-set') {
           cursor = page.nextCursor!;
         }
         const decoded = decodeFileCursor(cursor!, { sortBy, sortOrder });
+        const partitionClauses = sortBy === 'filename' ? [{ originalName: null }] : [];
         const explain = (await File.find({
-          $and: [{ user, tenantId: null, trashedAt: null }, buildCursorPredicate(decoded)],
+          $and: [
+            { user, tenantId: null, trashedAt: null },
+            ...partitionClauses,
+            buildCursorPredicate(decoded),
+          ],
         })
           .sort({ [sortBy]: direction, _id: direction })
           .limit(limit + 1)
@@ -623,6 +628,189 @@ function registerTopologySuite(mode: 'standalone' | 'replica-set') {
       expect(trashStages).not.toContain('SORT');
       expect(trashExplain.executionStats?.nReturned).toBe(limit + 1);
       expect(trashExplain.executionStats?.totalKeysExamined).toBeLessThanOrEqual(limit * 3);
+
+      // Verify deep originalName cursor page uses the partial index with bounded key scan
+      const genUser = new mongoose.Types.ObjectId();
+      await File.collection.insertMany(
+        Array.from({ length: count }, (_, i) => ({
+          user: genUser,
+          file_id: `gen-idx-${String(i).padStart(4, '0')}`,
+          filename: `uuid-${String(count - i).padStart(4, '0')}.png`,
+          originalName: `render-${String(i).padStart(4, '0')}.png`,
+          filepath: `/gen/${i}`,
+          type: 'image/png',
+          bytes: (i + 1) * 10,
+          source: FileSources.local,
+          context: FileContext.image_generation,
+        })),
+      );
+      let genCursor: string | undefined;
+      for (let p = 0; p < 4; p++) {
+        const page = await fileMethods.listFilesPage({
+          userId: genUser.toString(),
+          limit,
+          sortBy: 'filename',
+          sortOrder: 'asc',
+          cursor: genCursor,
+        });
+        genCursor = page.nextCursor!;
+      }
+      const decodedGen = decodeFileCursor(genCursor!, {
+        sortBy: 'filename',
+        sortOrder: 'asc',
+      });
+      const genExplain = (await File.find({
+        $and: [
+          { user: genUser, tenantId: null, trashedAt: null },
+          { originalName: { $type: 'string', $gt: '' } },
+          buildCursorPredicate(decodedGen, { field: 'originalName', nullableField: false }),
+        ],
+      })
+        .sort({ originalName: 1, _id: 1 })
+        .limit(limit + 1)
+        .explain('executionStats')) as unknown as ExplainStage & {
+        executionStats?: { totalKeysExamined: number; nReturned: number };
+      };
+      const genStages = collectStages(genExplain);
+      expect(genStages).toContain('IXSCAN');
+      expect(genStages).not.toContain('SORT');
+      expect(genExplain.executionStats?.nReturned).toBe(limit + 1);
+      expect(genExplain.executionStats?.totalKeysExamined).toBeLessThanOrEqual(limit * 3);
+
+      // Verify empty plain-file partition skips originalName files completely (0 keys examined)
+      const emptyPlainExplain = (await File.find({
+        $and: [
+          { user: genUser, tenantId: null, trashedAt: null },
+          { originalName: null },
+          buildCursorPredicate(decodedGen),
+        ],
+      })
+        .sort({ filename: 1, _id: 1 })
+        .limit(limit + 1)
+        .explain('executionStats')) as unknown as ExplainStage & {
+        executionStats?: { totalKeysExamined: number; nReturned: number };
+      };
+      const emptyPlainStages = collectStages(emptyPlainExplain);
+      expect(emptyPlainStages).toContain('IXSCAN');
+      expect(emptyPlainStages).not.toContain('SORT');
+      expect(emptyPlainExplain.executionStats?.nReturned).toBe(0);
+      expect(emptyPlainExplain.executionStats?.totalKeysExamined).toBe(0);
+    });
+
+    it('sorts paged files by effective display name across pages for generated images and originalName', async () => {
+      const user = new mongoose.Types.ObjectId();
+      await File.collection.insertMany([
+        {
+          user,
+          file_id: 'f-plain-a',
+          filename: 'alpha.txt',
+          filepath: '/files/alpha.txt',
+          type: 'text/plain',
+          bytes: 10,
+          source: FileSources.local,
+          context: FileContext.message_attachment,
+        },
+        {
+          user,
+          file_id: 'uuid-gen-b',
+          // UUID-prefixed storage key with human originalName (saveBase64Image shape)
+          filename: 'zzzz-uuid-key-1.png',
+          originalName: 'bravo.png',
+          filepath: '/files/zzzz-uuid-key-1.png',
+          type: 'image/png',
+          bytes: 20,
+          source: FileSources.local,
+          context: FileContext.image_generation,
+        },
+        {
+          user,
+          file_id: 'uuid-gen-c',
+          // Legacy image_generation file without originalName: strips `${file_id}-` prefix
+          filename: 'uuid-gen-c-charlie.png',
+          filepath: '/files/uuid-gen-c-charlie.png',
+          type: 'image/png',
+          bytes: 30,
+          source: FileSources.local,
+          context: FileContext.image_generation,
+        },
+        {
+          user,
+          file_id: 'f-ws-d',
+          // Empty originalName falls back to filename via the indexed empty-originalName partition
+          filename: 'delta.txt',
+          originalName: '',
+          filepath: '/files/delta.txt',
+          type: 'text/plain',
+          bytes: 40,
+          source: FileSources.local,
+          context: FileContext.message_attachment,
+        },
+        {
+          user,
+          file_id: 'f-plain-e',
+          filename: 'echo.txt',
+          filepath: '/files/echo.txt',
+          type: 'text/plain',
+          bytes: 50,
+          source: FileSources.local,
+          context: FileContext.message_attachment,
+        },
+      ]);
+
+      const collect = async (sortOrder: 'asc' | 'desc') => {
+        const ids: string[] = [];
+        let cursor: string | undefined;
+        for (;;) {
+          const page = await fileMethods.listFilesPage({
+            userId: user.toString(),
+            limit: 2,
+            sortBy: 'filename',
+            sortOrder,
+            cursor,
+          });
+          for (const file of page.files) {
+            expect('_sortName' in file).toBe(false);
+            ids.push(file.file_id);
+          }
+          if (!page.nextCursor) break;
+          cursor = page.nextCursor;
+        }
+        return ids;
+      };
+
+      expect(await collect('asc')).toEqual([
+        'f-plain-a',
+        'uuid-gen-b',
+        'uuid-gen-c',
+        'f-ws-d',
+        'f-plain-e',
+      ]);
+      expect(await collect('desc')).toEqual([
+        'f-plain-e',
+        'f-ws-d',
+        'uuid-gen-c',
+        'uuid-gen-b',
+        'f-plain-a',
+      ]);
+
+      // Removing generated-name files mid-pagination transitions cleanly back to the indexed fast path
+      const page1 = await fileMethods.listFilesPage({
+        userId: user.toString(),
+        limit: 2,
+        sortBy: 'filename',
+        sortOrder: 'asc',
+      });
+      expect(page1.files.map((f) => f.file_id)).toEqual(['f-plain-a', 'uuid-gen-b']);
+      await File.deleteMany({ file_id: { $in: ['uuid-gen-b', 'uuid-gen-c', 'f-ws-d'] } });
+      const page2 = await fileMethods.listFilesPage({
+        userId: user.toString(),
+        limit: 2,
+        sortBy: 'filename',
+        sortOrder: 'asc',
+        cursor: page1.nextCursor ?? undefined,
+      });
+      expect(page2.files.map((f) => f.file_id)).toEqual(['f-plain-e']);
+      expect(page2.nextCursor).toBeNull();
     });
   });
 }

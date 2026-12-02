@@ -936,19 +936,32 @@ export const getTrashedFiles = (
   cursorOrParams?: string | f.TrashListQueryParams,
   signal?: AbortSignal,
 ): Promise<f.TrashPage> => {
-  const params: Record<string, string | number> = { paged: 'true' };
+  const params: Record<string, string | number> = {};
   if (typeof cursorOrParams === 'string') {
     if (cursorOrParams) {
       params.cursor = cursorOrParams;
     }
   } else if (cursorOrParams) {
     for (const [key, value] of Object.entries(cursorOrParams)) {
+      if (key === 'paged') {
+        if (value === true) {
+          params.paged = 'true';
+        }
+        continue;
+      }
       if (value !== undefined && value !== '') {
-        params[key] = value;
+        params[key] = value as string | number;
       }
     }
   }
-  return request.get(endpoints.fileTrash(), signal ? { params, signal } : { params });
+  const config: { params?: Record<string, string | number>; signal?: AbortSignal } = {};
+  if (Object.keys(params).length > 0) {
+    config.params = params;
+  }
+  if (signal) {
+    config.signal = signal;
+  }
+  return request.get(endpoints.fileTrash(), Object.keys(config).length > 0 ? config : undefined);
 };
 export const trashFile = (id: string): Promise<void> => request.post(endpoints.trashedFile(id));
 export const restoreFile = (id: string): Promise<void> => request.post(endpoints.restoreFile(id));
