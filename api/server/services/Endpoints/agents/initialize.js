@@ -58,6 +58,7 @@ const {
   initializeWithAuthority,
   retainScheduleMCPCompletion,
   scheduleExecution,
+  grantExecution,
   scheduleSubject,
   subscriptionSubject,
   keySubject,
@@ -708,6 +709,7 @@ const initializeClientWithProvider = async ({
       conversationId,
       requestedMode: runtimeRequestBody?.codeEnvironmentMode,
       requestedSelections: runtimeRequestBody?.codeWorkspaces,
+      defaultSelections: grantExecution(getMCPRequestContext(req, res))?.codeWorkspaces,
       readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
     });
   req.resolvedConversation = admittedConversation;

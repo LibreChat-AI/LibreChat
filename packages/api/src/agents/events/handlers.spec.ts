@@ -163,6 +163,26 @@ describe('creating a subscription', () => {
     expect(listed.body.subscriptions.map((s: Subscription) => s.id)).toEqual([res.body.id]);
   });
 
+  it('stores and clears owner-selected workspaces without accepting duplicate machines', async () => {
+    const connection = await bind();
+    const codeWorkspaces = [
+      { environmentId: 'byom', workspaceId: 'librechat', additionalWorkspaceIds: ['agents'] },
+    ];
+    const created = await create(connection, { codeWorkspaces });
+    expect(created.status).toBe(201);
+    expect((await subscriptions.get(created.body.id, OWNER))?.codeWorkspaces).toEqual(
+      codeWorkspaces,
+    );
+    expect(
+      (await create(connection, { codeWorkspaces: [...codeWorkspaces, ...codeWorkspaces] })).status,
+    ).toBe(400);
+    const cleared = await request(app)
+      .patch(`/subscriptions/${created.body.id}`)
+      .send({ codeWorkspaces: null });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).not.toHaveProperty('codeWorkspaces');
+  });
+
   it('keeps an actor rule the owner chose', async () => {
     const res = await create(await bind(), { actors: 'linked', bots: true });
     expect(res.body).toMatchObject({ actors: 'linked', bots: true });
@@ -697,6 +717,7 @@ describe('the connections an owner can pick', () => {
           actors: ['any'],
           bots: false,
           window: false,
+          codeWorkspaces: true,
           watch: false,
           conditions: true,
           reply: false,
