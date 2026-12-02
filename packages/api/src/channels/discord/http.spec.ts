@@ -640,6 +640,20 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     expect(await storedGeneration()).toBe(generation);
     expect((await kept())?.state).toBe('active');
     remote = [item('status', '202')];
+    const sweep = jest
+      .spyOn(db.models.DiscordConsent.collection, 'updateMany')
+      .mockImplementationOnce(async () => {
+        // The app transition is durable, but outstanding consent rows have not been swept.
+        const result = await cancelled();
+        if (result !== null) throw new Error('Old confirmation became active');
+        throw new Error('Sweep interrupted');
+      });
+    try {
+      await read().expect(503);
+    } finally {
+      sweep.mockRestore();
+    }
+    expect(await cancelled()).toBeNull();
     expect((await read().expect(200)).body).toMatchObject({ state: 'missing', command: 'link' });
     const invalidated = await storedGeneration();
     expect(invalidated).not.toBe(generation);

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { ConsentRecord } from '~/models/discord/consent';
+import { createApplicationModel } from '~/models/discord/application';
 import { createConsentModel } from '~/models/discord/consent';
 import { createChannelIndexGate } from '../channelIndexes';
 import { active, tenant } from './authority';
@@ -270,6 +271,27 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         .lean();
       if (!row?.userId || !(await active(db, row.userId, tenant()))) return null;
       if (row.state === 'active' && row.confirmedBy === fence.eventId) return row;
+      const registered = await createApplicationModel(db)
+        .exists({
+          ...scope(),
+          _id: current.applicationId,
+          registrationChange: { $exists: false },
+          pendingUntil: { $exists: false },
+          'registration.status.state': 'registered',
+          $expr: {
+            $and: [
+              { $eq: ['$registration.revision', '$revision'] },
+              {
+                $eq: [
+                  { $ifNull: ['$registration.generation', '$registration.token'] },
+                  current.registrationGeneration,
+                ],
+              },
+            ],
+          },
+        })
+        .read('primary');
+      if (!registered) return null;
       const expiresAt = z.date().parse(input.expiresAt);
       return model
         .findOneAndUpdate(
