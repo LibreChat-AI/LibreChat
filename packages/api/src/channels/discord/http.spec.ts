@@ -638,6 +638,17 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     const cancelled = await prepareButton('41', 'b');
     await write().expect(200);
     expect(await storedGeneration()).toBe(generation);
+    // Simulate process loss after the application elected this confirmation, before
+    // the consent row was activated. The next management read can finish it.
+    const interrupted = jest
+      .spyOn(db.models.DiscordConsent.collection, 'updateOne')
+      .mockRejectedValueOnce(new Error('interrupted activation'));
+    try {
+      await expect(kept()).rejects.toThrow('interrupted activation');
+    } finally {
+      interrupted.mockRestore();
+    }
+    await read().expect(200);
     expect((await kept())?.state).toBe('active');
     remote = [item('status', '202')];
     const sweep = jest
