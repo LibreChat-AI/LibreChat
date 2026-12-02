@@ -1,13 +1,25 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { UIResourceRenderer as LegacyUIResourceRenderer } from '@mcp-ui/client';
 import type { TStartupConfig, UIResource } from 'librechat-data-provider';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
 import UIResourceRenderer from '../Renderer';
 
 jest.mock('@mcp-ui/client', () => ({
-  UIResourceRenderer: jest.fn(({ resource }) => (
-    <div data-testid="legacy-ui-resource" data-mime-type={resource.mimeType} />
+  UIResourceRenderer: jest.fn(({ resource, onUIAction }) => (
+    <div
+      data-testid="legacy-ui-resource"
+      data-mime-type={resource.mimeType}
+      onClick={() => onUIAction?.({ type: 'prompt', payload: { prompt: mockPrompt } })}
+    />
   )),
+}));
+
+let mockReadOnly = false;
+let mockConversation = 'first';
+let mockPrompt = 'First request';
+jest.mock('~/Providers/MessagesViewContext', () => ({
+  useIsMessagesViewReadOnly: () => mockReadOnly,
+  useOptionalMessagesConversation: () => ({ conversationId: mockConversation }),
 }));
 
 const mockLegacyRenderer = LegacyUIResourceRenderer as jest.MockedFunction<
@@ -199,5 +211,36 @@ describe('UIResourceRenderer', () => {
 
     expect(container).toBeEmptyDOMElement();
     expect(mockLegacyRenderer).not.toHaveBeenCalled();
+  });
+});
+
+describe('legacy action confirmation', () => {
+  const resource: UIResource = { resourceId: 'first', uri: 'ui://first', mimeType: 'text/html' };
+
+  beforeEach(() => {
+    mockReadOnly = false;
+    mockConversation = 'first';
+    mockPrompt = 'First request';
+  });
+
+  it('keeps the first reviewed text when the iframe sends a replacement', async () => {
+    const submit = jest.fn();
+    renderEnabled(<UIResourceRenderer resource={resource} onSubmit={submit} />);
+    const frame = await screen.findByTestId('legacy-ui-resource');
+    fireEvent.click(frame);
+    mockPrompt = 'Replacement';
+    fireEvent.click(frame);
+    expect(screen.getByText('First request')).toBeInTheDocument();
+    expect(screen.queryByText('Replacement')).not.toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('does not offer confirmation in a read-only view', async () => {
+    mockReadOnly = true;
+    const submit = jest.fn();
+    renderEnabled(<UIResourceRenderer resource={resource} onSubmit={submit} />);
+    fireEvent.click(await screen.findByTestId('legacy-ui-resource'));
+    expect(screen.queryByText('First request')).not.toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
   });
 });
