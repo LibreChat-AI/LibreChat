@@ -45,9 +45,9 @@ import {
 } from '~/mcp/utils';
 import { MCPConfigInitializationCanceledError } from '~/mcp/registry/MCPServersRegistry';
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
+import { createConcurrencyLimiter, mapWithConcurrency } from '~/utils/promise';
 import { RunGrantPolicyError, listedMCPKeys } from './policy';
 import { getAppConfigOptionsFromUser } from '~/app/service';
-import { createConcurrencyLimiter } from '~/utils/promise';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { resolveRequirements } from './requirements';
@@ -390,6 +390,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       Object.entries(rawConfig).filter(([serverName]) => selected.has(serverName)),
     );
     const requestProbeLimit = createConcurrencyLimiter(options.concurrency);
+    const requestAuthorizeLimit = createConcurrencyLimiter(options.concurrency);
     const config = await deps.ensureConfigServers(selectedRawConfig, (task) =>
       requestProbeLimit(() => {
         if (signal?.aborted) throw new MCPConfigInitializationCanceledError();
@@ -433,9 +434,10 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       reauth: boolean,
     ): Promise<ScheduleMCPOutcome[]> => {
       if (snapshot.authenticationError) throw snapshot.authenticationError;
+      const normalized = normalizeServerName(server);
       const available = new Set(Object.keys(formatMCPServerTools(server, snapshot.tools)));
       for (const tool of snapshot.tools) {
-        available.add(`${tool.name}${Constants.mcp_delimiter}${normalizeServerName(server)}`);
+        available.add(`${tool.name}${Constants.mcp_delimiter}${normalized}`);
       }
       let status: ScheduleMCPStatus = 'ready';
       if (reauth) {
@@ -447,33 +449,39 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       }
       const grant = execution;
       if (status === 'ready' && grant) {
-        const normalized = normalizeServerName(server);
         const names = new Map<string, string | null>();
         for (const tool of snapshot.tools) {
           for (const name of new Set([tool.name, stripServerNamePrefix(tool.name, normalized)])) {
             names.set(name, names.has(name) ? null : tool.name);
           }
         }
+        const checks: Array<{ ownerId: string; selectionName: string; toolName: string }> = [];
         for (const [toolKey, owners] of toolAgentIds.get(server) ?? []) {
           const [selectionName] = splitMCPToolKey(toolKey, authoritativeCandidates);
           const toolName = names.get(selectionName);
           if (toolName == null)
             return outcomesForOwners(server, 'mcp_configuration_missing', owners);
-          for (const ownerId of owners) {
-            await authorizeTool(() => {
-              throwIfAborted();
-              return grant.bind(ownerId, selectionName).authorize({
-                user,
-                serverName: server,
-                serverConfig,
-                toolName,
-                loadTools: async () => snapshot,
-                signal,
-                readiness: true,
-              });
-            });
-          }
+          for (const ownerId of owners) checks.push({ ownerId, selectionName, toolName });
         }
+        await mapWithConcurrency(
+          checks,
+          options.concurrency,
+          ({ ownerId, selectionName, toolName }) =>
+            requestAuthorizeLimit(() =>
+              authorizeTool(() => {
+                throwIfAborted();
+                return grant.bind(ownerId, selectionName).authorize({
+                  user,
+                  serverName: server,
+                  serverConfig,
+                  toolName,
+                  loadTools: async () => snapshot,
+                  signal,
+                  readiness: true,
+                });
+              }),
+            ),
+        );
       }
       const missingTools =
         status === 'mcp_configuration_missing'

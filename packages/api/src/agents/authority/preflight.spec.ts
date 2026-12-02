@@ -216,7 +216,7 @@ it('does not authorize a catalog that is missing the selected tools', async () =
   expect(read).toHaveBeenCalledTimes(1);
 });
 
-it('keeps authorization reads sequential for the tools of one server', async () => {
+it('checks tools in parallel up to the request concurrency', async () => {
   const queries = ['query', 'list', 'schema', 'read'];
   const { preflight, storage } = await setup(undefined, undefined, queries);
   const read = storage.readRunGrant;
@@ -234,7 +234,7 @@ it('keeps authorization reads sequential for the tools of one server', async () 
   await expect(preflight('agent_a', principal, { identity, concurrency: 2 })).resolves.toEqual([
     { server: 'warehouse', status: 'ready' },
   ]);
-  expect(peak).toBe(1);
+  expect(peak).toBe(2);
 });
 
 it('checks every server the agents select when no subject is named', async () => {
