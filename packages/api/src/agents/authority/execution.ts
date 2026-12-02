@@ -1,13 +1,18 @@
 import { DEFAULT_HOOK_TIMEOUT_MS } from '@librechat/agents';
 import {
   Constants,
+  Tools,
   grantLifetime,
   splitMCPToolKey,
   normalizeServerName,
   stripServerNamePrefix,
   buildServerNameAliases,
 } from 'librechat-data-provider';
-import type { RunGrantIdentity, ScheduledMCPIdentity } from 'librechat-data-provider';
+import type {
+  RunGrantIdentity,
+  ScheduledMCPIdentity,
+  CodeWorkspaceSelection,
+} from 'librechat-data-provider';
 import type { RunGrantStorage } from '@librechat/data-schemas';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ParsedServerConfig, RequestScopedMCPConnectionStore } from '~/mcp/types';
@@ -106,6 +111,8 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   readonly wording?: PolicyWording;
   /** Trusted model instructions supplied by the subject for this turn. */
   readonly instructions?: string;
+  /** Trusted workspace defaults for the subscription's new chats. */
+  readonly codeWorkspaces?: CodeWorkspaceSelection[];
   /** Whether the grant asks the owner about any tool, so this run may pause. */
   readonly mayAsk: boolean;
   /** Whether the owner approves each use of this tool, by the name the run calls it. */
@@ -265,6 +272,8 @@ export interface RunGrantExecutionOptions {
   completion?: boolean;
   /** Trusted model instructions supplied by the subject for this turn. */
   instructions?: string;
+  /** The subscription revision that authorized these initial workspace choices. */
+  workspaceDefaults?: { revision: number; selections: CodeWorkspaceSelection[] };
   /**
    * What this delivery runs without. Read by `attach` alone, which keeps it for the request
    * whether or not the subject holds a grant.
@@ -300,6 +309,10 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     const snapshot = await deps.storage.readRunGrant(identity);
     if (snapshot?.compatible === false) throw new RunGrantPolicyError('binding_mismatch', '');
     if (!snapshot) return;
+    const workspaces = options.workspaceDefaults;
+    if (workspaces != null && workspaces.revision !== snapshot.configRevision) {
+      throw new RunGrantPolicyError('binding_mismatch', '');
+    }
     const enrolled = snapshot.enrollment != null;
     if (enrolled && options.legacy === true) throw new RunGrantPolicyError('binding_mismatch', '');
     const capturedIdentity = Object.freeze({ ...identity });
@@ -471,6 +484,12 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       coversTools: deps.coversTools === true,
       ...(deps.wording && { wording: deps.wording }),
       ...(options.instructions != null && { instructions: options.instructions }),
+      ...(workspaces != null &&
+        now() < liveUntil &&
+        (whole ||
+          snapshot.enrollment?.tools?.some(({ tools }) => tools.includes(Tools.execute_code))) && {
+          codeWorkspaces: workspaces.selections,
+        }),
       mayAsk: asking.size > 0 || askingAny.size > 0,
       asksAbout: (agentId: string, toolKey: string) =>
         asking.get(agentId)?.has(toolKey) === true || askingAny.has(toolKey),
