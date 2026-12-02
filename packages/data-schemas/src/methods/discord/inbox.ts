@@ -105,18 +105,17 @@ export function createDiscordInboxStorage(
       const readOwn = () =>
         model
           .findOne(key)
-          .select('+fingerprint state expiresAt')
+          .select('+fingerprint expiresAt')
           .readConcern('majority')
           .read('primary')
           .lean();
       const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
       const evaluate = (
-        row: { fingerprint?: string; state: string; expiresAt: Date } | null,
+        row: { fingerprint?: string; expiresAt: Date } | null,
       ): Outcome | null => {
         if (!row) return null;
         if (row.fingerprint !== fingerprint) return { ok: false, code: 'event_conflict' };
-        if (row.state === 'expired' || row.expiresAt <= databaseNow)
-          return { ok: false, code: 'expired' };
+        if (row.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
         return { ok: true, duplicate: true };
       };
       const previous = async (): Promise<Outcome | null> => evaluate(await readOwn());
