@@ -6061,6 +6061,7 @@ export class RedisJobStore implements IJobStoreV2 {
         data.isNewConversation != null ? data.isNewConversation === '1' : undefined,
       retentionExpiresAt: data.retentionExpiresAt ?? undefined,
       messageHistoryRevision: data.messageHistoryRevision ?? undefined,
+      conversationCreatedAt: data.conversationCreatedAt || undefined,
       responseCheckpointConfigJSON: data.responseCheckpointConfigJSON || undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,

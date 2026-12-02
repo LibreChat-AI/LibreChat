@@ -66,6 +66,8 @@ export interface GenerationJobMetadata {
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
   messageHistoryRevision?: string;
+  /** Exact prompt-time anchor of the originating turn, retained across a HITL pause. */
+  conversationCreatedAt?: string;
   /** Exact durable delivery whose accepted continuation created this generation. */
   agentEventDeliveryKey?: string;
   /** Original actor invocation when the current mailbox delivery is an internal completion. */

@@ -9,7 +9,10 @@ import {
 } from 'librechat-data-provider';
 import type { Agent, FiltersConfig, UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
-import type { StoredMessageContentInput } from '~/protection/adapters/submissions';
+import type {
+  FileContentInput,
+  StoredMessageContentInput,
+} from '~/protection/adapters/submissions';
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { ExternalChatMessage } from '~/protection/adapters/messages';
 import {
@@ -20,6 +23,7 @@ import {
 } from '~/protection/files';
 import { ContentTraversalLimitError } from '~/protection/adapters/nested';
 import { createEdgeCollector, resolveReachableGraph } from '../edges';
+import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { collectReachableAgents } from '../traversal';
 
@@ -99,18 +103,52 @@ export interface ResumeContentInspection {
   hydratedFilters?: FiltersConfig;
 }
 
+function getDynamicToolContext(agent?: DynamicToolContextAgent | null): string {
+  const map = agent?.dynamicToolContextMap;
+  if (map == null) return '';
+  const parts: string[] = [];
+  for (const key of Object.keys(map)) {
+    if (key === AGENT_TEMPORAL_INSTRUCTIONS_KEY) continue;
+    const value = map[key];
+    if (typeof value === 'string' && value !== '') parts.push(value);
+  }
+  return parts.join('\n').trim();
+}
+
 export function getDynamicToolContexts(agents: readonly DynamicToolContextAgent[]): string[] {
   const contexts: string[] = [];
   for (const agent of agents) {
-    const context = Object.values(agent.dynamicToolContextMap ?? {})
-      .filter((value): value is string => typeof value === 'string' && value !== '')
-      .join('\n')
-      .trim();
-    if (context) {
-      contexts.push(context);
-    }
+    const context = getDynamicToolContext(agent);
+    if (context !== '') contexts.push(context);
   }
   return contexts;
+}
+
+const attachmentKeys = ['attachments', 'requestAttachments', 'agentContextAttachments'] as const;
+type AgentFiles = DynamicToolContextAgent &
+  Partial<
+    Record<(typeof attachmentKeys)[number], readonly (FileContentInput | null | undefined)[]>
+  >;
+
+/** File-derived content exposed by the API routes, in agent order. */
+export function collectModelBoundAgentFiles(
+  agents: readonly (AgentFiles | null | undefined)[],
+): FileContentInput[] {
+  const files: FileContentInput[] = [];
+  const seen = new Set<FileContentInput>();
+  for (const agent of agents) {
+    if (agent == null) continue;
+    for (const key of attachmentKeys) {
+      for (const file of agent[key] ?? []) {
+        if (file == null || seen.has(file)) continue;
+        seen.add(file);
+        files.push(file);
+      }
+    }
+    const content = getDynamicToolContext(agent);
+    if (content !== '') files.push({ content });
+  }
+  return files;
 }
 
 function getReferencedAgentIds(
