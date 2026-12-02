@@ -181,6 +181,9 @@ export const conversations = (params: q.ConversationListParams) => {
 
 export const conversationById = (id: string) => `${conversationsRoot}/${id}`;
 
+/** The conversation, answered 204 rather than 404 when there is nothing to show yet. */
+export const conversationIfFound = (id: string) => `${conversationsRoot}/${id}?missing=empty`;
+
 export const parentSubagents = (parentConversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(parentConversationId)}/subagents`;
 

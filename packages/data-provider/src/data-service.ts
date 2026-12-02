@@ -1426,6 +1426,22 @@ export function getConversationById(
   return request.get(endpoints.conversationById(id), signal ? { signal } : undefined);
 }
 
+/**
+ * The conversation, or `null` when there is nothing to show for it yet, such as a chat whose
+ * run started before its record was written. Answered 204 by the server rather than 404, so
+ * asking about such a chat logs no failed resource load in the browser.
+ */
+export async function getConversationIfFound(
+  id: string,
+  signal?: AbortSignal,
+): Promise<s.TConversationDetail | null> {
+  const data: s.TConversationDetail | '' | null = await request.get(
+    endpoints.conversationIfFound(id),
+    signal ? { signal } : undefined,
+  );
+  return data != null && typeof data === 'object' ? data : null;
+}
+
 export function updateConversation(
   payload: t.TUpdateConversationRequest,
 ): Promise<t.TUpdateConversationResponse> {
