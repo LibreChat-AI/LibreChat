@@ -657,7 +657,9 @@ const loadTools = async ({
          *  custom endpoint's model instead of arriving as serialized text. */
         imageInputMimeTypes: resolveMCPImageInputMimeTypes(
           options.req,
-          agent?.provider ?? endpoint,
+          agent?.endpoint,
+          agent?.provider,
+          endpoint,
         ),
       },
     })),

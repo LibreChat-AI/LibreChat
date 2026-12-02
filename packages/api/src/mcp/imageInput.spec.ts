@@ -55,6 +55,43 @@ describe('resolveMCPImageInputMimeTypes', () => {
       });
       expect(resolveMCPImageInputMimeTypes(req, 'My Gateway')).toEqual(['image/png']);
     });
+
+    it.each(['default', 'custom', 'agents', 'assistants', 'azureAssistants'])(
+      'ignores direct queries for excluded endpoint key %s',
+      (excluded) => {
+        const req = reqWith({ endpoints: { [excluded]: { supportedMimeTypes: imageList } } });
+        expect(resolveMCPImageInputMimeTypes(req, excluded)).toEqual([]);
+      },
+    );
+
+    it('resolves the first non-empty endpoint candidate', () => {
+      const req = reqWith({
+        endpoints: {
+          'My Gateway': { supportedMimeTypes: ['^image\\/png$'] },
+        },
+      });
+      expect(resolveMCPImageInputMimeTypes(req, undefined, 'My Gateway', 'openAI')).toEqual([
+        'image/png',
+      ]);
+      expect(resolveMCPImageInputMimeTypes(req, '', 'My Gateway')).toEqual(['image/png']);
+    });
+
+    it('ignores an endpoint entry whose uploads are disabled', () => {
+      const req = reqWith({
+        endpoints: {
+          'My Gateway': { disabled: true, supportedMimeTypes: imageList },
+        },
+      });
+      expect(resolveMCPImageInputMimeTypes(req, 'My Gateway')).toEqual([]);
+    });
+
+    it.each(['toString', 'constructor'])(
+      'ignores inherited prototype property name %s',
+      (protoKey) => {
+        const req = reqWith({ endpoints: { 'My Gateway': { supportedMimeTypes: imageList } } });
+        expect(resolveMCPImageInputMimeTypes(req, protoKey)).toEqual([]);
+      },
+    );
   });
 
   it('returns nothing for an explicit list without image types (a text-only model)', () => {

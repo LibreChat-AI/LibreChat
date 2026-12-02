@@ -1,5 +1,7 @@
+import { projectArtifactPayload } from '@librechat/agents';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { isMcpAppMimeType, MCP_APP_MIME_TYPE } from 'librechat-data-provider';
+import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
 import type * as t from '../types';
 import {
   formatToolContent,
@@ -84,7 +86,9 @@ describe('formatToolContent', () => {
         imageInputMimeTypes: ['image/png'],
       });
       expect(content).not.toContain('iVBORw0KGgo');
-      expect(artifacts?.content).toHaveLength(1);
+      expect(artifacts?.content).toEqual([
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+      ]);
     });
 
     it('accepts image resource bodies of an accepted type', () => {
@@ -114,12 +118,104 @@ describe('formatToolContent', () => {
       expect(optedIn[1]?.imageAttachments).toHaveLength(1);
     });
 
+    it('keeps the unrecognized-provider output when a result mixes accepted and unaccepted images', () => {
+      const mixed: t.MCPToolCallResponse = {
+        content: [
+          { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+          { type: 'image', data: 'R0lGODlh', mimeType: 'image/gif' },
+        ],
+      };
+      const optedIn = formatToolContent(mixed, gateway, {
+        imageInputMimeTypes: ['image/png'],
+      });
+      expect(optedIn).toEqual(formatToolContent(mixed, gateway));
+      expect(optedIn[1]?.content).toEqual([]);
+      expect(optedIn[1]?.imageAttachments).toHaveLength(2);
+    });
+
+    it('keeps the unrecognized-provider output for image resources with an empty blob or text body', () => {
+      const emptyBlob: t.MCPToolCallResponse = {
+        content: [
+          {
+            type: 'resource',
+            resource: { uri: 'file:///empty.png', mimeType: 'image/png', blob: '' },
+          },
+        ],
+      };
+      const textWins: t.MCPToolCallResponse = {
+        content: [
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///note.png',
+              mimeType: 'image/png',
+              text: 'not binary',
+              blob: 'aW1hZ2U=',
+            } as unknown as t.ResourceContents,
+          },
+        ],
+      };
+      expect(formatToolContent(emptyBlob, gateway, { imageInputMimeTypes: ['image/png'] })).toEqual(
+        formatToolContent(emptyBlob, gateway),
+      );
+      expect(formatToolContent(textWins, gateway, { imageInputMimeTypes: ['image/png'] })).toEqual(
+        formatToolContent(textWins, gateway),
+      );
+    });
+
+    it('does not treat empty entries in imageInputMimeTypes as matching missing MIME types', () => {
+      const missingMime: t.MCPToolCallResponse = {
+        content: [{ type: 'image', data: 'iVBORw0KGgo=', mimeType: '' }],
+      };
+      expect(formatToolContent(missingMime, gateway, { imageInputMimeTypes: [''] })).toEqual(
+        formatToolContent(missingMime, gateway),
+      );
+    });
+
     it('keeps the unrecognized-provider output for results without images', () => {
       const textOnly: t.MCPToolCallResponse = {
         content: [{ type: 'text', text: 'Page URL: https://example.com/' }],
       };
       expect(formatToolContent(textOnly, gateway, { imageInputMimeTypes: ['image/png'] })).toEqual(
         formatToolContent(textOnly, gateway),
+      );
+    });
+
+    it('preserves a screenshot-sized accepted image through @librechat/agents artifact projection', () => {
+      const screenshotBase64 = Buffer.alloc(590_456, 0x41).toString('base64');
+      const largeScreenshot: t.MCPToolCallResponse = {
+        content: [
+          { type: 'text', text: 'Viewport captured' },
+          { type: 'image', data: screenshotBase64, mimeType: 'image/png' },
+        ],
+      };
+      const [content, artifacts] = formatToolContent(largeScreenshot, gateway, {
+        imageInputMimeTypes: ['image/png'],
+      });
+      expect(content).toBe('Viewport captured');
+      const expectedUrl = `data:image/png;base64,${screenshotBase64}`;
+      expect(artifacts).toEqual({
+        content: [{ type: 'image_url', image_url: { url: expectedUrl } }],
+      });
+
+      const aiCall = new AIMessage({
+        content: '',
+        tool_calls: [{ id: 'call_shot_1', name: 'browser_take_screenshot', args: {} }],
+      });
+      const toolMessage = new ToolMessage({
+        content,
+        tool_call_id: 'call_shot_1',
+        name: 'browser_take_screenshot',
+        artifact: artifacts,
+      });
+      const projected = projectArtifactPayload([aiCall, toolMessage], 400_000);
+      const humanMessage = projected[projected.length - 1];
+      expect(humanMessage).toBeInstanceOf(HumanMessage);
+      expect(humanMessage.content).toEqual(
+        expect.arrayContaining([
+          { type: 'text', text: 'Viewport captured' },
+          { type: 'image_url', image_url: { url: expectedUrl } },
+        ]),
       );
     });
   });

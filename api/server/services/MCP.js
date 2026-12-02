@@ -1038,7 +1038,6 @@ async function createMCPToolImpl({
   upstreamTokenProviderResolver,
   oboIdentityContext,
   mcpApps,
-  imageInputMimeTypes,
   serverName: resolvedServerName,
   onAvailableTools,
   streamId = null,
@@ -1245,7 +1244,6 @@ async function createMCPToolImpl({
     upstreamTokenProviderResolver,
     oboIdentityContext,
     mcpApps,
-    imageInputMimeTypes,
     streamId,
     jobCreatedAt,
     unattended,
@@ -1274,7 +1272,6 @@ function createToolInstance({
   upstreamTokenProviderResolver: capturedUpstreamTokenProviderResolver = null,
   oboIdentityContext: capturedOboIdentityContext = null,
   mcpApps: capturedMCPApps,
-  imageInputMimeTypes: capturedImageInputMimeTypes,
   streamId = null,
   jobCreatedAt,
   unattended,
@@ -1428,7 +1425,6 @@ function createToolInstance({
           upstreamTokenProviderResolver: capturedUpstreamTokenProviderResolver,
           oboIdentityContext: capturedOboIdentityContext,
           mcpApps: capturedMCPApps,
-          imageInputMimeTypes: capturedImageInputMimeTypes,
         }),
       );
     } catch (error) {

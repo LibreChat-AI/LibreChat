@@ -557,6 +557,55 @@ describe('Tool Handlers', () => {
       );
     });
 
+    it('resolves endpoint imageInputMimeTypes preferring agent.endpoint over mutated agent.provider', async () => {
+      const serverName = 'vision-server';
+      const toolKey = `screenshot${Constants.mcp_delimiter}${serverName}`;
+      const serverConfig = {
+        type: 'streamable-http',
+        url: 'https://vision.example.com/mcp',
+        source: 'yaml',
+      };
+      mockGetServerConfig.mockResolvedValue(serverConfig);
+      mockCreateMCPTool.mockResolvedValue({ name: toolKey });
+
+      const req = {
+        user: { id: fakeUser._id.toString(), role: 'USER' },
+        config: {
+          fileConfig: {
+            endpoints: {
+              'My Gateway': { supportedMimeTypes: ['^image\\/(png|webp)$'] },
+            },
+          },
+        },
+      };
+
+      await loadTools({
+        user: fakeUser._id.toString(),
+        agent: { id: 'agent_1', endpoint: 'My Gateway', provider: 'openAI', model: 'vision-v1' },
+        tools: [toolKey],
+        options: { req },
+      });
+
+      expect(mockCreateMCPTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          imageInputMimeTypes: ['image/png', 'image/webp'],
+        }),
+      );
+
+      await loadTools({
+        user: fakeUser._id.toString(),
+        agent: { id: 'agent_2', provider: 'My Gateway', model: 'vision-v1' },
+        tools: [toolKey],
+        options: { req },
+      });
+
+      expect(mockCreateMCPTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          imageInputMimeTypes: ['image/png', 'image/webp'],
+        }),
+      );
+    });
+
     it('resolves normalized tool keys back to the raw server for config lookups', async () => {
       /** Model-facing keys embed `normalizeServerName(server)`, while the
        *  registry/config/cache are keyed by the raw config name — a
