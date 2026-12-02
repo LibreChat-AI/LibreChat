@@ -1,7 +1,7 @@
 import { logger, isValidObjectIdString } from '@librechat/data-schemas';
-import type { Types } from 'mongoose';
-import type { Response } from 'express';
 import type { IBanner } from '@librechat/data-schemas';
+import type { Response } from 'express';
+import type { Types } from 'mongoose';
 import type { ValidationError } from '~/types/error';
 import type { ServerRequest } from '~/types/http';
 import { parsePagination } from './pagination';
@@ -78,7 +78,13 @@ function isValidDateValue(
 }
 
 /** Creates admin banner handlers with dependency injection for the /api/admin/banners routes. */
-export function createAdminBannersHandlers(deps: AdminBannersDeps) {
+export function createAdminBannersHandlers(deps: AdminBannersDeps): {
+  listBanners: (req: ServerRequest, res: Response) => Promise<Response>;
+  getBanner: (req: ServerRequest, res: Response) => Promise<Response>;
+  createBanner: (req: ServerRequest, res: Response) => Promise<Response>;
+  updateBanner: (req: ServerRequest, res: Response) => Promise<Response>;
+  deleteBanner: (req: ServerRequest, res: Response) => Promise<Response>;
+} {
   const {
     listBanners,
     countBanners,

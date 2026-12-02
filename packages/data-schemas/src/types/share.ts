@@ -1,19 +1,66 @@
 import type { Types } from 'mongoose';
 import type { IMessage } from './message';
 
+/**
+ * Immutable snapshot of a file referenced by a shared chat snapshot. Captured at
+ * share create/update so shared-link viewers can preview/download the file through
+ * the share-scoped routes without consulting the original owner's live file ACL.
+ * References the original stored object (no byte copy); only the metadata needed to
+ * stream/preview is duplicated.
+ */
+export interface SharedFileSnapshot {
+  file_id: string;
+  source?: string;
+  storageKey?: string;
+  filepath?: string;
+  type?: string;
+  filename?: string;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  model?: string;
+  /** Determines whether the shared renderer previews the original object or
+   * the extracted text served by the share-scoped preview route. Null marks a
+   * legacy snapshot checked without a matching live file; do not retry on each view. */
+  llmDeliveryPath?: 'provider' | 'text' | 'none' | null;
+  /** Deferred-preview generation marker captured at share time. The share routes
+   * refuse to serve when the live file's revision no longer matches (the file_id
+   * was reused/overwritten by a later turn), so a link can't surface post-share
+   * content. */
+  previewRevision?: string;
+  /** Stable generation marker stamped whenever a source artifact is dispatched.
+   * Unlike `updatedAt`, preview finalization does not change this value. */
+  sourceDispatchedAt?: number;
+  tenantId?: string;
+}
+
 export interface ISharedLink {
+  __v?: number;
   _id?: Types.ObjectId;
   conversationId: string;
   title?: string;
+  spec?: string;
   user?: string;
   messages?: Types.ObjectId[];
   shareId?: string;
   targetMessageId?: string;
+  fixedMessageSet?: boolean;
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
   /** Owning tenant for multi-tenant deployments (read by the shared-link access middleware). */
   tenantId?: string;
+  /**
+   * Per-link choice of whether the conversation's files are included in the share
+   * (the "share files" checkbox). `false` means the viewer sees no files; absent
+   * means a legacy link (treated as included). Distinct from `fileSnapshots` so an
+   * opt-out is never mistaken for a not-yet-backfilled legacy link.
+   */
+  snapshotFiles?: boolean;
+  /** Per-share file snapshot referenced by the share-scoped file routes. */
+  fileSnapshots?: SharedFileSnapshot[];
+  /** The key the link was created for, cleared once it no longer holds it; never selected. */
+  claim?: string;
 }
 
 export interface ShareServiceError extends Error {
@@ -42,6 +89,9 @@ export type SharedMessage = Pick<
   | 'content'
   | 'iconURL'
   | 'isCreatedByUser'
+  | 'isUserSubmitted'
+  | 'userSubmittedPaths'
+  | 'userSubmittedMessageFieldPaths'
   | 'createdAt'
   | 'updatedAt'
   | 'tokenCount'
@@ -50,6 +100,8 @@ export type SharedMessage = Pick<
   | 'finish_reason'
   | 'manualSkills'
   | 'alwaysAppliedSkills'
+  | 'quotes'
+  | 'reasoningOverride'
 > & {
   model?: string;
   files?: SharedFile[];
@@ -63,7 +115,7 @@ export interface SharedLinksResult {
     createdAt: Date;
     conversationId: string;
   }>;
-  nextCursor?: Date;
+  nextCursor?: Date | string;
   hasNextPage: boolean;
 }
 
@@ -72,6 +124,9 @@ export interface SharedMessagesResult {
   messages: Array<SharedMessage>;
   shareId: string;
   title?: string;
+  /** Whether the shared messages show a configured sender label, so the share view can
+   * withhold the model on hover as the chat view does. */
+  hasConfiguredSender?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -101,6 +156,7 @@ export interface GetShareLinkResult {
   _id?: string;
   shareId: string | null;
   targetMessageId?: string;
+  snapshotFiles?: boolean;
   success: boolean;
 }
 

@@ -1,10 +1,12 @@
-import { Schema, Document } from 'mongoose';
+import { Schema, Document, Types } from 'mongoose';
 
 export interface IConversationTag extends Document {
   tag?: string;
   user?: string;
   description?: string;
   count?: number;
+  retentionChat?: Types.ObjectId;
+  retentionRevision?: number;
   position?: number;
   tenantId?: string;
 }
@@ -27,6 +29,8 @@ const conversationTag: Schema<IConversationTag> = new Schema<IConversationTag>(
       type: Number,
       default: 0,
     },
+    retentionChat: { type: Schema.Types.ObjectId, select: false },
+    retentionRevision: { type: Number, select: false },
     position: {
       type: Number,
       default: 0,

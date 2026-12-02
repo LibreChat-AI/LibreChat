@@ -1,59 +1,30 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { Tools, Constants, ContentTypes } from 'librechat-data-provider';
-import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
+import { foldHolds, ToolCallGroup } from '@librechat/chat/components';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import ToolCallGroup from '../ToolCallGroup';
-import { scheduleMessageContentLayoutReconcile } from '~/hooks';
+import type { TMessageContentParts } from 'librechat-data-provider';
+import { visitTaskTarget } from '~/components/Chat/BackgroundTasks/jump';
+/** Registers the app's host, which the group reads its settings and MCP catalog from. */
+import '~/Providers/MessagePartsHostContext';
+
+/** The package's parts read the localizer from the client package. */
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useLocalize: () => (key: string) => key,
+}));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string, values?: Record<string | number, string>) => {
-    if (key === 'com_ui_used_n_tools') {
-      return `Used ${values?.[0]} tools`;
-    }
-    if (key === 'com_ui_via_server') {
-      return `via ${values?.[0]}`;
-    }
-    return key;
-  },
-  useExpandCollapse: (isExpanded: boolean) => ({
-    style: {
-      display: 'grid',
-      gridTemplateRows: isExpanded ? '1fr' : '0fr',
-    },
-    ref: { current: null },
-  }),
-  scheduleMessageContentLayoutReconcile: jest.fn(() => jest.fn()),
+  useLocalize: () => (key: string) => key,
 }));
 
 jest.mock('~/hooks/MCP', () => ({
   useMCPIconMap: () => new Map(),
+  useMCPServerNames: () => [],
 }));
 
-jest.mock('../ToolOutput', () => ({
-  StackedToolIcons: ({ toolNames }: { toolNames: string[] }) => (
-    <span data-testid="stacked-icons" data-tool-names={toolNames.join(',')} />
-  ),
-  getMCPServerName: () => '',
-}));
-
-jest.mock('lucide-react', () => ({
-  ChevronDown: () => <span>{'chevron'}</span>,
-  Users: () => <span>{'users'}</span>,
-}));
-
-jest.mock('~/utils', () => ({
-  cn: (...classes: Array<string | false | null | undefined>) => classes.filter(Boolean).join(' '),
-  getToolDisplayLabel: (name: string) =>
-    ['execute_code', 'bash_tool', 'run_tools_with_code', 'run_tools_with_bash'].includes(name)
-      ? 'Code'
-      : name,
-}));
-
-jest.mock('../Parts', () => ({
-  AttachmentGroup: ({ attachments }: { attachments?: TAttachment[] }) => (
-    <div data-testid="attachment-group" data-count={attachments?.length ?? 0} />
-  ),
+jest.mock('~/components/MCPUIResource', () => ({
+  MCPAppViews: () => null,
 }));
 
 const makePart = (
@@ -72,185 +43,135 @@ const makePart = (
     },
   }) as unknown as TMessageContentParts;
 
-const imageAttachment: TAttachment = {
-  filename: 'foo.png',
-  filepath: '/files/foo.png',
-  width: 128,
-  height: 128,
-  messageId: 'm1',
-  toolCallId: 't1',
-  conversationId: 'c1',
-} as unknown as TAttachment;
+const makeApprovalPart = (id: string, output = ''): TMessageContentParts =>
+  ({
+    type: ContentTypes.TOOL_CALL,
+    [ContentTypes.TOOL_CALL]: {
+      id,
+      name: 'approval_probe',
+      args: {},
+      output,
+      approval: {
+        actionId: 'action-1',
+        allowed_decisions: ['approve', 'reject'],
+      },
+    },
+  }) as unknown as TMessageContentParts;
 
-const fileAttachment: TAttachment = {
-  filename: 'bar.pdf',
-  filepath: '/files/bar.pdf',
-  messageId: 'm1',
-  toolCallId: 't2',
-  conversationId: 'c1',
-} as unknown as TAttachment;
-
-const renderGroup = (props: React.ComponentProps<typeof ToolCallGroup>) =>
-  render(
-    <RecoilRoot>
-      <ToolCallGroup {...props} />
-    </RecoilRoot>,
-  );
-
-const mockScheduleMessageContentLayoutReconcile =
-  scheduleMessageContentLayoutReconcile as jest.Mock;
-
-describe('ToolCallGroup image hoisting', () => {
+describe('ToolCallGroup as a fold a call can be followed into', () => {
   const parts = [
     { part: makePart('t1'), idx: 0 },
     { part: makePart('t2'), idx: 1 },
   ];
 
-  const baseProps = {
-    parts,
-    isSubmitting: false,
-    isLast: false,
-    lastContentIdx: 1,
-    renderPart: (_p: TMessageContentParts, idx: number) => (
-      <div data-testid={`inner-${idx}`} key={idx}>
-        {'inner'}
-      </div>
-    ),
-  } satisfies React.ComponentProps<typeof ToolCallGroup>;
+  it('answers for the calls it holds and opens when one of them is asked for', async () => {
+    const { container } = render(
+      <RecoilRoot>
+        <div id="message-fold">
+          <ToolCallGroup
+            parts={parts}
+            isSubmitting={false}
+            isLast={false}
+            showThinking={false}
+            lastContentIdx={1}
+            followedByAnswer
+            renderPart={(part, idx) => (
+              <div
+                key={idx}
+                data-task-tool-call={
+                  part.type === ContentTypes.TOOL_CALL
+                    ? part[ContentTypes.TOOL_CALL]?.id
+                    : undefined
+                }
+              />
+            )}
+          />
+        </div>
+      </RecoilRoot>,
+    );
 
-  beforeEach(() => {
-    mockScheduleMessageContentLayoutReconcile.mockClear();
-  });
+    const root = container.querySelector('[data-fold-root]') as HTMLElement;
+    expect(foldHolds(root, 't2')).toBe(true);
+    expect(foldHolds(root, 't9')).toBe(false);
+    const toggle = root.querySelector('[data-fold-toggle]') as HTMLElement;
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(container.querySelector('[data-task-tool-call="t2"]')).toBeNull();
 
-  it('renders an AttachmentGroup outside the collapsible container with all attachments', () => {
-    renderGroup({
-      ...baseProps,
-      groupAttachments: [imageAttachment, fileAttachment],
+    const reached = visitTaskTarget({
+      id: 'tool:task',
+      kind: 'tool',
+      name: 'fetch_image',
+      status: 'completed',
+      messageId: 'message-fold',
+      toolCallId: 't2',
     });
 
-    const group = screen.getByTestId('attachment-group');
-    expect(group).toBeInTheDocument();
-    expect(group.getAttribute('data-count')).toBe('2');
+    expect(reached).toBe(true);
+    const row = await waitFor(() => {
+      const drawn = container.querySelector<HTMLElement>('[data-task-tool-call="t2"]');
+      expect(drawn).not.toBeNull();
+      return drawn as HTMLElement;
+    });
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() => expect(row).toHaveFocus());
   });
 
-  it('hoists non-image attachments so they survive collapse', () => {
-    renderGroup({
-      ...baseProps,
-      groupAttachments: [fileAttachment],
+  /** Closed over a pending approval, a group keeps its rows in the document, hidden. The call
+   *  is then found but cannot be reached, which is not the same as having nowhere to go. */
+  it('opens when asked for a call it is still holding in the document, hidden', async () => {
+    const { container } = render(
+      <RecoilRoot>
+        <div id="message-fold">
+          <ToolCallGroup
+            parts={[
+              { part: makeApprovalPart('t1'), idx: 0 },
+              { part: makeApprovalPart('t2'), idx: 1 },
+            ]}
+            isSubmitting={false}
+            isLast={false}
+            showThinking={false}
+            lastContentIdx={1}
+            renderPart={(part, idx) => (
+              <div
+                key={idx}
+                data-task-tool-call={
+                  part.type === ContentTypes.TOOL_CALL
+                    ? part[ContentTypes.TOOL_CALL]?.id
+                    : undefined
+                }
+              />
+            )}
+          />
+        </div>
+      </RecoilRoot>,
+    );
+
+    const root = container.querySelector('[data-fold-root]') as HTMLElement;
+    const toggle = root.querySelector('[data-fold-toggle]') as HTMLElement;
+    const panel = screen.getByTestId('tool-call-group-panel');
+    if (toggle.getAttribute('aria-expanded') === 'true') {
+      fireEvent.click(toggle);
+      fireEvent.transitionEnd(panel);
+    }
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(panel).toHaveAttribute('aria-hidden', 'true');
+    const held = container.querySelector<HTMLElement>('[data-task-tool-call="t2"]');
+    expect(held).not.toBeNull();
+
+    const reached = visitTaskTarget({
+      id: 'tool:task',
+      kind: 'tool',
+      name: 'approval_probe',
+      status: 'running',
+      messageId: 'message-fold',
+      toolCallId: 't2',
     });
 
-    const group = screen.getByTestId('attachment-group');
-    expect(group).toBeInTheDocument();
-    expect(group.getAttribute('data-count')).toBe('1');
-  });
-
-  it('does not render an AttachmentGroup when there are no group attachments', () => {
-    renderGroup(baseProps);
-    expect(screen.queryByTestId('attachment-group')).not.toBeInTheDocument();
-  });
-
-  it('does not reconcile layout for an initially collapsed completed group', () => {
-    renderGroup(baseProps);
-    expect(mockScheduleMessageContentLayoutReconcile).not.toHaveBeenCalled();
-  });
-
-  it('does not render tool bodies for an initially collapsed large completed group', () => {
-    const largeParts = Array.from({ length: 59 }, (_, idx) => ({
-      part: makePart(`t${idx}`),
-      idx,
-    }));
-    const renderPart = jest.fn((_p: TMessageContentParts, idx: number) => (
-      <div data-testid={`inner-${idx}`} key={idx}>
-        {'inner'}
-      </div>
-    ));
-
-    renderGroup({
-      ...baseProps,
-      parts: largeParts,
-      lastContentIdx: largeParts.length - 1,
-      renderPart,
-    });
-
-    expect(screen.getByRole('button', { name: 'Used 59 tools' })).toBeInTheDocument();
-    expect(renderPart).not.toHaveBeenCalled();
-    expect(screen.queryByTestId('inner-0')).not.toBeInTheDocument();
-  });
-
-  it('mounts tool bodies when a collapsed group is expanded', () => {
-    renderGroup(baseProps);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Used 2 tools' }));
-
-    expect(screen.getByTestId('inner-0')).toBeInTheDocument();
-    expect(screen.getByTestId('inner-1')).toBeInTheDocument();
-  });
-
-  it('unmounts tool bodies after a collapsed group finishes transitioning', () => {
-    renderGroup(baseProps);
-
-    const button = screen.getByRole('button', { name: 'Used 2 tools' });
-    const collapsible = button.nextElementSibling as HTMLElement;
-    fireEvent.click(button);
-    fireEvent.click(button);
-    expect(screen.getByTestId('inner-0')).toBeInTheDocument();
-
-    fireEvent.transitionEnd(collapsible);
-
-    expect(screen.queryByTestId('inner-0')).not.toBeInTheDocument();
-  });
-
-  it('reconciles layout after the group collapses from an expanded state', async () => {
-    renderGroup(baseProps);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Used 2 tools' }));
-    expect(mockScheduleMessageContentLayoutReconcile).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Used 2 tools' }));
-
-    await waitFor(() => {
-      expect(mockScheduleMessageContentLayoutReconcile).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it('renders the image AttachmentGroup as a sibling of the collapsible panel, not a child', () => {
-    const { container } = renderGroup({
-      ...baseProps,
-      groupAttachments: [imageAttachment],
-    });
-
-    const outer = container.firstChild as HTMLElement;
-    const attachmentGroup = screen.getByTestId('attachment-group');
-    expect(attachmentGroup.parentElement).toBe(outer);
-
-    const collapsible = outer.querySelector('[style]');
-    expect(collapsible?.contains(attachmentGroup)).toBe(false);
-  });
-
-  it('summarizes mixed bash PTC and bash_tool calls as one Code tool family', () => {
-    renderGroup({
-      ...baseProps,
-      parts: [
-        {
-          part: makePart('t1', 'ptc done', Constants.PROGRAMMATIC_TOOL_CALLING, {
-            code: 'echo via ptc',
-          }),
-          idx: 0,
-        },
-        {
-          part: makePart('t2', 'bash done', Tools.bash_tool, {
-            command: 'echo via bash',
-          }),
-          idx: 1,
-        },
-      ],
-    });
-
-    expect(screen.getByText('— Code')).toBeInTheDocument();
-    expect(screen.queryByText(/Code, bash_tool/)).not.toBeInTheDocument();
-    expect(screen.getByTestId('stacked-icons')).toHaveAttribute(
-      'data-tool-names',
-      'bash_tool,bash_tool',
+    expect(reached).toBe(true);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'true'));
+    expect(panel).toHaveAttribute('aria-hidden', 'false');
+    await waitFor(() =>
+      expect(container.querySelector('[data-task-tool-call="t2"]')).toHaveFocus(),
     );
   });
 });

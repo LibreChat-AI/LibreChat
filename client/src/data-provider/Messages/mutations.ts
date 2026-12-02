@@ -1,7 +1,9 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { dataService, QueryKeys, Constants } from 'librechat-data-provider';
+import { dataService, QueryKeys, MutationKeys, Constants } from 'librechat-data-provider';
 import type { UseMutationResult, UseMutationOptions } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
+
+import { getResponseStatus } from '~/utils/errors';
 
 type EditArtifactContext = {
   previousMessages: Record<string, t.TMessage[] | undefined>;
@@ -25,6 +27,7 @@ export const useEditArtifact = (
     t.TEditArtifactRequest,
     EditArtifactContext
   > = {
+    mutationKey: [MutationKeys.editArtifact],
     mutationFn: (variables: t.TEditArtifactRequest) => dataService.editArtifact(variables),
     /**
      * onMutate: No optimistic updates for artifact editing
@@ -43,6 +46,14 @@ export const useEditArtifact = (
     },
     onError: (error, vars, context) => {
       onError?.(error, vars, context);
+      if (getResponseStatus(error) === 409) {
+        void queryClient.invalidateQueries({
+          queryKey: [QueryKeys.messages],
+          predicate: (query) =>
+            Array.isArray(query.state.data) &&
+            query.state.data.some((message) => message?.messageId === vars.messageId),
+        });
+      }
     },
     /**
      * On success: Update with server response to ensure consistency
@@ -75,6 +86,7 @@ export const useEditArtifact = (
 
           newArray[targetIndex] = {
             ...newArray[targetIndex],
+            artifactRevisions: data.artifactRevisions,
             content: data.content,
             text: data.text,
           };

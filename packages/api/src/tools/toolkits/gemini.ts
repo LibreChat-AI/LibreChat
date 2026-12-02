@@ -1,4 +1,4 @@
-import type { ExtendedJsonSchema } from '../registry/definitions';
+import type { ExtendedJsonSchema } from '../registry/schema';
 
 /** Default description for Gemini image generation tool */
 const DEFAULT_GEMINI_IMAGE_GEN_DESCRIPTION =
@@ -51,7 +51,6 @@ const geminiImageGenJsonSchema: ExtendedJsonSchema = {
   properties: {
     prompt: {
       type: 'string',
-      maxLength: 32000,
       description: getGeminiImageGenPromptDescription(),
     },
     image_ids: {

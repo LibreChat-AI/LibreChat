@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { SkillsScope } from 'librechat-data-provider';
 import type { IAgent } from '~/types';
 
 const agentSchema: Schema<IAgent> = new Schema<IAgent>(
@@ -23,6 +24,16 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
     provider: {
       type: String,
       required: true,
+    },
+    sdk_runtime: {
+      type: new Schema(
+        {
+          id: { type: String, required: true },
+          protocolVersion: { type: Number, enum: [1], required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
     },
     model: {
       type: String,
@@ -52,6 +63,15 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: Boolean,
       default: undefined,
     },
+    skill_authoring_enabled: {
+      type: Boolean,
+      default: undefined,
+    },
+    skills_scope: {
+      type: String,
+      enum: Object.values(SkillsScope),
+      default: undefined,
+    },
     tool_kwargs: {
       type: [{ type: Schema.Types.Mixed }],
     },
@@ -73,6 +93,53 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
     },
     end_after_tools: {
       type: Boolean,
+    },
+    text_only: {
+      type: Boolean,
+    },
+    stateful_code_sessions: {
+      type: Boolean,
+    },
+    stateful_code_environment: {
+      type: String,
+      enum: ['user', 'agent-user', 'conversation'],
+    },
+    code_environment_id: {
+      type: String,
+    },
+    code_workspace_id: { type: String },
+    code_environment_ids: { type: [String], default: undefined },
+    repositoryInstructions: { type: String, enum: ['prefer', 'defer', 'off'] },
+    instructionsPrompt: {
+      type: new Schema(
+        {
+          source: { type: String, enum: ['native', 'langfuse'], required: true },
+          groupId: { type: String, required: true },
+          selection: {
+            type: new Schema(
+              {
+                type: { type: String, enum: ['production', 'exact'], required: true },
+                promptId: { type: String },
+                version: { type: Number },
+              },
+              { _id: false },
+            ),
+            required: true,
+          },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    git_identity: {
+      type: new Schema(
+        {
+          name: { type: String, required: true },
+          email: { type: String, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
     },
     /** @deprecated Use edges instead */
     agent_ids: {
@@ -113,9 +180,8 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
     mcpServerNames: {
       type: [String],
       default: [],
-      index: true,
     },
-    /** Per-tool configuration (defer_loading, allowed_callers) */
+    /** Per-tool configuration (defer_loading, allowed_callers, run_in_background, describe_intent) */
     tool_options: {
       type: Schema.Types.Mixed,
       default: undefined,
@@ -124,6 +190,32 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
     subagents: {
       type: Schema.Types.Mixed,
       default: undefined,
+    },
+    /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */
+    memory_scope: {
+      type: String,
+      enum: ['user', 'agent'],
+      default: undefined,
+    },
+    /**
+     * Distinct users of this agent's tenant whose favourites name it, kept in step by the
+     * favourites write paths and repaired by `backfillAgentFavoriteCounts`. Only the popular
+     * marketplace sort reads it, so it is never selected by default and never reaches a response.
+     * The write paths increment it without a floor, so it can sit below zero between two changes
+     * that finish out of order; the sort counts from the users while it does.
+     *
+     * No schema default: an agent that lacks the counter has not been counted, and a whole-document
+     * write (such as the rollback after a lost code environment reference) must not invent a zero
+     * for it. `createAgent` starts a new agent at 0 explicitly.
+     */
+    favoriteCount: {
+      type: Number,
+      select: false,
+    },
+    /** When `favoriteCount` last rose. The popular walk re-serves what rose since its previous page. */
+    favoriteRaisedAt: {
+      type: Date,
+      select: false,
     },
     tenantId: {
       type: String,
@@ -136,7 +228,39 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
 );
 
 agentSchema.index({ id: 1, tenantId: 1 }, { unique: true });
+agentSchema.index({ mcpServerNames: 1, tenantId: 1 });
 agentSchema.index({ updatedAt: -1, _id: 1 });
+agentSchema.index({ tenantId: 1, updatedAt: -1, _id: 1 });
+// Supports newest and oldest scans; oldest reverses the complete key pattern.
+agentSchema.index({ createdAt: -1, _id: 1 });
+agentSchema.index({ tenantId: 1, createdAt: -1, _id: 1 });
+// Serves the popular sort: favourite count descending, `_id` ascending within a count.
+agentSchema.index({ favoriteCount: -1, _id: 1 });
+agentSchema.index({ tenantId: 1, favoriteCount: -1, _id: 1 });
+// Only agents that were ever favourited carry the field, so the index stays small.
+agentSchema.index(
+  { favoriteRaisedAt: 1 },
+  { partialFilterExpression: { favoriteRaisedAt: { $exists: true } } },
+);
+agentSchema.index(
+  { tenantId: 1, favoriteRaisedAt: 1 },
+  { partialFilterExpression: { favoriteRaisedAt: { $exists: true } } },
+);
 agentSchema.index({ 'edges.to': 1 });
+/** Reference checks before code environment removal match either field; each `$or` branch needs its own index. */
+agentSchema.index(
+  { code_environment_id: 1 },
+  {
+    name: 'agent_code_environment_id',
+    partialFilterExpression: { code_environment_id: { $exists: true } },
+  },
+);
+agentSchema.index(
+  { code_environment_ids: 1 },
+  {
+    name: 'agent_code_environment_ids',
+    partialFilterExpression: { code_environment_ids: { $exists: true } },
+  },
+);
 
 export default agentSchema;

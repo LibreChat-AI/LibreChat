@@ -75,6 +75,31 @@ describe('ActionRequest', () => {
     expect(response.data).toEqual({ success: true, method: 'GET' });
   });
 
+  it('bounds the request by the given timeout and abort signal', async () => {
+    const actionRequest = new ActionRequest(
+      'https://example.com',
+      '/test',
+      'GET',
+      'testOp',
+      false,
+      'application/json',
+    );
+    const executor = actionRequest.setParams({});
+    const controller = new AbortController();
+
+    await executor.execute({ timeout: 5_000, signal: controller.signal });
+
+    expect(mockedAxios.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeout: 5_000, maxRedirects: 0 }),
+    );
+    /* One signal follows both the caller and a wall-clock deadline. */
+    const { signal: combined } = mockedAxios.create.mock.lastCall?.[0] as { signal: AbortSignal };
+    expect(combined).toBeInstanceOf(AbortSignal);
+    expect(combined.aborted).toBe(false);
+    controller.abort();
+    expect(combined.aborted).toBe(true);
+  });
+
   describe('ActionRequest', () => {
     beforeEach(() => {
       mockedAxios.get.mockClear();
@@ -1305,7 +1330,7 @@ describe('createURL', () => {
         expect(timeSchema._def.innerType instanceof z.ZodString).toBe(true);
 
         // Check the description
-        expect(shape.locations._def.description).toBe(
+        expect(shape.locations.description).toBe(
           'A list of locations to retrieve the weather for.',
         );
       });
@@ -1553,6 +1578,483 @@ describe('createURL', () => {
       const paramSchema = func?.parameters.properties['point'] as OpenAPIV3.SchemaObject;
       expect(paramSchema.type).toEqual('string');
       expect(paramSchema.pattern).toEqual('^(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)$');
+    });
+  });
+});
+
+describe('openapiToFunction: path-item parameters and allOf request bodies', () => {
+  const baseSpec = {
+    openapi: '3.0.0' as const,
+    info: { title: 'Test', version: '1.0.0' },
+    servers: [{ url: 'https://api.example.com' }],
+  };
+
+  describe('path-item level parameters', () => {
+    it('keeps operation and body fields when an inherited name is ambiguous', async () => {
+      const post = jest.fn();
+      mockedAxios.create.mockReturnValue({ post } as unknown as ReturnType<typeof axios.create>);
+      const { functionSignatures, requestBuilders } = openapiToFunction({
+        ...baseSpec,
+        paths: {
+          '/items/{id}': {
+            parameters: [
+              { name: 'id', in: 'query', required: true, schema: { type: 'string' } },
+              { name: 'note', in: 'header', required: true, schema: { type: 'number' } },
+            ],
+            post: {
+              operationId: 'update',
+              parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'number' } }],
+              requestBody: {
+                content: {
+                  'application/json': {
+                    schema: { type: 'object', properties: { note: { type: 'string' } } },
+                  },
+                },
+              },
+              responses: {},
+            },
+          },
+        },
+      });
+      expect(functionSignatures[0].parameters.required.sort()).toEqual([
+        'header_note',
+        'id',
+        'query_id',
+      ]);
+      await requestBuilders.update
+        .setParams({ id: 3, query_id: 'abc', header_note: 4, note: 'hello' })
+        .execute();
+      expect(post).toHaveBeenCalledWith(
+        'https://api.example.com/items/3',
+        { note: 'hello' },
+        { headers: { 'Content-Type': 'application/json', note: '4' }, params: { id: 'abc' } },
+      );
+    });
+
+    it('@scenario:aliases routes a stable path alias around declared names', async () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/items/{id}': {
+            get: {
+              operationId: 'read',
+              parameters: [
+                { in: 'path', name: 'id', required: true, schema: { type: 'string' } },
+                { in: 'query', name: 'id', schema: { type: 'number' } },
+                { in: 'query', name: 'path_id', schema: { type: 'string' } },
+              ],
+              responses: {},
+            },
+          },
+        },
+      };
+      const get = jest.fn();
+      mockedAxios.create.mockReturnValue({ get } as unknown as ReturnType<typeof axios.create>);
+      const { functionSignatures, requestBuilders } = openapiToFunction(spec);
+      expect(openapiToFunction(spec).functionSignatures).toEqual(functionSignatures);
+      expect(functionSignatures[0].parameters.properties).toMatchObject({
+        id: { description: expect.stringContaining('query') },
+        path_id_2: { description: expect.stringContaining('path') },
+      });
+      await requestBuilders.read.setParams({ id: 3, path_id_2: 'a/b', path_id: 'keep' }).execute();
+      expect(get).toHaveBeenCalledWith('https://api.example.com/items/a%2Fb', {
+        headers: {},
+        params: { id: 3, path_id: 'keep' },
+      });
+    });
+
+    it('@scenario:body validates dictionary and closed body policies after routing', () => {
+      const compile = (schema: OpenAPIV3.SchemaObject) =>
+        openapiToFunction(
+          {
+            ...baseSpec,
+            paths: {
+              '/': {
+                post: {
+                  operationId: 'update',
+                  parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }],
+                  requestBody: { content: { 'application/json': { schema } } },
+                  responses: {},
+                },
+              },
+            },
+          },
+          true,
+        ).zodSchemas!.update;
+      const dictionary = compile({ type: 'object', additionalProperties: { type: 'integer' } });
+      expect(dictionary.parse({ q: 'text', score: 3 })).toEqual({ q: 'text', score: 3 });
+      expect(dictionary.safeParse({ score: 'bad' }).success).toBe(false);
+      const required = compile({
+        type: 'object',
+        required: ['token'],
+        additionalProperties: { type: 'string' },
+      });
+      expect(required.safeParse({}).success).toBe(false);
+      expect(required.safeParse({ token: 'ok' }).success).toBe(true);
+      const closed = { type: 'object', additionalProperties: false } as const;
+      expect(compile(closed).safeParse({ q: 'ok' }).success).toBe(true);
+      expect(compile(closed).safeParse({ extra: 3 }).success).toBe(false);
+      expect(
+        compile({ properties: { name: { type: 'string' } }, allOf: [closed] }).safeParse({
+          name: 'n',
+        }).success,
+      ).toBe(false);
+    });
+
+    it('@scenario:body checks a dictionary-only body before sending the request', async () => {
+      const post = jest.fn();
+      mockedAxios.create.mockReturnValue({ post } as unknown as ReturnType<typeof axios.create>);
+      const { functionSignatures, requestBuilders, zodSchemas } = openapiToFunction(
+        {
+          ...baseSpec,
+          components: { schemas: { Score: { type: 'integer' } } },
+          paths: {
+            '/scores': {
+              post: {
+                operationId: 'scores',
+                requestBody: {
+                  content: {
+                    'application/json': {
+                      schema: {
+                        type: 'object',
+                        additionalProperties: { $ref: '#/components/schemas/Score' },
+                      },
+                    },
+                  },
+                },
+                responses: {},
+              },
+            },
+          },
+        },
+        true,
+      );
+      expect(
+        functionSignatures[0].toObjectTool().function?.parameters.additionalProperties,
+      ).toEqual({ type: 'integer' });
+      expect(zodSchemas?.scores.parse({ points: 2 })).toEqual({ points: 2 });
+      await expect(requestBuilders.scores.setParams({ points: 'two' }).execute()).rejects.toThrow();
+      expect(post).not.toHaveBeenCalled();
+      await requestBuilders.scores.setParams({ points: 2 }).execute();
+      expect(post).toHaveBeenCalledWith(
+        'https://api.example.com/scores',
+        { points: 2 },
+        { headers: { 'Content-Type': 'application/json' }, params: {} },
+      );
+    });
+
+    it('merges shared path-item parameters into all operations', () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/items/{id}': {
+            parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+            get: {
+              operationId: 'getItem',
+              responses: { '200': { description: 'ok' } },
+            },
+            delete: {
+              operationId: 'deleteItem',
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+      };
+
+      const { functionSignatures } = openapiToFunction(spec);
+
+      const getItem = functionSignatures.find((s) => s.name === 'getItem');
+      const deleteItem = functionSignatures.find((s) => s.name === 'deleteItem');
+
+      expect(getItem).toBeDefined();
+      expect(deleteItem).toBeDefined();
+      expect(getItem?.parameters.properties).toHaveProperty('id');
+      expect(getItem?.parameters.required).toContain('id');
+      expect(deleteItem?.parameters.properties).toHaveProperty('id');
+      expect(deleteItem?.parameters.required).toContain('id');
+    });
+
+    it('does not create a ghost tool for the path-item parameters key', () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/items/{id}': {
+            parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+            get: {
+              operationId: 'getItem',
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+      };
+
+      const { functionSignatures } = openapiToFunction(spec);
+
+      const ghostTool = functionSignatures.find((s) => s.name.startsWith('parameters'));
+      expect(ghostTool).toBeUndefined();
+      expect(functionSignatures).toHaveLength(1);
+    });
+
+    it('operation-level parameter wins over path-item parameter on (name, in) collision', () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/items/{id}': {
+            parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+            get: {
+              operationId: 'getItem',
+              // Operation-level overrides with integer type
+              parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+              responses: { '200': { description: 'ok' } },
+            },
+            delete: {
+              operationId: 'deleteItem',
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+      };
+
+      const { functionSignatures } = openapiToFunction(spec);
+
+      const getItem = functionSignatures.find((s) => s.name === 'getItem');
+      const deleteItem = functionSignatures.find((s) => s.name === 'deleteItem');
+
+      // get uses operation-level integer
+      const getIdSchema = getItem?.parameters.properties['id'] as OpenAPIV3.SchemaObject;
+      expect(getIdSchema?.type).toBe('integer');
+
+      // delete still gets the path-item string
+      const deleteIdSchema = deleteItem?.parameters.properties['id'] as OpenAPIV3.SchemaObject;
+      expect(deleteIdSchema?.type).toBe('string');
+    });
+
+    it('ignores non-method keys on path items (summary, description, servers)', () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/items': {
+            summary: 'Item operations',
+            description: 'CRUD for items',
+            servers: [{ url: 'https://other.example.com' }],
+            get: {
+              operationId: 'listItems',
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+      };
+
+      const { functionSignatures } = openapiToFunction(spec);
+
+      expect(functionSignatures).toHaveLength(1);
+      expect(functionSignatures[0].name).toBe('listItems');
+    });
+  });
+
+  describe('allOf in request bodies', () => {
+    it('flattens allOf in a request body into a single set of properties', () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/scrape': {
+            post: {
+              operationId: 'scrape',
+              requestBody: {
+                content: {
+                  'application/json': {
+                    schema: {
+                      allOf: [
+                        {
+                          type: 'object',
+                          properties: { url: { type: 'string' } },
+                          required: ['url'],
+                        },
+                        {
+                          type: 'object',
+                          properties: {
+                            url: { minLength: 3 },
+                            formats: { type: 'array', items: { type: 'string' } },
+                            onlyMainContent: { type: 'boolean' },
+                          },
+                        },
+                      ],
+                    } as OpenAPIV3.SchemaObject,
+                  },
+                },
+              },
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+      };
+
+      const { functionSignatures, zodSchemas } = openapiToFunction(spec, true);
+      const scrape = functionSignatures.find((s) => s.name === 'scrape');
+
+      expect(scrape?.parameters.properties.url).toEqual({
+        allOf: [{ type: 'string' }, { minLength: 3 }],
+      });
+      expect(zodSchemas?.scrape.safeParse({ url: 'ok' }).success).toBe(false);
+      expect(zodSchemas?.scrape.safeParse({ url: 123 }).success).toBe(false);
+      expect(zodSchemas?.scrape.safeParse({ url: 'valid' }).success).toBe(true);
+      expect(scrape?.parameters.properties).toHaveProperty('url');
+      expect(scrape?.parameters.properties).toHaveProperty('formats');
+      expect(scrape?.parameters.properties).toHaveProperty('onlyMainContent');
+      expect(scrape?.parameters.required).toContain('url');
+    });
+
+    it('resolves $ref inside allOf members', () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/scrape': {
+            post: {
+              operationId: 'scrape',
+              requestBody: {
+                content: {
+                  'application/json': {
+                    schema: {
+                      allOf: [
+                        {
+                          type: 'object',
+                          properties: { url: { type: 'string' } },
+                          required: ['url'],
+                        },
+                        { $ref: '#/components/schemas/ScrapeOptions' },
+                        { $ref: '#/components/schemas/ScrapeOptions' },
+                      ],
+                    } as OpenAPIV3.SchemaObject,
+                  },
+                },
+              },
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+        components: {
+          schemas: {
+            Named: { allOf: [{ type: 'object', properties: { name: { type: 'string' } } }] },
+            ScrapeOptions: {
+              type: 'object',
+              properties: {
+                formats: { type: 'array', items: { type: 'string' } },
+                onlyMainContent: { type: 'boolean' },
+                nested: {
+                  allOf: [
+                    { $ref: '#/components/schemas/Named' },
+                    { required: ['name'] },
+                    {
+                      type: 'object',
+                      properties: { optional: { type: 'number' } },
+                      additionalProperties: { type: 'string' },
+                    },
+                    { type: 'object', properties: { extra: { type: 'string' } } },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      };
+
+      const { functionSignatures, zodSchemas } = openapiToFunction(spec, true);
+      const input = { url: 'ok', nested: { name: 'example', extra: 'value', custom: 'kept' } };
+      expect(zodSchemas?.scrape.parse(input)).toEqual(input);
+      expect(
+        zodSchemas?.scrape.safeParse({ ...input, nested: { name: 'example', custom: 3 } }).success,
+      ).toBe(false);
+      expect(zodSchemas?.scrape.safeParse({ ...input, nested: {} }).success).toBe(false);
+      expect(zodSchemas?.scrape.safeParse({ ...input, nested: { name: 123 } }).success).toBe(false);
+      const scrape = functionSignatures.find((s) => s.name === 'scrape');
+
+      expect(scrape?.parameters.properties).toHaveProperty('url');
+      expect(scrape?.parameters.properties).toHaveProperty('formats');
+      expect(scrape?.parameters.properties.onlyMainContent).toEqual({ type: 'boolean' });
+      expect(scrape?.parameters.required).toContain('url');
+    });
+
+    it('resolves $ref to a component that itself uses allOf', () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/scrape': {
+            post: {
+              operationId: 'scrape',
+              requestBody: {
+                content: {
+                  'application/json': {
+                    schema: {
+                      $ref: '#/components/schemas/ScrapeRequest',
+                    } as OpenAPIV3.ReferenceObject,
+                  },
+                },
+              },
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+        components: {
+          schemas: {
+            ScrapeRequest: {
+              allOf: [
+                { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+                { $ref: '#/components/schemas/ScrapeOptions' },
+              ],
+            } as OpenAPIV3.SchemaObject,
+            ScrapeOptions: {
+              type: 'object',
+              properties: {
+                formats: { type: 'array', items: { type: 'string' } },
+              },
+            },
+          },
+        },
+      };
+
+      const { functionSignatures } = openapiToFunction(spec);
+      const scrape = functionSignatures.find((s) => s.name === 'scrape');
+
+      expect(scrape?.parameters.properties).toHaveProperty('url');
+      expect(scrape?.parameters.properties).toHaveProperty('formats');
+      expect(scrape?.parameters.required).toContain('url');
+    });
+
+    it('merges properties defined alongside allOf on the same schema object', () => {
+      const spec: OpenAPIV3.Document = {
+        ...baseSpec,
+        paths: {
+          '/create': {
+            post: {
+              operationId: 'createThing',
+              requestBody: {
+                content: {
+                  'application/json': {
+                    schema: {
+                      allOf: [
+                        {
+                          type: 'object',
+                          properties: { name: { type: 'string' } },
+                          required: ['name'],
+                        },
+                      ],
+                      properties: { extra: { type: 'number' } },
+                    } as OpenAPIV3.SchemaObject,
+                  },
+                },
+              },
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+      };
+
+      const { functionSignatures } = openapiToFunction(spec);
+      const fn = functionSignatures.find((s) => s.name === 'createThing');
+
+      expect(fn?.parameters.properties).toHaveProperty('name');
+      expect(fn?.parameters.properties).toHaveProperty('extra');
+      expect(fn?.parameters.required).toContain('name');
     });
   });
 });
@@ -1921,10 +2423,80 @@ describe('SSRF Protection', () => {
       expect(result.message).toContain('Failed to validate domain');
     });
 
-    it('validates with port numbers', () => {
+    it('preserves custom ports when the client domain omits a port', () => {
       const result = validateActionDomain('example.com', 'https://example.com:8443/api');
       expect(result.isValid).toBe(true);
       expect(result.normalizedSpecDomain).toBe('https://example.com');
+    });
+
+    it('rejects a same-host OpenAPI server on a different metadata port', () => {
+      const result = validateActionDomain(
+        'https://example.com:8443',
+        'https://example.com:9443/api',
+      );
+      expect(result.isValid).toBe(false);
+      expect(result.message).toContain('Port mismatch');
+    });
+
+    it('rejects a different port when metadata has trailing whitespace', () => {
+      const result = validateActionDomain(
+        'https://example.com:8443 ',
+        'https://example.com:9443/api',
+      );
+      expect(result.isValid).toBe(false);
+      expect(result.message).toContain('Port mismatch');
+    });
+
+    it.each([
+      ['an ASCII newline', '\n/path'],
+      ['an ASCII tab', '\t/path'],
+      ['a backslash', '\\path'],
+    ])('rejects a different port when metadata contains %s', (_description, suffix) => {
+      const result = validateActionDomain(
+        `https://example.com:8443${suffix}`,
+        'https://example.com:9443/api',
+      );
+      expect(result.isValid).toBe(false);
+      expect(result.message).toContain('Port mismatch');
+    });
+
+    it('rejects reserved port zero', () => {
+      const result = validateActionDomain('https://example.com:0', 'https://example.com:0/api');
+      expect(result.isValid).toBe(false);
+      expect(result.message).toContain('Invalid port');
+    });
+
+    it('rejects a same-IPv4 OpenAPI server on a different metadata port', () => {
+      const result = validateActionDomain('http://127.0.0.1:38079', 'http://127.0.0.1:38080/api');
+      expect(result.isValid).toBe(false);
+      expect(result.message).toContain('Port mismatch');
+    });
+
+    it('rejects a same-IPv6 OpenAPI server on a different metadata port', () => {
+      const result = validateActionDomain('http://[::1]:8080', 'http://[::1]:8081/api');
+      expect(result.isValid).toBe(false);
+      expect(result.message).toContain('Port mismatch');
+    });
+
+    it('validates matching custom ports for IPv6 domains', () => {
+      const result = validateActionDomain('http://[::1]:8080', 'http://[::1]:8080/api');
+      expect(result.isValid).toBe(true);
+    });
+
+    it('matches an explicit HTTPS default port to an omitted server port', () => {
+      const result = validateActionDomain('https://example.com:443', 'https://example.com/api');
+      expect(result.isValid).toBe(true);
+    });
+
+    it('matches an explicit HTTP default port to an omitted server port', () => {
+      const result = validateActionDomain('http://example.com:80', 'http://example.com/api');
+      expect(result.isValid).toBe(true);
+    });
+
+    it('rejects an omitted server port when metadata specifies a custom port', () => {
+      const result = validateActionDomain('https://example.com:8443', 'https://example.com/api');
+      expect(result.isValid).toBe(false);
+      expect(result.message).toContain('Port mismatch');
     });
 
     it('detects port-based SSRF attempt', () => {
@@ -2503,9 +3075,8 @@ describe('SSRF Protection', () => {
 
     it('handles client domain with port and no protocol', () => {
       const result = validateActionDomain('example.com:443', 'https://example.com:443/api');
-      // Port is included in hostname comparison, causing mismatch
-      expect(result.isValid).toBe(false);
-      expect(result.normalizedClientDomain).toBe('https://example.com:443');
+      expect(result.isValid).toBe(true);
+      expect(result.normalizedClientDomain).toBe('https://example.com');
       expect(result.normalizedSpecDomain).toBe('https://example.com');
     });
 

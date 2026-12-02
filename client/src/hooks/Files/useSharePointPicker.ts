@@ -1,4 +1,4 @@
-import { useRef, useCallback } from 'react';
+import { useRef, useEffect, useCallback } from 'react';
 import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import type { SPPickerConfig } from '~/components/SidePanel/Agents/config';
@@ -37,6 +37,8 @@ export default function useSharePointPicker({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const portRef = useRef<MessagePort | null>(null);
   const channelIdRef = useRef<string>('');
+  /** Names the open waiting on a token, so a close or a newer open can call it off. */
+  const requestRef = useRef(0);
 
   const { data: startupConfig } = useGetStartupConfig();
 
@@ -44,7 +46,7 @@ export default function useSharePointPicker({
   const isEntraIdUser = user?.provider === 'openid';
 
   const {
-    token,
+    getToken,
     isLoading: isTokenLoading,
     error: tokenError,
   } = useSharePointToken({
@@ -67,7 +69,6 @@ export default function useSharePointPicker({
       try {
         switch (message.data.type) {
           case 'notification':
-            console.log('SharePoint picker notification:', message.data);
             break;
 
           case 'command': {
@@ -78,13 +79,10 @@ export default function useSharePointPicker({
             });
 
             const command = message.data.data;
-            console.log('SharePoint picker command:', command);
 
             switch (command.command) {
-              case 'authenticate':
-                console.log('Authentication requested, providing token');
-                console.log('Command details:', command); // Add this line
-                console.log('Token available:', !!token?.access_token); // Add this line
+              case 'authenticate': {
+                const token = await getToken();
                 if (token?.access_token) {
                   port.postMessage({
                     type: 'result',
@@ -109,9 +107,9 @@ export default function useSharePointPicker({
                   });
                 }
                 break;
+              }
 
               case 'close':
-                console.log('Close command received');
                 port.postMessage({
                   type: 'result',
                   id: message.data.id,
@@ -123,10 +121,7 @@ export default function useSharePointPicker({
                 break;
 
               case 'pick': {
-                console.log('Files picked from SharePoint:', command);
-
                 const items = command.items || command.files || [];
-                console.log('Extracted items:', items);
 
                 if (items && items.length > 0) {
                   const selectedFiles = items.map((item: any) => ({
@@ -143,8 +138,6 @@ export default function useSharePointPicker({
                     itemId: item.id || item.driveItem?.id,
                     sharePointItem: item,
                   }));
-
-                  console.log('Processed SharePoint files:', selectedFiles);
 
                   if (onFilesSelected) {
                     onFilesSelected(selectedFiles);
@@ -185,31 +178,23 @@ export default function useSharePointPicker({
           }
 
           default:
-            console.log('Unknown message type:', message.data.type);
             break;
         }
       } catch (error) {
         console.error('Error processing port message:', error);
       }
     },
-    [token, onFilesSelected, showToast, onClose],
+    [getToken, onFilesSelected, showToast, onClose],
   );
 
   // Initialization message handler - establishes MessagePort communication
   const initMessageHandler = useCallback(
     (event: MessageEvent) => {
-      console.log('=== SharePoint picker init message received ===');
-      console.log('Event source:', event.source);
-      console.log('Event data:', event.data);
-      console.log('Expected channelId:', channelIdRef.current);
-
       // Check if this message is from our iframe
       if (event.source && event.source === iframeRef.current?.contentWindow) {
         const message = event.data;
 
         if (message.type === 'initialize' && message.channelId === channelIdRef.current) {
-          console.log('Establishing MessagePort communication');
-
           // Get the MessagePort from the event
           portRef.current = event.ports[0];
 
@@ -222,8 +207,6 @@ export default function useSharePointPicker({
             portRef.current.postMessage({
               type: 'activate',
             });
-
-            console.log('MessagePort established and activated');
           } else {
             console.error('No MessagePort found in initialize event');
           }
@@ -234,7 +217,18 @@ export default function useSharePointPicker({
   );
 
   const openSharePointPicker = async () => {
-    if (!token) {
+    if (!containerNode) {
+      console.error('No container ref provided for SharePoint picker');
+      return;
+    }
+
+    const request = ++requestRef.current;
+    const token = await getToken();
+    if (request !== requestRef.current) {
+      return;
+    }
+
+    if (!token?.access_token) {
       showToast({
         message: 'Unable to access SharePoint. Please ensure you are logged in with Microsoft.',
         status: 'error',
@@ -242,23 +236,9 @@ export default function useSharePointPicker({
       return;
     }
 
-    if (!containerNode) {
-      console.error('No container ref provided for SharePoint picker');
-      return;
-    }
-
     try {
       const channelId = generateChannelId();
       channelIdRef.current = channelId;
-
-      console.log('=== SharePoint File Picker v8 (MessagePort) ===');
-      console.log('Token available:', {
-        hasToken: !!token.access_token,
-        tokenType: token.token_type,
-        expiresIn: token.expires_in,
-        scopes: token.scope,
-      });
-      console.log('Channel ID:', channelId);
 
       const pickerOptions: SPPickerConfig = {
         sdk: '8.0',
@@ -285,6 +265,10 @@ export default function useSharePointPicker({
         },
         selection: {
           mode: 'multiple',
+          /** Without this the picker drops the current selection every time the user
+           * opens another folder or switches pivot, so a selection can only ever be
+           * assembled from one location. */
+          enablePersistence: true,
           maximumCount: maxSelectionCount,
         },
         title: localize('com_files_sharepoint_picker_title'),
@@ -353,11 +337,13 @@ export default function useSharePointPicker({
   const activeEventListenerRef = useRef<((event: MessageEvent) => void) | null>(null);
 
   const cleanup = useCallback(() => {
+    requestRef.current += 1;
     if (activeEventListenerRef.current) {
       window.removeEventListener('message', activeEventListenerRef.current);
       activeEventListenerRef.current = null;
     }
     if (portRef.current) {
+      portRef.current.removeEventListener('message', portMessageHandler);
       portRef.current.close();
       portRef.current = null;
     }
@@ -365,13 +351,25 @@ export default function useSharePointPicker({
       containerNode.innerHTML = '';
     }
     channelIdRef.current = '';
-  }, [containerNode]);
+  }, [containerNode, portMessageHandler]);
+
+  /** The window and port listeners must not outlive the component, even if the owner never closes the picker. */
+  const cleanupRef = useRef(cleanup);
+  cleanupRef.current = cleanup;
+  useEffect(
+    () => () => {
+      cleanupRef.current();
+    },
+    [],
+  );
 
   const handleDialogClose = useCallback(() => {
     cleanup();
   }, [cleanup]);
 
-  const isAvailable = startupConfig?.sharePointFilePickerEnabled && isEntraIdUser && !tokenError;
+  /** A failed token request does not disable the picker: the next open asks for a token again. */
+  const isAvailable =
+    startupConfig?.sharePointFilePickerEnabled && isEntraIdUser && !disabled && !!sharePointBaseUrl;
 
   return {
     openSharePointPicker: isAvailable ? openSharePointPicker : () => {},

@@ -1,6 +1,5 @@
 import { randomUUID } from 'crypto';
 import type { Model, Types } from 'mongoose';
-import logger from '~/config/winston';
 import type { IBanner, IUser } from '~/types';
 import logger from '~/config/winston';
 
@@ -24,6 +23,15 @@ export type BannerUpdateInput = Partial<
 
 export function createBannerMethods(mongoose: typeof import('mongoose')): {
   getBanner: (user?: IUser | null) => Promise<IBanner | null>;
+  listBanners: (options?: BannerListOptions) => Promise<IBanner[]>;
+  countBanners: () => Promise<number>;
+  findBannerById: (id: string | Types.ObjectId) => Promise<IBanner | null>;
+  createBanner: (data: BannerCreateInput) => Promise<IBanner>;
+  updateBannerById: (
+    id: string | Types.ObjectId,
+    data: BannerUpdateInput,
+  ) => Promise<IBanner | null>;
+  deleteBannerById: (id: string | Types.ObjectId) => Promise<IBanner | null>;
 } {
   /**
    * Retrieves the current active banner.
@@ -59,7 +67,7 @@ export function createBannerMethods(mongoose: typeof import('mongoose')): {
     if (typeof options.limit === 'number' && options.limit > 0) {
       query.limit(options.limit);
     }
-    return (await query.lean()) as IBanner[];
+    return query.lean<IBanner[]>();
   }
 
   async function countBanners(): Promise<number> {
@@ -99,7 +107,10 @@ export function createBannerMethods(mongoose: typeof import('mongoose')): {
       }
       (set as Record<string, unknown>)[key] = value;
     });
-    const update: { $set?: Partial<IBanner>; $unset?: Partial<Record<keyof BannerUpdateInput, ''>> } = {};
+    const update: {
+      $set?: Partial<IBanner>;
+      $unset?: Partial<Record<keyof BannerUpdateInput, ''>>;
+    } = {};
     if (Object.keys(set).length > 0) {
       update.$set = set;
     }

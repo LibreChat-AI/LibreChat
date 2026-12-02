@@ -1,15 +1,28 @@
+import { createHash } from 'node:crypto';
+import { Providers, isOpenAILike } from '@librechat/agents';
 import {
   EModelEndpoint,
+  ReasoningEffort,
   ReasoningParameterFormat,
   removeNullishValues,
+  prefersResponsesApiByModel,
   supportsAdaptiveThinking,
+  gpt6Tier,
+  gpt6Release,
 } from 'librechat-data-provider';
 import type { BindToolsInput } from '@librechat/agents/langchain/language_models/chat_models';
 import type { AzureOpenAIInput } from '@librechat/agents/langchain/openai';
 import type { SettingDefinition } from 'librechat-data-provider';
 import type { OpenAI } from 'openai';
 import type * as t from '~/types';
-import { sanitizeModelName, constructAzureURL } from '~/utils/azure';
+import {
+  sanitizeModelName,
+  constructAzureURL,
+  isCanonicalAzureURL,
+  getAzureDeploymentName,
+  constructAzureChatBasePath,
+  constructAzureInstanceBasePath,
+} from '~/utils/azure';
 import { isEnabled } from '~/utils/common';
 
 type OpenAILLMConfig = Omit<Partial<t.OAIClientOptions>, 'verbosity'> &
@@ -77,27 +90,39 @@ export const knownOpenAIParams: Set<string> = new Set([
 function hasReasoningParams({
   reasoning_effort,
   reasoning_summary,
+  reasoning_mode,
+  reasoning_context,
 }: {
   reasoning_effort?: string | null;
   reasoning_summary?: string | null;
+  reasoning_mode?: string | null;
+  reasoning_context?: string | null;
 }): boolean {
   return (
     (reasoning_effort != null && reasoning_effort !== '') ||
-    (reasoning_summary != null && reasoning_summary !== '')
+    (reasoning_summary != null && reasoning_summary !== '') ||
+    (reasoning_mode != null && reasoning_mode !== '') ||
+    (reasoning_context != null && reasoning_context !== '')
   );
 }
 
 function getReasoningObject({
   reasoningEffort,
   reasoningSummary,
+  reasoningMode,
+  reasoningContext,
 }: {
   reasoningEffort?: OpenAILLMConfig['reasoning_effort'];
   reasoningSummary?: OpenAILLMConfig['reasoning_summary'];
+  reasoningMode?: OpenAILLMConfig['reasoning_mode'];
+  reasoningContext?: OpenAILLMConfig['reasoning_context'];
 }): OpenAI.Reasoning {
   return removeNullishValues(
     {
       effort: reasoningEffort,
       summary: reasoningSummary,
+      mode: reasoningMode,
+      context: reasoningContext,
     },
     true,
   ) as OpenAI.Reasoning;
@@ -107,14 +132,136 @@ function isOpenAIEndpoint(endpoint?: EModelEndpoint | string | null): boolean {
   return endpoint === EModelEndpoint.openAI || endpoint === EModelEndpoint.azureOpenAI;
 }
 
-function removeReasoningSummary(target: Record<string, unknown>) {
+const reasoningModelPattern = /(?:^|[/._-])(?:o\d|gpt-(?:[5-9]|\d{2,})|gpt-oss)(?:[-.]|$)/i;
+/** ChatGPT's `-chat` and the `-search` snapshots do not reason, and the o1
+ * previews reason without taking an effort. */
+const effortlessPattern = /-(?:chat|search)(?:[-.]|$)|(?:^|[/._-])o1-(?:mini|preview)(?:[-.]|$)/i;
+/** GPT-5.1 and later GPT-5 releases. */
+const versionedGpt5Pattern = /(?:^|[/._-])gpt-5\.\d/i;
+
+/**
+ * Whether an OpenAI model takes a reasoning effort: the o-series, GPT-5 onward
+ * and gpt-oss. Other models, such as GPT-4o, GPT-4.1, `gpt-5-chat-latest` and
+ * `o1-mini`, reject the parameter, so a stored effort must not reach them.
+ */
+export function takesReasoningEffort(model?: string | null): boolean {
+  return (
+    typeof model === 'string' && reasoningModelPattern.test(model) && !effortlessPattern.test(model)
+  );
+}
+
+/**
+ * Whether a model takes sampling controls only at effort `none` and rejects
+ * them beside any other effort: GPT-5.1 and later, and a deployment known only
+ * by its declared efforts, whose name cannot say which model it runs.
+ */
+export function limitsSamplingToNoEffort(
+  model?: string | null,
+  reasoningEfforts?: readonly string[],
+): boolean {
+  return (
+    versionedGpt5Pattern.test(model ?? '') ||
+    (reasoningEfforts != null && !takesReasoningEffort(model))
+  );
+}
+
+/**
+ * GPT-5.6 models reason by default and reject function tools alongside
+ * reasoning in `/v1/chat/completions` (400: "To use function tools, use
+ * /v1/responses or set reasoning_effort to 'none'"). Tools are bound after
+ * config time, so a Chat Completions request with tools fails unless the
+ * effort is `none`, including when the user chose nothing. GPT-5.6 therefore
+ * defaults to the Responses API, which carries the selected effort as
+ * `reasoning.effort`.
+ */
+const responsesApiRequiredPattern = /\bgpt-5\.6\b/;
+
+/** Native model defaults apply only to canonical Azure transports; gateways
+ * may implement a different API contract even for the same model name. */
+function isCanonicalAzureBaseURL(baseURL?: string | null, azure?: false | t.AzureOptions): boolean {
+  if (!azure) {
+    return false;
+  }
+  if (!baseURL) {
+    return true;
+  }
+  return isCanonicalAzureURL(constructAzureURL({ baseURL, azureOptions: azure }));
+}
+
+function requiresResponsesApi(model?: string): boolean {
+  return typeof model === 'string' && responsesApiRequiredPattern.test(model);
+}
+
+/**
+ * The GPT-5.6 Responses API default is first-party OpenAI only. A
+ * `reverseProxyUrl`/`directEndpoint` gateway sets a custom base URL and may
+ * expose only `/v1/chat/completions`, so it keeps its configured path.
+ */
+function isCanonicalOpenAIBaseURL(baseURL?: string | null): boolean {
+  if (!baseURL) {
+    return true;
+  }
+  try {
+    return /(^|\.)api\.openai\.com$/i.test(new URL(baseURL).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A `directEndpoint` sends every request to its configured URL, whichever API
+ * the SDK selected, so a URL naming Chat Completions fixes the request schema
+ * along with the destination.
+ */
+function isExactChatCompletionsURL(directEndpoint?: boolean, baseURL?: string | null): boolean {
+  if (directEndpoint !== true || !baseURL) {
+    return false;
+  }
+  try {
+    return /\/chat\/completions\/?$/.test(new URL(baseURL).pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function isNativeCyberRequest({
+  model,
+  endpoint,
+  baseURL,
+  azure,
+  useOpenRouter,
+}: {
+  model?: string;
+  endpoint?: string | null;
+  baseURL?: string | null;
+  azure?: false | t.AzureOptions;
+  useOpenRouter?: boolean;
+}): boolean {
+  if (
+    model !== 'gpt-6-cyber' ||
+    useOpenRouter ||
+    azure ||
+    (endpoint !== EModelEndpoint.openAI && baseURL == null)
+  ) {
+    return false;
+  }
+  // Agents 4.2.2 resolves explicit URLs, API_BASE, BASE_URL, then the SDK gateway.
+  const effectiveURL = baseURL || process.env.OPENAI_API_BASE || process.env.OPENAI_BASE_URL;
+  if (effectiveURL) {
+    return isCanonicalOpenAIBaseURL(effectiveURL);
+  }
+  const gateway = process.env.LANGSMITH_GATEWAY;
+  return !gateway || /^(false|0|no)$/i.test(gateway);
+}
+
+function removeReasoningField(target: Record<string, unknown>, field: string) {
   const { reasoning } = target;
   if (reasoning == null || typeof reasoning !== 'object' || Array.isArray(reasoning)) {
     return;
   }
 
   const rest = { ...(reasoning as Record<string, unknown>) };
-  delete rest.summary;
+  delete rest[field];
   if (Object.keys(rest).length === 0) {
     delete target.reasoning;
     return;
@@ -123,9 +270,10 @@ function removeReasoningSummary(target: Record<string, unknown>) {
   target.reasoning = rest;
 }
 
-function removeReasoningPayload(target: Record<string, unknown>) {
+export function removeReasoningPayload(target: Record<string, unknown>): void {
   delete target.reasoning;
   delete target.reasoning_effort;
+  delete target.include_reasoning;
 }
 
 function deleteConfigParam({
@@ -137,6 +285,13 @@ function deleteConfigParam({
   llmConfig: OpenAILLMConfig;
   modelKwargs: Record<string, unknown>;
 }) {
+  if (param === 'top_p' || param === 'topP') {
+    delete llmConfig.topP;
+    delete llmConfig.top_p;
+    delete modelKwargs.topP;
+    delete modelKwargs.top_p;
+    return;
+  }
   if (param === 'reasoning_effort') {
     removeReasoningPayload(llmConfig as Record<string, unknown>);
     removeReasoningPayload(modelKwargs);
@@ -146,8 +301,24 @@ function deleteConfigParam({
   if (param === 'reasoning_summary') {
     delete (llmConfig as Record<string, unknown>).reasoning_summary;
     delete modelKwargs.reasoning_summary;
-    removeReasoningSummary(llmConfig as Record<string, unknown>);
-    removeReasoningSummary(modelKwargs);
+    removeReasoningField(llmConfig as Record<string, unknown>, 'summary');
+    removeReasoningField(modelKwargs, 'summary');
+    return;
+  }
+
+  if (param === 'reasoning_mode') {
+    delete (llmConfig as Record<string, unknown>).reasoning_mode;
+    delete modelKwargs.reasoning_mode;
+    removeReasoningField(llmConfig as Record<string, unknown>, 'mode');
+    removeReasoningField(modelKwargs, 'mode');
+    return;
+  }
+
+  if (param === 'reasoning_context') {
+    delete (llmConfig as Record<string, unknown>).reasoning_context;
+    delete modelKwargs.reasoning_context;
+    removeReasoningField(llmConfig as Record<string, unknown>, 'context');
+    removeReasoningField(modelKwargs, 'context');
     return;
   }
 
@@ -168,6 +339,7 @@ const openRouterAnthropicVerbosityByEffort: Record<
   medium: 'medium',
   high: 'high',
   xhigh: 'xhigh',
+  max: 'max',
 };
 
 function isStringVerbosity(value: unknown): value is string {
@@ -277,6 +449,155 @@ function applyOpenRouterReasoningConfig({
   return true;
 }
 
+/**
+ * Translates a scalar `reasoning_effort` parameter into the reasoning fields an
+ * already-resolved OpenAI-compatible client honors, for callers that layer
+ * their own parameters on top of a client configuration built elsewhere
+ * (summarization reusing the agent's client options).
+ *
+ * The override has to land in *top-level* fields. A nested `modelKwargs`
+ * fragment would replace the inherited `modelKwargs` wholesale, and a scalar
+ * `reasoning_effort` is dropped outright: LangChain reads only `reasoning` from
+ * constructor fields — `reasoning_effort` is a call-time option. `reasoning` is
+ * the one shape every OpenAI-compatible client honors, since Chat Completions
+ * re-emits it as `reasoning_effort`, the Responses API sends it as-is, and
+ * `ChatOpenRouter` merges it over an inherited `modelKwargs.reasoning`.
+ *
+ * Mirrors {@link applyOpenRouterReasoningConfig} for OpenRouter's adaptive
+ * Anthropic models, where effort is expressed as `verbosity` rather than
+ * `reasoning.effort`. Non-OpenAI-compatible providers are left untouched:
+ * they have no `reasoning_effort` concept to translate into.
+ */
+export function resolveReasoningParams({
+  provider,
+  model,
+  parameters,
+}: {
+  provider?: string | null;
+  model?: string | null;
+  parameters?: Record<string, unknown>;
+}): Record<string, unknown> | undefined {
+  if (parameters == null || provider == null) {
+    return parameters;
+  }
+
+  const reasoningEffort = parameters.reasoning_effort;
+  if (typeof reasoningEffort !== 'string' || reasoningEffort === ReasoningEffort.unset) {
+    return parameters;
+  }
+
+  const isOpenRouter = provider.toLowerCase() === Providers.OPENROUTER;
+  if (!isOpenRouter && !isOpenAILike(provider as Providers)) {
+    return parameters;
+  }
+
+  const resolved = { ...parameters };
+  delete resolved.reasoning_effort;
+
+  if (isOpenRouter && isOpenRouterAnthropicAdaptiveModel(model)) {
+    /** Adaptive thinking is disabled through the object itself: the inherited
+     * `modelKwargs.reasoning` would otherwise keep it enabled, which the main
+     * flow's `include_reasoning: false` cannot undo. */
+    if (reasoningEffort === ReasoningEffort.none) {
+      resolved.reasoning = { enabled: false };
+      return resolved;
+    }
+    const adaptiveVerbosity = getOpenRouterAnthropicVerbosity(reasoningEffort, model);
+    if (adaptiveVerbosity != null && resolved.verbosity == null) {
+      resolved.verbosity = adaptiveVerbosity;
+    }
+    resolved.reasoning = { enabled: true };
+    return resolved;
+  }
+
+  const inherited = resolved.reasoning;
+  const base =
+    inherited != null && typeof inherited === 'object' && !Array.isArray(inherited)
+      ? (inherited as Record<string, unknown>)
+      : undefined;
+  resolved.reasoning = { ...base, effort: reasoningEffort };
+  return resolved;
+}
+
+const sol62SamplingKeys = [
+  'temperature',
+  'topP',
+  'top_p',
+  'logprobs',
+  'topLogprobs',
+  'top_logprobs',
+] as const;
+
+/** Clears the sampling controls from request options layered over inherited
+ * ones: an explicit undefined replaces an inherited value, and `modelKwargs`
+ * and `include` are copied without them. */
+export function clearSamplingControls(
+  parameters: Record<string, unknown>,
+  inherited?: Record<string, unknown>,
+): Record<string, unknown> {
+  const effective = { ...inherited, ...parameters };
+  const cleared: Record<string, unknown> = { ...parameters };
+  for (const key of sol62SamplingKeys) {
+    cleared[key] = undefined;
+  }
+  const kwargs = effective.modelKwargs;
+  if (kwargs != null && typeof kwargs === 'object' && !Array.isArray(kwargs)) {
+    const copy = { ...(kwargs as Record<string, unknown>) };
+    for (const key of sol62SamplingKeys) {
+      delete copy[key];
+    }
+    cleared.modelKwargs = copy;
+  }
+  if (Array.isArray(effective.include)) {
+    cleared.include = effective.include.filter((value) => value !== 'message.output_text.logprobs');
+  }
+  return cleared;
+}
+
+/** Mutates request copies; explicit undefined values clear inherited summary options. */
+export function applySol62Constraints(
+  parameters: Record<string, unknown>,
+  inherited?: Record<string, unknown>,
+): void {
+  const effective = inherited ? { ...inherited, ...parameters } : parameters;
+  const targets = [effective];
+  const kwargs = effective.modelKwargs;
+  if (kwargs != null && typeof kwargs === 'object' && !Array.isArray(kwargs)) {
+    const copy = { ...kwargs };
+    effective.modelKwargs = copy;
+    targets.push(copy);
+  }
+  for (const target of targets) {
+    if (target.reasoning_effort === 'none' || target.reasoning_effort === 'minimal') {
+      target.reasoning_effort = 'low';
+    }
+    const reasoning = target.reasoning;
+    if (
+      reasoning != null &&
+      typeof reasoning === 'object' &&
+      'effort' in reasoning &&
+      (reasoning.effort === 'none' || reasoning.effort === 'minimal')
+    ) {
+      target.reasoning = { ...reasoning, effort: 'low' };
+    }
+    for (const key of sol62SamplingKeys) delete target[key];
+    if (Array.isArray(target.include)) {
+      target.include = target.include.filter((value) => value !== 'message.output_text.logprobs');
+    }
+  }
+  if (inherited) {
+    for (const key of [
+      'reasoning',
+      'reasoning_effort',
+      'modelKwargs',
+      'include',
+      ...sol62SamplingKeys,
+    ]) {
+      parameters[key] = effective[key];
+    }
+  }
+}
+
 function applyReasoningConfig({
   endpoint,
   llmConfig,
@@ -284,6 +605,8 @@ function applyReasoningConfig({
   reasoningEffort,
   reasoningFormat,
   reasoningSummary,
+  reasoningMode,
+  reasoningContext,
 }: {
   endpoint?: EModelEndpoint | string | null;
   llmConfig: OpenAILLMConfig;
@@ -291,17 +614,26 @@ function applyReasoningConfig({
   reasoningEffort?: OpenAILLMConfig['reasoning_effort'];
   reasoningFormat?: ReasoningParameterFormat;
   reasoningSummary?: OpenAILLMConfig['reasoning_summary'];
+  reasoningMode?: OpenAILLMConfig['reasoning_mode'];
+  reasoningContext?: OpenAILLMConfig['reasoning_context'];
 }): boolean {
   if (
     !hasReasoningParams({
       reasoning_effort: reasoningEffort,
       reasoning_summary: reasoningSummary,
+      reasoning_mode: reasoningMode,
+      reasoning_context: reasoningContext,
     })
   ) {
     return false;
   }
 
-  const reasoning = getReasoningObject({ reasoningEffort, reasoningSummary });
+  const reasoning = getReasoningObject({
+    reasoningEffort,
+    reasoningSummary,
+    reasoningMode,
+    reasoningContext,
+  });
   if (reasoningFormat === ReasoningParameterFormat.disabled) {
     return false;
   }
@@ -424,19 +756,27 @@ export function getOpenAILLMConfig({
   addParams,
   dropParams,
   defaultParams,
+  inferenceParameters,
   useOpenRouter,
+  directEndpoint,
+  requestIdentity,
+  reasoningEfforts,
   reasoningFormat = ReasoningParameterFormat.reasoningEffort,
   modelOptions: _modelOptions,
 }: {
   apiKey: string;
   streaming: boolean;
+  requestIdentity?: t.OpenAIConfigOptions['requestIdentity'];
+  reasoningEfforts?: t.OpenAIConfigOptions['reasoningEfforts'];
   baseURL?: string | null;
   endpoint?: EModelEndpoint | string | null;
   modelOptions: Partial<t.OpenAIParameters>;
   addParams?: Record<string, unknown>;
   dropParams?: string[];
   defaultParams?: Record<string, unknown>;
+  inferenceParameters?: Record<string, unknown>;
   useOpenRouter?: boolean;
+  directEndpoint?: boolean;
   reasoningFormat?: ReasoningParameterFormat;
   azure?: false | t.AzureOptions;
 }): Pick<t.LLMConfigResult, 'llmConfig' | 'tools'> & {
@@ -451,13 +791,24 @@ export function getOpenAILLMConfig({
   const {
     reasoning_effort,
     reasoning_summary,
+    reasoning_mode,
+    reasoning_context,
     verbosity,
     web_search,
     promptCache,
+    promptCacheTtl,
     frequency_penalty,
     presence_penalty,
+    top_p,
+    modelKwargs: _untrustedModelKwargs,
     ...modelOptions
-  } = cleanedModelOptions as Partial<t.OpenAIParameters & { promptCache?: boolean }>;
+  } = cleanedModelOptions as Partial<
+    t.OpenAIParameters & {
+      promptCache?: boolean;
+      promptCacheTtl?: '5m' | '1h';
+      modelKwargs?: unknown;
+    }
+  >;
 
   const llmConfig = Object.assign(
     {
@@ -467,6 +818,9 @@ export function getOpenAILLMConfig({
     modelOptions,
   ) as OpenAILLMConfig;
 
+  if (top_p != null) {
+    llmConfig.topP = top_p;
+  }
   if (frequency_penalty != null) {
     llmConfig.frequencyPenalty = frequency_penalty;
   }
@@ -474,10 +828,12 @@ export function getOpenAILLMConfig({
     llmConfig.presencePenalty = presence_penalty;
   }
 
-  const modelKwargs: Record<string, unknown> = {};
-  let hasModelKwargs = false;
+  const modelKwargs: Record<string, unknown> = { ...inferenceParameters };
+  let hasModelKwargs = Object.keys(modelKwargs).length > 0;
   let reasoningEffort = reasoning_effort;
   let reasoningSummary = reasoning_summary;
+  let reasoningMode = reasoning_mode;
+  let reasoningContext = reasoning_context;
 
   if (verbosity != null && verbosity !== '' && useOpenRouter) {
     llmConfig.verbosity = verbosity;
@@ -488,6 +844,7 @@ export function getOpenAILLMConfig({
 
   let enableWebSearch = web_search;
   let enablePromptCache = promptCache;
+  let promptCacheTtlValue = promptCacheTtl;
 
   /** Apply defaultParams first - only if fields are undefined */
   if (defaultParams && typeof defaultParams === 'object') {
@@ -504,6 +861,12 @@ export function getOpenAILLMConfig({
         }
         continue;
       }
+      if (key === 'promptCacheTtl') {
+        if (promptCacheTtlValue === undefined && (value === '5m' || value === '1h')) {
+          promptCacheTtlValue = value;
+        }
+        continue;
+      }
       if (key === 'reasoning_effort') {
         if (!reasoningEffort && typeof value === 'string') {
           reasoningEffort = value as OpenAILLMConfig['reasoning_effort'];
@@ -513,6 +876,18 @@ export function getOpenAILLMConfig({
       if (key === 'reasoning_summary') {
         if (!reasoningSummary && typeof value === 'string') {
           reasoningSummary = value as OpenAILLMConfig['reasoning_summary'];
+        }
+        continue;
+      }
+      if (key === 'reasoning_mode') {
+        if (!reasoningMode && typeof value === 'string') {
+          reasoningMode = value as OpenAILLMConfig['reasoning_mode'];
+        }
+        continue;
+      }
+      if (key === 'reasoning_context') {
+        if (!reasoningContext && typeof value === 'string') {
+          reasoningContext = value as OpenAILLMConfig['reasoning_context'];
         }
         continue;
       }
@@ -528,6 +903,24 @@ export function getOpenAILLMConfig({
         continue;
       }
 
+      if (
+        key === 'modelKwargs' &&
+        value != null &&
+        typeof value === 'object' &&
+        !Array.isArray(value)
+      ) {
+        applyDefaultParams(modelKwargs, value as Record<string, unknown>);
+        hasModelKwargs = true;
+        continue;
+      }
+      if (key === 'seed' && inferenceParameters != null) {
+        applyDefaultParams(modelKwargs, { [key]: value });
+        hasModelKwargs = true;
+        continue;
+      }
+      if (modelKwargs[key] !== undefined) {
+        continue;
+      }
       if (knownOpenAIParams.has(key)) {
         applyDefaultParams(llmConfig as Record<string, unknown>, { [key]: value });
       } else {
@@ -555,6 +948,12 @@ export function getOpenAILLMConfig({
         }
         continue;
       }
+      if (key === 'promptCacheTtl') {
+        if (value === '5m' || value === '1h') {
+          promptCacheTtlValue = value;
+        }
+        continue;
+      }
       if (key === 'reasoning_effort') {
         if (typeof value === 'string' || value == null) {
           reasoningEffort = value as OpenAILLMConfig['reasoning_effort'];
@@ -564,6 +963,18 @@ export function getOpenAILLMConfig({
       if (key === 'reasoning_summary') {
         if (typeof value === 'string' || value == null) {
           reasoningSummary = value as OpenAILLMConfig['reasoning_summary'];
+        }
+        continue;
+      }
+      if (key === 'reasoning_mode') {
+        if (typeof value === 'string' || value == null) {
+          reasoningMode = value as OpenAILLMConfig['reasoning_mode'];
+        }
+        continue;
+      }
+      if (key === 'reasoning_context') {
+        if (typeof value === 'string' || value == null) {
+          reasoningContext = value as OpenAILLMConfig['reasoning_context'];
         }
         continue;
       }
@@ -578,7 +989,31 @@ export function getOpenAILLMConfig({
           }) || hasModelKwargs;
         continue;
       }
+      if (
+        key === 'modelKwargs' &&
+        value != null &&
+        typeof value === 'object' &&
+        !Array.isArray(value)
+      ) {
+        Object.assign(modelKwargs, value);
+        hasModelKwargs = true;
+        continue;
+      }
+      if (
+        inferenceParameters != null &&
+        Object.prototype.hasOwnProperty.call(inferenceParameters, key)
+      ) {
+        modelKwargs[key] = value;
+        hasModelKwargs = true;
+        continue;
+      }
+      if (key === 'seed' && inferenceParameters != null) {
+        modelKwargs[key] = value;
+        hasModelKwargs = true;
+        continue;
+      }
       if (knownOpenAIParams.has(key)) {
+        delete modelKwargs[key];
         (llmConfig as Record<string, unknown>)[key] = value;
       } else {
         hasModelKwargs = true;
@@ -587,7 +1022,10 @@ export function getOpenAILLMConfig({
     }
   }
 
-  if (useOpenRouter) {
+  if (reasoningFormat === ReasoningParameterFormat.disabled) {
+    removeReasoningPayload(llmConfig as Record<string, unknown>);
+    removeReasoningPayload(modelKwargs);
+  } else if (useOpenRouter) {
     /**
      * OpenRouter uses a `reasoning` object — `summary` is not supported.
      * ChatOpenRouter treats `reasoning` and `include_reasoning` as mutually exclusive:
@@ -617,20 +1055,119 @@ export function getOpenAILLMConfig({
   if (dropParams && dropParams.includes('promptCache')) {
     enablePromptCache = false;
   }
+  if (dropParams && dropParams.includes('promptCacheTtl')) {
+    promptCacheTtlValue = undefined;
+  }
+
+  /**
+   * Both GPT-5.6 and GPT-6 route by model, so a drop rule clearing a stored
+   * effort must not also disable their routing. Only an explicit
+   * `useResponsesApi` drop does that, and it also keeps web search from
+   * switching the API.
+   */
+  const responsesApiExplicitlyOptedOut =
+    dropParams != null && dropParams.includes('useResponsesApi');
 
   if (useOpenRouter && enableWebSearch) {
     /** OpenRouter expects web search as a plugins parameter */
     modelKwargs.plugins = [{ id: 'web' }];
     hasModelKwargs = true;
-  } else if (enableWebSearch) {
-    /** Standard OpenAI web search uses tools API */
+  } else if (
+    enableWebSearch &&
+    llmConfig.useResponsesApi !== false &&
+    !responsesApiExplicitlyOptedOut &&
+    !isExactChatCompletionsURL(directEndpoint, baseURL)
+  ) {
+    /**
+     * OpenAI's `web_search` tool exists only in the Responses API, and the client
+     * sends any request that carries it there. Web search turns that API on unless
+     * Chat Completions was chosen: a saved or configured `false`, a
+     * `useResponsesApi` drop, or a direct Chat Completions URL. The tool is then
+     * left out, like a reasoning summary, so a Chat Completions-only gateway still
+     * answers.
+     */
     llmConfig.useResponsesApi = true;
     tools.push({ type: 'web_search' });
   }
   if (useOpenRouter && enablePromptCache === true) {
     llmConfig.promptCache = true;
+    /** Pass an explicit TTL when configured; otherwise the agents SDK defaults to 1h */
+    if (promptCacheTtlValue != null) {
+      llmConfig.promptCacheTtl = promptCacheTtlValue;
+    }
   }
 
+  /**
+   * Default GPT-5.6 to the Responses API unless explicitly set, whatever the
+   * reasoning effort. Reads `llmConfig.model` (reflects `addParams` overrides).
+   * Limited to first-party OpenAI: OpenRouter, custom gateways (non-canonical
+   * base URL), and `reasoningFormat: 'disabled'` keep their existing Chat
+   * Completions path.
+   */
+  const cyber = isNativeCyberRequest({
+    model: llmConfig.model,
+    useOpenRouter,
+    azure,
+    endpoint,
+    baseURL,
+  });
+  const firstPartyOpenAI =
+    !useOpenRouter &&
+    endpoint === EModelEndpoint.openAI &&
+    (llmConfig.model === 'gpt-6-cyber' ? cyber : isCanonicalOpenAIBaseURL(baseURL));
+  const firstPartyAzure =
+    !useOpenRouter &&
+    endpoint === EModelEndpoint.azureOpenAI &&
+    isCanonicalAzureBaseURL(baseURL, azure);
+  const firstPartyEndpoint = firstPartyOpenAI || firstPartyAzure;
+  const firstPartyResponsesModel =
+    (firstPartyEndpoint && prefersResponsesApiByModel(llmConfig.model)) || cyber;
+  if (
+    firstPartyOpenAI &&
+    reasoningFormat !== ReasoningParameterFormat.disabled &&
+    llmConfig.useResponsesApi == null &&
+    !responsesApiExplicitlyOptedOut &&
+    requiresResponsesApi(llmConfig.model)
+  ) {
+    llmConfig.useResponsesApi = true;
+  }
+
+  /**
+   * Route GPT-6 to Responses before invocation, including unset effort, so tools
+   * bound later cannot accidentally reach Chat Completions with default reasoning.
+   * An exact Chat Completions URL stays on Chat Completions, since the request
+   * reaches that URL whichever API is selected.
+   */
+  if (
+    firstPartyResponsesModel &&
+    llmConfig.useResponsesApi == null &&
+    !responsesApiExplicitlyOptedOut
+  ) {
+    llmConfig.useResponsesApi = !isExactChatCompletionsURL(directEndpoint, baseURL);
+  }
+
+  /**
+   * Declare the first-party surface for the agents SDK's model-specific request
+   * constraints. Computed here, from the same checks the Responses default
+   * above uses, so the decision lives in one place: OpenRouter and custom
+   * gateways route through endpoints whose contract is not OpenAI's, and only
+   * this layer can tell them apart.
+   */
+  if (firstPartyEndpoint) {
+    llmConfig.firstPartyEndpoint = true;
+  }
+
+  /** Settle an administrator route drop before shaping API-specific fields.
+   * The drop loop later removes the flag, but it must already govern effort. */
+  if (responsesApiExplicitlyOptedOut) llmConfig.useResponsesApi = false;
+
+  const tier = gpt6Tier(llmConfig.model);
+  const solLunaRulesApply =
+    firstPartyEndpoint && (tier === 'sol' || tier === 'terra' || tier === 'luna');
+  const sol62 = firstPartyEndpoint && gpt6Release(llmConfig.model)?.toLowerCase() === 'gpt-6.2-sol';
+  /** An Azure deployment name does not identify its model, so its declared
+   * efforts are evidence of taking one too. */
+  const takesEffort = reasoningEfforts != null || takesReasoningEffort(llmConfig.model);
   if (!useOpenRouter) {
     hasModelKwargs =
       applyReasoningConfig({
@@ -640,14 +1177,16 @@ export function getOpenAILLMConfig({
         reasoningFormat,
         reasoningEffort,
         reasoningSummary,
+        reasoningMode,
+        reasoningContext,
       }) || hasModelKwargs;
   }
 
   /** DeepSeek thinking-mode requires `reasoning_content` replay on tool turns (#13366). */
-  if (
+  const isDeepSeekModel =
     typeof modelOptions.model === 'string' &&
-    /^deepseek(?:[-/]|$)/i.test(modelOptions.model.replace(/^~/, ''))
-  ) {
+    /^deepseek(?:[-/]|$)/i.test(modelOptions.model.replace(/^~/, ''));
+  if (isDeepSeekModel) {
     llmConfig.includeReasoningContent = true;
   }
 
@@ -702,6 +1241,112 @@ export function getOpenAILLMConfig({
     dropParams.forEach((param) => deleteConfigParam({ param, llmConfig, modelKwargs }));
   }
 
+  /** Chat Completions never sends the flat `reasoning_effort` shaped above: the
+   * client reads effort from `reasoning`, which Azure also ignores for a
+   * deployment name without a model family, or from `modelKwargs`. The selected
+   * effort therefore goes in `modelKwargs`, ahead of a configured
+   * `reasoning.effort` as on the Responses API, which is aligned so the client
+   * cannot send it instead. Models that take no effort reject the parameter and
+   * never receive it. Runs after administrator drops, so dropping `reasoning`
+   * also drops the effort it carried. */
+  if (isOpenAIEndpoint(endpoint) && !useOpenRouter && llmConfig.useResponsesApi !== true) {
+    const effort = llmConfig.reasoning_effort ?? llmConfig.reasoning?.effort;
+    delete llmConfig.reasoning_effort;
+    if (takesEffort && effort != null && effort !== '') {
+      modelKwargs.reasoning_effort = effort;
+      hasModelKwargs = true;
+      if (llmConfig.reasoning != null) {
+        llmConfig.reasoning = { ...llmConfig.reasoning, effort };
+      }
+    }
+  }
+
+  /** Normalize the final effective value in either API, regardless of whether
+   * it came from saved settings, flat params, or a nested configured object.
+   * Copy nested objects so administrator defaults are never mutated. */
+  if (sol62) {
+    applySol62Constraints(llmConfig as Record<string, unknown>);
+    applySol62Constraints(modelKwargs);
+  } else if (solLunaRulesApply) {
+    if (llmConfig.reasoning?.effort === ReasoningEffort.minimal) {
+      llmConfig.reasoning = { ...llmConfig.reasoning, effort: ReasoningEffort.low };
+    }
+    if (modelKwargs.reasoning_effort === ReasoningEffort.minimal) {
+      modelKwargs.reasoning_effort = ReasoningEffort.low;
+    }
+  }
+
+  /** Sol/Luna/Terra reject sampling controls when Responses uses reasoning. The
+   * provider default is medium, so an unset effort is reasoning-enabled too.
+   * Strip only the request copy; saved settings remain available when the user
+   * switches models or explicitly selects `none`. GPT-6.2 Sol rejects these
+   * controls on both APIs and cannot disable reasoning. */
+  const solLunaResponsesReasoning =
+    solLunaRulesApply &&
+    llmConfig.useResponsesApi === true &&
+    llmConfig.reasoning?.effort !== ReasoningEffort.none;
+  /** Some models take sampling controls only at effort `none` and reject them
+   * alongside any other effort the request sends, on either API. */
+  const sentEffort =
+    llmConfig.useResponsesApi === true ? llmConfig.reasoning?.effort : modelKwargs.reasoning_effort;
+  const rejectsSampling =
+    limitsSamplingToNoEffort(llmConfig.model, reasoningEfforts) &&
+    sentEffort != null &&
+    sentEffort !== ReasoningEffort.none;
+  if ((!sol62 && solLunaResponsesReasoning) || rejectsSampling) {
+    for (const param of [
+      'temperature',
+      'topP',
+      'top_p',
+      'logprobs',
+      'topLogprobs',
+      'top_logprobs',
+    ]) {
+      deleteConfigParam({ param, llmConfig, modelKwargs });
+    }
+    for (const target of [llmConfig as Record<string, unknown>, modelKwargs]) {
+      if (Array.isArray(target.include)) {
+        target.include = target.include.filter((value) => value !== 'message.output_text.logprobs');
+      }
+    }
+  }
+
+  if (cyber) {
+    if (
+      requestIdentity != null &&
+      dropParams?.some((key) =>
+        ['modelKwargs', 'access_programs', 'safety_identifier'].includes(key),
+      )
+    ) {
+      throw new Error('GPT-6 Cyber requires its access program and safety identifier.');
+    }
+    // No published effort enum: omit restored/user reasoning and leave the provider default.
+    removeReasoningPayload(llmConfig as Record<string, unknown>);
+    removeReasoningPayload(modelKwargs);
+    if (modelKwargs.access_programs === undefined) {
+      modelKwargs.access_programs = { cyber: 'daybreak_red' };
+    }
+    if (requestIdentity != null) {
+      if (!requestIdentity.userId?.trim()) {
+        throw new Error('GPT-6 Cyber requires an authenticated user.');
+      }
+      // Required identity is server-owned, never an administrator's shared literal or a request field.
+      delete (llmConfig as Record<string, unknown>).safety_identifier;
+      delete llmConfig.user;
+      delete modelKwargs.user;
+      modelKwargs.safety_identifier = createHash('sha256')
+        .update(
+          JSON.stringify([
+            'librechat:gpt-6-cyber:v1',
+            requestIdentity.tenantId ?? '',
+            requestIdentity.userId,
+          ]),
+        )
+        .digest('hex');
+    }
+    hasModelKwargs = true;
+  }
+
   hasModelKwargs =
     applyResponsesVerbosity({
       llmConfig,
@@ -721,7 +1366,11 @@ export function getOpenAILLMConfig({
     hasModelKwargs = true;
   }
 
-  if (hasModelKwargs && Object.keys(modelKwargs).length > 0) {
+  if (
+    hasModelKwargs &&
+    Object.keys(modelKwargs).length > 0 &&
+    !dropParams?.includes('modelKwargs')
+  ) {
     llmConfig.modelKwargs = modelKwargs;
   }
 
@@ -731,26 +1380,27 @@ export function getOpenAILLMConfig({
   }
 
   const useModelName = isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME);
+  const model = llmConfig.model;
   const updatedAzure = { ...azure };
   updatedAzure.azureOpenAIApiDeploymentName = useModelName
     ? sanitizeModelName(llmConfig.model || '')
-    : azure.azureOpenAIApiDeploymentName;
+    : azure.azureOpenAIApiDeploymentName ||
+      getAzureDeploymentName(baseURL, azure) ||
+      (firstPartyResponsesModel || llmConfig.useResponsesApi ? model : undefined);
 
   if (process.env.AZURE_OPENAI_DEFAULT_MODEL) {
     llmConfig.model = process.env.AZURE_OPENAI_DEFAULT_MODEL;
   }
 
   const constructAzureOpenAIBasePath = () => {
-    if (!baseURL) {
+    if (baseURL) {
+      updatedAzure.azureOpenAIBasePath = constructAzureChatBasePath(baseURL, updatedAzure);
       return;
     }
-    const azureURL = constructAzureURL({
-      baseURL,
-      azureOptions: updatedAzure,
-    });
-    updatedAzure.azureOpenAIBasePath = azureURL.split(
-      `/${updatedAzure.azureOpenAIApiDeploymentName}`,
-    )[0];
+    const instanceBasePath = constructAzureInstanceBasePath(updatedAzure);
+    if (instanceBasePath != null && updatedAzure.azureOpenAIBasePath == null) {
+      updatedAzure.azureOpenAIBasePath = instanceBasePath;
+    }
   };
 
   constructAzureOpenAIBasePath();
@@ -771,6 +1421,15 @@ export function getOpenAILLMConfig({
 
   constructAzureResponsesApi();
 
-  llmConfig.model = updatedAzure.azureOpenAIApiDeploymentName;
+  /** Keep Astra's identity for SDK constraints; only the wire model is a deployment alias. */
+  if (firstPartyResponsesModel) {
+    llmConfig.model = model;
+    llmConfig.modelKwargs = {
+      ...llmConfig.modelKwargs,
+      model: updatedAzure.azureOpenAIApiDeploymentName,
+    };
+  } else {
+    llmConfig.model = updatedAzure.azureOpenAIApiDeploymentName;
+  }
   return { llmConfig, tools, azure: updatedAzure };
 }

@@ -1,34 +1,42 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState, useLayoutEffect } from 'react';
+import { useAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
+import { submissionByIndex } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue } from 'recoil';
-import { Spinner, useToastContext } from '@librechat/client';
-import { useParams, useSearchParams } from 'react-router-dom';
-import { Constants, EModelEndpoint } from 'librechat-data-provider';
-import { useGetModelsQuery } from 'librechat-data-provider/react-query';
-import type { TPreset } from 'librechat-data-provider';
+import { Button, Spinner, useToastContext } from '@librechat/client';
+import { Constants, isForcedTemporaryRetention } from 'librechat-data-provider';
 import {
+  useParams,
+  useLocation,
+  NavigationType,
+  useSearchParams,
+  useNavigationType,
+} from 'react-router-dom';
+import type { TPreset, TAgentsMap, TSubmission } from 'librechat-data-provider';
+import {
+  defaultSpecAwaitsAgents,
   mergeQuerySettingsWithSpec,
   processValidSettings,
   getDefaultModelSpec,
   getModelSpecPreset,
+  getLocalStorageItems,
+  hasModelSelection,
   isNotFoundError,
   isTemporaryConversation,
   logger,
   clearMessagesCache,
 } from '~/utils';
 import {
+  usePrefetchConversationMessages,
   useGetConvoIdQuery,
   useGetStartupConfig,
   useGetEndpointsQuery,
+  useGetAgentByIdQuery,
+  useGetPresetsQuery,
   useProjectQuery,
 } from '~/data-provider';
-import {
-  useAssistantListMap,
-  useIdChangeEffect,
-  useAppStartup,
-  useNewConvo,
-  useLocalize,
-} from '~/hooks';
+import { useIdChangeEffect, useAppStartup, useNewConvo, useLocalize } from '~/hooks';
+import { hasRetiredSavedSpec } from '~/utils/convos';
 import { ToolCallsMapProvider } from '~/Providers';
 import ChatView from '~/components/Chat/ChatView';
 import { NotificationSeverity } from '~/common';
@@ -40,7 +48,8 @@ const isValidChatProjectId = (projectId: string | null): projectId is string =>
   projectId != null && /^[a-f\d]{24}$/i.test(projectId);
 
 export default function ChatRoute() {
-  const { data: startupConfig } = useGetStartupConfig();
+  const startupQuery = useGetStartupConfig();
+  const startupConfig = startupQuery.data;
   const { isAuthenticated, user, roles } = useAuthRedirect();
   const queryClient = useQueryClient();
 
@@ -52,15 +61,49 @@ export default function ChatRoute() {
       },
     [],
   );
-  useAppStartup({ startupConfig, user });
-
   const index = 0;
   const [searchParams, setSearchParams] = useSearchParams();
   const { conversationId = '' } = useParams();
+  const { key } = useLocation();
+  const navigationType = useNavigationType();
   const projectIdParam = searchParams.get('projectId');
   const chatProjectId = isValidChatProjectId(projectIdParam) ? projectIdParam : null;
   useIdChangeEffect(conversationId);
+  usePrefetchConversationMessages(conversationId, isAuthenticated);
   const { hasSetConversation, conversation } = store.useCreateConversationAtom(index);
+  const [submission, setSubmission] = useAtom(submissionByIndex(index));
+  const started = submission != null && Object.keys(submission).length > 0;
+  const [routeState, setRouteState] = useState({
+    key,
+    conversationId,
+    pending:
+      conversationId !== Constants.NEW_CONVO && conversation?.conversationId !== conversationId,
+  });
+  /** History navigation changes the route without running the sidebar's conversation setter.
+   * Only a route change may request reconciliation: a newly submitted conversation can acquire
+   * its server id before the URL catches up, and must not be reset to a new chat. Back and
+   * Forward count even when the id stays `new`: a first turn renames its entry past the router,
+   * so returning to the new chat it was sent from moves between two `new` entries. That turn
+   * belongs to the entry it was sent from even before its run names the conversation. */
+  const holds =
+    conversation?.conversationId === conversationId &&
+    (conversationId !== Constants.NEW_CONVO || !started);
+  if (routeState.conversationId !== conversationId || routeState.key !== key) {
+    const moved =
+      routeState.conversationId !== conversationId || navigationType === NavigationType.Pop;
+    setRouteState({ key, conversationId, pending: moved ? !holds : routeState.pending });
+  } else if (routeState.pending && holds) {
+    setRouteState({ key, conversationId, pending: false });
+  }
+  /** The reset below is a passive effect, which a history transition commits late, and until it
+   * runs the departed turn's stream keeps writing into the new-chat cache that reset clears.
+   * Dropping the submission here closes that stream within this commit. */
+  useLayoutEffect(() => {
+    if (routeState.pending && started && conversationId === Constants.NEW_CONVO) {
+      setSubmission({} as TSubmission);
+    }
+  }, [routeState.pending, started, conversationId, setSubmission]);
+  useAppStartup({ startupConfig, user });
   const { newConversation } = useNewConvo();
   const { showToast } = useToastContext();
   const localize = useLocalize();
@@ -114,35 +157,49 @@ export default function ChatRoute() {
     );
   }, [projectScopeMissing, setSearchParams]);
 
-  const modelsQuery = useGetModelsQuery({
-    enabled: isAuthenticated,
-    refetchOnMount: 'always',
-  });
   const initialConvoQuery = useGetConvoIdQuery(conversationId, {
     enabled:
-      isAuthenticated && conversationId !== Constants.NEW_CONVO && !hasSetConversation.current,
+      isAuthenticated &&
+      conversationId !== Constants.NEW_CONVO &&
+      (!hasSetConversation.current || routeState.pending),
   });
   const endpointsQuery = useGetEndpointsQuery({ enabled: isAuthenticated });
-  const assistantListMap = useAssistantListMap();
+  // Capture stored intent once per route/account, before startup writes defaults.
+  const storedSelection = useMemo(
+    () => getLocalStorageItems().lastConversationSetup,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [conversationId, user?.id],
+  );
+  const awaitsStoredAgent = defaultSpecAwaitsAgents(startupConfig, endpointsQuery.data);
+  const storedAgentQuery = useGetAgentByIdQuery(storedSelection?.agent_id, {
+    enabled: isAuthenticated && awaitsStoredAgent,
+  });
+  const storedAgentGone = storedAgentQuery.isError && isNotFoundError(storedAgentQuery.error);
+  const agentsMap = useMemo<TAgentsMap | undefined>(() => {
+    if (storedAgentQuery.data) return { [storedAgentQuery.data.id]: storedAgentQuery.data };
+    return storedAgentGone ? {} : undefined;
+  }, [storedAgentQuery.data, storedAgentGone]);
+  const presetsQuery = useGetPresetsQuery({ enabled: isAuthenticated });
 
   const isTemporaryChat = isTemporaryConversation(conversation);
+  const forceTemporaryChat = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
 
   useEffect(() => {
     if (conversationId === Constants.NEW_CONVO) {
-      setIsTemporary(defaultTemporaryChat);
-    } else if (isTemporaryChat) {
-      setIsTemporary(isTemporaryChat);
+      setIsTemporary(forceTemporaryChat || defaultTemporaryChat);
+    } else if (forceTemporaryChat || isTemporaryChat) {
+      setIsTemporary(true);
     } else {
       setIsTemporary(false);
     }
-  }, [conversationId, isTemporaryChat, setIsTemporary, defaultTemporaryChat]);
+  }, [conversationId, isTemporaryChat, setIsTemporary, defaultTemporaryChat, forceTemporaryChat]);
 
   /** This effect is mainly for the first conversation state change on first load of the page.
    *  Adjusting this may have unintended consequences on the conversation state.
    */
   useEffect(() => {
     // Wait for roles to load so hasAgentAccess has a definitive value in useNewConvo
-    const rolesLoaded = roles?.USER != null;
+    const rolesLoaded = roles?.USER != null && (!user?.role || roles?.[user.role] != null);
     const isNewConvo = conversationId === Constants.NEW_CONVO;
     const isDraftNewConvo = conversation?.conversationId === Constants.NEW_CONVO;
     const draftProjectMismatch = verifiedChatProjectId
@@ -153,10 +210,9 @@ export default function ChatRoute() {
     const shouldSetConvo =
       (startupConfig &&
         rolesLoaded &&
-        (!hasSetConversation.current || newConvoNeedsInit) &&
-        !modelsQuery.data?.initial) ??
+        (!hasSetConversation.current || newConvoNeedsInit || routeState.pending)) ??
       false;
-    /* Early exit if startupConfig is not loaded and conversation is already set and only initial models have loaded */
+    // Configuration and permissions resolve independently of discovery.
     if (!shouldSetConvo) {
       return;
     }
@@ -165,54 +221,94 @@ export default function ChatRoute() {
       return;
     }
 
-    const getNewConvoPreset = () => {
-      const result = getDefaultModelSpec(startupConfig, endpointsQuery.data);
-      const spec = result?.default ?? result?.last ?? result?.softDefault;
-      const specPreset = spec ? getModelSpecPreset(spec) : undefined;
+    const queryParams: Record<string, string> = {};
+    searchParams.forEach((value, key) => {
+      if (key !== 'prompt' && key !== 'q' && key !== 'submit' && key !== 'projectId') {
+        queryParams[key] = value;
+      }
+    });
+    const querySettings = processValidSettings(queryParams);
 
-      const queryParams: Record<string, string> = {};
-      searchParams.forEach((value, key) => {
-        if (key !== 'prompt' && key !== 'q' && key !== 'submit' && key !== 'projectId') {
-          queryParams[key] = value;
-        }
-      });
-      const querySettings = processValidSettings(queryParams);
+    const notFoundConvo =
+      Boolean(conversationId) &&
+      !isNewConvo &&
+      initialConvoQuery.isError &&
+      isNotFoundError(initialConvoQuery.error);
+
+    if (
+      awaitsStoredAgent &&
+      !storedAgentQuery.isFetched &&
+      (notFoundConvo || (isNewConvo && !hasModelSelection(querySettings)))
+    ) {
+      return;
+    }
+
+    const getNewConvoPreset = () => {
+      /** A spec named in the URL is an explicit selection: it must resolve to its own
+       * full preset, or stale last-selection state (endpoint/agent) fills the gaps.
+       * Names absent from the client config (e.g. `showInMenu: false`) stay in the
+       * query settings untouched, since they remain resolvable server-side by name. */
+      const urlSpec = querySettings.spec
+        ? startupConfig?.modelSpecs?.list?.find((spec) => spec.name === querySettings.spec)
+        : undefined;
+
+      const result = urlSpec
+        ? undefined
+        : getDefaultModelSpec(startupConfig, endpointsQuery.data, agentsMap);
+      const spec = urlSpec ?? result?.default ?? result?.last ?? result?.softDefault;
+      const specPreset = spec ? getModelSpecPreset(spec) : undefined;
 
       if (Object.keys(querySettings).length > 0) {
         return mergeQuerySettingsWithSpec(specPreset, querySettings);
       }
-      return specPreset;
+      if (specPreset) {
+        return specPreset;
+      }
+      return presetsQuery.data?.find((preset) => preset.defaultPreset) ?? storedSelection;
     };
 
-    if (isNewConvo && endpointsQuery.data && modelsQuery.data) {
+    const hasPresetSelection =
+      hasModelSelection(querySettings) ||
+      getDefaultModelSpec(startupConfig, endpointsQuery.data, agentsMap) != null;
+    if (isNewConvo && !hasPresetSelection && !presetsQuery.isFetched) {
+      return;
+    }
+
+    if (isNewConvo && endpointsQuery.data) {
       const preset = getNewConvoPreset();
 
       logger.log('conversation', 'ChatRoute, new convo effect', conversation);
       clearMessagesCache(queryClient, conversation?.conversationId);
       newConversation({
-        modelsData: modelsQuery.data,
+        keepComposerState: true,
         template: projectTemplate,
         ...(preset ? { preset } : {}),
       });
 
       hasSetConversation.current = true;
-    } else if (initialConvoQuery.data && endpointsQuery.data && modelsQuery.data) {
-      logger.log('conversation', 'ChatRoute initialConvoQuery', initialConvoQuery.data);
+    } else if (initialConvoQuery.data && endpointsQuery.data) {
+      const record = initialConvoQuery.data;
+      const unresolvedTarget =
+        'targetResolutionFailed' in record &&
+        record.targetResolutionFailed === true &&
+        !!record.endpoint &&
+        !!record.spec;
+      logger.log('conversation', 'ChatRoute initialConvoQuery', record);
       newConversation({
-        template: initialConvoQuery.data,
+        template: record,
         /* this is necessary to load all existing settings */
-        preset: initialConvoQuery.data as TPreset,
-        modelsData: modelsQuery.data,
+        preset: record as TPreset,
+        buildDefault: !unresolvedTarget && !hasRetiredSavedSpec(record, endpointsQuery.data),
+        keepComposerState: true,
       });
       hasSetConversation.current = true;
     } else if (
       conversationId &&
       endpointsQuery.data &&
-      modelsQuery.data &&
       initialConvoQuery.isError &&
       isNotFoundError(initialConvoQuery.error)
     ) {
-      const result = getDefaultModelSpec(startupConfig, endpointsQuery.data);
+      const result = getDefaultModelSpec(startupConfig, endpointsQuery.data, agentsMap);
       const spec = result?.default ?? result?.last ?? result?.softDefault;
       showToast({
         message: localize('com_ui_conversation_not_found'),
@@ -224,47 +320,29 @@ export default function ChatRoute() {
         initialConvoQuery.error,
       );
       newConversation({
-        modelsData: modelsQuery.data,
+        keepComposerState: true,
         ...(spec ? { preset: getModelSpecPreset(spec) } : {}),
-      });
-      hasSetConversation.current = true;
-    } else if (
-      isNewConvo &&
-      assistantListMap[EModelEndpoint.assistants] &&
-      assistantListMap[EModelEndpoint.azureAssistants]
-    ) {
-      const preset = getNewConvoPreset();
-
-      logger.log('conversation', 'ChatRoute new convo, assistants effect', conversation);
-      clearMessagesCache(queryClient, conversation?.conversationId);
-      newConversation({
-        modelsData: modelsQuery.data,
-        template: projectTemplate,
-        ...(preset ? { preset } : {}),
-      });
-      hasSetConversation.current = true;
-    } else if (
-      assistantListMap[EModelEndpoint.assistants] &&
-      assistantListMap[EModelEndpoint.azureAssistants]
-    ) {
-      logger.log('conversation', 'ChatRoute convo, assistants effect', initialConvoQuery.data);
-      newConversation({
-        template: initialConvoQuery.data,
-        preset: initialConvoQuery.data as TPreset,
-        modelsData: modelsQuery.data,
       });
       hasSetConversation.current = true;
     }
     /* Creates infinite render if all dependencies included due to newConversation invocations exceeding call stack before hasSetConversation.current becomes truthy */
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    conversationId,
+    routeState.pending,
     roles,
+    user?.role,
+    agentsMap,
+    storedAgentQuery.data,
+    storedAgentQuery.isFetched,
+    storedAgentQuery.isError,
+    awaitsStoredAgent,
+    presetsQuery.data,
+    presetsQuery.isFetched,
     startupConfig,
     initialConvoQuery.data,
     initialConvoQuery.isError,
     endpointsQuery.data,
-    modelsQuery.data,
-    assistantListMap,
     chatProjectId,
     projectQuery.data?._id,
     projectQuery.isLoading,
@@ -274,14 +352,6 @@ export default function ChatRoute() {
     conversation?.conversationId,
   ]);
 
-  if (endpointsQuery.isLoading || modelsQuery.isLoading) {
-    return (
-      <div className="flex h-screen items-center justify-center" aria-live="polite" role="status">
-        <Spinner className="text-text-primary" />
-      </div>
-    );
-  }
-
   if (!isAuthenticated) {
     return null;
   }
@@ -290,18 +360,47 @@ export default function ChatRoute() {
   if (conversation?.conversationId === Constants.SEARCH) {
     return null;
   }
-  // if conversationId not match
-  if (conversation?.conversationId !== conversationId && !conversation) {
-    return null;
-  }
   // if conversationId is null
   if (!conversationId) {
     return null;
   }
 
+  const routeFailure =
+    (initialConvoQuery.isError && !initialConvoQuery.isFetching) ||
+    startupQuery.isError ||
+    endpointsQuery.isError;
+  const retryRoute = () => {
+    if (initialConvoQuery.isError) void initialConvoQuery.refetch();
+    if (startupQuery.isError) void startupQuery.refetch();
+    if (endpointsQuery.isError) void endpointsQuery.refetch();
+  };
+
   return (
-    <ToolCallsMapProvider conversationId={conversation.conversationId ?? ''}>
-      <ChatView index={index} project={verifiedChatProjectId ? projectQuery.data : undefined} />
+    <ToolCallsMapProvider conversationId={conversation?.conversationId ?? ''}>
+      {routeState.pending && (
+        <div className="flex h-screen items-center justify-center" aria-live="polite" role="status">
+          {routeFailure ? (
+            <div className="flex flex-col items-center gap-3" role="alert">
+              <p>{localize('com_ui_conversation_load_error')}</p>
+              <Button onClick={retryRoute}>{localize('com_ui_retry')}</Button>
+            </div>
+          ) : (
+            <Spinner tone="primary" />
+          )}
+        </div>
+      )}
+      <div hidden={routeState.pending} className={routeState.pending ? 'hidden' : 'contents'}>
+        <ChatView
+          index={index}
+          project={verifiedChatProjectId ? projectQuery.data : undefined}
+          routePending={routeState.pending || conversation == null}
+          historyReady={
+            conversationId === Constants.NEW_CONVO ||
+            conversation?.conversationId === conversationId ||
+            initialConvoQuery.data != null
+          }
+        />
+      </div>
     </ToolCallsMapProvider>
   );
 }

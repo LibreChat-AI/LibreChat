@@ -1,0 +1,736 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  ResourceType,
+  PrincipalType,
+  PermissionBits,
+  webhookSecretSchema,
+  connectionNameSchema,
+} from 'librechat-data-provider';
+import type { Connection, ConnectionStatus } from 'librechat-data-provider';
+import type { ConnectionRecord, SealedSecret, StoredCredentials } from '~/models/connection';
+import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { createAgentEventConnectionModel } from '~/models/connection';
+import { createChannelIndexGate } from './channelIndexes';
+import { createAclEntryModel } from '~/models/aclEntry';
+import { permissionBitSupersets } from './aclEntry';
+import { decryptV3, encryptV3 } from '~/crypto';
+
+const DUPLICATE_KEY = 11000;
+
+/**
+ * A provider install as the provider reports it, and the user binding it. A webhook source is
+ * no install: it is made with `source`. `credentials` are an app-actor install's tokens, saved
+ * encrypted in the same write, so such a connection never exists without them.
+ */
+export type ConnectionBinding = Pick<Connection, 'installation' | 'account' | 'createdBy'> & {
+  provider: Exclude<Connection['provider'], 'webhook'>;
+  credentials?: HeldCredentials;
+};
+
+/** A webhook source to add: its display name, its first secret, and the user adding it. */
+export interface SourceDraft {
+  name: string;
+  /** A `whsec_` secret, generated here or shown by the sender. Stored encrypted, never read back. */
+  secret: string;
+  createdBy: string;
+}
+
+/**
+ * Whether a source's secrets changed:
+ * - `missing`: the caller's side has no webhook source by that id.
+ * - `full`: it already holds two secrets, so one has to be retired before another is added.
+ * - `single`: it holds one secret, which cannot be retired: a source with none verifies nothing.
+ */
+export type Rotated =
+  | { ok: true; value: Connection }
+  | { ok: false; error: { code: 'missing' | 'full' } };
+export type Retired =
+  | { ok: true; value: Connection }
+  | { ok: false; error: { code: 'missing' | 'single' } };
+
+/** Whether a source was added: `full` when the caller's side already holds as many as it may. */
+export type Added = { ok: true; value: Connection } | { ok: false; error: { code: 'full' } };
+
+/** One of the caller's webhook sources and how many secrets it holds: two while rotating. */
+export interface Listed {
+  connection: Connection;
+  held: number;
+}
+
+/** A webhook source and the secrets a delivery to it may be signed with, oldest first. */
+export interface Held {
+  connection: Connection;
+  secrets: string[];
+}
+
+/** `taken`: the install is already bound somewhere the caller cannot see. */
+export type ConnectionBound =
+  | { ok: true; value: Connection }
+  | { ok: false; error: { code: 'taken' } };
+
+/** An install's state as the provider reports it: held, released, or gone. */
+export type InstallState = ConnectionStatus | 'removed';
+
+/**
+ * Whether `record` applied a provider's answer:
+ * - `missing`: no connection by that id on the caller's side (gone already, or never there).
+ * - `newer`: an answer from a lookup sent at the same time or later is recorded; `status` is
+ *   what it recorded.
+ */
+export type Recorded =
+  | { ok: true }
+  | { ok: false; error: { code: 'missing' } | { code: 'newer'; status: ConnectionStatus } };
+
+/** What names a connection before its tenant is known: its id, or the install it holds. */
+export type ConnectionRef = { id: string } | Pick<Connection, 'provider' | 'installation'>;
+
+/** An app-actor install's tokens in the clear, as a provider's client uses them. */
+export interface HeldCredentials {
+  access: string;
+  refresh: string;
+  /** When the access token lapses. */
+  expiresAt: Date;
+  scopes: string[];
+  /** The app's own user in the install. */
+  user?: string;
+}
+
+/** A connection whose access token lapses soon, as the renewing job needs it. */
+export interface Lapsing {
+  id: string;
+  installation: string;
+  /** When its access token lapses. */
+  expiresAt: Date;
+  /** Renewals in a row that failed since its tokens were last saved. */
+  failures: number;
+  /** When the first renewal in a row whose outcome was lost was sent, if the last one was. */
+  lostAt?: Date;
+}
+
+/**
+ * Why a renewal was not saved: the connection is gone (`missing`), or the refresh token it
+ * holds is no longer the one spent (`spent`), because another renewal saved first.
+ */
+export type Renewed = { ok: true } | { ok: false; error: { code: 'missing' | 'spent' } };
+
+/**
+ * Every method but `resolve` acts on one side only: the calling tenant's connections, or the
+ * ones with no tenant when the caller has none. A caller with no tenant is never shown a
+ * tenant's connection, even where other collections would let it through.
+ */
+export type Connections = {
+  /**
+   * Binds a provider install to the caller's side. Binding it again from the same side
+   * refreshes the account, and the credentials when given, and keeps the connection's id,
+   * status and first binder.
+   */
+  bind: (binding: ConnectionBinding) => Promise<ConnectionBound>;
+  /** One of the caller's connections, or `null` when it has none by that id. */
+  get: (id: string) => Promise<Connection | null>;
+  /** The caller's connections, newest first. */
+  list: () => Promise<Connection[]>;
+  /**
+   * Every tenant's connections never given an owner yet, with who made each: those bound
+   * before connections were shared credentials, or by a replica on an earlier release. It
+   * reads across tenants, for the migration that adopts them. Adoption is the connection's own
+   * mark, not its ACL, so one whose owner is deleted later is not adopted, and shared, again.
+   */
+  unowned: (
+    resourceIds?: string[],
+  ) => Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>>;
+  /**
+   * Claims a connection's adoption: true for the one caller that marks it, false when it was
+   * marked already. Only the claimant writes its first grants, so a slower replica can never
+   * write them over a share narrowed since.
+   */
+  claim: (resourceId: string) => Promise<boolean>;
+  /** Completes a claim once its grants are written: the connection is adopted for good. */
+  adopted: (resourceId: string) => Promise<void>;
+  /** Takes back a claim whose grants could not be written, so it is adopted again later. */
+  release: (resourceId: string) => Promise<void>;
+  /** The user each connection's current owner ACL entry names, by resource id, where one does. */
+  owners: (resourceIds: string[]) => Promise<Map<string, string>>;
+  /**
+   * The connection a ref names, whichever tenant holds it, or `null` when none does. This
+   * is how a delivery's tenant is found, so it is for trusted callers only: an id taken from
+   * an ingress URL, or an install taken from a delivery whose signature was verified.
+   */
+  resolve: (ref: ConnectionRef) => Promise<Connection | null>;
+  /** Records an operator holding or restoring an install. `null` when there is none by that id. */
+  mark: (id: string, status: ConnectionStatus) => Promise<Connection | null>;
+  /** Unbinds an install. Its record is deleted; `false` when there was none by that id. */
+  remove: (id: string) => Promise<boolean>;
+  /**
+   * Records an install's state as the provider reported it to a lookup sent at `at`, marking or
+   * removing the connection. It applies only when no answer from a lookup sent at `at` or later
+   * is recorded yet, so answers that arrive out of order cannot undo a newer one; a refusal
+   * says what is recorded, so the caller can tell the same answer again from a conflict.
+   */
+  record: (id: string, state: InstallState, at: Date) => Promise<Recorded>;
+  /**
+   * Adds a webhook source to the caller's side, holding one secret. The connection that comes
+   * back, like every connection read anywhere, carries no secret: the caller already has the
+   * one it passed in, and that is the only time it is in hand.
+   */
+  source: (draft: SourceDraft) => Promise<Connection>;
+  /**
+   * Adds a webhook source like `source`, while the caller's side holds fewer than `limit`.
+   * Each source holds one of its tenant's numbered places and a unique index refuses a second
+   * taker, so adds made at the same time on any servers cannot exceed the limit.
+   */
+  add: (draft: SourceDraft, limit: number) => Promise<Added>;
+  /**
+   * The caller's webhook sources, newest first, each with how many secrets it holds. The
+   * secrets themselves are counted where they are stored and never loaded.
+   */
+  sources: () => Promise<Listed[]>;
+  /**
+   * Gives one of the caller's sources a second secret, so the sender can change over with no
+   * gap: deliveries signed with either pass until the older one is retired.
+   */
+  rotate: (id: string, secret: string) => Promise<Rotated>;
+  /** Drops the older of a source's two secrets, which ends a rotation. */
+  retire: (id: string) => Promise<Retired>;
+  /**
+   * The source an ingress URL names and its secrets in the clear, whichever tenant holds it,
+   * or `null` when no webhook source has that id. For the one caller that verifies a delivery
+   * before anything else is known about it; the secrets must go no further than that check.
+   */
+  secrets: (id: string) => Promise<Held | null>;
+  /**
+   * Stores an install's tokens on one of the caller's connections, replacing any it held.
+   * `false` when the caller has no connection by that id.
+   */
+  grant: (id: string, credentials: HeldCredentials) => Promise<boolean>;
+  /**
+   * The tokens the connection a ref names holds, in the clear, whichever tenant holds it, or
+   * `null` when it holds none. For trusted callers only, as `resolve` is: a provider's client
+   * acting for an install a verified delivery named, or the job that renews tokens.
+   */
+  credentials: (ref: ConnectionRef) => Promise<HeldCredentials | null>;
+  /**
+   * Replaces a connection's tokens with `next`, only while the refresh token it holds is still
+   * `spent`, whichever tenant holds it. A refresh token works once, so of two renewals that
+   * spent the same one, only the first is saved.
+   */
+  renew: (id: string, spent: string, next: HeldCredentials) => Promise<Renewed>;
+  /**
+   * The connections of `provider` to renew now, at most `limit`, whichever tenant holds them.
+   * First those recovering a renewal whose answer was lost and due again at `now` (the system
+   * clock when omitted), the longest recovering first, since each has a deadline; then those
+   * whose access token lapses before `before`, soonest first. One whose last renewal failed is
+   * left out until the time it was deferred to has come.
+   */
+  lapsing: (
+    provider: Connection['provider'],
+    before: Date,
+    limit: number,
+    now?: Date,
+  ) => Promise<Lapsing[]>;
+  /**
+   * Puts off renewing a connection's tokens until `until`, after a renewal that failed, so it
+   * does not take a place in every pass. A refusal (no `lost`) counts as a failure and ends any
+   * run of lost outcomes. A renewal whose outcome was lost, as when the request may have
+   * reached the provider and its answer did not come back, passes when it was sent as `lost`:
+   * the earliest of a run is kept and the failure count is left alone. Saving new tokens ends
+   * all of it. `false` when the connection is gone or holds no tokens. Whichever tenant holds
+   * it.
+   */
+  defer: (id: string, until: Date, lost?: Date) => Promise<boolean>;
+  /**
+   * The soonest time a connection of `provider` that is recovering a renewal whose answer was
+   * lost is to be tried again, whichever tenant holds it; `null` when none is. Stored, so a
+   * process that restarts, or a replica that comes to lead, keeps the deadline.
+   */
+  recovering: (provider: Connection['provider']) => Promise<Date | null>;
+};
+
+const digest = (token: string): string => createHash('sha256').update(token).digest('hex');
+
+/** Tokens as stored: both encrypted, with the digest a renewal is checked against. */
+function sealed(credentials: HeldCredentials): StoredCredentials {
+  return {
+    access: encryptV3(credentials.access),
+    refresh: encryptV3(credentials.refresh),
+    spent: digest(credentials.refresh),
+    expiresAt: credentials.expiresAt,
+    scopes: [...credentials.scopes],
+    ...(credentials.user != null && { user: credentials.user }),
+  };
+}
+
+function opened(stored: StoredCredentials): HeldCredentials {
+  return {
+    access: decryptV3(stored.access),
+    refresh: decryptV3(stored.refresh),
+    expiresAt: stored.expiresAt,
+    scopes: [...(stored.scopes ?? [])],
+    ...(stored.user != null && { user: stored.user }),
+  };
+}
+
+function view(row: ConnectionRecord): Connection {
+  return {
+    id: row.id,
+    ...(row.tenantId != null && { tenantId: row.tenantId }),
+    provider: row.provider,
+    installation: row.installation,
+    account: { id: row.account.id, name: row.account.name },
+    ...(row.name != null && { name: row.name }),
+    status: row.status,
+    createdBy: row.createdBy,
+    resourceId: String((row as ConnectionRecord & { _id: unknown })._id),
+  };
+}
+
+const found = (row: ConnectionRecord | null): Connection | null => (row == null ? null : view(row));
+
+/** How long a replica's claim on adopting a connection holds before another may take it. */
+const ADOPTION_LEASE_MS = 5 * 60 * 1000;
+
+export function createConnections(mongoose: typeof import('mongoose')): Connections {
+  const Model = createAgentEventConnectionModel(mongoose);
+  // The install index decides who holds an install, with automatic indexing on or off.
+  const indexed = createChannelIndexGate(() => [Model]);
+  /** The caller's side, spelled out: the tenant plugin alone lets a caller with no tenant see all. */
+  const mine = () => tenantPartitionFilter('Connection');
+
+  async function bind(binding: ConnectionBinding): Promise<ConnectionBound> {
+    if (getTenantId() === SYSTEM_TENANT_ID) {
+      throw new Error('Binding a connection requires a tenant scope');
+    }
+    if ((binding.provider as Connection['provider']) === 'webhook') {
+      throw new Error('A webhook source is added with source, not bound as an install');
+    }
+    const install = { provider: binding.provider, installation: binding.installation };
+    const account = { id: binding.account.id, name: binding.account.name };
+    const held = binding.credentials == null ? {} : { credentials: sealed(binding.credentials) };
+    await indexed();
+    try {
+      const doc = await Model.create({
+        ...install,
+        ...held,
+        account,
+        id: `conn_${randomUUID()}`,
+        status: 'active',
+        createdBy: binding.createdBy,
+      });
+      return { ok: true, value: view(doc.toObject()) };
+    } catch (error) {
+      if ((error as { code?: number }).code !== DUPLICATE_KEY) throw error;
+    }
+    // The install index refused the insert, so the install is already held. Only a row on
+    // the caller's own side is refreshed; one held elsewhere is not seen.
+    const row = await Model.findOneAndUpdate(
+      { ...install, ...mine() },
+      { $set: { account, ...held } },
+      { new: true, runValidators: true },
+    ).lean<ConnectionRecord>();
+    return row == null ? { ok: false, error: { code: 'taken' } } : { ok: true, value: view(row) };
+  }
+
+  async function get(id: string): Promise<Connection | null> {
+    return found(await Model.findOne({ id, ...mine() }).lean<ConnectionRecord>());
+  }
+
+  async function list(): Promise<Connection[]> {
+    const rows = await Model.find(mine()).sort({ createdAt: -1 }).lean<ConnectionRecord[]>();
+    return rows.map(view);
+  }
+
+  async function unowned(
+    resourceIds?: string[],
+  ): Promise<Array<{ resourceId: string; createdBy: string; tenantId?: string }>> {
+    if (resourceIds?.length === 0) return [];
+    return runAsSystem(async () => {
+      const filter = {
+        ...unclaimed(),
+        ...(resourceIds && { _id: { $in: resourceIds } }),
+      };
+      const rows = await Model.find(filter, { _id: 1, createdBy: 1, tenantId: 1 }).lean<
+        Array<{ _id: unknown; createdBy: string; tenantId?: string | null }>
+      >();
+      return rows.map((row) => ({
+        resourceId: String(row._id),
+        createdBy: row.createdBy,
+        ...(row.tenantId != null && { tenantId: row.tenantId }),
+      }));
+    });
+  }
+
+  /**
+   * Not adopted, and not being adopted: never claimed, or claimed longer ago than the lease, as
+   * a replica that stopped between its claim and its grants leaves it.
+   */
+  const unclaimed = () => ({
+    adoptedAt: { $exists: false },
+    $or: [
+      { adoptingAt: { $exists: false } },
+      { adoptingAt: { $lt: new Date(Date.now() - ADOPTION_LEASE_MS) } },
+    ],
+  });
+
+  async function claim(resourceId: string): Promise<boolean> {
+    const claimed = await runAsSystem(async () =>
+      Model.findOneAndUpdate(
+        { _id: resourceId, ...unclaimed() },
+        { $set: { adoptingAt: new Date() } },
+        { projection: { _id: 1 } },
+      ).lean(),
+    );
+    return claimed != null;
+  }
+
+  async function adopted(resourceId: string): Promise<void> {
+    await runAsSystem(async () =>
+      Model.updateOne(
+        { _id: resourceId },
+        { $set: { adoptedAt: new Date() }, $unset: { adoptingAt: 1 } },
+      ),
+    );
+  }
+
+  async function release(resourceId: string): Promise<void> {
+    await runAsSystem(async () =>
+      Model.updateOne(
+        { _id: resourceId, adoptedAt: { $exists: false } },
+        { $unset: { adoptingAt: 1 } },
+      ),
+    );
+  }
+
+  async function owners(resourceIds: string[]): Promise<Map<string, string>> {
+    if (resourceIds.length === 0) return new Map();
+    const entries = await createAclEntryModel(mongoose)
+      .find(
+        {
+          resourceType: ResourceType.EVENT_CONNECTION,
+          resourceId: { $in: resourceIds },
+          principalType: PrincipalType.USER,
+          permBits: { $in: permissionBitSupersets(PermissionBits.SHARE) },
+        },
+        { resourceId: 1, principalId: 1 },
+      )
+      .sort({ grantedAt: 1 })
+      .lean<Array<{ resourceId: unknown; principalId: unknown }>>();
+    const found = new Map<string, string>();
+    for (const entry of entries) {
+      const id = String(entry.resourceId);
+      if (!found.has(id)) found.set(id, String(entry.principalId));
+    }
+    return found;
+  }
+
+  async function resolve(ref: ConnectionRef): Promise<Connection | null> {
+    const filter =
+      'id' in ref ? { id: ref.id } : { provider: ref.provider, installation: ref.installation };
+    return runAsSystem(async () => found(await Model.findOne(filter).lean<ConnectionRecord>()));
+  }
+
+  async function mark(id: string, status: ConnectionStatus): Promise<Connection | null> {
+    return found(
+      await Model.findOneAndUpdate(
+        { id, ...mine() },
+        { $set: { status } },
+        { new: true, runValidators: true },
+      ).lean<ConnectionRecord>(),
+    );
+  }
+
+  async function remove(id: string): Promise<boolean> {
+    const { deletedCount } = await Model.deleteOne({ id, ...mine() });
+    return deletedCount === 1;
+  }
+
+  async function record(id: string, state: InstallState, at: Date): Promise<Recorded> {
+    // The caller's connection, while no answer from a lookup sent at `at` or later is recorded.
+    const older = {
+      $and: [{ id }, mine(), { $or: [{ stateAt: { $exists: false } }, { stateAt: { $lt: at } }] }],
+    };
+    const applied =
+      state === 'removed'
+        ? (await Model.deleteOne(older)).deletedCount === 1
+        : (await Model.findOneAndUpdate(
+            older,
+            { $set: { status: state, stateAt: at } },
+            { new: true, runValidators: true },
+          ).lean<ConnectionRecord>()) != null;
+    if (applied) {
+      return { ok: true };
+    }
+    // Refused: read what is recorded, which only a refusal needs.
+    const row = await Model.findOne({ id, ...mine() }, { status: 1 }).lean<ConnectionRecord>();
+    return row == null
+      ? { ok: false, error: { code: 'missing' } }
+      : { ok: false, error: { code: 'newer', status: row.status } };
+  }
+
+  /** A secret as stored. One that is not a `whsec_` secret is the caller's error. */
+  function seal(secret: string): SealedSecret {
+    if (!webhookSecretSchema.safeParse(secret).success) {
+      throw new Error('A webhook secret is whsec_ followed by 24 to 64 bytes in base64');
+    }
+    return { value: encryptV3(secret), createdAt: new Date() };
+  }
+
+  /** One of the caller's webhook sources. */
+  const sourced = (id: string) => ({ id, provider: 'webhook' as const, ...mine() });
+
+  /** The most tries an add makes when other adds keep taking the place it picked. */
+  const TRIES = 8;
+
+  async function add(draft: SourceDraft, limit: number): Promise<Added> {
+    if (getTenantId() === SYSTEM_TENANT_ID) {
+      throw new Error('Adding a webhook source requires a tenant scope');
+    }
+    const name = connectionNameSchema.parse(draft.name);
+    const sealed = seal(draft.secret);
+    const full: Added = { ok: false, error: { code: 'full' } };
+    await indexed();
+    // Each try takes the lowest free place; the unique place index refuses a second taker,
+    // so two adds on any servers cannot both take the last one. A lost place is read again.
+    for (let attempt = 0; attempt < TRIES; attempt++) {
+      const held = await Model.find({ provider: 'webhook', ...mine() }, { slot: 1 }).lean<
+        Array<Pick<ConnectionRecord, 'slot'>>
+      >();
+      if (held.length >= limit) {
+        return full;
+      }
+      const taken = new Set(held.map((row) => row.slot));
+      let slot = 0;
+      while (taken.has(slot)) slot += 1;
+      if (slot >= limit) {
+        return full;
+      }
+      const id = `conn_${randomUUID()}`;
+      try {
+        // A source is no install of anything, so it stands in both of an install's places
+        // itself: its own id keeps the install index unique, and its name is what a picker
+        // shows.
+        const doc = await Model.create({
+          id,
+          provider: 'webhook',
+          installation: id,
+          account: { id, name },
+          name,
+          status: 'active',
+          createdBy: draft.createdBy,
+          secrets: [sealed],
+          slot,
+        });
+        return { ok: true, value: view(doc.toObject()) };
+      } catch (error) {
+        if ((error as { code?: number }).code !== DUPLICATE_KEY) throw error;
+      }
+    }
+    throw new Error('Adding a webhook source kept losing its place to other adds');
+  }
+
+  async function source(draft: SourceDraft): Promise<Connection> {
+    const added = await add(draft, Number.POSITIVE_INFINITY);
+    if (!added.ok) {
+      throw new Error('A webhook source was refused with no limit set');
+    }
+    return added.value;
+  }
+
+  async function sources(): Promise<Listed[]> {
+    const rows = await Model.aggregate<ConnectionRecord & { held: number }>([
+      { $match: { provider: 'webhook', ...mine() } },
+      { $sort: { createdAt: -1 } },
+      { $addFields: { held: { $size: { $ifNull: ['$secrets', []] } } } },
+      { $project: { secrets: 0 } },
+    ]);
+    return rows.map((row) => ({ connection: view(row), held: row.held }));
+  }
+
+  /** Whether the caller's side has that source: asked only when a change did not apply. */
+  const exists = async (id: string): Promise<boolean> => (await Model.exists(sourced(id))) != null;
+
+  async function rotate(id: string, secret: string): Promise<Rotated> {
+    const sealed = seal(secret);
+    // Applies only while a second place is free, so two rotations at once cannot make three.
+    const row = await Model.findOneAndUpdate(
+      { ...sourced(id), 'secrets.1': { $exists: false } },
+      { $push: { secrets: sealed } },
+      { new: true },
+    ).lean<ConnectionRecord>();
+    if (row != null) {
+      return { ok: true, value: view(row) };
+    }
+    return { ok: false, error: { code: (await exists(id)) ? 'full' : 'missing' } };
+  }
+
+  async function retire(id: string): Promise<Retired> {
+    // Applies only while there are two, so the last secret is never the one removed.
+    const row = await Model.findOneAndUpdate(
+      { ...sourced(id), 'secrets.1': { $exists: true } },
+      { $pop: { secrets: -1 } },
+      { new: true },
+    ).lean<ConnectionRecord>();
+    if (row != null) {
+      return { ok: true, value: view(row) };
+    }
+    return { ok: false, error: { code: (await exists(id)) ? 'single' : 'missing' } };
+  }
+
+  async function secrets(id: string): Promise<Held | null> {
+    const row = await runAsSystem(async () =>
+      Model.findOne({ id, provider: 'webhook' }).select('+secrets').lean<ConnectionRecord>(),
+    );
+    if (row == null) {
+      return null;
+    }
+    return {
+      connection: view(row),
+      secrets: (row.secrets ?? []).map((sealed) => decryptV3(sealed.value)),
+    };
+  }
+
+  async function grant(id: string, credentials: HeldCredentials): Promise<boolean> {
+    const { matchedCount } = await Model.updateOne(
+      { id, ...mine() },
+      { $set: { credentials: sealed(credentials) } },
+      { runValidators: true },
+    );
+    return matchedCount === 1;
+  }
+
+  async function credentials(ref: ConnectionRef): Promise<HeldCredentials | null> {
+    const filter =
+      'id' in ref ? { id: ref.id } : { provider: ref.provider, installation: ref.installation };
+    const row = await runAsSystem(async () =>
+      Model.findOne(filter).select('+credentials').lean<ConnectionRecord>(),
+    );
+    return row?.credentials == null ? null : opened(row.credentials);
+  }
+
+  async function renew(id: string, spent: string, next: HeldCredentials): Promise<Renewed> {
+    const { matchedCount } = await runAsSystem(async () =>
+      Model.updateOne(
+        { id, 'credentials.spent': digest(spent) },
+        { $set: { credentials: sealed(next) } },
+        { runValidators: true },
+      ),
+    );
+    if (matchedCount === 1) {
+      return { ok: true };
+    }
+    const held = await runAsSystem(async () => Model.exists({ id }).exec());
+    return { ok: false, error: { code: held == null ? 'missing' : 'spent' } };
+  }
+
+  async function lapsing(
+    provider: Connection['provider'],
+    before: Date,
+    limit: number,
+    now: Date = new Date(),
+  ): Promise<Lapsing[]> {
+    const fields = {
+      id: 1,
+      installation: 1,
+      'credentials.expiresAt': 1,
+      'credentials.failures': 1,
+      'credentials.lostAt': 1,
+    };
+    const [recovering, rest] = await runAsSystem(async () =>
+      Promise.all([
+        Model.find(
+          {
+            provider,
+            'credentials.lostAt': { $exists: true },
+            'credentials.retryAt': { $lte: now },
+          },
+          fields,
+        )
+          .sort({ 'credentials.lostAt': 1 })
+          .limit(limit)
+          .lean<ConnectionRecord[]>(),
+        Model.find(
+          {
+            provider,
+            'credentials.expiresAt': { $lt: before },
+            'credentials.lostAt': { $exists: false },
+            $or: [
+              { 'credentials.retryAt': { $exists: false } },
+              { 'credentials.retryAt': { $lte: now } },
+            ],
+          },
+          fields,
+        )
+          .sort({ 'credentials.expiresAt': 1 })
+          .limit(limit)
+          .lean<ConnectionRecord[]>(),
+      ]),
+    );
+    const rows = [...recovering, ...rest].slice(0, limit);
+    return rows.flatMap((row) =>
+      row.credentials == null
+        ? []
+        : [
+            {
+              id: row.id,
+              installation: row.installation,
+              expiresAt: row.credentials.expiresAt,
+              failures: row.credentials.failures ?? 0,
+              ...(row.credentials.lostAt != null && { lostAt: row.credentials.lostAt }),
+            },
+          ],
+    );
+  }
+
+  async function defer(id: string, until: Date, lost?: Date): Promise<boolean> {
+    const update =
+      lost == null
+        ? {
+            $set: { 'credentials.retryAt': until },
+            $inc: { 'credentials.failures': 1 },
+            $unset: { 'credentials.lostAt': 1 },
+          }
+        : { $set: { 'credentials.retryAt': until }, $min: { 'credentials.lostAt': lost } };
+    const { matchedCount } = await runAsSystem(async () =>
+      Model.updateOne({ id, credentials: { $exists: true } }, update),
+    );
+    return matchedCount === 1;
+  }
+
+  async function recovering(provider: Connection['provider']): Promise<Date | null> {
+    const row = await runAsSystem(async () =>
+      Model.findOne(
+        { provider, 'credentials.lostAt': { $exists: true } },
+        { 'credentials.retryAt': 1 },
+      )
+        .sort({ 'credentials.retryAt': 1 })
+        .lean<ConnectionRecord>(),
+    );
+    return row?.credentials?.retryAt ?? null;
+  }
+
+  return {
+    bind,
+    get,
+    list,
+    unowned,
+    claim,
+    adopted,
+    release,
+    owners,
+    resolve,
+    mark,
+    remove,
+    record,
+    source,
+    add,
+    sources,
+    rotate,
+    retire,
+    secrets,
+    grant,
+    credentials,
+    renew,
+    lapsing,
+    defer,
+    recovering,
+  };
+}

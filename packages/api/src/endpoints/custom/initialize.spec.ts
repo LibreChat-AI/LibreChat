@@ -1,9 +1,17 @@
-import { AuthType, ErrorTypes } from 'librechat-data-provider';
+import { AuthType, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { BaseInitializeParams } from '~/types';
 
 const mockValidateEndpointURL = jest.fn();
+const mockCreateSSRFSafeUndiciConnect = jest.fn(
+  (_allowedAddresses?: string[] | null, _port?: string | number | null) => ({
+    lookup: jest.fn(),
+  }),
+);
 jest.mock('~/auth', () => ({
   validateEndpointURL: (...args: unknown[]) => mockValidateEndpointURL(...args),
+  createSSRFSafeUndiciConnect: (
+    ...args: [allowedAddresses?: string[] | null, port?: string | number | null]
+  ) => mockCreateSSRFSafeUndiciConnect(...args),
 }));
 
 const mockGetOpenAIConfig = jest.fn().mockReturnValue({
@@ -26,6 +34,8 @@ jest.mock('~/cache', () => ({
 jest.mock('~/utils', () => ({
   isUserProvided: (val: string) => val === 'user_provided',
   checkUserKeyExpiry: jest.fn(),
+  resolveHeaders: ({ headers }: { headers?: Record<string, string> }) => ({ ...headers }),
+  applyAxiosProxyConfig: jest.fn(),
 }));
 
 const mockGetCustomEndpointConfig = jest.fn();
@@ -42,6 +52,7 @@ function createParams(overrides: {
   userBaseURL?: string;
   userApiKey?: string;
   expiresAt?: string;
+  headers?: Record<string, string>;
 }): BaseInitializeParams {
   const { apiKey = 'sk-test-key', baseURL = 'https://api.example.com/v1' } = overrides;
 
@@ -49,6 +60,7 @@ function createParams(overrides: {
     apiKey,
     baseURL,
     models: {},
+    headers: overrides.headers,
   });
 
   const db = {
@@ -115,6 +127,11 @@ describe('initializeCustom – Agents API user key resolution', () => {
       name: 'test-custom',
     });
     expect(checkUserKeyExpiry).not.toHaveBeenCalled();
+    expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
+      'sk-user-key',
+      expect.any(Object),
+      'test-custom',
+    );
   });
 
   it('should still check key expiry when expiresAt is provided (UI flow)', async () => {
@@ -159,6 +176,126 @@ describe('initializeCustom – Agents API user key resolution', () => {
 
     expect(params.db.getUserKeyValues).not.toHaveBeenCalled();
   });
+});
+
+describe('initializeCustom – OpenAI-compatible header forwarding', () => {
+  const userControlledHeaderCases: Array<{
+    headerType: string;
+    headers: Record<string, string>;
+  }> = [
+    {
+      headerType: 'Authorization',
+      headers: { Authorization: 'Bearer static-gateway-token' },
+    },
+    {
+      headerType: 'env-secret',
+      headers: { 'X-Env-Secret': '${GATEWAY_SECRET}' },
+    },
+    {
+      headerType: 'user-placeholder',
+      headers: { 'X-User-Email': '{{LIBRECHAT_USER_EMAIL}}' },
+    },
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('forwards Agent model transport timeout policy', async () => {
+    const params = createParams({
+      apiKey: 'sk-system-key',
+      baseURL: 'https://gateway.example.com/v1',
+    });
+    (params.req.config as { endpoints: Record<string, unknown> }).endpoints = {
+      agents: {
+        modelResponseBodyTimeoutMs: 1_800_000,
+        modelResponseHeadersTimeoutMs: 120_000,
+      },
+    };
+
+    await initializeCustom(params);
+
+    const clientOptions = mockGetOpenAIConfig.mock.calls[0][1] as {
+      transportTimeouts?: { bodyTimeout: number; headersTimeout: number };
+    };
+    expect(clientOptions.transportTimeouts).toEqual({
+      bodyTimeout: 1_800_000,
+      headersTimeout: 120_000,
+    });
+  });
+
+  it('preserves configured headers for admin-trusted base URLs', async () => {
+    const headers = {
+      Authorization: 'Bearer static-gateway-token',
+      'X-Env-Secret': '${GATEWAY_SECRET}',
+      'X-User-Email': '{{LIBRECHAT_USER_EMAIL}}',
+    };
+    const params = createParams({
+      apiKey: 'sk-system-key',
+      baseURL: 'https://gateway.example.com/v1',
+      headers,
+    });
+
+    await initializeCustom(params);
+
+    const clientOptions = mockGetOpenAIConfig.mock.calls[0][1] as {
+      headers?: Record<string, string>;
+    };
+    expect(clientOptions.headers).toEqual(headers);
+  });
+
+  it('uses the user API key when the user supplies the base URL', async () => {
+    const params = createParams({
+      apiKey: 'sk-system-key',
+      baseURL: AuthType.USER_PROVIDED,
+      userApiKey: 'sk-user-owned-key',
+      userBaseURL: 'https://user-controlled.example.com/v1',
+    });
+
+    await initializeCustom(params);
+
+    expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
+      'sk-user-owned-key',
+      expect.any(Object),
+      'test-custom',
+    );
+    expect(mockGetOpenAIConfig).not.toHaveBeenCalledWith(
+      'sk-system-key',
+      expect.any(Object),
+      'test-custom',
+    );
+  });
+
+  it('throws NO_USER_KEY when the user supplies the base URL without an API key', async () => {
+    const params = createParams({
+      apiKey: 'sk-system-key',
+      baseURL: AuthType.USER_PROVIDED,
+      userApiKey: '',
+      userBaseURL: 'https://user-controlled.example.com/v1',
+    });
+
+    await expect(initializeCustom(params)).rejects.toThrow(ErrorTypes.NO_USER_KEY);
+    expect(mockGetOpenAIConfig).not.toHaveBeenCalled();
+  });
+
+  it.each(userControlledHeaderCases)(
+    'withholds configured $headerType headers when the user supplies the base URL',
+    async ({ headers }) => {
+      const params = createParams({
+        apiKey: 'sk-system-key',
+        baseURL: AuthType.USER_PROVIDED,
+        userBaseURL: 'https://user-controlled.example.com/v1',
+        headers,
+      });
+
+      await initializeCustom(params);
+
+      const clientOptions = mockGetOpenAIConfig.mock.calls[0][1] as {
+        headers?: Record<string, string>;
+      };
+      expect(clientOptions.headers).toBeUndefined();
+    },
+  );
 });
 
 describe('initializeCustom – SSRF guard wiring', () => {
@@ -216,6 +353,7 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
   const { fetchModels } = jest.requireMock('~/endpoints/models');
 
   function createTokenConfigParams(overrides: {
+    provider?: EModelEndpoint.anthropic;
     apiKey?: string;
     baseURL?: string;
     userBaseURL?: string;
@@ -229,6 +367,7 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
       baseURL,
       models: { fetch: true },
       headers: overrides.headers,
+      provider: overrides.provider,
     });
 
     const db = {
@@ -256,6 +395,21 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
     fetchModels.mockReset().mockResolvedValue([]);
   });
 
+  it('forwards the native provider to token-config discovery', async () => {
+    await initializeCustom(
+      createTokenConfigParams({
+        provider: EModelEndpoint.anthropic,
+        baseURL: 'https://api.anthropic.com',
+      }),
+    );
+    expect(fetchModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: EModelEndpoint.anthropic,
+        baseURL: 'https://api.anthropic.com',
+      }),
+    );
+  });
+
   it('forwards configured headers and user object to fetchModels for admin-trusted base URL', async () => {
     const headers = {
       Authorization: 'Bearer {{LIBRECHAT_OPENID_ID_TOKEN}}',
@@ -274,6 +428,7 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
         name: 'openrouter',
         headers,
         userObject: params.req.user,
+        baseURLIsUserProvided: false,
       }),
     );
   });
@@ -294,8 +449,10 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
     expect(fetchModels).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'openrouter',
+        apiKey: 'sk-user-key',
         headers: undefined,
         userObject: params.req.user,
+        baseURLIsUserProvided: true,
       }),
     );
   });
@@ -371,7 +528,14 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
 
   it('uses a static tokenConfig for billing and skips the model fetch', async () => {
     const tokenConfig = {
-      'gpt-4': { prompt: 1.5, completion: 4.5, context: 32000, cacheRead: 0.3, cacheWrite: 1.8 },
+      'gpt-4': {
+        prompt: 1.5,
+        completion: 4.5,
+        context: 32000,
+        cacheRead: 0.3,
+        cacheWrite: 1.8,
+        cacheWrite1h: 2.9,
+      },
     };
     mockGetCustomEndpointConfig.mockReturnValue({
       apiKey: 'sk-test-key',
@@ -406,7 +570,9 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
       context: 32000,
       cacheRead: 0.3,
       cacheWrite: 1.8,
+      cacheWrite1h: 2.9,
       write: 1.8,
+      write1h: 2.9,
       read: 0.3,
     });
   });
@@ -530,11 +696,23 @@ describe('initializeCustom – native Anthropic provider', () => {
       'anthropicApiUrl',
       'https://user-controlled.example.com',
     );
+    expect(options.llmConfig).toHaveProperty('apiKey', 'sk-user-key');
     const defaultHeaders = (
       options.llmConfig as { clientOptions?: { defaultHeaders?: Record<string, string> } }
     ).clientOptions?.defaultHeaders;
     expect(defaultHeaders?.Authorization).toBeUndefined();
     expect(defaultHeaders?.['X-User-Email']).toBeUndefined();
+    const fetchOptions = (
+      options.llmConfig as {
+        clientOptions?: { fetchOptions?: { dispatcher?: unknown; redirect?: string } };
+      }
+    ).clientOptions?.fetchOptions;
+    expect(fetchOptions).toEqual(
+      expect.objectContaining({
+        dispatcher: expect.any(Object),
+        redirect: 'error',
+      }),
+    );
   });
 
   it('applies customParams.paramDefinitions defaults on the native path', async () => {
@@ -573,5 +751,128 @@ describe('initializeCustom – native Anthropic provider', () => {
     );
     expect(options.useLegacyContent).toBe(true);
     expect(options.provider).toBeUndefined();
+  });
+});
+
+describe('initializeCustom: stored reasoning effort', () => {
+  const OPENROUTER = 'https://openrouter.ai/api/v1';
+  const sol = 'openai/gpt-6.1-sol';
+  const catalog = {
+    data: [
+      { id: sol, reasoning: { supported_efforts: ['low', 'high'], mandatory: false } },
+      { id: 'google/gemini-3.5-flash', reasoning: { supported_efforts: ['max'] } },
+    ],
+  };
+  const makeDeps = (fetchPage: jest.Mock = jest.fn(async () => catalog)) => ({
+    deps: {
+      fetchPage,
+      cache: { get: jest.fn(async () => undefined), set: jest.fn(async () => true) },
+    },
+    fetchPage,
+  });
+  const run = async (
+    modelParameters: Record<string, unknown>,
+    options: {
+      deps?: ReturnType<typeof makeDeps>['deps'];
+      addParams?: Record<string, unknown>;
+    } = {},
+  ) => {
+    const params = createParams({ baseURL: OPENROUTER });
+    mockGetCustomEndpointConfig.mockReturnValue({
+      name: 'OpenRouter',
+      apiKey: 'sk-test-key',
+      baseURL: OPENROUTER,
+      models: {},
+      ...(options.addParams && { addParams: options.addParams }),
+    });
+    params.model_parameters = modelParameters;
+    params.reasoningCapabilityDeps = options.deps;
+    await initializeCustom(params);
+    return mockGetOpenAIConfig.mock.calls[0][1].modelOptions as Record<string, unknown>;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('drops a stored effort the selected model does not accept', async () => {
+    const { deps } = makeDeps();
+
+    const sent = await run({ model: sol, reasoning_effort: 'max' }, { deps });
+
+    expect(sent).not.toHaveProperty('reasoning_effort');
+    expect(sent.model).toBe(sol);
+  });
+
+  it('keeps a stored effort the selected model accepts', async () => {
+    const { deps } = makeDeps();
+
+    const sent = await run({ model: sol, reasoning_effort: 'low' }, { deps });
+
+    expect(sent.reasoning_effort).toBe('low');
+  });
+
+  it('does not check an endpoint that pins its model through addParams', async () => {
+    const { deps, fetchPage } = makeDeps();
+
+    const sent = await run(
+      { model: sol, reasoning_effort: 'max' },
+      { deps, addParams: { model: 'google/gemini-3.5-flash' } },
+    );
+
+    expect(sent.reasoning_effort).toBe('max');
+    expect(fetchPage).not.toHaveBeenCalled();
+  });
+
+  it('leaves the stored effort alone when addParams sets one', async () => {
+    const { deps, fetchPage } = makeDeps();
+
+    const sent = await run(
+      { model: sol, reasoning_effort: 'max' },
+      { deps, addParams: { reasoning_effort: 'low' } },
+    );
+
+    expect(sent.reasoning_effort).toBe('max');
+    expect(fetchPage).not.toHaveBeenCalled();
+  });
+
+  it('sends the stored effort as saved when no capability dependencies are supplied', async () => {
+    const sent = await run({ model: sol, reasoning_effort: 'max' });
+
+    expect(sent.reasoning_effort).toBe('max');
+  });
+
+  it('starts the catalog lookup while the model list is still being fetched', async () => {
+    const { fetchModels } = jest.requireMock('~/endpoints/models');
+    const events: string[] = [];
+    fetchModels.mockReset().mockImplementation(async () => {
+      events.push('models-start');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      events.push('models-end');
+      return [];
+    });
+    const fetchPage = jest.fn(async () => {
+      events.push('catalog-start');
+      return catalog;
+    });
+    const { deps } = makeDeps(fetchPage);
+    const params = createParams({ baseURL: OPENROUTER });
+    params.endpoint = 'openrouter';
+    mockGetCustomEndpointConfig.mockReturnValue({
+      name: 'OpenRouter',
+      apiKey: 'sk-test-key',
+      baseURL: OPENROUTER,
+      models: { fetch: true },
+    });
+    params.model_parameters = { model: sol, reasoning_effort: 'max' };
+    params.reasoningCapabilityDeps = deps;
+
+    await initializeCustom(params);
+
+    expect(events.indexOf('catalog-start')).toBeGreaterThan(-1);
+    expect(events.indexOf('catalog-start')).toBeLessThan(events.indexOf('models-end'));
+    expect(mockGetOpenAIConfig.mock.calls[0][1].modelOptions).not.toHaveProperty(
+      'reasoning_effort',
+    );
   });
 });
