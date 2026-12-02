@@ -52,6 +52,8 @@ const handlers = createSubscriptionHandlers({
   bounds: () => require('~/server/services/Events/subject').bounds(),
   usable: (connection, user) =>
     require('~/server/services/Events/sharing').usable(connection, user),
+  visible: (resourceIds, user) =>
+    require('~/server/services/Events/sharing').visible(resourceIds, user),
   tokens: tokens.upkeep,
 });
 

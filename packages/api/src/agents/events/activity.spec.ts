@@ -28,7 +28,11 @@ let connections: Connections;
 let log: EventLogs;
 let app: express.Express;
 
-function build(withLog = true): express.Express {
+function build(
+  withLog = true,
+  visible: (resourceIds: string[]) => Promise<ReadonlySet<string>> = async (ids) => new Set(ids),
+  size?: number,
+): express.Express {
   const handlers = createSubscriptionHandlers({
     subscriptions,
     connections,
@@ -36,6 +40,8 @@ function build(withLog = true): express.Express {
     grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
     runs: createTriggerRuns(mongoose),
     ...(withLog && { log }),
+    visible,
+    ...(size != null && { bounds: async () => ({ listed: 20, activity: size }) }),
   });
   const built = express();
   built.use(express.json());
@@ -312,6 +318,35 @@ describe('GET /activity and GET /setup/activity', () => {
     expect(response.body.activity.map((entry: { id: string }) => entry.id)).toEqual(['evl_theirs']);
   });
 
+  it('removes revoked metadata from both personal routes before paging', async () => {
+    const { mine, other } = await seed();
+    const allowed = new Set((await connections.list()).map(({ resourceId }) => resourceId!));
+    const checked = jest.fn(async (ids: string[]) => new Set(ids.filter((id) => allowed.has(id))));
+    app = build(true, checked, 1);
+
+    const detail = `/subscriptions/${other.id}/activity`;
+    expect(
+      (await request(app).get(detail)).body.activity.map(({ id }: { id: string }) => id),
+    ).toEqual(['evl_other']);
+
+    const revoked = await connections.get(other.connection);
+    allowed.delete(revoked!.resourceId!);
+    const denied = await request(app).get(detail);
+    expect(denied.status).toBe(404);
+    expect(denied.body).toEqual({ code: 'connection_not_found' });
+
+    const personal = await request(app).get('/activity');
+    expect(personal.body.activity).toEqual([
+      expect.objectContaining({ id: 'evl_mine', subscription: mine.id }),
+    ]);
+    expect(personal.body.next).toBeUndefined();
+
+    const admin = await request(build(true, checked)).get('/setup/activity');
+    expect(admin.body.activity).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'evl_other' })]),
+    );
+  });
+
   it('lists every owner for the tenant view, with each run read under its own owner', async () => {
     await seed();
     const response = await request(app).get('/setup/activity');
@@ -329,7 +364,7 @@ describe('GET /activity and GET /setup/activity', () => {
 
   it('pages across subscriptions and refuses a bad page start', async () => {
     await seed();
-    app = createSubscriptionHandlersApp(1);
+    app = build(true, undefined, 1);
     const first = await request(app).get('/activity');
     expect(first.body.activity).toHaveLength(1);
     const next = await request(app).get('/activity').query({ before: first.body.next });
@@ -337,26 +372,6 @@ describe('GET /activity and GET /setup/activity', () => {
     expect((await request(app).get('/activity').query({ before: 'nope' })).status).toBe(400);
   });
 });
-
-/** The same app with a page size of `size`. */
-function createSubscriptionHandlersApp(size: number): express.Express {
-  const handlers = createSubscriptionHandlers({
-    subscriptions,
-    connections,
-    access: async () => 'ok',
-    grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
-    runs: createTriggerRuns(mongoose),
-    log,
-    bounds: async () => ({ listed: 20, activity: size }),
-  });
-  const built = express();
-  built.use((req: Request, _res: Response, next: NextFunction) => {
-    (req as Request & { user: Partial<IUser> }).user = { id: OWNER, role: 'USER' };
-    next();
-  });
-  built.get('/activity', handlers.feed as unknown as express.RequestHandler);
-  return built;
-}
 
 describe('POST /subscriptions/:id/test', () => {
   it('runs a sample its filters accept through its rules, and runs nothing', async () => {
