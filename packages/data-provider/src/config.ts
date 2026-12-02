@@ -375,7 +375,7 @@ function isPrivateIPv6Literal(value: string): boolean {
   }
   if (value === '::1' || value === '::') return true;
   if (value.startsWith('fc') || value.startsWith('fd')) return true; // fc00::/7
-  // fe80::/10 Ã¢â‚¬â€ first hextet 0xfe80Ã¢â‚¬â€œ0xfebf
+  // fe80::/10 — first hextet 0xfe80–0xfebf
   const firstHextet = value.split(':', 1)[0];
   if (/^[0-9a-f]{1,4}$/.test(firstHextet ?? '')) {
     const hextet = parseInt(firstHextet, 16);
@@ -430,11 +430,11 @@ export type AllowedAddressIssue = 'empty' | 'format' | 'missing_port' | 'public_
 const ALLOWED_ADDRESS_ISSUE_MESSAGES: Readonly<Record<AllowedAddressIssue, string>> = {
   empty: 'allowedAddresses entries must be non-empty',
   format:
-    'allowedAddresses entries must be host:port pairs Ã¢â‚¬â€ no URLs, paths, CIDR ranges, or whitespace',
+    'allowedAddresses entries must be host:port pairs — no URLs, paths, CIDR ranges, or whitespace',
   missing_port:
     'allowedAddresses entries must include a port, for example localhost:11434 or [::1]:11434',
   public_ip:
-    'allowedAddresses is scoped to private IP space Ã¢â‚¬â€ public IP literals are not permitted (use hostname:port if it resolves to a private IP)',
+    'allowedAddresses is scoped to private IP space — public IP literals are not permitted (use hostname:port if it resolves to a private IP)',
 };
 
 /**
@@ -475,7 +475,7 @@ const allowedAddressEntrySchema = z.string().superRefine((entry, ctx) => {
 
 export const allowedAddressesSchema = z.array(allowedAddressEntrySchema).optional();
 
-/** Storage backend strategies only Ã¢â‚¬â€ use for config fields that set where files are stored. */
+/** Storage backend strategies only — use for config fields that set where files are stored. */
 const FILE_STORAGE_BACKENDS = [
   FileSources.local,
   FileSources.firebase,
@@ -960,7 +960,7 @@ export const baseEndpointSchema = z.object({
   baseURL: z.string().optional(),
   /**
    * Custom request headers forwarded to the provider on every request. Values
-   * support the same placeholder resolution as custom endpoints Ã¢â‚¬â€ env vars
+   * support the same placeholder resolution as custom endpoints — env vars
    * (`${VAR}`), user fields (`{{LIBRECHAT_USER_*}}`), and request-body fields
    * (`{{LIBRECHAT_BODY_CONVERSATIONID}}`). Primarily for routing built-in
    * providers through an AI gateway / reverse proxy that consumes metadata
@@ -985,11 +985,11 @@ export const baseEndpointSchema = z.object({
   /**
    * Agent activity groups: collapse each contiguous block of reasoning and
    * tool calls under a generated one-line header. Mirrors the title options
-   * above Ã¢â‚¬â€ `activityLabel` enables it (like `titleConvo`), the rest tune
+   * above — `activityLabel` enables it (like `titleConvo`), the rest tune
    * the fast model that writes the label.
    *
    * NOTE: fields added here reach `endpoints.all` automatically (that schema
-   * is `baseEndpointSchema.omit({ baseURL })`), but NOT Azure Ã¢â‚¬â€ see the
+   * is `baseEndpointSchema.omit({ baseURL })`), but NOT Azure — see the
    * enumerated `.pick()` in `azureEndpointSchema` below.
    */
   activityLabel: z.boolean().optional(),
@@ -1478,7 +1478,7 @@ export const toolApprovalModeSchema = z.enum(['default', 'dontAsk', 'bypass']);
  *
  * Shape mirrors `@librechat/agents`'s `ToolPolicyConfig` so the host can map it
  * directly into `createToolPolicyHook(config)`. The SDK does the evaluation
- * (`deny Ã¢â€ â€™ ask Ã¢â€ â€™ allow Ã¢â€ â€™ bypass Ã¢â€ â€™ dontAsk Ã¢â€ â€™ fallthrough(ask)`); this config
+ * (`deny → ask → allow → bypass → dontAsk → fallthrough(ask)`); this config
  * just describes the surface.
  *
  * Conventions:
@@ -1495,12 +1495,12 @@ export const toolApprovalModeSchema = z.enum(['default', 'dontAsk', 'bypass']);
  * The referenced module's default export must be a builder
  * `(options?) => ToolApprovalHookFactory` (see `@librechat/api`'s `registerToolApprovalHook`).
  * Hooks compose with the static `allow`/`deny`/`ask` policy above and can only TIGHTEN it
- * (the SDK folds decisions `deny Ã¢â€ â€™ ask Ã¢â€ â€™ allow`). This is admin-level config Ã¢â‚¬â€ the module is
+ * (the SDK folds decisions `deny → ask → allow`). This is admin-level config — the module is
  * dynamically imported and executed in-process, so only reference trusted code.
  */
 export const toolApprovalHookConfigSchema = z.object({
   /**
-   * Module specifier to import: a bare package name (e.g. `@acme/approval-hooks`) or a path Ã¢â‚¬â€
+   * Module specifier to import: a bare package name (e.g. `@acme/approval-hooks`) or a path —
    * absolute, or relative to the app root. Its default export is the hook builder.
    */
   module: z.string().min(1),
@@ -1548,7 +1548,7 @@ export const toolApprovalPolicySchema = z
      * (per-args, per-agent, per-user). See {@link toolApprovalHookConfigSchema}.
      *
      * BASE-CONFIG ONLY: hooks are imported + registered once, process-wide, at server
-     * startup Ã¢â‚¬â€ they are NOT reloaded from per-role/user/tenant admin overrides. Encode
+     * startup — they are NOT reloaded from per-role/user/tenant admin overrides. Encode
      * per-user/tenant behavior INSIDE the hook (via its runtime context), not by varying the
      * module list per override. Honored only when `enabled` is true.
      */
@@ -1589,7 +1589,7 @@ export type TAskUserQuestionConfig = z.infer<typeof askUserQuestionConfigSchema>
  *
  * When `toolApproval.enabled` is true, a run that pauses for review suspends its
  * LangGraph state to a checkpoint; resuming rebuilds that state on a *fresh* `Run`
- * Ã¢â‚¬â€ possibly on a different replica, or the same worker after a restart. That only
+ * — possibly on a different replica, or the same worker after a restart. That only
  * works if the checkpoint outlives the original request, so HITL needs a durable
  * saver, not the SDK's process-local `MemorySaver` fallback.
  *
@@ -1597,9 +1597,9 @@ export type TAskUserQuestionConfig = z.infer<typeof askUserQuestionConfigSchema>
  * block, LibreChat persists checkpoints to its primary MongoDB, so resume works
  * across replicas out of the box.
  *
- * - `type: 'mongo'` (default) Ã¢â‚¬â€ persist to the app database; survives restarts and
+ * - `type: 'mongo'` (default) — persist to the app database; survives restarts and
  *   resolves on any replica. A TTL index reclaims runs that are never resolved.
- * - `type: 'memory'` Ã¢â‚¬â€ process-local only. Paused runs do NOT survive a restart and
+ * - `type: 'memory'` — process-local only. Paused runs do NOT survive a restart and
  *   can only be resolved on the originating worker. Single-process / dev only.
  */
 export const checkpointerTypeSchema = z.enum(['mongo', 'memory']);
@@ -3033,7 +3033,7 @@ export const azureEndpointSchema = z
     /**
      * Azure carries only the base-endpoint fields enumerated here. This is a
      * `.pick()`, NOT an omit, so a field added to `baseEndpointSchema` is
-     * silently unavailable on Azure endpoints until it is listed below Ã¢â‚¬â€
+     * silently unavailable on Azure endpoints until it is listed below —
      * unlike `endpoints.all`, which omits and therefore inherits new fields
      * automatically. Keep this list in sync when adding endpoint options.
      */
@@ -4235,7 +4235,7 @@ export const interfaceSchema = z
     },
     // `schedules` is deliberately ABSENT from this default. It is experimental and
     // default-off in v1, and zod applies this whole object when `interface` is omitted
-    // from librechat.yaml Ã¢â‚¬â€ including it would silently enable the feature (and permit
+    // from librechat.yaml — including it would silently enable the feature (and permit
     // billable scheduled runs) on every deployment that never opted in. The PERMISSION
     // defaults live in updateInterfacePermissions, which is a separate concern.
     steerArmConfirmationTimeoutMs: DEFAULT_STEER_ARM_CONFIRMATION_TIMEOUT_MS,
@@ -4841,7 +4841,7 @@ export const balanceSchema = z
     refillAnchor: z
       .string()
       .refine((anchor) => parseRefillAnchor(anchor) != null, {
-        message: 'Use an ISO 8601 timestamp with a Z or Ã‚Â±HH:MM offset',
+        message: 'Use an ISO 8601 timestamp with a Z or ±HH:MM offset',
       })
       .optional(),
     reservationTtlMs: z
@@ -5149,8 +5149,8 @@ export const langfuseConfigSchema = z.object({
   /** Routing key for one of the deployment-configured tenant Langfuse destinations. */
   destination: z.string().optional(),
   /**
-   * Custom request headers sent on every outbound Langfuse request Ã¢â‚¬â€ trace and
-   * media export, feedback scores, and credential verification Ã¢â‚¬â€ for
+   * Custom request headers sent on every outbound Langfuse request — trace and
+   * media export, feedback scores, and credential verification — for
    * self-hosted instances behind an authenticating proxy or gateway. Values
    * support `${ENV_VAR}` interpolation.
    *
@@ -5165,7 +5165,7 @@ export const langfuseConfigSchema = z.object({
    * to, so with several configured origins any choice of recipient would risk
    * disclosing a gateway credential to the others; a warning is logged instead.
    * Multi-destination deployments need per-destination headers, which this
-   * schema does not yet express Ã¢â‚¬â€ and note the fanout collector forwards only
+   * schema does not yet express — and note the fanout collector forwards only
    * `Authorization` upstream regardless.
    */
   headers: z.record(z.string(), z.string()).optional(),
@@ -5401,7 +5401,7 @@ export const displayNameSchema = z
   .trim()
   .min(1)
   .max(80)
-  .regex(/^[\p{L}\p{M}\p{N}\p{Zs}.'Ã¢â‚¬â„¢ÃŠÂ¼-]+$/u);
+  .regex(/^[\p{L}\p{M}\p{N}\p{Zs}.'’ʼ-]+$/u);
 
 export const configSchema = z.object({
   persistence: persistenceConfigSchema,
@@ -5729,7 +5729,7 @@ export const configSchema = z.object({
       catalogModelsTtlMs: z.number().int().min(0).max(3_600_000).optional(),
       /**
        * Defaults applied to every endpoint. Omit-based, so options added to
-       * `baseEndpointSchema` are inherited here automatically Ã¢â‚¬â€ no list to
+       * `baseEndpointSchema` are inherited here automatically — no list to
        * maintain (contrast `azureEndpointSchema`, which enumerates via
        * `.pick()`). Resolution order at read sites is `all` > the named
        * endpoint > a custom endpoint's own config.
@@ -5944,7 +5944,7 @@ const sharedAnthropicModels = [
 
 /**
  * Claude 4+ models are not invocable on-demand by their bare foundation-model
- * ID on the Converse path Ã¢â‚¬â€ Bedrock rejects those with "Invocation of model ID
+ * ID on the Converse path — Bedrock rejects those with "Invocation of model ID
  * ... with on-demand throughput isn't supported. Retry your request with the ID
  * or ARN of an inference profile that contains this model." Default to the
  * `global.` cross-region profile (no regional pricing premium, widest
@@ -6497,7 +6497,7 @@ export enum ErrorTypes {
    */
   MODEL_NO_ANSWER = 'model_no_answer',
   /**
-   * SSE stream 404 Ã¢â‚¬â€ job completed, expired, or was deleted before the subscriber connected
+   * SSE stream 404 — job completed, expired, or was deleted before the subscriber connected
    */
   STREAM_EXPIRED = 'stream_expired',
   /**
@@ -6782,7 +6782,7 @@ export function normalizeServerName(serverName: string): string {
  * Maps each configured server name's normalized form back to the raw config
  * name. Model-facing tool keys embed `normalizeServerName(server)`, while the
  * registry, config maps, tool cache, and plugin-auth rows are keyed by the raw
- * name Ã¢â‚¬â€ any consumer that parses a server out of a tool key must resolve it
+ * name — any consumer that parses a server out of a tool key must resolve it
  * through this map before those lookups. Identity entries are included so
  * `aliases.get(name) ?? name` works uniformly.
  *
@@ -6817,7 +6817,7 @@ export function buildServerNameAliases(rawServerNames: readonly string[]): Map<s
  * Rewrites a tool key's server segment into the normalized form model-facing
  * keys carry, resolving the boundary against the configured raw names (longest
  * suffix wins, mirroring {@link splitMCPToolKey}). Returns the key unchanged
- * when no configured raw name matches Ã¢â‚¬â€ already-normalized keys, placeholder
+ * when no configured raw name matches — already-normalized keys, placeholder
  * tokens, and keys for servers that are no longer configured all pass through.
  * Idempotent: a normalized segment never matches a raw candidate that needs
  * rewriting.
@@ -6850,7 +6850,7 @@ export function normalizeMCPToolKey(toolKey: string, rawServerNames: readonly st
  * past provider function-name limits (64 chars). The match is case-insensitive
  * because display-cased server names ("Acme") conventionally prefix their
  * tools in lowercase. Ingestion that strips must record the original name
- * (`serverToolName` on the cached definition) Ã¢â‚¬â€ tool calls send THAT name back
+ * (`serverToolName` on the cached definition) — tool calls send THAT name back
  * to the server, never the stripped one. Catalog producers must not call this
  * directly: only {@link stripServerNamePrefixes} sees the whole sibling set and
  * can keep colliding results apart.
@@ -6897,7 +6897,7 @@ function isReservedMCPToolName(toolName: string): boolean {
   /** `mcp_` opens the server-scoped pluginKey namespace (`mcp_${serverName}`),
    *  and `lc_transfer_to_` opens the agent-handoff namespace (the client
    *  renders such calls as handoffs; the background and intent passes exclude
-   *  them) Ã¢â‚¬â€ pre-strip tool keys could never enter either, since they always
+   *  them) — pre-strip tool keys could never enter either, since they always
    *  began with the server name itself. */
   if (
     toolName.startsWith(`${Constants.mcp_prefix}`) ||
@@ -6913,9 +6913,9 @@ function isReservedMCPToolName(toolName: string): boolean {
 /**
  * Maps every raw tool name in a server's catalog to its model-facing name,
  * stripping redundant server-name prefixes collision-free: when two names
- * yield the same result Ã¢â‚¬â€ a bare `foo` next to `<server>_foo`, or the
+ * yield the same result — a bare `foo` next to `<server>_foo`, or the
  * case-variant pair `<server>_Foo` / `<Server>_Foo` under the case-insensitive
- * prefix match Ã¢â‚¬â€ every collider keeps its raw name, so two distinct upstream
+ * prefix match — every collider keeps its raw name, so two distinct upstream
  * tools can never collapse onto one key. Unprefixed names count against the
  * result set through their identity mapping, which is what makes the bare-name
  * case fall out of the same counter.
