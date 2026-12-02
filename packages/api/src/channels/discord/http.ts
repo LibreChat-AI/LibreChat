@@ -35,6 +35,8 @@ const identifier = z
 const flowId = z.string().regex(/^[a-f\d]{64}$/);
 const principalSchema = z.object({ id: z.string().min(1), tenantId: tenantIdSchema.nullish() });
 const claimsSchema = z.object({
+  applicationId: channelSnowflakeSchema,
+  installationId: identifier.optional(),
   userId: z.string().regex(/^[a-f\d]{24}$/i),
   sessionId: z.string().regex(/^(?:[a-f\d]{24}|openid:[a-f\d]{64})$/i),
   tenantId: tenantIdSchema.optional(),
@@ -346,6 +348,8 @@ export function createDiscordManagementHandlers(deps: {
           sessionId: session.sessionId,
           nonce,
           flowId: result.value.flowId,
+          applicationId: input.data.applicationId,
+          installationId: input.data.installationId,
         },
         deps.sessionSecret,
         { algorithm: 'HS256', issuer, audience, expiresIn: Math.ceil(lifetimeMs / 1000) },
@@ -385,14 +389,18 @@ export function createDiscordManagementHandlers(deps: {
     }),
     callback: (async (req, res) => {
       res.set('Cache-Control', 'no-store');
-      let flow: string | undefined;
-      const landing = (success: boolean, code?: string) => {
+      let destination: { applicationId: string; installationId?: string } | undefined;
+      const landing = (success: boolean, code?: string, installationId?: string) => {
         const url = slackPublicURL(
-          getOAuthCallbackUrl(deps.clientBaseUrl, success ? '/oauth/success' : '/oauth/error'),
+          getOAuthCallbackUrl(deps.clientBaseUrl, '/channels/discord/result'),
         );
-        if (success) url.searchParams.set('serverName', 'Discord');
-        if (code) url.searchParams.set('error', `discord_${code}`);
-        if (flow) url.searchParams.set('flow', flow);
+        if (destination) {
+          url.searchParams.set('applicationId', destination.applicationId);
+          const installation = installationId ?? destination.installationId;
+          if (installation) url.searchParams.set('installationId', installation);
+        }
+        if (success) url.searchParams.set('result', 'connected');
+        else url.searchParams.set('error', 'discord_' + (code ?? 'unavailable'));
         return url.toString();
       };
       const fail = (code: string) => {
@@ -405,7 +413,6 @@ export function createDiscordManagementHandlers(deps: {
           fail('invalid_state');
           return;
         }
-        flow = current.flowId;
         const tenantId = getTenantId() || undefined;
         const authenticated = principalSchema.safeParse(req.user);
         if (
@@ -431,6 +438,10 @@ export function createDiscordManagementHandlers(deps: {
           fail('invalid_state');
           return;
         }
+        destination = {
+          applicationId: current.applicationId,
+          installationId: current.installationId,
+        };
         clearDiscordOAuthCookies(res, deps.publicBaseUrl, current.flowId);
         const result = await tenantStorage.run({ tenantId: current.tenantId }, async () => {
           const session = current.sessionId.startsWith('openid:')
@@ -460,7 +471,7 @@ export function createDiscordManagementHandlers(deps: {
           res.redirect(landing(false, result.error.code));
           return;
         }
-        res.redirect(landing(true));
+        res.redirect(landing(true, undefined, result.value.installationId));
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
         fail('unavailable');

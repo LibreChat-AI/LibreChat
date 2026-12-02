@@ -285,7 +285,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     providerFetch.mockClear();
     const response = await callback(flow.state, flow.cookies).expect(302);
     expect(response.headers.location).toContain(
-      'https://chat.example/oauth/success?serverName=Discord',
+      'https://chat.example/channels/discord/result?applicationId=' + applicationId,
     );
     expect(response.headers['cache-control']).toBe('no-store');
     await scoped(async () => {
@@ -431,7 +431,9 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       if (kind === 'live') {
         expect(res.status).toBe(200);
         const state = new URL(res.body.url).searchParams.get('state')!;
-        expect((await callback(state, cookies(res))).headers.location).toContain('/oauth/success');
+        expect((await callback(state, cookies(res))).headers.location).toContain(
+          'result=connected',
+        );
       } else if (kind === 'cookie-only') {
         expect(res.status).toBe(409);
         expect(res.body.error.code).toBe('reauthenticate');
@@ -475,7 +477,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     const invalid = await callback('a'.repeat(43), jar);
     expect(invalid.headers['set-cookie']).toBeUndefined();
     const complete = await callback(first.state, jar).expect(302);
-    expect(complete.headers.location).toContain('/oauth/success');
+    expect(complete.headers.location).toContain('result=connected');
     expect(cookies(complete).join()).not.toContain(second.body.flowId);
   });
 
@@ -510,7 +512,9 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     const started = await begin({ id: userId, tenantId }).expect(200);
     expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(1);
     const state = new URL(started.body.url).searchParams.get('state')!;
-    expect((await callback(state, cookies(started))).headers.location).toContain('/oauth/success');
+    expect((await callback(state, cookies(started))).headers.location).toContain(
+      'result=connected',
+    );
     expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
   });
 
