@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { randomUUID, createHash } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { createApplicationModel } from '~/models/discord/application';
 import { eraseChannelPersistenceForUser } from '../channelErasure';
 import { createConsentModel } from '~/models/discord/consent';
 import { createGuildModel } from '~/models/discord/guild';
@@ -55,6 +56,24 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
   it('requires a separate actor-bound confirmation and converges on event replay', () =>
     scoped(async () => {
       const scope = destination();
+      const revision = randomUUID();
+      await createApplicationModel(db).create({
+        _id: scope.applicationId,
+        tenantId,
+        revision,
+        createdBy: userId,
+        generation: revision,
+        credentialEpoch: 1,
+        registration: {
+          revision,
+          token: randomUUID(),
+          generation: scope.registrationGeneration,
+          version: 1,
+          status: { state: 'registered' },
+          intents: {},
+          owned: {},
+        },
+      });
       const input = ticket();
       const issued = await storage.issue(scope, worker('51'), input);
       if (!issued) throw new Error('expected pending ticket');
