@@ -212,6 +212,8 @@ export default function ConversationInfo({
         title={label}
         description={props.conversation.title ?? ''}
         className="max-w-lg"
+        size="roomy"
+        footerClassName="hidden"
         showCloseButton
         showCancelButton={false}
         main={open ? <Details {...props} /> : null}

@@ -167,6 +167,48 @@ test.describe('chat-owned queue state', () => {
     }
   });
 
+  test('the versioned queue receipts the staged reasoning level @scenario:queued-reasoning-receipt', async ({
+    page,
+  }) => {
+    const label = uniqueLabel('queued-reasoning');
+    await page.goto(NEW_CHAT_PATH);
+    const token = await getAccessToken(page);
+    const agent = await createAgent(page, token, label);
+    let queuedTurnId: string | undefined;
+    try {
+      await selectAgent(page, agent.name);
+      await establishConversation(page, label);
+      await sendMessage(page, `E2E_SLOW_REPLY:${label}`);
+      await typeDuringRun(page, replyPrompt(label));
+      await page.getByRole('button', { name: /^Thinking: / }).click();
+      await page.getByRole('radio', { name: 'Max', exact: true }).click();
+      await page.keyboard.press('Escape');
+      const [response] = await Promise.all([
+        page.waitForResponse('**/api/agents/chat/queued-turns/v3'),
+        duringRunSendButton(page).click(),
+      ]);
+      expect(response.status()).toBe(202);
+      const { receipt } = await response.json();
+      queuedTurnId = receipt.queuedTurnId;
+      expect(receipt.reasoningOverride).toEqual({ key: 'effort', value: 'max' });
+    } finally {
+      /**
+       * The turn leaves the queue before its agent does. Delivered to a removed agent it would
+       * fail for good (`agent_not_found`), and that failed delivery outlives this spec as a dead
+       * letter that every later spec of the tenant finds.
+       */
+      if (queuedTurnId != null) {
+        await page.request.delete(
+          `/api/agents/chat/queued-turns/${encodeURIComponent(queuedTurnId)}`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        );
+      }
+      await cleanupAgent(page, agent.id);
+    }
+  });
+
   test('a local row sends once after the admitted successor finishes off-screen @scenario:detached-admission-drains-successor', async ({
     page,
   }) => {

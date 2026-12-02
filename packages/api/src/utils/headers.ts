@@ -95,7 +95,7 @@ function resolveTenantPlaceholders(
     Object.entries(headers).map(([name, value]) => [
       name,
       TENANT_ID_HEADER_PLACEHOLDERS.reduce(
-        (current, placeholder) => current.replaceAll(placeholder, tenantId ?? ''),
+        (current, placeholder) => current.replaceAll(placeholder, () => tenantId ?? ''),
         value,
       ),
     ]),

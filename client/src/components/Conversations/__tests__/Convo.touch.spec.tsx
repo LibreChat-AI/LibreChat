@@ -1,4 +1,5 @@
 import { DndProvider } from 'react-dnd';
+import { getDefaultStore } from 'jotai';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
@@ -26,6 +27,7 @@ jest.mock('@librechat/client', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
+  useProjectsAccess: () => ({ loaded: true, canUse: true, canCreate: true }),
   useLocalize: () => (key: string) => key,
   useNavigateToConvo: () => ({ navigateToConvo: mockNavigate }),
   useShiftKey: () => false,
@@ -108,6 +110,7 @@ jest.mock('../RenameForm', () => ({
   ),
 }));
 
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import Conversation from '../Convo';
 
 const conversation = {
@@ -356,6 +359,22 @@ describe('Conversation row activation', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
     mockToggleNav.mock.calls[0][0]();
     expect(mockNavigate).toHaveBeenCalledWith(conversation, { currentConvoId: 'other-convo' });
+  });
+
+  it('asks an open editor with unsaved edits before another chat replaces it', () => {
+    mockRouteConversationId = 'other-convo';
+    const asked: Array<() => void> = [];
+    getDefaultStore().set(leaveGuardAtom, () => (go) => asked.push(go));
+    try {
+      renderRow();
+      fireEvent.click(screen.getByText(conversation.title!));
+      mockToggleNav.mock.calls[0][0]();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      asked[0]();
+      expect(mockNavigate).toHaveBeenCalledWith(conversation, { currentConvoId: 'other-convo' });
+    } finally {
+      getDefaultStore().set(leaveGuardAtom, null);
+    }
   });
 
   it.each(['ctrlKey', 'metaKey'])(

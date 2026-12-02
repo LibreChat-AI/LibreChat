@@ -505,7 +505,7 @@ export interface AppConfigServiceDeps {
   /** Get a cache store by key. */
   getCache: (key: string) => CacheStore;
   /** The CacheKeys constants from librechat-data-provider. */
-  cacheKeys: { APP_CONFIG: string };
+  cacheKeys: { APP_CONFIG: string; AGENT_AUTHOR_ORDER?: string };
   /** Fetch applicable DB config overrides for a set of principals. */
   getApplicableConfigs: (principals?: AppConfigPrincipal[]) => Promise<ConfigOverrideLayer[]>;
   /** Resolve full principal list (user + role + groups) from userId/role. */
@@ -910,6 +910,11 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
       return baseConfig;
     }
     cache.opts?.store?.configure?.(baseConfig.config?.configCache);
+    if (cacheKeys.AGENT_AUTHOR_ORDER != null) {
+      getCache(cacheKeys.AGENT_AUTHOR_ORDER).opts?.store?.configure?.(
+        baseConfig.config?.authorOrderCache,
+      );
+    }
     if ((await cache.set(BASE_CONFIG_KEY, baseConfig)) === false) {
       throw new Error('Base cache refused configuration publication.');
     }

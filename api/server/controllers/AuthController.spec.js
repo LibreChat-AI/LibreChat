@@ -2793,6 +2793,7 @@ describe('refreshController – LibreChat path', () => {
       'local-user-id',
       process.env.JWT_SECRET,
       { setupTtlSeconds: 45, loginChallengeTtlSeconds: 45 },
+      undefined,
     );
     expect(res.send).toHaveBeenCalledWith({
       code: 'TWO_FACTOR_ENROLLMENT_REQUIRED',

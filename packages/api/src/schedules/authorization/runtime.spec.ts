@@ -220,6 +220,40 @@ async function setup() {
 
 afterEach(() => jest.restoreAllMocks());
 
+describe("a tenant's schedule whose run calls an MCP tool", () => {
+  /** The call a run makes: for the user its config carries, under what `prepare` attached. */
+  const call = (f: Awaited<ReturnType<typeof setup>>, context = f.context) =>
+    bindRunGrantInvocation(context, 'root', 'query')!.authorize({
+      user: f.caller,
+      serverName: 'warehouse',
+      serverConfig: f.serverConfig,
+      toolName: 'query',
+      loadTools: async () => ({ tools: [readTool], complete: true }),
+    });
+
+  it('is authorized for the user the run carries, who has no tenant', async () => {
+    const f = await setup();
+    // The schedule is the tenant's; the request is its authenticated owner's; the user in the
+    // run's config is what `createSafeUser` leaves of that owner.
+    expect(f.identity.tenantId).toBe('tenant');
+    expect(f.req.user).toMatchObject({ id: 'owner', tenantId: 'tenant' });
+    expect(f.caller).toMatchObject({ id: 'owner' });
+    expect(f.caller).not.toHaveProperty('tenantId');
+    await f.host.prepare({ req: f.req, context: f.context });
+    await expect(call(f)).resolves.toBeUndefined();
+  });
+
+  it('is refused every call where the request that started the run named no user', async () => {
+    const f = await setup();
+    const context = createMCPRequestContext();
+    // The grant itself, attached as it would be by a host that named nobody.
+    await f.host.execution.attach(context, f.identity, 'invoke', true);
+    await expect(call(f, context)).rejects.toMatchObject({
+      failure: { reason: 'binding_mismatch' },
+    });
+  });
+});
+
 it('uses the same real enrollment policy at readiness, root, and child invocation', async () => {
   const f = await setup();
   await expect(f.check()).resolves.toEqual([{ server: 'warehouse', status: 'ready' }]);
@@ -228,7 +262,7 @@ it('uses the same real enrollment policy at readiness, root, and child invocatio
   for (const agentId of ['root', 'child']) {
     await expect(
       bindRunGrantInvocation(f.context, agentId, 'query')!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: 'query',
@@ -521,7 +555,7 @@ it('rebuilds the protected root on resume and refuses revoked consent even after
   await f.host.consent.service.revoke(f.identity, f.snapshot.enrollment!.revision);
   await expect(
     bindRunGrantInvocation(f.context, 'child', 'query')!.authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: { type: 'streamable-http', url: 'https://resource.example/mcp' },
       toolName: 'query',
@@ -610,7 +644,7 @@ it('loads one fresh principal and configuration pair per authorization, not per 
   await f.host.prepare({ req: f.req, context: f.context });
   const call = () =>
     bindRunGrantInvocation(f.context, 'root', 'query')!.authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.serverConfig,
       toolName: 'query',
@@ -636,7 +670,7 @@ it('reuses the captured configuration and preserves the global stop on later cal
   await f.host.prepare({ req: f.req, context: f.context });
   const call = () =>
     bindRunGrantInvocation(f.context, 'child', 'query')!.authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.serverConfig,
       toolName: 'query',
@@ -658,7 +692,7 @@ it('does not share an authority snapshot across concurrent attempts', async () =
   f.getAppConfig.mockClear();
   const call = (agentId: string) =>
     bindRunGrantInvocation(f.context, agentId, 'query')!.authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.serverConfig,
       toolName: 'query',
@@ -706,7 +740,7 @@ it.each([false, true])(
     );
     const call = () =>
       bindRunGrantInvocation(f.context, 'child', 'query')!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: 'query',
@@ -734,7 +768,7 @@ it('does not elevate automatic paused runs from body or mutable request flags', 
   await f.host.prepare({ req, context: f.context });
   await expect(
     bindRunGrantInvocation(f.context, 'root', 'query')!.authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.serverConfig,
       toolName: 'query',
@@ -750,7 +784,7 @@ it.each(['expire', 'deny'] as const)('manual invocation still denies %s', async 
   f[mutation]();
   await expect(
     execution.bind('root', 'query').authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.config,
       toolName: 'query',
@@ -771,7 +805,7 @@ it('attaches a legacy monitor without minting a grant and fences its next tool a
   const guard = bindRunGrantInvocation(f.context, 'root', 'write')!;
   const call = () =>
     guard.authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.serverConfig,
       toolName: 'write',
@@ -959,7 +993,7 @@ describe('a grant for only some of what the agents select', () => {
     await f.host.prepare({ req: f.req, context: f.context });
     const call = (tool: string) =>
       bindRunGrantInvocation(f.context, 'root', tool)!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: tool,
@@ -1016,7 +1050,7 @@ describe('a grant for only some of what the agents select', () => {
     await f.host.prepare({ req: f.req, context: f.context });
     await expect(
       bindRunGrantInvocation(f.context, 'root', 'export')!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: 'export',
@@ -1086,7 +1120,7 @@ describe('an owner whose role may not use MCP servers', () => {
     await f.host.prepare({ req: f.req, context: f.context });
     const call = () =>
       bindRunGrantInvocation(f.context, 'root', 'query')!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: 'query',
@@ -1205,7 +1239,7 @@ describe('a schedule authorized for the whole agent', () => {
     expect(scheduleExecution(f.context)!.narrow('root', keys)).toEqual(keys);
     const call = (serverName: string, tool: string, serverConfig: object) =>
       bindRunGrantInvocation(f.context, 'root', tool)!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName,
         serverConfig: serverConfig as typeof f.serverConfig,
         toolName: tool,
@@ -1288,7 +1322,7 @@ describe('a grant that lists a tool on a server the operator did not declare', (
     ).toEqual(['query_mcp_archive']);
     const call = (serverName: string, serverConfig: object) =>
       bindRunGrantInvocation(f.context, 'root', 'query')!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName,
         serverConfig: serverConfig as typeof f.serverConfig,
         toolName: 'query',
@@ -1364,7 +1398,7 @@ describe('a grant that lists the whole of a declared server', () => {
     ]);
     await expect(
       bindRunGrantInvocation(f.context, 'root', 'query')!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: 'query',
@@ -1469,7 +1503,7 @@ describe('a schedule its owner never authorized', () => {
       const context = createMCPRequestContext();
       await f.host.prepare({ req: f.req, context });
       return bindRunGrantInvocation(context, 'root', 'query')!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: 'query',
@@ -1566,7 +1600,7 @@ describe('a schedule its owner never authorized', () => {
     expect(String(failure)).not.toContain('PRIVATE');
   });
 
-  it('asks once per run, and not at all for a run that calls no MCP tool', async () => {
+  it('rechecks each call across the cutoff and leaves unused runs alone', async () => {
     const f = await unauthorized();
     f.setDeadline(1001);
     const context = createMCPRequestContext();
@@ -1578,17 +1612,15 @@ describe('a schedule its owner never authorized', () => {
     const guard = bindRunGrantInvocation(context, 'root', 'query')!;
     const use = () =>
       guard.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: 'query',
         loadTools: async () => ({ tools: [readTool], complete: true }),
       });
-    await use();
-    const reads = f.findUser.mock.calls.length;
-    expect(reads).toBeGreaterThan(0);
-    await use();
-    expect(f.findUser).toHaveBeenCalledTimes(reads);
+    await expect(use()).resolves.toBeUndefined();
+    jest.mocked(Date.now).mockReturnValue(1001);
+    await expect(use()).rejects.toMatchObject(missing);
   });
 
   it('does not treat a failed lookup as permission, and looks again on the next call', async () => {
@@ -1600,7 +1632,7 @@ describe('a schedule its owner never authorized', () => {
     const guard = bindRunGrantInvocation(context, 'root', 'query')!;
     const use = () =>
       guard.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: 'query',
@@ -1630,7 +1662,7 @@ describe('a tool the owner approves call by call', () => {
     f.row.mcpConsent = f.snapshot.enrollment!;
     const use = (context: ReturnType<typeof createMCPRequestContext>, toolCallId?: string) =>
       bindRunGrantInvocation(context, 'root', 'query')!.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.serverConfig,
         toolName: 'query',

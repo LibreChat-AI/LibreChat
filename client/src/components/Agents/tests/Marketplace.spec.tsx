@@ -13,39 +13,44 @@ const mockCategories = [
   { value: 'productivity', label: 'Productivity', description: 'Get things done' },
 ];
 
-const mockLocalize = jest.fn((key: string, options?: { count?: number; category?: string }) => {
-  const translations: Record<string, string> = {
-    com_ui_back: 'Back',
-    com_ui_forward: 'Forward',
-    com_nav_toggle_nav: 'Open sidebar',
-    com_agents_marketplace: 'Agent Marketplace',
-    com_agents_filter_mine: 'Only Agents I created',
-    com_agents_my_agents: 'My agents',
-    com_agents_sort_label: 'Sort by',
-    com_agents_sort_newest: 'Newest first',
-    com_agents_sort_oldest: 'Oldest first',
-    com_agents_sort_popular: 'Popular',
-    com_agents_sort_author: 'By creator name',
-    com_agents_top_picks: 'Top Picks',
-    com_agents_recommended: 'Our recommended agents',
-    com_agents_all: 'All Agents',
-    com_agents_all_category: 'All',
-    com_agents_all_description: 'Browse all shared agents across all categories',
-    com_agents_category_empty: `No agents found in the ${options?.category ?? ''} category`,
-    com_agents_empty_state_heading: 'No agents found',
-    com_agents_mine_empty_state_heading: "You haven't created any Agents yet",
-    com_agents_search_empty_heading: 'No search results',
-    com_agents_grid_announcement: `Showing ${options?.count ?? 0} agents in ${options?.category ?? ''} category`,
-    com_agents_category_tabs_label: 'Agent Categories',
-    com_agents_category_tab_label: `${options?.category ?? ''} category`,
-    com_agents_loading: 'Loading...',
-    com_agents_no_more_results: "You've reached the end of the results",
-    com_agents_search_aria: 'Search agents',
-    com_agents_search_instructions: 'Type to search agents by name or description',
-    com_agents_clear_search: 'Clear search',
-  };
-  return translations[key] || key;
-});
+const mockLocalize = jest.fn(
+  (key: string, options?: { count?: number; category?: string; query?: string }) => {
+    const translations: Record<string, string> = {
+      com_ui_back: 'Back',
+      com_ui_forward: 'Forward',
+      com_nav_toggle_nav: 'Open sidebar',
+      com_agents_marketplace: 'Agent Marketplace',
+      com_agents_filter_mine: 'Only Agents I created',
+      com_agents_my_agents: 'My agents',
+      com_agents_sort_label: 'Sort by',
+      com_agents_sort_newest: 'Newest first',
+      com_agents_sort_oldest: 'Oldest first',
+      com_agents_sort_popular: 'Popular',
+      com_agents_sort_author: 'By creator name',
+      com_agents_top_picks: 'Top Picks',
+      com_agents_recommended: 'Our recommended agents',
+      com_agents_all: 'All Agents',
+      com_agents_all_category: 'All',
+      com_agents_all_description: 'Browse all shared agents across all categories',
+      com_agents_category_empty: `No agents found in the ${options?.category ?? ''} category`,
+      com_agents_empty_state_heading: 'No agents found',
+      com_agents_mine_empty_state_heading: "You haven't created any Agents yet",
+      com_agents_search_empty_heading: 'No search results',
+      com_agents_grid_announcement: `Showing ${options?.count ?? 0} agents in ${options?.category ?? ''} category`,
+      com_agents_category_tabs_label: 'Agent Categories',
+      com_agents_category_tab_label: `${options?.category ?? ''} category`,
+      com_agents_loading: 'Loading...',
+      com_agents_no_more_results: "You've reached the end of the results",
+      com_agents_search_aria: 'Search agents',
+      com_agents_search_instructions: 'Type to search agents by name or description',
+      com_agents_clear_search: 'Clear search',
+      com_ui_no_results_found: 'No results found',
+      com_ui_clear_search: 'Clear search',
+      com_agents_search_no_results: `No agents found for "${options?.query ?? ''}"`,
+    };
+    return translations[key] || key;
+  },
+);
 
 let mockAppTitle: string | undefined;
 let mockHasAccess = true;
@@ -285,9 +290,15 @@ describe('Marketplace controls and agent results', () => {
 
   it('announces search emptiness instead of claiming no owned agents', async () => {
     renderMarketplace('/agents/productivity?q=invoice&mine=1', []);
-    const status = await screen.findByRole('status', { name: 'No search results' });
-    expect(status).toHaveAccessibleName(status.textContent ?? '');
+    const status = await screen.findByRole('status', { name: 'No results found' });
+    expect(status).toHaveTextContent('No agents found for "invoice"');
     expect(screen.queryByText("You haven't created any Agents yet")).not.toBeInTheDocument();
+  });
+
+  it('clears an empty search from the no-results state', async () => {
+    renderMarketplace('/agents/all?q=invoice', []);
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear search' }));
+    expect(currentUrl()).toBe('/agents/all');
   });
 
   it('restores sort and mine state through browser history without dropping search', async () => {

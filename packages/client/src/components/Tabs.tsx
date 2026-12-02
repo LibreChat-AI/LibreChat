@@ -45,15 +45,22 @@ const TabsTrigger: React.ForwardRefExoticComponent<
 ));
 TabsTrigger.displayName = TabsPrimitive.Trigger.displayName;
 
+type TabsContentProps = React.ComponentPropsWithoutRef<typeof TabsPrimitive.Content> & {
+  /** Let the enclosing dialog provide the panel's padding. */
+  flush?: boolean;
+};
+
 const TabsContent: React.ForwardRefExoticComponent<
-  Omit<TabsPrimitive.TabsContentProps & React.RefAttributes<HTMLDivElement>, 'ref'> &
-    React.RefAttributes<HTMLDivElement>
-> = React.forwardRef<
-  React.ElementRef<typeof TabsPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof TabsPrimitive.Content>
->(({ className = '', ...props }, ref) => (
-  <TabsPrimitive.Content className={cn('mt-2 rounded-md p-6', className)} {...props} ref={ref} />
-));
+  TabsContentProps & React.RefAttributes<HTMLDivElement>
+> = React.forwardRef<React.ElementRef<typeof TabsPrimitive.Content>, TabsContentProps>(
+  ({ className = '', flush = false, ...props }, ref) => (
+    <TabsPrimitive.Content
+      className={cn('rounded-md', !flush && 'mt-2 p-6', className)}
+      {...props}
+      ref={ref}
+    />
+  ),
+);
 TabsContent.displayName = TabsPrimitive.Content.displayName;
 
 export { Tabs, TabsList, TabsTrigger, TabsContent };

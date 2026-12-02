@@ -18,7 +18,10 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, values?: { action?: string; name?: string }) =>
+    values?.action ? values.action + ': ' + values.name : key,
+}));
 
 it('restores from Trash without adding the file to the current composer', async () => {
   const store = createStore();
@@ -47,7 +50,10 @@ it('restores from Trash without adding the file to the current composer', async 
         </QueryClientProvider>
       </Provider>,
     );
-    await userEvent.click(await screen.findByRole('button', { name: 'com_files_restore' }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_assistants_actions: ' + file.filename }),
+    );
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_files_restore' }));
     await waitFor(() => expect(restore).toHaveBeenCalledWith([file.file_id]));
     await screen.findByText('com_files_trash_empty');
     expect(store.get(filesFamily(0)).size).toBe(0);

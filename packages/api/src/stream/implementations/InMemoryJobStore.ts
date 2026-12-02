@@ -4,6 +4,7 @@ import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type {
   SerializableJobData,
+  QueuedCompactionAction,
   CreatedJobData,
   ReplacedGeneration,
   SteerArmOutcome,
@@ -37,6 +38,7 @@ import {
   STEER_ENQUEUE_QUEUE_FULL,
   STEER_ENQUEUE_RECEIPT_FULL,
   STEER_QUEUE_MAX_DEPTH,
+  REAPED_JOB_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
@@ -153,6 +155,12 @@ interface ContentState {
  * - No chunk persistence needed - same instance handles generation and reconnects
  */
 export class InMemoryJobStore implements IJobStoreV2 {
+  private retireCompaction?: (job: SerializableJobData) => Promise<void>;
+
+  setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
+    this.retireCompaction = handler;
+  }
+
   readonly providerGuardedStatusTransitions = true as const;
   readonly providerStartOwnership = true as const;
   readonly providerTerminalPersistence = true as const;
@@ -711,6 +719,38 @@ export class InMemoryJobStore implements IJobStoreV2 {
     logger.debug(`[InMemoryJobStore] Created job: ${streamId}`);
 
     return createdJob;
+  }
+
+  async updateQueuedCompaction(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+    providerExecutionId: string,
+  ): Promise<boolean> {
+    const job = this.jobs.get(streamId);
+    if (job == null || job.createdAt !== createdAt) return false;
+    if (job.status !== 'running' && (action !== 'queue' || job.status !== 'requires_action')) {
+      return false;
+    }
+    if (!providerExecutionId || job.providerExecutionId !== providerExecutionId) return false;
+    const state = job.queuedCompaction;
+    if (action === 'enable') {
+      job.queuedCompactionExecutionId = providerExecutionId;
+      job.queuedCompaction ??= 'open';
+      return true;
+    }
+    if (job.queuedCompactionExecutionId !== providerExecutionId) return false;
+    if (action === 'queue') {
+      if (state === 'open') job.queuedCompaction = 'queued';
+      return state === 'open' || state === 'queued' || state === 'claimed';
+    }
+    if (state === 'queued') {
+      job.queuedCompaction = 'claimed';
+      return true;
+    }
+    if (action === 'close' && state === 'open') job.queuedCompaction = 'closed';
+    if (action === 'claim' && state === 'closed') job.queuedCompaction = 'open';
+    return false;
   }
 
   async getJob(streamId: string): Promise<SerializableJobData | null> {
@@ -1415,16 +1455,29 @@ export class InMemoryJobStore implements IJobStoreV2 {
             continue;
           }
           this.parkQueuedSteers(streamId, job, now);
-          if (job.preserveForScheduleReconcile === true) {
+          staleRunning++;
+          const retirement = job.compact ? this.retireCompaction : undefined;
+          if (job.preserveForScheduleReconcile || retirement) {
             job.status = 'error';
             job.completedAt = now;
-            job.error = 'Scheduled generation owner became unavailable';
+            job.error = job.preserveForScheduleReconcile
+              ? 'Scheduled generation owner became unavailable'
+              : REAPED_JOB_ERROR;
             job.steersClosed = true;
-            // Cancel the exact local owner before readers can observe retirement.
+            if (retirement) job.terminalHostActionPending = true;
             this.staleGenerationHandler?.(streamId, job.createdAt);
-            retainedRecovered++;
-          } else toDelete.push({ streamId, createdAt: job.createdAt });
-          staleRunning++;
+            if (retirement) {
+              // A rejected write leaves the exact generation in the host-action retry set.
+              await retirement(job);
+              if (!job.agentEventDeliveryKey)
+                await this.clearTerminalHostAction(streamId, job.createdAt);
+            }
+            if (job.preserveForScheduleReconcile || job.terminalHostActionPending) {
+              retainedRecovered++;
+              continue;
+            }
+          }
+          toDelete.push({ streamId, createdAt: job.createdAt });
         }
       }
     }

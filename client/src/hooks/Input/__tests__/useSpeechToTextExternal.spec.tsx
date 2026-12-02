@@ -52,6 +52,8 @@ class FakeMediaRecorder {
   }
 
   state: 'inactive' | 'recording' = 'inactive';
+  /** A browser queues `stop` behind other work; while set, the event waits for `deliverStop`. */
+  holdStop = false;
   readonly mimeType: string;
   private readonly handlers = new Map<string, RecorderListener[]>();
 
@@ -72,6 +74,12 @@ class FakeMediaRecorder {
 
   stop() {
     this.state = 'inactive';
+    if (!this.holdStop) {
+      this.emit('stop');
+    }
+  }
+
+  deliverStop() {
     this.emit('stop');
   }
 
@@ -279,6 +287,89 @@ describe('useSpeechToTextExternal', () => {
     expect(mockProcessAudio).not.toHaveBeenCalled();
   });
 
+  /* Stop, abort and unmount share one release, so each must end the silence monitor
+     along with the microphone: its frame loop and its audio graph outlive the take
+     otherwise, and every take leaves another audio context open. */
+  it.each([
+    ['stop', (hook: ReturnType<typeof setup>['result']) => hook.current.externalStopRecording()],
+    ['abort', (hook: ReturnType<typeof setup>['result']) => hook.current.externalAbortRecording()],
+  ])('ends the silence monitor and the microphone on %s', async (_name, end) => {
+    const { result } = setup();
+    await start(result.current.externalStartRecording);
+    expect(FakeAudioContext.instances).toHaveLength(1);
+
+    act(() => end(result));
+
+    expect(mockCancelAnimationFrame).toHaveBeenCalledWith(frameId);
+    expect(FakeAudioContext.instances[0].close).toHaveBeenCalledTimes(1);
+    expect(currentTrack.stop).toHaveBeenCalledTimes(1);
+    expect(result.current.isListening).toBe(false);
+  });
+
+  /* The browser ends a recorder by itself when every track of its stream ends (a headset
+     disconnects, the permission is revoked) and fires `stop` though nothing asked for it.
+     Nothing else tells the hook the take is over, so the fake's own `stop()` stands in for it. */
+  describe('when the browser ends the recording by itself', () => {
+    it('ends the take the way Stop does and transcribes what was heard', async () => {
+      const { result, setText, onTranscriptionSettled } = setup();
+      await start(result.current.externalStartRecording);
+      const recorder = FakeMediaRecorder.instances[0];
+      act(() => recorder.emitData(new Blob(['take'], { type: 'audio/webm' })));
+
+      act(() => recorder.stop());
+
+      expect(result.current.isListening).toBe(false);
+      expect(currentTrack.stop).toHaveBeenCalledTimes(1);
+      expect(mockCancelAnimationFrame).toHaveBeenCalledWith(frameId);
+      expect(FakeAudioContext.instances[0].close).toHaveBeenCalledTimes(1);
+      expect(mockProcessAudio).toHaveBeenCalledTimes(1);
+
+      act(() =>
+        mockProcessAudio.mock.calls[0]?.[1]?.onSuccess?.({ text: 'heard before it ended' }),
+      );
+      expect(setText).toHaveBeenCalledWith('heard before it ended', undefined);
+      expect(onTranscriptionSettled).toHaveBeenCalledTimes(1);
+      expect(toastsShown()).toEqual([]);
+    });
+
+    it('settles a take that ended before anything was heard', async () => {
+      const { result, onTranscriptionSettled } = setup();
+      await start(result.current.externalStartRecording);
+
+      act(() => FakeMediaRecorder.instances[0].stop());
+
+      expect(result.current.isListening).toBe(false);
+      expect(currentTrack.stop).toHaveBeenCalledTimes(1);
+      expect(mockCancelAnimationFrame).toHaveBeenCalledWith(frameId);
+      expect(mockProcessAudio).not.toHaveBeenCalled();
+      expect(onTranscriptionSettled).toHaveBeenCalledTimes(1);
+      expect(toastsShown()).toEqual([
+        { message: textOf('com_ui_speech_too_short'), status: 'warning' },
+      ]);
+    });
+
+    /* A recorder that was stopped on purpose can deliver its `stop` after the next take is
+       already listening. That event must not end the take that replaced it. */
+    it('leaves a newer take alone when the recorder it replaced ends late', async () => {
+      const { result } = setup();
+      await start(result.current.externalStartRecording);
+      const replaced = FakeMediaRecorder.instances[0];
+      replaced.holdStop = true;
+      act(() => result.current.externalStopRecording());
+
+      const next = makeStream();
+      mockGetUserMedia.mockImplementation(() => Promise.resolve(next.stream));
+      await start(result.current.externalStartRecording);
+      expect(FakeMediaRecorder.instances).toHaveLength(2);
+      expect(result.current.isListening).toBe(true);
+
+      act(() => replaced.deliverStop());
+
+      expect(result.current.isListening).toBe(true);
+      expect(next.track.stop).not.toHaveBeenCalled();
+    });
+  });
+
   it('stops a microphone stream that arrives after the composer is gone', async () => {
     const { stream, track } = makeStream();
     let grant: () => void = () => undefined;
@@ -420,6 +511,118 @@ describe('useSpeechToTextExternal', () => {
     expect(toastsShown()).toEqual([
       { message: textOf('com_ui_microphone_unavailable', 'de'), status: 'error' },
       { message: textOf('com_ui_speech_transcription_failed', 'de'), status: 'error' },
+    ]);
+  });
+
+  /* The browser can take seconds to answer, and nothing is recording yet for a Stop
+     to reach. Whatever the user does in that window must still leave exactly one
+     capture, owned by the take that asked for it, or none. */
+  describe('while the browser is still granting the microphone', () => {
+    const deferMicrophone = () => {
+      const grants: Array<() => void> = [];
+      const streams: Array<ReturnType<typeof makeStream>> = [];
+      mockGetUserMedia.mockImplementation(
+        () =>
+          new Promise<MediaStream>((resolve) => {
+            const next = makeStream();
+            streams.push(next);
+            grants.push(() => resolve(next.stream));
+          }),
+      );
+      return { grants, streams };
+    };
+
+    it('opens one capture and one recorder when the take is started twice', async () => {
+      const { grants, streams } = deferMicrophone();
+      const { result, setText } = setup();
+
+      act(() => result.current.externalStartRecording(1));
+      act(() => result.current.externalStartRecording(2));
+      await act(async () => grants.forEach((grant) => grant()));
+
+      expect(mockGetUserMedia).toHaveBeenCalledTimes(1);
+      expect(FakeMediaRecorder.instances).toHaveLength(1);
+      expect(result.current.isListening).toBe(true);
+
+      const recorder = FakeMediaRecorder.instances[0];
+      act(() => recorder.emitData(new Blob(['take'], { type: 'audio/webm' })));
+      act(() => result.current.externalStopRecording());
+
+      /* Nothing is left running, and the words belong to the take that is on screen. */
+      expect(recorder.state).toBe('inactive');
+      expect(streams[0].track.stop).toHaveBeenCalledTimes(1);
+      act(() => mockProcessAudio.mock.calls[0]?.[1]?.onSuccess?.({ text: 'second take' }));
+      expect(setText).toHaveBeenCalledWith('second take', 2);
+    });
+
+    it('opens nothing for a take dropped before the answer, and says nothing about it', async () => {
+      const { grants, streams } = deferMicrophone();
+      const { result } = setup();
+
+      act(() => result.current.externalStartRecording(1));
+      act(() => result.current.externalAbortRecording());
+      await act(async () => grants.forEach((grant) => grant()));
+
+      expect(FakeMediaRecorder.instances).toHaveLength(0);
+      expect(streams[0].track.stop).toHaveBeenCalledTimes(1);
+      expect(result.current.isListening).toBe(false);
+      expect(toastsShown()).toEqual([]);
+    });
+
+    it('stays quiet when the browser refuses a take that was already dropped', async () => {
+      let refuse: () => void = () => undefined;
+      mockGetUserMedia.mockImplementation(
+        () =>
+          new Promise<MediaStream>((_resolve, reject) => {
+            refuse = () => reject(new DOMException('Permission denied', 'NotAllowedError'));
+          }),
+      );
+      const { result } = setup();
+
+      act(() => result.current.externalStartRecording(1));
+      act(() => result.current.externalAbortRecording());
+      await act(async () => refuse());
+
+      expect(toastsShown()).toEqual([]);
+      expect(result.current.isListening).toBe(false);
+    });
+
+    it('lets a start that follows the drop ride on the request already open', async () => {
+      const { grants, streams } = deferMicrophone();
+      const { result } = setup();
+
+      act(() => result.current.externalStartRecording(1));
+      act(() => result.current.externalAbortRecording());
+      act(() => result.current.externalStartRecording(2));
+      await act(async () => grants.forEach((grant) => grant()));
+
+      expect(mockGetUserMedia).toHaveBeenCalledTimes(1);
+      expect(FakeMediaRecorder.instances).toHaveLength(1);
+      expect(result.current.isListening).toBe(true);
+      expect(streams[0].track.stop).not.toHaveBeenCalled();
+    });
+  });
+
+  /* The recorder had started when the silence monitor failed to build its audio
+     graph: the failure toast is the only thing the user is told, so the take must
+     end there rather than carry on and upload what it heard afterwards. */
+  it('ends the take, microphone and all, when the silence monitor cannot start', async () => {
+    global.AudioContext = class {
+      constructor() {
+        throw new Error('too many audio contexts');
+      }
+    } as unknown as typeof AudioContext;
+    const { result } = setup();
+
+    await start(result.current.externalStartRecording);
+
+    const recorder = FakeMediaRecorder.instances[0];
+    expect(recorder.state).toBe('inactive');
+    expect(currentTrack.stop).toHaveBeenCalledTimes(1);
+    expect(result.current.isListening).toBe(false);
+    expect(mockProcessAudio).not.toHaveBeenCalled();
+    expect(toastsShown()).toEqual([
+      { message: textOf('com_ui_speech_recording_start_error'), status: 'error' },
     ]);
   });
 

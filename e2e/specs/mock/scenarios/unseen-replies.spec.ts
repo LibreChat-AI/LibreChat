@@ -174,6 +174,61 @@ test.describe('unseen replies', () => {
     await expect(page.getByTestId('convo-item').filter({ hasText: row.title })).toHaveCount(0);
   });
 
+  test('an unrelated reply gets its unread dot while open history is pending @scenario:away-batch', async ({
+    page,
+  }) => {
+    const first = conversationId();
+    const second = conversationId();
+    const firstTitle = `Open history ${first}`;
+    const secondTitle = `Independent reply ${second}`;
+    const release = Promise.withResolvers<void>();
+    try {
+      await seedConversation(first, firstTitle);
+      await seedReplyMessage(first, firstTitle);
+      await seedConversation(second, secondTitle);
+      await enableUnseenBadge(page);
+      await serveReplyNotificationConfig(page, { pollIntervalMs: 10_000, pollLimit: 7 });
+      await page.goto(`/c/${first}`);
+      await expect(page.getByText(`Earlier reply ${firstTitle}`, { exact: true })).toBeVisible();
+      await openSidebar(page);
+      const row = page.getByTestId('convo-item').filter({ hasText: secondTitle });
+      await expect(row).toBeVisible();
+      const dot = row.locator('span[aria-hidden="true"].bg-status-info');
+      await expect(dot).toHaveCount(0);
+      const stamp = now().toISOString();
+      await page.route(
+        (url) => url.pathname === '/api/convos' && url.searchParams.get('limit') === '7',
+        (route) =>
+          route.fulfill({
+            json: {
+              conversations: [first, second].map((id) => ({
+                conversationId: id,
+                lastResponseAt: stamp,
+              })),
+              nextCursor: null,
+            },
+          }),
+      );
+      const history = page.waitForRequest(
+        (request) => new URL(request.url()).pathname === `/api/messages/${first}`,
+      );
+      await page.route(
+        (url) => url.pathname === `/api/messages/${first}`,
+        async (route) => {
+          await release.promise;
+          await route.continue();
+        },
+      );
+      await unfocus(page);
+      await history;
+      await expect(dot).toBeVisible();
+    } finally {
+      release.resolve();
+      await cleanup(first);
+      await cleanup(second);
+    }
+  });
+
   test('opening a conversation clears its dot and the title count @scenario:open-conversation-clears-dot-and-title-count', async ({
     page,
   }) => {

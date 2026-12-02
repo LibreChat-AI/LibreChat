@@ -57,6 +57,8 @@ type SweepDependencies = {
   }) => Promise<{ deletedFileIds: string[]; failedFileIds: string[] }>;
   incrementFileDeletionAttempts: (file_id: string) => Promise<number>;
   deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
+  /** Releases the files a permanent holder was keeping once none is left; a bounded pass of `limit`. */
+  releaseHeldFiles?: (limit: number) => Promise<{ examined: number; released: number }>;
   logger: SweepLogger;
 };
 
@@ -272,6 +274,7 @@ export async function sweepExpiredFiles(
     processDeleteRequest,
     incrementFileDeletionAttempts,
     deferExpiredFile,
+    releaseHeldFiles,
     logger,
   }: SweepDependencies,
 ): Promise<ExpiredFileSweepResult> {
@@ -281,6 +284,21 @@ export async function sweepExpiredFiles(
    * after the deletion I/O lands just past the next scheduled pass and the
    * file waits a whole extra interval. */
   const sweepStartedAt = Date.now();
+  /* Releasing the files a departed permanent holder was keeping comes first, so
+   * one whose deadline has passed leaves in this pass rather than the next.
+   * A failure here must not hold back deletions that are already due. */
+  if (releaseHeldFiles) {
+    try {
+      const { released } = await releaseHeldFiles(limit);
+      if (released > 0) {
+        logger.info(
+          `[sweepExpiredFiles] Released ${released} files kept by a permanent holder that is gone`,
+        );
+      }
+    } catch (error) {
+      logger.error('[sweepExpiredFiles] Error releasing files kept by a permanent holder:', error);
+    }
+  }
   const files = (await getExpiredFiles(limit)) ?? [];
   let resolvedAppConfig = appConfig;
   let deleted = 0;

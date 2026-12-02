@@ -13,6 +13,7 @@ import type {
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { EarlyBufferOverflowState } from './earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '../agents/hitl/resume';
+import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { MCPRuntimeRequestBody } from '../mcp/types';
@@ -64,6 +65,9 @@ export interface GenerationJobMetadata {
   isTemporary?: boolean;
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
+  messageHistoryRevision?: string;
+  /** Exact prompt-time anchor of the originating turn, retained across a HITL pause. */
+  conversationCreatedAt?: string;
   /** Exact durable delivery whose accepted continuation created this generation. */
   agentEventDeliveryKey?: string;
   /** Original actor invocation when the current mailbox delivery is an internal completion. */
@@ -116,6 +120,11 @@ export interface GenerationJobMetadata {
    */
   discoveredTools?: string[];
   authoredSkills?: AuthoredSkillBinding[];
+  /**
+   * Skills the paused turn's branch had invoked before it, by name. A resume primes their
+   * files again (with the paused turn's own) without reading the conversation.
+   */
+  invokedSkills?: string[];
   /** Bounded collector state for continuing a phase across HITL resume. */
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
@@ -178,7 +187,7 @@ export type ResumeState = Agents.ResumeState;
 
 export type ChunkHandler = (event: ServerSentEvent) => void;
 export type DoneHandler = (event: ServerSentEvent) => void;
-export type ErrorHandler = (error: string) => void;
+export type ErrorHandler = (error: string, conversation?: ErrorTurnSnapshot) => void;
 export type UnsubscribeFn = () => void;
 
 /** Active event-stream subscription. */

@@ -44,10 +44,11 @@ const {
   resolveCanonicalFileReferences,
   reportLocatorTraversalFailure,
   isActiveAgentWorkspaceConfiguration,
-  reconcileAgentWorkspaceDefault,
+  prepareAgentWorkspaceUpdate,
+  includesAgentWorkspaceConfiguration,
   resolveAgentWorkspaceRestoreConfiguration,
-  shouldValidateAgentWorkspaceDefaultBinding,
   validateStatefulCodeEnvironment,
+  validateAgentAdditionalWorkspaceDefaults,
   validateAgentCodeEnvironmentAllowlist,
   marketplaceMineFilter,
   resolveMarketplaceListQuery,
@@ -62,7 +63,6 @@ const {
 const {
   resolveSubagents,
   hasSubagentCapability,
-  Time,
   Tools,
   SkillsScope,
   CacheKeys,
@@ -797,6 +797,9 @@ const createAgentHandler = async (req, res) => {
       return;
     }
 
+    if (!validateAgentAdditionalWorkspaceDefaults(req, res, agentData)) {
+      return;
+    }
     applyAgentInferenceInput(agentData, undefined, req.config);
     const { id: userId, role: userRole } = req.user;
     agentData.id = `agent_${nanoid()}`;
@@ -1135,16 +1138,10 @@ const updateAgentHandler = async (req, res) => {
     }
     let existingAgent;
 
-    const includesStatefulConfiguration =
-      updateData.stateful_code_sessions !== undefined ||
-      updateData.stateful_code_environment !== undefined ||
-      updateData.code_environment_id !== undefined;
-    const includesWorkspaceConfiguration = updateData.code_workspace_id !== undefined;
     const includesToolsConfiguration = Array.isArray(updateData.tools);
     const includesToolOptionsConfiguration = updateData.tool_options !== undefined;
     if (
-      includesStatefulConfiguration ||
-      includesWorkspaceConfiguration ||
+      includesAgentWorkspaceConfiguration(updateData) ||
       includesToolsConfiguration ||
       includesToolOptionsConfiguration
     ) {
@@ -1153,63 +1150,9 @@ const updateAgentHandler = async (req, res) => {
         return res.status(404).json({ error: 'Agent not found' });
       }
 
-      const codeEnvironmentSelectionChanged =
-        updateData.code_environment_id !== undefined &&
-        updateData.code_environment_id !== existingAgent.code_environment_id;
-      updateData = reconcileAgentWorkspaceDefault({
-        update: updateData,
-        request: validatedData,
-        currentEnvironmentId: existingAgent.code_environment_id,
-      });
-      const statefulConfigurationChanged =
-        (updateData.stateful_code_sessions !== undefined &&
-          (updateData.stateful_code_sessions === true) !==
-            (existingAgent.stateful_code_sessions === true)) ||
-        (updateData.stateful_code_environment !== undefined &&
-          (updateData.stateful_code_environment ?? 'user') !==
-            (existingAgent.stateful_code_environment ?? 'user')) ||
-        codeEnvironmentSelectionChanged;
-      const activatesCodeExecution =
-        includesToolsConfiguration &&
-        updateData.tools.includes(Tools.execute_code) &&
-        existingAgent.tools?.includes(Tools.execute_code) !== true;
-      const effectiveCodeWorkspaceId =
-        updateData.code_workspace_id ?? existingAgent.code_workspace_id;
-      const selectsWorkspaceDefault =
-        includesWorkspaceConfiguration &&
-        shouldValidateAgentWorkspaceDefaultBinding({
-          workspaceId: effectiveCodeWorkspaceId,
-          environmentId:
-            updateData.code_environment_id === null
-              ? undefined
-              : (updateData.code_environment_id ?? existingAgent.code_environment_id),
-          currentWorkspaceId: existingAgent.code_workspace_id,
-          currentEnvironmentId: existingAgent.code_environment_id,
-        });
-      if (statefulConfigurationChanged || selectsWorkspaceDefault || activatesCodeExecution) {
-        const effectiveStatefulSessions =
-          updateData.stateful_code_sessions ?? existingAgent.stateful_code_sessions;
-        const effectiveStatefulEnvironment =
-          updateData.stateful_code_environment ?? existingAgent.stateful_code_environment;
-        const effectiveCodeEnvironmentId =
-          updateData.code_environment_id === null
-            ? undefined
-            : (updateData.code_environment_id ?? existingAgent.code_environment_id);
-        if (
-          !validateStatefulCodeEnvironment(
-            req,
-            res,
-            effectiveStatefulSessions,
-            effectiveStatefulEnvironment,
-            effectiveCodeEnvironmentId,
-            codeEnvironmentSelectionChanged,
-            effectiveCodeWorkspaceId,
-            existingAgent.code_workspace_id,
-            existingAgent.code_environment_id,
-          )
-        ) {
-          return;
-        }
+      updateData = prepareAgentWorkspaceUpdate(req, res, validatedData, updateData, existingAgent);
+      if (updateData == null) {
+        return;
       }
 
       if (includesToolsConfiguration || includesToolOptionsConfiguration) {
@@ -1556,6 +1499,9 @@ const duplicateAgentHandler = async (req, res) => {
         newAgentData.code_workspace_id,
       )
     ) {
+      return;
+    }
+    if (!validateAgentAdditionalWorkspaceDefaults(req, res, newAgentData)) {
       return;
     }
     newAgentData.edges = replaceEdgeSourceId(newAgentData.edges, id, newAgentId);
@@ -1907,14 +1853,17 @@ const getListAgentsHandler = async (req, res) => {
     });
     const agents = data?.data ?? [];
 
+    const avatarRefresh = req.config?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh;
     const cachedRefresh = await resolveAvatarRefresh({
       agents,
       userId,
       cachedRefreshEntry,
       cache,
       refreshKey,
-      cacheTtl: Time.THIRTY_MINUTES,
-      coverageLimit: req.config?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh?.coverageLimit,
+      cacheTtl: avatarRefresh?.coverageTtlMs,
+      coverageLimit: avatarRefresh?.coverageLimit,
+      maxAgents: avatarRefresh?.maxAgents,
+      batchSize: avatarRefresh?.batchSize,
       refreshS3Url,
       updateAgent: db.updateAgentAvatar,
     });
@@ -2145,6 +2094,9 @@ const revertAgentVersionHandler = async (req, res) => {
         restoredWorkspaceConfiguration.code_workspace_id,
       )
     ) {
+      return;
+    }
+    if (!validateAgentAdditionalWorkspaceDefaults(req, res, restoredWorkspaceConfiguration)) {
       return;
     }
     const storedRevertEdges = Array.isArray(revertVersion.edges) ? revertVersion.edges : [];

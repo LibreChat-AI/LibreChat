@@ -40,6 +40,7 @@ import { useMessageContext } from '../../react/message';
 import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
 import { NestedContentContext } from '../nested';
+import { AttachmentGroup } from './Attachment';
 import { FOLD_GLYPH_CLASS } from './rows';
 import PendingFace from './PendingFace';
 
@@ -400,6 +401,7 @@ export default function SubagentCall({
 
   useEffect(() => {
     setSelectedSubagent((current) =>
+      current?.sessionPart == null &&
       current?.host === panelSelection.host &&
       current.shareId === panelSelection.shareId &&
       current.parentConversationId === parentConversationId &&
@@ -548,9 +550,14 @@ export default function SubagentCall({
         ) : null}
       </div>
 
-      {!hideAttachments && attachments != null && attachments.length > 0
-        ? renderAttachments(attachments)
-        : null}
+      {!hideAttachments &&
+        attachments != null &&
+        attachments.length > 0 &&
+        (renderAttachments ? (
+          renderAttachments(attachments)
+        ) : (
+          <AttachmentGroup attachments={attachments} />
+        ))}
     </>
   );
 }

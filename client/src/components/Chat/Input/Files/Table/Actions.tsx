@@ -1,6 +1,7 @@
-import { useId, useRef, useState } from 'react';
-import { Ellipsis } from 'lucide-react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
+import { Ellipsis, Info, Eye, Download, Trash2 } from 'lucide-react';
 import { getPreviewKind, shouldUseExtractedTextPreview } from '@librechat/chat';
 import { apiBaseUrl, FileSources, checkOpenAIStorage } from 'librechat-data-provider';
 import {
@@ -19,7 +20,7 @@ import FilePreviewDialog from '~/components/Chat/Messages/Content/FilePreviewDia
 import { formatFileSize, getDownloadFilename, triggerDownload } from '~/utils';
 import { useCodeOutputDownload, useFileDownload } from '~/data-provider';
 import { useLocalize } from '~/hooks';
-import { labels } from './labels';
+import { fileLabel } from './labels';
 import Confirm from './Confirm';
 
 export default function Actions({
@@ -34,7 +35,8 @@ export default function Actions({
   const id = useId();
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const [menu, setMenu] = useState(false);
+  const visibility = useMemo(() => atom(false), []);
+  const [menu, setMenu] = useAtom(visibility);
   const [dialog, setDialog] = useState<'details' | 'preview'>();
   const details = useRef<HTMLButtonElement>(null);
   const preview = useRef<HTMLButtonElement>(null);
@@ -53,17 +55,12 @@ export default function Actions({
   const original =
     isLocallyStoredSource(file.source) ||
     (file.source != null && checkOpenAIStorage(file.source) && 'model' in file && !!file.model);
-  function describe(value?: string) {
-    const key = value && labels[value];
-    return key
-      ? localize('com_files_label_and_identifier', { label: localize(key), value })
-      : value;
-  }
   const canPreview =
     (original && !!getPreviewKind(file.filename, file.type, file.source)) ||
     shouldUseExtractedTextPreview(file.llmDeliveryPath);
   const items: MenuItemProps[] = [
     {
+      icon: <Info aria-hidden="true" className="size-4" />,
       label: localize('com_ui_details'),
       hideOnClick: false,
       ref: details,
@@ -71,6 +68,7 @@ export default function Actions({
       onClick: () => setDialog('details'),
     },
     {
+      icon: <Eye aria-hidden="true" className="size-4" />,
       label: localize('com_ui_preview'),
       show: canPreview,
       hideOnClick: false,
@@ -79,6 +77,7 @@ export default function Actions({
       onClick: () => setDialog('preview'),
     },
     {
+      icon: <Download aria-hidden="true" className="size-4" />,
       label: localize('com_ui_download'),
       show: original || !!codePath,
       disabled: download.isFetching,
@@ -92,6 +91,8 @@ export default function Actions({
       },
     },
     {
+      icon: <Trash2 aria-hidden="true" className="size-4" />,
+      className: 'text-text-destructive',
       label: localize('com_ui_delete'),
       hideOnClick: false,
       ref: remove,
@@ -109,10 +110,13 @@ export default function Actions({
         setIsOpen={setMenu}
         trigger={
           <MenuButton
-            render={<Button variant="ghost" size="icon" />}
-            aria-label={localize('com_files_actions_named', { 0: file.filename })}
+            render={<Button variant="row-action" size="icon-xs" />}
+            aria-label={localize('com_files_action_for', {
+              action: localize('com_assistants_actions'),
+              name: file.filename,
+            })}
           >
-            <Ellipsis aria-hidden="true" />
+            <Ellipsis aria-hidden="true" className="size-4" />
           </MenuButton>
         }
       />
@@ -126,8 +130,8 @@ export default function Actions({
               {[
                 [localize('com_ui_name'), file.filename],
                 [localize('com_ui_size'), formatFileSize(file.bytes)],
-                [localize('com_ui_storage'), describe(file.source)],
-                [localize('com_ui_context'), describe(file.context)],
+                [localize('com_ui_storage'), localize(fileLabel('source', file.source))],
+                [localize('com_ui_context'), localize(fileLabel('context', file.context))],
               ].map(([label, value]) => (
                 <div className="contents" key={label}>
                   <dt className="text-text-secondary">{label}</dt>

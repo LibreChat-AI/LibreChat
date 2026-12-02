@@ -163,6 +163,11 @@ const FLUX_IMAGE_MARKER = 'E2E_FLUX_IMAGE:';
 const IMAGE_CODE_MARKER = 'E2E_IMAGE_CODE:';
 const FLUX_TOOL_NAME = 'flux';
 const INVALID_TOOL_ARGS_MARKER = 'E2E_INVALID_TOOL_ARGS:';
+/** `E2E_WATCH:<owner/repo#number>` calls the agent events `watch` tool on that pull request and
+ *  `E2E_UNWATCH:<owner/repo#number>` calls `unwatch`. The reply says the tool was not offered
+ *  when the run did not advertise it, so a scenario can tell that from a refused call. */
+const WATCH_MARKER = 'E2E_WATCH:';
+const UNWATCH_MARKER = 'E2E_UNWATCH:';
 const TOOL_APPROVAL_BATCH_MARKER = 'E2E_TOOL_APPROVAL_BATCH:';
 const TOOL_APPROVAL_RESTRICTED_MARKER = 'E2E_TOOL_APPROVAL_RESTRICTED:';
 const TOOL_APPROVAL_REWRITE_MARKER = 'E2E_TOOL_APPROVAL_REWRITE:';
@@ -175,6 +180,7 @@ const SUBAGENT_CHILD_MARKER = 'E2E_SUBAGENT_CHILD:';
 const SUBAGENT_COPY_MARKER = 'E2E_SUBAGENT_COPY:';
 const SUBAGENT_CHAIN_MARKER = 'E2E_SUBAGENT_CHAIN:';
 const SUBAGENT_RELAY_MARKER = 'E2E_SUBAGENT_RELAY:';
+const FOREGROUND_SUBAGENT_ACTIVITY_MARKER = 'E2E_FOREGROUND_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_MARKER = 'E2E_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_CHILD_MARKER = 'E2E_SUBAGENT_ACTIVITY_CHILD:';
 const RUN_FILES_MARKER = 'E2E_RUN_FILES:';
@@ -2854,7 +2860,11 @@ function runFileVersionsResponses(text) {
 }
 
 function parseSubagentActivityMarker(text) {
-  const value = getMarkerValue(text, SUBAGENT_ACTIVITY_MARKER);
+  const foreground = text.includes(FOREGROUND_SUBAGENT_ACTIVITY_MARKER);
+  const value = getMarkerValue(
+    text,
+    foreground ? FOREGROUND_SUBAGENT_ACTIVITY_MARKER : SUBAGENT_ACTIVITY_MARKER,
+  );
   const separator = value.indexOf(':');
   if (separator <= 0 || separator === value.length - 1) {
     return null;
@@ -2867,6 +2877,7 @@ function parseSubagentActivityMarker(text) {
 
   return {
     childIds,
+    foreground,
     label: value.slice(separator + 1),
   };
 }
@@ -2877,6 +2888,7 @@ function subagentActivityResponses(text) {
     return null;
   }
 
+  const mode = marker.foreground ? 'foreground' : 'detached';
   return {
     responses: [''],
     sleep: 50,
@@ -2895,7 +2907,7 @@ function subagentActivityResponses(text) {
           (_, phase) => `child-${index + 1}-phase-${phase + 1}`,
         ).join(' ');
         return {
-          response: `E2E detached child ${index + 1} activity ${marker.label} ${progress} E2E detached child ${index + 1} complete ${marker.label}`,
+          response: `E2E ${mode} child ${index + 1} activity ${marker.label} ${progress} E2E ${mode} child ${index + 1} complete ${marker.label}`,
         };
       }
 
@@ -2906,7 +2918,7 @@ function subagentActivityResponses(text) {
           message.tool_call_id.startsWith('call_e2e_subagent_activity_'),
       );
       if (backgroundTaskResults.length >= marker.childIds.length) {
-        return { response: `E2E detached subagents dispatched ${marker.label}` };
+        return { response: `E2E ${mode} subagents dispatched ${marker.label}` };
       }
 
       return {
@@ -2915,9 +2927,10 @@ function subagentActivityResponses(text) {
           id: `call_e2e_subagent_activity_${marker.label}_${index + 1}`,
           name: 'subagent',
           args: {
+            ...(marker.foreground ? { intent: `Inspect child ${index + 1}` } : {}),
             description: `${SUBAGENT_ACTIVITY_CHILD_MARKER}${marker.label}:${index + 1}`,
             subagent_type: childId,
-            run_in_background: true,
+            ...(marker.foreground ? {} : { run_in_background: true }),
           },
           type: 'tool_call',
         })),
@@ -2928,6 +2941,31 @@ function subagentActivityResponses(text) {
 
 /** Calls the work-item tool with a string where the schema declares an object or null,
  *  then reports the tool result verbatim so a test can read what the model was told. */
+function watchResponses(text, graph) {
+  for (const [marker, name] of [
+    [WATCH_MARKER, 'watch'],
+    [UNWATCH_MARKER, 'unwatch'],
+  ]) {
+    const pullRequest = getMarkerValue(text, marker);
+    if (!pullRequest) {
+      continue;
+    }
+    /** The host adds the pair to the conversation's own agent as graph tools, which the
+     *  agents' own tool lists do not hold. */
+    const offered = [...(graph?.agentContexts?.values() ?? [])].some((agentContext) =>
+      getGraphTools(agentContext).has(name),
+    );
+    if (!offered) {
+      return { responses: [`E2E ${name} unavailable: the tool was not advertised.`] };
+    }
+    return {
+      responses: ['', `E2E ${name} called for ${pullRequest}`],
+      toolCalls: [{ id: `call_e2e_${name}`, name, args: { pullRequest }, type: 'tool_call' }],
+    };
+  }
+  return null;
+}
+
 function invalidToolArgsResponses(label, toolNames) {
   if (!toolNames.has(WORK_ITEM_TOOL_NAME)) {
     return {
@@ -4135,6 +4173,11 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   const rewrittenApprovalLabel = getMarkerValue(text, TOOL_APPROVAL_REWRITE_MARKER);
   if (rewrittenApprovalLabel) {
     return approvalToolResponses(rewrittenApprovalLabel, toolNames, 'rewrite');
+  }
+
+  const watch = watchResponses(text, graph);
+  if (watch) {
+    return watch;
   }
 
   const invalidArgsLabel = getMarkerValue(text, INVALID_TOOL_ARGS_MARKER);

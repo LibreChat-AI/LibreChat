@@ -76,6 +76,17 @@ function flattenPrompt(messages) {
   return (messages ?? []).map((message) => messageText(message?.content)).join('\n\n');
 }
 
+/** Streamed reply chunks for assistant-output specs; `undefined` when the prompt is not one. */
+function assistantChunks(text) {
+  if (!text.includes('E2E_ASSISTANT_OUTPUT:')) {
+    return undefined;
+  }
+  if (text.includes('withhold')) {
+    return ['Do not send this private ', 'phrase example.'];
+  }
+  return ['This is an ', 'approved answer.'];
+}
+
 /** Non-streaming OpenAI chat completion. */
 function completionPayload(model, label) {
   return {
@@ -193,11 +204,7 @@ const server = http.createServer(async (req, res) => {
     const lastUser = flattenPrompt(
       (body.messages ?? []).filter((message) => message.role === 'user').slice(-1),
     );
-    const assistantFixture = lastUser.includes('E2E_ASSISTANT_OUTPUT:')
-      ? lastUser.includes('withhold')
-        ? ['Do not send this private ', 'phrase example.']
-        : ['This is an ', 'approved answer.']
-      : undefined;
+    const assistantFixture = assistantChunks(lastUser);
     const promptLabel = Object.entries(behavior.labelsByPrompt ?? {}).find(([needle]) =>
       prompt.includes(needle),
     )?.[1];

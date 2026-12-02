@@ -18,6 +18,47 @@ describe('InMemoryJobStore - stale running-job failsafe', () => {
     jest.resetModules();
   });
 
+  it('retires the stale compaction generation @scenario:live-reap', async () => {
+    const { InMemoryJobStore } = await import('../implementations/InMemoryJobStore');
+    const store = new InMemoryJobStore({ staleJobTimeout: 1000 });
+    const retire = jest.fn();
+    store.setCompactionRetirement(retire);
+    await store.createJob('stream', 'user', 'conversation', undefined, { compact: true });
+    const createdAt = Date.now() - 5000;
+    await store.updateJob('stream', { createdAt });
+    await store.cleanup();
+    expect(retire).toHaveBeenCalledWith(expect.objectContaining({ streamId: 'stream', createdAt }));
+    await store.destroy();
+  });
+
+  it('retains a reaped compaction until Mongo settlement succeeds', async () => {
+    const { InMemoryJobStore } = await import('../implementations/InMemoryJobStore');
+    const { GenerationJobManagerClass } = await import('../GenerationJobManager');
+    const { InMemoryEventTransport } = await import('../implementations/InMemoryEventTransport');
+    const store = new InMemoryJobStore({ staleJobTimeout: 1000, ttlAfterComplete: 0 });
+    const retireCompaction = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('Mongo unavailable'))
+      .mockResolvedValue(undefined);
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      retireCompaction,
+    });
+    await store.createJob('stream', 'user', 'conversation', undefined, { compact: true });
+    const createdAt = Date.now() - 5000;
+    await store.updateJob('stream', { createdAt });
+    await store.cleanup().catch(() => undefined);
+    expect(await store.getTerminalHostActionJobs()).toEqual([
+      expect.objectContaining({ createdAt, compact: true }),
+    ]);
+    expect(await manager.retryTerminalHostAction('stream', createdAt)).toBe(true);
+    expect(retireCompaction).toHaveBeenCalledTimes(2);
+    expect(await store.getTerminalHostActionJobs()).toEqual([]);
+    await manager.destroy();
+  });
+
   it('reaps a running job older than staleJobTimeout', async () => {
     const { InMemoryJobStore } = await import('../implementations/InMemoryJobStore');
     const store = new InMemoryJobStore({ ttlAfterComplete: 0, staleJobTimeout: 1000 });

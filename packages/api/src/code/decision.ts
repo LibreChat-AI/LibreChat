@@ -79,11 +79,14 @@ export function resolveConversationCodeEnvironmentDecision({
   conversationId,
   requestedMode,
   requestedSelections,
+  defaultSelections,
   conversation,
 }: {
   conversationId: string;
   requestedMode?: unknown;
   requestedSelections?: unknown;
+  /** Set by trusted admission, never by a request body. */
+  defaultSelections?: CodeWorkspaceSelection[];
   conversation?: StoredConversationDecision | null;
 }): ConversationCodeEnvironmentDecision {
   if (
@@ -116,12 +119,16 @@ export function resolveConversationCodeEnvironmentDecision({
   if (requestedMode !== undefined && !isCodeEnvironmentMode(requestedMode)) {
     throw new CodeWorkspaceSelectionError('invalid');
   }
+  const selections =
+    requestedMode === undefined && requestedSelections === undefined
+      ? defaultSelections
+      : requestedSelections;
   const mode =
     requestedMode ??
-    (isCodeWorkspaceSelections(requestedSelections) && requestedSelections.length > 0
+    (isCodeWorkspaceSelections(selections) && selections.length > 0
       ? 'attached'
       : 'without_attached');
-  return validateDecision(mode, requestedSelections);
+  return validateDecision(mode, selections);
 }
 
 export interface ConversationCodeEnvironmentMove {

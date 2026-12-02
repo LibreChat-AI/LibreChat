@@ -150,7 +150,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           $or: [{ trashedAt: { $lt: date } }, { trashedAt: date, _id: { $lt: before.id } }],
         }),
       })
-      .select('file_id filename type bytes trashedAt purgeAfter')
+      .select('file_id filename originalName context type bytes trashedAt purgeAfter')
       .sort({ trashedAt: -1, _id: -1 })
       .limit(limit + 1)
       .lean<StoredTrash[]>();

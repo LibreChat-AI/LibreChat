@@ -148,7 +148,8 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteUserSkills: DeleteUserRecords;
   deleteActions(filter: UserFilter): Promise<unknown>;
   deleteTokens(filter: { userId: string }): Promise<unknown>;
-  removeUserFromAllGroups: DeleteUserRecords;
+  /** `tenantId` evicts the member's tenant-scoped group cache key outside its tenant context. */
+  removeUserFromAllGroups(userId: string, tenantId?: string): Promise<unknown>;
   deleteSchedulesByUser: DeleteUserRecords;
   deleteSubscriptions: DeleteUserRecords;
   onSessionsDeleted?: () => void;
@@ -509,7 +510,7 @@ async function runErasure<File extends { file_id: string }>(
   await deleteUserMCPServers(userId, deps, tenantId);
   await deps.deleteActions({ user: userId });
   await deps.deleteTokens({ userId });
-  await deps.removeUserFromAllGroups(userId);
+  await deps.removeUserFromAllGroups(userId, tenantId);
   await ownership.deleteAclEntriesForUser(userId);
   await deps.deleteSchedulesByUser(userId);
   await deps.deleteSubscriptions(userId);

@@ -40,6 +40,7 @@ import type {
   EarlyBufferRecoveryFailureReason,
   EarlyBufferRecoveryOutcome,
 } from '../types/earlyBufferRecovery';
+import type { ErrorTurnSnapshot } from '../conversations/announce';
 import type { RedisFinalizationRecovery } from './redisOutage';
 import type { AgentStartupTelemetry } from '~/agents/startup';
 import type { RecoveredSteerPayload } from './SteerRecovery';
@@ -54,6 +55,8 @@ import {
   GenerationAdmissionUnavailableError,
   isPendingActionStale,
   isPendingActionExpired,
+  REAPED_JOB_ERROR,
+  SHUTDOWN_JOB_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PROVIDER_DRAIN_TIMEOUT_MS,
   STEER_QUEUE_MAX_DEPTH,
@@ -111,9 +114,6 @@ import { sanitizeJobMetadata, isListedChatJob } from './metadata';
 /** Terminal error surfaced to a client still attached when its approval window lapses. */
 const APPROVAL_EXPIRED_ERROR = 'Approval expired before a decision was made';
 
-/** Error surfaced to any client still attached when a stale/hung job is reaped. */
-const REAPED_JOB_ERROR = 'Generation timed out';
-
 /** Un-awaited coalesced publications allowed per stream before the emitter
  * awaits a receipt. Healthy settlement keeps outstanding counts in the single
  * digits; this trips only when Redis stalls, bounding buffered batches and
@@ -132,6 +132,12 @@ type ToolExecutionStatus = 'success' | 'error' | 'cancelled';
 type ToolCallWithExecutionStatus = Agents.AgentToolCall & {
   executionStatus?: ToolExecutionStatus;
 };
+
+function resumeUserMessage(job: SerializableJobData): SerializableJobData['userMessage'] {
+  const message = job.userMessage;
+  if (!job.compact || !message) return message;
+  return { messageId: message.messageId, conversationId: message.conversationId, text: '' };
+}
 
 /** Current agents SDK releases serialize tool failures into one of these
  * host-authored prefixes but do not yet carry ToolMessage.status on the wire.
@@ -155,7 +161,6 @@ const LEGACY_IDEMPOTENCY_TTL_SECONDS = 26 * 60 * 60;
 const OAUTH_TOOL_CALL_PREFIX = `oauth${Constants.mcp_delimiter}`;
 const SHUTDOWN_SUBSCRIBER_ERROR = 'Server is shutting down';
 const ACCOUNT_DELETION_JOB_ERROR = 'Generation stopped because the account is being deleted';
-const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 const SHUTTING_DOWN_ERROR = 'Generation job manager is shutting down';
 /** Internal transport signal: durable terminal state exists, but its DONE
  * publication failed. HTTP subscribers must reconnect rather than treating
@@ -352,6 +357,29 @@ function classifyLostAbortRace(
     return 'generation_replaced';
   }
   return 'already_settled';
+}
+
+/** Reads only the acknowledgement fields from the retained terminal payload. */
+function readErrorTurnSnapshot(payload?: string): ErrorTurnSnapshot | undefined {
+  if (!payload) return;
+  try {
+    const { conversation, terminalStatus } = JSON.parse(payload);
+    if (
+      terminalStatus === 'error' &&
+      typeof conversation?.conversationId === 'string' &&
+      typeof conversation.lastResponseAt === 'string' &&
+      typeof conversation.lastResponseMessageId === 'string'
+    ) {
+      return {
+        conversationId: conversation.conversationId,
+        lastResponseAt: conversation.lastResponseAt,
+        lastResponseMessageId: conversation.lastResponseMessageId,
+        ...(typeof conversation.updatedAt === 'string' && { updatedAt: conversation.updatedAt }),
+      };
+    }
+  } catch {
+    // A legacy or malformed snapshot must still deliver its original error.
+  }
 }
 
 function buildTerminalPersistenceReconcile(
@@ -821,7 +849,9 @@ interface RuntimeJobState {
   errorEvent?: string;
   /** Local, runtime-scoped terminal handlers. Avoids broadcasting predecessor errors to a
    * replacement generation that reuses the same durable stream ID. */
-  localErrorHandlers: Set<t.ErrorHandler>;
+  localErrorHandlers: Set<
+    (error: string, generationId?: number, conversation?: ErrorTurnSnapshot) => void
+  >;
   /** Prevents a repeated approval-expiry sweep from republishing the same terminal event. */
   approvalExpiryPublished?: boolean;
   /** Prevents a local or cross-replica stale-pause relay from retiring and
@@ -894,7 +924,7 @@ interface PreparedSubscription {
 type DeferredDelivery =
   | { type: 'chunk'; event: t.ServerSentEvent }
   | { type: 'done'; event: t.ServerSentEvent }
-  | { type: 'error'; error: string };
+  | { type: 'error'; error: string; conversation?: ErrorTurnSnapshot };
 
 /**
  * Manages generation jobs for resumable LLM streams.
@@ -1008,6 +1038,8 @@ class GenerationJobManagerClass {
    * Off (the default) preserves the awaited per-event emitChunk contract exactly. */
   private _deltaCoalescingEnabled = false;
 
+  private retireCompaction?: (job: SerializableJobData) => Promise<void>;
+
   /** Whether to cleanup event transport immediately on job completion */
   private _cleanupOnComplete = true;
 
@@ -1082,6 +1114,7 @@ class GenerationJobManagerClass {
     eventTransport: IEventTransport;
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
+    retireCompaction?: (job: SerializableJobData) => Promise<void>;
   }): void {
     assertJobStoreV2(services.jobStore);
     this.cancelFencedRuntimeRetirements();
@@ -1133,7 +1166,9 @@ class GenerationJobManagerClass {
     setGenerationJobsInFlight(previousStore, 0);
 
     this.jobStore.setStaleGenerationHandler?.(undefined);
+    this.jobStore.setCompactionRetirement?.(undefined);
     this.jobStore = services.jobStore;
+    this.setCompactionRetirement(services.retireCompaction);
     this.bindStaleGenerationHandler();
     this._approvals = this.createApprovalLifecycle(this.jobStore);
     this._steering = new SteeringLifecycle(this.jobStore);
@@ -1215,6 +1250,11 @@ class GenerationJobManagerClass {
     if (!admitted) {
       throw new GenerationAdmissionDeniedError();
     }
+  }
+
+  setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
+    this.retireCompaction = handler;
+    this.jobStore.setCompactionRetirement?.(handler);
   }
 
   /** Installs a durable, generation-fenced terminal lifecycle adapter. */
@@ -3260,6 +3300,8 @@ class GenerationJobManagerClass {
         isTemporary: jobData.isTemporary,
         isNewConversation: jobData.isNewConversation,
         retentionExpiresAt: jobData.retentionExpiresAt,
+        messageHistoryRevision: jobData.messageHistoryRevision,
+        conversationCreatedAt: jobData.conversationCreatedAt,
         agentEventDeliveryKey: jobData.agentEventDeliveryKey,
         agentEventInvocationKey: jobData.agentEventInvocationKey,
         agentEventInvocationGenerationCreatedAt: jobData.agentEventInvocationGenerationCreatedAt,
@@ -3284,6 +3326,7 @@ class GenerationJobManagerClass {
         // replay them into createRun (the rebuilt graph passes `messages: []`).
         discoveredTools: jobData.discoveredTools,
         authoredSkills: jobData.authoredSkills,
+        invokedSkills: jobData.invokedSkills,
         activityPhaseSnapshot: jobData.activityPhaseSnapshot,
         compactionSemanticIndex: jobData.compactionSemanticIndex,
         contextMeta: jobData.contextMeta,
@@ -4308,10 +4351,10 @@ class GenerationJobManagerClass {
       patch: {
         completedAt,
         ...(terminalError != null && { error: terminalError }),
-        ...(jobData.agentEventDeliveryKey != null &&
-          this.terminalHostActionHandler != null && {
-            terminalHostActionPending: true,
-          }),
+        ...(((jobData.agentEventDeliveryKey != null && this.terminalHostActionHandler != null) ||
+          (jobData.compact && terminalError === SHUTDOWN_JOB_ERROR && this.retireCompaction)) && {
+          terminalHostActionPending: true,
+        }),
         ...(persistencePending && {
           terminalPersistencePending: true,
           terminalPersistenceStartedAt: completedAt,
@@ -4688,6 +4731,10 @@ class GenerationJobManagerClass {
       }
       if (status === 'error' && !this.terminalErrorPublicationSuppressions.has(claim)) {
         const terminalError = error ?? 'Generation failed';
+        const conversation =
+          claimedTerminalJob?.createdAt === createdAt
+            ? readErrorTurnSnapshot(claimedTerminalJob.finalEvent)
+            : undefined;
         if (runtime) {
           runtime.errorEvent = terminalError;
         }
@@ -4695,7 +4742,9 @@ class GenerationJobManagerClass {
           if (runtime?.createdEventPublication) {
             await runtime.createdEventPublication;
           }
-          await this.eventTransport.emitError(streamId, terminalError, createdAt);
+          if (conversation)
+            await this.eventTransport.emitError(streamId, terminalError, createdAt, conversation);
+          else await this.eventTransport.emitError(streamId, terminalError, createdAt);
         } catch (publishError) {
           if (!(publishError instanceof GenerationPublicationFencedError)) {
             logger.error(
@@ -4705,7 +4754,7 @@ class GenerationJobManagerClass {
             if (runtime && this.runtimeState.get(streamId) === runtime) {
               for (const notify of [...runtime.localErrorHandlers]) {
                 try {
-                  notify(terminalError);
+                  notify(terminalError, createdAt, conversation);
                 } catch (notifyError) {
                   logger.error(
                     `[GenerationJobManager] Failed to notify terminal error for ${streamId}:`,
@@ -4807,7 +4856,7 @@ class GenerationJobManagerClass {
     error?: string,
     expectedCreatedAt?: number,
     options: {
-      beforeErrorPublication?: () => Promise<void>;
+      beforeErrorPublication?: () => Promise<ErrorTurnSnapshot | void>;
       /** Runs once the final event is stored and before the job's content and
        *  resume state are released; it must not throw. */
       beforeTerminalCleanup?: () => Promise<void>;
@@ -4842,12 +4891,15 @@ class GenerationJobManagerClass {
       const recovery = this.terminalClaimRecoveries.get(claim);
       let persistenceFinalized = false;
       try {
-        await beforeErrorPublication();
+        const conversation = await beforeErrorPublication();
         persistenceFinalized =
           claim.terminalPersistenceOwner === 'external' ||
           (await this.finalizeTerminalPayload(
             claim,
-            JSON.stringify(buildTerminalPersistenceReconcile(claim)),
+            JSON.stringify({
+              ...buildTerminalPersistenceReconcile(claim),
+              ...(conversation && { conversation }),
+            }),
           ));
       } catch (persistenceError) {
         logger.error(
@@ -5481,7 +5533,7 @@ class GenerationJobManagerClass {
           terminalEventQueued = false;
           try {
             if (terminal.type === 'done') deliverDone(terminal.event);
-            else deliverError(terminal.error);
+            else deliverError(terminal.error, terminal.conversation);
           } catch (error) {
             logger.warn(
               '[GenerationJobManager] Failed to deliver attached terminal callback',
@@ -5539,7 +5591,7 @@ class GenerationJobManagerClass {
         subscription?.unsubscribe();
       }
     };
-    const deliverError = (error: string): void => {
+    const deliverError = (error: string, conversation?: ErrorTurnSnapshot): void => {
       if (!subscriptionActive || terminalEventDelivered) {
         return;
       }
@@ -5549,7 +5601,7 @@ class GenerationJobManagerClass {
         error !== TERMINAL_PUBLICATION_RECONNECT_ERROR
       ) {
         terminalEventQueued = true;
-        attachmentTerminal = { type: 'error', error };
+        attachmentTerminal = { type: 'error', error, conversation };
         return;
       }
       terminalEventDelivered = true;
@@ -5560,7 +5612,8 @@ class GenerationJobManagerClass {
         runtime.errorEvent = error;
       }
       try {
-        onError?.(error);
+        if (conversation) onError?.(error, conversation);
+        else onError?.(error);
       } finally {
         subscription?.unsubscribe();
       }
@@ -5598,7 +5651,11 @@ class GenerationJobManagerClass {
       }
       deliverDone(event);
     };
-    const queueError = (error: string, generationId?: number): void => {
+    const queueError = (
+      error: string,
+      generationId?: number,
+      conversation?: ErrorTurnSnapshot,
+    ): void => {
       if (generationId != null && generationId !== runtime.createdAt) {
         return;
       }
@@ -5610,10 +5667,10 @@ class GenerationJobManagerClass {
         if (error !== SHUTDOWN_SUBSCRIBER_ERROR && error !== TERMINAL_PUBLICATION_RECONNECT_ERROR) {
           runtime.errorEvent = error;
         }
-        deferredDeliveries.push({ type: 'error', error });
+        deferredDeliveries.push({ type: 'error', error, conversation });
         return;
       }
-      deliverError(error);
+      deliverError(error, conversation);
     };
     const activateDelivery = (): void => {
       if (!subscriptionActive || deliveryActivated) {
@@ -5635,7 +5692,7 @@ class GenerationJobManagerClass {
           deliverDone(delivery.event);
         } else {
           terminalEventQueued = false;
-          deliverError(delivery.error);
+          deliverError(delivery.error, delivery.conversation);
         }
       }
     };
@@ -5668,9 +5725,9 @@ class GenerationJobManagerClass {
           releaseSubscriberOnlyAbortSubscription(generationId);
           queueDone(event as t.ServerSentEvent, generationId);
         },
-        onError: (error, generationId) => {
+        onError: (error, generationId, conversation) => {
           releaseSubscriberOnlyAbortSubscription(generationId);
-          queueError(error, generationId);
+          queueError(error, generationId, conversation);
         },
       },
       {
@@ -6085,7 +6142,11 @@ class GenerationJobManagerClass {
               `[GenerationJobManager] Sending stored error to late subscriber: ${streamId}`,
             );
             runtime.errorEvent = errorToSend;
-            queueError(errorToSend);
+            queueError(
+              errorToSend,
+              terminalJob.createdAt,
+              readErrorTurnSnapshot(terminalJob.finalEvent),
+            );
           }
           return;
         }
@@ -6941,7 +7002,7 @@ class GenerationJobManagerClass {
       if (!createdEventCovered && liveJob.createdEventEmitted === true && resumeState != null) {
         /* Created can commit between the metadata snapshot and SUBSCRIBE. Reuse this
            fenced read so a missed publication still hydrates skills in the sync. */
-        resumeState.userMessage = liveJob.userMessage;
+        resumeState.userMessage = resumeUserMessage(liveJob);
       }
       const liveOverflow = liveJob.earlyBufferOverflow;
       if (liveOverflow != null) {
@@ -9615,7 +9676,7 @@ class GenerationJobManagerClass {
     return {
       runSteps: effectiveRunSteps,
       aggregatedContent,
-      userMessage: jobData.userMessage,
+      userMessage: resumeUserMessage(jobData),
       responseMessageId: jobData.responseMessageId,
       isRegenerate: jobData.isRegenerate,
       conversationId: jobData.conversationId,
@@ -9817,6 +9878,16 @@ class GenerationJobManagerClass {
     job: SerializableJobData,
   ): Promise<boolean> {
     try {
+      if (
+        job.compact &&
+        job.status === 'error' &&
+        (job.error === REAPED_JOB_ERROR ||
+          job.error === SHUTDOWN_JOB_ERROR ||
+          job.preserveForScheduleReconcile)
+      ) {
+        if (!this.retireCompaction) return false;
+        await this.retireCompaction(job);
+      }
       if (job.agentEventDeliveryKey != null) {
         await this.terminalHostActionHandler?.(
           streamId,
@@ -9826,6 +9897,14 @@ class GenerationJobManagerClass {
         );
       }
       await this.jobStore.clearTerminalHostAction?.(streamId, job.createdAt);
+      if (
+        job.compact &&
+        job.error === REAPED_JOB_ERROR &&
+        !job.agentEventDeliveryKey &&
+        !job.preserveForScheduleReconcile
+      ) {
+        await this.jobStore.deleteJob(streamId, job.createdAt);
+      }
       this.jobStore.clearContentState(streamId, job.createdAt);
       const buffered = this.runStepBuffers?.get(streamId);
       if (buffered?.createdAt === job.createdAt) {
@@ -10357,7 +10436,11 @@ class GenerationJobManagerClass {
         if (claim == null) {
           return;
         }
-        await this.finishTerminalJob(claim);
+        try {
+          if (job.compact && job.providerDrained === false) await this.retireCompaction?.(job);
+        } finally {
+          await this.finishTerminalJob(claim);
+        }
       }),
     );
 

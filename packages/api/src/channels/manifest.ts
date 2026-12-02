@@ -6,6 +6,28 @@ import {
 import type { SlackChannelManifest } from 'librechat-data-provider';
 export type { SlackChannelManifest } from 'librechat-data-provider';
 
+function titlePrefix(title: string): { name: string; description: string } {
+  let description = '';
+  let name = '';
+  let count = 0;
+  for (const point of title) {
+    description += point;
+    if (++count === 35) name = description;
+    if (count === 300) break;
+  }
+  return { name: name || description, description };
+}
+
+function botDisplayName(title: string): string {
+  const normalized = title
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .replace(/^_+/, '');
+  let end = normalized.length;
+  while (normalized.charCodeAt(end - 1) === 95) end--;
+  return normalized.slice(0, Math.min(end, 80)) || 'librechat_agent';
+}
+
 /** Declarative installation requirements only; generating a manifest grants no Slack access. */
 export function buildSlackChannelManifest(input: {
   name: string;
@@ -25,18 +47,12 @@ export function buildSlackChannelManifest(input: {
   }
   const binding = `${encodeURIComponent(input.tenantId)}/${encodeURIComponent(input.channelId)}`;
   const title = input.name.trim() || 'LibreChat';
-  const name = [...title].slice(0, 35).join('');
-  const botName =
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 80) || 'librechat_agent';
+  const { name, description } = titlePrefix(title);
   return {
     display_information: { name },
     features: {
-      bot_user: { display_name: botName },
-      agent_view: { agent_description: [...title].slice(0, 300).join('') },
+      bot_user: { display_name: botDisplayName(title) },
+      agent_view: { agent_description: description },
       app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false },
     },
     oauth_config: {

@@ -65,6 +65,7 @@ import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
+import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
 import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
 import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
@@ -82,6 +83,7 @@ import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { RunFileSession } from './files/session';
+import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { RunFadingTiers } from './fading';
 import type * as t from '~/types';
@@ -148,6 +150,7 @@ import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
+import { formatRunDateContext, splitConversationContext } from './contextUpdates';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
@@ -168,8 +171,10 @@ import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { createRunPolicy } from '~/agents/authority/run';
+import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
+import { isStableContextEnabled } from './promptCache';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
 import { isUserProvided } from '~/utils/common';
@@ -2442,6 +2447,7 @@ export async function createRun({
   messages,
   discoveredToolNames,
   requestBody,
+  promptClock,
   codeApprovalMode: requestedCodeApprovalMode,
   user,
   tenantId,
@@ -2454,6 +2460,7 @@ export async function createRun({
   initialSessions,
   summarizationConfig,
   summarizeOnly = false,
+  queuedCompaction,
   compactionSemanticIndex,
   initialSummary,
   modelCallbacks,
@@ -2465,6 +2472,7 @@ export async function createRun({
   subagentUsageSink,
   subagentTasks,
   runFiles,
+  watch,
   steering,
   activityLabel,
   activityPhase,
@@ -2500,6 +2508,8 @@ export async function createRun({
   /** Host-owned execution policy; observed Chat results require post-acceptance execution. */
   eagerToolExecution?: boolean;
   requestBody?: t.RequestBody;
+  /** Trusted chat timestamps, restored from the original turn on resume. */
+  promptClock?: PromptClock;
   codeApprovalMode?: CodeApprovalMode;
   user?: IUser;
   tenantId?: string;
@@ -2541,6 +2551,7 @@ export async function createRun({
    * primary agent only; a chained or delegated agent never runs.
    */
   summarizeOnly?: boolean;
+  queuedCompaction?: ReturnType<typeof createQueuedCompactionControl>;
   /** Bounded, source-addressed navigation guidance derived with provider messages. */
   compactionSemanticIndex?: CompactionSemanticIndex;
   /** Cross-run summary from formatAgentMessages, forwarded to AgentContext */
@@ -2583,6 +2594,8 @@ export async function createRun({
   subagentTasks?: SubagentTaskConfig;
   /** Run-scoped file authorization and child context, supplied by the host. */
   runFiles?: RunFileSession;
+  /** The `watch` and `unwatch` tools for the agent whose conversation this run continues. */
+  watch?: { agentId: string; tools: GenericTool[] };
   /**
    * The run-scoped steer-drain hook (a `PostToolBatch` callback built via
    * `createSteerDrainHook`). Registered on the run's hook registry independent
@@ -2662,6 +2675,8 @@ export async function createRun({
     ...agent,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities),
   }));
+  const stableContext = isStableContextEnabled(appConfig);
+  let runDate: string | undefined;
   const resolvedRunId = runId ?? randomUUID();
   const registration = resolveSdkAgentBinding(
     agents,
@@ -2868,13 +2883,34 @@ export async function createRun({
         .trim();
 
     const toolInstructions = joinInstructionMap(agent.toolContextMap);
-    const dynamicToolInstructions = joinInstructionMap(agent.dynamicToolContextMap);
+    const { conversation: conversationInstructions, dynamic: dynamicToolContext } =
+      splitConversationContext(agent.dynamicToolContextMap, stableContext);
+    const dynamicToolInstructions = joinInstructionMap(dynamicToolContext);
 
-    const systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    let systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    if (!isSubagent && grantExecution?.instructions != null) {
+      systemContent = systemContent
+        ? `${systemContent}\n${grantExecution.instructions}`
+        : grantExecution.instructions;
+    }
 
-    let additionalInstructions = [dynamicToolInstructions, agent.additional_instructions ?? '']
+    /** With `stableContext` the one-turn context follows the agent's own additional
+     *  instructions, so a provider cache keeps those. */
+    let additionalInstructions = (
+      stableContext
+        ? [agent.additional_instructions ?? '', dynamicToolInstructions]
+        : [dynamicToolInstructions, agent.additional_instructions ?? '']
+    )
       .join('\n')
       .trim();
+    if (conversationInstructions !== '') {
+      runDate ??= formatRunDateContext(promptClock) ?? '';
+      if (runDate !== '') {
+        additionalInstructions = additionalInstructions
+          ? `${additionalInstructions}\n\n${runDate}`
+          : runDate;
+      }
+    }
     if (isSubagent && agent.alwaysApplySkillPrimes?.length) {
       const skillInstructions = agent.alwaysApplySkillPrimes
         .map((prime) => `# Always-apply skill: ${prime.name}\n${prime.body}`)
@@ -3004,15 +3040,21 @@ export async function createRun({
     }
 
     const reasoningKey = getReasoningKey(provider, llmConfig, agent.endpoint, agent.reasoningKey);
+    /** Every schema this agent's model sees leaves LibreChat here; see `limitToolSurfaceForModel`. */
+    const modelToolSurface = limitToolSurfaceForModel(
+      { provider, model: selfModel },
+      { toolDefinitions, toolRegistry },
+    );
     const agentInput: AgentInputs = {
       provider,
       endpoint: agent.endpoint ?? provider,
       reasoningKey,
-      toolDefinitions,
+      toolDefinitions: modelToolSurface.toolDefinitions,
       agentId: agent.id,
       tools,
       clientOptions: llmConfig,
       instructions: systemContent,
+      conversation_instructions: conversationInstructions || undefined,
       additional_instructions:
         frameDynamicInstructions({
           instructions: additionalInstructions,
@@ -3020,7 +3062,7 @@ export async function createRun({
           promptCache: 'promptCache' in llmConfig && llmConfig.promptCache === true,
         }) || undefined,
       name: agent.name ?? undefined,
-      toolRegistry,
+      toolRegistry: modelToolSurface.toolRegistry,
       maxContextTokens,
       useLegacyContent: agent.useLegacyContent ?? false,
       vision: agent.vision,
@@ -3037,6 +3079,10 @@ export async function createRun({
     };
     if (runFilesActive && runFiles != null && (isSubagent || agent.subagents?.enabled === true)) {
       graphTools = [...(graphTools ?? []), ...createRunFileTools(runFiles, agent.id, signal)];
+    }
+    // Following a pull request continues this conversation, so only its own agent is offered it.
+    if (watch != null && !isSubagent && agent.id === watch.agentId) {
+      graphTools = [...(graphTools ?? []), ...watch.tools];
     }
     if (graphTools) {
       /**
@@ -3128,14 +3174,27 @@ export async function createRun({
       agentInput.maxSubagentDepth = MAX_SUBAGENT_DEPTH;
     }
     if (activeSubagentTasks != null) {
-      agentInput.toolDefinitions = registerBackgroundTaskTool({
+      const withBackgroundTool = registerBackgroundTaskTool({
         toolRegistry: agentInput.toolRegistry,
         toolDefinitions: agentInput.toolDefinitions,
         subagentCompletionWakeups: agentUsesSubagentCompletionWakeups(
           activeSubagentTasks,
           agent.id,
         ),
-      }).toolDefinitions;
+      });
+      /** The poll tool is injected after `buildAgentInput` limited the surface. */
+      const modelToolSurface = limitToolSurfaceForModel(
+        {
+          provider: agentInput.provider,
+          model: agent.model_parameters?.model ?? agent.model ?? undefined,
+        },
+        {
+          toolDefinitions: withBackgroundTool.toolDefinitions,
+          toolRegistry: agentInput.toolRegistry,
+        },
+      );
+      agentInput.toolDefinitions = modelToolSurface.toolDefinitions;
+      agentInput.toolRegistry = modelToolSurface.toolRegistry;
     }
     agentInputs.push(agentInput);
   }
@@ -3449,7 +3508,15 @@ export async function createRun({
     protection == null
       ? undefined
       : createAssistantModel(agentInputs, graphConfig.type !== 'standard');
+  const compactionControl =
+    registration == null &&
+    graphConfig.type === 'standard' &&
+    !summarizeOnly &&
+    agentInputs[0].summarizationEnabled === true
+      ? queuedCompaction
+      : undefined;
   const runConfig = {
+    claimQueuedCompaction: compactionControl?.claim,
     runId: resolvedRunId,
     graphConfig,
     tokenCounter,
@@ -3589,6 +3656,13 @@ export async function createRun({
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
   runMCPToolAliases.set(run, mcpToolAliases);
 
+  if (compactionControl != null) {
+    try {
+      await compactionControl.enable();
+    } catch {
+      logger.warn('[createRun] Could not enable queued compaction');
+    }
+  }
   applyCustomHandoffPromptKeyCompatibility(run, runConfig.graphConfig);
   applyTestRunHook(run, {
     messages,

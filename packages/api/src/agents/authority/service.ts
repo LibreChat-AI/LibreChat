@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Constants, grantLifetime, runGrantTargetSchema } from 'librechat-data-provider';
+import {
+  Constants,
+  grantLifetime,
+  runGrantTargetSchema,
+  splitMCPToolKey,
+  buildServerNameAliases,
+} from 'librechat-data-provider';
 import type {
   RunGrantConsent,
   RunGrantIdentity,
@@ -22,6 +28,8 @@ export interface RunGrantLimits {
   maxLifetimeHours: number;
   /** From then on a schedule with no grant can no longer use MCP tools. */
   requireAfterMs?: number;
+  /** A call governed by an operator declaration must use a resource-bound grant. */
+  declaredServers?: readonly string[];
 }
 
 /**
@@ -575,6 +583,27 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         ? keepsResources(canonicalTargets(servers, { empty: true }), granted, used)
         : coversGrant(targets, granted);
       if (state === 'active' && !covered) state = 'changed';
+      if (state === 'active' && limits.declaredServers?.length) {
+        const bound = new Set(granted.map(({ resource }) => resource.serverName));
+        const missing = new Set(
+          limits.declaredServers.filter((name) => used.includes(name) && !bound.has(name)),
+        );
+        if (missing.size) {
+          const aliases = buildServerNameAliases(used);
+          const names = [...new Set([...used, ...aliases.keys()])];
+          if (
+            whole ||
+            allowedOther.some((key) => {
+              const [, name] = splitMCPToolKey(key, names);
+              return (
+                name != null &&
+                missing.has(used.includes(name) ? name : (aliases.get(name) ?? name))
+              );
+            })
+          )
+            state = 'changed';
+        }
+      }
     } else if (!enrollment) state = 'unsupported';
     options.signal?.throwIfAborted();
     const result: RunGrantView = {
@@ -922,6 +951,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       if (options.signal?.aborted) return { state: 'cancelled' };
       if (!limits.enabled) return denial('provider_missing');
       if (!allowed || !mcp) return denial('rbac_denied');
+      if (limits.declaredServers?.includes(request.serverName)) return denial('binding_mismatch');
       const enrollment = snapshot?.enrollment;
       if (!enrollment || snapshot!.compatible === false) return denial('consent_missing');
       const lifetime = grantLifetime(enrollment);

@@ -24,6 +24,15 @@ export function useFileCatalog(filter: t.FileCatalogFilter, enabled: boolean) {
   );
 }
 
+export function useFileCatalogPreview(search: string, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useQuery(
+    [QueryKeys.fileCatalog, 'preview', search],
+    ({ signal }) => dataService.getFileCatalog({ search, view: 'all' }, undefined, signal),
+    { enabled: enabled && queriesEnabled },
+  );
+}
+
 export const useGetFiles = <TData = t.TFile[] | boolean>(
   config?: UseQueryOptions<t.TFile[], unknown, TData>,
 ): QueryObserverResult<TData, unknown> => {

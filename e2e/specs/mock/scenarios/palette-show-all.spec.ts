@@ -48,6 +48,13 @@ async function openPalette(page: Page) {
   await expect(palette(page)).toBeVisible();
 }
 
+/** File rows sit at the bottom of the windowed palette. */
+async function scrollToFiles(page: Page) {
+  await palette(page)
+    .getByRole('grid')
+    .evaluate((grid) => grid.scrollTo(0, grid.scrollHeight));
+}
+
 async function openShowAll(page: Page, sectionLabel: string, dialogName: string): Promise<Locator> {
   const showAllButton = palette(page).getByRole('button', {
     name: `Show all ${sectionLabel}`,
@@ -157,14 +164,67 @@ test.describe('composer palette show all', () => {
       await pending;
       await route.fulfill({ json: [] });
     });
+    let releaseServers!: () => void;
+    const scrolling = new Promise<void>((resolve) => {
+      releaseServers = resolve;
+    });
+    await page.route('**/api/mcp/servers', async (route) => {
+      const response = await route.fetch();
+      await scrolling;
+      await route.fulfill({ response });
+    });
     try {
       await gotoMockChat(page);
       await useMockEndpoint(page);
       await openPalette(page);
+      await expect(palette(page).getByRole('columnheader', { name: 'Your files' })).toBeVisible();
+      await scrollToFiles(page);
+      releaseServers();
+      await expect(palette(page).getByRole('columnheader', { name: 'MCP Servers' })).toBeVisible();
+      await expect(palette(page).locator('[data-row-key="h:files"]')).toHaveCount(1);
       await openShowAll(page, 'Your files', 'Your files');
     } finally {
+      releaseServers();
       resume();
     }
+  });
+
+  test('carries a bounded file preview into the paginated catalog @scenario:file-preview-handoff', async ({
+    page,
+  }) => {
+    const file = (id: string) => ({
+      file_id: id,
+      filename: `Report-${id}.txt`,
+      type: 'text/plain',
+    });
+    await page.route(/\/api\/files\?limit=\d+$/, (route) =>
+      route.fulfill({ json: [file('recent')] }),
+    );
+    await page.route(/\/api\/files\/catalog\?/, (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const matches = params.get('search') === 'report';
+      const later = params.has('cursor');
+      return route.fulfill({
+        json: {
+          files: matches ? [file(later ? 'later' : 'first')] : [],
+          nextCursor: matches && !later ? 'next' : null,
+        },
+      });
+    });
+    await gotoMockChat(page);
+    await useMockEndpoint(page);
+    await openPalette(page);
+    await expect(async () => {
+      await scrollToFiles(page);
+      await expect(palette(page).getByText('Report-recent.txt')).toBeVisible({ timeout: 500 });
+    }).toPass({ timeout: 10000 });
+    const search = page.getByTestId('composer-palette-search');
+    await search.fill('Report');
+    await expect(palette(page).getByText('Report-first.txt')).toBeVisible();
+    await expect(palette(page).getByText('Report-later.txt')).toHaveCount(0);
+    const dialog = await openShowAll(page, 'Your files', 'Your files');
+    await expect(dialog.getByRole('searchbox')).toHaveValue('Report');
+    await expect(dialog.locator('li', { hasText: 'Report-later.txt' })).toBeVisible();
   });
 
   test('can retry failed recent files @scenario:files-error', async ({ page }) => {

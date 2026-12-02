@@ -1,4 +1,10 @@
-import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import {
+  ContentTypes,
+  ErrorTypes,
+  findCheckpointSummaryPart,
+  getSummaryPartText,
+  isUsableSummaryPart,
+} from 'librechat-data-provider';
 import {
   COMPACTION_SEMANTIC_INDEX_PROJECTION_VERSION,
   MAX_COMPACTION_SEMANTIC_INDEX_ENTRIES,
@@ -6,6 +12,7 @@ import {
   MAX_COMPACTION_SEMANTIC_INDEX_SOURCE_CONTENT_INDEX,
   MAX_COMPACTION_SEMANTIC_INDEX_TEXT_LENGTH,
   isCompactionSemanticIndexProjection,
+  tenantStorage,
 } from '@librechat/data-schemas';
 import type {
   MessageMethods,
@@ -21,85 +28,17 @@ import type { SummaryContentPart, TMessageContentParts } from 'librechat-data-pr
 import type { IAgentEventActorSummary } from '@librechat/data-schemas';
 import type { ErrorTurnAnnouncement, ErrorTurnStampStore } from '~/conversations/announce';
 import type { filterPersistableAbortContent } from '../stream/abortContent';
+import type { SerializableJobData } from '../stream/interfaces/IJobStore';
+import { REAPED_JOB_ERROR, SHUTDOWN_JOB_ERROR } from '../stream/interfaces/IJobStore';
 import { getPreliminaryResponseMessageId } from '~/utils/message';
 import { createAgentEventActorSummary } from './compatibility';
 import { announceErrorTurn } from '~/conversations/announce';
 
-/** Text of a summary content part, in any persisted shape — `content` blocks
- *  today, a string `content` or a bare `text` on rows written before them.
- *  Empty for anything else. */
-export function getSummaryPartText(part: TMessageContentParts | null | undefined): string {
-  if (part?.type !== ContentTypes.SUMMARY) {
-    return '';
-  }
-  /** Widened on purpose: rows written before summary `content` blocks hold a
-   *  string `content` or a bare `text`, neither of which the part type models. */
-  const content: unknown = part.content;
-  if (typeof content === 'string') {
-    return content.trim();
-  }
-  if (Array.isArray(content)) {
-    let text = '';
-    for (const block of content) {
-      if (block != null && typeof block === 'object' && 'text' in block) {
-        text += typeof block.text === 'string' ? block.text : '';
-      }
-    }
-    return text.trim();
-  }
-  return 'text' in part && typeof part.text === 'string' ? part.text.trim() : '';
-}
-
-/**
- * A summary that can stand for the history it covers: it carries text, and its
- * round both finished and did not error. A round that failed or was cut off
- * keeps whatever deltas it streamed, so its text is a truncated prefix of the
- * history it was summarizing rather than a checkpoint for it — the same test
- * `isCompactedLeaf` applies when deciding whether a compaction can be retried.
- *
- * `failed` has only been stamped since the server began recording errored
- * rounds, so the flags alone cannot vouch for older rows. The aggregator gives
- * the structural answer: deltas stream `content` blocks into the part, and only
- * a completed round replaces it with the final block, which is the only writer
- * of `boundary`. A `content`-block summary without one therefore never
- * finished, however it was stored. Rows in the bare-`text` shape predate that
- * aggregator and are left to the flags.
- */
-export function isUsableSummaryPart(part: unknown): part is SummaryContentPart {
-  if (part == null || typeof part !== 'object' || !('type' in part)) {
-    return false;
-  }
-  if (part.type !== ContentTypes.SUMMARY) {
-    return false;
-  }
-  /** Narrowed by the discriminant above: this is the summary union member. */
-  const summary = part as SummaryContentPart;
-  if (summary.failed === true || summary.summarizing === true) {
-    return false;
-  }
-  if (Array.isArray(summary.content) && summary.boundary == null) {
-    return false;
-  }
-  return getSummaryPartText(summary).length > 0;
-}
-
-/**
- * The summary a message offers as the conversation's checkpoint: the last
- * usable one in its content (last-summary-wins). Null when the message carries
- * none — an empty or failed summary leaves the history it hangs off in place.
- */
-export function findCheckpointSummaryPart(content: unknown): SummaryContentPart | null {
-  if (!Array.isArray(content)) {
-    return null;
-  }
-  let checkpoint: SummaryContentPart | null = null;
-  for (const part of content) {
-    if (isUsableSummaryPart(part)) {
-      checkpoint = part;
-    }
-  }
-  return checkpoint;
-}
+export {
+  findCheckpointSummaryPart,
+  getSummaryPartText,
+  isUsableSummaryPart,
+} from 'librechat-data-provider';
 
 /** The fields a history row offers when it may be a summary checkpoint. */
 export interface CheckpointCandidate {
@@ -560,11 +499,22 @@ export async function announceDisconnectSnapshot(
  */
 export function createDisconnectSnapshotQueue({
   isCompaction,
+  owner,
   persist,
   readContent,
   onSettleError,
 }: {
   isCompaction: boolean;
+  owner?: {
+    streamId: string;
+    createdAt: number;
+    tenantId?: string;
+    readJob: () => Promise<Pick<
+      SerializableJobData,
+      'createdAt' | 'status' | 'error' | 'preserveForScheduleReconcile'
+    > | null>;
+    settle: MessageMethods['settleCompactionSnapshot'];
+  };
   /** Plans and writes one snapshot of the turn's content. */
   persist: (content: TMessageContentParts[]) => Promise<void>;
   /** The turn's stored content once it settled. */
@@ -591,7 +541,11 @@ export function createDisconnectSnapshotQueue({
   return {
     save: async (write, context, message) => {
       const owned = revision?.messageId === message.messageId ? revision : undefined;
+      const liveOwner = isCompaction && message.unfinished ? owner : undefined;
       const saved = await write(context, message, {
+        ...(liveOwner && {
+          snapshotOwner: { streamId: liveOwner.streamId, createdAt: liveOwner.createdAt },
+        }),
         snapshot: owned ?? (message.unfinished ? 'insert' : 'promote'),
         context: 'ResumableAgentController - disconnect snapshot',
       });
@@ -601,6 +555,29 @@ export function createDisconnectSnapshotQueue({
       if (saved === null) return false;
       if (saved._id != null && saved.__v != null) {
         revision = { messageId: message.messageId, id: String(saved._id), version: saved.__v };
+      }
+      // A reaper on another replica may have read Mongo before this write landed.
+      if (liveOwner && message.conversationId && message.messageId) {
+        const job = await liveOwner.readJob();
+        if (
+          job?.createdAt !== liveOwner.createdAt ||
+          (job.status === 'error' &&
+            (job.error === REAPED_JOB_ERROR ||
+              job.error === SHUTDOWN_JOB_ERROR ||
+              job.preserveForScheduleReconcile === true))
+        ) {
+          await liveOwner.settle(
+            {
+              streamId: liveOwner.streamId,
+              createdAt: liveOwner.createdAt,
+              tenantId: liveOwner.tenantId,
+              userId: context.userId,
+              conversationId: message.conversationId,
+              messageId: message.messageId,
+            },
+            interruptedContent,
+          );
+        }
       }
       return true;
     },
@@ -618,6 +595,29 @@ export function createDisconnectSnapshotQueue({
         onSettleError?.(error);
       }
     },
+  };
+}
+
+function interruptedContent(content: unknown[]): TMessageContentParts[] {
+  return markAbortedCompactionContent(content as TMessageContentParts[], true);
+}
+
+/** Settle only the disconnect writer's own unfinished revision after retirement. */
+export function createCompactionRetirement(
+  store: Pick<MessageMethods, 'settleCompactionSnapshot'>,
+): (job: SerializableJobData) => Promise<void> {
+  return async (job: SerializableJobData): Promise<void> => {
+    if (!job.compact || !job.conversationId) return;
+    const target = {
+      userId: job.userId,
+      tenantId: job.tenantId,
+      streamId: job.streamId,
+      createdAt: job.createdAt,
+      conversationId: job.conversationId,
+    };
+    await tenantStorage.run({ tenantId: job.tenantId, userId: job.userId }, () =>
+      store.settleCompactionSnapshot(target, interruptedContent),
+    );
   };
 }
 
@@ -762,9 +762,9 @@ export type ReadableMessageRow = {
 
 /** How a failed generation's fresh error row proceeds after its existing rows
  * are settled. */
-export type ErrorTurnSettlement =
+export type ErrorTurnSettlement<T = unknown> =
   /** An existing row covers the turn; the caller skips the error row. */
-  | { covered: true }
+  | { covered: true; conversation?: T }
   /** The error row is written under `errorRowMessageId`: the error id
    * itself, or the live response id when the anchor-shaped collision makes
    * the error id unusable for it. */
@@ -782,7 +782,7 @@ export type ErrorTurnSettlement =
  * existing behavior: a found partial row is preserved as it stands and blocks
  * the error row.
  */
-export async function settleExistingRowsBeforeErrorTurn(
+export async function settleExistingRowsBeforeErrorTurn<T>(
   requestBody: { compact?: boolean } | null | undefined,
   {
     userId,
@@ -804,13 +804,13 @@ export async function settleExistingRowsBeforeErrorTurn(
     saveFinalizedTurn: (message: Record<string, unknown>) => Promise<unknown>;
     /** Announces a row this settlement finalized, as the error row's own
      *  path does, so other devices learn the persisted turn ended. */
-    announceSettledTurn?: (messageId: string) => Promise<unknown>;
+    announceSettledTurn?: (messageId: string) => Promise<T>;
   },
-): Promise<ErrorTurnSettlement> {
+): Promise<ErrorTurnSettlement<T>> {
   const isCompaction = requestBody?.compact === true;
-  const settleLiveRow = async (): Promise<boolean> => {
+  const settleLiveRow = async (): Promise<ErrorTurnSettlement<T> | undefined> => {
     if (liveResponseMessageId == null) {
-      return false;
+      return undefined;
     }
     /** Full documents only where the compaction finalization needs the
      *  content; ordinary failures keep the id-only projection. */
@@ -819,7 +819,7 @@ export async function settleExistingRowsBeforeErrorTurn(
       isCompaction ? undefined : '_id',
     );
     if (partial.length === 0) {
-      return false;
+      return undefined;
     }
     const finalized = await persistFinalizedCompactionTurn(partial[0], requestBody, {
       messageId: liveResponseMessageId,
@@ -827,15 +827,14 @@ export async function settleExistingRowsBeforeErrorTurn(
       saveMessage: saveFinalizedTurn,
     });
     if (finalized) {
-      await announceSettledTurn?.(liveResponseMessageId);
+      const conversation = await announceSettledTurn?.(liveResponseMessageId);
+      if (conversation != null) return { covered: true, conversation };
     }
-    return true;
+    return { covered: true };
   };
   /** The bounded fallback already names this run's response, not the anchor. */
   if (isCompaction && errorMessageId === liveResponseMessageId) {
-    return (await settleLiveRow())
-      ? { covered: true }
-      : { covered: false, errorRowMessageId: errorMessageId };
+    return (await settleLiveRow()) ?? { covered: false, errorRowMessageId: errorMessageId };
   }
   const existing = await getMessages(
     { user: userId, messageId: errorMessageId, conversationId },
@@ -845,9 +844,8 @@ export async function settleExistingRowsBeforeErrorTurn(
     if (!isCompaction) {
       return { covered: true };
     }
-    if (await settleLiveRow()) {
-      return { covered: true };
-    }
+    const settlement = await settleLiveRow();
+    if (settlement) return settlement;
     /** The match is the anchor itself: the error row goes to the failed
      *  run's own response id when one exists, and is withheld entirely when
      *  none does (a failure before the id was allocated), because writing it
@@ -857,8 +855,9 @@ export async function settleExistingRowsBeforeErrorTurn(
     }
     return { covered: true };
   }
-  if (liveResponseMessageId !== errorMessageId && (await settleLiveRow())) {
-    return { covered: true };
+  if (liveResponseMessageId !== errorMessageId) {
+    const settlement = await settleLiveRow();
+    if (settlement) return settlement;
   }
   return { covered: false, errorRowMessageId: errorMessageId };
 }

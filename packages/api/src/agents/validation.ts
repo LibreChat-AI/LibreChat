@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isValidObjectIdString } from '@librechat/data-schemas';
 import {
   CODE_WORKSPACE_ID_PATTERN,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MemoryScope,
   SkillsScope,
@@ -45,6 +46,11 @@ const agentCodeWorkspaceIdSchema: z.ZodUnion<readonly [z.ZodLiteral<''>, z.ZodSt
   z.literal(''),
   z.string().regex(CODE_WORKSPACE_ID_PATTERN),
 ]);
+
+const agentAdditionalWorkspaceIdsSchema: z.ZodArray<z.ZodString> = z
+  .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+  .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+  .refine((ids) => new Set(ids).size === ids.length, 'Additional workspace IDs must be unique');
 
 /** Avatar schema shared between create and update */
 export const agentAvatarSchema: z.ZodObject<{
@@ -301,6 +307,7 @@ type AgentBaseShape = {
   code_environment_id: z.ZodOptional<z.ZodString>;
   code_environment_ids: z.ZodOptional<typeof agentCodeEnvironmentIdsSchema>;
   code_workspace_id: z.ZodOptional<typeof agentCodeWorkspaceIdSchema>;
+  code_additional_workspace_ids: z.ZodOptional<typeof agentAdditionalWorkspaceIdsSchema>;
   repositoryInstructions: z.ZodOptional<EnumOf<'prefer' | 'defer' | 'off'>>;
   git_identity: typeof agentGitIdentitySchema;
   sdk_runtime: z.ZodOptional<z.ZodNullable<typeof sdkRuntimeBindingSchema>>;
@@ -339,6 +346,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   code_environment_id: agentCodeEnvironmentIdSchema.optional(),
   code_environment_ids: agentCodeEnvironmentIdsSchema.optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
+  code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),
   git_identity: agentGitIdentitySchema,
   artifacts: z.string().optional(),
@@ -377,6 +385,7 @@ export const agentUpdateSchema: z.ZodObject<
   avatar: z.union([agentAvatarSchema, z.null()]).optional(),
   code_environment_id: agentCodeEnvironmentIdSchema.nullable().optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
+  code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),
   git_identity: agentGitIdentityUpdateSchema,
   provider: z.string().optional(),

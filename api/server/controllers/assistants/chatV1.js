@@ -18,6 +18,7 @@ const {
   preflightAssistantUserMessageContent,
   settleAssistantFinal,
   resolveAssistantProjectTurn,
+  projectsAccessFor,
   joinChatProjectInstructions,
   applyForcedTemporaryRequest,
   createRecoveryClaim,
@@ -64,6 +65,7 @@ const {
   getProjectFiles,
   getFiles,
   getChatProject,
+  getRoleByName,
 } = require('~/models');
 const { logViolation, getLogStores, distributedLock } = require('~/cache');
 const { getOpenAIClient } = require('./helpers');
@@ -298,7 +300,13 @@ const chatV1 = async (req, res) => {
         resolvedConversation: req.resolvedConversation,
         filters: req.config?.filters,
       },
-      { getConvo, getChatProject, getProjectFiles },
+      {
+        getConvo,
+        getChatProject,
+        getProjectFiles,
+        canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
+        projectsConfig: req.config?.projects,
+      },
     );
     if (projectTurn.rejection) {
       contentRejected = true;

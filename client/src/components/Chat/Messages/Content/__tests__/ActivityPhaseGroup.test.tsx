@@ -1,9 +1,10 @@
 import fs from 'fs';
 import { ContentTypes } from 'librechat-data-provider';
 import { render, screen } from '@testing-library/react';
-import { PhaseLabel as PackagePhaseLabel, FOLD_EASING } from '@librechat/chat/components';
+import { PhaseLabel, FOLD_EASING, ActivityPhaseGroup } from '@librechat/chat/components';
 import type { TMessageContentParts } from 'librechat-data-provider';
-import ActivityPhaseGroup, { PhaseLabel } from '../ActivityPhaseGroup';
+/** Registers the app's host, which the phase reads its settings from. */
+import '~/Providers/MessagePartsHostContext';
 
 jest.mock('~/hooks/Messages/useSmoothStreaming', () => ({
   __esModule: true,
@@ -40,13 +41,9 @@ const labelPart: Extract<TMessageContentParts, { type: ContentTypes.ACTIVITY_LAB
   pending: false,
 };
 
-/** The phase group's own cases live with it in `packages/chat`. These two are the app's: its
- *  re-export, and the markup the browser lane asks this file to save. */
+/** The phase group's own cases live with it in `packages/chat`. This one is the app's: the
+ *  markup, drawn under LibreChat's host, that the browser lane asks this file to save. */
 describe('ActivityPhaseGroup', () => {
-  test('preserves the package ticker export for existing tool group consumers', () => {
-    expect(PhaseLabel).toBe(PackagePhaseLabel);
-  });
-
   test('exports real phase consumers for the browser cascade checks', () => {
     const ticker = render(<PhaseLabel text={LABEL} animate live />);
     ticker.rerender(<PhaseLabel text={NEXT_LABEL} animate live />);

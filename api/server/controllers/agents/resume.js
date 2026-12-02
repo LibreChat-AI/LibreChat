@@ -43,6 +43,7 @@ const {
   isStopConfirmed,
   createMCPRuntimeRequestBody,
   getSafeErrorMetadata,
+  logGenerationResumeFailure,
   isAgentEventRetentionActive,
   resumeAgentEventActor,
   settleAgentEventActorHistoryTurn,
@@ -52,15 +53,17 @@ const {
   assertCodeExecutionApprovalBinding,
   collectReachableAgents,
   rejectChangedResumeProjectContext,
+  projectsAccessFor,
   PROJECT_CONTEXT_CHANGED_REASON,
   PROJECT_CONTEXT_CHANGED_RESPONSE,
   restoreExecutionContext,
+  restorePromptTimes,
   collectApprovedToolCalls,
   asksEveryUse,
   recoverTurnMessageReference,
   applyForcedRetention,
   applyForcedTemporaryRequest,
-  persistForcedTemporaryMetadata,
+  applyResumeRetention,
   announceReply,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
@@ -109,6 +112,7 @@ const {
   releaseScheduleResumeFence,
   isScheduleLive,
 } = require('~/server/services/Schedules');
+const settleResumedRun = require('~/server/services/Events/resumed');
 const {
   GENERATION_PROTOCOL_HEADER,
   negotiateNewGenerationProtocol,
@@ -362,6 +366,7 @@ async function persistRePauseProgress({
   const savedResponseMessage = await saveMessage(
     {
       userId,
+      messageHistoryRevision: meta.messageHistoryRevision,
       isTemporary: meta.isTemporary ?? req.body?.isTemporary,
       expiredAt:
         req._agentEventBindingRetention?.expiredAt ??
@@ -583,6 +588,7 @@ async function finalizeResumedTurn({
       {
         userId,
         isTemporary,
+        messageHistoryRevision: meta.messageHistoryRevision,
         expiredAt:
           req._agentEventBindingRetention?.expiredAt ??
           (meta.retentionExpiresAt ? new Date(meta.retentionExpiresAt) : undefined),
@@ -707,6 +713,10 @@ async function finalizeResumedTurn({
         }),
       });
     }
+    await settleResumedRun(req, job, {
+      conversationId,
+      ...completedOutcome({ preempted: preemptIncomplete, stepLimit: stepLimitReached, content }),
+    });
 
     const { pendingSteers, promotedSteers } = await promoteUnappliedSteers(req, {
       claim: terminalClaim,
@@ -1092,6 +1102,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   req.body.parentMessageId = job.metadata.userMessage?.parentMessageId ?? Constants.NO_PARENT;
   // Rebuild the same persistence/retention mode as the paused turn. The resume body
   // is not authoritative: tools inspect this field during client initialization.
+  req.observedHistory = { revision: job.metadata.messageHistoryRevision };
   req.body.isTemporary = job.metadata.isTemporary === true;
   applyForcedTemporaryRequest(req, job.metadata);
   const metaFiles = job.metadata.userMessage?.files;
@@ -1837,6 +1848,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           getConvo,
           getChatProject,
           getProjectFiles,
+          canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
+          projectsConfig: req.config?.projects,
           logger,
           finalizeJob: async (reason) =>
             (await GenerationJobManager.completeJob(streamId, reason, job.createdAt)) === true,
@@ -1933,19 +1946,15 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       );
       resumeAcknowledged = true;
 
-      req.turnStartedAt = job.createdAt;
+      restorePromptTimes(req, job);
 
-      await persistForcedTemporaryMetadata(
+      await applyResumeRetention(
         req,
-        { streamId, createdAt: job.createdAt },
-        GenerationJobManager,
-      );
-      await applyForcedRetention(
+        conversationId,
+        streamId,
+        job,
         { stampForcedRetention },
-        {
-          ctx: { userId: req.user.id, interfaceConfig: req.config?.interfaceConfig },
-          conversationId,
-        },
+        GenerationJobManager,
       );
       if (userSubmittedPaths.length > 0) {
         job.metadata.userSubmittedPaths = userSubmittedPaths;
@@ -1997,6 +2006,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       // the paused job's createdAt, used by the re-pause CAS pre-check + checkpoint prune to
       // avoid acting on a job a newer request has since replaced.
       client.jobCreatedAt = job.createdAt;
+      client.providerExecutionId = providerExecutionId;
       client.checkpointNamespace = checkpointNamespace;
       client.responseMessageId = job.metadata.responseMessageId;
       client.parentMessageId = job.metadata.userMessage?.messageId ?? Constants.NO_PARENT;
@@ -2024,6 +2034,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           // graph passes `messages: []`, so without these the model would lose their schemas.
           discoveredToolNames: job.metadata?.discoveredTools,
           authoredSkills: job.metadata?.authoredSkills,
+          // The branch's earlier skills (captured at pause), re-primed with the paused turn's.
+          invokedSkills: job.metadata?.invokedSkills,
           activityPhaseSnapshot: job.metadata?.activityPhaseSnapshot,
           compactionSemanticIndex: job.metadata?.compactionSemanticIndex,
         });
@@ -2210,7 +2222,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       });
     } catch (err) {
       await rejectPendingEventActorResume(err);
-      logger.error('[ResumeAgentController] Resume failed', getSafeErrorMetadata(err));
+      logGenerationResumeFailure(err, streamId);
       await releaseScheduleFence();
       if (pausePersistenceFailed) {
         // failPausePersistence already performed the exact requires_action ->
@@ -2302,6 +2314,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         sendGenerationJson(res, 500, { error: GENERIC_RESUME_ERROR }, generationProtocolVersion);
       }
     } finally {
+      // However the resumed turn ended, a triggered run that is not a schedule's is recorded
+      // as its generation was left: paused again, failed or stopped.
+      await settleResumedRun(req, job, {
+        conversationId,
+        checkpointNamespace: client?.checkpointNamespace,
+      });
       try {
         // Tear down the MCP request-context store seeded before the ACK (parity with
         // request.js's finishResumableRequest). No-op if it was never seeded.

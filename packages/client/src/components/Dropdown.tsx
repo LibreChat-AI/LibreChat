@@ -6,6 +6,7 @@ import * as Combobox from '@ariakit/react/combobox';
 import type { Option } from '~/common';
 import { useDialogDepth, usePopoverZIndex } from './OriginalDialog';
 import { fieldControl, fieldInvalid } from './Field';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledFillClasses } from '~/utils';
 import { focusOutlineRole } from './Focus';
 import './Dropdown.css';
@@ -124,6 +125,8 @@ const Dropdown: React.FC<DropdownProps> = ({
     value: selectedValue,
     setValue: handleChange,
   });
+  /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
+  useHeldEscape(selectProps);
 
   const getOptionObject = (val: string | undefined): Option | undefined => {
     if (val == null || val === '') {

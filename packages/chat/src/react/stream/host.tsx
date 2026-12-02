@@ -92,6 +92,13 @@ export interface StreamHost {
   ): ResumeQuery<{ activeJobIds: string[] }>;
   /** Restarts the active-job list's handover window after a run was seen live another way. */
   extendActiveJobsGrace(): void;
+  /**
+   * Whether the server may start a run in this conversation that no client asked for, as it
+   * does for a conversation that follows events. While it holds, the pane keeps asking for the
+   * conversation's status, so such a run is attached to while it streams and drawn from history
+   * when it ended between two reads. A host without one expects none.
+   */
+  useExpectedRuns?(conversationId: string): boolean;
   /** A conversation's generation status, read only while `enabled`. */
   useStreamStatus(
     conversationId: string | undefined,

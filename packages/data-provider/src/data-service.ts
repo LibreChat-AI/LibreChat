@@ -1,6 +1,23 @@
 import { isAxiosError } from 'axios';
 import type { AxiosResponse } from 'axios';
 import type {
+  ConnectionInstallRequest,
+  ConnectionBindRequest,
+  ConnectionMarkRequest,
+  ConnectionRemoved,
+  ConnectionInstall,
+  AdminConnections,
+  ConnectionChoicesResponse,
+  EventSetupAccess,
+  AdminConnection,
+  ConnectionUsage,
+  EventSourceCreateRequest,
+  ConnectionTokenRequest,
+  EventSourceSecret,
+  EventSources,
+  EventSource,
+} from './types/connections';
+import type {
   AgentChannel,
   ActivateAgentChannel,
   SlackChannelManifest,
@@ -17,26 +34,21 @@ import type {
   SetSlackWorkspaceRoute,
 } from './types/channels';
 import type {
-  ConnectionBindRequest,
-  ConnectionMarkRequest,
-  ConnectionRemoved,
-  ConnectionInstall,
-  AdminConnections,
-  ConnectionChoicesResponse,
-  AdminConnection,
-} from './types/connections';
+  SubscriptionCreateInput,
+  SubscriptionUpdateInput,
+  SubscriptionsResponse,
+  SubscriptionRunsResponse,
+  SubscriptionTestRequest,
+  SubscriptionTestResult,
+  EventActivityPage,
+  Subscription,
+} from './types/subscriptions';
 import type {
   ResponseReviewView,
   ResponseCancelReceipt,
   ResponseReviewDecision,
   ResponseReviewDecisionReceipt,
 } from './types/responseReview';
-import type {
-  SubscriptionCreateInput,
-  SubscriptionUpdateInput,
-  SubscriptionsResponse,
-  Subscription,
-} from './types/subscriptions';
 import type {
   TTracePage,
   TTracePageParams,
@@ -58,6 +70,7 @@ import type {
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
+import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
 import type * as tl from './types/tools';
 import type * as t from './types';
@@ -616,6 +629,10 @@ export function getSearchEnabled(): Promise<boolean> {
 
 export function getUser(): Promise<t.TUser> {
   return request.get(endpoints.user());
+}
+
+export function updateDisplayName(name: string): Promise<{ name: string }> {
+  return request.patch(endpoints.userName(), { name });
 }
 
 export function updateUserPreferences(
@@ -1409,6 +1426,22 @@ export function getConversationById(
   return request.get(endpoints.conversationById(id), signal ? { signal } : undefined);
 }
 
+/**
+ * The conversation, or `null` when there is nothing to show for it yet, such as a chat whose
+ * run started before its record was written. Answered 204 by the server rather than 404, so
+ * asking about such a chat logs no failed resource load in the browser.
+ */
+export async function getConversationIfFound(
+  id: string,
+  signal?: AbortSignal,
+): Promise<s.TConversationDetail | null> {
+  const data: s.TConversationDetail | '' | null = await request.get(
+    endpoints.conversationIfFound(id),
+    signal ? { signal } : undefined,
+  );
+  return data != null && typeof data === 'object' ? data : null;
+}
+
 export function updateConversation(
   payload: t.TUpdateConversationRequest,
 ): Promise<t.TUpdateConversationResponse> {
@@ -1541,6 +1574,18 @@ export const branchMessage = async (
 ): Promise<m.TBranchMessageResponse> => {
   return request.post(withToolCallPreviews(endpoints.messagesBranch()), payload);
 };
+
+export function deleteMessage(payload: {
+  conversationId: string;
+  messageId: string;
+}): Promise<void> {
+  return request.delete(
+    endpoints.messages({
+      conversationId: encodeURIComponent(payload.conversationId),
+      messageId: encodeURIComponent(payload.messageId),
+    }),
+  );
+}
 
 export interface OwnerMessageText {
   canonicalText: string;
@@ -1805,26 +1850,49 @@ export function getSchedules(): Promise<sch.TSchedulesResponse> {
   return request.get(endpoints.schedules());
 }
 
+/** One page of the caller's runs across their schedules, newest first. */
+export function getScheduleRunHistory(
+  params: { before?: string; limit?: number } = {},
+): Promise<sch.TScheduleRunHistory> {
+  return request.get(endpoints.scheduleRuns(params));
+}
+
+export function queueLiveCompaction(payload: {
+  conversationId: string;
+  generationCreatedAt: number;
+}): Promise<{ queued: true }> {
+  return request.post(endpoints.liveCompaction(), payload);
+}
+
 export async function enqueueAgentQueuedTurn(
   payload: qt.TEnqueueAgentQueuedTurnRequest,
 ): Promise<qt.TEnqueueAgentQueuedTurnResponse> {
-  if (payload.codeApprovalMode == null) {
+  if (payload.codeApprovalMode == null && payload.reasoningOverride == null) {
     return request.post(endpoints.agentQueuedTurns(), payload);
   }
+  const version = payload.reasoningOverride == null ? 2 : 3;
   const unsupported = () =>
-    Object.assign(new Error('Queued approval snapshots require protocol v2'), {
+    Object.assign(new Error(`Queued turn snapshots require protocol v${version}`), {
       response: { status: 409, data: { code: 'QUEUED_TURN_PROTOCOL_REQUIRED' } },
     });
   try {
     // The versioned URL is the capability gate. Do not preflight with a list:
     // retries must reach receipt lookup even when mutable access has changed.
-    return await request.post(endpoints.agentQueuedTurns(2), payload);
+    return await request.post(endpoints.agentQueuedTurns(version), payload);
   } catch (error) {
     const response = (error as { response?: { status?: number; data?: { code?: unknown } } })
       ?.response;
     const status = response?.status;
-    // Structured origin responses (notably priority fallback) are authoritative.
-    if ((status === 404 || status === 501) && typeof response?.data?.code !== 'string') {
+    // The local drain can replay reasoning, but cannot replay a captured approval mode.
+    const code = response?.data?.code;
+    const missingRoute = (status === 404 || status === 501) && typeof code !== 'string';
+    const unsupportedQueue =
+      status === 501 &&
+      (code === 'QUEUED_TURNS_UNSUPPORTED' || code === 'QUEUED_TURN_PRIORITY_UNSUPPORTED');
+    if (
+      payload.codeApprovalMode != null &&
+      (missingRoute || (payload.reasoningOverride != null && unsupportedQueue))
+    ) {
       throw unsupported();
     }
     throw error;
@@ -2442,6 +2510,107 @@ export function updateAgentEventSubscription(
 }
 export function deleteAgentEventSubscription(id: string): Promise<void> {
   return request.delete(endpoints.agentEventSubscription(id));
+}
+export function getAgentEventWatches(conversationId: string): Promise<WatchesResponse> {
+  return request.get(endpoints.agentEventWatches(conversationId));
+}
+export function deleteAgentEventWatch(id: string): Promise<void> {
+  return request.delete(endpoints.agentEventWatch(id));
+}
+export function getAgentEventSubscriptionRuns(
+  id: string,
+  limit?: number,
+): Promise<SubscriptionRunsResponse> {
+  return request.get(endpoints.agentEventSubscriptionRuns(id, limit));
+}
+/** What the subscription's latest events did, the latest first; `before` pages further back. */
+export function getAgentEventSubscriptionActivity(
+  id: string,
+  before?: string,
+): Promise<EventActivityPage> {
+  return request.get(endpoints.agentEventSubscriptionActivity(id, before));
+}
+/** What the latest events did across every subscription the caller owns; `before` pages back. */
+export function getAgentEventActivity(before?: string): Promise<EventActivityPage> {
+  return request.get(endpoints.agentEventActivity(before));
+}
+/** What the latest events did across the tenant's subscriptions, for whoever manages events. */
+export function getAgentEventSetupActivity(before?: string): Promise<EventActivityPage> {
+  return request.get(endpoints.agentEventSetupActivity(before));
+}
+/** Runs a sample of one event type through the subscription's rules; nothing is started. */
+export function testAgentEventSubscription(
+  id: string,
+  body: SubscriptionTestRequest,
+): Promise<SubscriptionTestResult> {
+  return request.post(endpoints.agentEventSubscriptionTest(id), body);
+}
+/** The caller's event grants: what the setup surfaces may show them. */
+export function getAgentEventSetupAccess(): Promise<EventSetupAccess> {
+  return request.get(endpoints.agentEventSetupAccess());
+}
+export function getAgentEventSetupConnections(): Promise<AdminConnections> {
+  return request.get(endpoints.agentEventSetupConnections());
+}
+export function startAgentEventInstall(
+  payload: ConnectionInstallRequest = {},
+): Promise<ConnectionInstall> {
+  return request.post(endpoints.agentEventSetupInstall(), payload);
+}
+export function bindAgentEventConnection(payload: ConnectionBindRequest): Promise<AdminConnection> {
+  return request.post(endpoints.agentEventSetupConnections(), payload);
+}
+export function markAgentEventConnection(
+  id: string,
+  payload: ConnectionMarkRequest,
+): Promise<AdminConnection> {
+  return request.patch(endpoints.agentEventSetupConnection(id), payload);
+}
+export function removeAgentEventConnection(id: string): Promise<ConnectionRemoved> {
+  return request.delete(endpoints.agentEventSetupConnection(id));
+}
+export function getAgentEventConnectionUsage(id: string): Promise<ConnectionUsage> {
+  return request.get(endpoints.agentEventSetupUsage(id));
+}
+/** Adds a GitHub token connection owned by the caller. The token is never returned. */
+export function createAgentEventTokenConnection(
+  payload: ConnectionTokenRequest,
+): Promise<AdminConnection> {
+  return request.post(endpoints.agentEventSetupTokens(), payload);
+}
+/** Removes a GitHub token connection the caller may delete, with the webhooks it made. */
+export function removeAgentEventTokenConnection(id: string): Promise<ConnectionRemoved> {
+  return request.delete(endpoints.agentEventSetupToken(id));
+}
+/** The tenant's webhook sources. None of them carries a secret. */
+export function getAgentEventSources(): Promise<EventSources> {
+  return request.get(endpoints.agentEventSetupSources());
+}
+/** Adds a webhook source; the answer holds its secret, the one time it is shown. */
+export function createAgentEventSource(
+  payload: EventSourceCreateRequest,
+): Promise<EventSourceSecret> {
+  return request.post(endpoints.agentEventSetupSources(), payload);
+}
+/** Gives a source a second secret; the answer holds it, the one time it is shown. */
+export function rotateAgentEventSource(id: string): Promise<EventSourceSecret> {
+  return request.post(endpoints.agentEventSetupSourceRotate(id));
+}
+export function retireAgentEventSource(id: string): Promise<EventSource> {
+  return request.post(endpoints.agentEventSetupSourceRetire(id));
+}
+export function removeAgentEventSource(id: string): Promise<ConnectionRemoved> {
+  return request.delete(endpoints.agentEventSetupSource(id));
+}
+/** The tenant's dead letters as whoever holds `read:events` sees them, outside the admin API. */
+export function getAgentEventDeadLetters(params?: DeadLetterParams): Promise<DeadLetterPage> {
+  return request.get(endpoints.agentEventDeadLetters(params));
+}
+export function requeueAgentEventDeadLetter(id: string): Promise<DeadLetterRequeued> {
+  return request.post(endpoints.agentEventDeadLetterRequeue(id));
+}
+export function dismissAgentEventDeadLetter(id: string): Promise<DeadLetterDismissed> {
+  return request.delete(endpoints.agentEventDeadLetter(id));
 }
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));

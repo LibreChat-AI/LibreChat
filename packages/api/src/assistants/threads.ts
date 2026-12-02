@@ -3,8 +3,8 @@ import { randomUUID } from 'crypto';
 import { logger, escapeRegExp } from '@librechat/data-schemas';
 import { isUUID, Constants, ContentTypes, AnnotationTypes } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import { isAnnounceableReply } from '~/conversations/announce';
 import { settleAll, settleStarted } from '~/utils/promises';
-import { announceReply } from '~/conversations/announce';
 
 /** A content part of a thread message, as the provider returns it. */
 export interface ThreadContentPart {
@@ -95,9 +95,10 @@ export interface ThreadSyncDeps {
   saveConvo: (
     ctx: ThreadWriteContext,
     update: { conversationId: string; file_ids: string[] },
-    options: { context: string },
+    options: { context: string; stampReply?: boolean; replyMessageId?: string },
   ) => Promise<Record<string, unknown> | null | undefined>;
-  stampConvoLastResponse: (
+  /** @deprecated Thread recovery now stamps through saveConvo. */
+  stampConvoLastResponse?: (
     user: string,
     conversationId: string,
     messageId: string,
@@ -333,37 +334,25 @@ export async function syncMessages(
 
   const recordedAssistantReplies = await Promise.all(assistantRecordPromises);
 
-  const savedConvo = await deps.saveConvo(
-    ctx,
-    { conversationId, file_ids: attached_file_ids },
-    { context: 'packages/api/src/assistants/threads.ts #syncMessages' },
-  );
-  if (savedConvo != null) {
-    openai.req.resolvedConversation = savedConvo as ThreadRequest['resolvedConversation'];
-  }
-
-  /* Every caller that reaches here recovers assistant output the normal save path never wrote:
-     a cancelled run, or one that errored after the model had already produced content. The
-     `saveConvo` above carries no reply stamp, so without this the recovered reply would never
-     raise its unseen indicator. Only a write that actually persisted counts, and it is
-     best-effort, since those messages are already durable.
-     A run cancelled before any output still persists the synthetic row `checkMessageGaps`
-     built, and the error handlers add their visible content to the returned object rather
-     than to that row: stamping it would raise a dot for a message that renders nothing, and
-     acknowledgement requires the stamped reply to be on screen. */
   let persistedAssistantReply: Record<string, unknown> | undefined;
   for (let i = recordedAssistantReplies.length - 1; i >= 0 && !persistedAssistantReply; i--) {
     persistedAssistantReply = recordedAssistantReplies[i] ?? undefined;
   }
-  await announceReply(
-    { stampConvoLastResponse: deps.stampConvoLastResponse },
+  const messageId = persistedAssistantReply?.messageId;
+  const announceable =
+    typeof messageId === 'string' &&
+    isAnnounceableReply({ ...persistedAssistantReply, messageId, isTemporary: ctx.isTemporary });
+  const savedConvo = await deps.saveConvo(
+    ctx,
+    { conversationId, file_ids: attached_file_ids },
     {
-      userId: openai.req.user.id,
-      conversationId,
-      reply: { ...persistedAssistantReply, isTemporary: ctx.isTemporary },
-      context: 'syncMessages',
+      context: 'packages/api/src/assistants/threads.ts #syncMessages',
+      ...(announceable ? { stampReply: true, replyMessageId: messageId } : {}),
     },
   );
+  if (savedConvo != null) {
+    openai.req.resolvedConversation = savedConvo as ThreadRequest['resolvedConversation'];
+  }
 
   return result;
 }

@@ -154,6 +154,57 @@ describe('useReplyWatcher', () => {
     },
   );
 
+  it('delivers later rows while the open history is pending @scenario:away-batch', async () => {
+    const other = { conversationId: 'other', lastResponseAt: RESPONDED_AT };
+    mockListConversations.mockResolvedValue({
+      conversations: [{ conversationId: CONVO_ID, lastResponseAt: RESPONDED_AT }, other],
+      nextCursor: null,
+    });
+    const { queryClient, cachedConvo, result } = setup({ notifications: true });
+    const rows = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(listKey)!;
+    const first = rows.pages[0].conversations[0];
+    queryClient.setQueryData(listKey, {
+      ...rows,
+      pages: [{ ...rows.pages[0], conversations: [first, { ...first, conversationId: 'other' }] }],
+    });
+    let finish!: () => void;
+    const observer = new QueryObserver(queryClient, {
+      queryKey: [QueryKeys.messages, CONVO_ID],
+      initialData: [],
+      staleTime: Infinity,
+      queryFn: () => new Promise<never[]>((resolve) => (finish = () => resolve([]))),
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await act(async () => {
+        jest.advanceTimersByTime(30_000);
+      });
+      expect(cachedConvo()?.lastResponseAt).toBeUndefined();
+      expect(result.current?.unseen).toContainEqual(expect.objectContaining(other));
+      await act(async () => finish());
+      expect(cachedConvo()?.lastResponseAt).toBe(RESPONDED_AT);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('uses one discovery page for point-only and uncached replies in the same poll', async () => {
+    const conversations = ['point-only', 'uncached'].map((conversationId) => ({
+      conversationId,
+      lastResponseAt: RESPONDED_AT,
+    }));
+    mockListConversations.mockResolvedValue({ conversations, nextCursor: null });
+    const { queryClient, result } = setup({ badge: true });
+    queryClient.setQueryData([QueryKeys.conversation, 'point-only'], conversations[0]);
+    await act(async () => {
+      jest.advanceTimersByTime(30_000);
+    });
+    expect(mockListConversations).toHaveBeenCalledTimes(2);
+    expect(result.current?.unseen).toEqual(
+      expect.arrayContaining(conversations.map((convo) => expect.objectContaining(convo))),
+    );
+  });
+
   it('pulls the reply timestamp in when a tracked job stops running', async () => {
     mockGetConversationById.mockResolvedValue({
       conversationId: CONVO_ID,

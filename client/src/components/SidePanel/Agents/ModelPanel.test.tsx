@@ -3,11 +3,12 @@
  */
 import React from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
-import { fireEvent, render, waitFor } from '@testing-library/react';
-import { Providers, EModelEndpoint, agentParamSettings } from 'librechat-data-provider';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { EModelEndpoint, agentParamSettings } from 'librechat-data-provider';
 import type { TStartupConfig } from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import ModelPanel from './ModelPanel';
 
 const mockWebSearchAllowed = jest.fn(() => true);
@@ -43,46 +44,34 @@ jest.mock('@librechat/client', () => ({
   HoverCardTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   HoverCardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   CircleHelpIcon: () => null,
-  Button: ({ children, onClick, type }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
-    <button type={type} onClick={onClick}>
+  Button: ({
+    children,
+    onClick,
+    type,
+    'aria-label': ariaLabel,
+  }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <button type={type} onClick={onClick} aria-label={ariaLabel}>
       {children}
     </button>
   ),
-  ControlCombobox: ({
-    ariaLabel,
-    disabled,
-    items,
-    selectId,
-    selectedValue,
-    selectPlaceholder,
-    setValue,
-  }: {
-    ariaLabel: string;
-    disabled?: boolean;
-    items: Array<{ label: string; value: string }>;
-    selectId?: string;
-    selectedValue: string;
-    selectPlaceholder?: string;
-    setValue: (value: string) => void;
-  }) => (
-    <div>
-      <button id={selectId} type="button" disabled={disabled} aria-label={ariaLabel}>
-        {selectedValue || selectPlaceholder}
-      </button>
-      <span data-testid={`${ariaLabel}-selected`}>{selectedValue}</span>
-      <span data-testid={`${ariaLabel}-placeholder`}>{selectPlaceholder}</span>
-      {items.map((item) => (
-        <button
-          key={item.value}
-          type="button"
-          disabled={disabled}
-          data-testid={`${ariaLabel}-${item.value}`}
-          onClick={() => setValue(item.value)}
-        >
-          {item.label}
-        </button>
-      ))}
-    </div>
+}));
+
+/** The packed layout has its own suite; here it only has to be what a full page draws. */
+jest.mock('~/components/SidePanel/Parameters/Packed', () => ({
+  __esModule: true,
+  default: ({ sections }: { sections: Array<{ id: string }> }) => (
+    <div data-testid="parameters-packed">{sections.map((section) => section.id).join(',')}</div>
+  ),
+}));
+
+/** The chat's selector, driven by the form. Its own behavior has its own suite; here it
+ *  only has to be the one control this page offers for the provider and the model. */
+jest.mock('./ModelSelect', () => ({
+  __esModule: true,
+  default: ({ providers }: { providers: Array<{ value: string }> }) => (
+    <button type="button" id="provider" data-testid="model-select">
+      {providers.map((provider) => provider.value).join(',')}
+    </button>
   ),
 }));
 
@@ -128,19 +117,22 @@ function TestForm({
   defaultModelParameters = {},
   defaultProvider = '',
   formRef,
-  models,
   modelsError = false,
   modelsReady,
   providers = [{ label: 'Custom', value: 'custom' }],
+  setActivePanel = jest.fn(),
 }: {
   defaultModel?: string;
   defaultModelParameters?: Partial<AgentForm['model_parameters']>;
   defaultProvider?: string;
   formRef?: React.MutableRefObject<UseFormReturn<AgentForm> | null>;
+  /** The catalogue belongs to the selector in the form now; this view only learns whether
+   *  it is ready. Kept in the fixture so each case still states what it assumes. */
   models: Record<string, string[]>;
   modelsError?: boolean;
   modelsReady: boolean;
   providers?: Array<{ label: string; value: string }>;
+  setActivePanel?: jest.Mock;
 }) {
   const methods = useForm<AgentForm>({
     defaultValues: {
@@ -158,10 +150,9 @@ function TestForm({
     <FormProvider {...methods}>
       <ModelPanel
         providers={providers}
-        models={models}
         modelsError={modelsError}
         modelsReady={modelsReady}
-        setActivePanel={jest.fn()}
+        setActivePanel={setActivePanel}
       />
     </FormProvider>
   );
@@ -250,180 +241,119 @@ describe('ModelPanel', () => {
     expect(formRef.current?.getValues('text_only')).toBe(false);
   });
 
-  it('keeps provider choice available while disabling models until their catalogue is ready', () => {
-    const { getByTestId } = render(
-      <TestForm
-        defaultProvider="custom"
-        models={{ custom: ['custom-model'] }}
-        modelsReady={false}
-      />,
-    );
-
-    expect(getByTestId('com_ui_provider-custom')).toBeEnabled();
-    expect(getByTestId('com_ui_model-custom-model')).toBeDisabled();
-  });
-
-  it.each([false, true])(
-    'switches to a healthy provider while selected catalog error is %s',
-    (failed) => {
-      const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
-      const props = {
-        defaultProvider: 'unavailable',
-        defaultModel: 'retained-model',
-        formRef,
-        providers: [
-          { label: 'Unavailable', value: 'unavailable' },
-          { label: 'Healthy', value: 'healthy' },
-        ],
-        models: { healthy: ['healthy-model'] },
-      };
-      const { getByTestId, getByRole, rerender } = render(
-        <TestForm {...props} modelsReady={false} modelsError={failed} />,
-      );
-      expect(getByRole('button', { name: 'com_ui_model' })).toBeDisabled();
-      expect(getByTestId('com_ui_provider-healthy')).toBeEnabled();
-      fireEvent.click(getByTestId('com_ui_provider-healthy'));
-      expect(formRef.current?.getValues('provider')).toBe('healthy');
-      expect(formRef.current?.getValues('model')).toBe('healthy-model');
-      rerender(<TestForm {...props} modelsReady={true} modelsError={false} />);
-      expect(getByTestId('com_ui_model-healthy-model')).toBeEnabled();
-      expect(localStorage.getItem('lastAgentProvider')).toBe('healthy');
-      expect(localStorage.getItem('lastAgentModel')).toBe('healthy-model');
-    },
-  );
-
-  it('selects and saves the first model when the provider changes', () => {
-    const providers = [
-      { label: 'Original', value: 'original' },
-      { label: 'Alternate', value: 'alternate' },
-    ];
-    const { getByTestId } = render(
-      <TestForm
-        defaultProvider="original"
-        defaultModel="original-model"
-        models={{ original: ['original-model'], alternate: ['alternate-model'] }}
-        modelsReady={true}
-        providers={providers}
-      />,
-    );
-
-    fireEvent.click(getByTestId('com_ui_provider-alternate'));
-
-    expect(getByTestId('com_ui_model-selected')).toHaveTextContent('alternate-model');
-    expect(localStorage.getItem('lastAgentProvider')).toBe('alternate');
-    expect(localStorage.getItem('lastAgentModel')).toBe('alternate-model');
-  });
-
-  it('selects the Google catalog for a Vertex AI provider', () => {
-    const providers = [
-      { label: 'Original', value: 'original' },
-      { label: 'Vertex AI', value: Providers.VERTEXAI },
-    ];
-    const { getByTestId } = render(
-      <TestForm
-        defaultProvider="original"
-        defaultModel="original-model"
-        models={{ original: ['original-model'], google: ['gemini-3.7-flash'] }}
-        modelsReady={true}
-        providers={providers}
-      />,
-    );
-
-    fireEvent.click(getByTestId(`com_ui_provider-${Providers.VERTEXAI}`));
-
-    expect(getByTestId('com_ui_model-selected')).toHaveTextContent('gemini-3.7-flash');
-    expect(localStorage.getItem('lastAgentProvider')).toBe(Providers.VERTEXAI);
-    expect(localStorage.getItem('lastAgentModel')).toBe('gemini-3.7-flash');
-  });
-
-  it('selects an exact Vertex AI catalog when configured', () => {
-    const providers = [
-      { label: 'Original', value: 'original' },
-      { label: 'Vertex AI', value: Providers.VERTEXAI },
-    ];
-    const { getByTestId } = render(
-      <TestForm
-        defaultProvider="original"
-        defaultModel="original-model"
-        models={{
-          original: ['original-model'],
-          google: ['gemini-3.7-flash'],
-          [Providers.VERTEXAI]: ['custom-vertex-model'],
-        }}
-        modelsReady={true}
-        providers={providers}
-      />,
-    );
-
-    fireEvent.click(getByTestId(`com_ui_provider-${Providers.VERTEXAI}`));
-
-    expect(getByTestId('com_ui_model-selected')).toHaveTextContent('custom-vertex-model');
-    expect(localStorage.getItem('lastAgentProvider')).toBe(Providers.VERTEXAI);
-    expect(localStorage.getItem('lastAgentModel')).toBe('custom-vertex-model');
-  });
-
-  it('preserves the model when the current provider is selected again', () => {
-    const { getByTestId } = render(
-      <TestForm
-        defaultProvider="custom"
-        defaultModel="second-model"
-        models={{ custom: ['first-model', 'second-model'] }}
-        modelsReady={true}
-      />,
-    );
-
-    fireEvent.click(getByTestId('com_ui_provider-custom'));
-
-    expect(getByTestId('com_ui_model-selected')).toHaveTextContent('second-model');
-  });
-
-  it('saves an explicitly selected model', () => {
-    const { getByTestId } = render(
-      <TestForm
-        defaultProvider="custom"
-        defaultModel="first-model"
-        models={{ custom: ['first-model', 'second-model'] }}
-        modelsReady={true}
-      />,
-    );
-
-    fireEvent.click(getByTestId('com_ui_model-second-model'));
-
-    expect(localStorage.getItem('lastAgentProvider')).toBe('custom');
-    expect(localStorage.getItem('lastAgentModel')).toBe('second-model');
-  });
-
-  it('announces the pending catalogue instead of inviting a selection', () => {
-    const { getByTestId } = render(
+  it('marks the view busy while the catalogue is still loading', () => {
+    const { container } = render(
       <TestForm defaultProvider="custom" models={{}} modelsReady={false} />,
     );
 
-    expect(getByTestId('com_ui_model-placeholder')).toHaveTextContent('com_ui_loading');
+    expect(container.firstChild).toHaveAttribute('aria-busy', 'true');
   });
 
-  it('offers no models and explains the failure when the catalogue cannot be loaded', () => {
-    const { getByRole, getByTestId, queryByTestId } = render(
+  it('explains the failure when the catalogue cannot be loaded', () => {
+    const { getByRole, container } = render(
       <TestForm defaultProvider="custom" models={{}} modelsError={true} modelsReady={true} />,
     );
 
     expect(getByRole('alert')).toHaveTextContent('com_error_models_not_loaded');
-    expect(queryByTestId('com_ui_model-placeholder')).toHaveTextContent('com_agents_select_model');
-    expect(getByTestId('com_ui_provider-custom')).toBeEnabled();
+    expect(container.firstChild).toHaveAttribute('aria-busy', 'false');
   });
 
-  it('labels the provider and model controls', () => {
-    const { container } = render(
+  it('offers one selector for the provider and model in place of the two dropdowns', () => {
+    const { container, getByTestId, queryByTestId } = render(
       <TestForm
         defaultProvider="custom"
+        defaultModel="custom-model"
         models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+        providers={[
+          { label: 'Custom', value: 'custom' },
+          { label: 'Other', value: 'other' },
+        ]}
+      />,
+    );
+
+    expect(getByTestId('model-select')).toHaveTextContent('custom,other');
+    expect(container.querySelector('label[for="provider"]')).not.toBeNull();
+    expect(container.querySelector('#model')).toBeNull();
+    expect(container.querySelectorAll('label:not([for="agent-text-only"])')).toHaveLength(1);
+    expect(queryByTestId('parameters-model')).toBeNull();
+  });
+
+  it('shows the parameters alone on a full page, naming the model as context', () => {
+    const { getByRole, getByTestId, queryByTestId } = render(
+      <WorkspaceContext.Provider value={true}>
+        <TestForm
+          defaultProvider="custom"
+          defaultModel="custom-model"
+          models={{ custom: ['custom-model'] }}
+          modelsReady={true}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(getByRole('heading', { name: 'com_ui_model_parameters' })).toBeInTheDocument();
+    expect(getByTestId('parameters-model')).toHaveTextContent('custom-model');
+    expect(queryByTestId('model-select')).toBeNull();
+  });
+
+  /** A dialog over a wide page has room a panel does not, so it packs the sections and
+   *  moves the two ways out of it into the title line. */
+  it('packs the parameters on a full page, with Reset and Close in the title line', () => {
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const setActivePanel = jest.fn();
+    const { container, getByRole, getByTestId } = render(
+      <WorkspaceContext.Provider value={true}>
+        <TestForm
+          defaultProvider={EModelEndpoint.openAI}
+          defaultModel="gpt-4o"
+          defaultModelParameters={{ temperature: 0.5 }}
+          formRef={formRef}
+          models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+          modelsReady={true}
+          setActivePanel={setActivePanel}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(getByTestId('parameters-packed')).toHaveTextContent('sampling');
+    expect(container.querySelector('section')).toBeNull();
+    const header = container.querySelector('header') as HTMLElement;
+    const reset = getByRole('button', { name: /com_ui_reset_var/ });
+    expect(header).toContainElement(reset);
+    expect(reset).toHaveTextContent('com_ui_reset');
+
+    fireEvent.click(reset);
+    expect(formRef.current?.getValues('model_parameters')).toEqual({});
+    /* A parameter change alone is an edit: leaving asks first and a chat saves it first. */
+    expect(formRef.current?.getFieldState('model_parameters').isDirty).toBe(true);
+
+    fireEvent.click(getByRole('button', { name: 'com_ui_close' }));
+    expect(setActivePanel).toHaveBeenCalledWith('builder');
+  });
+
+  it('keeps the panel layout and its Reset under the parameters in the side panel', () => {
+    const { container, getByRole, queryByTestId } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
         modelsReady={true}
       />,
     );
 
-    expect(container.querySelector('label[for="provider"]')).not.toBeNull();
-    expect(container.querySelector('label[for="model"]')).not.toBeNull();
-    expect(container.querySelector('#provider')).not.toBeNull();
-    expect(container.querySelector('#model')).not.toBeNull();
+    expect(queryByTestId('parameters-packed')).toBeNull();
+    expect(container.querySelector('section')).not.toBeNull();
+    const reset = getByRole('button', { name: /com_ui_reset_var/ });
+    expect(container.querySelector('header')).not.toContainElement(reset);
+  });
+
+  it('asks for a model on a full page when none has been chosen yet', () => {
+    const { getByTestId } = render(
+      <WorkspaceContext.Provider value={true}>
+        <TestForm models={{}} modelsReady={true} />
+      </WorkspaceContext.Provider>,
+    );
+    expect(getByTestId('parameters-model')).toHaveTextContent('com_ui_select_model');
   });
 
   it.each([
@@ -450,12 +380,12 @@ describe('ModelPanel', () => {
           modelsReady={true}
         />
       );
-      const { getByTestId, unmount } = render(renderForm(previousModel));
-      fireEvent.click(getByTestId(`com_ui_model-${previousModel}-5`));
+      const { unmount } = render(renderForm(previousModel));
+      act(() => formRef.current?.setValue('model', `${previousModel}-5`));
       expect(formRef.current?.getValues('model_parameters')).toEqual(saved);
-      fireEvent.click(getByTestId(`com_ui_model-${previousModel}`));
+      act(() => formRef.current?.setValue('model', previousModel));
       expect(formRef.current?.getValues('model_parameters')).toEqual(saved);
-      fireEvent.click(getByTestId(`com_ui_model-${previousModel}-5`));
+      act(() => formRef.current?.setValue('model', `${previousModel}-5`));
       const restored = JSON.parse(JSON.stringify(formRef.current?.getValues('model_parameters')));
       unmount();
       render(renderForm(`${previousModel}-5`, restored));
@@ -483,6 +413,8 @@ describe('ModelPanel', () => {
 
     fireEvent.click(reset);
     expect(formRef.current?.getValues('model_parameters')).toEqual({});
+    /* A parameter change alone is an edit: leaving asks first and a chat saves it first. */
+    expect(formRef.current?.getFieldState('model_parameters').isDirty).toBe(true);
     expect(icon()).toHaveClass('animate-reset-spin');
     expect(icon()).not.toBe(first);
 

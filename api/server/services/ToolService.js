@@ -26,6 +26,7 @@ const {
   getCodeFileLocation,
   getMissingCustomUserVars,
   buildWebSearchDynamicContext,
+  getPromptTime,
   getCodeApiAuthHeaders,
   getReplayablePendingMCPOAuthStart,
   getReplayablePendingMCPOAuthStarts,
@@ -54,6 +55,7 @@ const {
   createLaneGitRecorder,
   resolvePullRequestRecording,
   createAttachedWorkspaceBashTool,
+  resolveBashWorkspaceCapabilities,
   createRepositoryInstructionSource,
   createRepositoryInstructionLoader,
   resolveAttachedWorkspaceCommandTimeoutMax,
@@ -701,7 +703,6 @@ async function processRequiredActions(client, requiredActions) {
       const { action, requestBuilder, encrypted } = entry;
 
       // We've already decrypted the metadata, so we can pass it directly
-      const _allowedDomains = appConfig?.actions?.allowedDomains;
       const _allowedAddresses = appConfig?.actions?.allowedAddresses;
       tool = await createActionTool({
         userId: client.req.user.id,
@@ -710,8 +711,9 @@ async function processRequiredActions(client, requiredActions) {
         requestBuilder,
         // Note: intentionally not passing zodSchema, name, and description for assistants API
         encrypted, // Pass the encrypted values for OAuth flow
-        useSSRFProtection: !Array.isArray(_allowedDomains) || _allowedDomains.length === 0,
+        useSSRFProtection: true,
         allowedAddresses: _allowedAddresses,
+        maxResponseBytes: appConfig?.actions?.maxResponseBytes,
         timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
       });
       if (!tool) {
@@ -1499,7 +1501,9 @@ async function loadToolDefinitionsWrapper({
 
   if (hasWebSearch) {
     toolContextMap[Tools.web_search] = buildWebSearchContext();
-    dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(req.turnStartedAt);
+    dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(
+      getPromptTime(req.config, req),
+    );
   }
 
   /**
@@ -2046,7 +2050,6 @@ async function loadAgentTools({
     }
 
     const { action, encrypted, zodSchema, requestBuilder, functionSignature } = entry;
-    const _allowedDomains = appConfig?.actions?.allowedDomains;
     const _allowedAddresses = appConfig?.actions?.allowedAddresses;
     const tool = await createActionTool({
       userId: req.user.id,
@@ -2060,8 +2063,9 @@ async function loadAgentTools({
       streamId,
       jobCreatedAt,
       unattended,
-      useSSRFProtection: !Array.isArray(_allowedDomains) || _allowedDomains.length === 0,
+      useSSRFProtection: true,
       allowedAddresses: _allowedAddresses,
+      maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
 
@@ -2326,12 +2330,12 @@ async function loadToolsForExecution({
     }
   }
 
+  const bash = resolveBashWorkspaceCapabilities(codeExecutionContext);
   const isBashTool =
     isBashToolRequested &&
     codeExecutionEnabled &&
     toolRegistry?.has(AgentConstants.BASH_TOOL) === true &&
-    (codeExecutionContext.environmentType !== 'attached' ||
-      codeExecutionContext.codeWorkspace?.operations.includes('execute_command') === true);
+    bash.available;
   if (isBashToolRequested && !isBashTool) {
     logger.warn(
       `[loadToolsForExecution] Skipping unregistered or unauthorized ${AgentConstants.BASH_TOOL}. ` +
@@ -2351,6 +2355,8 @@ async function loadToolsForExecution({
               authHeaders,
               baseUrl: codeExecutionContext.baseUrl,
               workspaceId: codeExecutionContext.codeWorkspace.workspaceId,
+              defaultCanExecute: bash.defaultCanExecute,
+              additionalWorkspaces: codeExecutionContext.additionalCodeWorkspaces,
               workspaceInstanceId: codeExecutionContext.codeWorkspace.workspaceInstanceId,
               onLaneGit: await createLaneGitRecorder({
                 ...resolvePullRequestRecording(
@@ -2670,8 +2676,9 @@ async function loadActionToolsForExecution({
       requestBuilder,
       name: toolName,
       description: functionSignature.description,
-      useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+      useSSRFProtection: true,
       allowedAddresses,
+      maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
 

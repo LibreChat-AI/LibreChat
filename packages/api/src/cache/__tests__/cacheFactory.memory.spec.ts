@@ -1,6 +1,21 @@
+import { CacheKeys } from 'librechat-data-provider';
 import { standardCache } from '~/cache/cacheFactory';
 
 describe('standardCache in-memory serialization', () => {
+  it('evicts author order scopes when their total serialized size exceeds the budget', async () => {
+    const cache = standardCache(CacheKeys.AGENT_AUTHOR_ORDER, 60_000);
+    try {
+      const order = 'a'.repeat(480_000);
+      for (let index = 0; index < 20; index++) {
+        await cache.set(String(index), order);
+      }
+      expect(await cache.get('0')).toBeUndefined();
+      expect(await cache.get('19')).toBe(order);
+    } finally {
+      await cache.clear();
+    }
+  });
+
   it('returns copies, never references into the store', async () => {
     const cache = standardCache('memory-serializer-copies');
     const stored = { nested: { list: [1, 2, 3] } };

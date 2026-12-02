@@ -34,6 +34,7 @@ import {
   requiresOAuthMachinery,
   requiresUserScopedConnection,
   resolveServerInstructions,
+  waitUntilDeadline,
 } from './utils';
 import {
   getMCPConnectionPoolKey,
@@ -889,13 +890,25 @@ export class MCPManager extends UserConnectionManager {
       }
 
       let awaitedRecovery: Promise<void> | undefined;
+      let awaitedRefresh: Promise<void> | undefined;
       while (true) {
         const userConnections = this.userConnections.get(userId);
         const connection = userConnections?.get(
           getMCPConnectionPoolKey(serverName, capabilityProfile),
         );
         if (!connection) {
-          return { tools: null };
+          /** A reconnect between dropping its connection and storing the new one: read the
+           *  catalog it republishes rather than send the caller on to open another. */
+          const refresh = this.getCatalogRefresh(userId, serverName);
+          if (refresh == null || refresh === awaitedRefresh) {
+            return { tools: null };
+          }
+          awaitedRefresh = refresh;
+          const wait = await waitUntilDeadline(refresh, undefined, signal);
+          if (!wait.settled) {
+            return { tools: null };
+          }
+          continue;
         }
 
         if (effectiveConfig == null) {

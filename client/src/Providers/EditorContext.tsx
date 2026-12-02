@@ -50,6 +50,9 @@ interface MutationContextType {
  * It outlives a session: the server's content does not change when the pane
  * closes.
  */
+type DraftBase = { original: string; revision: number; code: string };
+type DraftBases = Record<string, DraftBase | 'conflict' | undefined>;
+
 interface CodeContextType {
   currentCode?: string;
   codeArtifactId?: string;
@@ -59,6 +62,7 @@ interface CodeContextType {
   setRejectedCode: (code: string | undefined, artifactId?: string) => void;
   clearCode: (artifactId: string) => void;
   codeSession: { current: number };
+  draftBases: { current: DraftBases };
   endCodeSession: () => void;
   savedContent: SavedContentLedger;
 }
@@ -71,7 +75,12 @@ interface CodeContextType {
  * made elsewhere, which wins. `savedBuffer` is the buffer text that save wrote
  * until the buffer changes again: only that copy is known to be saved.
  */
-type SavedContent = { base: string; pending: string[]; savedBuffer: string | null };
+type SavedContent = {
+  revision?: number;
+  base: string;
+  pending: string[];
+  savedBuffer: string | null;
+};
 export type SavedContentLedger = { current: Record<string, SavedContent> };
 
 export function recordSave(
@@ -79,11 +88,13 @@ export function recordSave(
   artifactId: string,
   original: string,
   updated: string,
+  revision?: number,
 ): void {
   const previous = ledger.current[artifactId];
   ledger.current[artifactId] = {
+    revision,
     base: updated,
-    pending: [...(previous?.pending ?? []), original],
+    pending: revision == null ? [...(previous?.pending ?? []), original] : [original],
     savedBuffer: updated,
   };
 }
@@ -98,10 +109,20 @@ export function resolveServerContent(
   ledger: SavedContentLedger,
   artifactId: string,
   registry: string | undefined,
+  revision?: number,
 ): string | undefined {
   const entry = ledger.current[artifactId];
   if (entry == null || registry == null) {
     return registry ?? entry?.base;
+  }
+  if (entry.revision != null && revision != null) {
+    if (revision < entry.revision) {
+      return entry.base;
+    }
+    if (entry.pending.length > 0) {
+      ledger.current[artifactId] = { ...entry, pending: [] };
+    }
+    return registry;
   }
   const lagging = registry === entry.base ? -1 : entry.pending.indexOf(registry);
   if (lagging >= 0) {
@@ -138,6 +159,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
     retained: Record<string, string>;
   }>({ buffer: {}, retained: {} });
   const [rejectedCode, setRejectedState] = useState<Record<string, string>>({});
+  const draftBases = useRef<DraftBases>({});
   const codeSession = useRef(0);
   const savedContent = useRef<Record<string, SavedContent>>({});
 
@@ -195,6 +217,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const endCodeSession = useCallback(() => {
+    draftBases.current = {};
     codeSession.current += 1;
     setCodeState({ buffer: {}, retained: {} });
     setRejectedState({});
@@ -216,6 +239,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
       setRejectedCode,
       clearCode,
       codeSession,
+      draftBases,
       endCodeSession,
       savedContent,
     }),

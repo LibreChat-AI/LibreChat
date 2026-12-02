@@ -1,7 +1,7 @@
 import { useToastContext } from '@librechat/client';
 import { CodeWorkspaceMenu as WorkspaceMenu } from '@librechat/chat/components';
+import type { CodeWorkspaceSelection, TConversation } from 'librechat-data-provider';
 import type { WorkspaceMachineQuery } from '@librechat/chat/components';
-import type { TConversation } from 'librechat-data-provider';
 import type { SetterOrUpdater } from 'recoil';
 import type { CodeWorkspaceResult, TranslationKeys } from '~/hooks';
 import {
@@ -39,10 +39,12 @@ export default function CodeWorkspaceMenu({
   setConversation,
   workspace,
   disabled,
+  session,
 }: {
   setConversation: SetterOrUpdater<TConversation | null>;
   workspace: CodeWorkspaceResult;
   disabled: boolean;
+  session?: CodeWorkspaceSelection[];
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -53,6 +55,7 @@ export default function CodeWorkspaceMenu({
     <WorkspaceMenu
       setConversation={setConversation}
       workspace={workspace}
+      session={session}
       disabled={disabled}
       localize={(phraseKey, options) => localize(phraseKey as TranslationKeys, options)}
       showToast={showToast}
