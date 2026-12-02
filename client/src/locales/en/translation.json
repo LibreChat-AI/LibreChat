@@ -81,7 +81,7 @@
   "com_ui_discord_consent_step": "Confirm in Discord",
   "com_ui_discord_consent_title": "Connect your account to Discord",
   "com_ui_discord_consent_disclosure": "Discord will show the account label below privately so you can confirm it.",
-  "com_ui_discord_consent_expired": "Run /link again in Discord to get a new link.",
+  "com_ui_discord_consent_expired": "This link has expired or was already used. Run /status in Discord to check your connection, or /link to start again.",
   "com_ui_discord_consent_confirm": "Return to the same Discord channel, run /link and select Confirm account.",
   "com_ui_channel_link_title": "Connect your account to Slack",
   "com_ui_channel_link_steps": "Account linking steps",
