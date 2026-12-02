@@ -62,7 +62,6 @@ const {
 const {
   resolveSubagents,
   hasSubagentCapability,
-  Time,
   Tools,
   SkillsScope,
   CacheKeys,
@@ -1907,14 +1906,17 @@ const getListAgentsHandler = async (req, res) => {
     });
     const agents = data?.data ?? [];
 
+    const avatarRefresh = req.config?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh;
     const cachedRefresh = await resolveAvatarRefresh({
       agents,
       userId,
       cachedRefreshEntry,
       cache,
       refreshKey,
-      cacheTtl: Time.THIRTY_MINUTES,
-      coverageLimit: req.config?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh?.coverageLimit,
+      cacheTtl: avatarRefresh?.coverageTtlMs,
+      coverageLimit: avatarRefresh?.coverageLimit,
+      maxAgents: avatarRefresh?.maxAgents,
+      batchSize: avatarRefresh?.batchSize,
       refreshS3Url,
       updateAgent: db.updateAgentAvatar,
     });
