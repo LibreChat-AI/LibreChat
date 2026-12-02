@@ -6,6 +6,7 @@ import type { TranslationKeys } from '~/hooks';
 import { useEventTokenMutations } from '~/data-provider/Events';
 import { setupErrorLabel } from './errors';
 import { useLocalize } from '~/hooks';
+import { needLabels } from './needs';
 
 const hookErrors: Record<ConnectionHookError, TranslationKeys> = {
   forbidden: 'com_ui_events_hook_error_forbidden',
@@ -122,21 +123,30 @@ export function Hooks({ hooks }: { hooks: ConnectionHook[] | undefined }) {
       <span className="text-text-secondary text-xs">{localize('com_ui_events_hooks_none')}</span>
     );
   }
+  /** How one stands; a refused one says what the token needs where GitHub named it. */
+  const health = (hook: ConnectionHook): string => {
+    if (hook.status !== 'failed') {
+      return localize(
+        hook.status === 'active' ? 'com_ui_events_hook_active' : 'com_ui_events_hook_pending',
+        { 0: hook.target },
+      );
+    }
+    if (hook.need != null) {
+      return localize('com_ui_events_hook_failed_need', {
+        0: hook.target,
+        1: localize(needLabels[hook.need]),
+      });
+    }
+    return localize('com_ui_events_hook_failed', {
+      0: hook.target,
+      1: localize(hookErrors[hook.error ?? 'unavailable']),
+    });
+  };
   return (
     <ul className="text-text-secondary flex flex-col text-xs" data-testid="event-connection-hooks">
       {hooks.map((hook) => (
         <li key={hook.target} className={hook.status === 'failed' ? 'text-text-warning' : ''}>
-          {hook.status === 'failed'
-            ? localize('com_ui_events_hook_failed', {
-                0: hook.target,
-                1: localize(hookErrors[hook.error ?? 'unavailable']),
-              })
-            : localize(
-                hook.status === 'active'
-                  ? 'com_ui_events_hook_active'
-                  : 'com_ui_events_hook_pending',
-                { 0: hook.target },
-              )}
+          {health(hook)}
         </li>
       ))}
     </ul>

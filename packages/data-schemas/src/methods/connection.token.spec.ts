@@ -105,6 +105,14 @@ describe('a GitHub token connection', () => {
     expect(held?.revision).toBe(2);
     const hooks = [
       { target: 'octo/widgets', id: 7, events: ['check_suite'], status: 'active' as const },
+      {
+        target: 'acme',
+        url: 'https://chat.example.com/api/agents/events/in/github/x',
+        events: ['check_suite'],
+        status: 'failed' as const,
+        error: 'forbidden' as const,
+        need: 'organization_hooks' as const,
+      },
     ];
     // Another change arrived while the pass ran: its webhooks are kept, but it stays behind.
     await connections.bump(first.id);
@@ -124,8 +132,16 @@ describe('a GitHub token connection', () => {
     await as('tenant-a', () => connections.mark(first.id, 'suspended'));
     await expect(connections.pending(10, 6 * 60 * 60 * 1000)).resolves.toEqual([]);
     const shown = await as('tenant-a', () => connections.hooks([first.id, second.id]));
+    // What the token lacks is shown; GitHub's id and the address are not.
     expect(shown.get(first.id)).toEqual([
       { target: 'octo/widgets', events: ['check_suite'], status: 'active' },
+      {
+        target: 'acme',
+        events: ['check_suite'],
+        status: 'failed',
+        error: 'forbidden',
+        need: 'organization_hooks',
+      },
     ]);
     // Another tenant's connection is not listed.
     expect(shown.has(second.id)).toBe(false);
