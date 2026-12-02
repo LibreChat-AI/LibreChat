@@ -171,6 +171,68 @@ describe('literal placeholder values', () => {
       args: [value],
     });
   });
+
+  it('preserves OpenID values resolved through the header pipeline', () => {
+    const value = "$$-$&-$`-$'";
+    const user = {
+      ...createTestUser({ provider: 'openid', email: `e${value}@example.com`, name: `n${value}` }),
+      openidId: `sub${value}`,
+      federatedTokens: {
+        access_token: `at${value}`,
+        id_token: 'stored-id-token',
+        refresh_token: 'stored-refresh-token',
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+      },
+    } as IUser;
+
+    expect(
+      resolveHeaders({
+        headers: {
+          Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+          'X-Token': '{{LIBRECHAT_OPENID_TOKEN}}',
+          'X-Sub': '{{LIBRECHAT_OPENID_USER_ID}}',
+          'X-Email': '{{LIBRECHAT_OPENID_USER_EMAIL}}',
+          'X-Name': '{{LIBRECHAT_OPENID_USER_NAME}}',
+        },
+        user,
+      }),
+    ).toEqual({
+      Authorization: `Bearer at${value}`,
+      'X-Token': `at${value}`,
+      'X-Sub': `sub${value}`,
+      'X-Email': `e${value}@example.com`,
+      'X-Name': `n${value}`,
+    });
+  });
+
+  it('preserves an expanded environment variable next to a custom variable', () => {
+    process.env.LITERAL_PLACEHOLDER_HOST = "env-$$-$&-$`-$'";
+    try {
+      expect(
+        resolveHeaders({
+          headers: { 'X-Mixed': 'a-${LITERAL_PLACEHOLDER_HOST}:{{TOKEN}}:{{TOKEN}}-z' },
+          customUserVars: { TOKEN: "t-$$-$&-$`-$'" },
+        }),
+      ).toEqual({ 'X-Mixed': "a-env-$$-$&-$`-$':t-$$-$&-$`-$':t-$$-$&-$`-$'-z" });
+    } finally {
+      delete process.env.LITERAL_PLACEHOLDER_HOST;
+    }
+  });
+
+  it.each(['API.KEY', 'KEY+1', '(KEY)', 'KEY[1]', 'K$Y', 'K*Y?', '^KEY|X$'])(
+    'matches the custom variable name %j literally',
+    (name) => {
+      expect(
+        resolveHeaders({
+          headers: { Authorization: `Bearer {{${name}}}`, 'X-Decoy': '{{APIXKEY}}{{KEY}}{{KY}}' },
+          customUserVars: { [name]: "$$-$&-$`-$'" },
+        }),
+      ).toEqual({
+        Authorization: "Bearer $$-$&-$`-$'",
+        'X-Decoy': '{{APIXKEY}}{{KEY}}{{KY}}',
+      });
+    },
+  );
 });
 
 describe('resolveHeaders', () => {

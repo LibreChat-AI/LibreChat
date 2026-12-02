@@ -359,7 +359,7 @@ export function processAgentPlaceholders(value: string, agent: Partial<Agent>): 
 
     const fieldValue = agent[field];
     const replacementValue = fieldValue == null ? '' : stripAgentIdSuffix(fieldValue);
-    value = value.replace(new RegExp(placeholder, 'g'), replacementValue);
+    value = value.replace(new RegExp(placeholder, 'g'), () => replacementValue);
   }
 
   return value;
