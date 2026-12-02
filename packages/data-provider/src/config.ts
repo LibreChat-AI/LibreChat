@@ -2501,6 +2501,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** Longest copy of a review's or a comment's text kept from a delivery, in
                *  characters. The turn links to the full text. Default 2000. */
               excerpt: z.number().int().min(16).max(65_536).optional(),
+              /** Linear session context and prompts. Defaults to the configured excerpt limit,
+               * or 8192 characters when neither is set. */
+              linearSessionPrompt: z.number().int().min(16).max(65_536).optional(),
               /** Most pull requests one finished check suite becomes events for. Default 10. */
               fanout: z.number().int().min(1).max(100).optional(),
             })

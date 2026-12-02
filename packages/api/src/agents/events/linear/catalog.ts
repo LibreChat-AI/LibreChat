@@ -126,7 +126,7 @@ export interface Occurrence {
   url?: string;
   /**
    * The issue's description, the comment, or what was asked of the agent, at most
-   * `Limits.excerpt` characters, credentials removed. Written by someone outside the deployment.
+   * the configured text limit with credentials removed. Written outside the deployment.
    */
   text?: string;
   /** For an update: the names of the fields that changed, sorted. */
@@ -425,15 +425,21 @@ function session(body: Body): {
 }
 
 /**
- * A person mentioned the agent or delegated an issue to it. What they asked for is Linear's
- * `promptContext`, the issue, the thread and the workspace's guidance as one string; without it
- * the comment that started the session, or the issue's description, stands in.
+ * Use Linear's assembled context when it fits. Otherwise preserve the initiating comment,
+ * or the delegated issue's description, rather than the start of the context alone.
  */
 function sessionCreated(body: Body, limits: Limits): Occurrence {
   const { workspace, id, about, rest } = session(body);
   const thread = isRecord(about.comment) ? about.comment.body : undefined;
   const fallback = isRecord(about.issue) ? about.issue.description : undefined;
-  const asked = text(body.promptContext, limits) ?? text(thread, limits) ?? text(fallback, limits);
+  const max = limits.linearSessionPrompt ?? limits.excerpt;
+  const context = body.promptContext;
+  const full = typeof context === 'string' && context.length <= max;
+  const asked =
+    (full ? excerpt(context, max, SHAPES) : undefined) ??
+    excerpt(thread, max, SHAPES) ??
+    excerpt(fallback, max, SHAPES) ??
+    (full ? undefined : excerpt(context, max, SHAPES));
   return {
     type: 'linear.agent_session.created',
     item: { provider: 'linear', kind: 'session', id },
@@ -452,7 +458,7 @@ function sessionPrompted(body: Body, limits: Limits): Occurrence {
   const activity = record(body, 'agentActivity', 'agentActivity');
   const said = uuid(activity, 'id', 'agentActivity.id');
   const content = isRecord(activity.content) ? activity.content : undefined;
-  const asked = text(content?.body, limits);
+  const asked = excerpt(content?.body, limits.linearSessionPrompt ?? limits.excerpt, SHAPES);
   return {
     type: 'linear.agent_session.prompted',
     item: { provider: 'linear', kind: 'session', id },
