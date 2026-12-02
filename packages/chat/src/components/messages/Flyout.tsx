@@ -1,12 +1,13 @@
 import React from 'react';
 import * as Ariakit from '@ariakit/react';
 import {
-  Button,
   cn,
+  Button,
   useRemScale,
   useMediaQuery,
   usePopoverZIndex,
   dropdownItemSpacing,
+  dropdownPanelClasses,
 } from '@librechat/client';
 import type { ReactNode, Ref } from 'react';
 
@@ -37,6 +38,7 @@ export default function Flyout({
   /** Beside a menu there is no room for a panel on a phone: it opens under its row instead. */
   const narrow = useMediaQuery('(max-width: 767px)');
   const zIndex = usePopoverZIndex();
+  const classes = cn(dropdownPanelClasses, className);
   const store = Ariakit.useMenuStore({ placement: narrow ? 'bottom-end' : 'right-start' });
   return (
     <Ariakit.MenuProvider store={store}>
@@ -59,7 +61,7 @@ export default function Flyout({
         gutter={(narrow ? 4 : 11) * scale}
         aria-label={label}
         style={{ zIndex }}
-        className={cn('popover-ui pointer-events-auto', className)}
+        className={classes}
       >
         {children}
       </Ariakit.Menu>
