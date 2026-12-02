@@ -253,6 +253,16 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         2,
       );
       expect(await storage.revoke(userId, first.linkId, first.revision)).toBe(true);
+      expect(await storage.personal(userId)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ linkId: first.linkId, state: 'revoked' }),
+          expect.objectContaining({ linkId: other.linkId, state: 'active' }),
+        ]),
+      );
+      expect(await storage.personal(operator)).toEqual([]);
+      expect(
+        await tenantStorage.run({ tenantId: 'different' }, () => storage.personal(userId)),
+      ).toEqual([]);
       const original = consents.collection.deleteOne.bind(consents.collection);
       const interruption = jest
         .spyOn(consents.collection, 'deleteOne')
