@@ -6660,6 +6660,7 @@ describe('ask_user_question run wiring', () => {
           "toolRegistry",
           "tools",
           "useLegacyContent",
+          "vision",
         ],
         "toolDefinitions": [
           {
