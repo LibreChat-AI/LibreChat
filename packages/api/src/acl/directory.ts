@@ -1,4 +1,33 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Dispatcher } from 'undici';
+import { getOpenIdProxyDispatcher } from '~/utils/proxy';
+
+export interface GraphClientInitOptions {
+  authProvider: (done: (error: unknown, accessToken: string | null) => void) => void;
+  fetchOptions?: RequestInit & {
+    dispatcher: Dispatcher;
+  };
+}
+
+/**
+ * Build Microsoft Graph client init options for an exchanged token, attaching the shared
+ * NO_PROXY-aware OpenID proxy dispatcher when a proxy environment variable is configured.
+ */
+export function createGraphClientOptions(
+  accessToken: string,
+  dispatcher: Dispatcher | undefined = getOpenIdProxyDispatcher(),
+): GraphClientInitOptions {
+  const authProvider: GraphClientInitOptions['authProvider'] = (done) => {
+    done(null, accessToken);
+  };
+  if (!dispatcher) {
+    return { authProvider };
+  }
+  return {
+    authProvider,
+    fetchOptions: { dispatcher },
+  };
+}
 
 /** Settles even when an injected dependency ignores abort; late results cannot restart the caller. */
 export async function runDirectoryOperation<T>(

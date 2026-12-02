@@ -23,13 +23,6 @@ jest.mock('~/server/services/Config', () => ({}));
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(),
 }));
-jest.mock('@librechat/api', () => {
-  const actual = jest.requireActual('@librechat/api');
-  return {
-    ...actual,
-    getOpenIdProxyDispatcher: jest.fn(() => undefined),
-  };
-});
 
 const mongoose = require('mongoose');
 const client = require('openid-client');
@@ -40,11 +33,23 @@ const { getOpenIdConfig } = require('~/strategies/openidStrategy');
 const getLogStores = require('~/cache/getLogStores');
 const GraphApiService = require('./GraphApiService');
 
+const PROXY_ENV_KEYS = [
+  'PROXY',
+  'proxy',
+  'HTTP_PROXY',
+  'http_proxy',
+  'HTTPS_PROXY',
+  'https_proxy',
+  'NO_PROXY',
+  'no_proxy',
+];
+
 describe('GraphApiService', () => {
   let mongoServer;
   let mockGraphClient;
   let mockTokensCache;
   let mockOpenIdConfig;
+  let savedProxyEnv;
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
@@ -60,11 +65,24 @@ describe('GraphApiService', () => {
   afterEach(() => {
     // Clean up environment variables
     delete process.env.OPENID_GRAPH_SCOPES;
+    for (const key of PROXY_ENV_KEYS) {
+      if (savedProxyEnv?.[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = savedProxyEnv[key];
+      }
+    }
   });
 
   beforeEach(async () => {
     jest.clearAllMocks();
     await mongoose.connection.dropDatabase();
+
+    savedProxyEnv = {};
+    for (const key of PROXY_ENV_KEYS) {
+      savedProxyEnv[key] = process.env[key];
+      delete process.env[key];
+    }
 
     // Set up environment variable for People.Read scope
     process.env.OPENID_GRAPH_SCOPES = 'User.Read,People.Read,Group.Read.All';
@@ -82,7 +100,6 @@ describe('GraphApiService', () => {
     };
 
     Client.init.mockReturnValue(mockGraphClient);
-    getOpenIdProxyDispatcher.mockReturnValue(undefined);
 
     // Mock tokens cache
     mockTokensCache = {
@@ -160,23 +177,34 @@ describe('GraphApiService', () => {
       const result = await GraphApiService.createGraphClient(accessToken, sub);
 
       expect(getOpenIdConfig).toHaveBeenCalled();
-      expect(getOpenIdProxyDispatcher).toHaveBeenCalled();
       expect(Client.init).toHaveBeenCalledWith({
         authProvider: expect.any(Function),
       });
+      const done = jest.fn();
+      Client.init.mock.calls[0][0].authProvider(done);
+      expect(done).toHaveBeenCalledWith(null, 'mocked-graph-token');
       expect(result).toBe(mockGraphClient);
     });
 
-    it('should pass the OpenID proxy dispatcher to the Graph client', async () => {
-      const dispatcher = { dispatch: jest.fn() };
-      getOpenIdProxyDispatcher.mockReturnValue(dispatcher);
+    it('should pass the OpenID proxy dispatcher to the Graph client when PROXY is set', async () => {
+      process.env.PROXY = 'http://proxy.internal:8080';
 
       await GraphApiService.createGraphClient('test-access-token', 'test-user-id');
 
-      expect(getOpenIdProxyDispatcher).toHaveBeenCalled();
       expect(Client.init).toHaveBeenCalledWith({
         authProvider: expect.any(Function),
-        fetchOptions: { dispatcher },
+        fetchOptions: { dispatcher: getOpenIdProxyDispatcher() },
+      });
+    });
+
+    it('should pass the OpenID proxy dispatcher to the Graph client when HTTPS_PROXY is set', async () => {
+      process.env.HTTPS_PROXY = 'http://https-proxy.internal:8443';
+
+      await GraphApiService.createGraphClient('test-access-token', 'test-user-id');
+
+      expect(Client.init).toHaveBeenCalledWith({
+        authProvider: expect.any(Function),
+        fetchOptions: { dispatcher: getOpenIdProxyDispatcher() },
       });
     });
 
@@ -370,7 +398,6 @@ describe('GraphApiService', () => {
 
       // Re-apply the Client.init mock after clearAllMocks
       Client.init.mockReturnValue(mockGraphClient);
-      getOpenIdProxyDispatcher.mockReturnValue(undefined);
 
       // Re-apply openid-client mock
       if (client.genericGrantRequest) {

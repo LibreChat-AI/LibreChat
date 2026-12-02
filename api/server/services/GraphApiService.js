@@ -1,10 +1,10 @@
 const client = require('openid-client');
 const {
   isEnabled,
+  createGraphClientOptions,
   createDirectoryTokenRunner,
   runDirectoryOperation,
   getTokenCacheTtlMs,
-  getOpenIdProxyDispatcher,
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
@@ -50,16 +50,8 @@ const createGraphClient = async (accessToken, sub, signal) => {
       sub,
       signal,
     );
-    const dispatcher = getOpenIdProxyDispatcher();
 
-    const graphClient = Client.init({
-      authProvider: (done) => {
-        done(null, exchangedToken);
-      },
-      ...(dispatcher && { fetchOptions: { dispatcher } }),
-    });
-
-    return graphClient;
+    return Client.init(createGraphClientOptions(exchangedToken));
   } catch (error) {
     logger.error('[createGraphClient] Error creating Graph client:', error);
     throw error;
