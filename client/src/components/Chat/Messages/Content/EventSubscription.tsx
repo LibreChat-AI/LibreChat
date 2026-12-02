@@ -1,14 +1,14 @@
+import { useSetAtom } from 'jotai';
 import { Button } from '@librechat/client';
 import { useNavigate } from 'react-router-dom';
-import { useSetAtom } from 'jotai';
 import { Permissions, EModelEndpoint, PermissionTypes } from 'librechat-data-provider';
 import type { EventSubscriptionSlotProps } from '@librechat/chat/react';
 import { eventsFocusAtom } from '~/components/SidePanel/Agents/Events/focus';
 import useWorkspacePresentation from '~/hooks/Nav/useWorkspacePresentation';
-import { useGetEndpointsQuery } from '~/data-provider';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import { useEventSubscriptions } from '~/data-provider/Events';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import { useGetEndpointsQuery } from '~/data-provider';
 import { useHasAccess, useLocalize } from '~/hooks';
 
 /**
