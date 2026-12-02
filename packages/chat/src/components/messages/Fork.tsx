@@ -19,7 +19,7 @@ interface CompactCheckboxProps {
 }
 
 const CompactCheckbox: React.FC<CompactCheckboxProps> = ({ id, checked, onToggle, label }) => (
-  <div className="flex items-center gap-2">
+  <div className="relative flex items-center gap-2">
     <Checkbox
       id={id}
       checked={checked}
@@ -194,6 +194,7 @@ function Fork({
             options={scopeOptions}
             value={splitAtTarget ? 'after' : 'before'}
             onChange={(value) => setSplitAtTarget(value === 'after')}
+            aria-labelledby={`${groupId}-title`}
           />
           <p className="text-text-secondary text-xs" aria-live="polite">
             {localize(
@@ -222,7 +223,7 @@ function Fork({
             {...(showMore ? {} : { inert: '' })}
             className={`grid transition-all duration-300 ease-out motion-reduce:transition-none ${showMore ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}
           >
-            <div className="-m-1 min-h-0 overflow-hidden">
+            <div className="relative -m-1 min-h-0 overflow-hidden">
               <div
                 className={`transition-opacity duration-300 ease-out motion-reduce:transition-none ${showMore ? 'opacity-100' : 'opacity-0'}`}
               >

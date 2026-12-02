@@ -118,6 +118,55 @@ test.describe('message menu side panels', () => {
     expect(Math.abs(rest.height - other.height)).toBeLessThan(2);
   });
 
+  test('Fork fits without inner scroll and every panel shares the menu corners @scenario:message-menu-panels-layout', async ({
+    page,
+  }) => {
+    test.skip(
+      (page.viewportSize()?.width ?? 0) < 768,
+      'side panels align beside the menu on desktop',
+    );
+    const { more } = await openMenu(page, uniqueLabel('menu-layout'));
+    await more.click();
+    const main = page.getByRole('menu', { name: 'More options' });
+    await expect(main).toBeVisible();
+
+    await page.getByRole('menuitem', { name: 'Fork', exact: true }).click();
+    const fork = page.getByRole('menu', { name: 'Fork', exact: true });
+    await expect(fork).toBeVisible();
+
+    const measure = (locator: typeof main) =>
+      locator.evaluate((el) => {
+        const style = getComputedStyle(el);
+        const item = el.querySelector<HTMLElement>('[role="menuitem"]');
+        return {
+          radius: style.borderRadius,
+          padding: style.padding,
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          itemRadius: item ? getComputedStyle(item).borderRadius : null,
+        };
+      });
+
+    const mainMetrics = await measure(main);
+    const forkCollapsed = await measure(fork);
+    expect(forkCollapsed.scrollHeight).toBeLessThanOrEqual(forkCollapsed.clientHeight);
+    expect(forkCollapsed.radius).toBe(mainMetrics.radius);
+    expect(forkCollapsed.padding).toBe(mainMetrics.padding);
+
+    await fork.getByRole('button', { name: 'More options' }).click();
+    await page.waitForTimeout(350);
+    const forkExpanded = await measure(fork);
+    expect(forkExpanded.scrollHeight).toBeLessThanOrEqual(forkExpanded.clientHeight);
+
+    await page.getByRole('menuitem', { name: 'Needs improvement', exact: true }).click();
+    const feedback = page.getByRole('menu', { name: 'Needs improvement', exact: true });
+    await expect(feedback).toBeVisible();
+    const feedbackMetrics = await measure(feedback);
+    expect(feedbackMetrics.radius).toBe(mainMetrics.radius);
+    expect(feedbackMetrics.padding).toBe(mainMetrics.padding);
+    expect(feedbackMetrics.itemRadius).toBe(mainMetrics.itemRadius);
+  });
+
   test('a rating chosen in its panel is saved and the rated row takes focus @scenario:message-menu-rating', async ({
     page,
   }) => {

@@ -320,4 +320,23 @@ describe('Fork', () => {
     );
     expect(screen.queryByRole('menuitem', { name: 'Fork' })).toBeNull();
   });
+
+  it('uses the shared menu surface and keeps collapsed checkbox inputs clipped inside the reveal', async () => {
+    render(
+      <ForkHost forkConversation={forkConversation}>
+        <InMenu>
+          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
+        </InMenu>
+      </ForkHost>,
+    );
+
+    await openFork();
+    const forkPanel = await screen.findByRole('menu', { name: 'Fork' });
+    expect(forkPanel).toHaveClass('popover-ui', 'pointer-events-auto');
+    expect(forkPanel).not.toHaveClass('rounded-theme-popover');
+
+    const moreToggle = within(forkPanel).getByRole('button', { name: 'More options' });
+    const moreRegion = document.getElementById(moreToggle.getAttribute('aria-controls') ?? '');
+    expect(moreRegion?.firstElementChild).toHaveClass('relative', 'min-h-0', 'overflow-hidden');
+  });
 });

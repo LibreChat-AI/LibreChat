@@ -12,14 +12,16 @@ import {
   Search,
 } from 'lucide-react';
 import {
+  cn,
   Button,
   OGDialog,
   Textarea,
-  OGDialogContent,
-  OGDialogTitle,
-  ThumbUpIcon,
-  ThumbDownIcon,
   useLocalize,
+  ThumbUpIcon,
+  OGDialogTitle,
+  ThumbDownIcon,
+  OGDialogContent,
+  dropdownItemSpacing,
 } from '@librechat/client';
 import type { TFeedback, TFeedbackTag } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
@@ -61,7 +63,11 @@ function FeedbackOptionButton({
   return (
     <Ariakit.MenuItem
       hideOnClick={false}
-      render={<Button variant="popover-option" aria-label={label} />}
+      className={cn(
+        'text-text-primary focus:bg-surface-hover h-auto w-full justify-start text-start',
+        dropdownItemSpacing,
+      )}
+      render={<Button variant="ghost" aria-label={label} />}
       onClick={(e) => {
         onClick(e);
         menu?.hide();

@@ -56,7 +56,11 @@ const ActionButton: ForwardRefExoticComponent<Props & RefAttributes<HTMLButtonEl
         store={menu}
         hideOnClick={false}
         render={<Button ref={ref} {...props} aria-pressed={undefined} variant="ghost" />}
-        className={cn('h-auto w-full justify-start text-start', dropdownItemSpacing, className)}
+        className={cn(
+          'text-text-primary focus:bg-surface-hover h-auto w-full justify-start text-start',
+          dropdownItemSpacing,
+          className,
+        )}
       >
         {children}
         {props['aria-label']}
