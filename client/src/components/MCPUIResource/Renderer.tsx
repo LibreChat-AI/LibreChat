@@ -1,6 +1,8 @@
-import { Suspense, useState } from 'react';
+import { Suspense, useMemo } from 'react';
+import { atom, useAtom } from 'jotai';
 import { Button } from '@librechat/client';
 import {
+  DEFAULT_MCP_APP_ACTION_PREVIEW_CHARS,
   isHtmlMediaType,
   isMcpAppMimeType,
   resolveMCPUIResourceMimeType,
@@ -12,9 +14,9 @@ import {
   useIsMessagesViewReadOnly,
   useOptionalMessagesConversation,
 } from '~/Providers/MessagesViewContext';
-import { formatUIAction, OVERSIZED_UI_ACTION, UI_ACTION_LIMIT } from './actions';
 import { importWithRecovery, lazyWithRecovery } from '~/lib/assets/lazy';
 import { useMCPAppsPolicy } from '~/Providers/MCPAppsPolicyContext';
+import { formatUIAction, OVERSIZED_UI_ACTION } from './actions';
 import { MCPAppLoading } from './MCPAppFrame';
 import { useLocalize } from '~/hooks';
 
@@ -47,7 +49,8 @@ export function isSupportedUIResource(
 
 /** Restricts legacy MCP-UI rendering to sandboxed inline HTML resources. */
 export default function UIResourceRenderer(props: UIResourceRendererProps) {
-  const { legacyHtmlEnabled } = useMCPAppsPolicy();
+  const { legacyHtmlEnabled, maxActionPreviewChars = DEFAULT_MCP_APP_ACTION_PREVIEW_CHARS } =
+    useMCPAppsPolicy();
   const readOnly = useIsMessagesViewReadOnly();
   const { conversationId } = useOptionalMessagesConversation();
 
@@ -59,16 +62,25 @@ export default function UIResourceRenderer(props: UIResourceRendererProps) {
         props.resource.resourceId,
         props.resource.uri,
         readOnly,
+        maxActionPreviewChars,
       ])}
       {...props}
+      limit={maxActionPreviewChars}
       onSubmit={readOnly ? undefined : props.onSubmit}
     />
   );
 }
 
-function LegacyView({ resource, htmlProps, onSubmit, ...props }: UIResourceRendererProps) {
+function LegacyView({
+  resource,
+  htmlProps,
+  onSubmit,
+  limit,
+  ...props
+}: UIResourceRendererProps & { limit: number }) {
   const localize = useLocalize();
-  const [pending, setPending] = useState<ReturnType<typeof formatUIAction>>();
+  const proposal = useMemo(() => atom<ReturnType<typeof formatUIAction>>(undefined), []);
+  const [pending, setPending] = useAtom(proposal);
 
   const safeResource = { ...resource };
   const safeHtmlProps = { ...htmlProps };
@@ -93,19 +105,19 @@ function LegacyView({ resource, htmlProps, onSubmit, ...props }: UIResourceRende
           onUIAction={
             onSubmit
               ? async (result) => {
-                  const text = formatUIAction(result);
+                  const text = formatUIAction(result, limit);
                   if (text) setPending((current) => (typeof current === 'string' ? current : text));
                 }
               : undefined
           }
         />
       </Suspense>
-      {pending === OVERSIZED_UI_ACTION && (
+      {pending === OVERSIZED_UI_ACTION && onSubmit && (
         <span
           role="status"
           className="border-border-medium bg-surface-primary block rounded-md border p-3"
         >
-          {localize('com_ui_mcp_message_too_large', { 0: UI_ACTION_LIMIT })}
+          {localize('com_ui_mcp_message_too_large', { 0: limit })}
         </span>
       )}
       {typeof pending === 'string' && onSubmit && (

@@ -808,7 +808,7 @@ actions:
 #   maxPersistedAppBytes: 1048576
 #   maxAdmissionRequestsPerMinute: 240
 #   maxActiveViews: 3  # simultaneous interactive App views per browser
-#   maxActionPreviewChars: 16384  # App tool arguments and chat message preview
+#   maxActionPreviewChars: 16384  # Tool arguments and chat previews for MCP Apps and legacy MCP-UI
 
 # Example MCP Servers Object Structure
 # mcpServers:
