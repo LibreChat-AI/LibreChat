@@ -1,7 +1,10 @@
 import { logger } from '@librechat/data-schemas';
 import { SESSION_HINT_COOKIE } from 'librechat-data-provider';
 import type { RequestHandler, Response } from 'express';
-import type { CloudFrontCookieScope } from '~/cdn/cloudfront-cookies';
+import type {
+  CloudFrontCookieScope,
+  CloudFrontAuthCookieRefreshRequest,
+} from '~/cdn/cloudfront-cookies';
 import { REFRESH_TOKEN_COOKIE, TOKEN_PROVIDER_COOKIE, OPENID_USER_ID_COOKIE } from '~/oauth/csrf';
 import { CLOUDFRONT_SCOPE_COOKIE, parseCloudFrontCookieScope } from '~/cdn/cloudfront-cookies';
 import { getRefreshGraceMs } from './localRefresh';
@@ -64,6 +67,9 @@ export function createLogoutUser(
   };
 }
 
+/** The express-session cookie name the OpenID and SAML sessions use. */
+const EXPRESS_SESSION_COOKIE = 'connect.sid';
+
 /** Every browser cookie that can bring a session back on reload, apart from the CDN cookies. */
 const SESSION_COOKIES = [
   REFRESH_TOKEN_COOKIE,
@@ -72,7 +78,32 @@ const SESSION_COOKIES = [
   'openid_id_token',
   OPENID_USER_ID_COOKIE,
   SESSION_HINT_COOKIE,
+  EXPRESS_SESSION_COOKIE,
 ] as const;
+
+/** True for a `Set-Cookie` value that sets a withdrawn cookie to a value rather than clearing it. */
+const reissues = (cookie: string): boolean =>
+  SESSION_COOKIES.some((name) => cookie.startsWith(`${name}=`) && !cookie.startsWith(`${name}=;`));
+
+/**
+ * Drops any later `Set-Cookie` value on this response that sets a withdrawn cookie again. The
+ * express-session middleware writes its cookie while the headers are sent, after every route
+ * handler, whenever the controller changed `req.session`; without this filter that write would
+ * restore the session cookie the logout cleared.
+ */
+const keepWithdrawn = (res: Response): void => {
+  const setHeader = res.setHeader.bind(res);
+  res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+    if (name.toLowerCase() !== 'set-cookie') {
+      return setHeader(name, value);
+    }
+    const values = Array.isArray(value) ? value : [String(value)];
+    return setHeader(
+      name,
+      values.filter((cookie: string) => !reissues(cookie)),
+    );
+  }) as Response['setHeader'];
+};
 
 interface LogoutCookieDependencies {
   clearCloudFrontCookies: (res: Response, scope?: CloudFrontCookieScope) => void;
@@ -86,15 +117,22 @@ interface LogoutCookieDependencies {
  * Mount it behind the same-origin guard so that a cross-site POST cannot sign a user out.
  *
  * The user is not known yet, so the CDN cookie paths come from the readable scope cookie. It only
- * selects which paths to clear on the sender's own browser.
+ * selects which paths to clear on the sender's own browser. The request is marked so that the CDN
+ * cookie refresh at the end of authentication does not set them again on this response.
+ *
+ * Clearing the express-session cookie only changes the response: the session middleware already
+ * loaded `req.session` from the request, so the controller can still tear it down. Later
+ * `Set-Cookie` writes on this response cannot set a cleared cookie again.
  */
 export function createLogoutCookieClearing(deps: LogoutCookieDependencies): RequestHandler {
   return (req, res, next) => {
     for (const name of SESSION_COOKIES) {
       res.clearCookie(name);
     }
+    keepWithdrawn(res);
     const cookies = req.cookies as Record<string, string> | undefined;
     const scope = parseCloudFrontCookieScope(cookies?.[CLOUDFRONT_SCOPE_COOKIE]);
+    (req as CloudFrontAuthCookieRefreshRequest).cloudFrontCookiesWithdrawn = true;
     deps.clearCloudFrontCookies(res, {
       userId: scope?.userId,
       tenantId: scope?.tenantId,

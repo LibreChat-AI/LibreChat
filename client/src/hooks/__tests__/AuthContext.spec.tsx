@@ -25,6 +25,7 @@ import {
   getCachedTTSAudio,
   markLogoutPending,
   clearLogoutPending,
+  LOGOUT_RETRY_WAIT_MS,
   setCachedTTSAudio,
   retainFileDeletion,
   getTTSCacheGeneration,
@@ -1588,16 +1589,27 @@ describe('AuthContextProvider: role request priority', () => {
 
 describe('AuthContextProvider: logout that did not reach the server', () => {
   let logoutRequest: jest.SpyInstance;
+  /** Answers the logout request in flight, so no retry outlives its test. */
+  let answerLogout: () => void;
 
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
     capturedAuthContext = undefined;
     window.history.replaceState({}, '', '/c/some-chat');
-    logoutRequest = jest.spyOn(dataService, 'logout').mockReturnValue(new Promise(() => {}));
+    answerLogout = () => undefined;
+    logoutRequest = jest.spyOn(dataService, 'logout').mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          answerLogout = () => reject(new Error('Network Error'));
+        }),
+    );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await act(async () => {
+      answerLogout();
+    });
     logoutRequest.mockRestore();
     localStorage.clear();
     window.history.replaceState({}, '', '/');
@@ -1656,14 +1668,76 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     expect(isLogoutPending()).toBe(true);
   });
 
-  it('clears the mark when a password login starts', () => {
-    markLogoutPending();
+  it('keeps the mark when a password login is only submitted', () => {
     renderProvider();
+    markLogoutPending();
 
     act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
 
-    expect(isLogoutPending()).toBe(false);
     expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('keeps the mark when a login fails', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      mockCapturedLoginOptions.onError({ response: { status: 401 } });
+    });
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it.each([
+    ['a two-factor code', { twoFAPending: true, tempToken: 'challenge' }],
+    ['two-factor enrollment', { twoFASetupRequired: true, tempToken: 'setup' }],
+  ])('keeps the mark when a login still needs %s', (_label, response) => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess(response);
+    });
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('sends a login only after the logout retry in flight has answered', async () => {
+    markLogoutPending();
+    renderProviderLive();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+
+    act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockLoginMutate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      answerLogout();
+    });
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a login when the logout retry has not answered in time', async () => {
+    markLogoutPending();
+    renderProviderLive();
+    jest.useFakeTimers();
+    try {
+      act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+      await act(async () => {
+        jest.advanceTimersByTime(LOGOUT_RETRY_WAIT_MS - 1);
+      });
+      expect(mockLoginMutate).not.toHaveBeenCalled();
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('clears the mark when a login succeeds', () => {

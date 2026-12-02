@@ -8,6 +8,8 @@ const SESSION_COOKIES = [
   'openid_access_token',
   'openid_id_token',
   'openid_user_id',
+  'session_hint',
+  'connect.sid',
 ];
 const savedEnv = { ...process.env };
 
@@ -33,10 +35,14 @@ const clearedCookies = (response) =>
 
 const expectSessionCookiesCleared = (response) => {
   const cleared = clearedCookies(response);
-  for (const name of [...SESSION_COOKIES, 'session_hint']) {
+  for (const name of SESSION_COOKIES) {
     expect(cleared).toContain(name);
   }
 };
+
+/** The browser applies `Set-Cookie` headers in order, so the last one for a name wins. */
+const finalCookie = (response, name) =>
+  (response.headers['set-cookie'] ?? []).filter((cookie) => cookie.startsWith(`${name}=`)).pop();
 
 const logout = () =>
   request(app)
@@ -52,6 +58,7 @@ describe('POST /api/auth/logout', () => {
     const express = require('express');
     const passport = require('passport');
     const cookieParser = require('cookie-parser');
+    const session = require('express-session');
     request = require('supertest');
     mongoose = require('mongoose');
     schemas = require('@librechat/data-schemas');
@@ -90,7 +97,19 @@ describe('POST /api/auth/logout', () => {
     app = express();
     app.use(express.json());
     app.use(cookieParser());
+    app.use(
+      session({
+        secret: 'test-session-secret',
+        resave: false,
+        saveUninitialized: false,
+        cookie: { maxAge: 60_000 },
+      }),
+    );
     app.use(passport.initialize());
+    app.post('/test/openid-session', (req, res) => {
+      req.session.openidTokens = { refreshToken: 'session-refresh' };
+      res.sendStatus(204);
+    });
     app.use('/api/auth', require('../auth'));
     app.use(api.ErrorController);
   }, 180000);
@@ -159,14 +178,27 @@ describe('POST /api/auth/logout', () => {
   ])(
     'clears the cookies and hides the error when %s throws for an OpenID user',
     async (_label, step) => {
-      step().mockRejectedValueOnce(new Error('redis://secret-host:6379 unavailable'));
+      const seeded = await request(app).post('/test/openid-session');
+      const sessionCookie = finalCookie(seeded, 'connect.sid').split(';')[0];
+      /** A teardown step that touches the session before it fails would make the session
+       * middleware write its cookie again, after the early clear. */
+      step().mockImplementationOnce(async (args) => {
+        if (args?.req?.session) {
+          args.req.session.openidTokens.touched = true;
+        }
+        throw new Error('redis://secret-host:6379 unavailable');
+      });
 
-      const response = await logout().set('Authorization', bearer(openidUser));
+      const response = await request(app)
+        .post('/api/auth/logout')
+        .set('Cookie', `refreshToken=stale-refresh; token_provider=openid; ${sessionCookie}`)
+        .set('Authorization', bearer(openidUser));
 
       expect(step()).toHaveBeenCalledTimes(1);
       expect(response.status).toBe(500);
       expect(response.body).toEqual({ message: 'Logout failed' });
       expectSessionCookiesCleared(response);
+      expect(finalCookie(response, 'connect.sid')).toMatch(/Expires=Thu, 01 Jan 1970/);
     },
   );
 

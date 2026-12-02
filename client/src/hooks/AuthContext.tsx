@@ -31,6 +31,8 @@ import {
   isLogoutPending,
   markLogoutPending,
   clearLogoutPending,
+  trackLogoutRetry,
+  waitForLogoutRetry,
   setTTSCacheOwner,
   getPostLoginRedirect,
   clearPostLoginRedirect,
@@ -82,11 +84,13 @@ const endSessionClientState = (): void => {
 /** The logout route clears the session cookies before it authenticates the request, so a 401
  * from the retry, which carries no bearer after a reload, still ended the browser session. */
 const retryPendingLogout = (): void => {
-  dataService.logout().then(clearLogoutPending, (error?: { response?: { status?: number } }) => {
-    if (error?.response?.status === 401) {
-      clearLogoutPending();
-    }
-  });
+  trackLogoutRetry(
+    dataService.logout().then(clearLogoutPending, (error?: { response?: { status?: number } }) => {
+      if (error?.response?.status === 401) {
+        clearLogoutPending();
+      }
+    }),
+  );
 };
 /** `document.prerendering` is not yet part of TypeScript's DOM types. */
 const isPrerendering = (): boolean =>
@@ -209,7 +213,6 @@ const AuthContextProvider = ({
   const { mutate: loginMutate } = useLoginUserMutation({
     onSuccess: (data: t.TLoginResponse) => {
       const { user, token, twoFAPending, twoFASetupRequired, tempToken } = data;
-      clearLogoutPending();
       /**
        * A sign-in supersedes whatever enrollment the tab was holding. An abandoned setup token
        * outlives the screen that staged it, so leaving it here would let the next visitor to the
@@ -231,6 +234,8 @@ const AuthContextProvider = ({
         navigate(`/login/2fa?tempToken=${tempToken}`, { replace: true });
         return;
       }
+      /** Only now has the server issued new session cookies; a challenge or a failure did not. */
+      clearLogoutPending();
       setError(undefined);
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
@@ -339,8 +344,12 @@ const AuthContextProvider = ({
 
   const login = useCallback(
     (data: t.TLoginUser) => {
-      clearLogoutPending();
-      loginMutate(data);
+      const wait = waitForLogoutRetry();
+      if (!wait) {
+        loginMutate(data);
+        return;
+      }
+      void wait.then(() => loginMutate(data));
     },
     [loginMutate],
   );
