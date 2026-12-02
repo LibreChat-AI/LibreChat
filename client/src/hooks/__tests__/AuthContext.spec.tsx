@@ -2072,33 +2072,67 @@ describe('AuthContextProvider — session check unavailable', () => {
 });
 
 describe('AuthContextProvider — sign in again from Retry', () => {
+  let logoutRequest: jest.SpyInstance;
+  /** Answers the logout request in flight, so no request outlives its test. */
+  let answerLogout: () => void;
+
   beforeEach(() => {
     jest.clearAllMocks();
+    localStorage.clear();
     mockApiBaseUrl.mockReturnValue('');
     getDefaultStore().set(authSessionUnavailableAtom, false);
+    answerLogout = () => undefined;
+    logoutRequest = jest.spyOn(dataService, 'logout').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answerLogout = () => resolve({ message: 'Logout successful' });
+        }),
+    );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await act(async () => {
+      answerLogout();
+    });
+    setSessionHint(undefined);
+    logoutRequest.mockRestore();
+    localStorage.clear();
     window.history.replaceState({}, '', '/');
   });
 
   const showRetry = () => {
-    renderProviderLive();
+    const rendered = renderProviderLive();
     act(() => {
       (mockRefreshMutate.mock.calls[0][1] as { onError: (error: unknown) => void }).onError({
         response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
       });
     });
     mockNavigate.mockClear();
+    return rendered;
   };
 
-  it('opens the login page without a server call and leaves Retry', () => {
+  /** Unmounts the provider and mounts a new one, as a reload of the page does. */
+  const reload = (rendered: ReturnType<typeof renderProviderLive>) => {
+    rendered.unmount();
+    mockRefreshMutate.mockClear();
+    logoutRequest.mockClear();
+    return renderProviderLive();
+  };
+
+  const settle = () =>
+    act(async () => {
+      await Promise.resolve();
+    });
+
+  it('sends a logout, opens the login page and leaves Retry', () => {
     window.history.replaceState({}, '', '/c/convo-1');
     showRetry();
     const generationBefore = request.getAuthGeneration();
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
 
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(logoutRequest).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
     expect(mockLogoutMutate).not.toHaveBeenCalled();
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
     expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fconvo-1');
@@ -2128,6 +2162,63 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     act(() => capturedAuthContext?.setError('rerun'));
 
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the browser signed out after a reload when the logout gets no response', async () => {
+    logoutRequest.mockRejectedValue(new Error('Network Error'));
+    const rendered = showRetry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    await settle();
+
+    expect(isLogoutPending()).toBe(true);
+
+    reload(rendered);
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+  });
+
+  it.each([
+    ['succeeds', () => Promise.resolve({ message: 'Logout successful' })],
+    [
+      'is answered 401 after the cookies are cleared',
+      () => {
+        setSessionHint(undefined);
+        return Promise.reject({ response: { status: 401 } });
+      },
+    ],
+  ])('refreshes after a reload when the logout %s', async (_label, answer) => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockImplementation(answer);
+    const rendered = showRetry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    await waitFor(() => expect(isLogoutPending()).toBe(false));
+
+    reload(rendered);
+
+    expect(logoutRequest).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes normally once a later sign-in set a new session hint', async () => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockRejectedValue(new Error('Network Error'));
+    const rendered = showRetry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    await settle();
+    expect(isLogoutPending()).toBe(true);
+
+    setSessionHint('1900000000001~:user-2');
+    reload(rendered);
+
+    expect(logoutRequest).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(false);
   });
 
   it('keeps silent refresh stopped while the new login waits for its second factor', () => {
@@ -2140,6 +2231,21 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     act(() => capturedAuthContext?.setError('rerun'));
 
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('sends a login only after the logout has answered', async () => {
+    showRetry();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+
+    act(() => capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' }));
+    await settle();
+    expect(mockLoginMutate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      answerLogout();
+    });
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
   });
 
   it('refreshes silently again once a login completes after Sign in again', () => {
