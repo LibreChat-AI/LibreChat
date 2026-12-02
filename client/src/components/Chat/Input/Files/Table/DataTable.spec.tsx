@@ -1,7 +1,8 @@
 import { createStore, Provider } from 'jotai';
+import { ToastProvider } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
 import { FileContext, FileSources } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { FileListSortBy, FileListSortOrder, TFile } from 'librechat-data-provider';
 import DataTable from './DataTable';
@@ -16,24 +17,6 @@ jest.mock('~/hooks', () => ({
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'en' } }),
 }));
-
-jest.mock('./Actions', () => {
-  const { Button: MockButton } =
-    jest.requireActual<typeof import('@librechat/client')>('@librechat/client');
-  return {
-    __esModule: true,
-    default: ({ file }: { file: TFile }) => (
-      <MockButton
-        variant="ghost"
-        size="icon-xs"
-        aria-haspopup="menu"
-        aria-label={`Actions: ${file.filename}`}
-      >
-        {'...'}
-      </MockButton>
-    ),
-  };
-});
 
 function makeFiles(count: number, offset = 0): TFile[] {
   return Array.from({ length: count }, (_, i) => {
@@ -85,7 +68,9 @@ function renderTable(overrides: Partial<Parameters<typeof DataTable>[0]> = {}) {
   const result = render(
     <Provider store={store}>
       <QueryClientProvider client={client}>
-        <DataTable {...props} />
+        <ToastProvider>
+          <DataTable {...props} />
+        </ToastProvider>
       </QueryClientProvider>
     </Provider>,
   );
@@ -95,7 +80,9 @@ function renderTable(overrides: Partial<Parameters<typeof DataTable>[0]> = {}) {
       result.rerender(
         <Provider store={store}>
           <QueryClientProvider client={client}>
-            <DataTable {...props} {...next} />
+            <ToastProvider>
+              <DataTable {...props} {...next} />
+            </ToastProvider>
           </QueryClientProvider>
         </Provider>,
       ),
@@ -219,12 +206,21 @@ describe('File library DataTable', () => {
     expect(fullSelectAll).toHaveAttribute('aria-checked', 'mixed');
   });
 
-  it('does not hijack ArrowDown on row Actions menu triggers', () => {
+  it('does not hijack ArrowDown on real row Actions menu triggers', async () => {
+    const user = userEvent.setup();
     renderTable({ data: makeFiles(4), total: 4, hasNextPage: false });
-    const actions0 = screen.getByRole('button', { name: 'Actions: Document 000.txt' });
-    actions0.focus();
-    fireEvent.keyDown(actions0, { key: 'ArrowDown' });
-    expect(actions0).toHaveFocus();
+    const actions0 = screen.getByRole('button', {
+      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+    });
+    const checkbox1 = screen.getByRole('checkbox', {
+      name: 'com_files_select_named:{"0":"Document 001.txt"}',
+    });
+    act(() => {
+      actions0.focus();
+    });
+    await user.keyboard('{ArrowDown}');
+    expect(await screen.findByRole('menuitem', { name: 'com_ui_details' })).toBeVisible();
+    expect(checkbox1).not.toHaveFocus();
   });
 
   it('navigates between virtual rows with ArrowDown, ArrowUp, End, and Home', () => {
