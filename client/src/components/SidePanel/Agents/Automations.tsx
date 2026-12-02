@@ -34,10 +34,9 @@ export default function Automations({
   const schedules = useSchedulesQuery({ enabled: canSchedules });
   /**
    * A schedule that fires while the builder stays open puts its chat in the sidebar, as the
-   * Schedules panel and the Automations page do. With more than one of them mounted each
-   * announces the same runs: the admission watch takes an announced run once, a surface's
-   * release is re-announced by the others on their next poll, and the conversation list
-   * refetches once however many invalidate it.
+   * Automations page does. With both mounted each announces the same runs: the admission watch
+   * takes an announced run once, a surface's release is re-announced by the other on its next
+   * poll, and the conversation list refetches once however many invalidate it.
    */
   useRunSync(schedules.data?.schedules, schedules.dataUpdatedAt);
   const projectNames = useChatProjectNames();

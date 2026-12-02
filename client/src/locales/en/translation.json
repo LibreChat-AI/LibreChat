@@ -227,7 +227,6 @@
   "com_ui_private_text_retry": "Retry loading original",
   "com_ui_private_text_unavailable": "Original unavailable. Showing the filtered message.",
   "com_ui_attachments": "Attachments",
-  "com_ui_no_schedules_match": "No schedules match your search",
   "com_ui_background_tasks_go_to_tool": "Take me to that tool",
   "com_ui_background_tasks_open_subagent": "Open subagent",
   "com_ui_background_tasks_subagent_unavailable": "This subagent task is unavailable. Refresh the task list and try again.",
@@ -2785,8 +2784,6 @@
   "com_ui_no_prompts_title": "No prompts yet",
   "com_ui_no_read_access": "You don't have permission to view memories",
   "com_ui_no_results_found": "No results found",
-  "com_ui_no_schedules": "Create one to have an agent run a prompt on a schedule",
-  "com_ui_no_schedules_title": "No scheduled chats yet",
   "com_ui_no_search_results": "No results match your search",
   "com_ui_no_selection": "No selection",
   "com_ui_no_skills_found": "No skills found",
@@ -2881,7 +2878,6 @@
   "com_ui_permissions_principal_preparation_failed": "Could not prepare the sharing recipients. Please try again.",
   "com_ui_permissions_unavailable": "Permissions cannot be updated right now. Please try again shortly.",
   "com_ui_permissions_updated_success": "Permissions updated successfully",
-  "com_ui_schedules_filter": "Filter schedules...",
   "com_ui_sharing": "Sharing",
   "com_ui_session": "Session",
   "com_ui_session_close": "Close session",
@@ -3249,8 +3245,6 @@
   "com_ui_schedule_updated": "Schedule updated",
   "com_ui_schedule_weekdays": "Weekdays",
   "com_ui_schedule_weekly": "Weekly",
-  "com_ui_schedules": "Scheduled chats",
-  "com_ui_schedules_error": "Couldn't load your scheduled chats",
   "com_ui_schedules_used": "{{used}} of {{max}} schedules used",
   "com_ui_schema": "Schema",
   "com_ui_scope": "Scope",
@@ -4783,5 +4777,6 @@
   "com_ui_events_reply_failed_unavailable": "The answer was not posted back: the provider could not be reached.",
   "com_ui_events_reply_failed_empty": "The answer was not posted back: the run left no answer.",
   "com_ui_events_reply_failed_run": "Nothing was posted back: the run did not finish.",
-  "com_ui_events_reply_failed_generic": "The answer was not posted back."
+  "com_ui_events_reply_failed_generic": "The answer was not posted back.",
+  "com_ui_automations_filter_name": "Filter by name..."
 }
