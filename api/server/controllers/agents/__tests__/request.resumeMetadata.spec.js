@@ -5905,6 +5905,92 @@ describe('ResumableAgentController resume metadata', () => {
     expect(mockGenerationJobManager.finishTerminalJob).not.toHaveBeenCalled();
   });
 
+  describe.each([
+    ['settles an event run that Stop ended', true],
+    ['leaves a replaced generation for its winner', false],
+  ])('when Stop or a replacement wins terminal ownership, it %s', (_name, stopped) => {
+    it('records the outcome only for a stopped generation', async () => {
+      const settleTriggeredRun = require('~/server/services/Events/settle');
+      settleTriggeredRun.mockClear();
+      const abortController = new AbortController();
+      mockGenerationJobManager.createJob.mockResolvedValueOnce({
+        createdAt: 1000,
+        metadata: { checkpointNamespace: '1000' },
+        readyPromise: Promise.resolve(),
+        abortController,
+        emitter: { on: jest.fn() },
+      });
+      mockGenerationJobManager.claimTerminalJob.mockImplementation(async () => {
+        if (stopped) abortController.abort();
+        return null;
+      });
+      const userMessage = {
+        messageId: 'user-msg',
+        parentMessageId: 'parent-msg',
+        conversationId: 'conversation-123',
+        text: 'Stop me.',
+      };
+      const client = {
+        options: {},
+        savedMessageIds: new Set(),
+        skipSaveUserMessage: false,
+        sendMessage: jest.fn(async (_text, options) => {
+          options.onStart(userMessage, 'response-msg');
+          const response = {
+            messageId: 'response-msg',
+            parentMessageId: userMessage.messageId,
+            conversationId: 'conversation-123',
+            content: [{ type: 'text', text: 'Partial.' }],
+          };
+          await options.beforeResponsePersistence(response);
+          response.databasePromise = Promise.resolve({ persistenceSkipped: true });
+          return response;
+        }),
+      };
+      let signalSettled;
+      const settled = new Promise((resolve) => {
+        signalSettled = resolve;
+      });
+      mockDecrementPendingRequest.mockImplementationOnce(async () => signalSettled());
+      const req = {
+        user: { id: 'user-123' },
+        body: {
+          text: userMessage.text,
+          messageId: userMessage.messageId,
+          parentMessageId: userMessage.parentMessageId,
+          conversationId: 'conversation-123',
+          endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+        },
+        config: {},
+      };
+
+      await AgentController(
+        req,
+        createResumableResponse(),
+        jest.fn(),
+        jest.fn().mockResolvedValue({ client }),
+        null,
+      );
+      await settled;
+      await nextTick();
+
+      const outcomes = settleTriggeredRun.mock.calls.map(([, outcome]) => outcome);
+      if (stopped) {
+        expect(outcomes).toEqual([
+          expect.objectContaining({
+            status: 'interrupted',
+            error: 'Scheduled run was stopped',
+            conversationId: 'conversation-123',
+            jobCreatedAt: 1000,
+          }),
+        ]);
+      } else {
+        expect(outcomes).toEqual([]);
+      }
+      expect(mockRecordScheduleOutcome).not.toHaveBeenCalled();
+    });
+  });
+
   it('finishes a claimed request job when FINAL publication throws', async () => {
     const userMessage = {
       messageId: 'user-msg',
