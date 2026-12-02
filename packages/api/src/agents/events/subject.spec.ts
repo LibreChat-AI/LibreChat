@@ -44,6 +44,7 @@ import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } fr
 import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
 import { grantExecution, narrowGrantedTools } from '~/agents/authority/execution';
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
+import { resolveConversationCodeEnvironmentDecision } from '~/code/decision';
 import { resolveRunPause, waitsUnattended } from '~/agents/authority/pause';
 import { scheduleSubject } from '~/schedules/authorization/subject';
 import { createResumeSettler } from '~/agents/authority/settle';
@@ -635,6 +636,42 @@ describe('a subscription with no grant', () => {
 });
 
 describe('a subscription with a grant', () => {
+  it('attaches the saved workspaces only after the owner grants code execution', async () => {
+    const codeWorkspaces = [
+      { environmentId: 'byom', workspaceId: 'librechat', additionalWorkspaceIds: ['agents'] },
+    ];
+    const subscription = await subscriptions.create(OWNER, {
+      ...draft,
+      connection: connectionId,
+      codeWorkspaces,
+    });
+    const admit = async () => {
+      const input = inputFor(delivery(subscription.id));
+      await place(input);
+      return resolveConversationCodeEnvironmentDecision({
+        conversationId: String(input.req.body?.conversationId),
+        defaultSelections: grantExecution(input.context)?.codeWorkspaces,
+      });
+    };
+    expect(await admit()).toEqual({ mode: 'without_attached' });
+    await grant(subscription, { tools: [{ agentId: AGENT, tools: ['web_search'] }] });
+    expect(await admit()).toEqual({ mode: 'without_attached' });
+    const coding = await subscriptions.create(OWNER, {
+      ...draft,
+      connection: connectionId,
+      codeWorkspaces,
+    });
+    await grant(coding, { tools: [{ agentId: AGENT, tools: ['execute_code'] }] });
+    const input = inputFor(delivery(coding.id));
+    await place(input);
+    expect(
+      resolveConversationCodeEnvironmentDecision({
+        conversationId: String(input.req.body?.conversationId),
+        defaultSelections: grantExecution(input.context)?.codeWorkspaces,
+      }),
+    ).toEqual({ mode: 'attached', codeWorkspaces });
+  });
+
   it('loads everything under a grant of the whole agent', async () => {
     const subscription = await made();
     await grant(subscription, { everything: true });
