@@ -21,7 +21,7 @@ type FlyoutProps = {
 };
 
 /** The surface of a menu panel, drawn like the parent menu's: its theme surface, border and radius. */
-const PANEL = [
+const panelClasses = [
   'pointer-events-auto flex max-h-[min(24rem,var(--popover-available-height,24rem))] max-w-[calc(100vw-1rem)] flex-col overflow-auto overscroll-contain',
   'rounded-theme-popover border border-border-menu bg-surface-popover p-2 text-text-primary shadow-lg outline-hidden',
   'origin-top scale-95 opacity-0 transition duration-theme-normal ease-out motion-reduce:transition-none',
@@ -45,6 +45,7 @@ export default function Flyout({
   /** Beside a menu there is no room for a panel on a phone: it opens under its row instead. */
   const narrow = useMediaQuery('(max-width: 767px)');
   const zIndex = usePopoverZIndex();
+  const classes = cn(panelClasses, className);
   const store = Ariakit.useMenuStore({ placement: narrow ? 'bottom-end' : 'right-start' });
   return (
     <Ariakit.MenuProvider store={store}>
@@ -64,7 +65,7 @@ export default function Flyout({
         gutter={(narrow ? 4 : 11) * scale}
         aria-label={label}
         style={{ zIndex }}
-        className={cn(PANEL, className)}
+        className={classes}
       >
         {children}
       </Ariakit.Menu>
