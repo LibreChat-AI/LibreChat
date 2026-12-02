@@ -165,6 +165,25 @@ describe.each(['standalone', 'replica set'])(
       expect(dropped).not.toHaveBeenCalled();
     });
 
+    it('retries an early confirmation GET 404 at the original deadline before applying consent', async () => {
+      await submit('8', 'confirm');
+      await scoped(() => mark(applicationId, '8'));
+      const inbox = db.models.DiscordInbox.collection;
+      const admitted = await inbox.findOne({ eventId: '8' });
+      request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await work();
+      expect(execute).not.toHaveBeenCalled();
+      expect(dropped).not.toHaveBeenCalled();
+      const deferred = await inbox.findOne({ eventId: '8' });
+      expect(deferred?.availableAt).toEqual(admitted?.ackDeadline);
+      expect(deferred?.ackDeadline).toBeUndefined();
+      await inbox.updateOne({ eventId: '8' }, { $set: { availableAt: new Date(0) } });
+      request.mockResolvedValueOnce(Response.json({ id: '90' }));
+      await work();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+    });
+
     it('discards a confirmation whose deferred response never landed', async () => {
       await submit('3', 'confirm', new Date(Date.now() - 3100));
       request.mockResolvedValueOnce(new Response(null, { status: 404 }));
