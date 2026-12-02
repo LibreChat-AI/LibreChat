@@ -252,8 +252,8 @@ function describeResourceLink(item: t.ResourceLink): string[] {
  *
  * Tools that declare an `outputSchema` may return their payload solely in
  * `structuredContent`. The spec says servers SHOULD also mirror it into a text
- * content block, but that is a SHOULD, and some servers omit it — in at least
- * one case only after a protocol version newer than 2024-11-05 is negotiated.
+ * content block, but that is a SHOULD, and some servers omit it (in at least
+ * one case only after a protocol version newer than 2024-11-05 is negotiated).
  * Since the SDK defaults a missing `content` to `[]`, such a result is
  * otherwise indistinguishable from an empty response and the payload is
  * silently dropped.
@@ -262,19 +262,24 @@ function describeResourceLink(item: t.ResourceLink): string[] {
  */
 function stringifyStructuredContent(result: t.MCPToolCallResponse): string | undefined {
   const structured = result?.structuredContent;
-  if (structured == null || typeof structured !== 'object') {
+  if (structured == null || typeof structured !== 'object' || Array.isArray(structured)) {
     return undefined;
   }
   if (Object.keys(structured).length === 0) {
     return undefined;
   }
-  return JSON.stringify(structured, null, 2);
+  try {
+    const serialized = JSON.stringify(structured, null, 2);
+    return serialized && serialized !== '{}' ? serialized : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseAsString(result: t.MCPToolCallResponse): string {
   const content = result?.content ?? [];
   if (!content.length) {
-    return stringifyStructuredContent(result) ?? '(No response)';
+    return '';
   }
 
   const text = content
