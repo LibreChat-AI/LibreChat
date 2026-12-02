@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const passport = require('passport');
-const { ErrorTypes } = require('librechat-data-provider');
+const { CacheKeys, DEFAULT_OAUTH_STATE_TTL_MS, ErrorTypes } = require('librechat-data-provider');
 const { hashToken, logger } = require('@librechat/data-schemas');
 const { Strategy: SamlStrategy } = require('@node-saml/passport-saml');
 const {
@@ -14,8 +14,10 @@ const {
   resolveAppConfigForUser,
   resolvePreAuthAppConfig,
   resolveSamlSubject,
+  createSamlRequestStore,
   TRANSIENT_SAML_NAME_ID_FORMAT,
 } = require('@librechat/api');
+const getLogStores = require('~/cache/getLogStores');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const {
@@ -188,9 +190,12 @@ function convertToUsername(input, defaultValue = '') {
  * @param {boolean} [existingUsersOnly=false] - If true, only existing users will be authenticated.
  * @returns {Function} The SAML callback function for passport.
  */
-function createSamlCallback(existingUsersOnly = false) {
+function createSamlCallback(store, existingUsersOnly = false) {
   return async (profile, done) => {
     try {
+      if (!(await store.accept(profile))) {
+        return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+      }
       const subject = resolveSamlSubject(profile, process.env.SAML_IDP_ISSUER);
       if (subject.error) {
         logger.warn(`[samlStrategy] Rejected SAML subject: ${subject.error}`);
@@ -301,6 +306,8 @@ function getBaseSamlConfig() {
   return {
     entryPoint: process.env.SAML_ENTRY_POINT,
     issuer: process.env.SAML_ISSUER,
+    validateInResponseTo: 'always',
+    requestIdExpirationPeriodMs: DEFAULT_OAUTH_STATE_TTL_MS,
     idpCert: getCertificateContent(process.env.SAML_CERT),
     wantAssertionsSigned: process.env.SAML_USE_AUTHN_RESPONSE_SIGNED === 'true' ? false : true,
     wantAuthnResponseSigned: process.env.SAML_USE_AUTHN_RESPONSE_SIGNED === 'true' ? true : false,
@@ -311,12 +318,14 @@ function getBaseSamlConfig() {
 async function setupSaml() {
   try {
     const baseConfig = getBaseSamlConfig();
+    const store = createSamlRequestStore(getLogStores(CacheKeys.SAML_REQUEST), 'saml');
     const samlConfig = {
+      cacheProvider: store.cacheProvider,
       ...baseConfig,
       callbackUrl: process.env.SAML_CALLBACK_URL,
     };
 
-    passport.use('saml', new SamlStrategy(samlConfig, createSamlCallback(false)));
+    passport.use('saml', new SamlStrategy(samlConfig, createSamlCallback(store)));
     setupSamlAdmin(baseConfig);
   } catch (err) {
     logger.error('[samlStrategy]', err);
@@ -330,12 +339,14 @@ async function setupSaml() {
  */
 function setupSamlAdmin(baseConfig) {
   try {
+    const store = createSamlRequestStore(getLogStores(CacheKeys.SAML_REQUEST), 'samlAdmin');
     const samlAdminConfig = {
+      cacheProvider: store.cacheProvider,
       ...(baseConfig ?? getBaseSamlConfig()),
       callbackUrl: `${process.env.DOMAIN_SERVER}/api/admin/oauth/saml/callback`,
     };
 
-    passport.use('samlAdmin', new SamlStrategy(samlAdminConfig, createSamlCallback(true)));
+    passport.use('samlAdmin', new SamlStrategy(samlAdminConfig, createSamlCallback(store, true)));
     logger.info('[samlStrategy] Admin SAML strategy registered.');
   } catch (err) {
     logger.error('[samlStrategy] setupSamlAdmin', err);

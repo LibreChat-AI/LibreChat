@@ -1,6 +1,8 @@
+import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
-import { ErrorTypes } from 'librechat-data-provider';
+import { DEFAULT_OAUTH_STATE_TTL_MS, ErrorTypes } from 'librechat-data-provider';
 import type { AppConfig, UserRecord } from '@librechat/data-schemas';
+import type { Keyv } from 'keyv';
 import type {
   GetAppConfig,
   GetBalanceConfig,
@@ -10,7 +12,84 @@ import type {
   CreateUserIfAbsent,
   LoginUserResolution,
 } from './provision';
+import { consumeCacheEntry } from '~/cache/consume';
 import { createUserOnce } from './provision';
+
+const MAX_LOCAL_REQUESTS = 10_000;
+
+const signedAssertion = z.object({
+  Assertion: z.object({
+    Subject: z.array(
+      z.object({
+        SubjectConfirmation: z.array(
+          z.object({
+            SubjectConfirmationData: z.array(
+              z.object({
+                $: z.object({
+                  InResponseTo: z.string().optional(),
+                  NotBefore: z.string().optional(),
+                  NotOnOrAfter: z.string().optional(),
+                }),
+              }),
+            ),
+          }),
+        ),
+      }),
+    ),
+  }),
+});
+
+/** Request IDs are shared across replicas but never across the app and admin strategies. */
+export function createSamlRequestStore(cache: Keyv, strategy: 'saml' | 'samlAdmin') {
+  const key = (id: string) => `${strategy}:${id}`;
+  return {
+    cacheProvider: {
+      async saveAsync(id: string, value: string): Promise<{ value: string; createdAt: number }> {
+        const createdAt = Date.now();
+        if (!(await cache.set(key(id), value, DEFAULT_OAUTH_STATE_TTL_MS))) {
+          throw new Error('SAML request could not be stored');
+        }
+        // The in-memory adapter only removes expired entries when they are read.
+        const store = cache.store;
+        if (store instanceof Map && store.size > MAX_LOCAL_REQUESTS) {
+          store.delete(store.keys().next().value);
+        }
+        return { value, createdAt };
+      },
+      async getAsync(id: string): Promise<string | null> {
+        return (await cache.get<string>(key(id))) ?? null;
+      },
+      // Node-SAML also calls remove during validation and failure cleanup. Keep the
+      // short-lived entry until the verified assertion claims it at the app boundary.
+      async removeAsync(): Promise<null> {
+        return null;
+      },
+    },
+    async accept(profile: {
+      inResponseTo?: unknown;
+      getAssertion?: () => unknown;
+    }): Promise<boolean> {
+      const id = profile.inResponseTo;
+      if (typeof id !== 'string' || !id) return false;
+      const assertion = signedAssertion.safeParse(profile.getAssertion?.());
+      const now = Date.now();
+      const confirmation = assertion.success
+        ? assertion.data.Assertion.Subject[0]?.SubjectConfirmation.find((item) => {
+            const data = item.SubjectConfirmationData[0]?.$;
+            return (
+              data &&
+              (data.NotBefore === undefined || Date.parse(data.NotBefore) <= now) &&
+              (data.NotOnOrAfter === undefined || Date.parse(data.NotOnOrAfter) > now)
+            );
+          })
+        : undefined;
+      return (
+        confirmation?.SubjectConfirmationData[0]?.$.InResponseTo === id &&
+        (await consumeCacheEntry<string>(cache, key(id))) != null
+      );
+    },
+  };
+}
 
 export const TRANSIENT_SAML_NAME_ID_FORMAT = 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient';
 
