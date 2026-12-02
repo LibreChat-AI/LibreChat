@@ -43,6 +43,17 @@ export interface DiscordBindingTarget {
   installationId: string;
   externalChannelId: string;
 }
+export interface DiscordAgentBinding extends DiscordBindingTarget {
+  applicationId: string;
+  guildId: string;
+  serverName: string;
+  revision: string;
+  channelName?: string;
+}
+export interface DiscordAgentBindingsPage {
+  bindings: DiscordAgentBinding[];
+  next?: string;
+}
 export interface DiscordBindingChange extends DiscordBindingTarget {
   applicationRevision: string;
   installationRevision: string;

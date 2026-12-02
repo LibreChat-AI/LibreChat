@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type {
+  DiscordAgentBindingsPage,
   DiscordDestination as Destination,
   DiscordBindingGrant as Grant,
 } from 'librechat-data-provider';
@@ -75,6 +76,21 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
     return (await active(db, guild.createdBy, partition)) ? guild : null;
   }
 
+  async function liveInstallation(input: Destination, grant: Grant) {
+    const [guild, owner] = await Promise.all([
+      installation(input, grant.installationRevision),
+      active(db, grant.createdBy, tenant()),
+    ]);
+    if (!guild || !owner) return null;
+    // Re-read the destination after checking its parents so a concurrent unbind
+    // or replacement observed during admission invalidates the previously loaded grant.
+    return (await bindings
+      .exists({ ...key(input), revision: grant.token, 'current.token': grant.token })
+      .read('primary'))
+      ? guild
+      : null;
+  }
+
   return {
     /** Management reads the slot revision even after revocation to fence its next assignment. */
     async revision(input: Destination): Promise<string | null> {
@@ -88,18 +104,46 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
       const grant = record?.current;
       if (!grant || (expectedRevision !== undefined && grant.token !== expectedRevision))
         return null;
-      const [guild, owner] = await Promise.all([
-        installation(input, grant.installationRevision),
-        active(db, grant.createdBy, tenant()),
-      ]);
-      if (!guild || !owner) return null;
-      // Re-read the destination after checking its parents so a concurrent unbind
-      // or replacement observed during admission invalidates the previously loaded grant.
-      return (await bindings
-        .exists({ ...partition, revision: grant.token, 'current.token': grant.token })
-        .read('primary'))
-        ? grant
-        : null;
+      return (await liveInstallation(input, grant)) ? grant : null;
+    },
+    async list(agentId: string, limit: number, cursor?: string): Promise<DiscordAgentBindingsPage> {
+      z.number().int().min(1).max(100).parse(limit);
+      if (cursor)
+        z.string()
+          .regex(/^[a-f0-9]{24}$/)
+          .parse(cursor);
+      await ready();
+      const partition = tenant() ?? null;
+      const rows = await bindings
+        .find({
+          tenantId: partition,
+          'current.agentId': agentId,
+          ...(cursor && { _id: { $gt: new db.Types.ObjectId(cursor) } }),
+        })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .read('primary')
+        .lean();
+      const page = rows.slice(0, limit);
+      const results = await Promise.all(
+        page.map(async (row) => {
+          if (!row.current || row.current.agentId !== agentId) return null;
+          const guild = await liveInstallation(row, row.current);
+          if (!guild) return null;
+          return {
+            applicationId: row.applicationId,
+            guildId: row.guildId,
+            installationId: row.installationId,
+            externalChannelId: row.externalChannelId,
+            serverName: guild.name || row.guildId,
+            revision: row.current.token,
+          };
+        }),
+      );
+      return {
+        bindings: results.filter((row) => row !== null),
+        ...(rows.length > limit && { next: String(page[page.length - 1]._id) }),
+      };
     },
     async assign(input: Assignment): Promise<Mutation> {
       const partition = key(input);
