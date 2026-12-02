@@ -539,3 +539,12 @@ test('shows only the private Discord label before consent and directs the user t
   expect(await screen.findByText('com_ui_discord_consent_confirm')).toBeVisible();
   expect(api.accept).toHaveBeenCalledWith({ ticket, expectedRevision: 'revision' });
 });
+
+test('directs an invalid Discord ticket back to Discord', async () => {
+  api.preview.mockResolvedValue({ ok: false, error: { code: 'invalid_ticket' } });
+  renderPage(
+    <Link api={api} ticket={'discord.' + 'x'.repeat(43)} principalKey="user" accountLabel="User" />,
+  );
+  expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
+  expect(screen.queryByText('com_ui_channel_link_invalid')).not.toBeInTheDocument();
+});

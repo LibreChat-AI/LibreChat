@@ -268,7 +268,9 @@ function OwnedLink({
             </div>
 
             {!ticket && <Alert variant="error">{localize('com_ui_channel_link_invalid')}</Alert>}
-            {error && <Alert variant="error">{localize(linkErrorKeys[error])}</Alert>}
+            {error && !(discord && (error === 'invalid_ticket' || error === 'expired')) && (
+              <Alert variant="error">{localize(linkErrorKeys[error])}</Alert>
+            )}
             {(preview.isError || (accept.isError && data?.state === 'pending')) && (
               <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
             )}
@@ -279,7 +281,7 @@ function OwnedLink({
                 )}
               </Alert>
             )}
-            {(data?.state === 'expired' || timedOut) && (
+            {!discord && (data?.state === 'expired' || timedOut) && (
               <Alert variant="warning">{localize('com_ui_channel_link_expired')}</Alert>
             )}
             {data?.state === 'revoked' && (
