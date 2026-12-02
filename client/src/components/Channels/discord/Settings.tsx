@@ -1,11 +1,14 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
+import { CopyButton } from '@librechat/chat/components';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Button,
+  Input,
+  Label,
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -16,9 +19,9 @@ import {
   AlertDialogTitle,
 } from '@librechat/client';
 import type { DiscordGuildSummary, DiscordApplicationSummary } from 'librechat-data-provider';
+import { useCopyToClipboard, useLocalize } from '~/hooks';
 import { useDiscordApplications } from './queries';
 import Application from './Application';
-import { useLocalize } from '~/hooks';
 import Commands from './Commands';
 
 export default function DiscordSettings() {
@@ -48,6 +51,7 @@ function Management({
   const [commands, setCommands] = useState<string>();
   const [removing, setRemoving] = useState<DiscordGuildSummary | null>(null);
   const applications = query.data?.pages.flatMap((page) => page.applications) ?? [];
+  const callback = query.data?.pages[0]?.setup.oauthCallbackUrl;
   const guilds = useInfiniteQuery(
     [QueryKeys.discordGuilds, principal],
     ({ pageParam }) => dataService.getDiscordGuilds(pageParam),
@@ -97,6 +101,7 @@ function Management({
     <section className="space-y-4" aria-label={localize('com_ui_discord_applications')}>
       <h3 className="font-semibold">{localize('com_ui_discord_applications')}</h3>
       <p className="text-text-secondary text-sm">{localize('com_ui_discord_dedicated')}</p>
+      {callback && <Callback url={callback} />}
       {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
       {!form && (
         <Button
@@ -287,5 +292,35 @@ function Management({
         </AlertDialogContent>
       </AlertDialog>
     </section>
+  );
+}
+
+function Callback({ url }: { url: string }) {
+  const localize = useLocalize();
+  const id = useId();
+  const [copied, setCopied] = useState(false);
+  const copy = useCopyToClipboard({ text: url });
+  return (
+    <div className="space-y-1">
+      <Label htmlFor={id}>{localize('com_ui_discord_oauth_callback')}</Label>
+      <p id={`${id}-help`} className="text-text-secondary text-sm">
+        {localize('com_ui_discord_oauth_callback_help')}
+      </p>
+      <div className="flex items-center gap-2">
+        <Input
+          id={id}
+          readOnly
+          value={url}
+          aria-describedby={`${id}-help`}
+          onFocus={(event) => event.target.select()}
+        />
+        <CopyButton
+          isCopied={copied}
+          onClick={() => copy(setCopied)}
+          iconOnly
+          label={localize('com_ui_discord_copy_callback')}
+        />
+      </div>
+    </div>
   );
 }

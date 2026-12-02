@@ -81,6 +81,10 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: /Settings/ });
   await settings.getByRole('tab', { name: 'Account' }).click();
+  await expect(settings.getByLabel('OAuth redirect URL')).toHaveValue(
+    'https://chat.test/api/channels/discord/oauth/callback',
+  );
+  await expect(settings.getByText(/Discord Developer Portal under OAuth2/)).toBeVisible();
   await settings.getByRole('button', { name: 'Add Discord application' }).click();
   await settings.getByLabel('Application ID', { exact: true }).fill(id);
   await settings.getByLabel('Name', { exact: true }).fill('Support');
