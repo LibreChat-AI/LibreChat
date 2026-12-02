@@ -1950,6 +1950,14 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(mockRes.status).toHaveBeenLastCalledWith(400);
 
       workspaces.allowAdditionalWorkspaces = false;
+      mockRes.status.mockClear();
+      mockReq.body = { code_additional_workspace_ids: ['project-b'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).not.toHaveBeenCalledWith(400);
+      expect(mockRes.json).toHaveBeenLastCalledWith(
+        expect.objectContaining({ code_additional_workspace_ids: ['project-b'] }),
+      );
+
       mockReq.body = { code_additional_workspace_ids: ['project-c'] };
       await updateAgentHandler(mockReq, mockRes);
       expect(mockRes.status).toHaveBeenLastCalledWith(400);
@@ -3285,6 +3293,79 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           code_environment_id: 'removed-vm',
           code_workspace_id: 'project-a',
         }),
+      );
+    });
+
+    describe('disabled additional workspace defaults', () => {
+      let configuration;
+
+      beforeEach(() => {
+        mockReq.config = {
+          endpoints: {
+            agents: {
+              statefulCodeSessions: {
+                environments: [
+                  {
+                    id: 'attached-vm',
+                    name: 'Attached VM',
+                    type: 'attached',
+                    baseURL: 'https://bridge.example.com/v1',
+                    configSchema: { workspaces: { allowAdditionalWorkspaces: false } },
+                  },
+                ],
+              },
+            },
+          },
+        };
+        configuration = {
+          name: 'Agent with additional workspace defaults',
+          provider: 'openai',
+          model: 'gpt-4',
+          code_environment_id: 'attached-vm',
+          code_workspace_id: 'primary',
+          code_additional_workspace_ids: ['additional'],
+        };
+      });
+
+      test.each(['create', 'duplicate', 'revert'])(
+        'rejects %s without persisting disabled additional workspace defaults',
+        async (operation) => {
+          let source;
+          if (operation === 'create') {
+            mockReq.body = configuration;
+            await createAgentHandler(mockReq, mockRes);
+          } else {
+            source = await Agent.create({
+              id: `agent_${uuidv4()}`,
+              author: mockReq.user.id,
+              ...(operation === 'duplicate'
+                ? configuration
+                : {
+                    name: 'Current Agent',
+                    provider: 'openai',
+                    model: 'gpt-4',
+                    versions: [configuration],
+                  }),
+            });
+            mockReq.params.id = source.id;
+            if (operation === 'duplicate') {
+              await duplicateAgentHandler(mockReq, mockRes);
+            } else {
+              mockReq.body = { version_index: 0 };
+              await revertAgentVersionHandler(mockReq, mockRes);
+            }
+          }
+
+          expect(mockRes.status).toHaveBeenCalledWith(400);
+          expect(mockRes.json).toHaveBeenCalledWith({
+            error:
+              'Additional workspace defaults require distinct workspaces on an enabled attached machine with an explicit default workspace',
+          });
+          expect(await Agent.countDocuments()).toBe(source ? 1 : 0);
+          if (source) {
+            expect(await Agent.findOne({ id: source.id }).lean()).toEqual(source.toObject());
+          }
+        },
       );
     });
 
