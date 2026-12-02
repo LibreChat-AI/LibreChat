@@ -10,13 +10,10 @@ import type {
   ChannelIdentityResult,
   ChannelLinkRevocation,
 } from 'librechat-data-provider';
-import type { createDiscordManagementSettingsReader } from './runtime';
+import type { DiscordHttpConfig, createDiscordManagementSettingsReader } from './runtime';
 import type { DiscordProviderClient } from './client';
 import { decryptCredential } from '~/crypto/credentials';
-import { createDiscordProviderClient } from './client';
 import { mapWithConcurrency } from '~/utils/promise';
-import { getOAuthCallbackUrl } from '~/oauth/url';
-import { DISCORD_CALLBACK_PATH } from './http';
 
 type Consent = ReturnType<typeof createDiscordConsentStorage>;
 type Row = Awaited<ReturnType<Consent['personal']>>[number];
@@ -28,8 +25,7 @@ export function createDiscordPersonalLinks(deps: {
   applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials' | 'read'>;
   readSettings: ReturnType<typeof createDiscordManagementSettingsReader>;
   canUse: (userId: string, agentId: string) => Promise<boolean>;
-  publicBaseUrl?: string;
-  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  provider: (config: DiscordHttpConfig) => Pick<DiscordProviderClient, 'inspectChannel'>;
 }) {
   async function grant(userId: string, row: Row) {
     const current = await deps.bindings.read(
@@ -52,6 +48,13 @@ export function createDiscordPersonalLinks(deps: {
   async function credentials(applicationId: string) {
     const app = await deps.applications.credentials(applicationId);
     if (!app) return null;
+    let botToken: string;
+    try {
+      botToken = await decryptCredential(app.encryptedBotToken);
+    } catch {
+      // Unreadable stored credentials prevent name lookup; the user can still revoke this row.
+      return null;
+    }
     return {
       application: {
         applicationId: app.applicationId,
@@ -60,13 +63,13 @@ export function createDiscordPersonalLinks(deps: {
         name: app.name ?? '',
       },
       revision: app.revision,
-      botToken: await decryptCredential(app.encryptedBotToken),
+      botToken,
     };
   }
   async function project(
     userId: string,
     row: Row,
-    provider: DiscordProviderClient,
+    provider: Pick<DiscordProviderClient, 'inspectChannel'>,
     load: typeof credentials,
   ): Promise<DiscordPersonalLink> {
     const link = summary(row);
@@ -107,20 +110,9 @@ export function createDiscordPersonalLinks(deps: {
       const rows = await deps.consent.personal(userId);
       if (!rows.length) return [];
       const config = await deps.readSettings();
-      const provider = config.enabled
-        ? createDiscordProviderClient({
-            fetch: deps.fetch,
-            config: {
-              ...config,
-              redirectUri: getOAuthCallbackUrl(
-                deps.publicBaseUrl || 'http://localhost:3080',
-                DISCORD_CALLBACK_PATH,
-              ),
-            },
-          })
-        : null;
-      if (!provider) return rows.map(summary);
-      const links = new Map<string, DiscordPersonalLink>();
+      if (!config.enabled) return rows.map(summary);
+      const provider = deps.provider(config);
+      const links = new Map<string, { state: Row['state']; view: DiscordPersonalLink }>();
       const applications = new Map<string, ReturnType<typeof credentials>>();
       const load = (id: string) => {
         let pending = applications.get(id);
@@ -132,19 +124,19 @@ export function createDiscordPersonalLinks(deps: {
       };
       // Bound provider fan-out per Settings request. Credentials are shared only within this read.
       await mapWithConcurrency(rows, 2, async (row) => {
-        try {
-          links.set(row.linkId, await project(userId, row, provider, load));
-        } catch {
-          // A failed destination lookup hides its names but keeps its owner's revoke action.
-          links.set(row.linkId, summary(row));
-        }
+        links.set(row.linkId, {
+          state: row.state,
+          view: await project(userId, row, provider, load),
+        });
       });
       // Erasure or self-revocation may complete while Discord is answering permission checks.
       const current = await deps.consent.personal(userId);
       return current.map((row) => {
         const previous = links.get(row.linkId);
-        return previous?.revision === row.revision && row.expiresAt.getTime() > Date.now()
-          ? previous
+        return previous?.view.revision === row.revision &&
+          previous.state === row.state &&
+          row.expiresAt.getTime() > Date.now()
+          ? previous.view
           : summary(row);
       });
     },
