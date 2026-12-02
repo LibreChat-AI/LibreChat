@@ -400,7 +400,13 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     },
     async revoke(userId: string, linkId: string, revision: string): Promise<boolean> {
       const result = await model.updateOne(
-        { ...scope(), linkId: z.uuid().parse(linkId), userId, revision: z.uuid().parse(revision) },
+        {
+          ...scope(),
+          linkId: z.uuid().parse(linkId),
+          userId,
+          revision: z.uuid().parse(revision),
+          state: { $in: ['accepted', 'active'] },
+        },
         {
           $set: { state: 'revoked', revision: randomUUID() },
           $unset: { confirmationHash: '', confirmedBy: '', acceptedFrom: '', label: '' },

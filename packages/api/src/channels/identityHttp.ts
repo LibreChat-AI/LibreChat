@@ -160,12 +160,16 @@ export function createChannelIdentityHandlers(
         req.params.linkId.startsWith('discord.') &&
         parsed.success
       ) {
-        const result = await deps.personal?.revoke(
+        if (!deps.personal) {
+          res.status(503).json({ ok: false, error: { code: 'unavailable' } });
+          return;
+        }
+        const result = await deps.personal.revoke(
           principal.userId,
           req.params.linkId,
           parsed.data.revision,
         );
-        res.json(result ?? { ok: false, error: { code: 'changed' } });
+        res.json(result);
         return;
       }
       const linkId = revision.safeParse(req.params.linkId);
