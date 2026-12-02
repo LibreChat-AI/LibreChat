@@ -70,6 +70,7 @@ export const eventLabels: Record<AgentEventType, TranslationKeys> = {
   'github.pull_request.closed': 'com_ui_events_type_closed',
   'github.issues.opened': 'com_ui_events_type_github_issue_opened',
   'github.issues.reopened': 'com_ui_events_type_github_issue_reopened',
+  'github.issues.commented': 'com_ui_events_type_issue_comment',
   'webhook.received': 'com_ui_events_type_webhook',
   'linear.issue.create': 'com_ui_events_type_issue_created',
   'linear.issue.update': 'com_ui_events_type_issue_updated',

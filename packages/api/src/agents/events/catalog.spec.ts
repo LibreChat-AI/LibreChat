@@ -16,6 +16,7 @@ import {
   pullRequestClosed,
   issueReopened,
   issueOpened,
+  plainIssueCommentCreated,
   issueCommentCreated,
   checkSuiteCompleted,
   reviewCommentCreated,
@@ -39,6 +40,7 @@ const fixtures: Record<Type, () => Payload> = {
   'github.pull_request.closed': pullRequestClosed,
   'github.issues.opened': issueOpened,
   'github.issues.reopened': issueReopened,
+  'github.issues.commented': plainIssueCommentCreated,
 };
 
 function read(type: Type, body: unknown = fixtures[type]()): Outcome {
@@ -92,9 +94,13 @@ describe('catalog', () => {
     expect(Object.keys(catalog).sort()).toEqual([...AGENT_EVENT_TYPES].sort());
   });
 
-  it('names each GitHub type after its provider, event and action', () => {
+  it('names each GitHub type after its webhook, except the separate plain-issue comment type', () => {
     for (const type of TYPES) {
       const { provider, event, action } = catalog[type];
+      if (type === 'github.issues.commented') {
+        expect(catalog[type]).toEqual(catalog['github.issue_comment.created']);
+        continue;
+      }
       expect(`${provider}.${event}.${action}`.toLowerCase()).toBe(type);
     }
   });
@@ -108,6 +114,7 @@ describe('catalog', () => {
       'github.pull_request.closed',
       'github.issues.opened',
       'github.issues.reopened',
+      'github.issues.commented',
       'webhook.received',
       'linear.issue.create',
       'linear.issue.update',
@@ -129,6 +136,7 @@ describe('normalize', () => {
   it('names the app a comment was written through, so an agent reply is told apart', () => {
     for (const type of [
       'github.issue_comment.created',
+      'github.issues.commented',
       'github.pull_request_review_comment.created',
     ] as const) {
       const body = fixtures[type]() as { comment: Record<string, unknown> };
@@ -323,9 +331,20 @@ describe('normalize', () => {
       expect(read('github.pull_request_review.submitted', body)).toEqual(ignored('action'));
     });
 
-    it('ignores a comment on a plain issue', () => {
-      const body = set(issueCommentCreated(), 'issue.pull_request', undefined);
-      expect(read('github.issue_comment.created', body)).toEqual(ignored('item'));
+    it('reads a plain issue comment under its own type, without a review thread', () => {
+      const event = only('github.issues.commented');
+      expect(event).toEqual({
+        ...shared,
+        type: 'github.issues.commented',
+        item: { provider: 'github', kind: 'issue', repo: REPOSITORY_ID, number: 57 },
+        actor: { id: 5003, login: 'example-passerby', bot: false, association: 'none' },
+        occurredAt: Date.UTC(2026, 10, 21, 10, 0, 0),
+        title: 'The widget loader gives up too early',
+        url: `${HOME}/issues/57#issuecomment-3300`,
+        text: 'Does this also cover the offline case?',
+        labels: LABELS,
+      });
+      expect(itemKey(event.item)).toBe(itemKey(only('github.issues.opened').item));
     });
 
     it('ignores a check suite that names no pull request, as for a branch in a fork', () => {
