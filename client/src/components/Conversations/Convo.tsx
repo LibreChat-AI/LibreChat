@@ -1,6 +1,7 @@
 import React, { memo, useId, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useDrag } from 'react-dnd';
 import { Link2 } from 'lucide-react';
+import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
 import { Spinner, useToastContext, useMediaQuery } from '@librechat/client';
@@ -21,6 +22,7 @@ import { useNavigateToConvo, useLocalize, useShiftKey, useProjectsAccess } from 
 import { isCodeConversation } from '~/components/Chat/PullRequest/code';
 import PullRequestRowMark from '~/components/Chat/PullRequest/RowMark';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import ConversationEndpointIcon from './ConversationEndpointIcon';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { focusableInRow, resolveRowBeside } from './focus';
@@ -64,6 +66,7 @@ function Conversation({
 }: ConversationProps) {
   const params = useParams();
   const workspace = useWorkspace();
+  const guard = useAtomValue(leaveGuardAtom);
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { navigateToConvo } = useNavigateToConvo();
@@ -295,11 +298,18 @@ function Conversation({
      * conversation-switch commit in the tap's task, stalling the drawer's
      * first frame — the exact delay the animated toggle exists to avoid. */
     toggleNav(() => {
-      setDocumentTitle(title);
-
-      navigateToConvo(conversation, {
-        currentConvoId,
-      });
+      const go = () => {
+        setDocumentTitle(title);
+        navigateToConvo(conversation, {
+          currentConvoId,
+        });
+      };
+      /* A page with unsaved edits, such as a schedule beside this list, asks before it is left. */
+      if (guard) {
+        guard(go);
+      } else {
+        go();
+      }
     });
   };
 
