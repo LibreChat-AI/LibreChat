@@ -1,0 +1,278 @@
+import { Tools } from 'librechat-data-provider';
+import type { PromptCacheConfig } from './promptCache';
+import { getPromptTime, isStableContextEnabled } from './promptCache';
+import { isUsableSummaryPart } from './compaction';
+
+type Instant = string | number | Date;
+
+/** The fields of a history row that decide its prompt-time context update. */
+export interface ContextUpdateMessage {
+  messageId?: string | null;
+  isCreatedByUser?: boolean;
+  createdAt?: Instant | null;
+  content?: unknown;
+}
+
+/**
+ * Wraps mid-conversation context in the block prepended to a user message.
+ * Changes reach the model as events in the history instead of edits to the
+ * system prompt, which keeps the cached prompt prefix intact.
+ */
+export function formatContextUpdate(lines: string[]): string {
+  return `<context_update>\n${lines.join('\n')}\n</context_update>`;
+}
+
+function getRetainedFromMessageId(part: unknown): string | undefined {
+  const coverage = (part as { coverage?: { retainedFromMessageId?: unknown } }).coverage;
+  const id = coverage?.retainedFromMessageId;
+  return typeof id === 'string' && id.trim() !== '' ? id.trim() : undefined;
+}
+
+/**
+ * Index of the first message the model still sees once the latest usable
+ * summary replaces the history it covers; 0 when there is no summary. Mirrors
+ * the agents SDK formatter: a summary that names `coverage.retainedFromMessageId`
+ * (an earlier or the same message) keeps history from that message, any other
+ * summary keeps history from the message that carries it.
+ */
+export function findSummaryBoundaryIndex(messages: readonly ContextUpdateMessage[]): number {
+  let boundary = 0;
+  const indexByMessageId = new Map<string, number>();
+  for (let i = 0; i < messages.length; i++) {
+    const { messageId, content } = messages[i];
+    if (typeof messageId === 'string' && messageId !== '') {
+      indexByMessageId.set(messageId, i);
+    }
+    if (!Array.isArray(content)) {
+      continue;
+    }
+    for (const part of content) {
+      if (!isUsableSummaryPart(part)) {
+        continue;
+      }
+      const retainedFromMessageId = getRetainedFromMessageId(part);
+      const retainedIndex =
+        retainedFromMessageId != null ? indexByMessageId.get(retainedFromMessageId) : undefined;
+      boundary = retainedIndex ?? i;
+    }
+  }
+  return boundary;
+}
+
+/** `dynamicToolContextMap` key of agent instructions resolved from temporal special variables. */
+export const AGENT_TEMPORAL_INSTRUCTIONS_KEY = 'agent_temporal_instructions';
+
+/**
+ * `dynamicToolContextMap` entries that resolve against the conversation start
+ * with `stableContext`: the same for the whole conversation, unlike the rest of
+ * the map (queued and missing code files), which can change on any turn.
+ */
+const CONVERSATION_CONTEXT_KEYS: readonly string[] = [
+  AGENT_TEMPORAL_INSTRUCTIONS_KEY,
+  Tools.web_search,
+];
+
+/**
+ * Splits an agent's dynamic context by how long it holds. With `stableContext`
+ * the conversation-dated entries become the SDK's `conversation_instructions`,
+ * which stay in the system message behind their own cache breakpoint, instead
+ * of riding the per-turn tail that providers with prompt caching move behind
+ * the history and rewrite on every request. Without it, everything stays dynamic.
+ */
+export function splitConversationContext(
+  map: Record<string, unknown> | undefined,
+  stableContext: boolean,
+): { conversation: string; dynamic: Record<string, unknown> | undefined } {
+  if (!stableContext || map == null) {
+    return { conversation: '', dynamic: map };
+  }
+  const conversation: string[] = [];
+  const dynamic: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(map)) {
+    if (!CONVERSATION_CONTEXT_KEYS.includes(key)) {
+      dynamic[key] = value;
+    } else if (typeof value === 'string' && value !== '') {
+      conversation.push(value);
+    }
+  }
+  return { conversation: conversation.join('\n').trim(), dynamic };
+}
+
+/**
+ * Whether any agent's system prompt states the conversation date (the web
+ * search runtime context or resolved temporal instructions). Only then is
+ * there a date for a later message to announce a change from.
+ */
+export function hasConversationDateContext(
+  agents: Iterable<{ dynamicToolContextMap?: Record<string, unknown> } | null | undefined>,
+): boolean {
+  for (const agent of agents) {
+    const map = agent?.dynamicToolContextMap;
+    if (map?.[Tools.web_search] || map?.[AGENT_TEMPORAL_INSTRUCTIONS_KEY]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface PromptTimestampConfig {
+  endpoints?: { agents?: { promptMessageTimestamps?: boolean } };
+}
+
+function isPromptMessageTimestampsEnabled(config?: PromptTimestampConfig | null): boolean {
+  return config?.endpoints?.agents?.promptMessageTimestamps === true;
+}
+
+/**
+ * Insert-time `createdAt` for this turn's user message: the turn start that
+ * dated it in the prompt, so later turns render the same note. Only with
+ * `promptCache.stableContext` or `promptMessageTimestamps`, the two features
+ * that read it back.
+ */
+export function getTurnUserMessageCreatedAt(
+  req:
+    | { turnStartedAt?: number; config?: PromptCacheConfig & PromptTimestampConfig }
+    | null
+    | undefined,
+): Date | undefined {
+  const turnStartedAt = req?.turnStartedAt;
+  if (
+    turnStartedAt == null ||
+    !Number.isFinite(turnStartedAt) ||
+    !(isStableContextEnabled(req?.config) || isPromptMessageTimestampsEnabled(req?.config))
+  ) {
+    return undefined;
+  }
+  return new Date(turnStartedAt);
+}
+
+/** Epoch milliseconds of a stored or request time, or `undefined` when it is missing or invalid. */
+function toTime(value: Instant | null | undefined): number | undefined {
+  if (value == null) {
+    return undefined;
+  }
+  const time = new Date(value).getTime();
+  return Number.isNaN(time) ? undefined : time;
+}
+
+interface LocalTime {
+  /** `YYYY-MM-DD`, the key a date change is detected by */
+  day: string;
+  /** As `{{current_date}}` renders it */
+  date: string;
+  /** As `{{current_datetime}}` renders it */
+  datetime: string;
+}
+
+const LOCAL_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  weekday: 'long',
+  timeZoneName: 'longOffset',
+};
+
+/**
+ * Renders instants in `timezone` exactly as the `{{current_date}}` and
+ * `{{current_datetime}}` prompt variables do, falling back to the server's zone
+ * for a missing or invalid one as `replaceSpecialVars` does. One formatter per
+ * request instead of a timezone conversion per message: the history pass runs
+ * on every turn over every visible user message.
+ */
+function createLocalTime(timezone?: string): (time: number) => LocalTime {
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      ...LOCAL_TIME_OPTIONS,
+      timeZone: timezone || undefined,
+    });
+  } catch {
+    formatter = new Intl.DateTimeFormat('en-US', LOCAL_TIME_OPTIONS);
+  }
+  return (time) => {
+    const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+    for (const { type, value } of formatter.formatToParts(time)) {
+      parts[type] = value;
+    }
+    const day = `${parts.year}-${parts.month}-${parts.day}`;
+    /** `GMT` at zero offset, otherwise `GMT±HH:MM` */
+    const offset = parts.timeZoneName?.slice(3) || '+00:00';
+    return {
+      day,
+      date: `${day} (${parts.weekday})`,
+      datetime: `${day} ${parts.hour}:${parts.minute}:${parts.second} ${offset} (${parts.weekday})`,
+    };
+  };
+}
+
+/**
+ * Notes to prepend to the prompt copies of a request's history, by message index.
+ * Every note derives from stored message times and the conversation start, so a
+ * message renders the same on every later turn; the current message is not
+ * stored yet and is dated by the turn start.
+ *
+ * - With `promptCache.stableContext`, when an agent's prompt states the
+ *   conversation date: a user message sent on a later local date announces it,
+ *   and later messages compare against that date. After a summary the
+ *   comparison restarts from the conversation start.
+ * - With `promptMessageTimestamps`: every visible user message states when it was sent.
+ *
+ * Notes are rendered in the request's timezone, so a user who switches timezones
+ * mid-conversation re-renders earlier notes once (one prefix-cache miss).
+ */
+export function buildHistoryContextUpdates({
+  req,
+  messages,
+  agents,
+}: {
+  req: {
+    config?: PromptCacheConfig & PromptTimestampConfig;
+    turnStartedAt?: number;
+    conversationCreatedAt?: string;
+    body?: { timezone?: string } | null;
+  };
+  messages: readonly ContextUpdateMessage[];
+  agents: Iterable<{ dynamicToolContextMap?: Record<string, unknown> } | null | undefined>;
+}): Map<number, string> {
+  const updates = new Map<number, string>();
+  const trackDateChanges = isStableContextEnabled(req.config) && hasConversationDateContext(agents);
+  const includeTimestamps = isPromptMessageTimestampsEnabled(req.config);
+  if (!trackDateChanges && !includeTimestamps) {
+    return updates;
+  }
+
+  const localTime = createLocalTime(req.body?.timezone);
+  const anchor = trackDateChanges ? toTime(getPromptTime(req.config, req)) : undefined;
+  let lastSeenDay = anchor != null ? localTime(anchor).day : undefined;
+  const lastIndex = messages.length - 1;
+  for (let i = findSummaryBoundaryIndex(messages); i < messages.length; i++) {
+    const message = messages[i];
+    if (message.isCreatedByUser !== true) {
+      continue;
+    }
+    const sentAt = toTime(message.createdAt ?? (i === lastIndex ? req.turnStartedAt : undefined));
+    if (sentAt == null) {
+      continue;
+    }
+
+    const local = localTime(sentAt);
+    const lines: string[] = [];
+    if (trackDateChanges) {
+      if (lastSeenDay != null && local.day !== lastSeenDay) {
+        lines.push(`Current date changed to: ${local.date}`);
+      }
+      lastSeenDay = local.day;
+    }
+    if (includeTimestamps) {
+      lines.push(`Message sent: ${local.datetime}`);
+    }
+    if (lines.length > 0) {
+      updates.set(i, formatContextUpdate(lines));
+    }
+  }
+  return updates;
+}
