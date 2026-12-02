@@ -152,6 +152,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     settings = {
       enabled: true,
       managementPageSize: 50,
+      personalLookupConcurrency: 2,
       flowLifetimeMs: 60000,
       applicationClaimTtlMs: 60000,
       commandRecreationTtlMs: 60000,

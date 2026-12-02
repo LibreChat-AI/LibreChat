@@ -37,6 +37,7 @@ describe('Discord deployment policy', () => {
       requestTimeoutMs: 10_000,
       maxResponseBytes: 4_194_304,
       managementPageSize: 50,
+      personalLookupConcurrency: 2,
       flowLifetimeMs: 600_000,
       botPermissions: '0',
       applicationClaimTtlMs: 60_000,
@@ -44,6 +45,18 @@ describe('Discord deployment policy', () => {
       gateway: { enabled: gateway },
       nativeReviews,
     });
+  });
+
+  it.each([0, 1.5, 17])('rejects invalid personal lookup concurrency %s', (limit) => {
+    expect(
+      channelConfigSchema.safeParse({ discord: { personalLookupConcurrency: limit } }).success,
+    ).toBe(false);
+  });
+
+  it('accepts a deployment override for personal lookup concurrency', () => {
+    expect(
+      channelConfigSchema.parse({ discord: { personalLookupConcurrency: 4 } }).discord,
+    ).toHaveProperty('personalLookupConcurrency', 4);
   });
 
   it.each([null, { enabled: 'true' }, { gateway: { ingest: true } }, { botToken: 'invalid' }])(
