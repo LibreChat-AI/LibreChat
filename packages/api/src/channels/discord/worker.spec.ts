@@ -9,6 +9,7 @@ import {
   tenantStorage,
 } from '@librechat/data-schemas';
 import { encryptCredential, decryptCredential } from '~/crypto/credentials';
+import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
 
@@ -81,13 +82,17 @@ describe.each(['standalone', 'replica set'])(
       command: 'status' | 'confirm' | 'ask',
       now = new Date(),
       ttl = 60000,
+      visible = true,
     ) => {
       const event = {
         ...shape,
         command,
         eventId,
         token: 'private-' + eventId,
-        ...(command === 'ask' && { ask: { prompt: 'question', public: true }, askOwner: owner }),
+        ...(command === 'ask' && {
+          ask: { prompt: 'question', public: visible },
+          ...(visible && { askOwner: owner }),
+        }),
       };
       const payload = await encryptCredential(JSON.stringify(event));
       return scoped(() =>
@@ -100,9 +105,9 @@ describe.each(['standalone', 'replica set'])(
               channelId: shape.channelId,
             },
             eventId,
-            confirmation: command === 'confirm',
+            confirmation: command === 'confirm' || command === 'ask',
             awaitFlush: true,
-            publicReply: command === 'ask',
+            publicReply: command === 'ask' && visible,
             bodyHash: 'ab'.repeat(32),
             encryptedPayload: payload,
             expiresAt: new Date(+now + ttl),
@@ -122,12 +127,44 @@ describe.each(['standalone', 'replica set'])(
       await db.models.DiscordInbox.collection.deleteMany({});
       request.mockReset();
       execute.mockClear();
+      ask.generation.answer.mockClear();
       dropped.mockClear();
       linked = false;
     });
     afterAll(async () => {
       await db.disconnect();
       await mongo?.stop();
+    });
+
+    it.each([false, true])(
+      'prevents billable work when the original ACK never landed (public %s)',
+      async (visible) => {
+        ask.generation.start.mockClear();
+        ask.authorize.mockResolvedValue(owner);
+        await submit('48', 'ask', new Date(Date.now() - 3500), 60000, visible);
+        request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+        await work();
+        expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
+        expect(ask.generation.start).not.toHaveBeenCalled();
+        expect(dropped).toHaveBeenCalledTimes(1);
+      },
+    );
+    it('runs a private fallback with worker authorization and preserves its owner for delivery', async () => {
+      ask.authorize.mockResolvedValue(owner);
+      ask.generation.start.mockResolvedValue(receipt);
+      ask.generation.answer.mockResolvedValue({ content: 'Private answer' });
+      await submit('47', 'ask', new Date(), 60000, false);
+      await scoped(() => mark(applicationId, '47'));
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      expect(ask.generation.start).toHaveBeenCalledWith(
+        expect.objectContaining({ ask: { prompt: 'question', public: false }, askOwner: owner }),
+        owner.agentId,
+        expect.any(Buffer),
+      );
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
     });
 
     it.each(['consent', 'binding', 'agent access'])(
@@ -137,6 +174,7 @@ describe.each(['standalone', 'replica set'])(
         ask.generation.stop.mockClear();
         ask.authorize.mockResolvedValueOnce(owner).mockResolvedValue(null);
         ask.canUse.mockResolvedValue(reason !== 'agent access');
+        request.mockResolvedValueOnce(Response.json({ id: '55' }));
         await submit('35', 'ask');
         await scoped(() => mark(applicationId, '35'));
         expect(await work()).toBe(true);
@@ -144,17 +182,43 @@ describe.each(['standalone', 'replica set'])(
           .mockResolvedValueOnce(new Response(null, { status: 204 }))
           .mockResolvedValueOnce(Response.json({ id: '55' }));
         expect(await work()).toBe(true);
-        expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE', 'POST']);
-        expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toMatchObject({ flags: 64 });
+        expect(request.mock.calls.map(([, init]) => init?.method)).toEqual([
+          'GET',
+          'DELETE',
+          'POST',
+        ]);
+        expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toMatchObject({ flags: 64 });
         expect(ask.generation.stop).toHaveBeenCalledTimes(reason === 'agent access' ? 1 : 0);
         expect(ask.generation.answer).not.toHaveBeenCalled();
       },
     );
 
+    it('delivers a safe failure once when generation admission is permanently rejected', async () => {
+      ask.generation.start.mockRejectedValueOnce(
+        new AgentTriggerExecutionError('private reason', {
+          mode: 'fire',
+          certainty: 'definite',
+          retryable: false,
+        }),
+      );
+      ask.authorize.mockResolvedValue(owner);
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await submit('37', 'ask');
+      await scoped(() => mark(applicationId, '37'));
+      await work();
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      expect(request.mock.calls[1][1]?.method).toBe('PATCH');
+      expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(
+        'The agent could not start this answer.',
+      );
+    });
+
     it('does not count normal generation polls as failed webhook deliveries', async () => {
       ask.generation.start.mockResolvedValue(receipt);
       ask.generation.answer.mockResolvedValue(null);
       ask.authorize.mockResolvedValue(owner);
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
       await submit('36', 'ask');
       await scoped(() => mark(applicationId, '36'));
       await work();

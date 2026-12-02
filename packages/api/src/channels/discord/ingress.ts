@@ -38,7 +38,7 @@ export function createDiscordIngressRuntime(deps: {
       const config = await deps.readSettings();
       return config.enabled ? config.ingress : null;
     },
-    submit: (event, security, bodyHash) =>
+    submit: (event, security, bodyHash, publicCheckDeadline) =>
       tenantStorage.run({ tenantId: security.tenantId }, async () => {
         const now = new Date();
         const expiresAt = new Date(
@@ -66,25 +66,41 @@ export function createDiscordIngressRuntime(deps: {
         const captured = { ...event, applicationRevision: security.revision, ...admission };
         let askOwner: AdmittedInteraction['askOwner'] | null;
         if (
-          event.command === 'ask' &&
+          event.ask?.public &&
+          Date.now() < publicCheckDeadline &&
           admission.askAgentId &&
           admission.bindingRevision &&
           admission.registrationGeneration
         ) {
-          askOwner = await deps.askOwner?.(captured, {
-            agentId: admission.askAgentId,
-            destination: {
-              applicationId: event.applicationId,
-              guildId: event.guildId,
-              channelId: event.channelId,
-              actorId: event.actorId,
-              installationId: admission.installationId,
-              applicationOwner: admission.applicationOwner,
-              installationOwner: admission.installationOwner,
-              bindingRevision: admission.bindingRevision,
-              registrationGeneration: admission.registrationGeneration,
-            },
-          });
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            askOwner = await Promise.race([
+              deps.askOwner?.(captured, {
+                agentId: admission.askAgentId,
+                destination: {
+                  applicationId: event.applicationId,
+                  guildId: event.guildId,
+                  channelId: event.channelId,
+                  actorId: event.actorId,
+                  installationId: admission.installationId,
+                  applicationOwner: admission.applicationOwner,
+                  installationOwner: admission.installationOwner,
+                  bindingRevision: admission.bindingRevision,
+                  registrationGeneration: admission.registrationGeneration,
+                },
+              }),
+              new Promise<null>((resolve) => {
+                timer = setTimeout(
+                  () => resolve(null),
+                  Math.max(0, publicCheckDeadline - Date.now()),
+                );
+              }),
+            ]);
+          } catch {
+            askOwner = null;
+          } finally {
+            clearTimeout(timer);
+          }
         }
         const result = await inbox.submit(
           {
@@ -94,12 +110,16 @@ export function createDiscordIngressRuntime(deps: {
             channelId: event.channelId,
             eventId: event.eventId,
             bodyHash,
-            confirmation: event.command === 'confirm',
+            confirmation: event.command === 'confirm' || event.command === 'ask',
             awaitFlush: true,
             publicReply: Boolean(askOwner && event.ask?.public),
             expiresAt,
             encryptedPayload: await encryptCredential(
-              JSON.stringify({ ...captured, ...(askOwner ? { askOwner } : {}) }),
+              JSON.stringify({
+                ...captured,
+                ...(event.ask && { ask: { ...event.ask, public: Boolean(askOwner) } }),
+                ...(askOwner ? { askOwner } : {}),
+              }),
             ),
           },
           now,

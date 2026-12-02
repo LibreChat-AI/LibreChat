@@ -89,6 +89,10 @@ export function createDiscordAskGeneration(deps: {
   dispatch: (
     envelope: ReturnType<typeof createAgentTriggerEnvelope>,
   ) => Promise<AgentTriggerExecutionResult>;
+  resume: (
+    streamId: string,
+    generationCreatedAt: number,
+  ) => Promise<{ pendingOAuthPrompts?: readonly unknown[] } | null>;
   job: (id: string) => Promise<Job | undefined>;
   message: (params: { user: string; messageId: string }) => Promise<Message | null>;
   stop: (streamId: string, options: { expectedCreatedAt: number }) => Promise<unknown>;
@@ -153,7 +157,11 @@ export function createDiscordAskGeneration(deps: {
       if (job?.status === 'error' || job?.status === 'aborted')
         return { content: copy.stoppedAnswer };
       if (job?.status === 'requires_action') return discordAskAnswer('', link, 'input');
-      if (job?.status === 'running') return cutoff ? discordAskAnswer('', link, true) : null;
+      if (job?.status === 'running' && receipt.streamId) {
+        const state = await deps.resume(receipt.streamId, job.createdAt);
+        if (state?.pendingOAuthPrompts?.length) return discordAskAnswer('', link, 'input');
+        return cutoff ? discordAskAnswer('', link, true) : null;
+      }
       const messageId = receipt.responseMessageId ?? job?.metadata.responseMessageId;
       const message = messageId && (await deps.message({ user: owner, messageId }));
       if (message && (message.isUserSubmitted || message.userSubmittedPaths?.length))
