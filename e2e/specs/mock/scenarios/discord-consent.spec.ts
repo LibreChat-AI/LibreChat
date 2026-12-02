@@ -7,13 +7,14 @@ test('consent discloses only the private account label and requires a separate D
 }) => {
   if (!baseURL) throw new Error('Public app URL required');
   const ticket = 'discord.' + 'x'.repeat(43);
+  const revision = '4c5f9871-563f-465a-9630-e9c9b5b4b1f1';
   const label = 'Verification code ABCD0123';
   let state = 'pending';
   await page.route('**/api/channels/links/**', async (route) => {
     const request = route.request();
     expect(request.postDataJSON().ticket).toBe(ticket);
     if (new URL(request.url()).pathname.endsWith('/accept')) {
-      expect(request.postDataJSON().revision).toBe('revision');
+      expect(request.postDataJSON().revision).toBe(revision);
       state = 'accepted';
     }
     await route.fulfill({
@@ -23,7 +24,7 @@ test('consent discloses only the private account label and requires a separate D
           provider: 'discord',
           accountLabel: label,
           state,
-          revision: 'revision',
+          revision,
           expiresAtMs: Date.now() + 60000,
         },
       },
