@@ -103,7 +103,7 @@ export default function EditContentParts({
   /** A rerun replays the parent as the turn's user message, so a model turn with no
    *  user turn behind it — chained onto another model turn, or left at the root by an
    *  import — has none. The action is withheld rather than offered and silently
-   *  refused, the footer says why, and Save still applies. */
+   *  refused, and Save still applies. */
   const playground = usePlaygroundMessageEdit(
     editedMessage?.conversationId,
     !!changedParts.length,
@@ -356,9 +356,7 @@ export default function EditContentParts({
   );
 
   /** Every state shares the footer's one status slot so none can add a row and
-   *  shift the message below it, which orders them by how actionable they are:
-   *  a blocked or pending save first, then why the footer offers no rerun — the
-   *  question a Save-only editor otherwise leaves unanswered. */
+   *  shift the message below it, ordered by how actionable the state is. */
   const getStatusMessage = () => {
     if (hasBlankEdit) {
       return localize('com_ui_message_part_empty');
@@ -368,9 +366,6 @@ export default function EditContentParts({
     }
     if (changedParts.length > 0) {
       return localize('com_ui_unsaved_changes');
-    }
-    if (!canRerun && !playground) {
-      return localize('com_ui_rerun_needs_user_turn');
     }
     return '';
   };
@@ -432,7 +427,7 @@ export default function EditContentParts({
                 dir={chatDirection}
                 className={cn(
                   'message-editor-text max-h-[65vh] min-h-24 w-full resize-y rounded-lg',
-                  'border-border-medium bg-surface-tertiary-alt border px-3 py-2',
+                  'border-border-medium bg-surface-tertiary-alt py-theme-field-y border px-3',
                   'text-text-primary text-start font-normal',
                   'disabled:opacity-50 md:max-h-[75vh]',
                 )}

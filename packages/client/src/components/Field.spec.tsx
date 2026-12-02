@@ -39,6 +39,8 @@ const FRAMED = [
   'border',
   'border-border-medium',
   'bg-transparent',
+  'px-3',
+  'py-theme-field-y',
   'text-text-primary',
   'placeholder:text-text-secondary',
   'focus-visible:ring-2',

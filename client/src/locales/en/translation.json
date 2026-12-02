@@ -3226,7 +3226,6 @@
   "com_ui_requires_auth": "Requires Authentication",
   "com_ui_rerun": "Rerun",
   "com_ui_rerun_discards_changes": "Rerunning discards these changes and generates a new response. Save to keep them.",
-  "com_ui_rerun_needs_user_turn": "Rerunning replays the user message before a response, and this one has none. Your edits can still be saved.",
   "com_ui_reset": "Reset",
   "com_ui_reset_adjustments": "Reset adjustments",
   "com_ui_reset_var": "Reset {{0}}",

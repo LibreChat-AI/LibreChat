@@ -257,7 +257,14 @@ test('adding an assistant turn submits the selected gap without a generation req
   await gap.click();
   const editor = page.getByRole('form', { name: 'Add message' });
   await editor.getByRole('radio', { name: 'Assistant' }).click();
-  await editor.getByRole('textbox').fill('Keep the route under five miles.');
+  const addBox = editor.getByRole('textbox');
+  const addPadding = await addBox.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { left: parseFloat(s.paddingLeft), top: parseFloat(s.paddingTop) };
+  });
+  expect(addPadding.left).toBeGreaterThanOrEqual(12);
+  expect(addPadding.top).toBeGreaterThanOrEqual(8);
+  await addBox.fill('Keep the route under five miles.');
   const request = page.waitForRequest(
     (request) => request.method() === 'POST' && request.url().includes('/api/messages/playground/'),
   );
@@ -280,7 +287,13 @@ test('adding an assistant turn submits the selected gap without a generation req
     await row.hover();
     await row.getByRole('button', { name: 'Edit', exact: true }).click();
     const edit = messagesView(page).getByRole('region', { name: 'Edit message' });
-    await edit.getByRole('textbox').fill(text);
+    const editBox = edit.getByRole('textbox');
+    const editPadding = await editBox.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { left: parseFloat(s.paddingLeft), top: parseFloat(s.paddingTop) };
+    });
+    expect(editPadding).toEqual(addPadding);
+    await editBox.fill(text);
     await page.route(
       '**/api/messages/**',
       async (route) => {
