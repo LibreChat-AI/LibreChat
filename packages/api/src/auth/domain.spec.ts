@@ -1811,3 +1811,31 @@ describe('SSRF allowedAddresses exemption', () => {
     });
   });
 });
+
+describe('destination hostname and port validation', () => {
+  it('checks the actual hostname against address exemptions', async () => {
+    const url = 'https://www.service.local/mcp';
+    const domains = ['www.service.local'];
+    const addresses = ['www.service.local:443'];
+    await expect(isActionDomainAllowed(url, domains, addresses)).resolves.toBe(true);
+    await expect(isMCPDomainAllowed({ url }, domains, addresses)).resolves.toBe(true);
+    await expect(isMCPDomainAllowed({ url }, domains, ['service.local:443'])).resolves.toBe(false);
+    expect(isOAuthUrlAllowed(url, [], addresses)).toBe(true);
+    expect(isOAuthUrlAllowed(url, [], ['service.local:443'])).toBe(false);
+  });
+
+  it('reads an explicit default port from the authority only', async () => {
+    const domains = ['https://localhost:443'];
+    const addresses = ['localhost:443'];
+    const url = 'https://localhost:443/mcp';
+    await expect(isMCPDomainAllowed({ url }, domains, addresses)).resolves.toBe(true);
+    for (const wrong of [
+      'https://localhost/mcp:443/foo',
+      'https://localhost/mcp?value=:443',
+      'https://localhost/mcp#value:443',
+    ]) {
+      expect(isOAuthUrlAllowed(wrong, domains)).toBe(false);
+      await expect(isMCPDomainAllowed({ url: wrong }, domains, addresses)).resolves.toBe(false);
+    }
+  });
+});

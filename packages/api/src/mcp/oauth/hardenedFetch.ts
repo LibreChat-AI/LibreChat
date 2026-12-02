@@ -39,7 +39,7 @@ function getOAuthDispatcher(
   const port = getOAuthUrlPort(parsedUrl);
   const domainsRestricted = Array.isArray(allowedDomains) && allowedDomains.length > 0;
   const effectiveAddresses =
-    !domainsRestricted || isOAuthUrlAllowed(parsedUrl.href, allowedDomains)
+    !domainsRestricted || isOAuthUrlAllowed(url.toString(), allowedDomains)
       ? allowedAddresses
       : null;
   const literalHost = parsedUrl.hostname.replace(/^\[|\]$/g, '');

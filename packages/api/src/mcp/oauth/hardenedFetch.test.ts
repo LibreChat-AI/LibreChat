@@ -73,6 +73,19 @@ describe('createHardenedOAuthFetch', () => {
     expect(mockFetch.mock.calls[0][1]).toEqual(expect.objectContaining({ redirect: 'error' }));
   });
 
+  it.each([
+    ['http', '80'],
+    ['https', '443'],
+  ])('keeps the explicitly written %s default port %s for domain policy', async (scheme, port) => {
+    const allowedDomains = [`${scheme}://127.0.0.1:${port}`];
+    const allowedAddresses = [`127.0.0.1:${port}`];
+    const url = `${allowedDomains[0]}/token`;
+    mockIsOAuthUrlAllowed.mockReturnValueOnce(true);
+    await createHardenedOAuthFetch({ allowedDomains, allowedAddresses })(url);
+    expect(mockIsOAuthUrlAllowed).toHaveBeenCalledWith(url, allowedDomains);
+    expect(mockCreateSSRFSafeUndiciConnect).toHaveBeenCalledWith(allowedAddresses, port);
+  });
+
   it('rejects an IPv6 literal before the Undici lookup can be bypassed', async () => {
     mockIsSSRFTarget.mockReturnValueOnce(true);
 
