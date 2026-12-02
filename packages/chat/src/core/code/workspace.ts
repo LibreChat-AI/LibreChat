@@ -57,6 +57,32 @@ export interface CodeWorkspaceEnvironmentResult {
   selected?: CodeWorkspaceSelection;
 }
 
+/** Keep only the additional workspaces usable under a draft's new checkout mode. */
+export function reconcileDraftWorkspaceCheckout(
+  selection: CodeWorkspaceSelection,
+  target?: CodeWorkspaceEnvironmentResult,
+  inheritCheckout = true,
+): CodeWorkspaceSelection {
+  const previous = target?.selected;
+  const checkout = selection.checkout ?? (inheritCheckout ? previous?.checkout : undefined);
+  const { additionalWorkspaceIds: _previous, ...next } = selection;
+  if (checkout != null) next.checkout = checkout;
+  if (target == null || previous?.workspaceId !== selection.workspaceId) return next;
+
+  const additional = previous.additionalWorkspaceIds?.filter((id) => {
+    const workspace = target.workspaces.find((item) => item.id === id);
+    return (
+      workspace != null &&
+      isCodeWorkspaceCheckoutAvailable(
+        next,
+        workspace,
+        target.environment.configSchema?.workspaces?.allowCheckoutSelection === true,
+      )
+    );
+  });
+  return additional?.length ? { ...next, additionalWorkspaceIds: additional } : next;
+}
+
 /**
  * A change of a saved chat's sealed decision that its owner may make from the composer. The
  * decision stays sealed against implicit changes; only this explicit transition replaces it, and

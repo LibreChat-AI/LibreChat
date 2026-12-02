@@ -40,6 +40,7 @@ import type {
   CodeWorkspaceTransition,
   CodeWorkspaceEnvironmentResult,
 } from '../../core';
+import { reconcileDraftWorkspaceCheckout } from '../../core/code/workspace';
 import { composerChipClasses } from './chip';
 
 export type WorkspaceLocalize = (
@@ -652,20 +653,7 @@ export default function CodeWorkspaceMenu({
     const target = workspace.environments.find(
       ({ environment }) => environment.id === selection.environmentId,
     );
-    const previous = target?.selected;
-    if (inheritCheckout && selection.checkout == null && previous?.checkout != null) {
-      selection = { ...selection, checkout: previous.checkout };
-    }
-    if (target && previous?.workspaceId === selection.workspaceId) {
-      const additional = previous.additionalWorkspaceIds?.filter((id) =>
-        isCodeWorkspaceCheckoutAvailable(
-          selection,
-          target.workspaces.find((workspace) => workspace.id === id),
-          target.environment.configSchema?.workspaces?.allowCheckoutSelection === true,
-        ),
-      );
-      if (additional?.length) selection = { ...selection, additionalWorkspaceIds: additional };
-    }
+    selection = reconcileDraftWorkspaceCheckout(selection, target, inheritCheckout);
     workspace.rememberSelection(selection);
     const replacedIds = new Set(
       workspace.machineOptionGroups?.filter((ids) => ids.includes(selection.environmentId)).flat(),

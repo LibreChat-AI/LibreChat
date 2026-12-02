@@ -1,14 +1,13 @@
 import {
   DEFAULT_AGENT_CODE_ENVIRONMENT_CHOICES,
+  Tools,
   resolveAllowedStatefulCodeEnvironments,
 } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 
-interface AgentWorkspaceUpdate {
-  code_environment_id?: string | null;
-  code_workspace_id?: string;
-  code_additional_workspace_ids?: string[];
+interface AgentWorkspaceUpdate extends AgentWorkspaceConfiguration {
+  tools?: readonly string[];
   [key: string]: unknown;
 }
 
@@ -287,6 +286,85 @@ export function reconcileAgentWorkspaceDefault<T extends AgentWorkspaceUpdate>({
         ),
       };
     }
+  }
+  return next;
+}
+
+/** Whether an update needs the stored agent to interpret its workspace fields. */
+export function includesAgentWorkspaceConfiguration(update: AgentWorkspaceConfiguration): boolean {
+  return (
+    update.stateful_code_sessions !== undefined ||
+    update.stateful_code_environment !== undefined ||
+    update.code_environment_id !== undefined ||
+    update.code_workspace_id !== undefined ||
+    update.code_additional_workspace_ids !== undefined
+  );
+}
+
+/** Reconcile and validate an agent update against its existing workspace configuration. */
+export function prepareAgentWorkspaceUpdate<T extends AgentWorkspaceUpdate>(
+  req: Pick<ServerRequest, 'config'>,
+  res: Pick<Response, 'status'>,
+  request: AgentWorkspaceUpdate,
+  update: T,
+  current: AgentWorkspaceUpdate,
+): T | undefined {
+  const environmentChanged =
+    update.code_environment_id !== undefined &&
+    update.code_environment_id !== current.code_environment_id;
+  const next = reconcileAgentWorkspaceDefault({
+    update,
+    request,
+    currentEnvironmentId: current.code_environment_id,
+    currentAdditionalWorkspaceIds: current.code_additional_workspace_ids,
+  });
+  const environmentId =
+    next.code_environment_id === null
+      ? undefined
+      : (next.code_environment_id ?? current.code_environment_id);
+  const workspaceId = next.code_workspace_id ?? current.code_workspace_id;
+  const statefulChanged =
+    (next.stateful_code_sessions !== undefined &&
+      (next.stateful_code_sessions === true) !== (current.stateful_code_sessions === true)) ||
+    (next.stateful_code_environment !== undefined &&
+      (next.stateful_code_environment ?? 'user') !==
+        (current.stateful_code_environment ?? 'user')) ||
+    environmentChanged;
+  const workspaceChanged =
+    (next.code_workspace_id !== undefined || next.code_additional_workspace_ids !== undefined) &&
+    shouldValidateAgentWorkspaceDefaultBinding({
+      workspaceId,
+      environmentId,
+      currentWorkspaceId: current.code_workspace_id,
+      currentEnvironmentId: current.code_environment_id,
+    });
+  const activatesCode =
+    next.tools?.includes(Tools.execute_code) === true &&
+    current.tools?.includes(Tools.execute_code) !== true;
+
+  if (
+    (statefulChanged || workspaceChanged || activatesCode) &&
+    !validateStatefulCodeEnvironment(
+      req,
+      res,
+      next.stateful_code_sessions ?? current.stateful_code_sessions,
+      next.stateful_code_environment ?? current.stateful_code_environment,
+      environmentId,
+      environmentChanged,
+      workspaceId,
+      current.code_workspace_id,
+      current.code_environment_id,
+    )
+  ) {
+    return;
+  }
+  if (
+    (next.code_workspace_id !== undefined ||
+      next.code_additional_workspace_ids !== undefined ||
+      environmentChanged) &&
+    !validateAgentAdditionalWorkspaceDefaults(req, res, next, current)
+  ) {
+    return;
   }
   return next;
 }

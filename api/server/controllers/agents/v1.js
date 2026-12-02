@@ -44,9 +44,9 @@ const {
   resolveCanonicalFileReferences,
   reportLocatorTraversalFailure,
   isActiveAgentWorkspaceConfiguration,
-  reconcileAgentWorkspaceDefault,
+  prepareAgentWorkspaceUpdate,
+  includesAgentWorkspaceConfiguration,
   resolveAgentWorkspaceRestoreConfiguration,
-  shouldValidateAgentWorkspaceDefaultBinding,
   validateStatefulCodeEnvironment,
   validateAgentAdditionalWorkspaceDefaults,
   validateAgentCodeEnvironmentAllowlist,
@@ -1139,18 +1139,10 @@ const updateAgentHandler = async (req, res) => {
     }
     let existingAgent;
 
-    const includesStatefulConfiguration =
-      updateData.stateful_code_sessions !== undefined ||
-      updateData.stateful_code_environment !== undefined ||
-      updateData.code_environment_id !== undefined;
-    const includesWorkspaceConfiguration =
-      updateData.code_workspace_id !== undefined ||
-      updateData.code_additional_workspace_ids !== undefined;
     const includesToolsConfiguration = Array.isArray(updateData.tools);
     const includesToolOptionsConfiguration = updateData.tool_options !== undefined;
     if (
-      includesStatefulConfiguration ||
-      includesWorkspaceConfiguration ||
+      includesAgentWorkspaceConfiguration(updateData) ||
       includesToolsConfiguration ||
       includesToolOptionsConfiguration
     ) {
@@ -1159,70 +1151,8 @@ const updateAgentHandler = async (req, res) => {
         return res.status(404).json({ error: 'Agent not found' });
       }
 
-      const codeEnvironmentSelectionChanged =
-        updateData.code_environment_id !== undefined &&
-        updateData.code_environment_id !== existingAgent.code_environment_id;
-      updateData = reconcileAgentWorkspaceDefault({
-        update: updateData,
-        request: validatedData,
-        currentEnvironmentId: existingAgent.code_environment_id,
-        currentAdditionalWorkspaceIds: existingAgent.code_additional_workspace_ids,
-      });
-      const statefulConfigurationChanged =
-        (updateData.stateful_code_sessions !== undefined &&
-          (updateData.stateful_code_sessions === true) !==
-            (existingAgent.stateful_code_sessions === true)) ||
-        (updateData.stateful_code_environment !== undefined &&
-          (updateData.stateful_code_environment ?? 'user') !==
-            (existingAgent.stateful_code_environment ?? 'user')) ||
-        codeEnvironmentSelectionChanged;
-      const activatesCodeExecution =
-        includesToolsConfiguration &&
-        updateData.tools.includes(Tools.execute_code) &&
-        existingAgent.tools?.includes(Tools.execute_code) !== true;
-      const effectiveCodeWorkspaceId =
-        updateData.code_workspace_id ?? existingAgent.code_workspace_id;
-      const selectsWorkspaceDefault =
-        includesWorkspaceConfiguration &&
-        shouldValidateAgentWorkspaceDefaultBinding({
-          workspaceId: effectiveCodeWorkspaceId,
-          environmentId:
-            updateData.code_environment_id === null
-              ? undefined
-              : (updateData.code_environment_id ?? existingAgent.code_environment_id),
-          currentWorkspaceId: existingAgent.code_workspace_id,
-          currentEnvironmentId: existingAgent.code_environment_id,
-        });
-      if (statefulConfigurationChanged || selectsWorkspaceDefault || activatesCodeExecution) {
-        const effectiveStatefulSessions =
-          updateData.stateful_code_sessions ?? existingAgent.stateful_code_sessions;
-        const effectiveStatefulEnvironment =
-          updateData.stateful_code_environment ?? existingAgent.stateful_code_environment;
-        const effectiveCodeEnvironmentId =
-          updateData.code_environment_id === null
-            ? undefined
-            : (updateData.code_environment_id ?? existingAgent.code_environment_id);
-        if (
-          !validateStatefulCodeEnvironment(
-            req,
-            res,
-            effectiveStatefulSessions,
-            effectiveStatefulEnvironment,
-            effectiveCodeEnvironmentId,
-            codeEnvironmentSelectionChanged,
-            effectiveCodeWorkspaceId,
-            existingAgent.code_workspace_id,
-            existingAgent.code_environment_id,
-          )
-        ) {
-          return;
-        }
-      }
-
-      if (
-        (includesWorkspaceConfiguration || codeEnvironmentSelectionChanged) &&
-        !validateAgentAdditionalWorkspaceDefaults(req, res, updateData, existingAgent)
-      ) {
+      updateData = prepareAgentWorkspaceUpdate(req, res, validatedData, updateData, existingAgent);
+      if (updateData == null) {
         return;
       }
 
