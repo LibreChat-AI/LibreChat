@@ -161,6 +161,8 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
   cache?: ReadyCache,
 ): Preflight<Identity> {
   const sharedProbeLimit = createConcurrencyLimiter(MAX_SHARED_MCP_PREFLIGHT_CONCURRENCY);
+  // Cached catalogs skip the connection limiter, so authorization has its own shared slots.
+  const authorizeTool = createConcurrencyLimiter(MAX_SHARED_MCP_PREFLIGHT_CONCURRENCY);
   const runPreflight: Preflight<Identity> = async (agentId, principal, options) => {
     const signal = options.signal;
     const identity = options.identity;
@@ -431,31 +433,6 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       reauth: boolean,
     ): Promise<ScheduleMCPOutcome[]> => {
       if (snapshot.authenticationError) throw snapshot.authenticationError;
-      if (execution) {
-        const authorizations: Array<Promise<unknown>> = [];
-        for (const [toolKey, owners] of toolAgentIds.get(server) ?? []) {
-          const [selectionName] = splitMCPToolKey(toolKey, authoritativeCandidates);
-          const definitions = snapshot.tools.filter(
-            (tool) =>
-              tool.name === selectionName ||
-              stripServerNamePrefix(tool.name, normalizeServerName(server)) === selectionName,
-          );
-          for (const ownerId of owners) {
-            authorizations.push(
-              execution.bind(ownerId, selectionName).authorize({
-                user,
-                serverName: server,
-                serverConfig,
-                toolName: definitions.length === 1 ? definitions[0].name : '',
-                loadTools: async () => snapshot,
-                signal,
-                readiness: true,
-              }),
-            );
-          }
-        }
-        await Promise.all(authorizations);
-      }
       const available = new Set(Object.keys(formatMCPServerTools(server, snapshot.tools)));
       for (const tool of snapshot.tools) {
         available.add(`${tool.name}${Constants.mcp_delimiter}${normalizeServerName(server)}`);
@@ -467,6 +444,36 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
         status = 'mcp_unavailable';
       } else if (available.size === 0 || !required.every((tool) => available.has(tool))) {
         status = 'mcp_configuration_missing';
+      }
+      const grant = execution;
+      if (status === 'ready' && grant) {
+        const normalized = normalizeServerName(server);
+        const names = new Map<string, string | null>();
+        for (const tool of snapshot.tools) {
+          for (const name of new Set([tool.name, stripServerNamePrefix(tool.name, normalized)])) {
+            names.set(name, names.has(name) ? null : tool.name);
+          }
+        }
+        for (const [toolKey, owners] of toolAgentIds.get(server) ?? []) {
+          const [selectionName] = splitMCPToolKey(toolKey, authoritativeCandidates);
+          const toolName = names.get(selectionName);
+          if (toolName == null)
+            return outcomesForOwners(server, 'mcp_configuration_missing', owners);
+          for (const ownerId of owners) {
+            await authorizeTool(() => {
+              throwIfAborted();
+              return grant.bind(ownerId, selectionName).authorize({
+                user,
+                serverName: server,
+                serverConfig,
+                toolName,
+                loadTools: async () => snapshot,
+                signal,
+                readiness: true,
+              });
+            });
+          }
+        }
       }
       const missingTools =
         status === 'mcp_configuration_missing'
