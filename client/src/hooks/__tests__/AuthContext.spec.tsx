@@ -39,10 +39,10 @@ import {
   chatSortAtom,
   resetChatFilterSessionAtom,
 } from '~/components/Conversations/chatFilters';
+import { AuthContextProvider, useAuthContext, authSessionUnavailableAtom } from '../AuthContext';
 import { mcpConnectResultsAtom, mcpServerInitStatesAtom } from '~/store/mcp';
-import { AuthContextProvider, useAuthContext } from '../AuthContext';
 import { useGetRole as useRoleQuery } from '~/data-provider/roles';
-import store, { authSessionUnavailableAtom } from '~/store';
+import store from '~/store';
 
 const mockNavigate = jest.fn();
 jest.mock('react-router-dom', () => ({
@@ -2006,6 +2006,20 @@ describe('AuthContextProvider — session check unavailable', () => {
     ).toBeInTheDocument();
   });
 
+  it('marks auth ready on a public route when the session check is unavailable', () => {
+    window.history.replaceState({}, '', '/login');
+    renderProviderLive();
+
+    act(() => {
+      (mockRefreshMutate.mock.calls[0][1] as { onError: (error: unknown) => void }).onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      });
+    });
+
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-auth-ready', 'true');
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
   it('still redirects to login for a confirmed denial', () => {
     renderProviderLive();
     const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
@@ -2104,6 +2118,50 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
 
     expect(mockSetTokenHeader).toHaveBeenCalledWith(undefined);
+  });
+
+  it('does not refresh the previous session again after Sign in again', () => {
+    showRetry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    // Any change that re-runs the auth effect without a token would start a silent refresh.
+    act(() => capturedAuthContext?.setError('rerun'));
+
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps silent refresh stopped while the new login waits for its second factor', () => {
+    showRetry();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess({ twoFAPending: true, tempToken: 'temp-token' });
+    });
+    act(() => capturedAuthContext?.setError('rerun'));
+
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes silently again once a login completes after Sign in again', () => {
+    jest.useFakeTimers();
+    showRetry();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess({ token: 'new-token', user: { id: 'user-2' } });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    act(() => {
+      mockCapturedLogoutOptions.onSuccess({ message: 'Logout successful' });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(2);
+    jest.useRealTimers();
   });
 
   it('ignores a retry that settles after the user chose to sign in again', () => {

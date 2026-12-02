@@ -199,11 +199,11 @@ describe('refresh failure classification and auth generation', () => {
     );
   });
 
-  it.each([500, 502, 504, 429])('classifies a %s response as unavailable', (status) => {
+  it.each([500, 502, 504, 408, 429])('classifies a %s response as unavailable', (status) => {
     expect(request.classifyRefreshFailure({ response: { status } })).toBe('unavailable');
   });
 
-  it.each([400, 401, 403, 404, 408])('classifies a %s response as denied', (status) => {
+  it.each([400, 401, 403, 404])('classifies a %s response as denied', (status) => {
     expect(request.classifyRefreshFailure({ response: { status } })).toBe('denied');
   });
 

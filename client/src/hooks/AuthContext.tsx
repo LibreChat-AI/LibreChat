@@ -9,8 +9,8 @@ import {
 } from 'react';
 import debounce from 'lodash/debounce';
 import { useNavigate } from 'react-router-dom';
-import { useAtom, getDefaultStore } from 'jotai';
 import { useToastContext } from '@librechat/client';
+import { atom, useAtom, getDefaultStore } from 'jotai';
 import { useRecoilState, useSetRecoilState } from 'recoil';
 import {
   request,
@@ -59,7 +59,6 @@ import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilte
 import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
 import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { isPublicRoute, appBasePath } from '~/Providers/themeCache';
-import { authSessionUnavailableAtom } from '~/store';
 import { resetMCPStateAtom } from '~/store/mcp';
 import Retry from '~/components/Auth/Retry';
 import useLocalize from './useLocalize';
@@ -71,6 +70,9 @@ const AuthContext = (import.meta.hot?.data?.__AuthContext ??
 if (import.meta.hot) {
   import.meta.hot.data.__AuthContext = AuthContext;
 }
+
+/** True while the server cannot check the session; protected routes show Retry. */
+export const authSessionUnavailableAtom = atom<boolean>(false);
 
 /** Client state belonging to the session that is ending. Drafts go out with the retained
  * deletions rather than being left to the next sign-in: a social sign-in returns through the
@@ -142,6 +144,9 @@ const AuthContextProvider = ({
   const isExternalRedirectRef = useRef(false);
   const logoutRetriedRef = useRef(false);
   const prerenderRefreshDeferredRef = useRef(false);
+  /** Set by "Sign in again": the refresh cookie can still be valid, so a silent refresh would
+   * restore the account the user chose to leave. A completed login clears it. */
+  const signInRequiredRef = useRef(false);
   const [user, setUser] = useRecoilState(store.user);
   const logoutRedirectRef = useRef<string | undefined>(undefined);
   const [token, setToken] = useState<string | undefined>(undefined);
@@ -242,6 +247,8 @@ const AuthContextProvider = ({
       }
       /** Only now has the server issued new session cookies; a challenge or a failure did not. */
       clearLogoutPending();
+      /** A pending second factor has not replaced the previous refresh cookie yet. */
+      signInRequiredRef.current = false;
       setError(undefined);
       setAuthSessionUnavailable(false);
       const redirect =
@@ -314,6 +321,7 @@ const AuthContextProvider = ({
   const completeAuthentication = useCallback(
     (authenticatedToken: string, authenticatedUser: t.TUser) => {
       request.advanceAuthGeneration();
+      signInRequiredRef.current = false;
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
       /** The enrollment credential has done its job; do not leave it live in the tab. */
@@ -353,6 +361,7 @@ const AuthContextProvider = ({
 
   /** Opens login without waiting for the session service. */
   const signInAgain = useCallback(() => {
+    signInRequiredRef.current = true;
     clearAuthenticationForRedirect();
     setIsAuthReady(true);
     navigate(buildLoginRedirectUrl());
@@ -377,7 +386,7 @@ const AuthContextProvider = ({
     if (authConfig?.test === true) {
       return;
     }
-    if (isExternalRedirectRef.current) {
+    if (isExternalRedirectRef.current || signInRequiredRef.current) {
       return;
     }
     /** A prerendered page can be discarded without ever being shown. Refreshing from it rotates
@@ -483,9 +492,9 @@ const AuthContextProvider = ({
         ) {
           console.log('refreshToken mutation error (session check unavailable):', error);
           setAuthSessionUnavailable(true);
-          if (authConfig?.optional === true) {
-            setIsAuthReady(true);
-          }
+          /** Protected routes show Retry instead of children; public routes still need auth to
+           * settle. */
+          setIsAuthReady(true);
           return;
         }
         console.log('refreshToken mutation error:', error);

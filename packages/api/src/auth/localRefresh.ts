@@ -186,6 +186,8 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
       return res.status(200).send('Refresh token not provided');
     }
 
+    /** Set once this response has removed the session; a later failure cannot leave it to retry. */
+    let ended = false;
     try {
       const secret = process.env.JWT_REFRESH_SECRET;
       if (!secret) throw new Error('JWT refresh secret is not configured');
@@ -227,6 +229,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
         if (requiresEnrollment(user)) {
           const config = await readTwoFactorConfig(deps.getAppConfig);
           await deps.deleteSession({ sessionId: session._id.toString() });
+          ended = true;
           res.clearCookie('refreshToken');
           clearSessionHintCookie(res);
           deps.clearCloudFrontCookies(res, {
@@ -266,7 +269,10 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
           }
           const retired = await recheckMintedCredential(
             () => isCredentialRetired(userId, credential),
-            () => revokeSession(res, user, userId),
+            () => {
+              ended = true;
+              return revokeSession(res, user, userId);
+            },
           );
           if (retired) {
             return withdrawSession(res, user, userId);
@@ -287,6 +293,11 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
         deps.error('[refreshController] Invalid refresh token:', error);
         clearSessionHintCookie(res);
         return res.status(403).send('Invalid refresh token');
+      }
+      if (ended) {
+        deps.error('[refreshController] Session ended before the check could complete:', error);
+        clearSessionHintCookie(res);
+        return res.status(401).send(EXPIRED_REFRESH_MESSAGE);
       }
       deps.error('[refreshController] Session check unavailable:', error);
       return res.status(503).send({ code: AUTH_SESSION_CHECK_UNAVAILABLE });

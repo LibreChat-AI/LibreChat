@@ -378,6 +378,56 @@ describe('createLocalRefreshHandler required enrollment', () => {
     expect(deps.getUserById).not.toHaveBeenCalled();
   });
 
+  const activeSession = () =>
+    jest.fn().mockResolvedValue({ _id: SESSION_ID, expiration: new Date(Date.now() + 60_000) });
+  const failingRecheck = () =>
+    jest
+      .fn()
+      .mockResolvedValueOnce({ _id: USER_ID, provider: 'local' })
+      .mockRejectedValueOnce(new Error('database unavailable'));
+
+  it.each([
+    ['the withdrawal completes', jest.fn().mockResolvedValue({ deletedCount: 1 })],
+    ['the withdrawal also fails', jest.fn().mockRejectedValue(new Error('database unavailable'))],
+  ])(
+    'ends the session when the post-mint recheck cannot complete and %s',
+    async (_label, deleteAllUserSessions) => {
+      const deps = buildDeps({
+        getUserById: failingRecheck(),
+        findSession: activeSession(),
+        deleteAllUserSessions,
+      });
+      const res = buildRes();
+
+      await createLocalRefreshHandler(deps)({ query: {} } as never, res, signRefreshToken(USER_ID));
+
+      expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: USER_ID });
+      expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.status).not.toHaveBeenCalledWith(503);
+      expect(res.send).not.toHaveBeenCalledWith(expect.objectContaining({ token: 'new-token' }));
+    },
+  );
+
+  it('ends the session when the enrollment recheck cannot complete after the delete', async () => {
+    const deps = buildDeps({
+      getUserById: failingRecheck(),
+      findSession: activeSession(),
+      isTwoFactorEnrollmentRequired: jest.fn().mockReturnValue(true),
+    });
+    const res = buildRes();
+
+    await createLocalRefreshHandler(deps)({ query: {} } as never, res, signRefreshToken(USER_ID));
+
+    expect(deps.deleteSession).toHaveBeenCalledWith({ sessionId: SESSION_ID });
+    expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.status).not.toHaveBeenCalledWith(503);
+    expect(res.send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ twoFASetupRequired: true }),
+    );
+  });
+
   it('keeps a missing server secret retryable without clearing credentials', async () => {
     delete process.env.JWT_REFRESH_SECRET;
     const deps = buildDeps();

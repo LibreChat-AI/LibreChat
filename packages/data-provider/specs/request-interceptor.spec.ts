@@ -74,6 +74,16 @@ async function waitForAdapterCallCount(urlPart: string, count: number) {
   throw new Error(`Adapter was not called ${count} times for ${urlPart}`);
 }
 
+async function waitForFetchCall(fetchSpy: jest.SpyInstance) {
+  for (let i = 0; i < 10; i++) {
+    if (fetchSpy.mock.calls.length > 0) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error('fetch was not called');
+}
+
 function createJwt(expiresAtMs: number) {
   const payload = Buffer.from(JSON.stringify({ exp: Math.floor(expiresAtMs / 1000) })).toString(
     'base64url',
@@ -85,6 +95,7 @@ const unavailableRefreshFailures: Array<[string, (config: InternalAxiosRequestCo
   [
     ['500', (config) => ({ response: { status: 500, data: {} }, config })],
     ['502', (config) => ({ response: { status: 502, data: {} }, config })],
+    ['408', (config) => ({ response: { status: 408, data: {} }, config })],
     ['429', (config) => ({ response: { status: 429, data: {} }, config })],
     ['network error', () => new Error('Network Error')],
   ];
@@ -1004,6 +1015,49 @@ describe('axios 401 interceptor — Authorization header guard', () => {
     );
   });
 
+  it('aborts a refresh sent before a session boundary, and not one sent after it', async () => {
+    expect.assertions(3);
+    const signals: AbortSignal[] = [];
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      signals.push(config.signal as AbortSignal);
+      return new Promise(() => undefined);
+    });
+
+    void dataRequest.refreshToken().catch(() => undefined);
+    await waitForAdapterCall('/api/auth/refresh');
+    dataRequest.advanceAuthGeneration();
+    void dataRequest.refreshToken().catch(() => undefined);
+    await waitForAdapterCallCount('/api/auth/refresh', 2);
+
+    expect(signals).toHaveLength(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+  });
+
+  it('returns a 401 from an earlier session without a replay or a refresh', async () => {
+    expect.assertions(3);
+    setTokenHeader('account-a-token');
+    const firstResponse = createDeferred<Response>();
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>
+      createAdapterResponse(config, { token: 'unused-token' }),
+    );
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockReturnValueOnce(firstResponse.promise)
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    const upload = dataRequest.authenticatedFetch('/api/files', { method: 'POST' });
+    await waitForFetchCall(fetchSpy);
+    dataRequest.advanceAuthGeneration();
+    setTokenHeader('account-b-token');
+    firstResponse.resolve(new Response(null, { status: 401 }));
+    const response = await upload;
+
+    expect(response.status).toBe(401);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(0);
+  });
+
   it('does not wait on the in-flight recovery when the refresh request itself fails', async () => {
     expect.assertions(4);
     setTokenHeader(createJwt(Date.now() + 60_000));
@@ -1321,8 +1375,8 @@ describe('axios 401 interceptor — stale auth generation', () => {
     expect(hrefWrites).toHaveLength(0);
   });
 
-  it('reuses a newer refresh instead of starting a third when an older one settles after it', async () => {
-    expect.assertions(3);
+  it("starts no third refresh when an older one settles late, and does not replay an earlier session's 401", async () => {
+    expect.assertions(4);
     setTokenHeader('expired-token');
 
     const staleRefresh = createDeferred<void>();
@@ -1354,7 +1408,9 @@ describe('axios 401 interceptor — stale auth generation', () => {
 
     // Send C before the first refresh starts so the request interceptor lets it through.
     const accountARequest = axios.get('/api/account-a').catch(() => undefined);
-    const accountCRequest = axios.get('/api/account-c');
+    const accountCRequest = axios
+      .get('/api/account-c')
+      .catch((error: { response?: { status?: number } }) => error);
     await waitForAdapterCall('/api/auth/refresh');
 
     // Account B signs in while A's refresh is pending.
@@ -1366,20 +1422,21 @@ describe('axios 401 interceptor — stale auth generation', () => {
     staleRefresh.resolve();
     await accountARequest;
 
-    // C's 401 must join B's refresh after A settles.
+    // C was sent in A's session, so its late 401 must not be replayed with B's bearer.
     accountCDenial.resolve();
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     newerRefresh.resolve();
-    const [accountBResponse, accountCResponse] = await Promise.all([
+    const [accountBResponse, accountCResult] = await Promise.all([
       accountBRequest,
       accountCRequest,
     ]);
 
     expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(2);
     expect(accountBResponse.data).toEqual({ ok: true });
-    expect(accountCResponse.data).toEqual({ ok: true });
+    expect(accountCResult).toMatchObject({ response: { status: 401 } });
+    expect(getCallsForUrl('/api/account-c')).toHaveLength(1);
   });
 });
 
@@ -1428,7 +1485,7 @@ describe('proactive refresh — failure handling before a request is sent', () =
     expect(getCallsForUrl('/api/auth/refresh')[0][0].url).not.toContain('retry=true');
   });
 
-  it('continues with the new token when a login replaces the bearer while a denied refresh is in flight', async () => {
+  it('cancels a queued request when a sign-in replaces the session while a denied refresh is in flight', async () => {
     expect.assertions(3);
     setTokenHeader(createJwt(Date.now() + 60_000));
     const hrefWrites = setTrackedWindowLocation({
@@ -1455,14 +1512,63 @@ describe('proactive refresh — failure handling before a request is sent', () =
     await waitForAdapterCall('/api/auth/refresh');
 
     dataRequest.advanceAuthGeneration();
-    const newToken = createJwt(Date.now() + 120_000);
-    setTokenHeader(newToken);
+    setTokenHeader(createJwt(Date.now() + 120_000));
+    refresh.resolve();
+
+    await expect(firstRequest).rejects.toMatchObject({ code: 'AUTH_SESSION_ENDED' });
+    expect(getCallsForUrl('/api/messages')).toHaveLength(0);
+    expect(hrefWrites).toHaveLength(0);
+  });
+
+  it('cancels a queued request when a sign-in replaces the session while the refresh succeeds', async () => {
+    expect.assertions(2);
+    setTokenHeader(createJwt(Date.now() + 60_000));
+    const refresh = createDeferred<void>();
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return refresh.promise.then(() => createAdapterResponse(config, { token: 'old-token' }));
+      }
+      return createAdapterResponse(config, { ok: true });
+    });
+
+    const firstRequest = axios.post('/api/messages', { text: 'queued in the old session' });
+    await waitForAdapterCall('/api/auth/refresh');
+
+    dataRequest.advanceAuthGeneration();
+    setTokenHeader(createJwt(Date.now() + 120_000));
+    refresh.resolve();
+
+    await expect(firstRequest).rejects.toMatchObject({ code: 'AUTH_SESSION_ENDED' });
+    expect(getCallsForUrl('/api/messages')).toHaveLength(0);
+  });
+
+  it('uses a bearer that a refresh in the same session set while a denied refresh was in flight', async () => {
+    expect.assertions(2);
+    setTokenHeader(createJwt(Date.now() + 60_000));
+    const refresh = createDeferred<void>();
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return refresh.promise.then(() =>
+          Promise.reject({ response: { status: 401, data: {} }, config }),
+        );
+      }
+      return createAdapterResponse(config, { ok: true });
+    });
+
+    const firstRequest = axios.get('/api/messages');
+    await waitForAdapterCall('/api/auth/refresh');
+
+    const sameSessionToken = createJwt(Date.now() + 120_000);
+    setTokenHeader(sameSessionToken);
     refresh.resolve();
     const response = await firstRequest;
 
     expect(response.data).toEqual({ ok: true });
-    expect(getCallsForUrl('/api/messages')[0][0].headers?.Authorization).toBe(`Bearer ${newToken}`);
-    expect(hrefWrites).toHaveLength(0);
+    expect(getCallsForUrl('/api/messages')[0][0].headers?.Authorization).toBe(
+      `Bearer ${sameSessionToken}`,
+    );
   });
 
   it('treats a refresh rejection with no error shape as unavailable, not a denial', async () => {
@@ -1736,7 +1842,7 @@ describe('proactive refresh — failure handling before a request is sent', () =
     expect(dataRequest.getAuthGeneration()).toBe(startingGeneration + 1);
   });
 
-  it('does not dispatch the unavailable event for a proactive 503 superseded while in flight', async () => {
+  it('cancels, without the unavailable event, a request whose proactive 503 is superseded while in flight', async () => {
     expect.assertions(2);
     setTokenHeader(createJwt(Date.now() + 60_000));
     const unavailableEvents: Event[] = [];
@@ -1761,10 +1867,9 @@ describe('proactive refresh — failure handling before a request is sent', () =
 
     dataRequest.advanceAuthGeneration();
     refresh.resolve();
-    const response = await firstRequest;
+    await expect(firstRequest).rejects.toMatchObject({ code: 'AUTH_SESSION_ENDED' });
     window.removeEventListener('authSessionUnavailable', listener);
 
-    expect(response.data).toEqual({ ok: true });
     expect(unavailableEvents).toHaveLength(0);
   });
 
@@ -1798,5 +1903,75 @@ describe('proactive refresh — failure handling before a request is sent', () =
 
     expect(responses.map((response) => response.data)).toEqual([{ ok: true }, { ok: true }]);
     expect(unavailableEvents).toHaveLength(2);
+  });
+});
+
+describe('axios 401 interceptor — replay after a successful refresh', () => {
+  it.each([404, 500])(
+    'returns the replay %s to the caller without changing the session',
+    async (status) => {
+      expect.assertions(5);
+      setTokenHeader('expired-token');
+      const hrefWrites = setTrackedWindowLocation({
+        href: 'http://localhost/c/race',
+        pathname: '/c/race',
+        search: '',
+        hash: '',
+      } as Partial<Location>);
+      const startingGeneration = dataRequest.getAuthGeneration();
+      const unavailableEvents: Event[] = [];
+      const listener = (event: Event) => unavailableEvents.push(event);
+      window.addEventListener('authSessionUnavailable', listener);
+
+      mockAdapter.mockImplementation((config: RetryableAdapterConfig) => {
+        if (config.url?.includes('/api/auth/refresh') === true) {
+          return createAdapterResponse(config, { token: 'fresh-token' });
+        }
+        if (config._retry === true) {
+          return Promise.reject({ response: { status, data: {} }, config });
+        }
+        return create401Error(config);
+      });
+
+      const caughtError = await axios.get('/api/convos/missing').catch((caught) => caught);
+      window.removeEventListener('authSessionUnavailable', listener);
+
+      expect(caughtError).toMatchObject({ response: { status } });
+      expect(dataRequest.isAuthSessionUnavailableError(caughtError)).toBe(false);
+      expect(unavailableEvents).toHaveLength(0);
+      expect(hrefWrites).toHaveLength(0);
+      expect(dataRequest.getAuthGeneration()).toBe(startingGeneration);
+    },
+  );
+});
+
+describe('proactive refresh — share pages', () => {
+  it('sends the request with the current token instead of redirecting when the refresh is denied', async () => {
+    expect.assertions(4);
+    const currentToken = createJwt(Date.now() + 60_000);
+    setTokenHeader(currentToken);
+    const hrefWrites = setTrackedWindowLocation({
+      href: 'http://localhost/share/share-id',
+      pathname: '/share/share-id',
+      search: '',
+      hash: '',
+    } as Partial<Location>);
+    const startingGeneration = dataRequest.getAuthGeneration();
+
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (config.url?.includes('/api/auth/refresh') === true) {
+        return Promise.reject({ response: { status: 401, data: {} }, config });
+      }
+      return createAdapterResponse(config, { ok: true });
+    });
+
+    const response = await axios.get('/api/share/share-id');
+
+    expect(response.data).toEqual({ ok: true });
+    expect(getCallsForUrl('/api/share/share-id')[0][0].headers?.Authorization).toBe(
+      `Bearer ${currentToken}`,
+    );
+    expect(hrefWrites).toHaveLength(0);
+    expect(dataRequest.getAuthGeneration()).toBe(startingGeneration);
   });
 });
