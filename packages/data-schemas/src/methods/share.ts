@@ -34,6 +34,34 @@ class ShareServiceError extends Error {
   }
 }
 
+/** A shared read is two queries, and a playground insert can move edges between them. */
+const SHARE_SETTLE_ATTEMPTS = 5;
+
+/** Reloads a share until its version holds across the read of its messages. A writer can fence
+ *  a share that was unfenced when loaded, so every share is rechecked. */
+async function loadSettledShare<T extends { _id?: unknown; __v?: number }>(
+  SharedLink: Model<t.ISharedLink>,
+  load: () => Promise<T | null>,
+): Promise<T | null> {
+  for (let attempt = 0; attempt < SHARE_SETTLE_ATTEMPTS; attempt++) {
+    const share = await load();
+    if (!share) {
+      return null;
+    }
+    const current = await SharedLink.findOne({ _id: share._id }).select('__v').lean();
+    if (!current) {
+      return null;
+    }
+    if (current.__v === share.__v) {
+      return share;
+    }
+  }
+  throw new ShareServiceError(
+    'Shared history is changing. Please retry.',
+    'SHARE_REVISION_MISMATCH',
+  );
+}
+
 const EXPECTED_SHARE_REJECTION_CODES = new Set(['TARGET_MESSAGE_NOT_FOUND', 'NO_MESSAGES']);
 
 type ShareKey = { conversationId: string; user: string; targetMessageId?: string };
@@ -1280,13 +1308,18 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         ? SharedLink.findOne({ _id: shareObjectId, ...activeExpirationFilter<t.ISharedLink>() })
         : SharedLink.findOne({ shareId, ...activeExpirationFilter<t.ISharedLink>() });
 
-      const share = (await query
-        .populate({
-          path: 'messages',
-          select: `${CLIENT_MESSAGE_SELECT.replace(' -privateTextTokens', '')} +privateTextTokens`,
-        })
-        .select(includeSpec ? '+spec' : '')
-        .lean()) as (t.ISharedLink & { messages: t.IMessage[] }) | null;
+      const share = await loadSettledShare(
+        SharedLink,
+        () =>
+          query
+            .clone()
+            .populate({
+              path: 'messages',
+              select: `${CLIENT_MESSAGE_SELECT.replace(' -privateTextTokens', '')} +privateTextTokens`,
+            })
+            .select(includeSpec ? '+spec' : '')
+            .lean() as Promise<(t.ISharedLink & { messages: t.IMessage[] }) | null>,
+      );
 
       if (!share?.conversationId) {
         return null;
@@ -2053,12 +2086,16 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
   ): Promise<t.SharedFileSnapshot | t.SharedFileSnapshot[] | null> {
     try {
       const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
-      const share = (await SharedLink.findOne({
-        shareId,
-        ...activeExpirationFilter<t.ISharedLink>(),
-      })
-        .populate({ path: 'messages', select: '-_id -__v -user' })
-        .lean()) as (t.ISharedLink & { messages: t.IMessage[] }) | null;
+      const share = await loadSettledShare(
+        SharedLink,
+        () =>
+          SharedLink.findOne({
+            shareId,
+            ...activeExpirationFilter<t.ISharedLink>(),
+          })
+            .populate({ path: 'messages', select: '-_id -__v -user' })
+            .lean() as Promise<(t.ISharedLink & { messages: t.IMessage[] }) | null>,
+      );
 
       if (!share) {
         return null;
