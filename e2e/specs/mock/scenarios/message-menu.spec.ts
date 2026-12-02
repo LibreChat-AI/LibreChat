@@ -1,0 +1,136 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { MOCK_ENDPOINTS, NEW_CHAT_PATH, selectMockEndpoint, sendMessage } from '../helpers';
+
+/** The reply's "More options" menu: Fork and the two ratings open a panel beside it, and Delete
+ *  reads as one of its rows. */
+
+const uniqueLabel = (name: string) => `${name}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+
+const messagesView = (page: Page) => page.getByTestId('messages-view');
+
+async function openMenu(page: Page, name: string) {
+  const reply = `E2E reply ${name}`;
+  await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+  await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+  expect((await sendMessage(page, `E2E_REPLY:${name}`)).ok()).toBeTruthy();
+  await expect(messagesView(page).getByText(reply)).toBeVisible({ timeout: 30000 });
+  const row = page.locator('.message-render').filter({ hasText: reply }).last();
+  await row.hover();
+  const more = row.getByRole('button', { name: 'More options' });
+  return { more, row };
+}
+
+test.describe('message menu side panels', () => {
+  test.setTimeout(120000);
+
+  test('keyboard opens each panel with ArrowRight, ArrowLeft returns to its row and Escape closes the menu @scenario:message-menu-keyboard-panels', async ({
+    page,
+  }) => {
+    const { more } = await openMenu(page, uniqueLabel('menu-keyboard'));
+    await more.focus();
+    await more.press('Enter');
+    await expect(page.getByRole('menu', { name: 'More options' })).toBeVisible();
+    await page.keyboard.press('ArrowDown');
+    const fork = page.getByRole('menuitem', { name: 'Fork', exact: true });
+    await expect(fork).toBeFocused();
+
+    for (const name of ['Love this', 'Needs improvement']) {
+      await page.keyboard.press('ArrowDown');
+      const item = page.getByRole('menuitem', { name, exact: true });
+      await expect(item).toBeFocused();
+      await page.keyboard.press('ArrowRight');
+      const tags = page.getByRole('menu', { name, exact: true });
+      await expect(tags).toBeVisible();
+      await expect(tags.getByRole('menuitem').first()).toBeFocused();
+      await page.keyboard.press('ArrowLeft');
+      await expect(tags).toBeHidden();
+      await expect(item).toBeFocused();
+    }
+
+    await fork.focus();
+    await page.keyboard.press('ArrowRight');
+    const panel = page.getByRole('menu', { name: 'Fork', exact: true });
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole('radio', { name: 'Up to here' })).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu', { name: 'More options' })).toBeHidden();
+    await expect(more).toBeFocused();
+  });
+
+  test('rows carry no tooltip and Delete message shares their row style @scenario:message-menu-rows', async ({
+    page,
+  }) => {
+    const { more } = await openMenu(page, uniqueLabel('menu-rows'));
+    await more.click();
+    const remove = page.getByRole('menuitem', { name: 'Delete message' });
+    const fork = page.getByRole('menuitem', { name: 'Fork', exact: true });
+    await remove.hover();
+    await page.waitForTimeout(1200);
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+
+    await page.mouse.move(0, 0);
+    const paint = (locator: typeof remove) =>
+      locator.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          background: style.backgroundColor,
+          weight: style.fontWeight,
+          size: style.fontSize,
+          height: element.getBoundingClientRect().height,
+        };
+      });
+    const [rest, other] = [await paint(remove), await paint(fork)];
+    expect(rest.background).toBe('rgba(0, 0, 0, 0)');
+    expect(rest.weight).toBe(other.weight);
+    expect(rest.size).toBe(other.size);
+    expect(Math.abs(rest.height - other.height)).toBeLessThan(2);
+  });
+
+  test('a rating chosen in its panel is saved and the rated row takes focus @scenario:message-menu-rating', async ({
+    page,
+  }) => {
+    const { more } = await openMenu(page, uniqueLabel('menu-rating'));
+    await more.click();
+    await page.getByRole('menuitem', { name: 'Love this' }).click();
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.request().method() === 'PUT' && res.url().includes('/feedback'),
+        { timeout: 30000 },
+      ),
+      page
+        .getByRole('menu', { name: 'Love this', exact: true })
+        .getByRole('menuitem')
+        .first()
+        .click(),
+    ]);
+    expect(response.ok()).toBeTruthy();
+    const rated = page.getByRole('menuitemcheckbox', { name: 'Love this' });
+    await expect(rated).toHaveAttribute('aria-checked', 'true');
+    await expect(rated).toBeFocused();
+  });
+
+  test.describe('touch', () => {
+    test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+    test('taps open the panels and a tap inside one acts @scenario:message-menu-touch', async ({
+      page,
+    }) => {
+      const { more } = await openMenu(page, uniqueLabel('menu-touch'));
+      await more.tap();
+      await page.getByRole('menuitem', { name: 'Fork', exact: true }).tap();
+      const panel = page.getByRole('menu', { name: 'Fork', exact: true });
+      await expect(panel).toBeInViewport({ ratio: 1 });
+      await panel.getByRole('radio', { name: 'From here on' }).tap();
+      const [request] = await Promise.all([
+        page.waitForRequest(
+          (req) => req.method() === 'POST' && req.url().includes('/api/convos/fork'),
+          { timeout: 30000 },
+        ),
+        panel.getByRole('button', { name: 'Fork', exact: true }).tap(),
+      ]);
+      expect(request.postDataJSON()).toMatchObject({ splitAtTarget: true });
+    });
+  });
+});

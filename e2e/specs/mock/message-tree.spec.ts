@@ -627,8 +627,8 @@ async function clickForkVisibleMessages(
   await render.scrollIntoViewIfNeeded();
   await render.hover();
   await render.getByRole('button', { name: 'More options' }).click();
-  await page.getByRole('menuitem', { name: 'Open Fork Menu' }).click();
-  const popover = page.getByRole('dialog', { name: 'Fork conversation' });
+  await page.getByRole('menuitem', { name: 'Fork', exact: true }).click();
+  const popover = page.getByRole('menu', { name: 'Fork', exact: true });
   await popover.getByRole('button', { name: 'More options' }).click();
   await popover.getByRole('radio', { name: 'Visible', exact: true }).click();
 

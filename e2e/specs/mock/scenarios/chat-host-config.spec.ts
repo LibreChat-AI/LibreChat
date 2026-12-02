@@ -27,8 +27,8 @@ test.describe('chat host config', () => {
     await expect(messagesView(page).getByText(replyText(label))).toBeVisible({ timeout: 20000 });
 
     await messagesView(page).getByRole('button', { name: 'More options' }).last().click();
-    const thumbsUp = page.getByRole('menuitemcheckbox', { name: 'Love this' });
+    const thumbsUp = page.getByRole('menuitem', { name: 'Love this' });
     await expect(thumbsUp).toBeVisible();
-    await expect(thumbsUp).toHaveAttribute('aria-checked', 'false');
+    await expect(thumbsUp).toHaveAttribute('aria-haspopup', 'menu');
   });
 });
