@@ -38,6 +38,8 @@ export const entries: Readonly<Record<Listed, Entry>> = {
   'github.issue_comment.created': { provider: 'github', event: 'issue_comment', action: 'created' },
   'github.check_suite.completed': { provider: 'github', event: 'check_suite', action: 'completed' },
   'github.pull_request.closed': { provider: 'github', event: 'pull_request', action: 'closed' },
+  'github.issues.opened': { provider: 'github', event: 'issues', action: 'opened' },
+  'github.issues.reopened': { provider: 'github', event: 'issues', action: 'reopened' },
 };
 
 type Body = Record<string, unknown>;
@@ -58,6 +60,8 @@ type Part = Pick<
   | 'author'
 > & {
   number: number;
+  /** Set on an issue; a part about a pull request leaves it out. */
+  kind?: 'issue';
 };
 
 /**
@@ -307,12 +311,44 @@ function closed(body: Body): Part[] {
   ];
 }
 
+/**
+ * An issue opened, or opened again. GitHub sends a pull request's own opening as a
+ * `pull_request` event, so an `issues` payload is about an issue; one that names a pull request
+ * all the same is left out. The author's relation to the repository is the issue's, so it is
+ * kept only when the account that acted is the one that wrote the issue.
+ */
+function issue(at: 'created_at' | 'updated_at') {
+  return (body: Body, limits: Limits): Part[] => {
+    const opened = record(body, 'issue', 'issue');
+    if (isRecord(opened.pull_request)) {
+      return [];
+    }
+    const author = record(opened, 'user', 'issue.user');
+    const sender = record(body, 'sender', 'sender');
+    const own = isId(author.id) && author.id === sender.id;
+    return [
+      {
+        kind: 'issue',
+        number: id(opened, 'number', 'issue.number'),
+        actor: actor(body, 'sender', 'sender', own ? opened.author_association : undefined),
+        occurredAt: time(opened, at, `issue.${at}`),
+        title: line(opened.title, TITLE),
+        url: link(opened.html_url),
+        text: excerpt(opened.body, limits.excerpt),
+        labels: labels(opened.labels),
+      },
+    ];
+  };
+}
+
 const readers: Readonly<Record<Listed, (body: Body, limits: Limits) => Part[]>> = {
   'github.pull_request_review.submitted': review,
   'github.pull_request_review_comment.created': reviewComment,
   'github.issue_comment.created': issueComment,
   'github.check_suite.completed': checkSuite,
   'github.pull_request.closed': closed,
+  'github.issues.opened': issue('created_at'),
+  'github.issues.reopened': issue('updated_at'),
 };
 
 /** An event to its listed actions, so an unlisted action is told from an unlisted event. */
@@ -357,10 +393,11 @@ function occurrence(type: Listed, from: Origin, part: Part): Occurrence {
     labels: tags,
     thread,
     author,
+    kind = 'pr',
   } = part;
   return {
     type,
-    item: { provider: 'github', kind: 'pr', repo: from.repo.id, number },
+    item: { provider: 'github', kind, repo: from.repo.id, number },
     actor: by,
     ...from,
     occurredAt,

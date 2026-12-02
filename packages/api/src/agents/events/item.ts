@@ -1,18 +1,20 @@
 import type { AgentEventProvider } from 'librechat-data-provider';
 
 /**
- * A GitHub pull request, which is identified by GitHub's numeric repository id and its number,
- * never by the repository's name. The id survives a rename or a transfer, while a name does
- * not, compares without case, and can be claimed by a different repository once it is free.
- * The name is display text and travels beside the item, not inside it.
+ * A GitHub pull request or issue, which is identified by GitHub's numeric repository id and its
+ * number, never by the repository's name. The id survives a rename or a transfer, while a name
+ * does not, compares without case, and can be claimed by a different repository once it is
+ * free. The name is display text and travels beside the item, not inside it.
  *
- * Its two numbers are stored in queued deliveries as they are here, so the shape stays as it
- * shipped; an item of any other kind is a `Named` one.
+ * A pull request's two numbers are stored in queued deliveries as they are here, so the shape
+ * stays as it shipped; an issue has the same shape under its own kind, since GitHub numbers
+ * issues and pull requests from one sequence per repository. An item of any other kind is a
+ * `Named` one.
  */
-export interface PullRequest {
+export interface Numbered {
   provider: 'github';
-  kind: 'pr';
-  /** GitHub's numeric id of the repository the pull request was opened against. */
+  kind: 'pr' | 'issue';
+  /** GitHub's numeric id of the repository the pull request or issue belongs to. */
   repo: number;
   number: number;
 }
@@ -29,9 +31,9 @@ export interface Named {
 }
 
 /** The thing an event is about, and the thing a conversation watches. */
-export type Item = PullRequest | Named;
+export type Item = Numbered | Named;
 
-const KEY = /^github:pr:([1-9]\d{0,15})#([1-9]\d{0,15})$/;
+const KEY = /^github:(pr|issue):([1-9]\d{0,15})#([1-9]\d{0,15})$/;
 const KIND = /^[a-z][a-z0-9_]{0,31}$/;
 const ID = /^[A-Za-z0-9._~-]{1,200}$/;
 
@@ -42,7 +44,7 @@ export function isId(value: unknown): value is number {
 
 /**
  * The stored form of an item: `<provider>:<kind>:<id>`, which for a pull request is
- * `github:pr:<repository id>#<number>`. It is unique within one connection: a provider's ids
+ * `github:pr:<repository id>#<number>`, and for an issue `github:issue:<repository id>#<number>`. It is unique within one connection: a provider's ids
  * are its own, and repository ids are assigned per GitHub host.
  *
  * Throws on an item whose parts would not read back as the same item: a pull request whose
@@ -61,16 +63,19 @@ export function itemKey(item: Item): string {
   return `${item.provider}:${item.kind}:${item.repo}#${item.number}`;
 }
 
-/** The pull request a stored key names, or `null` when the text is not a pull request's key. */
-export function parseItemKey(key: string): PullRequest | null {
+/**
+ * The pull request or issue a stored key names, or `null` when the text is not the key of
+ * either.
+ */
+export function parseItemKey(key: string): Numbered | null {
   const match = KEY.exec(key);
   if (match == null) {
     return null;
   }
-  const repo = Number(match[1]);
-  const number = Number(match[2]);
+  const repo = Number(match[2]);
+  const number = Number(match[3]);
   if (!isId(repo) || !isId(number)) {
     return null;
   }
-  return { provider: 'github', kind: 'pr', repo, number };
+  return { provider: 'github', kind: match[1] === 'issue' ? 'issue' : 'pr', repo, number };
 }

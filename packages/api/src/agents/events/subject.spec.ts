@@ -1465,6 +1465,7 @@ describe("a subscription's runs on record", () => {
 
     it.each([
       ['github', 'github:pr:7001#42', true, 'a comment on the GitHub pull request'],
+      ['github', 'github:issue:7001#57', true, 'a comment on the GitHub issue'],
       [
         'linear',
         'linear:issue:00000000-0000-4000-8000-000000000001',
