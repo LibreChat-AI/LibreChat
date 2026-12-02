@@ -5,8 +5,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import type { ISession } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import type { StoredTwoFactorAccount, TwoFactorEnrollmentRequest } from './twoFactor';
 import type { EnrollmentControllerDependencies } from './enrollment';
-import type { StoredTwoFactorAccount } from './twoFactor';
 import {
   TWO_FACTOR_TOKEN_PURPOSE,
   createBlockRetiredSetupToken,
@@ -473,7 +473,7 @@ describe('cancel2FASetup', () => {
       const token = mintSetupToken(userId, 60);
       const check = createBlockRetiredSetupToken({ getUserById: deps.getUserById });
       const admit = async (tempToken: string) => {
-        const req = { body: { tempToken } } as Request;
+        const req = { body: { tempToken } } as TwoFactorEnrollmentRequest;
         const res = createResponse();
         const next = jest.fn();
         requireTwoFactorSetupToken(req, res, next);

@@ -54,9 +54,7 @@ type CancelRequest = TwoFactorEnrollmentRequest & {
 /** Read the cutoff for the conditional cancel write and the metadata used to clear cookies. */
 const CANCEL_ENROLLMENT_PROJECTION = '+twoFactorSetupCancelledAt _id tenantId orgId storageRegion';
 
-export function clearEnrollmentNonces(
-  update: TwoFactorEnrollmentUpdate,
-): TwoFactorEnrollmentUpdate {
+export function clearEnrollmentNonces<T extends TwoFactorEnrollmentUpdate>(update: T) {
   return {
     ...update,
     twoFactorAcknowledgementNonceHash: null,
@@ -64,12 +62,16 @@ export function clearEnrollmentNonces(
   };
 }
 
+type SetupWrite = {
+  pendingTotpSecret: string;
+  pendingBackupCodes: NonNullable<TwoFactorEnrollmentUpdate['pendingBackupCodes']>;
+  twoFactorAcknowledgementNonceHash: null;
+  twoFactorFinalizationNonceHash: null;
+};
+
 /** Writes setup state only if the required setup token survived the cancellation fence. */
 export function createFinishTwoFactorSetup(deps: {
-  updateUser: (
-    userId: string,
-    update: TwoFactorEnrollmentUpdate,
-  ) => Promise<{ email?: string } | null>;
+  updateUser: (userId: string, update: SetupWrite) => Promise<{ email?: string } | null>;
   updateTwoFactorEnrollment: TwoFactorEnrollmentDependencies['updateTwoFactorEnrollment'];
 }) {
   return async (
@@ -435,7 +437,7 @@ export function createEnrollmentControllers(
       /** Cleared before any fallible write, so a failure cannot leave the credential in the browser. */
       clearSessionCookies(res, user ?? {}, userId, deps);
 
-      const work = [endBrowserSession(session)];
+      const work: Promise<unknown>[] = [endBrowserSession(session)];
       /** An expired token proves who is leaving, not that the staged enrollment is theirs to discard. */
       if (!req.twoFactorSetupExpired && user) {
         const previous = req.twoFactorSetupCancelledAt;
