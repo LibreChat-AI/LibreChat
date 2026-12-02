@@ -235,37 +235,42 @@ function OwnedLink({
               <h1 id={`${id}-title`} className="text-2xl font-semibold tracking-tight">
                 {localize(display.title)}
               </h1>
-              <p className="text-text-secondary text-sm leading-6">
+              <p
+                role={discord && unusable ? 'alert' : undefined}
+                className="text-text-secondary text-sm leading-6"
+              >
                 {localize(display.description)}
               </p>
             </header>
 
-            <div className="border-border-light bg-surface-primary divide-border-light divide-y rounded-xl border">
-              <div className="flex items-center gap-3 px-4 py-3.5">
-                <UserRound className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                <div className="min-w-0">
-                  <p className="text-text-secondary text-xs">
-                    {localize('com_ui_channel_link_account')}
-                  </p>
-                  <p className="mt-0.5 text-sm font-medium break-words">
-                    {discord ? data?.accountLabel : accountLabel}
-                  </p>
-                </div>
-              </div>
-              {slack && (
+            {(!discord || data?.accountLabel) && (
+              <div className="border-border-light bg-surface-primary divide-border-light divide-y rounded-xl border">
                 <div className="flex items-center gap-3 px-4 py-3.5">
-                  <Bot className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                  <UserRound className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                   <div className="min-w-0">
                     <p className="text-text-secondary text-xs">
-                      {localize('com_ui_channel_link_agent')}
+                      {localize('com_ui_channel_link_account')}
                     </p>
                     <p className="mt-0.5 text-sm font-medium break-words">
-                      {agentLabel || localize('com_ui_channel_link_agent_fallback')}
+                      {discord ? data?.accountLabel : accountLabel}
                     </p>
                   </div>
                 </div>
-              )}
-            </div>
+                {slack && (
+                  <div className="flex items-center gap-3 px-4 py-3.5">
+                    <Bot className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="text-text-secondary text-xs">
+                        {localize('com_ui_channel_link_agent')}
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium break-words">
+                        {agentLabel || localize('com_ui_channel_link_agent_fallback')}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {!ticket && <Alert variant="error">{localize('com_ui_channel_link_invalid')}</Alert>}
             {error && !(discord && (error === 'invalid_ticket' || error === 'expired')) && (
