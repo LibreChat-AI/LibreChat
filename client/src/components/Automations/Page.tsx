@@ -40,6 +40,7 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { sourceLabels } from '~/components/Events/Provider';
 import Connections from '~/components/Events/Connections';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
+import Schedule, { NEW_SCHEDULE } from './Schedule';
 import Letters from '~/components/Events/Letters';
 import Sources from '~/components/Events/Sources';
 import Create, { providersOf } from './Create';
@@ -153,8 +154,11 @@ function Automations({
   canSchedules,
   canEvents,
   canChangeEvents,
+  onEditSchedule,
 }: {
   focus?: string;
+  /** Opens a schedule's page, which is where a schedule is edited on this page. */
+  onEditSchedule: (id: string) => void;
   /** The trigger the list opens on, from the address, such as `schedule`. */
   trigger?: string;
   nameOf: (agentId: string) => string | undefined;
@@ -346,6 +350,7 @@ function Automations({
                         <ScheduleCard
                           schedule={schedule}
                           pipeline={true}
+                          onEdit={(item) => onEditSchedule(item.id)}
                           consentEnabled={schedules.data?.limits.mcpConsent === true}
                           projectName={
                             schedule.chatProjectId
@@ -505,6 +510,27 @@ export default function AutomationsBody() {
   // Read only while the history is on screen; it pages back on its own from there.
   const history = useScheduleRunHistory(canSchedules && tab === 'activity' && focus == null);
 
+  /** A schedule is a page of its own, named in the address so Back leaves it. */
+  const openSchedule = (id: string | null) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (id == null) next.delete('schedule');
+        else next.set('schedule', id);
+        return next;
+      },
+      { replace: false },
+    );
+  const editing = canSchedules ? params.get('schedule') : null;
+
+  if (editing != null) {
+    return (
+      <main className="bg-surface-primary-alt text-text-primary flex h-full min-h-0 flex-col overflow-auto">
+        <Schedule id={editing} onLeave={() => openSchedule(null)} />
+      </main>
+    );
+  }
+
   return (
     <main className="bg-surface-primary-alt text-text-primary flex h-full min-h-0 flex-col overflow-auto">
       <Tabs
@@ -534,7 +560,7 @@ export default function AutomationsBody() {
               )}
             </TabsList>
             <div className="ms-auto flex shrink-0 items-center gap-2">
-              <Create agents={pickable} />
+              <Create agents={pickable} onSchedule={() => openSchedule(NEW_SCHEDULE)} />
             </div>
           </div>
         </header>
@@ -550,6 +576,7 @@ export default function AutomationsBody() {
               canSchedules={canSchedules}
               canEvents={canEvents}
               canChangeEvents={canChangeEvents}
+              onEditSchedule={openSchedule}
             />
           </TabsContent>
           <TabsContent value="activity" flush>

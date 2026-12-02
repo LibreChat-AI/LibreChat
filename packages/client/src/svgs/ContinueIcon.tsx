@@ -4,6 +4,7 @@ import { cn } from '~/utils';
 export default function ContinueIcon({ className = '' }: { className?: string }): JSX.Element {
   return (
     <svg
+      data-icon-motion="custom-continue"
       stroke="currentColor"
       fill="none"
       strokeWidth="2"

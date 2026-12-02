@@ -23,7 +23,7 @@ test('revoking a disconnected MCP account requires confirmation @scenario:mcp-re
   await page.goto('/c/new');
   const settings = page.getByRole('button', { name: 'MCP Settings' });
   if ((await settings.getAttribute('aria-pressed')) !== 'true') await settings.click();
-  const card = page.getByLabel(/^E2E Memory - /);
+  const card = page.getByRole('listitem').filter({ hasText: 'E2E Memory' });
   await card.hover();
   const revoke = card.getByRole('button', { name: 'Revoke', exact: true });
   await revoke.click();

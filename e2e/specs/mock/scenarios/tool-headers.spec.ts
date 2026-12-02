@@ -379,7 +379,7 @@ test.describe('tool activity headers', () => {
       view.getByText('Skill "release-notes" loaded. Follow the instructions below.'),
     ).toHaveCount(0);
     await view.getByRole('button', { name: 'Open skill' }).click();
-    await expect(page).toHaveURL(new RegExp(`/skills/${skill._id}`));
+    await expect(page).toHaveURL(new RegExp(`[?&]skill=${skill._id}`));
   });
 
   test('a skill outside the library falls back to the tool output with no link @scenario:unknown-skill-falls-back-to-output', async ({

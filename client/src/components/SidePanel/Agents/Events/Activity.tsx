@@ -1,4 +1,3 @@
-import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Chip, Button, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { EventActivityPage, EventActivity, AgentEventType } from 'librechat-data-provider';
@@ -14,6 +13,7 @@ import {
   activityRunLabels,
 } from './labels';
 import { useEventActivity, useEventActivityFeed } from '~/data-provider/Events';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useClockFormat, useLocalize } from '~/hooks';
 import { getMessageTimestamp } from '~/utils';
 
@@ -120,12 +120,12 @@ function Entry({ entry, source }: { entry: EventActivity; source?: string }) {
           </span>
         )}
         {run?.conversationId != null && CHAT_RUNS.has(run.status) && (
-          <Link
+          <GuardedLink
             to={`/c/${encodeURIComponent(run.conversationId)}`}
             className="text-text-primary focus-visible:ring-text-primary rounded-sm font-medium hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
           >
             {localize('com_ui_events_activity_open')}
-          </Link>
+          </GuardedLink>
         )}
       </div>
       {reason != null && <p className="text-text-secondary mt-1 text-xs">{reason}</p>}

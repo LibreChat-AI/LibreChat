@@ -3842,6 +3842,10 @@ export const isForcedTemporaryRetention = (mode?: RetentionMode | null): boolean
 export const interfaceSchema = z
   .object({
     theme: deploymentThemeSchema.optional(),
+    /** Enforces desktop navigation labels when set. Omit to let users choose in their browser. */
+    sidebarLabels: z.boolean().optional(),
+    /** Opens navigation sections in the main canvas instead of beside a conversation. */
+    sidebarPresentation: z.enum(['panel', 'workspace']).optional(),
     privacyPolicy: z
       .object({
         externalUrl: linkUrlSchema.optional(),

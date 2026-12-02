@@ -28,7 +28,7 @@ import {
   useHasAccess,
 } from '~/hooks';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
-import { PromptsAccordion } from '~/components/Prompts';
+import PromptsPanel from '~/components/SidePanel/Prompts/Panel';
 import { useGetStartupConfig } from '~/data-provider';
 import { SkillsAccordion } from '~/components/Skills';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
@@ -55,6 +55,7 @@ export default function useSideNavLinks({
   interfaceConfig,
   endpointsConfig,
   includeHidePanel = true,
+  workspace = false,
 }: {
   hidePanel?: () => void;
   keyProvided: boolean;
@@ -63,6 +64,7 @@ export default function useSideNavLinks({
   interfaceConfig: Partial<TInterfaceConfig>;
   endpointsConfig: TEndpointsConfig;
   includeHidePanel?: boolean;
+  workspace?: boolean;
 }) {
   const hasAccessToPrompts = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
@@ -122,7 +124,7 @@ export default function useSideNavLinks({
     if (
       endpointsConfig?.[EModelEndpoint.agents] &&
       hasAccessToAgents &&
-      hasAccessToCreateAgents &&
+      (hasAccessToCreateAgents || workspace) &&
       endpointsConfig[EModelEndpoint.agents].disableBuilder !== true
     ) {
       links.push({
@@ -175,6 +177,7 @@ export default function useSideNavLinks({
         label: '',
         icon: Workflow,
         id: 'automations',
+        navigates: true,
         onClick: () => navigate('/automations'),
       });
     }
@@ -185,7 +188,7 @@ export default function useSideNavLinks({
         label: '',
         icon: NotebookPen,
         id: 'prompts',
-        Component: PromptsAccordion,
+        Component: PromptsPanel,
       });
     }
 
@@ -254,6 +257,7 @@ export default function useSideNavLinks({
     keyProvided,
     hasAccessToAgents,
     hasAccessToCreateAgents,
+    workspace,
     hasAccessToPrompts,
     hasAccessToSkills,
     skillsEnabled,

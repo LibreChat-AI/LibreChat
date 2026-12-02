@@ -464,7 +464,7 @@ export default function ProjectWorkspace() {
           <Button
             type="button"
             size="sm"
-            shape="round"
+            shape="default"
             className="ms-auto shrink-0"
             variant="default"
             onClick={startProjectChat}
