@@ -7,8 +7,9 @@ export const FILE_LIST_SORT_FIELDS: readonly FileListSortBy[] = ['updatedAt', 'f
 export const TRASH_SORT_FIELDS: readonly TrashSortBy[] = ['trashedAt'];
 export const SORT_ORDERS: readonly FileListSortOrder[] = ['asc', 'desc'];
 
-const MAX_CURSOR_LENGTH = 4096;
+// Worst-case JSON escaping (\uXXXX, 6 bytes/char) for MAX_FILENAME_KEY_LENGTH plus base64url overhead.
 const MAX_FILENAME_KEY_LENGTH = 2048;
+const MAX_CURSOR_LENGTH = 20_000;
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 const LEGACY_TIMESTAMP_CURSOR = /^(\d{1,15})\.([0-9a-f]{24})$/;

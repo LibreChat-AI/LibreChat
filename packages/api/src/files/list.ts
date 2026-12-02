@@ -19,8 +19,9 @@ import type { Request, Response } from 'express';
 
 /** Default maximum number of files returned for an explicitly limited list request. */
 export const DEFAULT_FILE_LIST_LIMIT = 100;
+/** Default maximum character length accepted for file and trash search queries. */
+export const DEFAULT_FILE_SEARCH_MAX_LENGTH = 500;
 
-const MAX_SEARCH_LENGTH = 500;
 const ALLOWED_FILE_SOURCES = new Set<string>([...Object.values(FileSources), 'unknown']);
 const ALLOWED_FILE_CONTEXTS = new Set<string>([...Object.values(FileContext), FileContext.unknown]);
 const ALLOWED_SORT_FIELDS = new Set<string>(FILE_LIST_SORT_FIELDS);
@@ -119,6 +120,13 @@ async function refreshList(
   return responseFiles;
 }
 
+export const resolveMaxSearchLength = (maxLength: number | undefined): number => {
+  if (Number.isFinite(maxLength) && maxLength != null && maxLength > 0) {
+    return Math.floor(maxLength);
+  }
+  return DEFAULT_FILE_SEARCH_MAX_LENGTH;
+};
+
 export const parseStrictLimit = (rawLimit: unknown, maxLimit: number): number | null => {
   if (rawLimit === undefined) {
     return maxLimit;
@@ -140,7 +148,7 @@ export type SendFileListDependencies = FileListDependencies & {
 export async function sendFileList(
   req: Request & {
     user?: { id?: string; tenantId?: string };
-    config?: { fileStrategy?: string; fileListLimit?: number };
+    config?: { fileStrategy?: string; fileListLimit?: number; fileSearchMaxLength?: number };
   },
   res: Response,
   dependencies: SendFileListDependencies,
@@ -209,7 +217,8 @@ export async function sendFileList(
     return void res.sendStatus(400);
   }
 
-  if (search !== undefined && (typeof search !== 'string' || search.length > MAX_SEARCH_LENGTH)) {
+  const maxSearchLength = resolveMaxSearchLength(req.config?.fileSearchMaxLength);
+  if (search !== undefined && (typeof search !== 'string' || search.length > maxSearchLength)) {
     return void res.sendStatus(400);
   }
 

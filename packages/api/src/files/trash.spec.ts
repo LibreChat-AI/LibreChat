@@ -9,6 +9,7 @@ function setup(
   user?: { id: string; tenantId: string },
   fileTrashBatchSize = 100,
   fileTrashWriteConcurrency?: number,
+  fileSearchMaxLength?: number,
 ) {
   const deps = {
     trashFile: jest.fn().mockResolvedValue(true),
@@ -23,7 +24,12 @@ function setup(
   app.use((req, _res, next) => {
     Object.assign(req, {
       user,
-      config: { fileTrashRetentionDays: 5, fileTrashBatchSize, fileTrashWriteConcurrency },
+      config: {
+        fileTrashRetentionDays: 5,
+        fileTrashBatchSize,
+        fileTrashWriteConcurrency,
+        fileSearchMaxLength,
+      },
     });
     next();
   });
@@ -208,4 +214,14 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     includeTotal: true,
     cursor: '1000.' + id,
   });
+
+  const configured = setup({ id: 'alice', tenantId: 'tenant' }, 100, undefined, 600);
+  await request(configured.app)
+    .get('/trash')
+    .query({ search: 'x'.repeat(550) })
+    .expect(200);
+  await request(configured.app)
+    .get('/trash')
+    .query({ search: 'x'.repeat(601) })
+    .expect(400);
 });

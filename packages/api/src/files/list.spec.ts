@@ -175,7 +175,7 @@ describe('sendFileList', () => {
     overrides: Partial<SendFileListDependencies> = {},
     options: {
       user?: { id?: string; tenantId?: string };
-      config?: { fileStrategy?: string; fileListLimit?: number };
+      config?: { fileStrategy?: string; fileListLimit?: number; fileSearchMaxLength?: number };
     } = {},
   ) {
     const { dependencies, cache } = createDependencies([staleFile]);
@@ -293,6 +293,24 @@ describe('sendFileList', () => {
       .query({ paged: 'true', sortBy: 'filename', sortOrder: 'asc', cursor })
       .expect(400);
     expect(deps.listFilesPage).not.toHaveBeenCalled();
+  });
+
+  it('honors configured fileSearchMaxLength overrides', async () => {
+    const { app, deps } = createApp(
+      {},
+      { config: { fileStrategy: FileSources.local, fileListLimit: 100, fileSearchMaxLength: 600 } },
+    );
+    await request(app)
+      .get('/files')
+      .query({ paged: 'true', search: 'x'.repeat(550) })
+      .expect(200);
+    expect(deps.listFilesPage).toHaveBeenCalledWith(
+      expect.objectContaining({ search: 'x'.repeat(550) }),
+    );
+    await request(app)
+      .get('/files')
+      .query({ paged: 'true', search: 'x'.repeat(601) })
+      .expect(400);
   });
 
   it('returns 500 without leaking raw internal error details when paging fails', async () => {

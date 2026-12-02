@@ -65,6 +65,34 @@ describe('fileCursor', () => {
       value: date,
       id: VALID_ID,
     });
+
+    const cjkName = '文'.repeat(2048);
+    const cjkCursor = encodeFileCursor({
+      sortBy: 'filename',
+      sortOrder: 'asc',
+      value: cjkName,
+      id: VALID_ID,
+    });
+    expect(decodeFileCursor(cjkCursor, { sortBy: 'filename', sortOrder: 'asc' })).toEqual({
+      sortBy: 'filename',
+      sortOrder: 'asc',
+      value: cjkName,
+      id: VALID_ID,
+    });
+
+    const escapedName = '\u0001'.repeat(2048);
+    const escapedCursor = encodeFileCursor({
+      sortBy: 'filename',
+      sortOrder: 'desc',
+      value: escapedName,
+      id: VALID_ID,
+    });
+    expect(decodeFileCursor(escapedCursor, { sortBy: 'filename', sortOrder: 'desc' })).toEqual({
+      sortBy: 'filename',
+      sortOrder: 'desc',
+      value: escapedName,
+      id: VALID_ID,
+    });
   });
 
   it('supports null sort values for nullable file fields but rejects null for trashedAt', () => {
@@ -143,7 +171,7 @@ describe('fileCursor', () => {
   it.each([
     '',
     'not-valid-json',
-    'a'.repeat(4097),
+    'a'.repeat(20_001),
     'abc+def/ghi=',
     Buffer.from('[]').toString('base64url'),
     Buffer.from(JSON.stringify({ v: 2, s: 'bytes', o: 'desc', k: 10, id: VALID_ID })).toString(

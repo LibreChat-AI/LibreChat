@@ -13,7 +13,7 @@ import {
   resolveExpiredFileSweepConfig,
   startExpiredFileSweep,
 } from './sweep';
-import { parseStrictLimit, resolveMaxLimit } from './list';
+import { parseStrictLimit, resolveMaxLimit, resolveMaxSearchLength } from './list';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getBasePath } from '~/utils/path';
 
@@ -146,7 +146,8 @@ export function createTrashHandlers(
     ) {
       return void res.sendStatus(400);
     }
-    if (search !== undefined && (typeof search !== 'string' || search.length > 500)) {
+    const maxSearchLength = resolveMaxSearchLength(req.config?.fileSearchMaxLength);
+    if (search !== undefined && (typeof search !== 'string' || search.length > maxSearchLength)) {
       return void res.sendStatus(400);
     }
     const maxLimit = resolveMaxLimit(req.config?.fileListLimit);

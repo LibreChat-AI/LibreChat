@@ -167,6 +167,8 @@ projects:
 # fileStrategy: "s3"
 # Maximum rows returned when GET /files receives an explicit `limit` query parameter.
 # fileListLimit: 100
+# Maximum query length accepted by GET /files and GET /files/trash `search` parameters.
+# fileSearchMaxLength: 500
 
 # Granular file storage strategies (new format - recommended)
 # Allows different storage strategies for different file types
